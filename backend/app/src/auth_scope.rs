@@ -56,9 +56,11 @@
 //!   `session_id`/`device_id` trong cùng transaction thật (fake đã
 //!   có ở sáu thao tác sổ thiết bị + mười thao tác chuyển két + bảy
 //!   thao tác kho dev, trên một sổ phiên duy nhất dùng chung).
-//!   **BLOCK expose endpoint genesis kho
-//!   dev** khi chưa có luồng tạo tài khoản/xác thực thật đứng trước
-//!   (bootstrap miễn kiểm phiên).
+//!   Genesis bootstrap miễn kiểm phiên chỉ expose qua facade
+//!   fake [`crate::account_creation_endpoint`] (lỗi generic,
+//!   chỉ `plan_account_creation` mint); **BLOCK expose HTTP
+//!   genesis** khi chưa có luồng xác thực thật + rate-limit
+//!   đứng trước facade đó.
 //! - Endpoint đặc quyền phải gọi [`AuthenticatedScope::require_fresh`]
 //!   **trước lần gọi kho đầu tiên** của request, với trần tuổi do chính
 //!   sách endpoint truyền vào (module này không đặt hằng chính sách

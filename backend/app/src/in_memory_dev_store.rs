@@ -49,19 +49,15 @@
 //!   ngay sau genesis, mọi thao tác còn lại đều
 //!   `ScopeSessionMismatch` tới khi tầng server register phiên
 //!   thật (trừ phiên đã register phía bundle trước genesis kho
-//!   dev: phiên đó sống tiếp trên sổ dùng chung). **BLOCK expose endpoint genesis**
-//!   khi chưa có luồng tạo tài khoản/xác thực thật đứng trước: expose
-//!   trần là cho phép chiếm tạo slot tài khoản không qua xác thực.
-//!   Oracle qua phiên chết cũng nằm **trong** BLOCK này, không phải
-//!   residual được chấp nhận ngoài nó: vì genesis miễn kiểm phiên,
-//!   presenter phiên chết/chưa register gọi lại genesis vẫn phân
-//!   biệt được slot đã tồn tại ([`StoreError::AlreadyExists`]), chạm
-//!   trần kho ([`StoreError::CapacityFull`]) và slot/mutex poison
-//!   ([`StoreError::Poisoned`]) — tức oracle tồn tại/trần/poison mà
-//!   bảy thao tác bind phiên còn lại đã đóng bằng
-//!   `ScopeSessionMismatch` gộp. Chỉ gỡ BLOCK khi luồng tạo tài
-//!   khoản/xác thực thật đứng trước và endpoint ánh xạ các lỗi trên
-//!   thành generic không phân biệt được.
+//!   dev: phiên đó sống tiếp trên sổ dùng chung). Genesis chỉ
+//!   expose qua facade fake [`crate::account_creation_endpoint`]:
+//!   prepare/commit `pub(crate)` nhận chính aggregate sổ đã
+//!   plan bởi `plan_account_creation` (kho không tự mint, chữ
+//!   ký minting cũ chỉ còn trong build test), mọi lỗi facade
+//!   ánh xạ generic không phân biệt được nên oracle tồn
+//!   tại/trần/poison qua genesis đã đóng ở facade. **BLOCK
+//!   expose HTTP genesis** vẫn nguyên khi chưa có luồng xác
+//!   thực thật + rate-limit đứng trước facade.
 //! - **Một sổ phiên duy nhất dùng chung** với bundle thiết bị
 //!   ([`crate::session_registry::SessionLedger`], inject clone
 //!   cùng handle lúc dựng, cấm tự tạo nội bộ): register/revoke
@@ -193,13 +189,16 @@ use duovault_domain::invite::{
     SpaceInviteSlot, SpaceJoinContext, UnixSeconds,
 };
 use duovault_domain::operation_ledger::{
-    AccountOperationLedger, AccountOperationLedgerEffect, AccountOperationLedgerError,
-    AccountOperationLedgerOutcome, AccountOperationLedgerPolicy, AccountOperationLedgerRecord,
+    AccountOperationLedger, AccountOperationLedgerError, AccountOperationLedgerOutcome,
+    AccountOperationLedgerPolicy, AccountOperationLedgerRecord,
     ExpectedAccountOperationLedgerBinding, OperationFamily, OperationIntentFingerprint,
     OperationKind, OperationLookupOutcome, OperationTarget, VerifiedOperationRecordAssertion,
 };
 use duovault_domain::sensitive_action::SensitiveAction;
 use uuid::Uuid;
+
+#[cfg(test)]
+use duovault_domain::operation_ledger::AccountOperationLedgerEffect;
 
 use crate::auth_scope::{AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion};
 use crate::session_registry::{RegisterSessionError, SessionLedger};
@@ -455,6 +454,28 @@ impl fmt::Debug for InMemoryDevStore {
     }
 }
 
+/// Slot sổ genesis phía kho dev đã chuẩn bị xong mọi kiểm
+/// fallible, guard khóa còn giữ, chưa insert:
+/// [`Self::commit`] là insert infallible duy nhất còn lại,
+/// drop là rollback sạch. Facade genesis giữ qua commit phía
+/// bundle (thứ tự khóa bundle → dev inner).
+pub(crate) struct PreparedLedgerGenesis<'a> {
+    inner: MutexGuard<'a, Inner>,
+    account_id: AccountId,
+    slot: Option<LedgerSlot>,
+}
+
+impl PreparedLedgerGenesis<'_> {
+    /// Insert slot đã chuẩn bị; trả fence khởi đầu 1.
+    /// Infallible: mọi kiểm đã xong ở pha chuẩn bị.
+    pub(crate) fn commit(mut self) -> u64 {
+        let slot = self.slot.take().expect("prepared slot present");
+        let fence = slot.fence;
+        self.inner.ledgers.insert(self.account_id, slot);
+        fence
+    }
+}
+
 impl InMemoryDevStore {
     /// Dựng kho rỗng với trần tường minh + sổ phiên dùng chung:
     /// `sessions` phải là clone của cùng handle inject vào bundle
@@ -480,29 +501,64 @@ impl InMemoryDevStore {
 
     // --- Slot sổ khử trùng lặp cấp tài khoản ---
 
-    /// Tạo slot sổ với mục genesis tạo tài khoản (ủy quyền
-    /// [`AccountOperationLedger::create_genesis`]), fence khởi đầu 1,
-    /// khóa slot là tài khoản của `scope` (tối đa một slot/tài khoản
-    /// theo cấu trúc; không tạo được slot cho tài khoản khác). Trả
-    /// `(fence, hiệu ứng genesis)` để tầng gọi tiêu thụ hiệu ứng tại
-    /// chỗ như domain yêu cầu. Thứ tự kiểm: slot đã tồn tại (slot đã
-    /// poison trả [`StoreError::Poisoned`] trước
-    /// [`StoreError::AlreadyExists`], không ghi đè), trần kho, rồi
-    /// domain; lỗi domain không tạo slot. Đây là thao tác duy nhất
-    /// **miễn kiểm phiên presenter** (bootstrap: chưa có tài khoản nên
-    /// chưa có phiên; không tự register phiên của `scope`). Genesis trùng không phụ thuộc phiên trình
-    /// diện, nên presenter phiên chết vẫn nhận oracle
-    /// tồn tại/trần/poison (`AlreadyExists`/`CapacityFull`/
-    /// `Poisoned` phân biệt được). BLOCK expose endpoint genesis khi
-    /// chưa có luồng tạo tài khoản/xác thực thật đứng trước và chưa
-    /// ánh xạ generic các lỗi đó (doc module).
+    /// Pha chuẩn bị slot sổ genesis từ chính aggregate sổ đã
+    /// plan bởi `plan_account_creation` (facade genesis
+    /// [`crate::account_creation_endpoint`] move vào): không
+    /// scope/policy/UUID/fingerprint/`now` rời, kho **không tự
+    /// mint** genesis. Kiểm hình genesis exact (`generation`
+    /// 2, đúng một mục sequence 1) fail-closed, slot đã tồn tại
+    /// (poison trước `AlreadyExists`), trần kho — chưa insert,
+    /// guard giữ trong [`PreparedLedgerGenesis`], drop là
+    /// rollback sạch. Miễn kiểm phiên presenter (bootstrap:
+    /// chưa có tài khoản nên chưa có phiên; không tự register
+    /// phiên). Effects genesis đã tiêu thụ trong plan, cấm
+    /// phát lại ở đây.
     ///
     /// # Errors
-    ///
     /// [`StoreError::AlreadyExists`], [`StoreError::CapacityFull`],
-    /// [`StoreError::Ledger`] (chính sách/UUID/fingerprint genesis hỏng),
-    /// [`StoreError::Poisoned`] khi slot đã poison hoặc mutex poison.
-    pub fn insert_account_operation_ledger_genesis(
+    /// [`StoreError::Ledger`] khi aggregate không đúng hình
+    /// genesis, [`StoreError::Poisoned`] khi slot/mutex poison.
+    pub(crate) fn prepare_account_operation_ledger_genesis(
+        &self,
+        ledger: AccountOperationLedger,
+    ) -> Result<PreparedLedgerGenesis<'_>, StoreError> {
+        if ledger.generation() != 2 || ledger.entry_count() != 1 || ledger.last_sequence() != 1 {
+            return Err(StoreError::Ledger(
+                AccountOperationLedgerError::InvalidRecord,
+            ));
+        }
+        let account_id = ledger.account_id();
+        let inner = self.lock()?;
+        if let Some(slot) = inner.ledgers.get(&account_id) {
+            return Err(slot.state.existing_error());
+        }
+        if inner.ledgers.len() >= self.limits.max_account_operation_ledgers {
+            return Err(StoreError::CapacityFull);
+        }
+        let slot = LedgerSlot {
+            fence: 1,
+            policy: ledger.policy(),
+            domain_generation: ledger.generation(),
+            state: LedgerSlotState::Active(Some(ledger.to_record())),
+        };
+        Ok(PreparedLedgerGenesis {
+            inner,
+            account_id,
+            slot: Some(slot),
+        })
+    }
+
+    /// Seed slot sổ genesis một phía cho fixture test trong
+    /// crate (tự mint qua domain, nửa vời có chủ đích của
+    /// fixture): **không** tồn tại ở production build — đường
+    /// genesis duy nhất ngoài crate là facade
+    /// [`crate::account_creation_endpoint`], chỉ
+    /// `plan_account_creation` mint.
+    ///
+    /// # Errors
+    /// Như pha chuẩn bị, cộng lỗi domain khi mint seed.
+    #[cfg(test)]
+    pub(crate) fn insert_account_operation_ledger_genesis(
         &self,
         scope: &AuthenticatedScope,
         policy: AccountOperationLedgerPolicy,
@@ -510,31 +566,18 @@ impl InMemoryDevStore {
         fingerprint: OperationIntentFingerprint,
         now: UnixSeconds,
     ) -> Result<(u64, AccountOperationLedgerEffect), StoreError> {
-        let account_id = scope.account_id();
-        let mut inner = self.lock()?;
-        if let Some(slot) = inner.ledgers.get(&account_id) {
-            // Slot đã poison: Poisoned trước AlreadyExists, không ghi đè.
-            return Err(slot.state.existing_error());
-        }
-        if inner.ledgers.len() >= self.limits.max_account_operation_ledgers {
-            return Err(StoreError::CapacityFull);
-        }
         let (ledger, effect) = AccountOperationLedger::create_genesis(
-            account_id,
+            scope.account_id(),
             policy,
             operation_uuid,
             fingerprint,
             now,
         )
         .map_err(StoreError::Ledger)?;
-        let slot = LedgerSlot {
-            fence: 1,
-            policy: ledger.policy(),
-            domain_generation: ledger.generation(),
-            state: LedgerSlotState::Active(Some(ledger.to_record())),
-        };
-        inner.ledgers.insert(account_id, slot);
-        Ok((1, effect))
+        let fence = self
+            .prepare_account_operation_ledger_genesis(ledger)?
+            .commit();
+        Ok((fence, effect))
     }
 
     // --- Sổ phiên đăng nhập trong slot sổ (pub(crate), chưa login/logout thật) ---

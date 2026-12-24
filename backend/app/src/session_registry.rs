@@ -18,7 +18,10 @@
 //! # Hợp đồng
 //!
 //! - Thứ tự khóa toàn cục duy nhất: mutex của store đang thao tác
-//!   (không bao giờ giữ cả hai store) → sổ phiên → sổ grant.
+//!   → sổ phiên → sổ grant. Ngoại lệ duy nhất giữ cả hai store
+//!   là facade genesis ([`crate::account_creation_endpoint`]):
+//!   bundle → dev inner, không chạm sổ phiên/grant, nên không
+//!   vòng khóa với mọi thao tác còn lại (tối đa một store).
 //!   Guard sổ phiên ([`SessionLedgerGuard`], `pub(crate)`) được
 //!   giữ suốt critical section của mọi thao tác có kiểm phiên
 //!   (sáu thao tác bundle, `with_live_presenter_session`, bảy
@@ -105,10 +108,11 @@
 //!   bind bộ ba, vẫn chưa auth/login/logout thật), chưa
 //!   persistence; mất khi restart. Session được kiểm ở sáu
 //!   thao tác sổ thiết bị, mười thao tác chuyển két và bảy thao
-//!   tác kho dev (genesis kho dev bootstrap miễn kiểm, BLOCK
-//!   expose endpoint genesis khi chưa có luồng tạo tài
-//!   khoản/xác thực thật) — nay trên một sổ duy nhất, BLOCK hai
-//!   sổ phiên đã gỡ; các BLOCK còn lại (genesis expose,
+//!   tác kho dev (genesis bootstrap miễn kiểm qua facade fake
+//!   [`crate::account_creation_endpoint`], BLOCK expose HTTP
+//!   genesis khi chưa có luồng xác thực thật + rate-limit) —
+//!   nay trên một sổ duy nhất, BLOCK hai sổ phiên đã gỡ; các
+//!   BLOCK còn lại (HTTP genesis expose,
 //!   auth/login/logout thật, nối endpoint thật, timing) nguyên
 //!   vẹn. Brick vĩnh viễn do bản ghi hết hạn đã gỡ nhờ prune
 //!   kèm register, nhưng không tuyên bố hết brick tuyệt đối:

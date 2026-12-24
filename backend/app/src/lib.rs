@@ -18,7 +18,11 @@
 //! adapter bundle sổ thiết bị fake/in-memory khóa derivation legacy
 //! pending provenance + ghi begin/cancel/enroll/revoke/promote nguyên tử dưới CAS,
 //! sổ tham chiếu thao tác thiết bị append-only khử trùng lặp A-B-A, và
-//! genesis bind `plan_account_creation` (insert sổ thiết bị, trả remainder),
+//! genesis prepare/commit bind `plan_account_creation`,
+//! [`account_creation_endpoint`] — facade genesis fake hai
+//! store prepare/commit nguyên tử, chỉ `plan_account_creation`
+//! mint, một `public_code` generic
+//! `account.creation_not_available`, chưa HTTP/xác thực thật,
 //! [`device_registry_endpoint`] — endpoint layer fake sổ thiết bị
 //! bind tài khoản + thiết bị/phiên trình diện theo
 //! [`AuthenticatedScope`] đối chiếu sổ thiết bị + sổ phiên fake
@@ -44,6 +48,7 @@
 //! G1/production/AC nào.
 #![forbid(unsafe_code)]
 
+pub mod account_creation_endpoint;
 pub mod atomic_grant;
 pub mod auth_scope;
 pub mod caller_guard;
@@ -59,6 +64,9 @@ mod session_ledger_cross_tests;
 pub mod session_registry;
 pub mod vault_transfer_endpoint;
 
+pub use account_creation_endpoint::{
+    AccountCreationEndpoint, AccountCreationEndpointError, AccountCreationOutcome,
+};
 pub use atomic_grant::{
     AtomicGrantError, AtomicGrantLedger, ConsumedGrantRecord, ExpectedAtomicGrantBinding,
     ExpectedGrantUse, GrantConsumptionOutcome, GrantConsumptionReceipt, ServerExpectedGrantBinding,

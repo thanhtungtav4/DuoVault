@@ -44,8 +44,11 @@
 //!   `InvalidBundle`; đủ 8 trục chuỗi khôi phục/freshness dựng
 //!   `Promote` exact từ đầu sổ, reauth mật khẩu két/khóa khôi
 //!   phục, cấm bịa `None`.
-//! - [`DeviceRegistryBundleStore::create_genesis_registry`] là
-//!   đường genesis duy nhất của bề mặt production: nhận
+//! - Pha chuẩn bị genesis của store này (prepare/commit
+//!   `pub(crate)`, chỉ facade
+//!   [`crate::account_creation_endpoint`] gọi trong production;
+//!   seed một phía `create_genesis_registry` chỉ còn trong
+//!   build test) là đường genesis duy nhất phía bundle: nhận
 //!   [`AccountCreationRequest`] + hai khẳng định genesis theo giá
 //!   trị (cháy trên mọi đường, kể cả lỗi), tự gọi
 //!   [`plan_account_creation`] trong cùng critical section với
@@ -55,18 +58,20 @@
 //!   hoạch. Thứ tự cố định: lock → plan → kiểm effects exact
 //!   `[AuditEntryRecorded{1}, OperationRecorded{1}]` →
 //!   `AlreadySeeded` → `CapacityFull` → dựng bundle từ chính
-//!   aggregate sổ thiết bị trong bundle đã plan + self-check →
-//!   insert. Cấm pre-check tồn tại/capacity trước plan (oracle
+//!   aggregate sổ thiết bị trong bundle đã plan + self-check,
+//!   chưa insert (facade chuẩn bị phía kho dev xong mới insert
+//!   cả hai infallible, drop prepared là rollback sạch). Cấm
+//!   pre-check tồn tại/capacity trước plan (oracle
 //!   tồn tại tài khoản/capacity cho khẳng định rác). Đã có bundle
 //!   kể cả trùng exact mọi trục là `AlreadySeeded`, không
 //!   `AlreadyApplied`: store không lưu fingerprint nên không
 //!   phân loại exact-retry, thử lại exact thuộc caller tra sổ
 //!   khử trùng lặp trước khi gọi, trong phiên nghi thức genesis
-//!   đã xác thực. Thành công trả [`GenesisRegistryOutcome`]:
-//!   `generation = 1` + [`AccountCreationRemainder`] gồm bảy
-//!   aggregate còn lại và fingerprint (trường private, getter
-//!   tham chiếu, không bản sao sổ thiết bị đã insert, không
-//!   effects — đã tiêu thụ tại chỗ trong bundle). Mọi lỗi drop
+//!   đã xác thực. Pha chuẩn bị trả prepared + remainder tách
+//!   phần gồm bảy aggregate còn lại và fingerprint (facade
+//!   move `operation_ledger` vào kho dev, trả sáu aggregate +
+//!   fingerprint; không bản sao sổ thiết bị, không effects —
+//!   đã tiêu thụ tại chỗ trong bundle). Mọi lỗi drop
 //!   remainder/effects, không trả phần nào. Lỗi genesis bọc
 //!   [`GenesisRegistryError`], `public_code` generic duy nhất
 //!   `account.creation_not_available` mọi biến thể. `seed_bundle`
@@ -540,7 +545,34 @@ macro_rules! remainder_getters {
     )+};
 }
 
+/// Các phần remainder tách theo giá trị cho facade genesis:
+/// `operation_ledger` move vào kho dev, sáu aggregate còn lại +
+/// fingerprint trả caller. Chỉ trong crate.
+pub(crate) struct AccountCreationRemainderParts {
+    pub(crate) email_change: AccountEmailChange,
+    pub(crate) account_closure: AccountClosure,
+    pub(crate) vault_backup: AccountVaultBackup,
+    pub(crate) audit_log: AccountAuditLog,
+    pub(crate) quota_ledger: AccountQuotaLedger,
+    pub(crate) operation_ledger: AccountOperationLedger,
+    pub(crate) device_directive_ledger: DeviceDirectiveLedger,
+    pub(crate) fingerprint: AccountCreationFingerprint,
+}
+
 impl AccountCreationRemainder {
+    pub(crate) fn into_parts(self) -> AccountCreationRemainderParts {
+        AccountCreationRemainderParts {
+            email_change: self.email_change,
+            account_closure: self.account_closure,
+            vault_backup: self.vault_backup,
+            audit_log: self.audit_log,
+            quota_ledger: self.quota_ledger,
+            operation_ledger: self.operation_ledger,
+            device_directive_ledger: self.device_directive_ledger,
+            fingerprint: self.fingerprint,
+        }
+    }
+
     remainder_getters!(
         email_change: AccountEmailChange,
         account_closure: AccountClosure,
@@ -964,6 +996,33 @@ impl fmt::Debug for DeviceRegistryBundleStore {
     }
 }
 
+/// Genesis phía bundle đã chuẩn bị xong mọi kiểm fallible,
+/// guard khóa còn giữ, chưa insert: [`Self::commit`] là insert
+/// infallible duy nhất còn lại, drop là rollback sạch. Chỉ
+/// facade genesis giữ qua pha chuẩn bị phía kho dev (thứ tự
+/// khóa bundle → dev inner, không chạm sổ phiên/grant).
+pub(crate) struct PreparedGenesisRegistry<'a> {
+    bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
+    account_id: AccountId,
+    bundle: Option<DeviceRegistryBundle>,
+}
+
+impl PreparedGenesisRegistry<'_> {
+    /// Insert bundle đã chuẩn bị; trả `generation = 1`.
+    /// Infallible: mọi kiểm đã xong ở pha chuẩn bị và guard giữ
+    /// suốt nên không ai chen vào được.
+    pub(crate) fn commit(mut self) -> i64 {
+        self.bundles.insert(
+            self.account_id,
+            StoredDeviceRegistry {
+                bundle: self.bundle.take().expect("prepared bundle present"),
+                operation_refs: Vec::new(),
+            },
+        );
+        1
+    }
+}
+
 impl DeviceRegistryBundleStore {
     /// Dựng store với trần tường minh + sổ phiên dùng chung:
     /// `sessions` phải là clone của cùng handle inject vào kho
@@ -1153,25 +1212,30 @@ impl DeviceRegistryBundleStore {
         Ok(())
     }
 
-    /// Genesis đã bind kế hoạch (hợp đồng ở doc module): plan
-    /// trong cùng critical section với insert, thứ tự lock →
+    /// Pha chuẩn bị genesis đã bind kế hoạch (hợp đồng ở doc
+    /// module): plan trong cùng critical section, thứ tự lock →
     /// plan → effects exact → `AlreadySeeded` → `CapacityFull` →
     /// bundle từ aggregate sổ thiết bị của bundle đã plan +
-    /// self-check → insert. Yêu cầu + hai khẳng định cháy theo
-    /// giá trị trên mọi đường; mọi lỗi drop remainder/effects.
+    /// self-check, **chưa insert**. Guard khóa giữ trong
+    /// [`PreparedGenesisRegistry`]; drop prepared là rollback
+    /// sạch. Chỉ facade genesis
+    /// ([`crate::account_creation_endpoint`]) gọi trong
+    /// production; yêu cầu + hai khẳng định cháy theo giá trị
+    /// trên mọi đường, mọi lỗi drop remainder/effects.
     ///
     /// # Errors
     /// [`GenesisRegistryError::Plan`] khi kế hoạch từ chối,
     /// [`GenesisRegistryError::Bundle`] với `AlreadySeeded`,
     /// `CapacityFull`, `InvalidBundle` (effects lệch/self-check)
     /// hoặc `Poisoned`. Ra ngoài chỉ `public_code` generic.
-    pub fn create_genesis_registry(
+    pub(crate) fn prepare_genesis_registry(
         &self,
         request: AccountCreationRequest,
         otp: VerifiedAccountEmailOtpAssertion,
         vault: VerifiedVaultGenesisAssertion,
-    ) -> Result<GenesisRegistryOutcome, GenesisRegistryError> {
-        let mut bundles = self.lock()?;
+    ) -> Result<(PreparedGenesisRegistry<'_>, AccountCreationRemainderParts), GenesisRegistryError>
+    {
+        let bundles = self.lock()?;
         let bundle = plan_account_creation(request, otp, vault)?;
         if bundle.effects()
             != [
@@ -1192,15 +1256,44 @@ impl DeviceRegistryBundleStore {
         let now = parts.device_registry.created_at();
         let next = bundle_from_record(&parts.device_registry, None, false)?;
         self_check(&next, &parts.device_registry, now)?;
-        bundles.insert(
-            account_id,
-            StoredDeviceRegistry {
-                bundle: next,
-                operation_refs: Vec::new(),
+        Ok((
+            PreparedGenesisRegistry {
+                bundles,
+                account_id,
+                bundle: Some(next),
             },
-        );
+            AccountCreationRemainder {
+                email_change: parts.email_change,
+                account_closure: parts.account_closure,
+                vault_backup: parts.vault_backup,
+                audit_log: parts.audit_log,
+                quota_ledger: parts.quota_ledger,
+                operation_ledger: parts.operation_ledger,
+                device_directive_ledger: parts.device_directive_ledger,
+                fingerprint: parts.fingerprint,
+            }
+            .into_parts(),
+        ))
+    }
+
+    /// Seed genesis một phía cho fixture test trong crate: qua
+    /// đúng prepare/commit ở trên nhưng **không** tạo slot kho
+    /// dev — nửa vời có chủ đích của fixture, không phải đường
+    /// production (facade genesis là đường duy nhất ngoài crate).
+    ///
+    /// # Errors
+    /// Như [`Self::prepare_genesis_registry`].
+    #[cfg(test)]
+    pub(crate) fn create_genesis_registry(
+        &self,
+        request: AccountCreationRequest,
+        otp: VerifiedAccountEmailOtpAssertion,
+        vault: VerifiedVaultGenesisAssertion,
+    ) -> Result<GenesisRegistryOutcome, GenesisRegistryError> {
+        let (prepared, parts) = self.prepare_genesis_registry(request, otp, vault)?;
+        let generation = prepared.commit();
         Ok(GenesisRegistryOutcome {
-            generation: 1,
+            generation,
             remainder: AccountCreationRemainder {
                 email_change: parts.email_change,
                 account_closure: parts.account_closure,
