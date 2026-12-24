@@ -11,7 +11,7 @@
 //! này. Dữ liệu giả/in-memory một tiến trình, không phải
 //! bằng chứng G1/production/AC nào, không tick gate/nâng
 //! AC/khóa crypto/audit kind mới, và **không đóng residual**
-//! generation/cancel/consume-assertion (dưới).
+//! generation/cancel/reject/consume-assertion (dưới).
 //!
 //! # Phạm vi hẹp (hợp đồng, CTO-AUTH-01 bổ sung 24/12/2026)
 //!

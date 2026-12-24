@@ -5267,6 +5267,333 @@ mod tests {
     }
 
     #[test]
+    fn reject_fence_max_attacker_mint_accepted_vf_unconsumed_no_poison() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let generation = |space: SpaceId, verified: i64, now: i64| {
+            endpoint
+                .generation(
+                    &scope_at(&f, verified),
+                    bundle_for(space, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                    at(now),
+                )
+                .unwrap()
+        };
+
+        // Attacker mint sai: scope = chủ assertion (attacker)
+        // nhưng khác chủ ô nạn nhân, exact invite/recipient/
+        // attempt khớp lần thử Pending của nạn nhân. Ở fence
+        // MAX vẫn generic, không poison ô nạn nhân (kiểm chủ
+        // trước phân loại/checked_add); hạ fence rồi chính chủ
+        // từ chối thành công.
+        let attacker = recipient(&store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        store.set_invite_fence_for_test(f.space, u64::MAX);
+        assert_generic(
+            endpoint
+                .reject_join(
+                    &scope_at(&attacker, 0),
+                    reject_assertion(f.space, invite_id, attacker.owner, r.owner, attempt),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(generation(f.space, 0, 300), u64::MAX);
+        store.set_invite_fence_for_test(f.space, 2);
+        let recorded = endpoint
+            .reject_join(
+                &scope_at(&f, 0),
+                reject_assertion(f.space, invite_id, f.owner, r.owner, attempt),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(recorded.outcome(), RejectJoinOutcome::Recorded);
+        assert_eq!(recorded.generation(), 3);
+
+        // Fixture Accepted/VerificationFailed ở fence MAX:
+        // exact khớp nhưng kết cục đã ghi khác Rejected nên
+        // generic, không poison; hạ fence rồi exact-retry tiêu
+        // hao vẫn trả kết cục cũ.
+        for (outcome, recorder) in [
+            (JoinOutcome::Accepted, JoinOutcomeRecorder::Owner(f.owner)),
+            (JoinOutcome::VerificationFailed, JoinOutcomeRecorder::System),
+        ] {
+            let space = SpaceId::new();
+            insert_slot(&store, &f, space);
+            let (fixture_invite, fixture_attempt) = pending_join(&endpoint, &f, space, &r);
+            let mut aggregate = SpaceInviteSlot::new(space, f.owner);
+            aggregate
+                .issue_new(
+                    f.owner,
+                    fixture_invite,
+                    at(100),
+                    InviteDeadlineMode::FromJoin,
+                    invitable(),
+                    at(100),
+                )
+                .unwrap();
+            aggregate
+                .consume_current(
+                    r.owner,
+                    fixture_attempt,
+                    JoinEligibility::Eligible,
+                    invitable(),
+                    at(200),
+                )
+                .unwrap();
+            aggregate
+                .record_current_join_outcome(recorder, outcome)
+                .unwrap();
+            store.tamper_invite_slot_binding_with_for_test(space, |_, _| aggregate);
+            store.set_invite_fence_for_test(space, u64::MAX);
+            assert_generic(
+                endpoint
+                    .reject_join(
+                        &scope_at(&f, 0),
+                        reject_assertion(space, fixture_invite, f.owner, r.owner, fixture_attempt),
+                        at(300),
+                    )
+                    .unwrap_err(),
+            );
+            assert_eq!(generation(space, 0, 300), u64::MAX);
+            store.set_invite_fence_for_test(space, 2);
+            let consume_retry = endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion(space, fixture_invite, &r, fixture_attempt),
+                    at(300),
+                )
+                .unwrap();
+            assert_eq!(consume_retry.generation(), 2);
+            assert_eq!(consume_retry.outcome(), ConsumeOutcome::Retry { outcome });
+        }
+
+        // Chưa tiêu hao Active ở fence MAX: generic, không
+        // poison; hạ fence rồi tiêu hao + từ chối hợp lệ chạy.
+        let active_space = SpaceId::new();
+        insert_slot(&store, &f, active_space);
+        let issued_active = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    active_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                0,
+                at(100),
+            )
+            .unwrap();
+        let active_attempt = JoinAttemptId::new();
+        store.set_invite_fence_for_test(active_space, u64::MAX);
+        assert_generic(
+            endpoint
+                .reject_join(
+                    &scope_at(&f, 0),
+                    reject_assertion(
+                        active_space,
+                        issued_active.invite_id(),
+                        f.owner,
+                        r.owner,
+                        active_attempt,
+                    ),
+                    at(200),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(generation(active_space, 0, 200), u64::MAX);
+        store.set_invite_fence_for_test(active_space, 1);
+        let consumed_active = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(active_space, issued_active.invite_id(), &r, active_attempt),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(consumed_active.outcome(), ConsumeOutcome::Consumed);
+        let recorded_active = endpoint
+            .reject_join(
+                &scope_at(&f, 0),
+                reject_assertion(
+                    active_space,
+                    issued_active.invite_id(),
+                    f.owner,
+                    r.owner,
+                    active_attempt,
+                ),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(recorded_active.outcome(), RejectJoinOutcome::Recorded);
+
+        // Chưa tiêu hao Cancelled ở fence MAX: generic, không
+        // poison; hạ fence rồi phát hành lại + tiêu hao + từ
+        // chối hợp lệ chạy.
+        let cancelled_space = SpaceId::new();
+        insert_slot(&store, &f, cancelled_space);
+        let issued_cancelled = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    cancelled_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                0,
+                at(100),
+            )
+            .unwrap();
+        let cancelled = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(cancelled_space, issued_cancelled.invite_id(), f.owner),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(cancelled.outcome(), CancelOutcome::Cancelled);
+        store.set_invite_fence_for_test(cancelled_space, u64::MAX);
+        assert_generic(
+            endpoint
+                .reject_join(
+                    &scope_at(&f, 0),
+                    reject_assertion(
+                        cancelled_space,
+                        issued_cancelled.invite_id(),
+                        f.owner,
+                        r.owner,
+                        JoinAttemptId::new(),
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(generation(cancelled_space, 0, 300), u64::MAX);
+        store.set_invite_fence_for_test(cancelled_space, 2);
+        let reissued = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    cancelled_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                2,
+                at(300),
+            )
+            .unwrap();
+        let reissued_attempt = JoinAttemptId::new();
+        let _consumed_reissued = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(cancelled_space, reissued.invite_id(), &r, reissued_attempt),
+                at(400),
+            )
+            .unwrap();
+        let recorded_reissued = endpoint
+            .reject_join(
+                &scope_at(&f, 0),
+                reject_assertion(
+                    cancelled_space,
+                    reissued.invite_id(),
+                    f.owner,
+                    r.owner,
+                    reissued_attempt,
+                ),
+                at(500),
+            )
+            .unwrap();
+        assert_eq!(recorded_reissued.outcome(), RejectJoinOutcome::Recorded);
+
+        // Chưa tiêu hao Expired (đúng biên hết hạn) ở fence
+        // MAX: generic, không poison; hạ fence rồi phát hành
+        // lại + tiêu hao + từ chối hợp lệ chạy.
+        let expired_space = SpaceId::new();
+        insert_slot(&store, &f, expired_space);
+        let issued_expired = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    expired_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                0,
+                at(100),
+            )
+            .unwrap();
+        let expiry_offset = 100 + INVITE_TTL_SECS;
+        store.set_invite_fence_for_test(expired_space, u64::MAX);
+        assert_generic(
+            endpoint
+                .reject_join(
+                    &scope_at(&f, expiry_offset - 10),
+                    reject_assertion(
+                        expired_space,
+                        issued_expired.invite_id(),
+                        f.owner,
+                        r.owner,
+                        JoinAttemptId::new(),
+                    ),
+                    at(expiry_offset),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            generation(expired_space, expiry_offset - 10, expiry_offset),
+            u64::MAX
+        );
+        store.set_invite_fence_for_test(expired_space, 1);
+        let reissued_expired = endpoint
+            .issue_invite(
+                &scope_at(&f, expiry_offset - 10),
+                bundle_for(
+                    expired_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                1,
+                at(expiry_offset),
+            )
+            .unwrap();
+        let expired_attempt = JoinAttemptId::new();
+        let _consumed_expired = endpoint
+            .consume_invite(
+                &scope_at(&r, expiry_offset - 10),
+                assertion(
+                    expired_space,
+                    reissued_expired.invite_id(),
+                    &r,
+                    expired_attempt,
+                ),
+                at(expiry_offset + 100),
+            )
+            .unwrap();
+        let recorded_expired = endpoint
+            .reject_join(
+                &scope_at(&f, expiry_offset - 10),
+                reject_assertion(
+                    expired_space,
+                    reissued_expired.invite_id(),
+                    f.owner,
+                    r.owner,
+                    expired_attempt,
+                ),
+                at(expiry_offset + 200),
+            )
+            .unwrap();
+        assert_eq!(recorded_expired.outcome(), RejectJoinOutcome::Recorded);
+    }
+
+    #[test]
     fn reject_issue_quota_exhausted_ok_and_does_not_burn_quota() {
         // Từ chối không đốt quota: 1 phát hành + từ chối + 9
         // phát hành nữa = đủ 10 admission, lần 11 mới generic.

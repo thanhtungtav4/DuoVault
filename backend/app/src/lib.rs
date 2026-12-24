@@ -7,7 +7,7 @@
 //! suy từ scope, chống chiếm slot; kỷ luật mint call-site, chưa có xác
 //! thực thật), [`in_memory_dev_store`] — kho dev trong bộ nhớ cho đúng
 //! hai slot (sổ khử trùng lặp cấp tài khoản, genesis bootstrap
-//! miễn kiểm, và ô lời mời của space; phiên presenter kiểm ở tám
+//! miễn kiểm, và ô lời mời của space; phiên presenter kiểm ở chín
 //! thao tác trên [`session_registry::SessionLedger`] duy nhất
 //! dùng chung với bundle thiết bị),
 //! [`caller_guard`] — logic thuần canh tầng gọi cho lease/vé (residual

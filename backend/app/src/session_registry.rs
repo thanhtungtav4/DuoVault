@@ -24,7 +24,7 @@
 //!   vòng khóa với mọi thao tác còn lại (tối đa một store).
 //!   Guard sổ phiên ([`SessionLedgerGuard`], `pub(crate)`) được
 //!   giữ suốt critical section của mọi thao tác có kiểm phiên
-//!   (sáu thao tác bundle, `with_live_presenter_session`, tám
+//!   (sáu thao tác bundle, `with_live_presenter_session`, chín
 //!   thao tác kho dev) để thu hồi từ phía kia không chen giữa
 //!   kiểm phiên và domain/swap/closure. Hiệu ứng thu hồi phiên
 //!   theo thiết bị (revoke-device/cancel pending) chỉ áp lên sổ
@@ -107,7 +107,7 @@
 //!   facade login fake qua bundle + logout presenter fake
 //!   bind bộ ba, vẫn chưa auth/login/logout thật), chưa
 //!   persistence; mất khi restart. Session được kiểm ở sáu
-//!   thao tác sổ thiết bị, chín thao tác đơn pub + một composite chuyển két và tám thao
+//!   thao tác sổ thiết bị, chín thao tác đơn pub + một composite chuyển két và chín thao
 //!   tác kho dev (genesis bootstrap miễn kiểm qua facade fake
 //!   [`crate::account_creation_endpoint`], BLOCK expose HTTP
 //!   genesis khi chưa có luồng xác thực thật + rate-limit) —
