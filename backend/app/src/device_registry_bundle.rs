@@ -523,11 +523,11 @@ use duovault_domain::account_creation::{
 use duovault_domain::device_directive::DeviceDirectiveLedger;
 use duovault_domain::device_registry::{
     AccountDeviceRegistry, AccountDeviceRegistryRecord, DeviceEntry, DeviceLastOperation,
-    DeviceOperationFingerprint, DeviceRecordedOutcome, DeviceRegistryError, DeviceRegistryOutcome,
-    DeviceRegistryPolicy, DeviceRegistrySnapshot, DeviceStatus, EnrollmentEvidence,
-    EnrollmentMethod, ExpectedDeviceBinding, LegacyPendingProvenance, PendingDeviceBinding,
-    PendingDeviceEnrollment, PendingDeviceOutcome, PendingDeviceStatus, PrimaryTransferPath,
-    PromotionEvidence, VerifiedPendingDeviceCancellationAssertion,
+    DeviceOperationFingerprint, DeviceRecordedOutcome, DeviceRegistryEffect, DeviceRegistryError,
+    DeviceRegistryOutcome, DeviceRegistryPolicy, DeviceRegistrySnapshot, DeviceStatus,
+    EnrollmentEvidence, EnrollmentMethod, ExpectedDeviceBinding, LegacyPendingProvenance,
+    PendingDeviceBinding, PendingDeviceEnrollment, PendingDeviceOutcome, PendingDeviceStatus,
+    PrimaryTransferPath, PromotionEvidence, VerifiedPendingDeviceCancellationAssertion,
     VerifiedPendingDeviceRequestAssertion,
 };
 use duovault_domain::email_change::AccountEmailChange;
@@ -1244,7 +1244,7 @@ impl PreparedGenesisRegistry<'_> {
 /// ([`crate::vault_transfer_endpoint`]) giữ qua pha complete
 /// trên aggregate staged; đường promote đơn cũ là
 /// prepare + commit ngay. Trường private, không expose
-/// prepare/commit/post-trust ngoài crate.
+/// prepare/commit/commit_promoted/post-trust ngoài crate.
 pub(crate) struct PreparedPromotePrimary<'a> {
     bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
     // Guard sổ phiên giữ tới commit như genesis giữ guard
@@ -1287,6 +1287,35 @@ impl PreparedPromotePrimary<'_> {
     /// không observer nào thấy promote một phía. Gọi đúng một
     /// lần.
     pub(crate) fn commit(&mut self) -> DeviceRegistryOutcome {
+        self.swap_next();
+        self.outcome
+            .take()
+            .expect("prepared promote outcome present")
+    }
+
+    /// Như [`Self::commit`] cho composite chuyển két, nhưng
+    /// trích effects của `Promoted` **trước** swap: kiểm
+    /// `AlreadyApplied` ở composite + construction của
+    /// prepared làm nhánh `unreachable!` bất khả thi, và nếu
+    /// nó xảy ra thì panic trước mọi gán (cả hai aggregate
+    /// nguyên trạng), không còn điểm panic tường minh giữa
+    /// swap sổ thiết bị và gán aggregate staged ở composite.
+    /// Guard khóa vẫn giữ trong prepared sau swap như
+    /// [`Self::commit`]: composite gán aggregate chuyển két
+    /// xong mới drop. Chỉ gọi khi không `AlreadyApplied`,
+    /// đúng một lần.
+    pub(crate) fn commit_promoted(&mut self) -> Vec<DeviceRegistryEffect> {
+        let effects = match self.outcome.take() {
+            Some(DeviceRegistryOutcome::Promoted { effects }) => effects,
+            _ => unreachable!("prepared promote outcome checked Promoted"),
+        };
+        self.swap_next();
+        effects
+    }
+
+    /// Swap giá trị đã chuẩn bị vào slot đã tồn tại;
+    /// `AlreadyApplied` (`next` là `None`) không swap.
+    fn swap_next(&mut self) {
         if let Some(next) = self.next.take() {
             let slot = self
                 .bundles
@@ -1294,9 +1323,6 @@ impl PreparedPromotePrimary<'_> {
                 .expect("prepared promote slot present");
             *slot = next;
         }
-        self.outcome
-            .take()
-            .expect("prepared promote outcome present")
     }
 }
 

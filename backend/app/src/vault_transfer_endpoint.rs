@@ -342,9 +342,11 @@
 //!   đơn được, giữ token qua request ở đường đơn không bị
 //!   type chặn, gỡ endpoint đơn là follow-up riêng. Effects
 //!   thực thi đúng một lần, persistence hai aggregate và mint
-//!   scope là kỷ luật call-site; panic/OOM giữa hai gán ở
-//!   commit point + poison mutex là residual (fail-closed,
-//!   không heal partial); timing side-channel chưa xử lý.
+//!   scope là kỷ luật call-site; effects trích trước swap
+//!   nên không còn điểm panic tường minh giữa hai gán ở
+//!   commit point, panic bất khả thi trước commit point +
+//!   poison mutex là residual (fail-closed, không heal
+//!   partial); timing side-channel chưa xử lý.
 //!   Exact-retry composite không ack, partial thủ công không
 //!   heal: cả hai generic không đổi.
 //! - Ảnh chụp thẩm quyền fake là server-asserted; G1 thật suy
@@ -357,7 +359,7 @@ use std::fmt;
 
 use duovault_contracts::VAULT_TRANSFER_NOT_AVAILABLE;
 use duovault_domain::device_registry::{
-    DeviceRegistryEffect, DeviceRegistryOutcome, DeviceRegistrySnapshot, PromotionEvidence,
+    DeviceRegistryEffect, DeviceRegistrySnapshot, PromotionEvidence,
 };
 use duovault_domain::ids::{
     DeviceId, DeviceOperationId, VaultTransferId, VaultTransferOperationId,
@@ -1158,15 +1160,12 @@ impl<'a> VaultTransferEndpoint<'a> {
             _ => return Err(VaultTransferEndpointError),
         };
 
-        // (6) Commit infallible duy nhất: swap sổ thiết bị,
-        // gán aggregate staged, drop prepared (thả guard).
-        let promote_effects = match prepared.commit() {
-            DeviceRegistryOutcome::Promoted { effects } => effects,
-            // Bất khả thi theo construction của prepared +
-            // kiểm AlreadyApplied ở (4); panic ở đây thuộc
-            // residual panic giữa hai gán (doc module).
-            _ => unreachable!("prepared promote outcome checked Promoted"),
-        };
+        // (6) Commit infallible duy nhất: trích effects
+        // trước swap (unreachable bất khả thi nằm trước mọi
+        // gán), swap sổ thiết bị, gán aggregate staged kề
+        // ngay sau — không điểm panic tường minh giữa hai
+        // gán — rồi drop prepared (thả guard).
+        let promote_effects = prepared.commit_promoted();
         *transfer = staged;
         drop(prepared);
         Ok(EffectuatePromoteCompleteOutcome {
