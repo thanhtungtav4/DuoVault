@@ -72,46 +72,47 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
   (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
-  `d64bf0a` gồm `6dfd57c`+`9574eb6`+`7429ad1`+`d64bf0a` trên nền `88ce96a`
-  (trước commit đồng bộ docs plan 1.26 này, chưa tuyên bố Dot cross-review
-  `f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0` và mở rộng `6dfd57c`..`d64bf0a`;
+  `3c61281` gồm `0e6cef4`+`3dde976`+`f6bb232`+`6726895`+`42f62af`+`3c61281`
+  trên nền docs 1.26 `bca95da` (code nền `d64bf0a`; trước commit đồng bộ docs
+  plan 1.27 này, chưa tuyên bố Dot cross-review `f507ecc`..`0984a15`,
+  `ccda72e`..`f0d6fe0`, `6dfd57c`..`d64bf0a` và mở rộng `0e6cef4`..`3c61281`;
   không tuyên bố CI xanh không bằng chứng), AC 25/24/20/0, gates 5/52 không
   tick thêm; PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19 fixture merge
   `4c7c2a5`; [bằng chứng](../docs/verification/pg17-disposable-apply.md));
-  schema `0025–0032` đã push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy lại
-  + cross-review, finding Dot chưa đóng. Finding Dot đã sửa phía code/checker,
-  chưa đóng tới khi Dot chạy lại PG17 thật + cross-review: preflight
-  `0025–0027` derivation (`99beda7`+`50ab084`, bổ sung conkey first-reference +
-  simple CASE searched theo quan sát PG17 thật `c170fc2` — sửa theo quan sát
-  không phải đã áp/proven), BLOCK `0024` COMMIT genesis→slice `0029`,
-  account-lock validator→`0030`, fixture publication admin disposable
-  (`afb125d`/`489836b`), legacy pending provenance domain `45af141` (không
-  slice SQL), recovery-revoke→`0031`, trục thao tác cuối + begin đầu
-  tiên→`0032` (`567844a`…`f9c4d69`, checker 6427/2642 đo lại 24/12/2026).
-  Schema `0020–0032` append-after-grants, registry 36 mã công khai.
-  Adapter/endpoint fake/in-memory: grant/evidence/token bind phiên presenter
-  fail-closed generic (`cfd1521`, `02a9c63`, `aa10d9e`, `e0b6b80`, `155bbe4`),
-  endpoint chuyển két chín thao tác đơn `pub` presenter một `public_code`
-  generic (`970eef8`…`c4ce8a7`, effectuate `c33a2f4`/`814a942`) + một composite
-  `effectuate_promote_complete` presenter generic (`de5dede`, thu hẹp token
-  `409caff`/`de1412f`/`a488653`, visibility domain/bundle
+  schema `0025–0032` đã push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy
+  lại + cross-review, finding Dot chưa đóng. Finding Dot đã sửa phía
+  code/checker, chưa đóng tới khi Dot chạy lại PG17 thật + cross-review:
+  preflight `0025–0027` derivation (`99beda7`+`50ab084`, bổ sung conkey
+  first-reference + simple CASE searched theo quan sát PG17 thật `c170fc2` —
+  sửa theo quan sát không phải đã áp/proven), BLOCK `0024` COMMIT
+  genesis→slice `0029`, account-lock validator→`0030`, fixture publication
+  admin disposable (`afb125d`/`489836b`), legacy pending provenance domain
+  `45af141` (không slice SQL), recovery-revoke→`0031`, trục thao tác cuối +
+  begin đầu tiên→`0032` (`567844a`…`f9c4d69`, checker 6427/2642 đo lại
+  24/12/2026). Schema `0020–0032` append-after-grants, registry 36 mã công
+  khai. Adapter/endpoint fake/in-memory: grant/evidence/token bind phiên
+  presenter fail-closed generic (`cfd1521`, `02a9c63`, `aa10d9e`, `e0b6b80`,
+  `155bbe4`), endpoint chuyển két chín thao tác đơn `pub` presenter một
+  `public_code` generic (`970eef8`…`c4ce8a7`, effectuate `c33a2f4`/`814a942`)
+  + một composite `effectuate_promote_complete` presenter generic (`de5dede`,
+  thu hẹp token `409caff`/`de1412f`/`a488653`, visibility domain/bundle
   `767c931`/`cfbe0db`/`e9b6637`, đồng bộ plan 1.22) — composite là đường token
   direct duy nhất trong phạm vi hai bề mặt endpoint `pub` (chuyển két + sổ
   thiết bị) + bundle `pub(crate)` app + bề mặt `pub` domain (đơn
-  effectuate/complete/promote-token đều nội bộ): qualifier ngay tại claim này —
-  đây là least-privilege/API discipline, không phải ranh giới chống code độc,
-  không tuyên bố token bị chặn tuyệt đối/không còn đường nào khác/an toàn chống
-  code độc; composite domain `pub` với caller có aggregate + snapshot/binding
-  tự khai vẫn promote được, visibility `rehydrate`/`from_storage`
-  (`f507ecc`+`66830c5`+`35f55c2`): mẫu số 49 chỉ đếm hàm mang tên
-  `rehydrate`/`from_storage` (gồm `rehydrate_with_legacy_provenance`) ở
-  domain/app, 43/49 đã thu `pub(crate)` kèm tripwire `compile_fail` từng hàm +
-  disclaimer blindness ở doc module tương ứng (tripwire chỉ pin đúng
-  tên/arity/receiver đã xét, không phân biệt vắng
-  mặt/private/`pub(crate)`/`cfg(test)`, không chặn rename/arity/`From`/wrapper
-  khác, không chứng minh không còn đường forge khác; mức thu hẹp dựa visibility
-  + review + grep inventory); 6 hàm `pub` còn lại trong mẫu số gồm
-  `AccountDeviceRegistryRecord::from_storage`,
+  effectuate/complete/promote-token đều nội bộ): qualifier ngay tại claim này
+  — đây là least-privilege/API discipline, không phải ranh giới chống code
+  độc, không tuyên bố token bị chặn tuyệt đối/không còn đường nào khác/an toàn
+  chống code độc; composite domain `pub` với caller có aggregate +
+  snapshot/binding tự khai vẫn promote được, visibility
+  `rehydrate`/`from_storage` (`f507ecc`+`66830c5`+`35f55c2`): mẫu số 49 chỉ
+  đếm hàm mang tên `rehydrate`/`from_storage` (gồm
+  `rehydrate_with_legacy_provenance`) ở domain/app, 43/49 đã thu `pub(crate)`
+  kèm tripwire `compile_fail` từng hàm + disclaimer blindness ở doc module
+  tương ứng (tripwire chỉ pin đúng tên/arity/receiver đã xét, không phân biệt
+  vắng mặt/private/`pub(crate)`/`cfg(test)`, không chặn
+  rename/arity/`From`/wrapper khác, không chứng minh không còn đường forge
+  khác; mức thu hẹp dựa visibility + review + grep inventory); 6 hàm `pub` còn
+  lại trong mẫu số gồm `AccountDeviceRegistryRecord::from_storage`,
   `AccountDeviceRegistry::rehydrate`,
   `AccountDeviceRegistry::rehydrate_with_legacy_provenance` (caller bundle app
   sổ thiết bị ngoài crate), `AccountOperationLedger::rehydrate` (caller
@@ -119,83 +120,119 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   và `VaultTransferRecord::from_storage` (ngoại lệ grandfather tường minh duy
   nhất, giữ `pub` vì fixture app dựng record, không phải tiền lệ mở `pub` vì
   tiện test/fixture); residual `pub` thứ 7 ngoài mẫu số 49
-  `SpaceInviteSlot::from_record` ĐÃ ĐÓNG (`2b65695`: thu xuống `pub(crate)` kèm
-  tripwire `compile_fail` + disclaimer blindness như trên, mẫu số 43/49 không
-  đổi, không cộng vào mẫu số) — kho dev phía app giữ trực tiếp aggregate
+  `SpaceInviteSlot::from_record` ĐÃ ĐÓNG (`2b65695`: thu xuống `pub(crate)`
+  kèm tripwire `compile_fail` + disclaimer blindness như trên, mẫu số 43/49
+  không đổi, không cộng vào mẫu số) — kho dev phía app giữ trực tiếp aggregate
   `SpaceInviteSlot` thay bản ghi lời mời nên không còn caller ngoài crate, và
   kho dev không còn exercise record round-trip/corrupt-record poison của lời
   mời; `InviteRecord` cả 6 field + `Invite::to_record` nay cũng đã thu
   `pub(crate)` (`ccda72e`) cùng cặp
   `Invite::rehydrate`/`SpaceInviteSlot::from_record`, kèm tripwire
-  `compile_fail` + disclaimer blindness như trên, ngoài mẫu số inventory 49 nên
-  mẫu số 43/49 không đổi, không cộng vào mẫu số; kèm ngay residual
-  least-privilege còn lại, không claim đóng mọi đường forge: chỉ còn đường phát
-  hành tươi vẫn `pub` (`SpaceInviteSlot::new`/`issue_new`/`replace`,
+  `compile_fail` + disclaimer blindness như trên, ngoài mẫu số inventory 49
+  nên mẫu số 43/49 không đổi, không cộng vào mẫu số; kèm ngay residual
+  least-privilege còn lại, không claim đóng mọi đường forge: chỉ còn đường
+  phát hành tươi vẫn `pub` (`SpaceInviteSlot::new`/`issue_new`/`replace`,
   `Invite::issue`); wiring persistence thật bắt buộc reintroduce rehydrate
   validation + poison và quyết lại visibility của cả bộ bốn
   `InviteRecord`/`Invite::to_record`/`Invite::rehydrate`/`SpaceInviteSlot::from_record`
-  trong phần riêng — BLOCK mở lại `pub` bất kỳ thành viên nào của bộ bốn chỉ để
-  nối DB hay tiện fixture, re-widen theo protocol dưới (caller hợp lệ ngoài
+  trong phần riêng — BLOCK mở lại `pub` bất kỳ thành viên nào của bộ bốn chỉ
+  để nối DB hay tiện fixture, re-widen theo protocol dưới (caller hợp lệ ngoài
   crate, ghi rõ caller/lý do, gỡ/điều chỉnh tripwire tương ứng cùng thay đổi,
   giữ bộ bốn cùng mức, cross-review lại); `issue_new` (`b8008c3`+`0984a15`) từ
   chối lời mời vừa dựng đã hết hiệu lực tại `now` bằng `InviteNotActive` (biên
   `expires_at == now` cũng reject, không giết lời mời hiện tại, fence kho dev
   không tăng; precedence: `NotYetValid` khi `created_at > now` thắng
-  `InviteNotActive`), residual: `Invite::issue` vẫn dựng được object chết ngoài
-  ô (không cài lại được vào ô qua `replace` khi đã hết hiệu lực tại `now`),
-  `now`/context ở đường domain-direct vẫn caller-supplied, endpoint fake lời
-  mời cấp server-time/context qua bundle server-resolved nhưng mint
+  `InviteNotActive`), residual: `Invite::issue` vẫn dựng được object chết
+  ngoài ô (không cài lại được vào ô qua `replace` khi đã hết hiệu lực tại
+  `now`), `now`/context ở đường domain-direct vẫn caller-supplied, endpoint
+  fake lời mời cấp server-time/context qua bundle server-resolved nhưng mint
   bundle/`server_now` là kỷ luật call-site nên không claim đã đóng residual
-  `now`/context; endpoint lời mời fake/in-memory một tiến trình đúng bốn thao
-  tác `generation`/`issue_invite`/`consume_invite`/`cancel_invite`
-  (`93991a3`+`66a8736`+`2a099f4`+`d883bcb`+`1f73afc`+`f0d6fe0`; chưa nối
-  binary/router/HTTP, không phải bằng chứng G1/production/AC, không tick
-  gate/nâng AC/khóa crypto): generation/issue dùng bundle server-resolved tiêu
-  hao theo giá trị trên mọi đường, cổng cố định `require_fresh` → chủ trong
-  bundle = scope → (riêng `issue_invite`: admission rate-limit đúng một lần,
-  chi tiết đoạn rate-limit lời mời trong khối này) → đúng một lần gọi kho; một
-  `server_now` duy nhất, phát hành `created_at = now = server_now`, endpoint
-  mint `InviteId` sau cổng fresh/chủ và admission rate-limit ngay trước lần gọi
-  kho duy nhất, `expected_generation` là token CAS caller trình không phải
-  authority, cấm auto-retry/tự refresh khi CAS lệch, lời mời cũ còn hiệu lực tự
-  supersede, không khóa idempotency (mất phản hồi thử lại mint ID mới,
-  supersede lời mời lần trước, fence +1); kho dev đúng 5 method ô lời mời
-  `pub(crate)`
-  (`insert_invite_slot`/`invite_slot_generation`/`issue_invite`/`consume_invite_bound`/`cancel_invite_bound`),
-  wrapper CAS `consume_invite` của kho chỉ còn `cfg(test)`, insert nội bộ chưa
-  có endpoint, consume/cancel production duy nhất là bound exact invite qua
-  endpoint, không cancel-current trần; consume dùng assertion server-resolved
-  bind space/lời mời exact/người nhận/attempt/eligibility/context tiêu hao theo
-  giá trị, recipient = scope trước kho, không `expected_generation`, assertion
-  của lời mời đã supersede là generic không poison không ăn lời mời mới, fence
-  chỉ tăng khi `Consumed`, `Retry` exact cùng tài khoản + cùng attempt giữ
-  fence, `Ok`/`Retry` không đồng nghĩa đã là thành viên, chỉ `JoinLimitReached`
-  được phân biệt (`invite.join_limit_reached`) còn lại generic `invite.invalid`
-  kể cả chạm trần kèm nguyên nhân đứng trước và biên fence `u64::MAX` (exact
-  khớp ở MAX: poison + generic, không `Retry`/không phân biệt trần; exact lệch
-  ở MAX: generic không poison); cancel dùng assertion bind space/lời mời
-  exact/chủ tiêu hao theo giá trị, chủ = scope trước kho, supersede generic
-  không hủy lời mời mới, fence chỉ tăng khi `Cancelled`, retry exact
+  `now`/context; endpoint lời mời fake/in-memory một tiến trình/Mutex, mất khi
+  restart, chưa binary/router/HTTP/DTO/auth/hash/token thật, không bằng chứng
+  G1/production/AC, không tick gate/nâng AC/khóa crypto, đúng sáu thao tác
+  `generation`/`issue_invite`/`consume_invite`/`cancel_invite`/`reject_join`/`complete_join`
+  (`93991a3`+`66a8736`+`2a099f4`+`d883bcb`+`1f73afc`+`f0d6fe0` + reject
+  `0e6cef4`+`3dde976`+`f6bb232` + complete `6726895`+`42f62af`+`3c61281`):
+  generation/issue dùng bundle server-resolved tiêu hao theo giá trị trên mọi
+  đường, cổng cố định `require_fresh` → chủ trong bundle = scope → (riêng
+  `issue_invite`: admission rate-limit đúng một lần, chi tiết đoạn rate-limit
+  lời mời trong khối này) → đúng một lần gọi kho; một `server_now` duy nhất,
+  phát hành `created_at = now = server_now`, endpoint mint `InviteId` sau cổng
+  fresh/chủ và admission rate-limit ngay trước lần gọi kho duy nhất,
+  `expected_generation` là token CAS caller trình không phải authority, cấm
+  auto-retry/tự refresh khi CAS lệch, lời mời cũ còn hiệu lực tự supersede,
+  không khóa idempotency (mất phản hồi thử lại mint ID mới, supersede lời mời
+  lần trước, fence +1); kho dev đúng 7 method slot space `pub(crate)`
+  (`insert_space_slot`/`invite_slot_generation`/`issue_invite`/`consume_invite_bound`/`cancel_invite_bound`/`reject_join_bound`/`complete_join_bound`),
+  wrapper CAS `consume_invite` của kho chỉ còn `cfg(test)`,
+  `insert_space_slot` `pub(crate)` là seed genesis fake trong store, phân biệt
+  rõ, chưa có endpoint insert, consume/cancel/reject/complete production duy
+  nhất là bound exact invite qua endpoint, không cancel-current trần; consume
+  dùng assertion server-resolved bind space/lời mời exact/người
+  nhận/attempt/eligibility/context tiêu hao theo giá trị, recipient = scope
+  trước kho, không `expected_generation`, assertion của lời mời đã supersede
+  là generic không poison không ăn lời mời mới, fence chỉ tăng khi `Consumed`,
+  `Retry` exact cùng tài khoản + cùng attempt giữ fence, `Ok`/`Retry` không
+  đồng nghĩa đã là thành viên, chỉ `JoinLimitReached` được phân biệt
+  (`invite.join_limit_reached`) còn lại generic `invite.invalid` kể cả chạm
+  trần kèm nguyên nhân đứng trước và biên fence `u64::MAX` (exact khớp ở MAX:
+  poison + generic, không `Retry`/không phân biệt trần; exact lệch ở MAX:
+  generic không poison); cancel dùng assertion bind space/lời mời exact/chủ
+  tiêu hao theo giá trị, chủ = scope trước kho, supersede generic không hủy
+  lời mời mới, fence chỉ tăng khi `Cancelled`, retry exact
   `AlreadyCancelled`/`AlreadyConsumed`/`AlreadyExpired` giữ fence, `Ok` không
   đồng nghĩa đã hủy (caller bắt buộc match kết cục), biên MAX như consume;
-  rate-limit phát hành lời mời fake (`6dfd57c`+`9574eb6`) chỉ gác
-  `issue_invite` đúng một trục account-chủ ≤10/giờ, cửa sổ trượt nửa mở
-  `(now−3_600, now]`, hằng riêng
+  `reject_join` op thứ năm (fake/in-memory một tiến trình/Mutex, mất khi
+  restart, chưa binary/router/HTTP/DTO/auth/hash/token thật, không bằng chứng
+  G1/production/AC): chỉ chủ ghi `Rejected` qua assertion server-named tiêu
+  hao mọi đường bind exact space+invite+owner+recipient+attempt,
+  `require_fresh` → owner = scope → đúng một lần gọi kho hard-code
+  `Owner`+`Rejected`, fence +1 chỉ khi `Recorded`, exact-retry
+  `AlreadyRejected` fence nguyên, mọi
+  lệch/`Accepted`/`VerificationFailed`/chưa consume gộp generic duy nhất
+  `invite.invalid` fence nguyên, không `expected_generation`, không
+  rate-limit/không đốt quota issue, không đòi thiết bị chính; residual reject:
+  mint assertion kỷ luật call-site, pending bị reissue supersede mất đường
+  reject, không audit/notification; `complete_join` op thứ sáu (fake/in-memory
+  một tiến trình/Mutex, mất khi restart, chưa
+  binary/router/HTTP/DTO/auth/hash/token thật, không bằng chứng
+  G1/production/AC): composite một khóa trên space-bundle hợp nhất
+  (lifecycle/membership/config/ô lời mời/mốc tham gia cấu hình, một fence
+  chung; 5 op cũ retarget bundle, hành vi/fence/lỗi giữ nguyên), assertion
+  tiêu hao mọi đường bind exact
+  space/invite/owner/candidate/attempt/alias/candidate_state/snapshot/lifecycle_op/fingerprint
+  kèm key assertion tươi, eligibility đếm current member trong khóa theo trần
+  free, chạm trần vẫn generic `invite.invalid` không phân biệt cho chủ, 4
+  effects đúng thứ tự
+  `RecordInviteAccepted`/`ApplyLifecycleMemberJoined`/`ConsumeJoinedSpaceSlot`/`AssignWatermarkAlias`,
+  `Accepted` ghi duy nhất trong composite bởi chủ, exact-retry `AlreadyJoined`
+  không đổi gì kể cả fence `u64::MAX`, không rate-limit; residual complete:
+  mint snapshot/candidate-state/key/alias/fingerprint kỷ luật call-site, không
+  đối chiếu device `Revoked`/primary, audit/notify chỉ kiểm hình không thực
+  thi, suất trần free đếm hiện tại, bundle poison chặn join mới toàn cục (scan
+  fail-closed), config expiry đã qua chưa observe vẫn join được,
+  alias/lifecycle-op uniqueness toàn lịch sử dựa resolver, exact-retry ack hẹp
+  (policy tiến/đổi device mất ack); composite fake không phải composite G1,
+  Composite thật G1 chưa có; rate-limit phát hành lời mời fake
+  (`6dfd57c`+`9574eb6`) chỉ gác `issue_invite` đúng một trục account-chủ
+  ≤10/giờ, cửa sổ trượt nửa mở `(now−3_600, now]`, hằng riêng
   `INVITE_ISSUE_MAX_PER_ACCOUNT_PER_HOUR`/`INVITE_ISSUE_WINDOW_SECS` không
-  alias: thứ tự `require_fresh` → chủ trong bundle = scope → admission đúng một
-  lần (khóa suy trong endpoint từ scope, caller không trình khóa/digest) → mint
-  `InviteId` → đúng một lần gọi kho; stale/bundle lệch không đốt quota, tiêu
-  hao không hoàn kể cả store từ chối, thành công không reset, chối không ghi
-  mốc/không kéo dài, không bypass exact-retry, cấm retry mù, lỗi chạm trần gộp
-  generic `invite.invalid` duy nhất không mã/variant/`retry_after` riêng;
-  `generation`/`cancel_invite`/`consume_invite` ở endpoint cố ý không gác vì ba
-  lý do riêng — `generation` là bước đọc fence CAS bắt buộc không hiệu ứng, gác
+  alias: thứ tự `require_fresh` → chủ trong bundle = scope → admission đúng
+  một lần (khóa suy trong endpoint từ scope, caller không trình khóa/digest) →
+  mint `InviteId` → đúng một lần gọi kho; stale/bundle lệch không đốt quota,
+  tiêu hao không hoàn kể cả store từ chối, thành công không reset, chối không
+  ghi mốc/không kéo dài, không bypass exact-retry, cấm retry mù, lỗi chạm trần
+  gộp generic `invite.invalid` duy nhất không mã/variant/`retry_after` riêng;
+  `generation`/`cancel_invite`/`consume_invite`/`reject_join`/`complete_join`
+  ở endpoint cố ý không gác (reject/complete bind exact assertion đã mint,
+  không rate-limit như đoạn hai op trên; ba op đầu vì ba lý do riêng —
+  `generation` là bước đọc fence CAS bắt buộc không hiệu ứng, gác
   `cancel_invite` sẽ khóa đường thu hồi fail-safe khi quota cạn, còn
   `consume_invite` bind exact assertion đã mint nên gác theo người nhận không
-  chặn đoán mã/link mà chỉ khóa exact-retry hợp lệ — nên cấm viết rate-limit
+  chặn đoán mã/link mà chỉ khóa exact-retry hợp lệ) — nên cấm viết rate-limit
   lời mời đã đóng/đầy đủ; component pre-resolver `invite_consume_rate_limiter`
-  (`7429ad1`+`d64bf0a`) CHƯA nối dây — qualifier chưa-nối-dây này đứng ngay tại
-  claim: chưa consumer resolver/endpoint/HTTP nào gọi nó, chỉ là component
+  (`7429ad1`+`d64bf0a`) CHƯA nối dây — qualifier chưa-nối-dây này đứng ngay
+  tại claim: chưa consumer resolver/endpoint/HTTP nào gọi nó, chỉ là component
   fake/in-memory một tiến trình chờ resolver tương lai gác trình mã/link trước
   lookup/hash-compare/mint assertion; hai trục digest mờ thiết bị ≤10/giờ + IP
   ≤30/giờ, cửa sổ trượt nửa mở `(now−3_600, now]`, hằng riêng
@@ -203,41 +240,45 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   không alias, không trần ngày; outcome-blind (known/unknown/đã consumed/hết
   hạn/`JoinLimitReached` tiêu như nhau), exact-retry đếm mỗi lần trình, thành
   công không reset, chối không ghi mốc/không kéo dài, lỗi generic
-  `invite.invalid` ≠ `invite.join_limit_reached` (chỉ phân biệt sau admission +
-  mã đúng + bind exact); đây là trần nguồn chống lạm dụng, không phải ngân sách
-  đoán theo lời mời — mã ngắn entropy thấp phải chốt lại entropy/ngân sách đoán
-  theo đích trước nối dây/mở HTTP; residual rate-limit còn nguyên: spam
-  `generation`/`cancel_invite`, tiêu hao qua assertion đã mint, Sybil/xoay
-  IP-thiết bị nhân trần, NAT/CGNAT dùng chung trần IP, phiên chết/bị chiếm đốt
-  quota account-chủ của chính mình, nhỏ giọt bền vững không trần ngày, timing
-  oracle; cả hai limiter fake/in-memory một tiến trình, restart mất đếm, đa
-  instance chia quota, persistence/sizing là việc G1, không phải bằng chứng
-  G1/production/AC; mọi lỗi phía chủ gộp generic `invite.invalid` duy nhất,
-  `InviteId` không phải secret/mã mời, cấm trả/log/serialize ra client; BLOCK
-  endpoint `replace` nhận `Invite` dựng sẵn (`issue_invite` đã supersede đúng
-  nghĩa sản phẩm; domain `replace` `pub` vẫn là residual phát hành tươi ở trên,
-  phân biệt rõ), BLOCK insert endpoint, ghi kết cục tham gia (record outcome),
-  HTTP/router/DTO, mã/link/token mời thật, hash mã mời; rate-limit lời mời mới
-  gác một phần ở tầng fake (phát hành một trục account-chủ + component trình
-  mã/link chưa nối dây, chi tiết đoạn rate-limit lời mời trong khối này) nên
-  không tuyên bố rate-limit lời mời đã đóng/đầy đủ — dò fence
-  (`generation`)/hủy spam (`cancel_invite`)/tiêu hao qua assertion đã mint vẫn
-  chưa hàng rào tần suất, BLOCK expose HTTP bốn thao tác nguyên tới khi có xác
-  thực thật + DTO + mã/link/token thật kèm hash + resolver nối component
-  rate-limit trình mã/link trước lookup/hash-compare/mint assertion; mint
-  scope/bundle/assertion là kỷ luật call-site (constructor `pub`, crate phụ
-  thuộc cũng mint được), endpoint không chứng minh xác thực thật/resolve đúng,
-  `server_now` cũng kỷ luật call-site; oracle còn lại: bundle mint sai đọc được
-  fence ô người khác ở `generation`, assertion consume mint sai tiêu hao được
-  lời mời người khác, cancel (khi scope trung thực) không residual tương tự vì
-  domain từ chối actor không phải chủ ô; resolver tương lai bắt buộc nối
-  component rate-limit trình mã/link (chưa nối dây, chi tiết đoạn rate-limit
-  lời mời trong khối này) trước lookup/hash-compare/mint assertion và so hash
-  constant-time, eligibility/context snapshot có thể stale nên phải đọc + tiêu
-  hao cùng giao dịch thật, `attempt` ổn định theo join intent và resolve được
-  cả lời mời đã consumed cho exact-retry; thiết bị `Revoked` mà phiên còn sống
-  vẫn qua bốn thao tác (kho không đối chiếu sổ thiết bị), timing quét phiên
-  tuyến tính chưa xử lý, mất dữ liệu khi restart; relay admission (`ab2be75`):
+  `invite.invalid` ≠ `invite.join_limit_reached` (chỉ phân biệt sau admission
+  + mã đúng + bind exact); đây là trần nguồn chống lạm dụng, không phải ngân
+  sách đoán theo lời mời — mã ngắn entropy thấp phải chốt lại entropy/ngân
+  sách đoán theo đích trước nối dây/mở HTTP; residual rate-limit còn nguyên:
+  spam `generation`/`cancel_invite`, tiêu hao qua assertion đã mint,
+  Sybil/xoay IP-thiết bị nhân trần, NAT/CGNAT dùng chung trần IP, phiên
+  chết/bị chiếm đốt quota account-chủ của chính mình, nhỏ giọt bền vững không
+  trần ngày, timing oracle; cả hai limiter fake/in-memory một tiến trình,
+  restart mất đếm, đa instance chia quota, persistence/sizing là việc G1,
+  không phải bằng chứng G1/production/AC; mọi lỗi phía chủ gộp generic
+  `invite.invalid` duy nhất, `InviteId` không phải secret/mã mời, cấm
+  trả/log/serialize ra client; BLOCK còn lại thu hẹp đúng: `Accepted` trần,
+  `VerificationFailed`, `System`, `Pending`, record tổng quát (tham số
+  `JoinOutcome`/`JoinOutcomeRecorder`), endpoint `replace` nhận `Invite` dựng
+  sẵn (`issue_invite` đã supersede đúng nghĩa sản phẩm; domain `replace` `pub`
+  vẫn là residual phát hành tươi ở trên, phân biệt rõ), insert endpoint,
+  HTTP/router/DTO, mã/link/token mời thật, hash mã mời; `insert_space_slot`
+  `pub(crate)` là seed genesis fake trong store, phân biệt rõ với insert
+  endpoint còn BLOCK; rate-limit lời mời mới gác một phần ở tầng fake (phát
+  hành một trục account-chủ + component trình mã/link chưa nối dây, chi tiết
+  đoạn rate-limit lời mời trong khối này) nên không tuyên bố rate-limit lời
+  mời đã đóng/đầy đủ — dò fence (`generation`)/hủy spam (`cancel_invite`)/tiêu
+  hao qua assertion đã mint/`reject_join`/`complete_join` vẫn chưa hàng rào
+  tần suất, BLOCK expose HTTP sáu thao tác nguyên tới auth thật + DTO +
+  mã/link/token thật + hash + resolver nối consume limiter trước
+  lookup/hash-compare/mint assertion; mint scope/bundle/assertion là kỷ luật
+  call-site (constructor `pub`, crate phụ thuộc cũng mint được), endpoint
+  không chứng minh xác thực thật/resolve đúng, `server_now` cũng kỷ luật
+  call-site; oracle còn lại: bundle mint sai đọc được fence ô người khác ở
+  `generation`, assertion consume mint sai tiêu hao được lời mời người khác,
+  cancel (khi scope trung thực) không residual tương tự vì domain từ chối
+  actor không phải chủ ô; resolver tương lai bắt buộc nối component rate-limit
+  trình mã/link (chưa nối dây, chi tiết đoạn rate-limit lời mời trong khối
+  này) trước lookup/hash-compare/mint assertion và so hash constant-time,
+  eligibility/context snapshot có thể stale nên phải đọc + tiêu hao cùng giao
+  dịch thật, `attempt` ổn định theo join intent và resolve được cả lời mời đã
+  consumed cho exact-retry; thiết bị `Revoked` mà phiên còn sống vẫn qua sáu
+  thao tác (kho không đối chiếu sổ thiết bị), timing quét phiên tuyến tính
+  chưa xử lý, mất dữ liệu khi restart; relay admission (`ab2be75`):
   `RelayAdmissionLedger::rehydrate`/`SessionByteMeter::rehydrate` đã thu
   `pub(crate)` kèm tripwire + disclaimer blindness, ngoài mẫu số 49 domain/app
   (không đổi 43/49), nhưng field bản ghi/`Expected*Binding` cùng `new`/`admit`
@@ -247,73 +288,74 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   gọi (sổ bền hóa/đồng bộ nhất quán, `new` chỉ genesis lần đầu), module thuần
   không tự chặn, binary relay là crate riêng cũng không gọi được `pub(crate)`;
   re-widen protocol: chỉ mở lại `pub` khi adapter wiring thật có caller hợp lệ
-  ngoài crate, ghi rõ caller/lý do ở residual, gỡ/điều chỉnh tripwire tương ứng
-  trong cùng thay đổi, giữ cặp record/aggregate cùng mức và review lại, không
-  mở vì tiện test/fixture (grandfather trên là ngoại lệ duy nhất đã ghi);
-  assertion constructor vẫn `pub` forge được `Completed` record tự khai cùng 6
-  hàm `pub` ở trên (`from_record` cùng `InviteRecord`/`Invite::to_record` đã
-  thu `pub(crate)`, không còn trong danh sách forge ngoài crate) (G1 không nhận
-  record/expected từ request), không claim đóng mọi đường forge/không còn đường
-  `rehydrate` ngoài crate/inventory đầy đủ/an toàn chống code độc, kiểu
-  token/`PromoteReady` `pub` nameable chỉ không construct/obtain/nộp được ngoài
-  domain, `initiate_promotion` vẫn `pub`; domain-direct: `PromotionEvidence`
-  `pub` hai đường `BackupRestore`/`ExactRetry`, đường token vào
-  `InternalPromotionEvidence` `pub(crate)`, `promote_primary` `pub` convert vào
-  `promote_primary_internal` `pub(crate)`, `effectuate_promotion` domain
-  `pub(crate)`, composite domain `pub` `effectuate_promote_complete` hardcode
-  policy CTO hai aggregate, không tham số policy/binding-dummy/`Option`,
-  enforce actor `= Some(destination)`, account khớp transfer/registry/hai
-  snapshot, primary của snapshot + registry = nguồn, cross-snapshot khớp
-  `account_state`/`restriction`, ba operation id pairwise khác nhau, token mint
-  + tiêu hao nội bộ không escape, `AlreadyApplied` ở mọi pha đều `Err` riêng
-  không heal/ack/re-mint, hợp đồng staged/discard cả hai aggregate khi `Err`,
-  thành công transfer +2 generation `Completed`, registry +1 primary = đích,
-  effects tách ba pha; bundle `prepare_effectuate_promote_complete`
-  `pub(crate)` đúng thứ tự lock đã báo cáo (phiên sống → account/destination
-  khớp transfer → snapshot account → CAS nguyên caller → derivation → scope
-  device `Active` → reuse A-B-A → burned-grant peek → capacity pre-check →
-  composite domain binding suy scope session → bundle/self-check/append ref),
-  prepared giữ lock tới commit infallible, abort không đốt ba operation id,
-  reuse/burned/capacity kiểm trước effectuate là đổi thứ tự quan sát duy nhất;
-  đơn `#[cfg(test)]` effectuate ở endpoint đã xóa, `complete_promotion` domain
-  từ `pub` thu hẹp thành `fn` private nội bộ module `vault_transfer` (caller
-  production duy nhất là composite cùng module, không `pub(crate)`), đơn
-  `#[cfg(test)] pub(crate)` complete ở endpoint xóa hẳn, bề mặt presenter còn
-  chín đơn `pub` + một composite, không
-  wrapper/trait/re-export/feature/duplicate; bốn system singles `pub`
+  ngoài crate, ghi rõ caller/lý do ở residual, gỡ/điều chỉnh tripwire tương
+  ứng trong cùng thay đổi, giữ cặp record/aggregate cùng mức và review lại,
+  không mở vì tiện test/fixture (grandfather trên là ngoại lệ duy nhất đã
+  ghi); assertion constructor vẫn `pub` forge được `Completed` record tự khai
+  cùng 6 hàm `pub` ở trên (`from_record` cùng
+  `InviteRecord`/`Invite::to_record` đã thu `pub(crate)`, không còn trong danh
+  sách forge ngoài crate) (G1 không nhận record/expected từ request), không
+  claim đóng mọi đường forge/không còn đường `rehydrate` ngoài crate/inventory
+  đầy đủ/an toàn chống code độc, kiểu token/`PromoteReady` `pub` nameable chỉ
+  không construct/obtain/nộp được ngoài domain, `initiate_promotion` vẫn
+  `pub`; domain-direct: `PromotionEvidence` `pub` hai đường
+  `BackupRestore`/`ExactRetry`, đường token vào `InternalPromotionEvidence`
+  `pub(crate)`, `promote_primary` `pub` convert vào `promote_primary_internal`
+  `pub(crate)`, `effectuate_promotion` domain `pub(crate)`, composite domain
+  `pub` `effectuate_promote_complete` hardcode policy CTO hai aggregate, không
+  tham số policy/binding-dummy/`Option`, enforce actor `= Some(destination)`,
+  account khớp transfer/registry/hai snapshot, primary của snapshot + registry
+  = nguồn, cross-snapshot khớp `account_state`/`restriction`, ba operation id
+  pairwise khác nhau, token mint + tiêu hao nội bộ không escape,
+  `AlreadyApplied` ở mọi pha đều `Err` riêng không heal/ack/re-mint, hợp đồng
+  staged/discard cả hai aggregate khi `Err`, thành công transfer +2 generation
+  `Completed`, registry +1 primary = đích, effects tách ba pha; bundle
+  `prepare_effectuate_promote_complete` `pub(crate)` đúng thứ tự lock đã báo
+  cáo (phiên sống → account/destination khớp transfer → snapshot account → CAS
+  nguyên caller → derivation → scope device `Active` → reuse A-B-A →
+  burned-grant peek → capacity pre-check → composite domain binding suy scope
+  session → bundle/self-check/append ref), prepared giữ lock tới commit
+  infallible, abort không đốt ba operation id, reuse/burned/capacity kiểm
+  trước effectuate là đổi thứ tự quan sát duy nhất; đơn `#[cfg(test)]`
+  effectuate ở endpoint đã xóa, `complete_promotion` domain từ `pub` thu hẹp
+  thành `fn` private nội bộ module `vault_transfer` (caller production duy
+  nhất là composite cùng module, không `pub(crate)`), đơn `#[cfg(test)]
+  pub(crate)` complete ở endpoint xóa hẳn, bề mặt presenter còn chín đơn `pub`
+  + một composite, không wrapper/trait/re-export/feature/duplicate; bốn system
+  singles `pub`
   `fail`/`invalidate_destination_revoked`/`observe_time`/`confirm_relay_cleanup`
   vẫn actor `None` sessionless qua worker assertion ở system endpoint, còn
-  actor `None` của đơn effectuate/complete chỉ ở đường private/`pub(crate)` nội
-  bộ và composite enforce actor đích; effectuate (composite nội bộ) chỉ
+  actor `None` của đơn effectuate/complete chỉ ở đường private/`pub(crate)`
+  nội bộ và composite enforce actor đích; effectuate (composite nội bộ) chỉ
   presenter máy đích phiên sống trong critical section, binding suy từ scope,
   chữ ký composite không tham số binding/`Option`/policy, cấm giữ token qua
   request ở đường wiring endpoint, exact-retry composite `AlreadyApplied` là
-  `Err` không ack/heal, outcome không token, `promote_primary` `ExactRetry` vẫn
-  còn ở endpoint/domain/bundle hai đường; đường effectuate sessionless cho
-  scheduler cố ý không tồn tại theo thiết kế (dummy binding = brick lần chuyển;
-  scheduler chỉ observe/expire + fail/invalidate/cleanup), residual cũ đóng
-  bằng quyết định thiết kế, không phải việc còn thiếu, không tuyên bố đã hỗ trợ
-  sessionless; composite fake `effectuate_promote_complete` một-lần-gọi
-  presenter máy đích, staged transfer + prepared promote, một commit point, lỗi
-  generic `vault.transfer_not_available`, abort giữ nguyên hai aggregate + ba
-  operation id không cháy, exact-retry `AlreadyApplied` mọi pha là `Err` không
-  ack partial, không heal, outcome không token, sổ grant nguyên tử thêm trục
-  phiên presenter + nối revoke/enroll phê duyệt hai pha mô phỏng CAS
+  `Err` không ack/heal, outcome không token, `promote_primary` `ExactRetry`
+  vẫn còn ở endpoint/domain/bundle hai đường; đường effectuate sessionless cho
+  scheduler cố ý không tồn tại theo thiết kế (dummy binding = brick lần
+  chuyển; scheduler chỉ observe/expire + fail/invalidate/cleanup), residual cũ
+  đóng bằng quyết định thiết kế, không phải việc còn thiếu, không tuyên bố đã
+  hỗ trợ sessionless; composite fake `effectuate_promote_complete` một-lần-gọi
+  presenter máy đích, staged transfer + prepared promote, một commit point,
+  lỗi generic `vault.transfer_not_available`, abort giữ nguyên hai aggregate +
+  ba operation id không cháy, exact-retry `AlreadyApplied` mọi pha là `Err`
+  không ack partial, không heal, outcome không token, sổ grant nguyên tử thêm
+  trục phiên presenter + nối revoke/enroll phê duyệt hai pha mô phỏng CAS
   (`b373971`, `053e796`, `6c1e8d6`; không phải transaction DB), kho dev bind
   phiên bảy thao tác (`59dd569`) hợp nhất một `SessionLedger` dùng chung
-  bundle+kho dev (`52080ec`; chỉ chung khi inject cùng handle, register qua kho
-  dev không kiểm `Revoked`), facade login fake qua bundle kiểm `Revoked`,
-  register một sổ rồi mới mint scope (`ed4bc6a`; không tự xác thực, chưa policy
-  TTL phiên), logout presenter bind bộ ba generic/idempotent (`96e450d`),
-  rate-limit phát hành OTP fake ba trục email/thiết bị/IP nối issuance,
-  exact-retry bypass limiter, generic `otp.not_available` (`4f26a78`…`542f2c6`;
-  chưa mail/mã/HMAC/lookup, chạm trần không phải lockout), retention sổ phiên
-  prune bản ghi hết hạn kèm register chống brick fail-closed
-  (`e3aaf46`…`1b162e8`; chỉ prune kèm register, tombstone chưa hết hạn vẫn
-  chiếm trần tới `expires_at`, đồng hồ lùi có thể hồi sinh bản ghi chưa prune,
-  chưa hết brick tuyệt đối, chưa policy TTL phiên thật), facade genesis fake
-  hai store prepare/commit chỉ `plan_account_creation` mint phía app
-  (`c2fad5c`, `bb06282`), sealed wrapper ledger-from-plan bind
+  bundle+kho dev (`52080ec`; chỉ chung khi inject cùng handle, register qua
+  kho dev không kiểm `Revoked`), facade login fake qua bundle kiểm `Revoked`,
+  register một sổ rồi mới mint scope (`ed4bc6a`; không tự xác thực, chưa
+  policy TTL phiên), logout presenter bind bộ ba generic/idempotent
+  (`96e450d`), rate-limit phát hành OTP fake ba trục email/thiết bị/IP nối
+  issuance, exact-retry bypass limiter, generic `otp.not_available`
+  (`4f26a78`…`542f2c6`; chưa mail/mã/HMAC/lookup, chạm trần không phải
+  lockout), retention sổ phiên prune bản ghi hết hạn kèm register chống brick
+  fail-closed (`e3aaf46`…`1b162e8`; chỉ prune kèm register, tombstone chưa hết
+  hạn vẫn chiếm trần tới `expires_at`, đồng hồ lùi có thể hồi sinh bản ghi
+  chưa prune, chưa hết brick tuyệt đối, chưa policy TTL phiên thật), facade
+  genesis fake hai store prepare/commit chỉ `plan_account_creation` mint phía
+  app (`c2fad5c`, `bb06282`), sealed wrapper ledger-from-plan bind
   account+operation (`088482e`), exact-retry genesis ack receipt bind ceremony
   hai phía generic (`7fb4605`, `8896a7d`), bundle bind operation genesis không
   ack transplant khác operation (`2254616`; nguyên tử chỉ ở hai store, caller
@@ -323,25 +365,26 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   thiết bị/IP (≤5/≤20 mỗi giờ, cửa sổ trượt nửa mở `(now − 3_600, now]`, không
   trục email/toàn cục tránh khóa-nạn-nhân/tự DoS) đứng trước facade, admission
   đầu tiên, tiêu hao không hoàn/không reset khi thành công, exact-retry bypass
-  limiter, generic `account.creation_not_available` (`0ab6dc4`; chạm trần không
-  phải lockout), component rate-limit login attempt fake hai trục thiết bị/IP
-  (≤20/≤60 mỗi giờ, không trục email/tài khoản tránh khóa-nạn-nhân/oracle liệt
-  kê, không đếm OTP/khóa khôi phục, generic `auth.not_available`, không
-  hoàn/không reset/không bypass) CHƯA nối dây — không consumer ngoài export
-  `lib.rs`, không nối facade login (chạm trần không phải lockout), BLOCK expose
-  HTTP genesis/login vẫn nguyên tới khi có xác thực thật + persistence/đa tiến
-  trình/suy digest-proxy/chống lạm dụng tầng HTTP, grandfather fail-closed
-  không API backfill (`fd2893c`/`8830056`: exact-retry không ack, slot pending
-  không chữa đầu sổ cũ; residual grandfather CÒN MỞ tới G1, quần thể >0 là
-  quyết định Smith + slice provenance riêng, không tuyên bố quần thể thật = 0),
-  preflight G1 grandfather (`875ad97`..`f67c27d`:
-  `GRANDFATHER_PREFLIGHT_COUNT_SQL` read-only một SELECT hai count + evaluator
-  fail-closed chỉ (0,0) qua + hợp đồng executor; CHƯA chạy PG17 thật/quần thể
-  thật, chưa executor thật, residual còn mở, preflight = 0 không chứng minh mọi
-  đầu sổ load được), endpoint hệ thống sessionless fake/in-memory bốn thao tác
-  chuyển két (`bb5126f`/`313ffce` confirm relay cleanup hai khẳng định tươi
-  riêng; `0f8f01c`/`bd88e66` observe/fail/invalidate assertion worker riêng
-  không hoán đổi compile-time; actor snapshot đúng `None`, cửa sổ 900s, sàn
+  limiter, generic `account.creation_not_available` (`0ab6dc4`; chạm trần
+  không phải lockout), component rate-limit login attempt fake hai trục thiết
+  bị/IP (≤20/≤60 mỗi giờ, không trục email/tài khoản tránh
+  khóa-nạn-nhân/oracle liệt kê, không đếm OTP/khóa khôi phục, generic
+  `auth.not_available`, không hoàn/không reset/không bypass) CHƯA nối dây —
+  không consumer ngoài export `lib.rs`, không nối facade login (chạm trần
+  không phải lockout), BLOCK expose HTTP genesis/login vẫn nguyên tới khi có
+  xác thực thật + persistence/đa tiến trình/suy digest-proxy/chống lạm dụng
+  tầng HTTP, grandfather fail-closed không API backfill (`fd2893c`/`8830056`:
+  exact-retry không ack, slot pending không chữa đầu sổ cũ; residual
+  grandfather CÒN MỞ tới G1, quần thể >0 là quyết định Smith + slice
+  provenance riêng, không tuyên bố quần thể thật = 0), preflight G1
+  grandfather (`875ad97`..`f67c27d`: `GRANDFATHER_PREFLIGHT_COUNT_SQL`
+  read-only một SELECT hai count + evaluator fail-closed chỉ (0,0) qua + hợp
+  đồng executor; CHƯA chạy PG17 thật/quần thể thật, chưa executor thật,
+  residual còn mở, preflight = 0 không chứng minh mọi đầu sổ load được),
+  endpoint hệ thống sessionless fake/in-memory bốn thao tác chuyển két
+  (`bb5126f`/`313ffce` confirm relay cleanup hai khẳng định tươi riêng;
+  `0f8f01c`/`bd88e66` observe/fail/invalidate assertion worker riêng không
+  hoán đổi compile-time; actor snapshot đúng `None`, cửa sổ 900s, sàn
   `observed_at >= last_event_at`, generic `vault.transfer_not_available`,
   exact-retry cần assertion tươi; không phải auth worker thật, không suy ra
   HTTP/router) — BLOCK sub-scope worker còn lại chưa đóng (auth
@@ -350,36 +393,37 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   mint assertion là kỷ luật call-site, caller gọi thẳng domain vẫn qua, fail
   cause là khai báo worker không phải bằng chứng độc lập, invalidate dựa
   snapshot server-asserted, CAS/audit/outbox là nghĩa vụ caller,
-  NoChange/AlreadyApplied nội bộ cấm expose HTTP, timing/rate-limit worker chưa
-  xử lý, workspace 3.354 test (đo lại tại `d64bf0a` bằng `cargo test
-  --workspace --locked`, cộng `passed` mọi suite gồm 2.644 test thường + 710
-  doctest; +58 so mốc 3.296 trước, 0 failed). Composite thật G1 chưa có
+  NoChange/AlreadyApplied nội bộ cấm expose HTTP, timing/rate-limit worker
+  chưa xử lý, workspace 3.406 test (đo lại tại `3c61281` bằng `cargo test
+  --workspace --locked`, cộng `passed` mọi suite gồm 2.667 test thường + 739
+  doctest; +52 so mốc 3.354 trước, 0 failed). Composite thật G1 chưa có
   (PostgreSQL CAS hai hàng/audit/outbox/operation ledger/ack mất-response chưa
-  có; fake chỉ là atomicity một tiến trình dưới Mutex); presenter nguồn + actor
-  `None` composite chưa expose, còn BLOCK chờ quyết định riêng; thu hẹp
+  có; fake chỉ là atomicity một tiến trình dưới Mutex); presenter nguồn +
+  actor `None` composite chưa expose, còn BLOCK chờ quyết định riêng; thu hẹp
   visibility đã xong ở hai endpoint `pub` + bundle `pub(crate)` + bề mặt `pub`
   domain như trên (đơn effectuate/complete/promote-token nội bộ), nhưng
-  qualifier kề claim đầu vẫn nguyên: least-privilege/API discipline, không ranh
-  giới chống code độc, composite domain `pub` caller aggregate+snapshot/binding
-  tự khai vẫn promote, 6 hàm `rehydrate`/`from_storage` `pub` còn lại +
-  assertion constructor `pub` vẫn forge được `Completed` record tự khai như
-  residual rehydrate visibility ở trên (residual thứ 7
-  `SpaceInviteSlot::from_record` ngoài mẫu số đã đóng, mẫu số 43/49 không đổi;
-  residual least-privilege chỉ còn đường phát hành tươi `pub` kèm ngay ở trên
-  (`InviteRecord` 6 field + `Invite::to_record` đã thu `pub(crate)` cùng cặp
-  `rehydrate`/`from_record`, ngoài mẫu số, 43/49 không đổi), không claim đóng
-  mọi đường forge), G1 không nhận record/expected từ request,
-  token/`PromoteReady` `pub` nameable chỉ không construct/obtain/nộp ngoài
-  domain, `initiate_promotion` vẫn `pub`; exact-retry: composite
-  `AlreadyApplied` `Err` không ack/heal, outcome không token, `promote_primary`
-  `ExactRetry` vẫn endpoint/domain/bundle hai đường, partial không heal/ack và
-  không complete đơn thủ công — recovery là việc G1; operation id chỉ pairwise
-  ba id composite, chưa kiểm reuse so lịch sử/chéo họ; trục policy lưu trong
-  aggregate không revalidate CTO khi trộn aggregate domain-direct; effects đúng
-  một lần + mint assertion/scope là kỷ luật call-site, snapshot
-  server-asserted, panic/OOM + mutex poison fail-closed, không crash-atomicity,
-  timing side-channel chưa xử lý; tripwire `compile_fail` inventory thật:
-  domain `effectuate_promotion` arity 5, `complete_promotion` arity 4, variant
+  qualifier kề claim đầu vẫn nguyên: least-privilege/API discipline, không
+  ranh giới chống code độc, composite domain `pub` caller
+  aggregate+snapshot/binding tự khai vẫn promote, 6 hàm
+  `rehydrate`/`from_storage` `pub` còn lại + assertion constructor `pub` vẫn
+  forge được `Completed` record tự khai như residual rehydrate visibility ở
+  trên (residual thứ 7 `SpaceInviteSlot::from_record` ngoài mẫu số đã đóng,
+  mẫu số 43/49 không đổi; residual least-privilege chỉ còn đường phát hành
+  tươi `pub` kèm ngay ở trên (`InviteRecord` 6 field + `Invite::to_record` đã
+  thu `pub(crate)` cùng cặp `rehydrate`/`from_record`, ngoài mẫu số, 43/49
+  không đổi), không claim đóng mọi đường forge), G1 không nhận record/expected
+  từ request, token/`PromoteReady` `pub` nameable chỉ không
+  construct/obtain/nộp ngoài domain, `initiate_promotion` vẫn `pub`;
+  exact-retry: composite `AlreadyApplied` `Err` không ack/heal, outcome không
+  token, `promote_primary` `ExactRetry` vẫn endpoint/domain/bundle hai đường,
+  partial không heal/ack và không complete đơn thủ công — recovery là việc G1;
+  operation id chỉ pairwise ba id composite, chưa kiểm reuse so lịch sử/chéo
+  họ; trục policy lưu trong aggregate không revalidate CTO khi trộn aggregate
+  domain-direct; effects đúng một lần + mint assertion/scope là kỷ luật
+  call-site, snapshot server-asserted, panic/OOM + mutex poison fail-closed,
+  không crash-atomicity, timing side-channel chưa xử lý; tripwire
+  `compile_fail` inventory thật: domain `effectuate_promotion` arity 5,
+  `complete_promotion` arity 4, variant
   `PromotionEvidence::CompletedDirectTransfer`, `promote_primary_internal`
   arity 6, kiểu `InternalPromotionEvidence`, token construct/`Clone`; app đơn
   effectuate/complete arity 5 method đã xóa, raw-binding/`Option` fail vì
@@ -387,8 +431,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   kiểu đã pin/`outcome.completion`, endpoint `promote_primary` nhận domain
   `PromotionEvidence` arity 7 + variant
   `DeviceRegistryPromotionEvidence::CompletedDirectTransfer`, kiểu prepared
-  promote/composite của bundle — disclaimer ngay tại đây: tripwire chỉ pin đúng
-  tên/arity/vị trí/kiểu/receiver đã xét, không chặn
+  promote/composite của bundle — disclaimer ngay tại đây: tripwire chỉ pin
+  đúng tên/arity/vị trí/kiểu/receiver đã xét, không chặn
   rename/tên/arity/variant/constructor/`From`/`TryFrom`/free
   function/trait/impl/receiver/type/wrapper khác, không phân biệt method vắng
   mặt/private/`pub(crate)`/`cfg(test)`, visibility nội bộ dựa review, tripwire
