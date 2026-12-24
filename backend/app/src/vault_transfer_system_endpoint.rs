@@ -1,8 +1,15 @@
-//! Endpoint hệ thống fake sessionless cho đúng một thao tác
-//! chuyển két: [`VaultTransferSystemEndpoint::confirm_relay_cleanup`]
-//! xác nhận relay đã xóa vật lý qua hai khẳng định tươi riêng
-//! biệt. Đây là đường worker/scheduler dọn dẹp, cố ý **không**
-//! bind phiên người dùng: bind phiên user sẽ brick dọn dẹp khi
+//! Endpoint hệ thống fake sessionless cho bốn thao tác chuyển
+//! két phía worker/scheduler:
+//! [`VaultTransferSystemEndpoint::confirm_relay_cleanup`] xác
+//! nhận relay đã xóa vật lý qua hai khẳng định tươi riêng biệt,
+//! [`VaultTransferSystemEndpoint::observe_time`] quan sát đồng
+//! hồ/hết hạn, [`VaultTransferSystemEndpoint::fail`] ghi thất
+//! bại nguyên nhân đóng và
+//! [`VaultTransferSystemEndpoint::invalidate_destination_revoked`]
+//! vô hiệu vì máy đích bị thu hồi — ba thao tác sau mỗi thao tác
+//! một khẳng định worker tươi riêng. Đây là đường
+//! worker/scheduler hệ thống, cố ý **không** bind phiên người
+//! dùng: bind phiên user sẽ brick dọn dẹp/hết hạn/vô hiệu khi
 //! phiên đã chết, và khẳng định dọn relay của domain cũng cố ý
 //! không bind phiên.
 //!
@@ -20,79 +27,114 @@
 //!   không tự thực thi effects: caller thực thi đúng một lần sau
 //!   CAS thành công cùng audit/outbox/khử trùng lặp, như endpoint
 //!   presenter. Outcome/effects trả nguyên của domain; effects
-//!   chứa định danh nên không serialize ra client/DTO/log.
-//! - Hai khẳng định riêng, đều theo giá trị và cháy trên mọi
-//!   đường kể cả bị chối (thử lại — kể cả exact-retry — luôn cần
-//!   hai khẳng định tươi mới): [`VerifiedRelayCleanupWorkerAssertion`]
-//!   tầng app (worker/scheduler đã được tầng gọi xác thực nội bộ
-//!   và được phép xác nhận dọn đúng thao tác này) và
+//!   chứa định danh nên không serialize ra client/DTO/log, và
+//!   `NoChange`/`AlreadyApplied` chỉ là tín hiệu nội bộ server —
+//!   cấm phơi ra HTTP/DTO/log phía client (chúng phân biệt được
+//!   trạng thái/thao tác cuối của lần chuyển).
+//! - Khẳng định theo giá trị và cháy trên mọi đường kể cả bị
+//!   chối (thử lại — kể cả exact-retry — luôn cần khẳng định
+//!   tươi mới): cleanup đòi hai khẳng định riêng
+//!   [`VerifiedRelayCleanupWorkerAssertion`] tầng app (worker/
+//!   scheduler đã được tầng gọi xác thực nội bộ và được phép xác
+//!   nhận dọn đúng thao tác này) +
 //!   [`VerifiedRelayCleanupAssertion`] domain (relay đã xóa vật
-//!   lý gồm versions/delete markers/partial). Mỗi khẳng định
-//!   bind exact `account_id` + `transfer_id` + `operation_id` +
-//!   `channel` + `observed_at`/`valid_until`, trường private,
-//!   không `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che
-//!   toàn bộ. Chữ ký không có ID trần, không
-//!   `AuthenticatedScope`/phiên/`Option` bypass (cấm dummy
-//!   UUID/`Option` cho scheduler không phiên):
-//!   `operation_id` trình domain suy từ khẳng định, không nhận
-//!   riêng từ caller, hai khẳng định không ghép chéo được giữa
-//!   các tài khoản/chuyển/thao tác/kênh.
-//! - Thứ tự kiểm cố định. Tiền-domain, mọi lệch là lỗi generic
-//!   duy nhất, không gọi domain, không đổi aggregate và
-//!   `operation_id` không bị ghi vào aggregate (thử lại cùng
-//!   `operation_id` bằng hai khẳng định tươi được phép; hai
-//!   khẳng định đã nộp vẫn cháy): (1) `actor_device_id` của ảnh
-//!   chụp phải đúng `None` — `Some` bất kỳ (kể cả máy nguồn/đích
-//!   mà domain tự nó chấp nhận cho actor hệ thống, hay thiết bị
-//!   thứ ba) đều chối, vì đường này là hệ thống sessionless,
-//!   không phải presenter người dùng; (2) đối chiếu chéo exact
-//!   worker ↔ cleanup ↔ aggregate ↔ ảnh chụp trên mọi trục đọc
-//!   được: tài khoản (bốn phía), chuyển và kênh (hai khẳng định
-//!   cùng aggregate), thao tác (hai khẳng định); (3) cửa sổ khẳng
-//!   định worker `0 < valid_until - observed_at <=
+//!   lý gồm versions/delete markers/partial); observe/fail/
+//!   invalidate mỗi thao tác đúng một khẳng định worker riêng
+//!   [`VerifiedVaultTransferObserveWorkerAssertion`]/
+//!   [`VerifiedVaultTransferFailWorkerAssertion`]/
+//!   [`VerifiedVaultTransferInvalidateWorkerAssertion`] — không
+//!   tái dùng khẳng định cleanup hay khẳng định của thao tác
+//!   khác thay nhau (kiểu riêng chặn ghép chéo lúc biên dịch).
+//!   Mọi khẳng định worker bind exact `account_id` +
+//!   `transfer_id` + `operation_id` + `channel` +
+//!   `observed_at`/`valid_until`; khẳng định fail mang thêm
+//!   chính `cause` trình domain (nguyên nhân worker khai lúc
+//!   mint, method không nhận nguyên nhân riêng từ caller),
+//!   khẳng định invalidate mang thêm `destination_device_id`
+//!   đối chiếu exact aggregate. Trường private, không
+//!   `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che toàn bộ.
+//!   Chữ ký không có ID trần, không `AuthenticatedScope`/phiên/
+//!   `Option` bypass (cấm dummy UUID/`Option` cho scheduler
+//!   không phiên): `operation_id` (và `cause`/máy đích) trình
+//!   domain suy từ khẳng định, không nhận riêng từ caller, khẳng
+//!   định không ghép chéo được giữa các tài khoản/chuyển/thao
+//!   tác/kênh/máy đích.
+//! - Thứ tự kiểm cố định, dùng chung bốn thao tác. Tiền-domain,
+//!   mọi lệch là lỗi generic duy nhất, không gọi domain, không
+//!   đổi aggregate và `operation_id` không bị ghi vào aggregate
+//!   (thử lại cùng `operation_id` bằng khẳng định tươi được
+//!   phép; khẳng định đã nộp vẫn cháy): (1) `actor_device_id`
+//!   của ảnh chụp phải đúng `None` — `Some` bất kỳ (kể cả máy
+//!   nguồn/đích mà domain tự nó chấp nhận cho actor hệ thống,
+//!   hay thiết bị thứ ba) đều chối, vì đường này là hệ thống
+//!   sessionless, không phải presenter người dùng; (2) đối
+//!   chiếu chéo exact trên mọi trục đọc được: tài khoản khẳng
+//!   định ↔ aggregate ↔ ảnh chụp, chuyển và kênh khẳng định ↔
+//!   aggregate (cleanup thêm worker ↔ khẳng định dọn relay trên
+//!   tài khoản/chuyển/thao tác/kênh), invalidate thêm máy đích
+//!   khẳng định ↔ aggregate; (3) cửa sổ khẳng định worker
+//!   `0 < valid_until - observed_at <=
 //!   SYSTEM_EVIDENCE_WINDOW_SECS` (900 giây, hằng CTO domain,
 //!   không alias trần 300 của grant/khẳng định xác thực, không
-//!   hằng mới) tính checked — tràn là lỗi generic, không panic —
-//!   `observed_at <= server_now < valid_until` và sàn
-//!   `observed_at >= transfer.last_event_at()`: khẳng định
-//!   worker mint trước mốc sự kiện cuối (trước khi cleanup tồn
-//!   tại) bị chối tiền-domain dù cửa sổ còn chứa `server_now`,
-//!   cùng sàn domain áp cho khẳng định dọn relay. Sau đó đúng
-//!   một lần gọi domain `confirm_relay_cleanup` với chính sách
-//!   cố định [`VaultTransferPolicy::cto`] (không nhận policy từ
-//!   caller: truyền policy là cho phép nới cửa sổ/TTL); không
-//!   retry, không gọi lại khi lỗi. Cửa sổ của khẳng định dọn
-//!   relay (độ dài không vượt trần chính sách, chứa `server_now`,
-//!   không quan sát trước mốc sự kiện cuối) do domain kiểm trong
-//!   lần gọi duy nhất đó; khẳng định domain không expose getter
-//!   hai mốc nên endpoint không đối chiếu hai cửa sổ bằng nhau
-//!   từng mốc — mỗi cửa sổ tự bị chặn trần 900 và chứa
-//!   `server_now`, và đó là giới hạn ghi rõ, không diễn đạt quá.
+//!   hằng mới) tính checked — tràn là lỗi generic, không panic
+//!   — `observed_at >= transfer.last_event_at()` (khẳng định
+//!   mint trước mốc sự kiện cuối, trước khi trạng thái nó tác
+//!   động tồn tại, bị chối dù cửa sổ còn chứa `server_now`) và
+//!   `observed_at <= server_now < valid_until`. Sau đó đúng một
+//!   lần gọi domain tương ứng với chính sách cố định
+//!   [`VaultTransferPolicy::cto`] (không nhận policy từ caller:
+//!   truyền policy là cho phép nới cửa sổ/TTL); không retry,
+//!   không gọi lại khi lỗi. Riêng cleanup, cửa sổ của khẳng định
+//!   dọn relay (độ dài không vượt trần chính sách, chứa
+//!   `server_now`, không quan sát trước mốc sự kiện cuối) do
+//!   domain kiểm trong lần gọi duy nhất đó; khẳng định domain
+//!   không expose getter hai mốc nên endpoint không đối chiếu
+//!   hai cửa sổ bằng nhau từng mốc — mỗi cửa sổ tự bị chặn trần
+//!   900 và chứa `server_now`, và đó là giới hạn ghi rõ, không
+//!   diễn đạt quá.
 //! - Ngữ nghĩa domain giữ nguyên, không siết không nới ngoài
-//!   actor `None` ở trên: `Pending -> Confirmed` ở pha
-//!   terminal/`Completed` và `ReceivedVerified`/`PromotePending`,
-//!   chỉ audit `RelayCleanupConfirmed`, `generation` tăng một;
-//!   exact-retry còn là thao tác cuối nhận `AlreadyApplied`
-//!   (vẫn cần hai khẳng định tươi + actor `None`), lặp bằng thao
-//!   tác mới khi đã `Confirmed` là `NoChange` không ghi; dọn dẹp
-//!   vẫn chạy khi tài khoản `Inactive`/chờ đổi email/khóa phòng
-//!   thủ theo đường cleanup của domain; chỉ `Unknown` ở trạng
-//!   thái tài khoản/hạn chế là fail-closed — trust nguồn/đích,
-//!   con trỏ máy chính và trục chuyển-khác-đang-hoạt không được
-//!   xét ở đường cleanup này (nhất quán `actor_trust` của ảnh
-//!   chụp vẫn do domain kiểm). Ack chéo đường domain trực tiếp
-//!   actor `Some` với đường hệ thống actor `None` có fingerprint
-//!   khác nên cùng `operation_id` chối generic: đối soát bằng
-//!   operation mới nhận `NoChange`, tránh retry vô hạn cùng
-//!   operation. Mọi lỗi — lệch tiền-domain và toàn
-//!   bộ lỗi domain (pha/`NotRequired`, ảnh chụp stale, đồng hồ
-//!   lùi, cửa sổ khẳng định dọn, thẩm quyền, xung đột thao tác)
-//!   — ánh xạ vào một [`VaultTransferEndpointError`] duy nhất,
-//!   `public_code` generic `vault.transfer_not_available` khớp
-//!   hằng contracts, không `source()` lộ lỗi trong,
-//!   `Debug`/`Display` một nhãn che, không ID/mốc thời gian:
-//!   không phân biệt được từ ngoài tài khoản/chuyển/pha có tồn
-//!   tại hay không.
+//!   actor `None` ở trên. Cleanup: `Pending -> Confirmed` ở pha
+//!   terminal/`Completed` và `ReceivedVerified`/
+//!   `PromotePending`, chỉ audit `RelayCleanupConfirmed`,
+//!   `generation` tăng một; lặp bằng thao tác mới khi đã
+//!   `Confirmed` là `NoChange` không ghi. Observe: quá hạn
+//!   governing của pha/kênh thì `Expired` (pha đã nhận toàn vẹn
+//!   kèm wipe máy đích, cleanup relay theo domain); trước hạn,
+//!   tại đúng `received_deadline` ở `PromotePending` chưa
+//!   effectuate (còn effectuate được), đã effectuate sau
+//!   deadline và ở pha đã kết thúc là `NoChange` không ghi —
+//!   `NoChange` **không tiêu hao `operation_id`**, dùng lại
+//!   được cho lần quan sát/thao tác sau. Fail: chỉ các pha trước
+//!   `ReceivedVerified` ghi `Failed` với `cause` trong khẳng
+//!   định; pha đã nhận toàn vẹn/đã kết thúc là lỗi generic.
+//!   Invalidate: mọi pha chưa kết thúc — gồm `PromotePending`
+//!   đã effectuate — khi ảnh chụp chứng minh đích `Revoked` và
+//!   con trỏ máy chính vẫn là máy nguồn; pha đã nhận toàn vẹn
+//!   (`ReceivedVerified`/`PromotePending`) kèm yêu cầu wipe máy
+//!   đích, cleanup relay theo domain. Cả bốn thao tác đi đường
+//!   thẩm quyền cleanup của domain: tài khoản `Inactive`, chờ
+//!   đổi email và hạn chế khóa phòng thủ (`Locked`) vẫn chạy —
+//!   phiên/tài khoản không hoạt động không brick hệ thống — chỉ
+//!   `Unknown` ở trạng thái tài khoản/hạn chế là fail-closed
+//!   (nhất quán `actor_trust` của ảnh chụp vẫn do domain kiểm;
+//!   ảnh chụp stale tự mâu thuẫn, đồng hồ lùi, pha/thẩm quyền/
+//!   xung đột thao tác đều generic). Exact-retry còn là thao tác
+//!   cuối nhận `AlreadyApplied`, vẫn cần khẳng định tươi + actor
+//!   `None` (khẳng định stale không ack; cùng `operation_id`
+//!   fail khác `cause` là xung đột generic). Thao tác **mới**
+//!   sau khi lần chuyển đã kết thúc: observe `NoChange` không
+//!   ghi, fail/invalidate lỗi generic. Ack chéo đường domain
+//!   trực tiếp actor `Some` với đường hệ thống actor `None` có
+//!   fingerprint khác nên cùng `operation_id` chối generic cả
+//!   hai chiều: đối soát bằng operation mới theo ngữ nghĩa trên
+//!   (observe `NoChange`, fail/invalidate generic), tránh retry
+//!   vô hạn cùng operation. Mọi lỗi — lệch tiền-domain và toàn
+//!   bộ lỗi domain — ánh xạ vào một
+//!   [`VaultTransferEndpointError`] duy nhất, `public_code`
+//!   generic `vault.transfer_not_available` khớp hằng contracts,
+//!   không `source()` lộ lỗi trong, `Debug`/`Display` một nhãn
+//!   che, không ID/mốc thời gian: không phân biệt được từ ngoài
+//!   tài khoản/chuyển/pha có tồn tại hay không.
 //!
 //! ```compile_fail
 //! use duovault_app::vault_transfer_system_endpoint::VerifiedRelayCleanupWorkerAssertion;
@@ -104,6 +146,54 @@
 //! ```compile_fail
 //! use duovault_app::vault_transfer_system_endpoint::VerifiedRelayCleanupWorkerAssertion;
 //! let _assertion = VerifiedRelayCleanupWorkerAssertion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VerifiedVaultTransferObserveWorkerAssertion;
+//! fn clone_assertion(assertion: VerifiedVaultTransferObserveWorkerAssertion) {
+//!     let _ = assertion.clone();
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VerifiedVaultTransferObserveWorkerAssertion;
+//! let _assertion = VerifiedVaultTransferObserveWorkerAssertion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VerifiedVaultTransferFailWorkerAssertion;
+//! fn clone_assertion(assertion: VerifiedVaultTransferFailWorkerAssertion) {
+//!     let _ = assertion.clone();
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VerifiedVaultTransferFailWorkerAssertion;
+//! let _assertion = VerifiedVaultTransferFailWorkerAssertion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VerifiedVaultTransferInvalidateWorkerAssertion;
+//! fn clone_assertion(assertion: VerifiedVaultTransferInvalidateWorkerAssertion) {
+//!     let _ = assertion.clone();
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VerifiedVaultTransferInvalidateWorkerAssertion;
+//! let _assertion = VerifiedVaultTransferInvalidateWorkerAssertion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::{
+//!     VaultTransferSystemEndpoint, VerifiedVaultTransferObserveWorkerAssertion,
+//! };
+//! fn observe_assertion_into_fail(
+//!     endpoint: &VaultTransferSystemEndpoint,
+//!     assertion: VerifiedVaultTransferObserveWorkerAssertion,
+//! ) {
+//!     let _ = endpoint.fail(todo!(), assertion, todo!(), todo!());
+//! }
 //! ```
 //!
 //! ```compile_fail
@@ -120,10 +210,26 @@
 //! ```
 //!
 //! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VaultTransferSystemEndpoint;
+//! use duovault_domain::ids::AccountId;
+//! fn raw_id(endpoint: &VaultTransferSystemEndpoint, account: AccountId) {
+//!     let _ = endpoint.observe_time(todo!(), account, todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
 //! use duovault_app::AuthenticatedScope;
 //! use duovault_app::vault_transfer_system_endpoint::VaultTransferSystemEndpoint;
 //! fn scoped(endpoint: &VaultTransferSystemEndpoint, scope: AuthenticatedScope) {
 //!     let _ = endpoint.confirm_relay_cleanup(todo!(), scope, todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::AuthenticatedScope;
+//! use duovault_app::vault_transfer_system_endpoint::VaultTransferSystemEndpoint;
+//! fn scoped(endpoint: &VaultTransferSystemEndpoint, scope: AuthenticatedScope) {
+//!     let _ = endpoint.fail(todo!(), scope, todo!(), todo!());
 //! }
 //! ```
 //!
@@ -134,37 +240,51 @@
 //! }
 //! ```
 //!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VaultTransferSystemEndpoint;
+//! fn option_bypass(endpoint: &VaultTransferSystemEndpoint) {
+//!     let _ = endpoint.invalidate_destination_revoked(todo!(), None, todo!(), todo!());
+//! }
+//! ```
+//!
 //! # Giới hạn trung thực / residual G1
 //!
-//! - Fake: mint cả hai khẳng định vẫn là kỷ luật call-site phía
-//!   server — bất kỳ mã server nào cũng mint được, endpoint
-//!   không tự xác thực worker/scheduler nào và không tự xác
-//!   minh relay đã xóa; cấm diễn đạt "worker đã xác thực thật"
-//!   hay "relay đã xóa thật" từ phần này. Ảnh chụp thẩm quyền
-//!   fake là server-asserted; G1 thật suy từ hàng tài khoản/sổ
-//!   thiết bị trong cùng transaction/CAS với aggregate. Caller
-//!   giữ aggregate và vẫn gọi thẳng domain công khai được ngoài
-//!   endpoint (kể cả với actor máy nguồn/đích mà endpoint này
-//!   chối): endpoint là kỷ luật call-site, không phải hàng rào
-//!   duy nhất. CAS/audit/outbox/khử trùng lặp vĩnh viễn
+//! - Fake: mint mọi khẳng định worker (và khẳng định dọn relay)
+//!   vẫn là kỷ luật call-site phía server — bất kỳ mã server nào
+//!   cũng mint được, endpoint không tự xác thực worker/scheduler
+//!   nào, không tự xác minh relay đã xóa, không tự phân loại
+//!   nguyên nhân fail (`cause` là khai báo của worker lúc mint,
+//!   endpoint/domain không chứng minh nguyên nhân đúng thật) và
+//!   không tự chứng minh máy đích đã thu hồi (trạng thái
+//!   `Revoked` + con trỏ máy chính là ảnh chụp thẩm quyền
+//!   server-asserted trình domain); cấm diễn đạt "worker đã xác
+//!   thực thật", "relay đã xóa thật", "nguyên nhân đã xác minh
+//!   thật" hay "đích đã thu hồi thật" từ phần này. Ảnh chụp thẩm
+//!   quyền fake là server-asserted; G1 thật suy từ hàng tài
+//!   khoản/sổ thiết bị trong cùng transaction/CAS với aggregate.
+//!   Caller giữ aggregate và vẫn gọi thẳng domain công khai được
+//!   ngoài endpoint (kể cả với actor máy nguồn/đích mà endpoint
+//!   này chối): endpoint là kỷ luật call-site, không phải hàng
+//!   rào duy nhất. CAS/audit/outbox/khử trùng lặp vĩnh viễn
 //!   `(account_id, operation UUID)` là nghĩa vụ caller, fake này
-//!   không làm; timing side-channel/rate-limit chưa xử lý.
+//!   không làm; `NoChange`/`AlreadyApplied` chỉ nội bộ, cấm phơi
+//!   HTTP; timing side-channel/rate-limit chưa xử lý.
 //! - BLOCK sub-scope chưa đóng: xác thực nội bộ worker/scheduler
 //!   sessionless thật (G1), xác minh xóa relay thật, và
 //!   effectuate sessionless vẫn là BLOCK riêng (cấm dummy
-//!   UUID/`Option` bypass); các thao tác hệ thống còn lại
-//!   (observe/fail/invalidate) cố ý hoãn, chưa có endpoint hệ
-//!   thống, không suy ra từ phần này. Không tick gate/nâng
-//!   AC/khóa crypto, không phải bằng chứng G1/production.
+//!   UUID/`Option` bypass) — observe/fail/invalidate/cleanup có
+//!   endpoint hệ thống fake không suy ra effectuate hay xác thực
+//!   worker thật. Không tick gate/nâng AC/khóa crypto, không
+//!   phải bằng chứng G1/production.
 
 use std::fmt;
 
 use duovault_domain::cto_policy::SYSTEM_EVIDENCE_WINDOW_SECS;
-use duovault_domain::ids::{AccountId, VaultTransferId, VaultTransferOperationId};
+use duovault_domain::ids::{AccountId, DeviceId, VaultTransferId, VaultTransferOperationId};
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::vault_transfer::{
-    VaultTransfer, VaultTransferChannel, VaultTransferOutcome, VaultTransferPolicy,
-    VaultTransferSnapshot, VerifiedRelayCleanupAssertion,
+    VaultTransfer, VaultTransferChannel, VaultTransferFailureCause, VaultTransferOutcome,
+    VaultTransferPolicy, VaultTransferSnapshot, VerifiedRelayCleanupAssertion,
 };
 
 use crate::vault_transfer_endpoint::VaultTransferEndpointError;
@@ -228,8 +348,199 @@ impl fmt::Debug for VerifiedRelayCleanupWorkerAssertion {
     }
 }
 
+/// Khẳng định phía server rằng worker/scheduler nội bộ đã được
+/// xác thực và được phép quan sát đồng hồ (`observe_time`) cho
+/// đúng bộ tài khoản/chuyển/thao tác/kênh trong cửa sổ
+/// `[observed_at, valid_until)`. Trường private, không
+/// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che toàn bộ,
+/// tiêu hao theo giá trị kể cả khi bị chối; đường dựng duy nhất
+/// [`VerifiedVaultTransferObserveWorkerAssertion::from_server_verification`].
+/// Không bind phiên người dùng/`AuthenticatedScope` (sessionless
+/// cố ý), không chứa credential/token/IP/danh tính worker, và
+/// không dùng thay được khẳng định fail/invalidate/cleanup:
+/// mỗi thao tác hệ thống có kiểu khẳng định riêng.
+///
+/// Khẳng định tự thân **không phải bằng chứng mật mã** và không
+/// chứng minh worker nào đã xác thực thật: bất kỳ mã phía server
+/// nào cũng mint được. Chỉ mint sau xác thực nội bộ
+/// worker/scheduler thật ở tầng gọi tương lai, không mint từ
+/// ID/mốc máy khách hay request tự khai; hôm nay là fake, cấm
+/// diễn đạt "worker đã xác thực thật".
+pub struct VerifiedVaultTransferObserveWorkerAssertion {
+    account_id: AccountId,
+    transfer_id: VaultTransferId,
+    operation_id: VaultTransferOperationId,
+    channel: VaultTransferChannel,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl VerifiedVaultTransferObserveWorkerAssertion {
+    /// Mint khẳng định sau khi tầng gọi đã xác thực nội bộ
+    /// worker/scheduler phía server và chốt đúng
+    /// tài khoản/chuyển/thao tác/kênh nó được phép quan sát,
+    /// với `observed_at` là giờ server xác thực.
+    #[must_use]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        transfer_id: VaultTransferId,
+        operation_id: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            transfer_id,
+            operation_id,
+            channel,
+            observed_at,
+            valid_until,
+        }
+    }
+}
+
+impl fmt::Debug for VerifiedVaultTransferObserveWorkerAssertion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VerifiedVaultTransferObserveWorkerAssertion(..)")
+    }
+}
+
+/// Khẳng định phía server rằng worker/scheduler nội bộ đã được
+/// xác thực và được phép ghi thất bại (`fail`) với đúng
+/// `cause` khai báo cho bộ tài khoản/chuyển/thao tác/kênh trong
+/// cửa sổ `[observed_at, valid_until)`. `cause` nằm **trong**
+/// khẳng định (không nhận riêng từ caller ở method) để nguyên
+/// nhân trình domain là nguyên nhân worker đã khai lúc mint.
+/// Trường private, không `Clone`/`Copy`/`Default`/`Serialize`,
+/// `Debug` che toàn bộ (kể cả `cause`), tiêu hao theo giá trị
+/// kể cả khi bị chối; đường dựng duy nhất
+/// [`VerifiedVaultTransferFailWorkerAssertion::from_server_verification`].
+/// Không bind phiên/`AuthenticatedScope`, không chứa
+/// credential/token/IP/danh tính worker, không dùng thay được
+/// khẳng định observe/invalidate/cleanup.
+///
+/// Khẳng định tự thân **không phải bằng chứng mật mã**, không
+/// chứng minh worker nào đã xác thực thật và không chứng minh
+/// `cause` đúng thật: bất kỳ mã phía server nào cũng mint được
+/// với nguyên nhân tự khai. Chỉ mint sau xác thực nội bộ
+/// worker/scheduler thật và phân loại nguyên nhân phía server ở
+/// tầng gọi tương lai, không mint từ ID/mốc/nguyên nhân máy
+/// khách hay request tự khai; hôm nay là fake.
+pub struct VerifiedVaultTransferFailWorkerAssertion {
+    account_id: AccountId,
+    transfer_id: VaultTransferId,
+    operation_id: VaultTransferOperationId,
+    channel: VaultTransferChannel,
+    cause: VaultTransferFailureCause,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl VerifiedVaultTransferFailWorkerAssertion {
+    /// Mint khẳng định sau khi tầng gọi đã xác thực nội bộ
+    /// worker/scheduler phía server, phân loại đúng `cause`
+    /// phía server và chốt đúng tài khoản/chuyển/thao tác/kênh
+    /// nó được phép ghi thất bại, với `observed_at` là giờ
+    /// server xác thực.
+    #[must_use]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        transfer_id: VaultTransferId,
+        operation_id: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        cause: VaultTransferFailureCause,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            transfer_id,
+            operation_id,
+            channel,
+            cause,
+            observed_at,
+            valid_until,
+        }
+    }
+}
+
+impl fmt::Debug for VerifiedVaultTransferFailWorkerAssertion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VerifiedVaultTransferFailWorkerAssertion(..)")
+    }
+}
+
+/// Khẳng định phía server rằng worker/scheduler nội bộ đã được
+/// xác thực và được phép vô hiệu lần chuyển vì máy đích bị thu
+/// hồi (`invalidate_destination_revoked`) cho đúng bộ
+/// tài khoản/chuyển/thao tác/kênh và đúng `destination_device_id`
+/// trong cửa sổ `[observed_at, valid_until)`. Máy đích nằm
+/// **trong** khẳng định và được đối chiếu exact với aggregate
+/// tiền-domain (không nhận riêng từ caller ở method). Trường
+/// private, không `Clone`/`Copy`/`Default`/`Serialize`, `Debug`
+/// che toàn bộ, tiêu hao theo giá trị kể cả khi bị chối; đường
+/// dựng duy nhất
+/// [`VerifiedVaultTransferInvalidateWorkerAssertion::from_server_verification`].
+/// Không bind phiên/`AuthenticatedScope`, không chứa
+/// credential/token/IP/danh tính worker, không dùng thay được
+/// khẳng định observe/fail/cleanup.
+///
+/// Khẳng định tự thân **không phải bằng chứng mật mã**, không
+/// chứng minh worker nào đã xác thực thật và không chứng minh
+/// máy đích đã bị thu hồi thật: bất kỳ mã phía server nào cũng
+/// mint được, và trạng thái `Revoked`/con trỏ máy chính vẫn do
+/// ảnh chụp thẩm quyền server-asserted trình domain. Chỉ mint
+/// sau xác thực nội bộ worker/scheduler thật ở tầng gọi tương
+/// lai, không mint từ ID/mốc máy khách hay request tự khai; hôm
+/// nay là fake.
+pub struct VerifiedVaultTransferInvalidateWorkerAssertion {
+    account_id: AccountId,
+    transfer_id: VaultTransferId,
+    operation_id: VaultTransferOperationId,
+    channel: VaultTransferChannel,
+    destination_device_id: DeviceId,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl VerifiedVaultTransferInvalidateWorkerAssertion {
+    /// Mint khẳng định sau khi tầng gọi đã xác thực nội bộ
+    /// worker/scheduler phía server và chốt đúng
+    /// tài khoản/chuyển/thao tác/kênh/máy đích nó được phép vô
+    /// hiệu, với `observed_at` là giờ server xác thực.
+    #[must_use]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        transfer_id: VaultTransferId,
+        operation_id: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        destination_device_id: DeviceId,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            transfer_id,
+            operation_id,
+            channel,
+            destination_device_id,
+            observed_at,
+            valid_until,
+        }
+    }
+}
+
+impl fmt::Debug for VerifiedVaultTransferInvalidateWorkerAssertion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VerifiedVaultTransferInvalidateWorkerAssertion(..)")
+    }
+}
+
 /// Endpoint hệ thống fake sessionless cho
-/// `confirm_relay_cleanup` (hợp đồng ở doc module). Stateless:
+/// bốn thao tác hệ thống
+/// (`confirm_relay_cleanup`/`observe_time`/`fail`/
+/// `invalidate_destination_revoked`) (hợp đồng ở doc module). Stateless:
 /// không store/phiên/scope/cấu hình, không `Default`.
 pub struct VaultTransferSystemEndpoint;
 
@@ -246,6 +557,67 @@ impl VaultTransferSystemEndpoint {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self
+    }
+
+    /// Tiền-domain dùng chung bốn thao tác hệ thống, phần trục:
+    /// actor ảnh chụp đúng `None` (`Some` bất kỳ — kể cả máy
+    /// nguồn/đích domain tự chấp nhận cho actor hệ thống, hay
+    /// thiết bị thứ ba — đều chối: đường này sessionless, không
+    /// phải presenter người dùng) và đối chiếu exact tài khoản
+    /// khẳng định ↔ aggregate ↔ ảnh chụp, chuyển + kênh khẳng
+    /// định ↔ aggregate. Chỉ đọc; mọi lệch generic duy nhất,
+    /// không gọi domain, không đổi aggregate, `operation_id`
+    /// không bị ghi.
+    fn check_worker_axes(
+        transfer: &VaultTransfer,
+        server_snapshot: &VaultTransferSnapshot,
+        account_id: AccountId,
+        transfer_id: VaultTransferId,
+        channel: VaultTransferChannel,
+    ) -> Result<(), VaultTransferEndpointError> {
+        if server_snapshot.actor_device_id().is_some()
+            || account_id != transfer.account_id()
+            || account_id != server_snapshot.account_id()
+            || transfer_id != transfer.transfer_id()
+            || channel != transfer.channel()
+        {
+            return Err(VaultTransferEndpointError);
+        }
+        Ok(())
+    }
+
+    /// Tiền-domain dùng chung bốn thao tác hệ thống, phần cửa
+    /// sổ: `0 < valid_until - observed_at <=
+    /// SYSTEM_EVIDENCE_WINDOW_SECS` (900 giây, hằng CTO domain,
+    /// không alias trần 300 của grant/khẳng định xác thực,
+    /// không hằng mới) tính checked — tràn là lỗi generic,
+    /// không panic — `observed_at >= transfer.last_event_at()`
+    /// (khẳng định mint trước mốc sự kiện cuối, trước khi trạng
+    /// thái nó tác động tồn tại, bị chối dù cửa sổ còn chứa
+    /// `server_now`) và `observed_at <= server_now <
+    /// valid_until`. Chỉ đọc; mọi lệch generic duy nhất, không
+    /// gọi domain, không đổi aggregate, `operation_id` không
+    /// bị ghi.
+    fn check_worker_window(
+        transfer: &VaultTransfer,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        server_now: UnixSeconds,
+    ) -> Result<(), VaultTransferEndpointError> {
+        let window = valid_until
+            .get()
+            .checked_sub(observed_at.get())
+            .ok_or(VaultTransferEndpointError)?;
+        if window <= 0 || window > SYSTEM_EVIDENCE_WINDOW_SECS {
+            return Err(VaultTransferEndpointError);
+        }
+        if observed_at < transfer.last_event_at()
+            || server_now < observed_at
+            || server_now >= valid_until
+        {
+            return Err(VaultTransferEndpointError);
+        }
+        Ok(())
     }
 
     /// Xác nhận relay đã xóa vật lý qua hai khẳng định tươi bind
@@ -270,43 +642,36 @@ impl VaultTransferSystemEndpoint {
     ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
         // Tiền-domain (1)+(2): actor hệ thống đúng None và đối
         // chiếu chéo exact worker ↔ cleanup ↔ aggregate ↔ ảnh
-        // chụp. Chỉ đọc aggregate; mọi lệch generic, không gọi
-        // domain nên operation_id chưa bị ghi/cháy trong
-        // aggregate, thử lại cùng operation_id bằng khẳng định
-        // tươi được phép.
-        if server_snapshot.actor_device_id().is_some()
-            || worker_assertion.account_id != cleanup_assertion.account_id()
-            || worker_assertion.account_id != transfer.account_id()
-            || worker_assertion.account_id != server_snapshot.account_id()
+        // chụp (trục worker ↔ aggregate ↔ ảnh chụp qua helper
+        // dùng chung với observe/fail/invalidate). Chỉ đọc
+        // aggregate; mọi lệch generic, không gọi domain nên
+        // operation_id chưa bị ghi/cháy trong aggregate, thử lại
+        // cùng operation_id bằng khẳng định tươi được phép.
+        Self::check_worker_axes(
+            transfer,
+            server_snapshot,
+            worker_assertion.account_id,
+            worker_assertion.transfer_id,
+            worker_assertion.channel,
+        )?;
+        if worker_assertion.account_id != cleanup_assertion.account_id()
             || worker_assertion.transfer_id != cleanup_assertion.transfer_id()
-            || worker_assertion.transfer_id != transfer.transfer_id()
             || worker_assertion.operation_id != cleanup_assertion.operation_id()
             || worker_assertion.channel != cleanup_assertion.channel()
-            || worker_assertion.channel != transfer.channel()
         {
             return Err(VaultTransferEndpointError);
         }
-        // Tiền-domain (3): cửa sổ khẳng định worker đúng trần
-        // bằng chứng hệ thống CTO, chứa server_now và quan sát
-        // không trước mốc sự kiện cuối của aggregate (khẳng định
-        // mint trước khi cleanup tồn tại không qua được dù cửa
-        // sổ còn chứa server_now), checked không panic. Cửa sổ
+        // Tiền-domain (3): cửa sổ khẳng định worker qua helper
+        // dùng chung (khẳng định mint trước khi cleanup tồn tại
+        // không qua được dù cửa sổ còn chứa server_now). Cửa sổ
         // khẳng định dọn relay do domain kiểm trong lần gọi duy
         // nhất dưới đây, với cùng sàn mốc sự kiện cuối.
-        let window = worker_assertion
-            .valid_until
-            .get()
-            .checked_sub(worker_assertion.observed_at.get())
-            .ok_or(VaultTransferEndpointError)?;
-        if window <= 0 || window > SYSTEM_EVIDENCE_WINDOW_SECS {
-            return Err(VaultTransferEndpointError);
-        }
-        if worker_assertion.observed_at < transfer.last_event_at()
-            || server_now < worker_assertion.observed_at
-            || server_now >= worker_assertion.valid_until
-        {
-            return Err(VaultTransferEndpointError);
-        }
+        Self::check_worker_window(
+            transfer,
+            worker_assertion.observed_at,
+            worker_assertion.valid_until,
+            server_now,
+        )?;
         // Đúng một lần gọi domain: operation_id suy từ khẳng
         // định (đã đối chiếu hai khẳng định khớp nhau), policy
         // CTO cố định trong endpoint, mọi lỗi domain generic.
@@ -314,6 +679,160 @@ impl VaultTransferSystemEndpoint {
             .confirm_relay_cleanup(
                 worker_assertion.operation_id,
                 cleanup_assertion,
+                server_snapshot,
+                VaultTransferPolicy::cto(),
+                server_now,
+            )
+            .map_err(|_| VaultTransferEndpointError)
+    }
+    /// Quan sát đồng hồ qua một khẳng định worker tươi bind
+    /// exact tài khoản/chuyển/thao tác/kênh, ảnh chụp actor
+    /// `None`, chính sách CTO cố định, đúng một lần gọi domain
+    /// `observe_time`. Khẳng định cháy theo giá trị trên mọi
+    /// đường, kể cả exact-retry (thử lại cần khẳng định tươi
+    /// mới). Trước hạn, tại đúng `received_deadline` ở
+    /// `PromotePending` chưa effectuate, đã effectuate sau
+    /// deadline và ở pha đã kết thúc là `NoChange` không ghi —
+    /// `operation_id` **không** bị tiêu hao, dùng lại được cho
+    /// lần quan sát/thao tác sau; quá hạn governing là `Expired`
+    /// (kèm wipe máy đích ở pha đã nhận toàn vẹn, cleanup relay
+    /// theo domain). Thao tác mới sau khi đã kết thúc vẫn
+    /// `NoChange`.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultTransferEndpointError`] generic duy nhất cho mọi
+    /// nguyên nhân (doc module): lệch tiền-domain không gọi
+    /// domain/không đổi aggregate/`operation_id` không bị ghi,
+    /// lỗi domain ánh xạ generic không source/ID/mốc.
+    pub fn observe_time(
+        &self,
+        transfer: &mut VaultTransfer,
+        worker_assertion: VerifiedVaultTransferObserveWorkerAssertion,
+        server_snapshot: &VaultTransferSnapshot,
+        server_now: UnixSeconds,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        Self::check_worker_axes(
+            transfer,
+            server_snapshot,
+            worker_assertion.account_id,
+            worker_assertion.transfer_id,
+            worker_assertion.channel,
+        )?;
+        Self::check_worker_window(
+            transfer,
+            worker_assertion.observed_at,
+            worker_assertion.valid_until,
+            server_now,
+        )?;
+        // Đúng một lần gọi domain: operation_id suy từ khẳng
+        // định, policy CTO cố định trong endpoint, mọi lỗi
+        // domain generic, outcome trả nguyên.
+        transfer
+            .observe_time(
+                worker_assertion.operation_id,
+                server_snapshot,
+                VaultTransferPolicy::cto(),
+                server_now,
+            )
+            .map_err(|_| VaultTransferEndpointError)
+    }
+
+    /// Ghi thất bại nguyên nhân đóng qua một khẳng định worker
+    /// tươi bind exact tài khoản/chuyển/thao tác/kênh và mang
+    /// chính `cause` trình domain (không nhận nguyên nhân riêng
+    /// từ caller), ảnh chụp actor `None`, chính sách CTO cố
+    /// định, đúng một lần gọi domain `fail`. Khẳng định cháy
+    /// theo giá trị trên mọi đường, kể cả exact-retry (thử lại
+    /// cần khẳng định tươi mới, cùng `cause`; cùng
+    /// `operation_id` khác `cause` là xung đột generic). Chỉ
+    /// các pha trước `ReceivedVerified` ghi được `Failed`; pha
+    /// đã nhận toàn vẹn/đã kết thúc — kể cả thao tác mới sau
+    /// khi kết thúc — là lỗi generic, không đổi aggregate.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultTransferEndpointError`] generic duy nhất cho mọi
+    /// nguyên nhân (doc module): lệch tiền-domain không gọi
+    /// domain/không đổi aggregate/`operation_id` không bị ghi,
+    /// lỗi domain ánh xạ generic không source/ID/mốc.
+    pub fn fail(
+        &self,
+        transfer: &mut VaultTransfer,
+        worker_assertion: VerifiedVaultTransferFailWorkerAssertion,
+        server_snapshot: &VaultTransferSnapshot,
+        server_now: UnixSeconds,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        Self::check_worker_axes(
+            transfer,
+            server_snapshot,
+            worker_assertion.account_id,
+            worker_assertion.transfer_id,
+            worker_assertion.channel,
+        )?;
+        Self::check_worker_window(
+            transfer,
+            worker_assertion.observed_at,
+            worker_assertion.valid_until,
+            server_now,
+        )?;
+        transfer
+            .fail(
+                worker_assertion.operation_id,
+                worker_assertion.cause,
+                server_snapshot,
+                VaultTransferPolicy::cto(),
+                server_now,
+            )
+            .map_err(|_| VaultTransferEndpointError)
+    }
+
+    /// Vô hiệu vì máy đích bị thu hồi qua một khẳng định worker
+    /// tươi bind exact tài khoản/chuyển/thao tác/kênh/máy đích
+    /// (máy đích trong khẳng định đối chiếu exact aggregate
+    /// tiền-domain, không nhận riêng từ caller), ảnh chụp actor
+    /// `None`, chính sách CTO cố định, đúng một lần gọi domain
+    /// `invalidate_destination_revoked`. Khẳng định cháy theo
+    /// giá trị trên mọi đường, kể cả exact-retry (thử lại cần
+    /// khẳng định tươi mới). Mọi pha chưa kết thúc vô hiệu được
+    /// — gồm `PromotePending` đã effectuate — khi ảnh chụp
+    /// chứng minh đích `Revoked` và con trỏ máy chính vẫn là
+    /// máy nguồn; pha đã nhận toàn vẹn kèm yêu cầu wipe máy
+    /// đích, cleanup relay theo domain. Thao tác mới sau khi đã
+    /// kết thúc là lỗi generic, không đổi aggregate.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultTransferEndpointError`] generic duy nhất cho mọi
+    /// nguyên nhân (doc module): lệch tiền-domain không gọi
+    /// domain/không đổi aggregate/`operation_id` không bị ghi,
+    /// lỗi domain ánh xạ generic không source/ID/mốc.
+    pub fn invalidate_destination_revoked(
+        &self,
+        transfer: &mut VaultTransfer,
+        worker_assertion: VerifiedVaultTransferInvalidateWorkerAssertion,
+        server_snapshot: &VaultTransferSnapshot,
+        server_now: UnixSeconds,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        Self::check_worker_axes(
+            transfer,
+            server_snapshot,
+            worker_assertion.account_id,
+            worker_assertion.transfer_id,
+            worker_assertion.channel,
+        )?;
+        if worker_assertion.destination_device_id != transfer.destination_device_id() {
+            return Err(VaultTransferEndpointError);
+        }
+        Self::check_worker_window(
+            transfer,
+            worker_assertion.observed_at,
+            worker_assertion.valid_until,
+            server_now,
+        )?;
+        transfer
+            .invalidate_destination_revoked(
+                worker_assertion.operation_id,
                 server_snapshot,
                 VaultTransferPolicy::cto(),
                 server_now,
@@ -334,8 +853,8 @@ mod tests {
     };
     use duovault_domain::vault_transfer::{
         OtherActiveVaultTransfer, RelayCleanupState, VaultTransferAuditKind,
-        VaultTransferCancelReason, VaultTransferEffect, VaultTransferPhase,
-        VerifiedRelayStoredAssertion, VerifiedVaultPairingAssertion,
+        VaultTransferCancelReason, VaultTransferEffect, VaultTransferNotificationKind,
+        VaultTransferPhase, VerifiedRelayStoredAssertion, VerifiedVaultPairingAssertion,
         VerifiedVaultReceiptIntegrityAssertion,
     };
     use uuid::Uuid;
@@ -422,6 +941,86 @@ mod tests {
 
     fn snap_system(f: &Fx) -> VaultTransferSnapshot {
         snap(f, None)
+    }
+
+    /// Ảnh chụp hệ thống tùy trục con trỏ/độ tin cậy cặp máy:
+    /// actor `None`/`Untrusted` trừ khi ghi đè tường minh.
+    #[allow(clippy::too_many_arguments)]
+    fn snap_full(
+        f: &Fx,
+        primary: DeviceId,
+        source_trust: DeviceTrustState,
+        destination_trust: DeviceTrustState,
+        actor: Option<DeviceId>,
+        actor_trust: DeviceTrustState,
+        state: AccountState,
+        restriction: AccountRestriction,
+    ) -> VaultTransferSnapshot {
+        VaultTransferSnapshot::new(
+            f.account,
+            state,
+            restriction,
+            primary,
+            source_trust,
+            destination_trust,
+            actor,
+            actor_trust,
+            OtherActiveVaultTransfer::ThisTransfer,
+        )
+    }
+
+    /// Ảnh chụp đích đã `Revoked`, con trỏ vẫn máy nguồn, actor
+    /// cho trước với `actor_trust` nhất quán trục đích/nguồn.
+    fn snap_revoked(f: &Fx, actor: Option<DeviceId>) -> VaultTransferSnapshot {
+        let actor_trust = match actor {
+            None => DeviceTrustState::Untrusted,
+            Some(device) if device == f.source => DeviceTrustState::TrustedPrimary,
+            Some(device) if device == f.destination => DeviceTrustState::Revoked,
+            Some(_) => DeviceTrustState::TrustedSecondary,
+        };
+        snap_full(
+            f,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::Revoked,
+            actor,
+            actor_trust,
+            AccountState::Active,
+            AccountRestriction::None,
+        )
+    }
+
+    fn snap_system_state_restriction(
+        f: &Fx,
+        state: AccountState,
+        restriction: AccountRestriction,
+    ) -> VaultTransferSnapshot {
+        snap_custom(
+            f,
+            f.account,
+            state,
+            restriction,
+            None,
+            None,
+            OtherActiveVaultTransfer::ThisTransfer,
+        )
+    }
+
+    fn snap_revoked_state_restriction(
+        f: &Fx,
+        state: AccountState,
+        restriction: AccountRestriction,
+    ) -> VaultTransferSnapshot {
+        snap_full(
+            f,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::Revoked,
+            None,
+            DeviceTrustState::Untrusted,
+            state,
+            restriction,
+        )
     }
 
     /// Grant qua cổng nhạy cảm thật của domain, bind exact phiên
@@ -561,12 +1160,18 @@ mod tests {
         (f, t)
     }
 
-    /// Lưu tạm đã nhận đủ xác minh: `ReceivedVerified`, cleanup
-    /// `Pending` phát xóa từ confirm, mốc sự kiện cuối 160.
-    fn received_verified() -> (Fx, VaultTransfer) {
+    fn transferring(channel: VaultTransferChannel, sent: u64) -> (Fx, VaultTransfer) {
         let f = fx();
-        let mut t = create(&f, VaultTransferChannel::StoreAndForward);
-        begin_progress(&mut t, &f, TOTAL);
+        let mut t = create(&f, channel);
+        begin_progress(&mut t, &f, sent);
+        assert_eq!(t.phase(), VaultTransferPhase::Transferring);
+        (f, t)
+    }
+
+    /// Lưu tạm ở relay: `StoredOnRelay`, mốc sự kiện cuối 130,
+    /// retention deadline 130 + 604_800.
+    fn stored_on_relay() -> (Fx, VaultTransfer) {
+        let (f, mut t) = transferring(VaultTransferChannel::StoreAndForward, TOTAL);
         let stored_operation = VaultTransferOperationId::new();
         t.mark_stored(
             stored_operation,
@@ -586,6 +1191,13 @@ mod tests {
             at(130),
         )
         .unwrap();
+        assert_eq!(t.phase(), VaultTransferPhase::StoredOnRelay);
+        (f, t)
+    }
+
+    /// Đang nhận bản lưu tạm: `Receiving`, mốc sự kiện cuối 150.
+    fn receiving() -> (Fx, VaultTransfer) {
+        let (f, mut t) = stored_on_relay();
         t.begin_receipt(
             VaultTransferOperationId::new(),
             &snap(&f, Some(f.destination)),
@@ -601,6 +1213,15 @@ mod tests {
             at(150),
         )
         .unwrap();
+        assert_eq!(t.phase(), VaultTransferPhase::Receiving);
+        (f, t)
+    }
+
+    /// Lưu tạm đã nhận đủ xác minh: `ReceivedVerified`, cleanup
+    /// `Pending` phát xóa từ confirm, mốc sự kiện cuối 160,
+    /// received deadline 160 + 604_800.
+    fn received_verified() -> (Fx, VaultTransfer) {
+        let (f, mut t) = receiving();
         let confirm_operation = VaultTransferOperationId::new();
         t.confirm_receipt(
             confirm_operation,
@@ -650,6 +1271,50 @@ mod tests {
         .unwrap();
         assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
         assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        (f, t)
+    }
+
+    /// `PromotePending` đã effectuate tại mốc hiệu lực
+    /// 161 + 86_400, mốc sự kiện cuối 86_561.
+    fn effectuated_promote_pending() -> (Fx, VaultTransfer) {
+        let (f, mut t) = promote_pending();
+        let outcome = t
+            .effectuate_promotion(
+                VaultTransferOperationId::new(),
+                &snap(&f, Some(f.destination)),
+                destination_binding(),
+                VaultTransferPolicy::cto(),
+                at(86_561),
+            )
+            .unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::PromoteReady { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
+        assert_eq!(t.promote_effectuated_at(), Some(at(86_561)));
+        (f, t)
+    }
+
+    /// `Completed` lưu tạm, cleanup còn `Pending` từ confirm,
+    /// mốc sự kiện cuối 86_562.
+    fn completed() -> (Fx, VaultTransfer) {
+        let (f, mut t) = effectuated_promote_pending();
+        let snapshot = snap_full(
+            &f,
+            f.destination,
+            DeviceTrustState::TrustedSecondary,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.destination),
+            DeviceTrustState::TrustedPrimary,
+            AccountState::Active,
+            AccountRestriction::None,
+        );
+        t.complete_promotion(
+            VaultTransferOperationId::new(),
+            &snapshot,
+            VaultTransferPolicy::cto(),
+            at(86_562),
+        )
+        .unwrap();
+        assert_eq!(t.phase(), VaultTransferPhase::Completed);
         (f, t)
     }
 
@@ -738,6 +1403,254 @@ mod tests {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn observe_assertion(
+        account: AccountId,
+        transfer_id: VaultTransferId,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> VerifiedVaultTransferObserveWorkerAssertion {
+        VerifiedVaultTransferObserveWorkerAssertion::from_server_verification(
+            account,
+            transfer_id,
+            operation,
+            channel,
+            observed_at,
+            valid_until,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fail_assertion(
+        account: AccountId,
+        transfer_id: VaultTransferId,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        cause: VaultTransferFailureCause,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> VerifiedVaultTransferFailWorkerAssertion {
+        VerifiedVaultTransferFailWorkerAssertion::from_server_verification(
+            account,
+            transfer_id,
+            operation,
+            channel,
+            cause,
+            observed_at,
+            valid_until,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn invalidate_assertion(
+        account: AccountId,
+        transfer_id: VaultTransferId,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        destination: DeviceId,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> VerifiedVaultTransferInvalidateWorkerAssertion {
+        VerifiedVaultTransferInvalidateWorkerAssertion::from_server_verification(
+            account,
+            transfer_id,
+            operation,
+            channel,
+            destination,
+            observed_at,
+            valid_until,
+        )
+    }
+
+    fn fresh_observe(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        now: i64,
+    ) -> VerifiedVaultTransferObserveWorkerAssertion {
+        observe_assertion(
+            f.account,
+            f.transfer_id,
+            operation,
+            channel,
+            at(now),
+            at(now + 300),
+        )
+    }
+
+    fn fresh_fail(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        cause: VaultTransferFailureCause,
+        now: i64,
+    ) -> VerifiedVaultTransferFailWorkerAssertion {
+        fail_assertion(
+            f.account,
+            f.transfer_id,
+            operation,
+            channel,
+            cause,
+            at(now),
+            at(now + 300),
+        )
+    }
+
+    fn fresh_invalidate(
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        now: i64,
+    ) -> VerifiedVaultTransferInvalidateWorkerAssertion {
+        invalidate_assertion(
+            f.account,
+            f.transfer_id,
+            operation,
+            channel,
+            f.destination,
+            at(now),
+            at(now + 300),
+        )
+    }
+
+    fn observe_fresh_snap(
+        endpoint: &VaultTransferSystemEndpoint,
+        t: &mut VaultTransfer,
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        snapshot: &VaultTransferSnapshot,
+        now: i64,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        endpoint.observe_time(
+            t,
+            fresh_observe(f, operation, channel, now),
+            snapshot,
+            at(now),
+        )
+    }
+
+    fn observe_fresh(
+        endpoint: &VaultTransferSystemEndpoint,
+        t: &mut VaultTransfer,
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        now: i64,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        observe_fresh_snap(endpoint, t, f, operation, channel, &snap_system(f), now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fail_fresh_snap(
+        endpoint: &VaultTransferSystemEndpoint,
+        t: &mut VaultTransfer,
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        cause: VaultTransferFailureCause,
+        snapshot: &VaultTransferSnapshot,
+        now: i64,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        endpoint.fail(
+            t,
+            fresh_fail(f, operation, channel, cause, now),
+            snapshot,
+            at(now),
+        )
+    }
+
+    fn fail_fresh(
+        endpoint: &VaultTransferSystemEndpoint,
+        t: &mut VaultTransfer,
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        cause: VaultTransferFailureCause,
+        now: i64,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        fail_fresh_snap(
+            endpoint,
+            t,
+            f,
+            operation,
+            channel,
+            cause,
+            &snap_system(f),
+            now,
+        )
+    }
+
+    fn invalidate_fresh_snap(
+        endpoint: &VaultTransferSystemEndpoint,
+        t: &mut VaultTransfer,
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        snapshot: &VaultTransferSnapshot,
+        now: i64,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        endpoint.invalidate_destination_revoked(
+            t,
+            fresh_invalidate(f, operation, channel, now),
+            snapshot,
+            at(now),
+        )
+    }
+
+    fn invalidate_fresh(
+        endpoint: &VaultTransferSystemEndpoint,
+        t: &mut VaultTransfer,
+        f: &Fx,
+        operation: VaultTransferOperationId,
+        channel: VaultTransferChannel,
+        now: i64,
+    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
+        invalidate_fresh_snap(
+            endpoint,
+            t,
+            f,
+            operation,
+            channel,
+            &snap_revoked(f, None),
+            now,
+        )
+    }
+
+    /// Hiệu ứng kết thúc kỳ vọng đúng thứ tự domain: audit,
+    /// wipe (nếu có), invalidate + delete relay (nếu cleanup
+    /// vào `Pending` tại thao tác này), thông báo.
+    fn ending_effects(
+        f: &Fx,
+        audit: VaultTransferAuditKind,
+        notification: VaultTransferNotificationKind,
+        cleanup_pending: bool,
+        wipe: bool,
+    ) -> Vec<VaultTransferEffect> {
+        let mut effects = vec![VaultTransferEffect::RecordAudit { kind: audit }];
+        if wipe {
+            effects.push(VaultTransferEffect::RequireVaultWipeOnDevice {
+                device_id: f.destination,
+            });
+        }
+        if cleanup_pending {
+            effects.push(VaultTransferEffect::InvalidateRelaySession {
+                transfer_id: f.transfer_id,
+            });
+            effects.push(VaultTransferEffect::DeleteRelayCiphertext {
+                transfer_id: f.transfer_id,
+            });
+        }
+        effects.push(VaultTransferEffect::NotifyTransferEvent {
+            kind: notification,
+            source_device_id: f.source,
+            destination_device_id: f.destination,
+        });
+        effects
+    }
+
     fn state(
         t: &VaultTransfer,
     ) -> (
@@ -745,12 +1658,14 @@ mod tests {
         RelayCleanupState,
         u64,
         VaultTransferOperationId,
+        UnixSeconds,
     ) {
         (
             t.phase(),
             t.relay_cleanup_state(),
             t.generation(),
             t.last_operation().id,
+            t.last_event_at(),
         )
     }
 
@@ -1488,6 +2403,1540 @@ mod tests {
     }
 
     #[test]
+    fn observe_expires_each_phase_wipe_and_promote_pending_after_deadline() {
+        let endpoint = VaultTransferSystemEndpoint::new();
+        // (fixture, kênh, mốc hết hạn governing, cleanup vào
+        // Pending tại observe, wipe đích). Tạo tại 100: hạn ghép
+        // cặp 1_000, hạn relay realtime 86_500, retention lưu
+        // tạm 130 + 604_800, received deadline 160 + 604_800;
+        // PromotePending chỉ sau received deadline mới hết hạn.
+        let cases: Vec<(Fx, VaultTransfer, VaultTransferChannel, i64, bool, bool)> = vec![
+            {
+                let f = fx();
+                let t = create(&f, VaultTransferChannel::Local);
+                (f, t, VaultTransferChannel::Local, 1_000, false, false)
+            },
+            {
+                let (f, t) = transferring(VaultTransferChannel::RealtimeRelay, 40);
+                (
+                    f,
+                    t,
+                    VaultTransferChannel::RealtimeRelay,
+                    86_500,
+                    true,
+                    false,
+                )
+            },
+            {
+                let (f, t) = transferring(VaultTransferChannel::StoreAndForward, 40);
+                (
+                    f,
+                    t,
+                    VaultTransferChannel::StoreAndForward,
+                    1_000,
+                    true,
+                    false,
+                )
+            },
+            {
+                let (f, t) = stored_on_relay();
+                (
+                    f,
+                    t,
+                    VaultTransferChannel::StoreAndForward,
+                    604_930,
+                    true,
+                    false,
+                )
+            },
+            {
+                let (f, t) = receiving();
+                (
+                    f,
+                    t,
+                    VaultTransferChannel::StoreAndForward,
+                    604_930,
+                    true,
+                    false,
+                )
+            },
+            {
+                // Cleanup đã Pending từ confirm: không phát lại
+                // hiệu ứng xóa, wipe đích.
+                let (f, t) = received_verified();
+                (
+                    f,
+                    t,
+                    VaultTransferChannel::StoreAndForward,
+                    604_960,
+                    false,
+                    true,
+                )
+            },
+            {
+                let (f, t) = promote_pending();
+                (
+                    f,
+                    t,
+                    VaultTransferChannel::StoreAndForward,
+                    604_961,
+                    false,
+                    true,
+                )
+            },
+        ];
+        for (f, mut t, channel, deadline, cleanup_pending, wipe) in cases {
+            let generation = t.generation();
+            let operation = VaultTransferOperationId::new();
+            let outcome =
+                observe_fresh(&endpoint, &mut t, &f, operation, channel, deadline).unwrap();
+            assert_eq!(
+                outcome,
+                VaultTransferOutcome::Applied {
+                    effects: ending_effects(
+                        &f,
+                        VaultTransferAuditKind::Expired,
+                        VaultTransferNotificationKind::Expired,
+                        cleanup_pending,
+                        wipe,
+                    ),
+                }
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::Expired);
+            assert_eq!(t.generation(), generation + 1);
+            assert_eq!(t.last_operation().id, operation);
+            assert_eq!(t.last_event_at(), at(deadline));
+            if cleanup_pending {
+                assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+            }
+        }
+    }
+
+    #[test]
+    fn fail_each_cause_pre_received_phases_applies() {
+        let endpoint = VaultTransferSystemEndpoint::new();
+        for cause in [
+            VaultTransferFailureCause::IntegrityMismatch,
+            VaultTransferFailureCause::DestinationStorageInsufficient,
+            VaultTransferFailureCause::ChannelUnavailable,
+        ] {
+            let (f, mut t) = transferring(VaultTransferChannel::RealtimeRelay, 40);
+            let generation = t.generation();
+            let operation = VaultTransferOperationId::new();
+            let outcome = fail_fresh(
+                &endpoint,
+                &mut t,
+                &f,
+                operation,
+                VaultTransferChannel::RealtimeRelay,
+                cause,
+                200,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome,
+                VaultTransferOutcome::Applied {
+                    effects: ending_effects(
+                        &f,
+                        VaultTransferAuditKind::Failed { cause },
+                        VaultTransferNotificationKind::Failed { cause },
+                        true,
+                        false,
+                    ),
+                }
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::Failed);
+            assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+            assert_eq!(t.generation(), generation + 1);
+            assert_eq!(t.last_operation().id, operation);
+        }
+        // Các pha tiền-nhận còn lại cũng ghi được: Paired kênh
+        // Local không cleanup, StoredOnRelay/Receiving cleanup
+        // vào Pending, không wipe (đích chưa có két toàn vẹn).
+        let cause = VaultTransferFailureCause::ChannelUnavailable;
+        let cases: Vec<(Fx, VaultTransfer, VaultTransferChannel, bool)> = vec![
+            {
+                let f = fx();
+                let t = create(&f, VaultTransferChannel::Local);
+                (f, t, VaultTransferChannel::Local, false)
+            },
+            {
+                let (f, t) = stored_on_relay();
+                (f, t, VaultTransferChannel::StoreAndForward, true)
+            },
+            {
+                let (f, t) = receiving();
+                (f, t, VaultTransferChannel::StoreAndForward, true)
+            },
+        ];
+        for (f, mut t, channel, cleanup_pending) in cases {
+            let outcome = fail_fresh(
+                &endpoint,
+                &mut t,
+                &f,
+                VaultTransferOperationId::new(),
+                channel,
+                cause,
+                200,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome,
+                VaultTransferOutcome::Applied {
+                    effects: ending_effects(
+                        &f,
+                        VaultTransferAuditKind::Failed { cause },
+                        VaultTransferNotificationKind::Failed { cause },
+                        cleanup_pending,
+                        false,
+                    ),
+                }
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::Failed);
+        }
+    }
+
+    #[test]
+    fn invalidate_transferring_promote_pending_and_effectuated_wipe_received_active() {
+        let endpoint = VaultTransferSystemEndpoint::new();
+        // Transferring relay đã gửi byte: cleanup vào Pending,
+        // không wipe.
+        let (f, mut t) = transferring(VaultTransferChannel::RealtimeRelay, 40);
+        let generation = t.generation();
+        let operation = VaultTransferOperationId::new();
+        let outcome = invalidate_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::RealtimeRelay,
+            200,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::InvalidatedDestinationRevoked,
+                    VaultTransferNotificationKind::InvalidatedDestinationRevoked,
+                    true,
+                    false,
+                ),
+            }
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Invalidated);
+        assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+        assert_eq!(t.generation(), generation + 1);
+        assert_eq!(t.last_operation().id, operation);
+
+        // ReceivedVerified/PromotePending (kể cả đã effectuate):
+        // wipe đích, cleanup đã Pending từ confirm không phát
+        // lại hiệu ứng xóa.
+        for (f, mut t, now) in [
+            {
+                let (f, t) = received_verified();
+                (f, t, 200)
+            },
+            {
+                let (f, t) = promote_pending();
+                (f, t, 200)
+            },
+            {
+                let (f, t) = effectuated_promote_pending();
+                (f, t, 86_600)
+            },
+        ] {
+            let generation = t.generation();
+            let outcome = invalidate_fresh(
+                &endpoint,
+                &mut t,
+                &f,
+                VaultTransferOperationId::new(),
+                VaultTransferChannel::StoreAndForward,
+                now,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome,
+                VaultTransferOutcome::Applied {
+                    effects: ending_effects(
+                        &f,
+                        VaultTransferAuditKind::InvalidatedDestinationRevoked,
+                        VaultTransferNotificationKind::InvalidatedDestinationRevoked,
+                        false,
+                        true,
+                    ),
+                }
+            );
+            assert_eq!(t.phase(), VaultTransferPhase::Invalidated);
+            assert_eq!(t.relay_cleanup_state(), RelayCleanupState::Pending);
+            assert_eq!(t.generation(), generation + 1);
+        }
+    }
+
+    #[test]
+    fn observe_no_change_before_deadline_at_promote_deadline_terminal_operation_reusable() {
+        let endpoint = VaultTransferSystemEndpoint::new();
+
+        // Trước hạn ghép cặp: NoChange không ghi, cùng
+        // operation_id quan sát tại hạn hết hạn thật (không bị
+        // tiêu hao bởi NoChange).
+        let f = fx();
+        let mut t = create(&f, VaultTransferChannel::Local);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        let outcome = observe_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::Local,
+            999,
+        )
+        .unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::NoChange);
+        assert_eq!(state(&t), before);
+        let outcome = observe_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::Local,
+            1_000,
+        )
+        .unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::Expired);
+        assert_eq!(t.last_operation().id, operation);
+
+        // PromotePending tại đúng received deadline: NoChange
+        // (còn effectuate được), cùng operation sau deadline
+        // hết hạn kèm wipe.
+        let (f, mut t) = promote_pending();
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        let outcome = observe_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::StoreAndForward,
+            604_960,
+        )
+        .unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::NoChange);
+        assert_eq!(state(&t), before);
+        let outcome = observe_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::StoreAndForward,
+            604_961,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            VaultTransferOutcome::Applied {
+                effects: ending_effects(
+                    &f,
+                    VaultTransferAuditKind::Expired,
+                    VaultTransferNotificationKind::Expired,
+                    false,
+                    true,
+                ),
+            }
+        );
+        assert_eq!(t.phase(), VaultTransferPhase::Expired);
+
+        // Đã effectuate sau received deadline: NoChange không
+        // ghi, cùng operation dùng lại cho invalidate thành
+        // công (operation chưa bị tiêu hao).
+        let (f, mut t) = effectuated_promote_pending();
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        let outcome = observe_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::StoreAndForward,
+            604_961,
+        )
+        .unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::NoChange);
+        assert_eq!(state(&t), before);
+        let outcome = invalidate_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::StoreAndForward,
+            604_962,
+        )
+        .unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::Invalidated);
+        assert_eq!(t.last_operation().id, operation);
+
+        // Pha terminal: NoChange không ghi, cùng operation dùng
+        // lại cho confirm cleanup thành công.
+        let (f, mut t) = cancelled_pending();
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        let outcome = observe_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::RealtimeRelay,
+            200,
+        )
+        .unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::NoChange);
+        assert_eq!(state(&t), before);
+        let outcome = confirm_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::RealtimeRelay,
+            210,
+        )
+        .unwrap();
+        assert_applied_cleanup(outcome);
+        assert_eq!(t.last_operation().id, operation);
+    }
+
+    #[test]
+    fn actor_some_source_destination_third_rejected_all_three_then_fresh_none_same_operation() {
+        let endpoint = VaultTransferSystemEndpoint::new();
+        let cause = VaultTransferFailureCause::ChannelUnavailable;
+
+        // Observe hết hạn: actor Some nguồn/đích/thứ ba đều
+        // chối tiền-domain (domain tự chấp nhận nguồn/đích),
+        // trạng thái không đổi, operation không cháy.
+        let f = fx();
+        let mut t = create(&f, VaultTransferChannel::Local);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        for actor in [f.source, f.destination, f.third] {
+            let error = observe_fresh_snap(
+                &endpoint,
+                &mut t,
+                &f,
+                operation,
+                VaultTransferChannel::Local,
+                &snap(&f, Some(actor)),
+                1_000,
+            )
+            .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        let outcome = observe_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::Local,
+            1_000,
+        )
+        .unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::Expired);
+
+        // Fail.
+        let (f, mut t) = transferring(VaultTransferChannel::RealtimeRelay, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        for actor in [f.source, f.destination, f.third] {
+            let error = fail_fresh_snap(
+                &endpoint,
+                &mut t,
+                &f,
+                operation,
+                VaultTransferChannel::RealtimeRelay,
+                cause,
+                &snap(&f, Some(actor)),
+                200,
+            )
+            .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        let outcome = fail_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::RealtimeRelay,
+            cause,
+            200,
+        )
+        .unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::Failed);
+
+        // Invalidate (ảnh chụp đích Revoked, actor Some).
+        let (f, mut t) = transferring(VaultTransferChannel::RealtimeRelay, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        for actor in [f.source, f.destination, f.third] {
+            let error = invalidate_fresh_snap(
+                &endpoint,
+                &mut t,
+                &f,
+                operation,
+                VaultTransferChannel::RealtimeRelay,
+                &snap_revoked(&f, Some(actor)),
+                200,
+            )
+            .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        let outcome = invalidate_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            VaultTransferChannel::RealtimeRelay,
+            200,
+        )
+        .unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::Invalidated);
+    }
+
+    #[test]
+    fn cross_mismatch_each_axis_rejected_all_three_state_unchanged() {
+        let endpoint = VaultTransferSystemEndpoint::new();
+        let cause = VaultTransferFailureCause::IntegrityMismatch;
+        let other_transfer = VaultTransferId::new();
+        let channel = VaultTransferChannel::RealtimeRelay;
+        let wrong_channel = VaultTransferChannel::StoreAndForward;
+
+        // Observe: tài khoản khẳng định lệch, tài khoản ảnh
+        // chụp lệch, cả hai cùng lệch, chuyển lệch, kênh lệch.
+        let (f, mut t) = transferring(channel, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        let other_account_snapshot = snap_custom(
+            &f,
+            f.other_account,
+            AccountState::Active,
+            AccountRestriction::None,
+            None,
+            None,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        for (assertion, snapshot) in [
+            (
+                observe_assertion(
+                    f.other_account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    at(86_500),
+                    at(86_800),
+                ),
+                snap_system(&f),
+            ),
+            (
+                fresh_observe(&f, operation, channel, 86_500),
+                other_account_snapshot,
+            ),
+            (
+                observe_assertion(
+                    f.other_account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    at(86_500),
+                    at(86_800),
+                ),
+                snap_custom(
+                    &f,
+                    f.other_account,
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    None,
+                    None,
+                    OtherActiveVaultTransfer::ThisTransfer,
+                ),
+            ),
+            (
+                observe_assertion(
+                    f.account,
+                    other_transfer,
+                    operation,
+                    channel,
+                    at(86_500),
+                    at(86_800),
+                ),
+                snap_system(&f),
+            ),
+            (
+                observe_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    wrong_channel,
+                    at(86_500),
+                    at(86_800),
+                ),
+                snap_system(&f),
+            ),
+        ] {
+            let error = endpoint
+                .observe_time(&mut t, assertion, &snapshot, at(86_500))
+                .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        let outcome = observe_fresh(&endpoint, &mut t, &f, operation, channel, 86_500).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::Expired);
+
+        // Fail: cùng các trục.
+        let (f, mut t) = transferring(channel, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        for (assertion, snapshot) in [
+            (
+                fail_assertion(
+                    f.other_account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    cause,
+                    at(200),
+                    at(500),
+                ),
+                snap_system(&f),
+            ),
+            (
+                fresh_fail(&f, operation, channel, cause, 200),
+                snap_custom(
+                    &f,
+                    f.other_account,
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    None,
+                    None,
+                    OtherActiveVaultTransfer::ThisTransfer,
+                ),
+            ),
+            (
+                fail_assertion(
+                    f.account,
+                    other_transfer,
+                    operation,
+                    channel,
+                    cause,
+                    at(200),
+                    at(500),
+                ),
+                snap_system(&f),
+            ),
+            (
+                fail_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    wrong_channel,
+                    cause,
+                    at(200),
+                    at(500),
+                ),
+                snap_system(&f),
+            ),
+        ] {
+            let error = endpoint
+                .fail(&mut t, assertion, &snapshot, at(200))
+                .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        let outcome = fail_fresh(&endpoint, &mut t, &f, operation, channel, cause, 200).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::Failed);
+
+        // Invalidate: cùng các trục + máy đích khẳng định lệch
+        // (nguồn/thứ ba thay đích thật).
+        let (f, mut t) = transferring(channel, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        // Ảnh chụp tài khoản lệch mang đúng trục Revoked của
+        // đích để chỉ lệch đúng trục tài khoản.
+        let revoked_other_account = VaultTransferSnapshot::new(
+            f.other_account,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::Revoked,
+            None,
+            DeviceTrustState::Untrusted,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        for (assertion, snapshot) in [
+            (
+                invalidate_assertion(
+                    f.other_account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    f.destination,
+                    at(200),
+                    at(500),
+                ),
+                snap_revoked(&f, None),
+            ),
+            (
+                fresh_invalidate(&f, operation, channel, 200),
+                revoked_other_account,
+            ),
+            (
+                invalidate_assertion(
+                    f.account,
+                    other_transfer,
+                    operation,
+                    channel,
+                    f.destination,
+                    at(200),
+                    at(500),
+                ),
+                snap_revoked(&f, None),
+            ),
+            (
+                invalidate_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    wrong_channel,
+                    f.destination,
+                    at(200),
+                    at(500),
+                ),
+                snap_revoked(&f, None),
+            ),
+            (
+                invalidate_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    f.source,
+                    at(200),
+                    at(500),
+                ),
+                snap_revoked(&f, None),
+            ),
+            (
+                invalidate_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    f.third,
+                    at(200),
+                    at(500),
+                ),
+                snap_revoked(&f, None),
+            ),
+        ] {
+            let error = endpoint
+                .invalidate_destination_revoked(&mut t, assertion, &snapshot, at(200))
+                .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        let outcome = invalidate_fresh(&endpoint, &mut t, &f, operation, channel, 200).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::Invalidated);
+    }
+
+    #[test]
+    fn worker_window_boundaries_rejected_all_three_then_900_window_applies() {
+        let endpoint = VaultTransferSystemEndpoint::new();
+        let cause = VaultTransferFailureCause::ChannelUnavailable;
+        let channel = VaultTransferChannel::RealtimeRelay;
+        // Transferring mốc sự kiện cuối 120, now 200: cửa sổ 0,
+        // âm, 901, tràn checked, observed tương lai,
+        // now == valid_until, observed trước last_event_at.
+        let rejected: [(UnixSeconds, UnixSeconds); 7] = [
+            (at(200), at(200)),
+            (at(300), at(200)),
+            (at(200), at(1_101)),
+            (UnixSeconds::new(i64::MIN), UnixSeconds::new(i64::MAX)),
+            (at(201), at(501)),
+            (at(150), at(200)),
+            (at(119), at(419)),
+        ];
+
+        let (f, mut t) = transferring(channel, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        for (observed_at, valid_until) in rejected {
+            let error = endpoint
+                .observe_time(
+                    &mut t,
+                    observe_assertion(
+                        f.account,
+                        f.transfer_id,
+                        operation,
+                        channel,
+                        observed_at,
+                        valid_until,
+                    ),
+                    &snap_system(&f),
+                    at(200),
+                )
+                .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        // Biên trên đúng 900, now == observed_at: qua tiền-domain
+        // (trước hạn relay nên NoChange, operation không cháy),
+        // rồi cùng operation hết hạn tại hạn relay.
+        let outcome = endpoint
+            .observe_time(
+                &mut t,
+                observe_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    at(200),
+                    at(1_100),
+                ),
+                &snap_system(&f),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::NoChange);
+        assert_eq!(state(&t), before);
+        let outcome = observe_fresh(&endpoint, &mut t, &f, operation, channel, 86_500).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+
+        let (f, mut t) = transferring(channel, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        for (observed_at, valid_until) in rejected {
+            let error = endpoint
+                .fail(
+                    &mut t,
+                    fail_assertion(
+                        f.account,
+                        f.transfer_id,
+                        operation,
+                        channel,
+                        cause,
+                        observed_at,
+                        valid_until,
+                    ),
+                    &snap_system(&f),
+                    at(200),
+                )
+                .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        let outcome = endpoint
+            .fail(
+                &mut t,
+                fail_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    cause,
+                    at(200),
+                    at(1_100),
+                ),
+                &snap_system(&f),
+                at(200),
+            )
+            .unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::Failed);
+
+        let (f, mut t) = transferring(channel, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        for (observed_at, valid_until) in rejected {
+            let error = endpoint
+                .invalidate_destination_revoked(
+                    &mut t,
+                    invalidate_assertion(
+                        f.account,
+                        f.transfer_id,
+                        operation,
+                        channel,
+                        f.destination,
+                        observed_at,
+                        valid_until,
+                    ),
+                    &snap_revoked(&f, None),
+                    at(200),
+                )
+                .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        let outcome = endpoint
+            .invalidate_destination_revoked(
+                &mut t,
+                invalidate_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    f.destination,
+                    at(200),
+                    at(1_100),
+                ),
+                &snap_revoked(&f, None),
+                at(200),
+            )
+            .unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::Invalidated);
+    }
+
+    #[test]
+    fn domain_errors_generic_fail_received_invalidate_not_revoked_primary_wrong_stale_unknown_clock()
+     {
+        let endpoint = VaultTransferSystemEndpoint::new();
+        let cause = VaultTransferFailureCause::IntegrityMismatch;
+
+        // Fail ở pha đã nhận toàn vẹn/terminal: domain generic,
+        // trạng thái không đổi, operation không cháy (dùng lại
+        // cho invalidate cùng aggregate thành công).
+        for (f, mut t, channel, now) in [
+            {
+                let (f, t) = received_verified();
+                (f, t, VaultTransferChannel::StoreAndForward, 200)
+            },
+            {
+                let (f, t) = promote_pending();
+                (f, t, VaultTransferChannel::StoreAndForward, 200)
+            },
+            {
+                let (f, t) = cancelled_pending();
+                (f, t, VaultTransferChannel::RealtimeRelay, 200)
+            },
+        ] {
+            let before = state(&t);
+            let operation = VaultTransferOperationId::new();
+            let error =
+                fail_fresh(&endpoint, &mut t, &f, operation, channel, cause, now).unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+            if t.phase() == VaultTransferPhase::ReceivedVerified
+                || t.phase() == VaultTransferPhase::PromotePending
+            {
+                let outcome =
+                    invalidate_fresh(&endpoint, &mut t, &f, operation, channel, now).unwrap();
+                assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+                assert_eq!(t.phase(), VaultTransferPhase::Invalidated);
+            }
+        }
+
+        // Invalidate khi đích chưa Revoked (mọi trục tin cậy
+        // khác) hoặc con trỏ máy chính không phải máy nguồn:
+        // domain generic, operation không cháy.
+        let (f, mut t) = transferring(VaultTransferChannel::RealtimeRelay, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        let channel = VaultTransferChannel::RealtimeRelay;
+        let mut snapshots = vec![
+            snap_system(&f),
+            snap_full(
+                &f,
+                f.source,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::Untrusted,
+                None,
+                DeviceTrustState::Untrusted,
+                AccountState::Active,
+                AccountRestriction::None,
+            ),
+            snap_full(
+                &f,
+                f.source,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::Unknown,
+                None,
+                DeviceTrustState::Untrusted,
+                AccountState::Active,
+                AccountRestriction::None,
+            ),
+            snap_full(
+                &f,
+                f.source,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedPrimary,
+                None,
+                DeviceTrustState::Untrusted,
+                AccountState::Active,
+                AccountRestriction::None,
+            ),
+            // Đích Revoked nhưng con trỏ đã là máy đích/thứ ba.
+            snap_full(
+                &f,
+                f.destination,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::Revoked,
+                None,
+                DeviceTrustState::Untrusted,
+                AccountState::Active,
+                AccountRestriction::None,
+            ),
+            snap_full(
+                &f,
+                f.third,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::Revoked,
+                None,
+                DeviceTrustState::Untrusted,
+                AccountState::Active,
+                AccountRestriction::None,
+            ),
+        ];
+        for snapshot in snapshots.drain(..) {
+            let error =
+                invalidate_fresh_snap(&endpoint, &mut t, &f, operation, channel, &snapshot, 200)
+                    .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        let outcome = invalidate_fresh(&endpoint, &mut t, &f, operation, channel, 200).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+
+        // Ảnh chụp stale tự mâu thuẫn (actor None nhưng
+        // actor_trust không Untrusted), Unknown trạng thái/hạn
+        // chế, đồng hồ lùi trước mốc sự kiện cuối: generic cả
+        // ba thao tác, trạng thái không đổi. Đồng hồ lùi bị sàn
+        // observed_at tiền-domain chặn trước domain (cùng
+        // generic, không phân biệt được từ ngoài).
+        let stale = |f: &Fx| {
+            snap_custom(
+                f,
+                f.account,
+                AccountState::Active,
+                AccountRestriction::None,
+                None,
+                Some(DeviceTrustState::TrustedPrimary),
+                OtherActiveVaultTransfer::ThisTransfer,
+            )
+        };
+        let unknown_state = |f: &Fx| {
+            snap_system_state_restriction(f, AccountState::Unknown, AccountRestriction::None)
+        };
+        let unknown_restriction = |f: &Fx| {
+            snap_system_state_restriction(f, AccountState::Active, AccountRestriction::Unknown)
+        };
+
+        let (f, mut t) = transferring(channel, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        for snapshot in [stale(&f), unknown_state(&f), unknown_restriction(&f)] {
+            let error =
+                observe_fresh_snap(&endpoint, &mut t, &f, operation, channel, &snapshot, 86_500)
+                    .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        // Đồng hồ lùi: now 119 < last_event_at 120.
+        let error = endpoint
+            .observe_time(
+                &mut t,
+                observe_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    at(120),
+                    at(420),
+                ),
+                &snap_system(&f),
+                at(119),
+            )
+            .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), before);
+        let outcome = observe_fresh(&endpoint, &mut t, &f, operation, channel, 86_500).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+
+        let (f, mut t) = transferring(channel, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        for snapshot in [stale(&f), unknown_state(&f), unknown_restriction(&f)] {
+            let error = fail_fresh_snap(
+                &endpoint, &mut t, &f, operation, channel, cause, &snapshot, 200,
+            )
+            .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        let error = endpoint
+            .fail(
+                &mut t,
+                fail_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    cause,
+                    at(120),
+                    at(420),
+                ),
+                &snap_system(&f),
+                at(119),
+            )
+            .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), before);
+        let outcome = fail_fresh(&endpoint, &mut t, &f, operation, channel, cause, 200).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+
+        let (f, mut t) = transferring(channel, 40);
+        let before = state(&t);
+        let operation = VaultTransferOperationId::new();
+        let stale_revoked = snap_full(
+            &f,
+            f.source,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::Revoked,
+            None,
+            DeviceTrustState::TrustedPrimary,
+            AccountState::Active,
+            AccountRestriction::None,
+        );
+        for snapshot in [
+            stale_revoked,
+            snap_revoked_state_restriction(&f, AccountState::Unknown, AccountRestriction::None),
+            snap_revoked_state_restriction(&f, AccountState::Active, AccountRestriction::Unknown),
+        ] {
+            let error =
+                invalidate_fresh_snap(&endpoint, &mut t, &f, operation, channel, &snapshot, 200)
+                    .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), before);
+        }
+        let error = endpoint
+            .invalidate_destination_revoked(
+                &mut t,
+                invalidate_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    f.destination,
+                    at(120),
+                    at(420),
+                ),
+                &snap_revoked(&f, None),
+                at(119),
+            )
+            .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), before);
+        let outcome = invalidate_fresh(&endpoint, &mut t, &f, operation, channel, 200).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+    }
+
+    #[test]
+    fn inactive_and_locked_cleanup_path_applies_all_three() {
+        let endpoint = VaultTransferSystemEndpoint::new();
+        let cause = VaultTransferFailureCause::DestinationStorageInsufficient;
+        let channel = VaultTransferChannel::RealtimeRelay;
+        // Đường thẩm quyền cleanup của domain: Inactive và khóa
+        // phòng thủ Locked vẫn chạy cả ba thao tác hệ thống.
+        for (state, restriction) in [
+            (AccountState::Inactive, AccountRestriction::None),
+            (
+                AccountState::Active,
+                AccountRestriction::Locked {
+                    pending_email_change_initiator: None,
+                },
+            ),
+            (
+                AccountState::Inactive,
+                AccountRestriction::Locked {
+                    pending_email_change_initiator: None,
+                },
+            ),
+        ] {
+            let (f, mut t) = transferring(channel, 40);
+            let snapshot = snap_system_state_restriction(&f, state, restriction);
+            let outcome = observe_fresh_snap(
+                &endpoint,
+                &mut t,
+                &f,
+                VaultTransferOperationId::new(),
+                channel,
+                &snapshot,
+                86_500,
+            )
+            .unwrap();
+            assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+            assert_eq!(t.phase(), VaultTransferPhase::Expired);
+
+            let (f, mut t) = transferring(channel, 40);
+            let snapshot = snap_system_state_restriction(&f, state, restriction);
+            let outcome = fail_fresh_snap(
+                &endpoint,
+                &mut t,
+                &f,
+                VaultTransferOperationId::new(),
+                channel,
+                cause,
+                &snapshot,
+                200,
+            )
+            .unwrap();
+            assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+            assert_eq!(t.phase(), VaultTransferPhase::Failed);
+
+            let (f, mut t) = transferring(channel, 40);
+            let snapshot = snap_revoked_state_restriction(&f, state, restriction);
+            let outcome = invalidate_fresh_snap(
+                &endpoint,
+                &mut t,
+                &f,
+                VaultTransferOperationId::new(),
+                channel,
+                &snapshot,
+                200,
+            )
+            .unwrap();
+            assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+            assert_eq!(t.phase(), VaultTransferPhase::Invalidated);
+        }
+    }
+
+    #[test]
+    fn exact_retry_fresh_already_applied_new_operation_after_ended_same_operation_different_cause()
+    {
+        let endpoint = VaultTransferSystemEndpoint::new();
+        let channel = VaultTransferChannel::RealtimeRelay;
+
+        // Observe hết hạn: exact-retry khẳng định stale chối,
+        // tươi AlreadyApplied; operation mới sau kết thúc
+        // NoChange, fail/invalidate operation mới generic.
+        let (f, mut t) = transferring(channel, 40);
+        let operation = VaultTransferOperationId::new();
+        let outcome = observe_fresh(&endpoint, &mut t, &f, operation, channel, 86_500).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        let ended = state(&t);
+        let error = endpoint
+            .observe_time(
+                &mut t,
+                observe_assertion(
+                    f.account,
+                    f.transfer_id,
+                    operation,
+                    channel,
+                    at(86_500),
+                    at(86_800),
+                ),
+                &snap_system(&f),
+                at(86_900),
+            )
+            .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+        let outcome = observe_fresh(&endpoint, &mut t, &f, operation, channel, 86_600).unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::AlreadyApplied);
+        assert_eq!(state(&t), ended);
+        let outcome = observe_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            channel,
+            86_700,
+        )
+        .unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::NoChange);
+        assert_eq!(state(&t), ended);
+        let error = fail_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            channel,
+            VaultTransferFailureCause::ChannelUnavailable,
+            86_700,
+        )
+        .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+        let error = invalidate_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            channel,
+            86_700,
+        )
+        .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+
+        // Fail: exact-retry tươi cùng cause AlreadyApplied,
+        // cùng operation khác cause xung đột generic, operation
+        // mới sau kết thúc observe NoChange/fail/invalidate
+        // generic.
+        let (f, mut t) = transferring(channel, 40);
+        let operation = VaultTransferOperationId::new();
+        let cause = VaultTransferFailureCause::IntegrityMismatch;
+        let outcome = fail_fresh(&endpoint, &mut t, &f, operation, channel, cause, 200).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        let ended = state(&t);
+        let error = fail_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            operation,
+            channel,
+            VaultTransferFailureCause::ChannelUnavailable,
+            210,
+        )
+        .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+        let outcome = fail_fresh(&endpoint, &mut t, &f, operation, channel, cause, 220).unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::AlreadyApplied);
+        assert_eq!(state(&t), ended);
+        let outcome = observe_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            channel,
+            230,
+        )
+        .unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::NoChange);
+        assert_eq!(state(&t), ended);
+        let error = fail_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            channel,
+            cause,
+            230,
+        )
+        .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+        let error = invalidate_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            channel,
+            230,
+        )
+        .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+
+        // Invalidate: exact-retry tươi AlreadyApplied,
+        // operation mới sau kết thúc như trên.
+        let (f, mut t) = transferring(channel, 40);
+        let operation = VaultTransferOperationId::new();
+        let outcome = invalidate_fresh(&endpoint, &mut t, &f, operation, channel, 200).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        let ended = state(&t);
+        let outcome = invalidate_fresh(&endpoint, &mut t, &f, operation, channel, 210).unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::AlreadyApplied);
+        assert_eq!(state(&t), ended);
+        let outcome = observe_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            channel,
+            220,
+        )
+        .unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::NoChange);
+        assert_eq!(state(&t), ended);
+        let error = fail_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            channel,
+            cause,
+            220,
+        )
+        .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+        let error = invalidate_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            channel,
+            220,
+        )
+        .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+
+        // Completed cũng là đã kết thúc: operation mới observe
+        // NoChange, fail/invalidate generic.
+        let (f, mut t) = completed();
+        let ended = state(&t);
+        let outcome = observe_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            VaultTransferChannel::StoreAndForward,
+            86_700,
+        )
+        .unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::NoChange);
+        assert_eq!(state(&t), ended);
+        let error = fail_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            VaultTransferChannel::StoreAndForward,
+            cause,
+            86_700,
+        )
+        .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+        let error = invalidate_fresh(
+            &endpoint,
+            &mut t,
+            &f,
+            VaultTransferOperationId::new(),
+            VaultTransferChannel::StoreAndForward,
+            86_700,
+        )
+        .unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+    }
+
+    #[test]
+    fn cross_actor_ack_some_none_fingerprint_conflict_both_directions() {
+        let endpoint = VaultTransferSystemEndpoint::new();
+        let channel = VaultTransferChannel::RealtimeRelay;
+        let cause = VaultTransferFailureCause::ChannelUnavailable;
+
+        // Domain trực tiếp actor Some(máy nguồn) áp dụng trước,
+        // endpoint actor None cùng operation chối generic cả ba
+        // thao tác (fingerprint khác trục actor).
+        let (f, mut t) = transferring(channel, 40);
+        let operation = VaultTransferOperationId::new();
+        t.observe_time(
+            operation,
+            &snap(&f, Some(f.source)),
+            VaultTransferPolicy::cto(),
+            at(86_500),
+        )
+        .unwrap();
+        let ended = state(&t);
+        let error = observe_fresh(&endpoint, &mut t, &f, operation, channel, 86_600).unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+
+        let (f, mut t) = transferring(channel, 40);
+        let operation = VaultTransferOperationId::new();
+        t.fail(
+            operation,
+            cause,
+            &snap(&f, Some(f.source)),
+            VaultTransferPolicy::cto(),
+            at(200),
+        )
+        .unwrap();
+        let ended = state(&t);
+        let error = fail_fresh(&endpoint, &mut t, &f, operation, channel, cause, 210).unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+
+        let (f, mut t) = transferring(channel, 40);
+        let operation = VaultTransferOperationId::new();
+        t.invalidate_destination_revoked(
+            operation,
+            &snap_revoked(&f, Some(f.source)),
+            VaultTransferPolicy::cto(),
+            at(200),
+        )
+        .unwrap();
+        let ended = state(&t);
+        let error = invalidate_fresh(&endpoint, &mut t, &f, operation, channel, 210).unwrap_err();
+        assert_generic(error, &f);
+        assert_eq!(state(&t), ended);
+
+        // Chiều ngược: endpoint actor None áp dụng trước, domain
+        // trực tiếp actor Some cùng operation lỗi, trạng thái
+        // không đổi.
+        let (f, mut t) = transferring(channel, 40);
+        let operation = VaultTransferOperationId::new();
+        observe_fresh(&endpoint, &mut t, &f, operation, channel, 86_500).unwrap();
+        let ended = state(&t);
+        assert!(
+            t.observe_time(
+                operation,
+                &snap(&f, Some(f.source)),
+                VaultTransferPolicy::cto(),
+                at(86_600),
+            )
+            .is_err()
+        );
+        assert_eq!(state(&t), ended);
+
+        let (f, mut t) = transferring(channel, 40);
+        let operation = VaultTransferOperationId::new();
+        fail_fresh(&endpoint, &mut t, &f, operation, channel, cause, 200).unwrap();
+        let ended = state(&t);
+        assert!(
+            t.fail(
+                operation,
+                cause,
+                &snap(&f, Some(f.destination)),
+                VaultTransferPolicy::cto(),
+                at(210),
+            )
+            .is_err()
+        );
+        assert_eq!(state(&t), ended);
+
+        let (f, mut t) = transferring(channel, 40);
+        let operation = VaultTransferOperationId::new();
+        invalidate_fresh(&endpoint, &mut t, &f, operation, channel, 200).unwrap();
+        let ended = state(&t);
+        assert!(
+            t.invalidate_destination_revoked(
+                operation,
+                &snap_revoked(&f, Some(f.destination)),
+                VaultTransferPolicy::cto(),
+                at(210),
+            )
+            .is_err()
+        );
+        assert_eq!(state(&t), ended);
+    }
+
+    #[test]
     fn debug_redacted_and_public_code_matches_contracts() {
         let endpoint = VaultTransferSystemEndpoint::new();
         assert_eq!(format!("{endpoint:?}"), "VaultTransferSystemEndpoint(..)");
@@ -1510,6 +3959,64 @@ mod tests {
             T0.to_string(),
         ] {
             assert!(!rendered.contains(&secret));
+        }
+        // Ba khẳng định worker mới: Debug che toàn bộ gồm
+        // cause/máy đích, đúng nhãn "(..)".
+        let observe = fresh_observe(
+            &f,
+            VaultTransferOperationId::new(),
+            VaultTransferChannel::RealtimeRelay,
+            200,
+        );
+        let fail = fresh_fail(
+            &f,
+            VaultTransferOperationId::new(),
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferFailureCause::IntegrityMismatch,
+            200,
+        );
+        let invalidate = fresh_invalidate(
+            &f,
+            VaultTransferOperationId::new(),
+            VaultTransferChannel::RealtimeRelay,
+            200,
+        );
+        for (rendered, expected) in [
+            (
+                format!("{observe:?}"),
+                "VerifiedVaultTransferObserveWorkerAssertion(..)",
+            ),
+            (
+                format!("{observe:#?}"),
+                "VerifiedVaultTransferObserveWorkerAssertion(..)",
+            ),
+            (
+                format!("{fail:?}"),
+                "VerifiedVaultTransferFailWorkerAssertion(..)",
+            ),
+            (
+                format!("{fail:#?}"),
+                "VerifiedVaultTransferFailWorkerAssertion(..)",
+            ),
+            (
+                format!("{invalidate:?}"),
+                "VerifiedVaultTransferInvalidateWorkerAssertion(..)",
+            ),
+            (
+                format!("{invalidate:#?}"),
+                "VerifiedVaultTransferInvalidateWorkerAssertion(..)",
+            ),
+        ] {
+            assert_eq!(rendered, expected);
+            for secret in [
+                f.account.to_string(),
+                f.transfer_id.to_string(),
+                f.destination.to_string(),
+                T0.to_string(),
+                "IntegrityMismatch".to_string(),
+            ] {
+                assert!(!rendered.contains(&secret));
+            }
         }
         assert_generic(VaultTransferEndpointError, &f);
     }

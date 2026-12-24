@@ -47,11 +47,14 @@
 //! giữ, thao tác hệ thống chuyển két chưa endpoint phiên người dùng), một
 //! `public_code` generic duy nhất,
 //! [`vault_transfer_system_endpoint`] — endpoint hệ thống fake
-//! sessionless chỉ `confirm_relay_cleanup` (hai khẳng định tươi
-//! riêng bind exact tài khoản/chuyển/thao tác/kênh, snapshot
+//! sessionless bốn thao tác worker (`confirm_relay_cleanup` hai
+//! khẳng định tươi riêng; `observe_time`/`fail`/
+//! `invalidate_destination_revoked` mỗi thao tác một khẳng định
+//! worker tươi riêng, fail mang `cause`, invalidate mang máy
+//! đích; bind exact tài khoản/chuyển/thao tác/kênh, snapshot
 //! actor `None`, policy CTO cố định, cùng một `public_code`
 //! generic; chưa xác thực worker thật/xác minh relay thật,
-//! BLOCK sub-scope vẫn nguyên). Chưa có DTO,
+//! effectuate sessionless vẫn BLOCK sub-scope riêng). Chưa có DTO,
 //! xác thực thật hay persistence DB thật; các module trên
 //! chưa được nối vào
 //! binary/`main`/router/proxy và không phải bằng chứng
@@ -120,6 +123,8 @@ pub use session_registry::{SessionLedger, SessionLedgerError};
 pub use vault_transfer_endpoint::{VaultTransferEndpoint, VaultTransferEndpointError};
 pub use vault_transfer_system_endpoint::{
     VaultTransferSystemEndpoint, VerifiedRelayCleanupWorkerAssertion,
+    VerifiedVaultTransferFailWorkerAssertion, VerifiedVaultTransferInvalidateWorkerAssertion,
+    VerifiedVaultTransferObserveWorkerAssertion,
 };
 
 use duovault_runtime::{Router, ServiceInfo};

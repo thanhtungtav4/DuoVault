@@ -128,27 +128,33 @@
 //!   hàng rào là phiên sống + presenter đúng vai; progress
 //!   presenter theo trục pha, cancel presenter là thiết bị
 //!   của scope và domain quyết vai/trust). Các thao tác hệ
-//!   thống còn lại của aggregate (effectuate/fail/invalidate/
-//!   observe/cleanup) cố ý chưa có endpoint phiên người dùng;
-//!   khẳng định lưu tạm relay đã bind phiên nguồn và endpoint
-//!   này enforce.
-//!   Khẳng định dọn relay cố ý **không** bind phiên người
-//!   dùng: system attestation của worker/scheduler dọn dẹp
-//!   sessionless, bind phiên user sẽ brick dọn dẹp khi phiên
-//!   đã chết — endpoint hệ thống fake sessionless riêng
+//!   thống của aggregate (effectuate/fail/invalidate/observe/
+//!   cleanup) cố ý chưa có endpoint phiên người dùng; khẳng
+//!   định lưu tạm relay đã bind phiên nguồn và endpoint này
+//!   enforce. Khẳng định dọn relay cố ý **không** bind phiên
+//!   người dùng: system attestation của worker/scheduler dọn
+//!   dẹp sessionless, bind phiên user sẽ brick dọn dẹp khi
+//!   phiên đã chết — endpoint hệ thống fake sessionless riêng
 //!   [`crate::vault_transfer_system_endpoint`] đã expose
-//!   `confirm_relay_cleanup` với hai khẳng định tươi (worker +
-//!   dọn relay) bind exact và snapshot actor `None`, nhưng mint
-//!   vẫn là kỷ luật call-site: residual xác thực nội bộ
-//!   worker/scheduler sessionless thật + xác minh xóa relay
-//!   thật vẫn là BLOCK sub-scope riêng, và
-//!   `confirm_relay_cleanup` không được expose qua endpoint
-//!   phiên người dùng này. Sổ tiêu thụ grant nguyên
+//!   `confirm_relay_cleanup` (hai khẳng định tươi worker + dọn
+//!   relay) cùng `observe_time`/`fail`/
+//!   `invalidate_destination_revoked` (mỗi thao tác một khẳng
+//!   định worker tươi riêng, fail mang `cause` worker khai,
+//!   invalidate mang máy đích), bind exact và snapshot actor
+//!   `None`, nhưng mint vẫn là kỷ luật call-site: residual xác
+//!   thực nội bộ worker/scheduler sessionless thật + xác minh
+//!   xóa relay thật vẫn là BLOCK sub-scope riêng, ảnh chụp
+//!   `Revoked`/con trỏ máy chính cho invalidate là
+//!   server-asserted, caller vẫn gọi thẳng domain được ngoài
+//!   endpoint, CAS/audit/outbox/khử trùng lặp là nghĩa vụ
+//!   caller, `NoChange`/`AlreadyApplied` chỉ nội bộ cấm phơi
+//!   HTTP, và bốn thao tác hệ thống không được expose qua
+//!   endpoint phiên người dùng này. Sổ tiêu thụ grant nguyên
 //!   tử tầng app đã mang trục phiên presenter nhưng chưa nối
-//!   endpoint này, scheduler không phiên
-//!   (sessionless) cho effectuate là BLOCK sub-scope riêng,
-//!   cấm dummy UUID/`Option` bypass. Mở rộng enforce sang các
-//!   đường còn lại là phần sau, không suy ra từ phần này.
+//!   endpoint này, scheduler không phiên (sessionless) cho
+//!   effectuate là BLOCK sub-scope riêng, cấm dummy
+//!   UUID/`Option` bypass. Mở rộng enforce sang các đường còn
+//!   lại là phần sau, không suy ra từ phần này.
 //! - Ảnh chụp thẩm quyền fake là server-asserted; G1 thật suy
 //!   từ hàng tài khoản/sổ thiết bị trong cùng transaction/CAS.
 //!   Timing side-channel, rate-limit, DoS trần store chưa xử
