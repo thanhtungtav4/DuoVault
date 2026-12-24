@@ -506,33 +506,50 @@
 //!   khởi đầu 1. Tạo mới không tự cấp quyền tạo: quota sở hữu + sẵn
 //!   sàng cloud + tạo space/vòng đời/ô lời mời/cấu hình phải nguyên tử
 //!   một giao dịch. Đổi cấu hình chỉ chủ hiện tại trên thiết bị chính,
-//!   ảnh chụp thẩm quyền đầy đủ suy từ CSDL/server, bằng chứng gắn kết
-//!   chỉ mint sau [`lifecycle::SpaceLifecycle::authorize_action`] với
-//!   `RevokeOrConfigure` thật và bằng chứng xác thực lại §4.4 chỉ mint
+//!   ảnh chụp thẩm quyền đầy đủ suy từ CSDL/server; bằng chứng ủy
+//!   quyền chỉ mint qua
+//!   [`lifecycle::SpaceLifecycle::authorize_configuration`] (tự kiểm
+//!   [`lifecycle::SpaceLifecycle::authorize_action`] với
+//!   `RevokeOrConfigure` trên ảnh chụp vòng đời đầy đủ hiện tại, pha
+//!   đóng là không mint) và bằng chứng xác thực lại §4.4 chỉ mint qua
+//!   chuyển đổi tiêu hao grant
+//!   [`sensitive_action::SensitiveActionGrant::into_configuration_evidence`]
 //!   sau cổng `ChangeSpaceConfiguration` thật (máy chính + mật khẩu
-//!   két/sinh trắc, tiêu hao `SensitiveOperationId` ở tầng gọi), cả
+//!   két/sinh trắc, tiêu hao `SensitiveOperationId` nguyên tử ở tầng
+//!   gọi là residual wiring), cả
 //!   hai trong cùng giao dịch, gắn định danh thao tác + fingerprint
 //!   cấu hình đề xuất, epoch/thành viên kỳ vọng/mốc thành viên tham
 //!   gia/`policy_version` neo ở vòng đời và đối chiếu chéo ảnh chụp ↔
 //!   bằng chứng, `observed_at` của cả hai không trước mốc sự kiện cuối
 //!   đã ghi và `policy_version` ảnh chụp của thao tác mới không thấp
-//!   hơn kết cục thao tác cuối (rollback/stale bị chặn; tự thân bằng
-//!   chứng không chứng minh pha vòng đời/mức xác thực lại — rủi ro tồn
-//!   dư ghi trong doc [`space_config`]); domain vẫn tự kiểm chủ/thiết
-//!   bị chính/mọi trạng thái fail-closed. Đổi thật tăng `generation`
-//!   checked, phát audit tập trường đã đổi (tầng gọi bổ sung chủ thể/
-//!   thời gian) + hiệu ứng tăng `policy_version` vòng đời/hàng space
-//!   `from -> to = from + 1` checked làm hàng rào lease + thông báo
+//!   hơn kết cục thao tác cuối (rollback/stale bị chặn). Composite
+//!   không re-check pha vòng đời/account restriction tại consume:
+//!   bằng chứng phải mint tươi cùng giao dịch (pha kiểm tại mint),
+//!   hàng rào `policy_version`/epoch chặn chuyển pha đã tăng hai hàng
+//!   rào đó, còn restriction tầng wiring tự kiểm tại consume kể cả
+//!   thử lại exact — residual ghi trong doc [`space_config`]; domain
+//!   vẫn tự kiểm chủ/thiết
+//!   bị chính/mọi trạng thái fail-closed. Đường đổi ngoài crate duy
+//!   nhất là composite
+//!   [`space_config::SpaceConfiguration::change_configuration_with_lifecycle`]
+//!   (trần `change_configuration` đã thu `pub(crate)`, chỉ nội bộ
+//!   crate): tiền kiểm advance trước mutation, đổi thật tăng
+//!   `generation` checked, composite tự advance `policy_version`
+//!   vòng đời `from -> to = from + 1` checked nguyên tử trong cùng
+//!   lần gọi và rút hiệu ứng Advance khỏi kết cục để không thực thi
+//!   hai lần (hàng rào lease), phát audit tập trường đã đổi (tầng gọi
+//!   bổ sung chủ thể/thời gian) + thông báo
 //!   thành viên trước lần xem kế tiếp khi đã có thành viên (mọi thay
 //!   đổi, đóng fail-safe chờ Smith, kể cả thiết bị lạ/cache), xóa cache
 //!   thành viên khi tắt cache, hoặc hủy lời mời đang chờ khi chưa có
 //!   thành viên; đề xuất bằng cấu hình hiện tại là `NoChange` vẫn ghi
 //!   thao tác cuối với kết cục `policy_version` hiện tại + tăng
 //!   `generation`, không hiệu ứng tăng `policy_version`/không hiệu ứng
-//!   nào khác. Ghi CAS `generation` bản ghi cấu hình, audit/outbox
+//!   nào khác. Ghi CAS `generation` bản ghi cấu hình + bản ghi vòng
+//!   đời (composite đã advance trong domain), audit/outbox
 //!   (enqueue trước lần xem kế tiếp, người nhận chốt tại thời điểm sự
-//!   kiện không suy lại lúc gửi)/tăng `policy_version` + hàng rào
-//!   lease/hủy lời mời/đồng bộ bản sao cấu hình ở aggregate khác cùng
+//!   kiện không suy lại lúc gửi)/hàng rào lease/hủy lời mời/đồng bộ
+//!   bản sao cấu hình ở aggregate khác cùng
 //!   giao dịch, thử lại cùng định danh + tham số nhận kết cục đã ghi
 //!   sau kiểm quyền + cả hai bằng chứng tươi và `policy_version` hiện
 //!   tại bằng đúng kết cục đã ghi, tầng gọi khử trùng lặp định danh
@@ -548,7 +565,12 @@
 //!   (space/chủ/`generation`), chuyển chủ cập nhật chủ + tăng
 //!   `generation` bản ghi cùng giao dịch commit còn `policy_version`
 //!   vòng đời tự tăng ngoài cấu hình, `Debug` đã che, ra ngoài chỉ
-//!   `public_code` generic, rate-limit endpoint đổi cấu hình.
+//!   `public_code` generic. Residual wiring còn mở rõ: đích
+//!   audit/space-ledger/directive/notify, tiêu thụ grant nguyên tử,
+//!   nguồn account/restriction + kiểm restriction tại consume, hằng
+//!   rate-limit endpoint đổi cấu hình — HTTP/wiring app vẫn BLOCK,
+//!   slice này chỉ là tiền điều kiện domain, không tick gate/nâng
+//!   AC/khóa crypto.
 //! - **Sổ thiết bị tin cậy + máy chính duy nhất FR-02/FR-02a**
 //!   ([`device_registry::AccountDeviceRegistry`]): vai suy từ con trỏ
 //!   máy chính + trạng thái mục (phụ `Active`, chính `Active` đúng

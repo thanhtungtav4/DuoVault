@@ -17,15 +17,17 @@
 //! mang `policy_version` hiện tại đọc từ vòng đời/hàng space. Tạo mới:
 //! `policy_version` khởi đầu 1 do vòng đời/hàng space sở hữu,
 //! `generation` của bản ghi cấu hình là 1. Đổi cấu hình thật qua
-//! [`SpaceConfiguration::change_configuration`] trần phát hiệu ứng
+//! `SpaceConfiguration::change_configuration` trần (`pub(crate)`,
+//! chỉ nội bộ crate) phát hiệu ứng
 //! [`SpaceConfigEffect::AdvanceSpacePolicyVersion`] với
 //! `from` = `policy_version` hiện tại, `to` = `from + 1` (checked,
 //! không wrap); đường wiring tương lai phải dùng composite
 //! [`SpaceConfiguration::change_configuration_with_lifecycle`], tự
 //! thực thi advance đó trên vòng đời trong cùng lần gọi (tiền kiểm
 //! trước mutation, commit không thể thất bại sau `Applied`) và rút
-//! hiệu ứng Advance khỏi kết cục để không thực thi hai lần — không còn
-//! đường `pub` để tầng gọi tự advance vòng đời. Cả hai bản ghi vẫn
+//! hiệu ứng Advance khỏi kết cục để không thực thi hai lần — composite
+//! là đường `pub` duy nhất ngoài crate để đổi cấu hình, không còn
+//! đường `pub` để tầng gọi tự advance vòng đời hay gọi trần. Cả hai bản ghi vẫn
 //! phải ghi trong **cùng giao dịch**/CAS `generation` (hàng rào
 //! lease), lệch là rollback toàn bộ. Đề xuất bằng cấu hình
 //! hiện tại là `NoChange`: vẫn ghi thao tác cuối (kết cục
@@ -101,8 +103,8 @@
 //!   fingerprint là chính [`SpaceConfig`] đề xuất (so equality); cấm
 //!   mint trước rồi dùng cho space/thiết bị/`policy_version`/thao tác/
 //!   cấu hình đề xuất khác.
-//! - **Cổng xác thực lại §4.4**: mọi lần
-//!   [`SpaceConfiguration::change_configuration`] (kể cả `NoChange` và
+//! - **Cổng xác thực lại §4.4**: mọi lần đổi cấu hình qua composite
+//!   (kể cả `NoChange` và
 //!   thử lại) bắt buộc kèm [`ConfigurationReauthenticationEvidence`]
 //!   không `Clone`, gắn space/chủ thể/thiết bị, định danh thao tác này
 //!   và fingerprint cấu hình đề xuất, trong cửa sổ
@@ -137,8 +139,8 @@
 //!   `policy_version` (composite
 //!   [`SpaceConfiguration::change_configuration_with_lifecycle`] đã
 //!   thực thi advance trong domain và rút hiệu ứng Advance khỏi kết
-//!   cục; `change_configuration` trần còn phát hiệu ứng đó cho
-//!   consumer cũ trong crate), hủy lời mời đang chờ
+//!   cục; `change_configuration` trần `pub(crate)` còn phát hiệu ứng
+//!   đó cho consumer nội bộ crate), hủy lời mời đang chờ
 //!   ([`SpaceConfigEffect::InvalidatePendingInvite`]) và đồng bộ các
 //!   bản sao cấu hình ở aggregate khác (chẳng hạn quyền/chế độ/hạn
 //!   trong ảnh chụp lease) phải cùng giao dịch đó, hiệu ứng còn lại
@@ -339,6 +341,34 @@
 //!
 //! ```compile_fail
 //! let _ = duovault_domain::space_config::ChangedFields::from_bits;
+//! ```
+//!
+//! # Tripwire visibility `change_configuration` trần đã thu hẹp
+//!
+//! `SpaceConfiguration::change_configuration` (arity 6, không kể
+//! receiver) đã thu xuống `pub(crate)`: caller hợp lệ ngoài crate
+//! hiện không có (grep toàn repo), composite
+//! [`SpaceConfiguration::change_configuration_with_lifecycle`] là
+//! đường `pub` duy nhất ngoài crate để đổi cấu hình. Block
+//! `compile_fail` dưới đây gọi đúng tên + arity đó từ crate ngoài
+//! bằng `todo!()`; nó chỉ đỏ khi đúng tên/arity/receiver đó tái
+//! xuất hiện gọi được từ ngoài crate. Disclaimer blindness ngắn:
+//! doctest không phân biệt vắng mặt/private/`pub(crate)`/`cfg(test)`,
+//! không chặn rename/arity khác/wrapper/trait method nơi khác và
+//! không chứng minh không còn đường đổi cấu hình nào khác; mức thu
+//! hẹp dựa vào visibility + review + grep inventory. Re-widen
+//! protocol: chỉ mở lại `pub` khi adapter wiring thật có caller hợp
+//! lệ ngoài crate, ghi rõ caller/lý do trong residual doc, gỡ/điều
+//! chỉnh tripwire trong cùng thay đổi và cross-review; không mở vì
+//! tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::space_config::SpaceConfiguration;
+//! fn call(mut aggregate: SpaceConfiguration) {
+//!     let _ = aggregate.change_configuration(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     );
+//! }
 //! ```
 
 use std::fmt;
@@ -962,8 +992,8 @@ pub enum SpaceConfigEffect {
     /// lease (FR-08/FR-11 xét lại ở mỗi request, lease mang
     /// `policy_version` cũ hơn `to` không còn dùng được) và tầng gọi
     /// thu hồi/đánh dấu vô hiệu lease trong cùng giao dịch ghi. Chỉ
-    /// `change_configuration` trần còn phát hiệu ứng này; composite
-    /// `change_configuration_with_lifecycle` tự thực thi advance trên
+    /// `change_configuration` trần `pub(crate)` còn phát hiệu ứng
+    /// này; composite `change_configuration_with_lifecycle` tự thực thi advance trên
     /// vòng đời và rút hiệu ứng khỏi kết cục, tầng gọi không thực thi
     /// lại.
     AdvanceSpacePolicyVersion {
@@ -1398,7 +1428,7 @@ impl SpaceConfiguration {
     /// `policy_version` hiện tại khác kết cục đã ghi), tràn bộ đếm và
     /// các cổng thời hạn fail-closed (xem doc module).
     #[allow(clippy::too_many_arguments)]
-    pub fn change_configuration(
+    pub(crate) fn change_configuration(
         &mut self,
         operation_id: SpaceConfigOperationId,
         snapshot: &SpaceConfigurationSnapshot,
@@ -1516,8 +1546,9 @@ impl SpaceConfiguration {
     }
 
     /// Đổi cấu hình nguyên tử cùng vòng đời sở hữu `policy_version`:
-    /// đường wiring tương lai **phải** dùng method này thay
-    /// [`SpaceConfiguration::change_configuration`] trần + tự thực thi
+    /// đường wiring tương lai **phải** dùng method này — đường `pub`
+    /// duy nhất ngoài crate để đổi cấu hình — thay
+    /// `change_configuration` trần `pub(crate)` + tự thực thi
     /// hiệu ứng tăng `policy_version` (không còn đường `pub` để tầng
     /// gọi tự advance vòng đời). Tham số/kết cục như
     /// `change_configuration`, cộng `lifecycle` của đúng space này.
@@ -1547,17 +1578,32 @@ impl SpaceConfiguration {
     /// advance; đối chiếu khớp ba nguồn vẫn áp dụng mọi đường. Mọi từ
     /// chối không đổi cấu hình lẫn vòng đời.
     ///
-    /// `change_configuration` trần giữ nguyên cho domain test/consumer
-    /// cũ trong crate; residual của nó là caller tự advance — đường
-    /// đó không còn `pub` phía vòng đời nên wiring ngoài crate chỉ còn
-    /// composite này. Residual wiring còn lại (audit/space-ledger/
-    /// directive/notify đích, tiêu thụ grant nguyên tử, nguồn account/
-    /// restriction, rate-limit) chưa có ở đây; HTTP/wiring app vẫn
-    /// BLOCK.
+    /// `change_configuration` trần đã thu `pub(crate)` cho domain
+    /// test/consumer nội bộ crate; residual của nó là caller nội bộ tự
+    /// advance, còn wiring ngoài crate chỉ gọi composite này.
+    ///
+    /// Residual phase/restriction tại điểm tiêu thụ: composite đối
+    /// chiếu space/chủ/thành viên kỳ vọng/epoch/`policy_version` ba
+    /// nguồn nhưng **không** tự re-check pha vòng đời
+    /// (`authorize_action` với `RevokeOrConfigure`) hay account
+    /// restriction khi tiêu thụ bằng chứng. Hàng rào
+    /// `policy_version`/epoch đóng các chuyển pha nào đã tăng
+    /// `policy_version`/epoch (bằng chứng/ảnh chụp cũ lệch và bị
+    /// chặn), nhưng pha đổi mà không tăng hai hàng rào đó (chẳng hạn
+    /// hết hạn theo thời gian) không tự bị composite phát hiện. Vì
+    /// vậy bằng chứng ủy quyền phải mint tươi qua
+    /// [`crate::lifecycle::SpaceLifecycle::authorize_configuration`]
+    /// trong **cùng giao dịch** với lần gọi composite này (pha được
+    /// kiểm tại mint), và tầng wiring phải tự kiểm account
+    /// restriction tại consume — kể cả đường thử lại exact, không
+    /// miễn vì kết cục đã ghi. Residual wiring còn lại
+    /// (audit/space-ledger/directive/notify đích, tiêu thụ grant
+    /// nguyên tử, nguồn account/restriction, rate-limit) chưa có ở
+    /// đây; HTTP/wiring app vẫn BLOCK.
     ///
     /// # Errors
     ///
-    /// Như [`SpaceConfiguration::change_configuration`], cộng
+    /// Như `change_configuration` trần, cộng
     /// [`SpaceConfigError::SnapshotMismatch`] khi vòng đời lệch ảnh
     /// chụp/aggregate, [`SpaceConfigError::ClockRollback`] khi đồng
     /// hồ vòng đời lùi ở lần đổi thật và
@@ -1816,7 +1862,7 @@ impl SpaceConfiguration {
     /// tại; `policy_version` vòng đời tự tăng ngoài cấu hình khi
     /// chuyển chủ nên không đối chiếu ở đây — thử lại thao tác cuối
     /// sau đó lệch kết cục đã ghi và bị từ chối ở
-    /// [`SpaceConfiguration::change_configuration`].
+    /// `change_configuration` trần.
     ///
     /// # Errors
     ///
