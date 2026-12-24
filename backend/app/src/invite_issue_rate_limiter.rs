@@ -57,7 +57,9 @@
 //!   có mã/link/hash/resolver nào) mà chỉ khóa exact-retry
 //!   hợp lệ cùng attempt — hàng rào đúng chỗ cho đoán mã là
 //!   rate-limit ở resolver tương lai **trước khi mint**
-//!   assertion (phần riêng, BLOCK ở doc
+//!   assertion (component pre-resolver
+//!   [`crate::invite_consume_rate_limiter`] hai trục thiết
+//!   bị/IP đã xây **chưa nối dây**, BLOCK ở doc
 //!   [`crate::invite_endpoint`]), nên **cấm gác consume ở
 //!   endpoint**.
 //! - Thứ tự cố định trong `issue_invite`: `require_fresh` →
@@ -114,13 +116,16 @@
 //!   phiên bị chiếm cũng đốt quota chủ tới hết cửa sổ —
 //!   đường hủy vẫn mở (không gác cancel) nhưng phát hành mới
 //!   phải chờ mốc hết cửa sổ.
-//! - Đoán mã/link mời ở resolver tương lai, spam
-//!   `generation`/`consume_invite`/`cancel_invite` **chưa
-//!   gác** tần suất (ba lý do trên); **BLOCK expose HTTP**
-//!   bốn thao tác lời mời vẫn nguyên tới khi có xác thực
-//!   thật, DTO, mã/link mời thật kèm hash + rate-limit
-//!   resolver đứng trước. Slice này không tuyên bố đóng
-//!   residual rate-limit chung.
+//! - Đoán mã/link mời ở resolver tương lai (component trình
+//!   mã/link đã xây chưa nối dây nên chưa gác gì đang chạy),
+//!   spam `generation`/`consume_invite`/`cancel_invite`
+//!   **chưa gác** tần suất (ba lý do trên); **BLOCK expose
+//!   HTTP** bốn thao tác lời mời vẫn nguyên tới khi có xác
+//!   thực thật, DTO, mã/link mời thật kèm hash + resolver
+//!   nối admission trình mã/link đứng trước. Slice này không
+//!   tuyên bố đóng residual rate-limit chung, component mới
+//!   không đóng residual generation/cancel/consume-
+//!   assertion.
 //! - Fake một tiến trình: restart mất bộ đếm, đa instance
 //!   chia quota, persistence là residual G1. Trần số khóa
 //!   đầy do xoay tài khoản (Sybil) chối người thật tới khi

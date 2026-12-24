@@ -28,7 +28,9 @@
 //! limiter: đọc fence là bước CAS bắt buộc không hiệu ứng,
 //! hủy là thu hồi fail-safe cấm gác, đoán mã/link là
 //! rate-limit resolver trước mint assertion chứ không phải
-//! gác consume theo người nhận) — không gác chung bốn thao
+//! gác consume theo người nhận; component pre-resolver
+//! [`crate::invite_consume_rate_limiter`] hai trục thiết
+//! bị/IP đã xây nhưng **chưa nối dây**) — không gác chung bốn thao
 //! tác, không trục space/invite/recipient/email/device/IP/
 //! session/toàn cục. Method ô lời mời của kho dev
 //! (`insert_invite_slot`, `invite_slot_generation`,
@@ -42,12 +44,15 @@
 //! không bind exact có thể giết lời mời mới vừa phát hành
 //! thay lời mời định hủy). **BLOCK expose HTTP** bốn thao tác
 //! này khi chưa có xác thực thật, DTO, mã/link mời thật kèm
-//! hash + rate-limit resolver đứng trước vẫn nguyên: trần
-//! phát hành account-chủ chỉ chặn supersede spam của một
-//! chủ (10/giờ cửa sổ trượt, burst biên tối đa 20, không
-//! trần ngày), còn dò fence/đoán mã tiêu hao/hủy spam chưa
-//! có hàng rào tần suất và residual rate-limit chung **chưa
-//! đóng**.
+//! hash + resolver nối admission trình mã/link đứng trước
+//! vẫn nguyên: trần phát hành account-chủ chỉ chặn
+//! supersede spam của một chủ (10/giờ cửa sổ trượt, burst
+//! biên tối đa 20, không trần ngày) và component trình
+//! mã/link chưa nối dây nên chưa chặn gì, còn dò fence/đoán
+//! mã tiêu hao/hủy spam chưa có hàng rào tần suất đang chạy
+//! và residual rate-limit chung **chưa đóng** (component
+//! mới không đóng residual generation/cancel/consume-
+//! assertion).
 //!
 //! # Hợp đồng
 //!
@@ -281,7 +286,11 @@
 //!   bằng scope trước store.
 //! - Resolver tương lai (phần riêng, BLOCK trên): xác thực
 //!   mã/link mời bằng hash so sánh **constant-time** +
-//!   rate-limit **trước khi mint** assertion, và
+//!   admission [`crate::invite_consume_rate_limiter`] đúng
+//!   một lần **trước lookup**/hash-compare/mint assertion
+//!   (component đã xây chưa nối dây; hợp đồng nối dây +
+//!   outcome-blind + mã ngắn entropy thấp chốt lại trước nối
+//!   dây ở doc component), và
 //!   eligibility/context phải được đọc + tiêu hao trong
 //!   **cùng một giao dịch thật** với consume; ở fake này
 //!   eligibility/context là ảnh chụp (snapshot) trong
@@ -306,8 +315,10 @@
 //!   register đốt quota của chính tài khoản mình (admission
 //!   trước kiểm phiên trong store), phiên bị chiếm đốt quota
 //!   chủ tới hết cửa sổ (hủy vẫn mở); đoán mã/link ở resolver
-//!   tương lai và spam `generation`/`consume_invite`/
-//!   `cancel_invite` chưa gác tần suất; Sybil nhiều
+//!   tương lai (component trình mã/link đã xây chưa nối dây
+//!   nên chưa gác gì đang chạy) và spam
+//!   `generation`/`consume_invite`/`cancel_invite` chưa gác
+//!   tần suất; Sybil nhiều
 //!   tài khoản-chủ không bị trục account-chủ chặn; nhỏ giọt
 //!   10/giờ không trần ngày. Không tuyên bố đóng residual
 //!   rate-limit chung, BLOCK HTTP nguyên (trên).

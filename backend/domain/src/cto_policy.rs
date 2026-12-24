@@ -139,7 +139,16 @@
 //!   tiêu thụ ở limiter tầng app nối vào `issue_invite`;
 //!   domain không sở hữu cơ chế, không trục
 //!   space/invite/recipient/email/device/IP/session/toàn
-//!   cục).
+//!   cục),
+//!   [`INVITE_CONSUME_MAX_PER_DEVICE_PER_HOUR`],
+//!   [`INVITE_CONSUME_MAX_PER_IP_PER_HOUR`],
+//!   [`INVITE_CONSUME_WINDOW_SECS`] (CTO-AUTH-01 bổ sung
+//!   24/12/2026: hai trục thiết bị/IP gác trình mã/link mời
+//!   tại resolver tương lai trước lookup/hash-compare/mint
+//!   assertion, tiêu thụ ở limiter tầng app chưa nối dây;
+//!   domain không sở hữu cơ chế, không trục
+//!   recipient/space/invite/code-hash/owner/email/session/
+//!   toàn cục, không gác `consume_invite` ở endpoint).
 //!   Hằng `TICKET_*` không còn mồ côi: tiêu thụ bởi
 //!   [`crate::access_ticket::AccessTicketPolicy::cto`] +
 //!   `validate` của chính sách vé.
@@ -366,6 +375,34 @@ pub const INVITE_ISSUE_MAX_PER_ACCOUNT_PER_HOUR: u32 = 10;
 /// đa 20 lần phát hành trong một khoảng một giờ; không trần
 /// ngày trong slice này.
 pub const INVITE_ISSUE_WINDOW_SECS: i64 = SECS_PER_HOUR;
+/// Trần trình mã/link mời cho một thiết bị trình diện
+/// trong cửa sổ trượt một giờ, ở tầng gọi tại resolver
+/// tương lai trước lookup/hash-compare/mint assertion
+/// (CTO-AUTH-01, CTO bổ sung 24/12/2026). Hằng riêng, không
+/// alias trần thiết bị OTP/genesis/login: đây là trần nguồn
+/// chống lạm dụng/CPU, không phải ngân sách đoán theo lời
+/// mời — mã ngắn entropy thấp phải chốt lại entropy/ngân
+/// sách theo đích trước khi nối dây. Không trục
+/// recipient/space/invite/code-hash/owner/email/session/
+/// toàn cục (khóa-nạn-nhân + oracle tồn tại lời mời); không
+/// gác `consume_invite` ở endpoint. Chạm trần không phải
+/// lockout tài khoản/space/lời mời.
+pub const INVITE_CONSUME_MAX_PER_DEVICE_PER_HOUR: u32 = 10;
+/// Trần trình mã/link mời từ một IP nguồn trong cửa sổ
+/// trượt một giờ, tại resolver tương lai trước lookup
+/// (CTO-AUTH-01, CTO bổ sung 24/12/2026). Hằng riêng, không
+/// alias trần IP OTP/genesis/login; chạm trần không phải
+/// lockout tài khoản/space/lời mời.
+pub const INVITE_CONSUME_MAX_PER_IP_PER_HOUR: u32 = 30;
+/// Độ dài cửa sổ trượt trần trình mã/link mời: 3.600 giây
+/// nửa mở `(now - 3_600, now]` (CTO-AUTH-01, CTO bổ sung
+/// 24/12/2026). Hằng riêng, không alias
+/// [`OTP_ISSUE_WINDOW_SECS`]/[`ACCOUNT_CREATION_WINDOW_SECS`]/
+/// [`LOGIN_ATTEMPT_WINDOW_SECS`]/[`INVITE_ISSUE_WINDOW_SECS`].
+/// Burst biên cửa sổ trượt tối đa 20 lần trình/thiết bị và
+/// 60 lần trình/IP trong một khoảng một giờ; không trần
+/// ngày trong slice này.
+pub const INVITE_CONSUME_WINDOW_SECS: i64 = SECS_PER_HOUR;
 /// TTL admission một lần kiểm mã OTP đang bay: 30 giây nửa mở
 /// (CTO-AUTH-01, CTO bổ sung 22/12/2026). Hết TTL chưa ghi kết
 /// cục tính đúng một lần sai fail-closed.
