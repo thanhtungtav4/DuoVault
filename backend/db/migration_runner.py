@@ -674,12 +674,15 @@ VERIFY_STATE_STATEMENT = (
 #: pass.  A count above zero is Smith's decision plus a
 #: separate provenance slice, not an in-place fix.  The
 #: advisory lock excludes other runners, not application
-#: writers, so a count taken before G1 opens proves nothing
-#: about the population at opening: re-run it when G1 opens.
-#: The 0032 guard/matrix is what stops the grandfather
-#: population growing once 0032 is applied.  Until this has
-#: run on real PostgreSQL 17 against the real population and
-#: had Dot cross-review, the residual stays open; a zero here
+#: writers, so a count taken earlier proves nothing about
+#: the population at opening: re-run it at G1 opening,
+#: before any device traffic is admitted.  The 0032
+#: guard/matrix is intended to stop the grandfather
+#: population growing once 0032 is applied; that claim is
+#: not proven until the PostgreSQL 17 evidence below.
+#: Until this has run on real PostgreSQL 17 against the
+#: real population and had Dot cross-review, the residual
+#: stays open; a zero here
 #: only proves no grandfather-unsupported head remains, not
 #: that every head loads (partial/invalid heads fail closed
 #: separately in the validator/derivation and are deliberately
@@ -2075,9 +2078,10 @@ def evaluate_grandfather_preflight_counts(enroll_count: object,
     it, re-reading the applied state and re-planning first if
     needed to establish the prefix now includes 0032 -- before
     the first real enroll / backup-restore promote traffic and
-    before any claim the residual is closed; re-run when G1
-    opens because the advisory lock does not exclude
-    application writers), requires exactly one result row --
+    before any claim the residual is closed; re-run at G1
+    opening, before any device traffic is admitted,
+    because the advisory lock does not exclude application
+    writers), requires exactly one result row --
     a missing or extra row is the executor's stop, before this
     function is called -- and passes the two counts here
     unconverted.  Each count must be exactly ``int``

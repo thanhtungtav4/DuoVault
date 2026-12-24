@@ -468,8 +468,9 @@ backfill/repair/baseline); executor chỉ chạy khi applied prefix gồm
 enroll/backup-promote thật đầu tiên và trước tuyên bố đóng
 residual, lỗi/thiếu-thừa hàng/`NULL` count/> 0 đều dừng (> 0 là
 quyết định Smith + slice provenance riêng), advisory lock không
-loại trừ app writer nên chạy lại lúc mở G1, guard 0032 ngăn quần
-thể lớn thêm, và residual còn mở tới khi chứng minh trên
+loại trừ app writer nên chạy lại lúc mở G1 trước mọi device
+traffic, guard 0032 nhằm ngăn quần thể lớn thêm (khẳng định
+chưa chứng minh), và residual còn mở tới khi chứng minh trên
 PostgreSQL 17 thật/quần thể thật + Dot cross-review — không tick
 gate, không nâng AC.
 

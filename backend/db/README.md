@@ -1699,7 +1699,8 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `evaluate_grandfather_preflight_counts`; hợp đồng executor
   (prefix gồm 0032, pinned session dưới advisory lock sau
   `STATE_INVENTORY_ASSERT_SQL` + plan, trước traffic
-  enroll/backup-promote thật đầu tiên, chạy lại lúc mở G1)
+  enroll/backup-promote thật đầu tiên; chạy lại lúc mở G1,
+  trước mọi device traffic)
   canonical ở comment/docstring tại đó. Enroll
   grandfather khi `last_operation_kind = 'enroll'` VÀ
   non-legacy-provable (có begin ref trong
@@ -1743,8 +1744,10 @@ là trạng thái lịch sử ở thời điểm viết slice.
   đầu grandfather-unsupported, không chứng minh mọi đầu
   sổ load được; partial/invalid vẫn fail-closed riêng
   qua validator/derivation. Áp 0032 trước
-  enroll/backup-promote thật đầu tiên thì grandfather
-  không sinh. Residual chỉ đóng khi G1 đã implement
+  enroll/backup-promote thật đầu tiên thì guard/matrix
+  0032 nhằm ngăn grandfather sinh thêm (khẳng định chưa
+  chứng minh tới khi có bằng chứng PostgreSQL thật).
+  Residual chỉ đóng khi G1 đã implement
   preflight này và chứng minh được trên PostgreSQL
   thật/quần thể thật, hoặc chứng minh quần thể rỗng lúc
   áp 0032 trước enroll/backup-promote thật đầu tiên; tới

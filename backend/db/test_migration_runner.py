@@ -881,16 +881,21 @@ class GrandfatherPreflightTests(unittest.TestCase):
     """G1 grandfather count: pure evaluator + exact SQL shape.
 
     The SQL is data only (nothing executes it here, no
-    PostgreSQL 17 evidence yet -- that residual stays open);
-    these tests pin its structure exactly, per FILTER branch
-    rather than by whole-SQL string counts, so loosening or
-    swapping a branch predicate -- swapping the two reauth
-    tests or the two kind tests between branches, flipping
-    the backup reauth test to IS NULL, turning an enroll
+    PostgreSQL 17 evidence yet -- that residual stays open).
+    The whole SQL string is pinned by exact equality below:
+    any change at all -- negating a predicate, wrapping one
+    in ``(...)=false``, shifting ``min(begun_at)`` by an
+    interval, appending a tail ``WHERE``/``OR true``,
+    swapping the two reauth or kind tests between branches,
+    flipping the backup reauth test to IS NULL, turning an
     AND into OR, dropping one axis, dropping the candidate
-    account join -- turns the suite red instead of failing
-    open at G1.  Whole-SQL counts cannot see a swap: every
-    swapped string still occurs exactly as often overall.
+    join -- turns the suite red instead of failing open at
+    G1.  Substring/count pins alone cannot do that: a
+    negated or shifted predicate still contains the pinned
+    substring, and a swap preserves every whole-SQL count.
+    The per-FILTER-branch tests after the exact pin stay as
+    the readable explanation of which predicate belongs to
+    which branch; they are not the only guard.
     """
 
     PENDING_AXES = (
@@ -1006,6 +1011,65 @@ class GrandfatherPreflightTests(unittest.TestCase):
         with self.assertRaises(
                 mr.GrandfatherPreflightInvalidCountError):
             mr.evaluate_grandfather_preflight_counts(None, 1)
+
+    def test_count_sql_exact_whole_string(self):
+        # Exact equality, character for character -- not a
+        # substring, count or normalized comparison.  This is
+        # the pin that makes every mutation red, including
+        # ones that keep every pinned substring present:
+        # ``WHERE NOT kind = 'enroll'``, ``AND NOT
+        # candidate.enrolled_at >= (subquery)``, ``min(begun_at)
+        # + interval '365 days'``, a tail ``WHERE generation >
+        # 1000000``, ``OR true`` on the join, and ``(pending_id
+        # IS NULL) = false``.  Changing the SQL is a reviewed
+        # change: update this literal in the same commit and
+        # re-justify the predicate, never loosen this assert.
+        self.assertEqual(
+            mr.GRANDFATHER_PREFLIGHT_COUNT_SQL,
+            """\
+SELECT
+    count(*) FILTER (
+        WHERE head.last_operation_kind = 'enroll'
+            AND head.last_operation_pending_id IS NULL
+            AND head.last_operation_pending_fingerprint_digest IS NULL
+            AND head.last_operation_pending_platform_digest IS NULL
+            AND head.last_operation_pending_digest_version IS NULL
+            AND head.last_operation_snapshot_sequence IS NULL
+            AND head.last_operation_begin_operation_id IS NULL
+            AND head.last_operation_complete_operation_id IS NULL
+            AND head.last_operation_manifest_digest IS NULL
+            AND head.last_operation_restore_completed_at IS NULL
+            AND head.last_operation_latest_complete_sequence IS NULL
+            AND head.last_operation_writing_present IS NULL
+            AND head.last_operation_newer_complete_all_unusable IS NULL
+            AND head.last_operation_reauth_method IS NULL
+            AND candidate.enrolled_at >= (
+                SELECT min(begun_at)
+                FROM app.account_pending_device_begin_refs
+                WHERE account_id = head.account_id)
+    ) AS grandfather_enroll_count,
+    count(*) FILTER (
+        WHERE head.last_operation_kind = 'promote'
+            AND head.last_operation_transfer_path = 'backup_restore'
+            AND head.last_operation_snapshot_sequence IS NULL
+            AND head.last_operation_begin_operation_id IS NULL
+            AND head.last_operation_complete_operation_id IS NULL
+            AND head.last_operation_manifest_digest IS NULL
+            AND head.last_operation_restore_completed_at IS NULL
+            AND head.last_operation_latest_complete_sequence IS NULL
+            AND head.last_operation_writing_present IS NULL
+            AND head.last_operation_newer_complete_all_unusable IS NULL
+            AND head.last_operation_pending_id IS NULL
+            AND head.last_operation_pending_fingerprint_digest IS NULL
+            AND head.last_operation_pending_platform_digest IS NULL
+            AND head.last_operation_pending_digest_version IS NULL
+            AND head.last_operation_reauth_method = 'recovery_key'
+    ) AS grandfather_backup_promote_count
+FROM app.account_device_registries AS head
+LEFT JOIN app.account_devices AS candidate
+    ON candidate.account_id = head.account_id
+    AND candidate.device_id = head.last_operation_target_device_id;
+""")
 
     def test_count_sql_is_one_readonly_select_two_counts(self):
         sql = mr.GRANDFATHER_PREFLIGHT_COUNT_SQL

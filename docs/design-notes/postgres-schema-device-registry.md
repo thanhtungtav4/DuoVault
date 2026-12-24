@@ -918,7 +918,9 @@ store in-memory, chưa user thật). (b) Preflight G1 đếm
 hai nhánh grandfather-unsupported, tổng > 0 fail-closed,
 không backfill tại chỗ (định nghĩa exact: xem canonical
 ở trên); áp 0032 trước enroll/backup-promote thật đầu
-tiên thì grandfather không sinh. Residual chỉ đóng khi
+tiên thì guard/matrix 0032 nhằm ngăn grandfather sinh
+thêm (khẳng định chưa chứng minh tới khi có bằng chứng
+PostgreSQL thật). Residual chỉ đóng khi
 G1 đã implement preflight đó và chứng minh được trên
 PostgreSQL thật/quần thể thật, hoặc chứng minh quần thể
 rỗng lúc áp 0032 trước enroll/backup-promote thật đầu

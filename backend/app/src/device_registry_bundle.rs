@@ -398,8 +398,10 @@
 //!   grandfather-unsupported, không chứng minh mọi đầu sổ
 //!   load được; partial/invalid vẫn fail-closed riêng qua
 //!   validator/derivation. Áp 0032 trước
-//!   enroll/backup-promote thật đầu tiên thì grandfather
-//!   không sinh. Residual chỉ đóng khi G1 đã implement
+//!   enroll/backup-promote thật đầu tiên thì guard/matrix
+//!   0032 nhằm ngăn grandfather sinh thêm (khẳng định chưa
+//!   chứng minh tới khi có bằng chứng PostgreSQL thật).
+//!   Residual chỉ đóng khi G1 đã implement
 //!   preflight này và chứng minh được trên PostgreSQL
 //!   thật/quần thể thật, hoặc chứng minh quần thể rỗng lúc
 //!   áp 0032 trước enroll/backup-promote thật đầu tiên; tới
