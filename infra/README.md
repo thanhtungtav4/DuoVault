@@ -71,14 +71,15 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
-  `fe9b444` gồm `4838122`+`a794cc0`+`edf6b59`+`fe9b444` trên nền docs 1.34
-  `ca01e98` (trước commit đồng bộ docs plan 1.35 này, chưa tuyên bố Dot
-  cross-review các range cũ (`f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`,
+    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `0d1ec8a` gồm `163d853`+`8dc82db`+`8d82c80`+`ee5e967`+`0d1ec8a`
+  trên nền docs 1.35 `4375dea` (mốc code `0d1ec8a` đã push `origin/main`,
+  trước commit đồng bộ docs plan 1.36 này; chưa tuyên bố Dot cross-review
+  các range cũ (`f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`,
   `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`,
   `ad62a0d`..`836cd29`), `a8eabac`..`20eca45`, `eeef797`..`87f0c18`,
-  `886023e`..`6b7c80b`, `dda7117`..`3d6714f`, `14049a7`..`47156b3` và
-  `ca01e98`..`fe9b444`; không ghi push/CI xanh không bằng chứng), spec giữ
+  `886023e`..`6b7c80b`, `dda7117`..`3d6714f`, `14049a7`..`47156b3`,
+  `ca01e98`..`fe9b444` và `4375dea`..`0d1ec8a`; không ghi CI xanh không bằng
+  chứng), spec giữ
   1.21, AC 25/24/20/0, gates 5/52
   không tick thêm; PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19
   fixture merge `4c7c2a5`; [bằng
@@ -253,10 +254,36 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   đối chiếu device chủ `TrustedPrimary` qua probe bundle (chi tiết đoạn invite
   device cross-check trong khối này; probe không kiểm phiên/device/khóa ứng
   viên), audit/notify domain chưa nối (journal fake ở trên không
-  dispatch/append/enqueue, recipient chưa resolve), suất trần free đếm hiện
-  tại, bundle poison chặn join mới toàn cục (scan fail-closed), config expiry
-  đã qua chưa observe vẫn join được, alias/lifecycle-op uniqueness toàn lịch sử
-  dựa resolver, exact-retry ack hẹp (policy tiến/đổi trạng thái device chủ mất
+  dispatch/append/enqueue, recipient chưa resolve), suất trần free đếm hiện tại, poison/expiry `complete_join` fake
+  (`163d853`+`8dc82db`+`8d82c80`+`ee5e967`+`0d1ec8a`): tombstone scan-facts
+  `SpaceSlotState::Poisoned(SpacePoisonFacts)` `Known` gồm `members`/`aliases`/`Unknown` trong fake store, members là hợp bảo thủ
+  membership∪lifecycle, aliases gồm alias hiện tại và alias `last_departure`,
+  một helper poison duy nhất giữ tombstone đầu tiên không hạ cấp, không
+  `Default`/facts rỗng; scan dùng tombstone nên space poison không liên quan
+  không chặn join mới ở space lành, candidate là member trong tombstone vẫn
+  đếm suất `FREE_MAX_JOINED_SPACES`, alias trùng vẫn chặn, exact-retry
+  `AlreadyJoined` vẫn ack, mọi chặn generic `invite.invalid`; scan bundle
+  `Active` đếm hợp bảo thủ membership∪lifecycle như tombstone (`8dc82db`) —
+  qualifier kề claim poison: poison `Unknown`-facts và mutex poison vẫn chặn
+  toàn cục/toàn kho vĩnh viễn không recovery, không
+  heal/unpoison/delete/quarantine, tombstone là fact chưa kiểm chứng và
+  alias không nguồn dự phòng (membership bị thay thì alias gốc mất), đếm bảo
+  thủ có thể chặn oan vĩnh viễn, scan O(N) dưới khóa
+  `bundles`→`inner`→sessions nên contention + timing oracle giữ nguyên và
+  `complete_join` chưa rate-limit, fake-store không phải
+  persistence/audit/index, BLOCK expose HTTP lời mời nguyên; expiry:
+  pre-validate join mới trong khóa trước mutation, deadline<=now abort
+  generic `invite.invalid` restore nguyên trạng (không
+  poison/fence/`Pending`/journal/sổ/`config_member_joined_at`), chủ reject
+  tiếp được, biên deadline−1 qua/đúng deadline chặn, mọi config có expiry,
+  `FromJoin`/không-expiry qua, overflow giữ abort, exact-retry
+  `AlreadyJoined` sau deadline miễn trừ — qualifier kề claim expiry:
+  `server_now` lấy mẫu trước khóa (mẫu cũ/đồng hồ lùi nông qua theo mốc mẫu;
+  wiring thật lấy mẫu sát giao dịch), `issue_invite` snapshot
+  `deadline_mode` không đối chiếu `bundle.config` và `Pending` mồ côi dọn
+  bằng reject, không grace/backdate/mã lỗi riêng, `change_configuration`
+  chưa wiring app, BLOCK expose HTTP lời mời nguyên, alias/lifecycle-op
+  uniqueness toàn lịch sử dựa resolver, exact-retry ack hẹp (policy tiến/đổi trạng thái device chủ mất
   ack kể cả `AlreadyJoined` khi máy chủ không còn `TrustedPrimary`); composite
   fake không phải composite G1,
   Composite thật G1 chưa có; rate-limit phát hành lời mời fake
@@ -767,12 +794,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   khai báo worker
   không phải bằng chứng độc lập, invalidate dựa snapshot server-asserted,
   CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm expose
-  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.662 test (đo lại tại
-  `fe9b444` bằng `cargo test --workspace --locked`, cộng `passed` mọi suite
-  gồm 2.795 test thường + 867 doctest; +35 so 3.627 ở plan 1.34 gồm +16 test
-  nối rate-limit login attempt vào composite fake (12 test thường + 4 doctest)
-  và +19 test nối rate-limit trình mã/link mời vào composite fake (15 test
-  thường + 4 doctest), 0 failed). Composite thật G1 chưa
+  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.671 test (đo lại tại `0d1ec8a` bằng `cargo test --workspace
+  --locked`, cộng `passed` mọi suite gồm 2.804 test thường + 867 doctest; +9
+  so plan 1.35 gồm +7 test tombstone scan-facts poison/scan `Active` hợp bảo
+  thủ và +2 test chặn join mới khi deadline cấu hình đã tới, 0 failed). Composite thật G1 chưa
   có (PostgreSQL CAS hai
   hàng/audit/outbox/operation ledger/ack
   mất-response chưa có; fake chỉ là atomicity một tiến trình dưới Mutex);
