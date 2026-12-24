@@ -69,9 +69,16 @@
 //!   khử trùng lặp trước khi gọi, trong phiên nghi thức genesis
 //!   đã xác thực. Pha chuẩn bị trả prepared + remainder tách
 //!   phần gồm bảy aggregate còn lại và fingerprint (facade
-//!   move `operation_ledger` vào kho dev, trả sáu aggregate +
+//!   move `operation_ledger` — sealed wrapper
+//!   `PlannedOperationLedgerGenesis` bind `operation_id` chép
+//!   từ fingerprint, chỉ dựng ở bước lắp `Ok` cuối của pha
+//!   chuẩn bị này — vào kho dev, trả sáu aggregate +
 //!   fingerprint; không bản sao sổ thiết bị, không effects —
-//!   đã tiêu thụ tại chỗ trong bundle). Mọi lỗi drop
+//!   đã tiêu thụ tại chỗ trong bundle). Wrapper là bằng chứng
+//!   kiểu ledger đã qua lắp ráp prepare bundle, không phải
+//!   provenance mật mã: trường private giam construction vào
+//!   module bundle này, và module bundle vẫn trusted (mã trong
+//!   module sửa được call-site dựng). Mọi lỗi drop
 //!   remainder/effects, không trả phần nào. Lỗi genesis bọc
 //!   `GenesisRegistryError` nội bộ, `public_code` generic duy nhất
 //!   `account.creation_not_available` mọi biến thể. `seed_bundle`
@@ -378,8 +385,8 @@ use duovault_domain::device_registry::{
 };
 use duovault_domain::email_change::AccountEmailChange;
 use duovault_domain::ids::{
-    AccountId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId, SensitiveOperationId,
-    VaultBackupOperationId, VaultSnapshotId,
+    AccountCreationOperationId, AccountId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId,
+    SensitiveOperationId, VaultBackupOperationId, VaultSnapshotId,
 };
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::operation_ledger::AccountOperationLedger;
@@ -548,16 +555,71 @@ macro_rules! remainder_getters {
     )+};
 }
 
+/// Sealed wrapper của sổ khử trùng lặp genesis đã plan: mang
+/// chính [`AccountOperationLedger`] từ bundle genesis kèm
+/// `operation_id` chép từ fingerprint lúc construct, bind
+/// chống transplant cùng `account_id` nhưng khác operation.
+/// Trường private nên chỉ module bundle này dựng được, và
+/// construction site production duy nhất là bước lắp `Ok`
+/// cuối của `prepare_genesis_registry` (sau plan + effects
+/// exact + `AlreadySeeded` + capacity + self-check): bằng
+/// chứng kiểu ledger đã qua lắp ráp prepare bundle, **không
+/// phải provenance mật mã** — module bundle vẫn trusted, mã
+/// trong module này sửa/thêm được call-site dựng. Không
+/// `Clone`/`Copy`/`Default`/`Serialize`/`Deref`/`From`,
+/// `Debug` che, không accessor tham chiếu tới ledger trong,
+/// không mang effect. Wrap/unwrap infallible, không khóa/
+/// I/O/kiểm sớm (kiểm hình genesis vẫn ở prepare kho dev);
+/// production chỉ kho dev gọi [`Self::into_ledger`], cộng
+/// unwrap `#[cfg(test)]` của seed một phía phía bundle.
+#[must_use]
+pub(crate) struct PlannedOperationLedgerGenesis {
+    ledger: AccountOperationLedger,
+    operation_id: AccountCreationOperationId,
+}
+
+impl fmt::Debug for PlannedOperationLedgerGenesis {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PlannedOperationLedgerGenesis(..)")
+    }
+}
+
+impl PlannedOperationLedgerGenesis {
+    /// `account_id` của chính ledger đã plan, cho facade đối
+    /// chiếu với fingerprint.
+    #[must_use]
+    pub(crate) const fn account_id(&self) -> AccountId {
+        self.ledger.account_id()
+    }
+
+    /// `operation_id` chép từ fingerprint lúc construct, cho
+    /// facade đối chiếu trục thứ hai với fingerprint.
+    #[must_use]
+    pub(crate) const fn operation_id(&self) -> AccountCreationOperationId {
+        self.operation_id
+    }
+
+    /// Tháo wrapper lấy ledger trần: infallible, không kiểm
+    /// gì thêm. Production chỉ kho dev gọi (delegate vào sink
+    /// private giam trong module kho dev); seed một phía
+    /// `#[cfg(test)]` phía bundle là unwrap site test duy nhất.
+    #[must_use]
+    pub(crate) fn into_ledger(self) -> AccountOperationLedger {
+        self.ledger
+    }
+}
+
 /// Các phần remainder tách theo giá trị cho facade genesis:
-/// `operation_ledger` move vào kho dev, sáu aggregate còn lại +
-/// fingerprint trả caller. Chỉ trong crate.
+/// `operation_ledger` (sealed wrapper đã plan) move vào kho
+/// dev, sáu aggregate còn lại + fingerprint trả caller. Chỉ
+/// trong crate.
 pub(crate) struct AccountCreationRemainderParts {
     pub(crate) email_change: AccountEmailChange,
     pub(crate) account_closure: AccountClosure,
     pub(crate) vault_backup: AccountVaultBackup,
     pub(crate) audit_log: AccountAuditLog,
     pub(crate) quota_ledger: AccountQuotaLedger,
-    pub(crate) operation_ledger: AccountOperationLedger,
+    pub(crate) operation_ledger: PlannedOperationLedgerGenesis,
     pub(crate) device_directive_ledger: DeviceDirectiveLedger,
     pub(crate) fingerprint: AccountCreationFingerprint,
 }
@@ -1260,7 +1322,14 @@ impl DeviceRegistryBundleStore {
                 vault_backup: parts.vault_backup,
                 audit_log: parts.audit_log,
                 quota_ledger: parts.quota_ledger,
-                operation_ledger: parts.operation_ledger,
+                // Construction site production duy nhất của
+                // sealed wrapper: lắp `Ok` cuối, sau mọi kiểm
+                // fallible phía bundle; `operation_id` chép
+                // thẳng từ fingerprint của chính bundle đã plan.
+                operation_ledger: PlannedOperationLedgerGenesis {
+                    ledger: parts.operation_ledger,
+                    operation_id: parts.fingerprint.operation_id(),
+                },
                 device_directive_ledger: parts.device_directive_ledger,
                 fingerprint: parts.fingerprint,
             },
@@ -1291,7 +1360,9 @@ impl DeviceRegistryBundleStore {
                 vault_backup: parts.vault_backup,
                 audit_log: parts.audit_log,
                 quota_ledger: parts.quota_ledger,
-                operation_ledger: parts.operation_ledger,
+                // Unwrap site `#[cfg(test)]` duy nhất phía
+                // bundle: nạp remainder trần cho fixture như cũ.
+                operation_ledger: parts.operation_ledger.into_ledger(),
                 device_directive_ledger: parts.device_directive_ledger,
                 fingerprint: parts.fingerprint,
             },
@@ -6264,6 +6335,54 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+    }
+
+    #[test]
+    fn genesis_prepare_wrapper_binds_account_and_operation_to_fingerprint() {
+        // Wrapper từ prepare bundle: cả hai trục đối chiếu
+        // khớp fingerprint của chính bundle đã plan, `Debug`
+        // che. Cùng `account_id` nhưng operation khác (store
+        // riêng) cho wrapper operation khác — trục bind chống
+        // transplant mà đối chiếu account đơn độc không thấy.
+        let f = fx();
+        let store = new_store();
+        let (request, otp, vault) = genesis_args(&f, f.primary, 0);
+        let (prepared, parts) = store.prepare_genesis_registry(request, otp, vault).unwrap();
+        assert_eq!(parts.operation_ledger.account_id(), f.account);
+        assert_eq!(
+            parts.operation_ledger.account_id(),
+            parts.fingerprint.account_id()
+        );
+        assert_eq!(parts.operation_ledger.operation_id(), f.operation);
+        assert_eq!(
+            parts.operation_ledger.operation_id(),
+            parts.fingerprint.operation_id()
+        );
+        assert_eq!(
+            format!("{:?}", parts.operation_ledger),
+            "PlannedOperationLedgerGenesis(..)"
+        );
+        // Drop prepared + parts là rollback sạch: genesis thật
+        // sau đó vẫn thành công trên cùng store.
+        drop(parts);
+        drop(prepared);
+        assert_eq!(genesis_ok(&store, &f).generation(), 1);
+
+        let other_operation = Fx {
+            operation: AccountCreationOperationId::new(),
+            ..f
+        };
+        let other_store = new_store();
+        let (request, otp, vault) = genesis_args(&other_operation, f.primary, 0);
+        let (_prepared, other_parts) = other_store
+            .prepare_genesis_registry(request, otp, vault)
+            .unwrap();
+        assert_eq!(other_parts.operation_ledger.account_id(), f.account);
+        assert_eq!(
+            other_parts.operation_ledger.operation_id(),
+            other_operation.operation
+        );
+        assert_ne!(other_parts.operation_ledger.operation_id(), f.operation);
     }
 
     #[test]

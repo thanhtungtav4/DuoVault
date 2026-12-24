@@ -19,8 +19,10 @@
 //!   wrapper tuần tự: (1) khóa bundle →
 //!   [`plan_account_creation`] trong critical section → effects
 //!   exact → `AlreadySeeded` → capacity → dựng bundle +
-//!   self-check, chưa insert; (2) tách `operation_ledger` khỏi
-//!   remainder, khóa dev inner → kiểm hình genesis/slot
+//!   self-check, chưa insert; (2) tách `operation_ledger`
+//!   (sealed wrapper đã plan) khỏi remainder, đối chiếu cả
+//!   `account_id` lẫn `operation_id` của wrapper với
+//!   fingerprint, khóa dev inner → kiểm hình genesis/slot
 //!   tồn tại/poison/capacity, chưa insert; (3) cả hai prepared
 //!   xong mới insert cả hai — insert là bước infallible duy
 //!   nhất còn lại, không bước fallible chen giữa. Mọi lỗi
@@ -35,8 +37,14 @@
 //!   phiên, nên không vòng khóa. Hai store phải dùng chung một
 //!   sổ phiên inject lúc dựng (miswiring hai sổ riêng facade
 //!   không phát hiện được, residual).
-//! - `operation_ledger` move vào kho dev, không trả bản sao cho
-//!   caller (tránh hai nguồn sự thật/transplant). Outcome trả
+//! - `operation_ledger` là sealed wrapper
+//!   `PlannedOperationLedgerGenesis` (trường private, chỉ
+//!   dựng ở bước lắp `Ok` cuối của prepare bundle, mang
+//!   `operation_id` chép từ fingerprint) move vào kho dev —
+//!   prepare phía dev chỉ nhận wrapper, unwrap infallible vào
+//!   sink private giam trong module kho dev — không trả bản
+//!   sao cho caller (tránh hai nguồn sự thật/transplant, kể
+//!   cả cùng tài khoản khác operation). Outcome trả
 //!   `generation = 1` + sáu aggregate còn lại + fingerprint,
 //!   `#[must_use]`, không `Clone`, `Debug` che. Effects đã
 //!   tiêu thụ trong plan, facade/kho dev cấm phát lại.
@@ -44,7 +52,13 @@
 //!   prepare/commit hai phía là `pub(crate)`, chữ ký minting cũ
 //!   của kho dev và seed một phía của bundle chỉ tồn tại trong
 //!   build test của crate. Tuyên bố "chỉ `plan_account_creation`
-//!   mint" đúng ở production build phía app; domain
+//!   mint" đúng ở production build phía app; sealed wrapper
+//!   khóa đường ledger vào kho dev theo kiểu (ledger trần
+//!   không vào được prepare phía dev, sink trần private giam
+//!   một module kho dev, construction giam module bundle).
+//!   Residual trung thực: wrapper là bằng chứng kiểu qua lắp
+//!   ráp prepare bundle, không phải provenance mật mã —
+//!   module bundle vẫn trusted; domain
 //!   `AccountOperationLedger::create_genesis` và mint khẳng
 //!   định `from_server_verification` vẫn là kỷ luật call-site
 //!   phía server, ngoài phạm vi.
@@ -62,6 +76,30 @@
 //! use duovault_app::DeviceRegistryBundleStore;
 //! fn bundle_only(store: &DeviceRegistryBundleStore) {
 //!     let _ = store.create_genesis_registry(todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::device_registry_bundle::PlannedOperationLedgerGenesis;
+//! use duovault_domain::ids::AccountCreationOperationId;
+//! use duovault_domain::operation_ledger::AccountOperationLedger;
+//! fn forge_wrapper(
+//!     ledger: AccountOperationLedger,
+//!     operation_id: AccountCreationOperationId,
+//! ) -> PlannedOperationLedgerGenesis {
+//!     // Crate ngoài không dựng được sealed wrapper: kiểu và
+//!     // trường đều không public.
+//!     PlannedOperationLedgerGenesis { ledger, operation_id }
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
+//! use duovault_domain::operation_ledger::AccountOperationLedger;
+//! fn raw_prepare(store: &InMemoryDevStore, ledger: AccountOperationLedger) {
+//!     // Prepare phía dev chỉ nhận sealed wrapper, không nhận
+//!     // ledger trần.
+//!     let _ = store.prepare_account_operation_ledger_genesis(ledger);
 //! }
 //! ```
 //!
@@ -259,10 +297,14 @@ impl<'a> AccountCreationEndpoint<'a> {
         // slot/capacity/hình genesis, chưa insert. Lỗi ở đây
         // drop cả hai prepared: bundle không insert, ledger và
         // sáu aggregate còn lại drop theo.
-        // Đối chiếu rẻ tiền: ledger đã plan phải cùng tài khoản
-        // với fingerprint bundle (plan bảo đảm; lệch là bất khả
-        // thi nội bộ, generic, rollback cả hai prepared).
-        if parts.operation_ledger.account_id() != parts.fingerprint.account_id() {
+        // Đối chiếu rẻ tiền cả hai trục: sealed wrapper phải
+        // cùng tài khoản và cùng operation với fingerprint
+        // bundle (plan + construction bind bảo đảm; lệch là
+        // bất khả thi nội bộ/transplant cùng tài khoản khác
+        // operation, generic, rollback cả hai prepared).
+        if parts.operation_ledger.account_id() != parts.fingerprint.account_id()
+            || parts.operation_ledger.operation_id() != parts.fingerprint.operation_id()
+        {
             return Err(AccountCreationEndpointError);
         }
         let mut prepared_dev = self

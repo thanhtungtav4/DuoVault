@@ -51,9 +51,13 @@
 //!   thật (trừ phiên đã register phía bundle trước genesis kho
 //!   dev: phiên đó sống tiếp trên sổ dùng chung). Genesis chỉ
 //!   expose qua facade fake [`crate::account_creation_endpoint`]:
-//!   prepare/commit `pub(crate)` nhận chính aggregate sổ đã
-//!   plan bởi `plan_account_creation` (kho không tự mint, chữ
-//!   ký minting cũ chỉ còn trong build test), mọi lỗi facade
+//!   prepare/commit `pub(crate)` chỉ nhận sealed wrapper
+//!   `PlannedOperationLedgerGenesis` của chính aggregate sổ đã
+//!   plan bởi `plan_account_creation` qua prepare bundle (kho
+//!   không tự mint, không nhận ledger trần; unwrap infallible
+//!   delegate vào sink private giam trong module này, chữ ký
+//!   minting cũ chỉ còn trong build test và gọi thẳng sink
+//!   private đó), mọi lỗi facade
 //!   ánh xạ generic không phân biệt được nên oracle tồn
 //!   tại/trần/poison qua genesis đã đóng ở facade. **BLOCK
 //!   expose HTTP genesis** vẫn nguyên khi chưa có luồng xác
@@ -201,6 +205,7 @@ use uuid::Uuid;
 use duovault_domain::operation_ledger::AccountOperationLedgerEffect;
 
 use crate::auth_scope::{AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion};
+use crate::device_registry_bundle::PlannedOperationLedgerGenesis;
 use crate::session_registry::{RegisterSessionError, SessionLedger};
 
 /// Trần số slot của kho dev, tầng gọi truyền tường minh. Mọi trần phải
@@ -503,24 +508,44 @@ impl InMemoryDevStore {
 
     // --- Slot sổ khử trùng lặp cấp tài khoản ---
 
-    /// Pha chuẩn bị slot sổ genesis từ chính aggregate sổ đã
-    /// plan bởi `plan_account_creation` (facade genesis
+    /// Pha chuẩn bị slot sổ genesis từ sealed wrapper của
+    /// chính aggregate sổ đã plan bởi `plan_account_creation`
+    /// qua prepare bundle (facade genesis
     /// [`crate::account_creation_endpoint`] move vào): không
-    /// scope/policy/UUID/fingerprint/`now` rời, kho **không tự
-    /// mint** genesis. Kiểm hình genesis exact (`generation`
-    /// 2, đúng một mục sequence 1) fail-closed, slot đã tồn tại
-    /// (poison trước `AlreadyExists`), trần kho — chưa insert,
-    /// guard giữ trong [`PreparedLedgerGenesis`], drop là
-    /// rollback sạch. Miễn kiểm phiên presenter (bootstrap:
-    /// chưa có tài khoản nên chưa có phiên; không tự register
-    /// phiên). Effects genesis đã tiêu thụ trong plan, cấm
-    /// phát lại ở đây.
+    /// scope/policy/UUID/fingerprint/`now` rời, không ledger
+    /// trần, kho **không tự mint** genesis. Unwrap infallible
+    /// (không khóa/I/O/kiểm sớm) rồi delegate nguyên thân kiểm
+    /// vào sink private giam trong module này. Kiểm hình
+    /// genesis exact (`generation` 2, đúng một mục sequence 1)
+    /// fail-closed ở sink đó, slot đã tồn tại (poison trước
+    /// `AlreadyExists`), trần kho — chưa insert, guard giữ
+    /// trong [`PreparedLedgerGenesis`], drop là rollback sạch.
+    /// Miễn kiểm phiên presenter (bootstrap: chưa có tài khoản
+    /// nên chưa có phiên; không tự register phiên). Effects
+    /// genesis đã tiêu thụ trong plan, cấm phát lại ở đây.
+    /// Wrapper là bằng chứng kiểu qua lắp ráp prepare bundle,
+    /// không phải provenance mật mã (module bundle trusted;
+    /// domain `AccountOperationLedger::create_genesis` vẫn là
+    /// kỷ luật call-site phía server, ledger trần mint ở đó
+    /// không vào được pha này).
     ///
     /// # Errors
     /// [`StoreError::AlreadyExists`], [`StoreError::CapacityFull`],
     /// [`StoreError::Ledger`] khi aggregate không đúng hình
     /// genesis, [`StoreError::Poisoned`] khi slot/mutex poison.
     pub(crate) fn prepare_account_operation_ledger_genesis(
+        &self,
+        planned: PlannedOperationLedgerGenesis,
+    ) -> Result<PreparedLedgerGenesis<'_>, StoreError> {
+        self.prepare_raw_account_operation_ledger_genesis(planned.into_ledger())
+    }
+
+    /// Sink ledger trần duy nhất của genesis kho dev, private
+    /// giam trong module này (không `pub(crate)`): chỉ unwrap
+    /// của pha chuẩn bị sealed ở trên và seed `#[cfg(test)]`
+    /// dưới đây gọi. Thân kiểm genesis gốc giữ nguyên tại đây:
+    /// hình exact trước khóa, rồi slot tồn tại/poison, trần.
+    fn prepare_raw_account_operation_ledger_genesis(
         &self,
         ledger: AccountOperationLedger,
     ) -> Result<PreparedLedgerGenesis<'_>, StoreError> {
@@ -576,7 +601,7 @@ impl InMemoryDevStore {
             now,
         )
         .map_err(StoreError::Ledger)?;
-        let mut prepared = self.prepare_account_operation_ledger_genesis(ledger)?;
+        let mut prepared = self.prepare_raw_account_operation_ledger_genesis(ledger)?;
         let fence = prepared.commit();
         Ok((fence, effect))
     }
