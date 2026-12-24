@@ -30,7 +30,7 @@
 //!
 //! - [`Invite`] và [`SpaceInviteSlot`] cố ý **không** `Clone`: một bản sao
 //!   trong bộ nhớ là một lời mời dùng được lần thứ hai. Không cache/clone
-//!   lời mời qua request; dựng lại từ CSDL ([`Invite::rehydrate`],
+//!   lời mời qua request; dựng lại từ CSDL (`Invite::rehydrate`,
 //!   [`SpaceInviteSlot::from_record`]) **trong cùng giao dịch** với thao tác
 //!   tiêu hao/thay thế, và ghi lại bằng so-sánh-và-đổi (CAS) trên phiên bản
 //!   bản ghi/`policy_version` để hai request đồng thời không cùng tiêu hao.
@@ -43,6 +43,34 @@
 //! - Mọi giá trị thẩm quyền (chủ space, trạng thái, số người, hạn mức tham
 //!   gia, chế độ đếm thời hạn) suy từ CSDL/server theo actor + space +
 //!   `policy_version`, không bao giờ lấy từ request.
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `Invite::rehydrate` (arity 1)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::invite::Invite;
+//! let _ = Invite::rehydrate(todo!());
+//! ```
 
 use std::fmt;
 
@@ -264,7 +292,7 @@ pub enum InviteError {
     /// Ô lời mời đang trống.
     #[error("no current invite")]
     NoCurrentInvite,
-    /// Bản ghi lưu trữ vi phạm bất biến của lời mời (xem [`Invite::rehydrate`]).
+    /// Bản ghi lưu trữ vi phạm bất biến của lời mời (xem `Invite::rehydrate`).
     #[error("invalid invite record")]
     InvalidRecord,
     /// Ghi kết cục tham gia cho lời mời chưa bị tiêu hao.
@@ -297,7 +325,7 @@ impl InviteError {
 
 /// Bản ghi lưu trữ của một lời mời: dữ liệu thuần để tầng lưu trữ ghi/đọc
 /// CSDL. Không `Clone` để không trở thành đường sao chép lời mời trong bộ
-/// nhớ; dựng lại [`Invite`] bằng [`Invite::rehydrate`] trong giao dịch.
+/// nhớ; dựng lại [`Invite`] bằng `Invite::rehydrate` trong giao dịch.
 #[derive(Debug, PartialEq, Eq)]
 pub struct InviteRecord {
     pub id: InviteId,
@@ -384,7 +412,7 @@ impl Invite {
     /// # Errors
     ///
     /// [`InviteError::InvalidRecord`] khi bất kỳ bất biến nào bị vi phạm.
-    pub fn rehydrate(record: InviteRecord) -> Result<Self, InviteError> {
+    pub(crate) fn rehydrate(record: InviteRecord) -> Result<Self, InviteError> {
         let lifetime = i128::from(record.expires_at.get()) - i128::from(record.created_at.get());
         if lifetime <= 0 || lifetime > i128::from(INVITE_TTL_SECS) {
             return Err(InviteError::InvalidRecord);

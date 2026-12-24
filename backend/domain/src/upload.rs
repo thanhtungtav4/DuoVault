@@ -82,7 +82,7 @@
 //! `reserve_operation_id` bị sửa trong bản ghi mà không đối chiếu thì
 //! định danh đặt chỗ gốc hết bị chặn tái dùng cho commit/hủy/hủy hệ
 //! thống).
-//! [`SpaceItemUpload::rehydrate`] đối chiếu đủ mọi trường của hàng rào
+//! `SpaceItemUpload::rehydrate` đối chiếu đủ mọi trường của hàng rào
 //! lịch sử, nên sau khi epoch/`policy_version`/chủ/đích **hiện tại**
 //! đã đổi, aggregate vẫn dựng lại được để hủy bởi người tải, hủy hệ
 //! thống, hết hạn, dọn dẹp và thử lại các thao tác đó. Ngược lại commit
@@ -270,6 +270,46 @@
 //! fn present() {
 //!     let _item = ItemDeletion::new_present;
 //! }
+//! ```
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `SpaceItemUploadRecord::from_storage` (arity 20),
+//! `SpaceItemUpload::rehydrate` (arity 3)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::upload::SpaceItemUploadRecord;
+//! let _ = SpaceItemUploadRecord::from_storage(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::upload::SpaceItemUpload;
+//! let _ = SpaceItemUpload::rehydrate(todo!(), todo!(), todo!());
 //! ```
 
 use std::fmt;
@@ -750,7 +790,7 @@ pub struct UploadLastOperation {
 /// đổi và aggregate vẫn phải dựng lại được để hủy/hủy hệ thống/hết
 /// hạn/dọn dẹp/thử lại) và **không** chép từ chính bản ghi đang kiểm
 /// (đối chiếu một bản ghi với chính nó không phát hiện được giả mạo).
-/// [`SpaceItemUpload::rehydrate`] đối chiếu đủ mọi trường; commit mới
+/// `SpaceItemUpload::rehydrate` đối chiếu đủ mọi trường; commit mới
 /// là nơi hàng rào lịch sử này được đối chiếu với vòng đời hiện tại.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ExpectedUploadBinding {
@@ -1017,7 +1057,7 @@ fn check_evidence_window(
 
 /// Aggregate đặt chỗ/commit của một tệp tải lên. Không `Clone`, không
 /// `Default`: sinh bằng [`SpaceItemUpload::reserve`] hoặc dựng lại bằng
-/// [`SpaceItemUpload::rehydrate`] từ bản ghi CSDL trong giao dịch của
+/// `SpaceItemUpload::rehydrate` từ bản ghi CSDL trong giao dịch của
 /// thao tác.
 pub struct SpaceItemUpload {
     space_id: SpaceId,
@@ -1658,7 +1698,7 @@ impl SpaceItemUpload {
 }
 
 /// Bản ghi lưu trữ của aggregate upload. Trường riêng, không `Clone`:
-/// tầng gọi dựng bằng [`SpaceItemUploadRecord::from_storage`] từ hàng
+/// tầng gọi dựng bằng `SpaceItemUploadRecord::from_storage` từ hàng
 /// CSDL và lưu bản từ [`SpaceItemUpload::to_record`] trong cùng giao
 /// dịch/CAS `generation` với hiệu ứng đã phát.
 pub struct SpaceItemUploadRecord {
@@ -1688,10 +1728,11 @@ upload_getters!(SpaceItemUpload, SpaceItemUploadRecord);
 
 impl SpaceItemUploadRecord {
     /// Dựng bản ghi từ một hàng CSDL. Tính nhất quán kiểm ở
-    /// [`SpaceItemUpload::rehydrate`], không ở đây.
+    /// `SpaceItemUpload::rehydrate`, không ở đây.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub fn from_storage(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn from_storage(
         space_id: SpaceId,
         upload_id: UploadId,
         item_id: ItemId,
@@ -1793,7 +1834,8 @@ impl SpaceItemUpload {
     ///
     /// [`UploadError::InvalidRecord`] khi bất kỳ bất biến nào vỡ,
     /// [`UploadError::SnapshotMismatch`] khi hàng rào lịch sử lệch.
-    pub fn rehydrate(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn rehydrate(
         record: SpaceItemUploadRecord,
         expected: &ExpectedUploadBinding,
         now: UnixSeconds,

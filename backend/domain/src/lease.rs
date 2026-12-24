@@ -131,7 +131,7 @@
 //! - **Không clone/cache lease qua request, không làm mới nền.** [`Lease`]
 //!   và [`LeaseRecord`] cố ý không `Clone`: một bản sao trong bộ nhớ là một
 //!   lease dùng được song song sau khi bản gốc đã bị thay/thu hồi. Dựng lại
-//!   từ CSDL ([`Lease::rehydrate`]) trong giao dịch của thao tác; bản ghi
+//!   từ CSDL (`Lease::rehydrate`) trong giao dịch của thao tác; bản ghi
 //!   chỉ đến từ CSDL, **không bao giờ nhận từ request**. Không làm mới
 //!   lease ở nền (background) khi người dùng không còn hiện diện trong
 //!   phiên; app quay lại tiền cảnh (resume) sau khi đã rời phiên phải xác
@@ -155,6 +155,45 @@
 //! Lease hết hạn không làm mới được — phải cấp mới kèm xác thực vào phiên,
 //! và hạn tuyệt đối của phiên ([`Lease::absolute_deadline`]) chặn mọi lần
 //! làm mới bất kể chính sách lúc làm mới có nới ra sao.
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `LeaseRecord::from_storage` (arity 17), `Lease::rehydrate` (arity 4)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::lease::LeaseRecord;
+//! let _ = LeaseRecord::from_storage(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::lease::Lease;
+//! let _ = Lease::rehydrate(todo!(), todo!(), todo!(), todo!());
+//! ```
 
 use std::fmt;
 
@@ -1060,9 +1099,9 @@ impl LeasePolicyError {
 
 /// Bản ghi lưu trữ của một lease: dữ liệu thuần để tầng lưu trữ ghi/đọc
 /// CSDL. Trường đều riêng tư (đọc qua getter, dựng từ hàng CSDL qua
-/// [`LeaseRecord::from_storage`]) để không ai sửa lẻ một trường rồi dựng
+/// `LeaseRecord::from_storage`) để không ai sửa lẻ một trường rồi dựng
 /// lại thành lease khác; không `Clone` để không trở thành đường sao chép
-/// lease trong bộ nhớ. Dựng lại [`Lease`] bằng [`Lease::rehydrate`] trong
+/// lease trong bộ nhớ. Dựng lại [`Lease`] bằng `Lease::rehydrate` trong
 /// giao dịch. Bản ghi **chỉ** đến từ CSDL của server, không bao giờ nhận
 /// từ request.
 ///
@@ -1107,10 +1146,11 @@ pub struct LeaseRecord {
 impl LeaseRecord {
     /// Dựng bản ghi từ một hàng CSDL. Đây là đường duy nhất tầng lưu trữ
     /// đưa dữ liệu đã lưu vào domain; tính nhất quán được kiểm ở
-    /// [`Lease::rehydrate`], không ở đây.
+    /// `Lease::rehydrate`, không ở đây.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub fn from_storage(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn from_storage(
         id: LeaseId,
         session_id: SessionId,
         space_id: SpaceId,
@@ -1240,7 +1280,7 @@ impl LeaseRecord {
 }
 
 /// Chủ thể/phiên/hàng rào mà tầng gọi độc lập kỳ vọng bản ghi lease mang
-/// theo khi dựng lại ([`Lease::rehydrate`]): suy từ hàng phiên/space hiện
+/// theo khi dựng lại (`Lease::rehydrate`): suy từ hàng phiên/space hiện
 /// tại trong CSDL, không lấy từ chính bản ghi lease hay từ request.
 /// `epoch`/`policy_version` là hàng rào **hiện tại** của space: bản ghi
 /// mang hàng rào lớn hơn (từ tương lai/rollback phía space) bị từ chối,
@@ -1265,7 +1305,7 @@ pub struct ExpectedLeaseBinding {
 /// [`LeaseRehydrateError::public_code`], cấm `Display`/`Debug` ra API/log.
 #[derive(Clone, Copy, PartialEq, Eq, Error)]
 pub enum LeaseRehydrateError {
-    /// Bản ghi vi phạm bất biến của lease (xem [`Lease::rehydrate`]).
+    /// Bản ghi vi phạm bất biến của lease (xem `Lease::rehydrate`).
     #[error("invalid lease record")]
     InvalidRecord,
 }
@@ -1579,7 +1619,7 @@ fn validate_snapshot(
 /// Lease phiên xem của một tài khoản + thiết bị trong một space.
 ///
 /// Chỉ dựng được qua [`Lease::issue`], [`Lease::renew`] và
-/// [`Lease::rehydrate`]; trường đều riêng tư. Cố ý không `Clone` (bản sao
+/// `Lease::rehydrate`; trường đều riêng tư. Cố ý không `Clone` (bản sao
 /// trong bộ nhớ là một lease dùng được song song sau khi bản gốc đã bị
 /// thay/thu hồi):
 ///
@@ -2056,7 +2096,8 @@ impl Lease {
     ///
     /// [`LeaseRehydrateError::InvalidRecord`] khi bất kỳ bất biến nào bị
     /// vi phạm.
-    pub fn rehydrate(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn rehydrate(
         record: LeaseRecord,
         expected: &ExpectedLeaseBinding,
         policy: LeasePolicy,

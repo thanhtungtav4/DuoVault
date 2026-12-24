@@ -156,7 +156,7 @@
 //! fingerprint đã lưu so với fingerprint trình lại: exact mọi trục là
 //! `ExactRetry`, lệch bất kỳ trục nào là `Conflict`. Hàng sổ hỏng
 //! (năm UUID không đôi một khác nhau — không bao giờ sinh ra từ kế
-//! hoạch này) bị [`AccountCreationFingerprint::from_storage`] từ chối
+//! hoạch này) bị `AccountCreationFingerprint::from_storage` từ chối
 //! ngay khi đọc sổ, và phân loại thử lại cũng kiểm cấu trúc cả hai
 //! phía nên trình lại y hệt trục hỏng vẫn `Conflict`, không bao giờ
 //! `ExactRetry` trên một hàng sổ không thể tin.
@@ -381,6 +381,37 @@
 //! ```compile_fail
 //! use duovault_domain::account_creation::AccountCreationRetryClassification;
 //! let _classification = AccountCreationRetryClassification::default();
+//! ```
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `AccountCreationFingerprint::from_storage` (arity 6)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::account_creation::AccountCreationFingerprint;
+//! let _ = AccountCreationFingerprint::from_storage(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(),
+//! );
 //! ```
 
 use std::fmt;
@@ -647,7 +678,7 @@ field_getters!(
 /// commit khớp dù các giá trị đó đã đổi. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che; tầng gọi
 /// ánh xạ từng trục qua getter khi ghi sổ và dựng lại bằng
-/// [`AccountCreationFingerprint::from_storage`] khi đọc sổ (hàng hỏng
+/// `AccountCreationFingerprint::from_storage` khi đọc sổ (hàng hỏng
 /// bị từ chối, xem doc hàm đó).
 #[derive(PartialEq, Eq)]
 pub struct AccountCreationFingerprint {
@@ -673,7 +704,8 @@ impl AccountCreationFingerprint {
     /// ngoài enum đóng bị chặn khi ánh xạ lưu trữ. Không phân biệt lý
     /// do nào hỏng ra ngoài hàm này.
     #[must_use]
-    pub fn from_storage(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn from_storage(
         operation_id: AccountCreationOperationId,
         account_id: AccountId,
         email_identity: EmailIdentityId,
@@ -729,7 +761,7 @@ impl AccountCreationFingerprint {
     /// [`AccountCreationRetryClassification::Conflict`] (từ chối
     /// generic), không nới theo loại trục. Cả hai phía đều phải cấu
     /// trúc khả thi (cùng kiểm như
-    /// [`AccountCreationFingerprint::from_storage`]): fingerprint
+    /// `AccountCreationFingerprint::from_storage`): fingerprint
     /// hỏng trình lại y hệt chính nó vẫn `Conflict`, không bao giờ
     /// exact trên hàng sổ không thể tin — lớp phòng thủ thứ hai nếu
     /// một fingerprint hỏng lọt vào bộ nhớ bằng đường khác. Phân loại

@@ -258,7 +258,7 @@
 //!   đã trình bị cháy, thử lại bằng bằng chứng tươi cùng UUID được.
 //! - Aggregate/bản ghi/khẳng định không `Clone`/`Copy`/`Serialize`,
 //!   không cache qua request; dựng lại bằng
-//!   [`SpaceMembership::rehydrate`] đối chiếu hàng rào kỳ vọng độc lập
+//!   `SpaceMembership::rehydrate` đối chiếu hàng rào kỳ vọng độc lập
 //!   trong giao dịch. `Debug` mọi kiểu công khai đã che toàn bộ; ra
 //!   ngoài chỉ [`MembershipError::public_code`] generic duy nhất
 //!   (`space.membership_not_available`), cấm đưa `Display`/`Debug`
@@ -363,6 +363,43 @@
 //! use duovault_domain::membership::VerifiedMemberKeyProvisionAssertion;
 //! fn needs_serialize<T: serde::Serialize>() {}
 //! needs_serialize::<VerifiedMemberKeyProvisionAssertion>();
+//! ```
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `SpaceMembership::rehydrate` (arity 2),
+//! `SpaceMembershipRecord::from_storage` (arity 6)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::membership::SpaceMembership;
+//! let _ = SpaceMembership::rehydrate(todo!(), todo!());
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::membership::SpaceMembershipRecord;
+//! let _ = SpaceMembershipRecord::from_storage(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(),
+//! );
 //! ```
 
 use std::fmt;
@@ -480,7 +517,7 @@ pub enum DepartureCause {
 /// Thành viên hiện tại duy nhất và dấu vết lần tham gia của họ. Không
 /// chứa khóa/mã watermark thật: `alias` là bí danh mờ. Trường công
 /// khai để tầng gọi dựng bản ghi từ CSDL; tính nhất quán kiểm ở
-/// [`SpaceMembership::rehydrate`]. `Debug` đã che.
+/// `SpaceMembership::rehydrate`. `Debug` đã che.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CurrentMember {
     pub account: AccountId,
@@ -959,7 +996,7 @@ redacted_debug!(
 
 /// Aggregate tư cách thành viên của một space. Không `Clone`, không
 /// `Default`: dựng genesis khi tạo space
-/// ([`SpaceMembership::create`]) hoặc [`SpaceMembership::rehydrate`]
+/// ([`SpaceMembership::create`]) hoặc `SpaceMembership::rehydrate`
 /// từ bản ghi CSDL trong giao dịch của thao tác. Không lưu chủ/pha/
 /// epoch/`policy_version` (vòng đời sở hữu), không chứa khóa/mã
 /// watermark/nội dung. `Debug` che toàn bộ.
@@ -2269,7 +2306,8 @@ impl SpaceMembership {
     /// [`MembershipError::SnapshotMismatch`] khi hàng rào kỳ vọng
     /// lệch; [`MembershipError::InvalidRecord`] khi bất biến bản ghi
     /// vỡ.
-    pub fn rehydrate(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn rehydrate(
         record: SpaceMembershipRecord,
         expected_binding: &ExpectedMembershipBinding,
     ) -> Result<Self, MembershipError> {
@@ -2637,10 +2675,11 @@ pub struct SpaceMembershipRecord {
 
 impl SpaceMembershipRecord {
     /// Dựng bản ghi từ một hàng CSDL. Tính nhất quán kiểm ở
-    /// [`SpaceMembership::rehydrate`], không ở đây.
+    /// `SpaceMembership::rehydrate`, không ở đây.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_storage(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_storage(
         space_id: SpaceId,
         current: Option<CurrentMember>,
         last_departure: Option<LastDeparture>,

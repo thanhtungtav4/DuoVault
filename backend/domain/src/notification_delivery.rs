@@ -418,7 +418,7 @@
 //! nhưng không hứa provider khử trùng lặp được. Khử trùng lặp ở
 //! khóa enqueue, không ở phía provider.
 //!
-//! [`NotificationDelivery::to_record`]/[`NotificationDelivery::rehydrate`]:
+//! [`NotificationDelivery::to_record`]/`NotificationDelivery::rehydrate`:
 //! binding kỳ vọng độc lập (delivery, nguồn, kind, người nhận, ngữ
 //! cảnh, chính sách) suy từ hàng CSDL/khóa khử trùng lặp, không chép
 //! từ bản ghi; lệch là `SnapshotMismatch`, chính sách không hợp lệ
@@ -749,6 +749,44 @@
 //! use duovault_domain::notification_delivery::NotificationPriority;
 //! fn needs_serialize<T: serde::Serialize>() {}
 //! needs_serialize::<NotificationPriority>();
+//! ```
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `NotificationDeliveryRecord::from_storage` (arity 11),
+//! `NotificationDelivery::rehydrate` (arity 3)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::notification_delivery::NotificationDeliveryRecord;
+//! let _ = NotificationDeliveryRecord::from_storage(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::notification_delivery::NotificationDelivery;
+//! let _ = NotificationDelivery::rehydrate(todo!(), todo!(), todo!());
 //! ```
 
 use std::fmt;
@@ -2210,7 +2248,7 @@ fn add_seconds(at: UnixSeconds, seconds: i64) -> Option<UnixSeconds> {
 /// Aggregate sổ giao của đúng một bộ ba (hiệu ứng nguồn, người nhận
 /// đã chốt, kênh suy từ người nhận). Trường riêng tư, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, không cache qua request:
-/// tầng gọi dựng lại bằng [`NotificationDelivery::rehydrate`] trong
+/// tầng gọi dựng lại bằng `NotificationDelivery::rehydrate` trong
 /// giao dịch ghi CAS `generation`.
 pub struct NotificationDelivery {
     delivery_id: NotificationDeliveryId,
@@ -3066,8 +3104,8 @@ impl NotificationDelivery {
 
 /// Bản ghi lưu trữ của một bản ghi giao. Trường riêng tư, không
 /// `Clone`/`Copy`/`Default`/`Serialize`: tầng gọi ánh xạ hàng CSDL
-/// qua [`NotificationDeliveryRecord::from_storage`] và tính nhất
-/// quán kiểm ở [`NotificationDelivery::rehydrate`], không ở đây.
+/// qua `NotificationDeliveryRecord::from_storage` và tính nhất
+/// quán kiểm ở `NotificationDelivery::rehydrate`, không ở đây.
 pub struct NotificationDeliveryRecord {
     delivery_id: NotificationDeliveryId,
     source: NotificationSource,
@@ -3105,10 +3143,11 @@ field_getters!(ref NotificationDeliveryRecord; kind: NotificationKind);
 
 impl NotificationDeliveryRecord {
     /// Dựng bản ghi từ một hàng CSDL. Tính nhất quán kiểm ở
-    /// [`NotificationDelivery::rehydrate`], không ở đây.
+    /// `NotificationDelivery::rehydrate`, không ở đây.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub fn from_storage(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn from_storage(
         delivery_id: NotificationDeliveryId,
         source: NotificationSource,
         kind: NotificationKind,
@@ -3391,7 +3430,8 @@ impl NotificationDelivery {
     /// không hợp lệ, `SnapshotMismatch` khi lệch binding,
     /// `InvalidRecord` khi bản ghi bất khả thi; cùng `public_code`
     /// generic, không aggregate nào được dựng khi lỗi.
-    pub fn rehydrate(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn rehydrate(
         record: NotificationDeliveryRecord,
         expected: ExpectedNotificationDeliveryBinding,
         now: UnixSeconds,

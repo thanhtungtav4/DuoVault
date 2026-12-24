@@ -176,7 +176,7 @@
 //!   log (đã che). Endpoint đổi cấu hình phải rate-limit như mọi
 //!   endpoint nhạy cảm.
 //! - Aggregate/bản ghi không `Clone`/cache qua request; dựng lại bằng
-//!   [`SpaceConfiguration::rehydrate`] đối chiếu hàng rào kỳ vọng độc
+//!   `SpaceConfiguration::rehydrate` đối chiếu hàng rào kỳ vọng độc
 //!   lập từ hàng space (space/chủ/`generation`, không có
 //!   `policy_version` vì cấu hình không sở hữu nó). Chuyển chủ (FR-15)
 //!   phải cập nhật chủ của bản ghi cấu hình trong cùng giao dịch
@@ -233,6 +233,58 @@
 //!   gốc (tạo space hoặc tham gia). Đề xuất mà deadline tính lại đã
 //!   `<= now` bị từ chối: hết hạn ngay tại chỗ, nhất là với hành vi xóa
 //!   space, không được đi vòng qua cổng xóa/hết hạn của vòng đời.
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `SpaceExpiry::from_storage` (arity 3),
+//! `SpaceConfig::from_storage` (arity 6),
+//! `SpaceConfigurationRecord::from_storage` (arity 7),
+//! `SpaceConfiguration::rehydrate` (arity 3)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::space_config::SpaceExpiry;
+//! let _ = SpaceExpiry::from_storage(todo!(), todo!(), todo!());
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_config::SpaceConfig;
+//! let _ = SpaceConfig::from_storage(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_config::SpaceConfigurationRecord;
+//! let _ = SpaceConfigurationRecord::from_storage(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_config::SpaceConfiguration;
+//! let _ = SpaceConfiguration::rehydrate(todo!(), todo!(), todo!());
+//! ```
 
 use std::fmt;
 
@@ -272,8 +324,8 @@ pub enum ExpiryStart {
 /// Thời hạn của space: độ dài, mốc đếm và hành vi khi tới hạn.
 ///
 /// Trường riêng tư; [`SpaceExpiry::new`] là đường dựng hợp lệ duy nhất
-/// ngoài bản ghi lưu trữ ([`SpaceExpiry::from_storage`], kiểm lại ở
-/// [`SpaceConfiguration::rehydrate`]/[`SpaceConfiguration::create`]).
+/// ngoài bản ghi lưu trữ (`SpaceExpiry::from_storage`, kiểm lại ở
+/// `SpaceConfiguration::rehydrate`/[`SpaceConfiguration::create`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpaceExpiry {
     duration_secs: i64,
@@ -297,10 +349,10 @@ impl SpaceExpiry {
     }
 
     /// Dựng từ một hàng CSDL mà chưa kiểm: tính hợp lệ kiểm ở
-    /// [`SpaceConfiguration::rehydrate`]. Cấm dùng cho giá trị từ
+    /// `SpaceConfiguration::rehydrate`. Cấm dùng cho giá trị từ
     /// request.
     #[must_use]
-    pub const fn from_storage(
+    pub(crate) const fn from_storage(
         duration_secs: i64,
         start: ExpiryStart,
         behavior: ExpiryBehavior,
@@ -390,11 +442,11 @@ impl SpaceConfig {
     }
 
     /// Dựng từ một hàng CSDL mà chưa kiểm: tính hợp lệ kiểm ở
-    /// [`SpaceConfiguration::rehydrate`] và mọi đường ghi. Cấm dùng cho
+    /// `SpaceConfiguration::rehydrate` và mọi đường ghi. Cấm dùng cho
     /// giá trị từ request.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_storage(
+    pub(crate) const fn from_storage(
         member_permissions: MemberPermissions,
         access_mode: AccessMode,
         expiry: Option<SpaceExpiry>,
@@ -1016,7 +1068,7 @@ fn deadline_already_elapsed(
 /// Aggregate cấu hình hiện tại của một space. Không `Clone`, không
 /// `Default`: dựng tường minh khi tạo space
 /// ([`SpaceConfiguration::create`]) hoặc
-/// [`SpaceConfiguration::rehydrate`] từ bản ghi CSDL trong giao dịch của
+/// `SpaceConfiguration::rehydrate` từ bản ghi CSDL trong giao dịch của
 /// thao tác. Không lưu `policy_version` (vòng đời/hàng space sở hữu
 /// duy nhất). `Debug` chỉ lộ tên kiểu + `generation`, không lộ chủ hay
 /// chi tiết cấu hình.
@@ -1473,10 +1525,11 @@ pub struct SpaceConfigurationRecord {
 
 impl SpaceConfigurationRecord {
     /// Dựng bản ghi từ một hàng CSDL. Tính nhất quán kiểm ở
-    /// [`SpaceConfiguration::rehydrate`], không ở đây.
+    /// `SpaceConfiguration::rehydrate`, không ở đây.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub fn from_storage(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn from_storage(
         space_id: SpaceId,
         owner: AccountId,
         config: SpaceConfig,
@@ -1574,7 +1627,8 @@ impl SpaceConfiguration {
     /// [`SpaceConfigError::SnapshotMismatch`] khi hàng rào kỳ vọng
     /// lệch, [`SpaceConfigError::InvalidRecord`] khi bất kỳ bất biến
     /// nào khác vỡ.
-    pub fn rehydrate(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn rehydrate(
         record: SpaceConfigurationRecord,
         expected: &ExpectedSpaceConfigurationBinding,
         now: UnixSeconds,

@@ -293,9 +293,27 @@
 //! Residual tường minh: composite domain pub — caller có
 //! aggregate + snapshot tự khai + binding tự khai vẫn
 //! promote được (least-privilege/API discipline, không phải
-//! ranh giới chống code độc; `rehydrate`/`from_storage`/
-//! assertion constructor pub, kiểu token vẫn pub nameable
-//! chỉ không construct/obtain ngoài domain;
+//! ranh giới chống code độc; visibility
+//! `rehydrate`/`from_storage`: 43/49 hàm domain/app đã thu
+//! `pub(crate)` kèm tripwire `compile_fail` từng hàm +
+//! disclaimer blindness ở doc module tương ứng, chỉ còn
+//! đúng 6 hàm pub —
+//! `AccountDeviceRegistryRecord::from_storage`,
+//! `AccountDeviceRegistry::rehydrate`,
+//! `AccountDeviceRegistry::rehydrate_with_legacy_provenance`
+//! (caller bundle app sổ thiết bị ngoài crate),
+//! `AccountOperationLedger::rehydrate` (caller
+//! `in_memory_dev_store` app), `VaultTransfer::rehydrate`
+//! (caller endpoint app) và
+//! `VaultTransferRecord::from_storage` (giữ pub vì fixture
+//! app dựng record, cặp cùng mức với `rehydrate` của nó);
+//! assertion constructor vẫn pub, kiểu token vẫn pub
+//! nameable chỉ không construct/obtain ngoài domain.
+//! Re-widen protocol: chỉ mở lại `pub` khi adapter wiring
+//! thật có caller hợp lệ ngoài crate, ghi rõ caller/lý do
+//! ở residual doc, gỡ/điều chỉnh tripwire tương ứng trong
+//! cùng thay đổi, giữ cặp record/aggregate cùng mức và
+//! review lại; không mở vì tiện test/fixture;
 //! `complete_promotion` private chỉ composite gọi, actor
 //! `None` của singles effectuate/complete chỉ còn ở
 //! private/`pub(crate)` nội bộ domain, composite enforce
@@ -306,8 +324,8 @@
 //! endpoint tầng app, còn gọi domain trực tiếp với ảnh chụp
 //! tự khai là residual tường minh);
 //! fake/in-memory, composite G1 thật chưa
-//! có, docs-sync README/plan đã đồng bộ plan 1.22 mốc
-//! `f1f166a`.
+//! có, docs-sync README/plan cho thu hẹp này để phần sau
+//! (mốc trước plan 1.22 `f1f166a`).
 //! `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain:
 //! `create`/`retry_create` đối chiếu exact phiên nguồn kỳ vọng
 //! cho cả grant lẫn khẳng định ghép cặp (presenter máy nguồn),
@@ -3893,8 +3911,12 @@ impl VaultTransfer {
     /// actor `None` của singles effectuate/complete chỉ còn ở
     /// private/`pub(crate)` nội bộ domain, composite enforce
     /// actor máy đích);
-    /// `rehydrate`/`from_storage`/constructor khẳng định
-    /// `from_server_verification` vẫn `pub` như trước. Fake/
+    /// `VaultTransfer::rehydrate`/
+    /// `VaultTransferRecord::from_storage` vẫn `pub` (fixture/
+    /// caller app, 2 trong đúng 6 hàm `rehydrate`/
+    /// `from_storage` còn pub — xem residual doc module) và
+    /// constructor khẳng định `from_server_verification` vẫn
+    /// `pub`. Fake/
     /// in-memory ở tầng app; composite G1 thật (transaction
     /// PostgreSQL) chưa có. Residual LOW còn lại: ba operation
     /// id chỉ kiểm pairwise khác nhau trong chính composite

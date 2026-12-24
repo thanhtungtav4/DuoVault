@@ -401,8 +401,10 @@
 //!   có aggregate + snapshot tự khai + binding tự khai vẫn
 //!   promote được qua đường đó (least-privilege/API
 //!   discipline, không phải ranh giới chống code độc;
-//!   `rehydrate`/`from_storage`/assertion constructor vẫn
-//!   pub; `complete_promotion` private chỉ composite gọi,
+//!   `rehydrate`/`from_storage` chỉ còn đúng 6 hàm pub
+//!   (danh sách/lý do/re-widen protocol ở residual doc lib
+//!   domain/app), assertion constructor vẫn pub;
+//!   `complete_promotion` private chỉ composite gọi,
 //!   actor `None` của singles effectuate/complete chỉ còn ở
 //!   private/`pub(crate)` nội bộ domain, composite enforce
 //!   actor máy đích);

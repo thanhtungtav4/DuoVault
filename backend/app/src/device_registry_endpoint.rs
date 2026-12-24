@@ -304,15 +304,17 @@
 //!   composite domain pub — caller có aggregate + snapshot/
 //!   binding tự khai vẫn promote được (least-privilege/API
 //!   discipline, không phải ranh giới chống code độc;
-//!   `rehydrate`/`from_storage`/assertion constructor pub;
+//!   `rehydrate`/`from_storage` chỉ còn đúng 6 hàm pub
+//!   (danh sách/lý do/re-widen protocol ở residual doc lib
+//!   domain/app), assertion constructor pub;
 //!   `complete_promotion` private chỉ composite gọi, actor
 //!   `None` của singles effectuate/complete chỉ còn ở
 //!   private/`pub(crate)` nội bộ domain, composite enforce
 //!   actor máy đích).
 //!   Fake/in-memory chưa HTTP/auth thật, composite G1 thật
-//!   chưa có. Docs-sync README/plan cho thu hẹp này đã
-//!   đồng bộ plan 1.22 mốc `f1f166a` (residual ghi tường
-//!   minh ở đây).
+//!   chưa có. Docs-sync README/plan cho thu hẹp
+//!   `rehydrate`/`from_storage` này để phần sau (mốc trước
+//!   plan 1.22 `f1f166a`; residual ghi tường minh ở đây).
 //! - `account_state`/`restriction`/`primary_device_id` trong
 //!   snapshot fake là server-asserted; G1 thật suy từ hàng tài
 //!   khoản trong cùng transaction/CAS. Timing side-channel,

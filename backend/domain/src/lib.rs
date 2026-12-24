@@ -28,7 +28,7 @@
 //!   nguyên tử nếu tầng gọi xét trên ảnh chụp cũ.
 //! - **Lời mời không clone/cache qua request**: [`invite::Invite`] và
 //!   [`invite::SpaceInviteSlot`] không `Clone`; dựng lại từ CSDL
-//!   ([`invite::Invite::rehydrate`]) trong giao dịch, chỉ lưu bản băm của
+//!   (`invite::Invite::rehydrate`) trong giao dịch, chỉ lưu bản băm của
 //!   mã/link bí mật, rate-limit mọi endpoint thử mã mời, và generic hóa lỗi
 //!   ra ngoài qua [`invite::InviteError::public_code`] (chỉ
 //!   `JoinLimitReached` được phân biệt).
@@ -38,7 +38,7 @@
 //!   ([`lease::LeasePolicy`], gồm thời lượng phiên tối đa chốt hạn tuyệt
 //!   đối của phiên) và thời gian đều suy từ CSDL/server, không bao giờ từ
 //!   request hay đồng hồ máy khách; lease/bản ghi không `Clone`/cache qua
-//!   request, dựng lại bằng [`lease::Lease::rehydrate`] (đối chiếu chủ
+//!   request, dựng lại bằng `lease::Lease::rehydrate` (đối chiếu chủ
 //!   thể/phiên/hàng rào kỳ vọng, chính sách và giờ server) trong giao
 //!   dịch. CSDL là nguồn sự thật: mọi lần ghi cấp/làm mới/thu hồi/kết
 //!   thúc/hết hạn là giao dịch hoặc CAS bắt buộc trên `generation` của bản
@@ -248,7 +248,7 @@
 //!   khi xóa nguồn chưa xong; đóng tài khoản chọn xóa đi được từ mọi pha
 //!   chưa terminal chủ còn hành động được, bỏ qua hold.
 //!   Aggregate/bản ghi không `Clone`/cache qua request, dựng lại bằng
-//!   [`lifecycle::SpaceLifecycle::rehydrate`] đối chiếu hàng rào kỳ vọng;
+//!   `lifecycle::SpaceLifecycle::rehydrate` đối chiếu hàng rào kỳ vọng;
 //!   `Debug` đã che, ra ngoài chỉ `public_code` generic. Điểm chưa chốt
 //!   (chủ cũ sau commit, thành viên rời khi chờ đóng tài khoản, xóa hủy
 //!   chuyển chủ, chuyển chủ chỉ `Active`, nộp yêu cầu xóa offline, nhật
@@ -263,7 +263,7 @@
 //!   [`lifecycle::SpaceLifecycle::authorize_action`], không
 //!   [`permission::authorize`] trần. Aggregate/bản ghi không `Clone`/cache
 //!   qua request, dựng lại bằng
-//!   [`item_deletion::ItemDeletion::rehydrate`] đối chiếu hàng rào kỳ vọng
+//!   `item_deletion::ItemDeletion::rehydrate` đối chiếu hàng rào kỳ vọng
 //!   trong giao dịch; ghi bản ghi tệp + vòng đời với CAS `generation` cả
 //!   hai, audit và outbox hiệu ứng đúng một lần trong cùng một giao dịch,
 //!   sổ quota theo `item_id` đúng một lần trên mọi đường (chỉ giải phóng
@@ -329,7 +329,7 @@
 //!   Hiệu ứng thông báo chỉ mang vai trò phía kia tại thời điểm commit:
 //!   outbox chốt tài khoản người nhận trong cùng giao dịch, không suy
 //!   lại lúc gửi. Aggregate/bản ghi không `Clone`/cache qua request,
-//!   dựng lại bằng [`upload::SpaceItemUpload::rehydrate`] đối chiếu
+//!   dựng lại bằng `upload::SpaceItemUpload::rehydrate` đối chiếu
 //!   [`upload::ExpectedUploadBinding`] **lịch sử** suy từ hàng chỉ mục
 //!   đặt chỗ/sổ quota theo `item_id` độc lập — hàng chỉ mục/sổ quota đó
 //!   phải lưu mọi trường của hàng rào, gồm `reserve_operation_id` lúc
@@ -1027,11 +1027,33 @@
 //!   effectuate/complete chỉ còn ở private/`pub(crate)` nội
 //!   bộ domain, composite enforce actor máy đích; bốn system
 //!   singles pub vẫn nhận `None` sessionless, xem doc
-//!   `vault_transfer`; `rehydrate`/`from_storage`/
-//!   assertion constructor pub, kiểu token pub nameable chỉ
-//!   không construct/obtain ngoài domain), fake/in-memory
-//!   composite G1 thật chưa có, docs-sync
-//!   README/plan đã đồng bộ plan 1.22 mốc `f1f166a`.
+//!   `vault_transfer`; visibility `rehydrate`/`from_storage`:
+//!   43/49 hàm domain/app đã thu `pub(crate)` kèm tripwire
+//!   `compile_fail` từng hàm + disclaimer blindness ở doc
+//!   module tương ứng, chỉ còn đúng 6 hàm pub —
+//!   `AccountDeviceRegistryRecord::from_storage`,
+//!   `AccountDeviceRegistry::rehydrate`,
+//!   `AccountDeviceRegistry::rehydrate_with_legacy_provenance`
+//!   (caller bundle app sổ thiết bị ngoài crate),
+//!   `AccountOperationLedger::rehydrate` (caller
+//!   `in_memory_dev_store` app), `VaultTransfer::rehydrate`
+//!   (caller endpoint app) và
+//!   `VaultTransferRecord::from_storage` (giữ pub vì fixture
+//!   app dựng record, cặp cùng mức với `rehydrate` của nó);
+//!   assertion constructor vẫn pub, kiểu token pub nameable
+//!   chỉ không construct/obtain ngoài domain. Re-widen
+//!   protocol: chỉ mở lại `pub` khi adapter wiring thật có
+//!   caller hợp lệ ngoài crate, ghi rõ caller/lý do ở
+//!   residual này, gỡ/điều chỉnh tripwire tương ứng trong
+//!   cùng thay đổi, giữ cặp record/aggregate cùng mức và
+//!   review lại; không mở vì tiện test/fixture. Follow-up
+//!   ngoài phạm vi đợt này: 2 hàm relay admission
+//!   `SessionByteMeter::rehydrate`/
+//!   `RelayAdmissionLedger::rehydrate` (crate relay) chưa
+//!   thu, đánh giá caller ngoài crate ở phần riêng), fake/
+//!   in-memory composite G1 thật chưa có, docs-sync
+//!   README/plan cho thu hẹp này để phần sau (mốc trước
+//!   plan 1.22 `f1f166a`).
 //!   Grant
 //!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
 //!   (`create`/`retry_create` exact phiên nguồn cho cả grant lẫn

@@ -273,7 +273,7 @@
 //! sách là di trú tường minh từng sổ: trần mới phải lớn hơn hoặc
 //! bằng số mục hiện có, không evict/xóa mục để vừa trần; thu hẹp
 //! dưới số mục hiện có thì sổ không dựng lại được
-//! ([`SpaceOperationLedger::rehydrate`] từ chối fail-closed).
+//! (`SpaceOperationLedger::rehydrate` từ chối fail-closed).
 //!
 //! # Genesis
 //!
@@ -301,7 +301,7 @@
 //!
 //! # Dựng lại, lỗi, Debug
 //!
-//! [`SpaceOperationLedger::rehydrate`] đối chiếu hàng rào kỳ vọng
+//! `SpaceOperationLedger::rehydrate` đối chiếu hàng rào kỳ vọng
 //! độc lập (space + chính sách + `generation` exact, suy từ hàng
 //! CSDL không lấy từ chính bản ghi/request) và từ chối fail-closed:
 //! sequence không liên tục từ 1, UUID trùng/nil, `generation` lệch
@@ -464,6 +464,34 @@
 //! use duovault_domain::space_operation_ledger::SpaceOperationRecordedOutcome;
 //! fn needs_serialize<T: serde::Serialize>() {}
 //! needs_serialize::<SpaceOperationRecordedOutcome>();
+//! ```
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `SpaceOperationLedger::rehydrate` (arity 2)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::space_operation_ledger::SpaceOperationLedger;
+//! let _ = SpaceOperationLedger::rehydrate(todo!(), todo!());
 //! ```
 
 use std::collections::{HashMap, HashSet};
@@ -1599,7 +1627,7 @@ impl LedgerEntry {
 /// tư, không `Clone`/`Copy`/`Default`/`Serialize`, không cache qua
 /// request, `Debug` che; dựng genesis duy nhất qua kế hoạch tạo
 /// space [`crate::space_creation::plan_space_creation`] (aggregate
-/// thứ bảy của bundle) hoặc [`SpaceOperationLedger::rehydrate`] từ
+/// thứ bảy của bundle) hoặc `SpaceOperationLedger::rehydrate` từ
 /// bản ghi CSDL trong giao dịch của thao tác. Không pha đóng/xóa:
 /// mục bất biến vĩnh viễn kể cả sau space `Deleted`/đóng tài khoản.
 pub struct SpaceOperationLedger {
@@ -1926,7 +1954,8 @@ impl SpaceOperationLedger {
     /// `SnapshotMismatch` khi hàng rào lệch space/chính
     /// sách/`generation`; `InvalidPolicy` chính sách không dương;
     /// `InvalidRecord` mọi bất nhất quán nội tại của bản ghi.
-    pub fn rehydrate(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn rehydrate(
         record: SpaceOperationLedgerRecord,
         expected: ExpectedSpaceOperationLedgerBinding,
     ) -> Result<Self, SpaceOperationLedgerError> {

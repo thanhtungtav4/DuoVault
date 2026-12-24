@@ -495,9 +495,12 @@
 //!   `None` của singles effectuate/complete chỉ còn ở
 //!   private/`pub(crate)` nội bộ domain, composite enforce
 //!   actor máy đích;
-//!   `rehydrate`/`from_storage`/assertion constructor pub),
+//!   `rehydrate`/`from_storage` chỉ còn đúng 6 hàm pub,
+//!   assertion constructor pub — danh sách/lý do/re-widen
+//!   protocol ở residual doc lib domain/app),
 //!   fake/in-memory composite G1 thật chưa có, docs-sync
-//!   README/plan đã đồng bộ plan 1.22 mốc `f1f166a`.
+//!   README/plan cho thu hẹp này để phần sau (mốc trước
+//!   plan 1.22 `f1f166a`).
 //!   Effectuate
 //!   presenter-transaction-only máy đích theo thiết kế, không
 //!   có đường scheduler sessionless cho effectuate

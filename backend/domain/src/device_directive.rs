@@ -242,7 +242,7 @@
 //!
 //! # Dựng lại, lỗi, Debug
 //!
-//! [`DeviceDirectiveLedger::rehydrate`] đối chiếu hàng rào kỳ vọng
+//! `DeviceDirectiveLedger::rehydrate` đối chiếu hàng rào kỳ vọng
 //! độc lập (`account_id` + chính sách + `generation` exact, suy
 //! từ hàng CSDL không lấy từ chính bản ghi/request) và từ chối
 //! fail-closed: sequence trùng/lùi/vượt `last_sequence` hoặc số
@@ -446,6 +446,34 @@
 //! ```compile_fail
 //! use duovault_domain::device_directive::DeviceDirectiveState;
 //! let _state = DeviceDirectiveState::default();
+//! ```
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `DeviceDirectiveLedger::rehydrate` (arity 2)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::device_directive::DeviceDirectiveLedger;
+//! let _ = DeviceDirectiveLedger::rehydrate(todo!(), todo!());
 //! ```
 
 use std::collections::{HashMap, HashSet};
@@ -1247,7 +1275,7 @@ fn count_u64(count: usize) -> u64 {
 /// qua request, `Debug` che; dựng genesis duy nhất qua kế hoạch
 /// tạo tài khoản
 /// [`crate::account_creation::plan_account_creation`] (aggregate
-/// thứ tám của bundle) hoặc [`DeviceDirectiveLedger::rehydrate`]
+/// thứ tám của bundle) hoặc `DeviceDirectiveLedger::rehydrate`
 /// từ bản ghi CSDL trong giao dịch của thao tác. Không pha
 /// đóng/xóa: chỉ thị chờ không hết hạn kể cả sau đóng tài khoản.
 pub struct DeviceDirectiveLedger {
@@ -1711,7 +1739,8 @@ impl DeviceDirectiveLedger {
     /// `SnapshotMismatch` khi hàng rào lệch tài khoản/chính
     /// sách/`generation`; `InvalidPolicy` chính sách không dương;
     /// `InvalidRecord` mọi bất nhất quán nội tại của bản ghi.
-    pub fn rehydrate(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn rehydrate(
         record: DeviceDirectiveLedgerRecord,
         expected: ExpectedDeviceDirectiveLedgerBinding,
     ) -> Result<Self, DeviceDirectiveLedgerError> {

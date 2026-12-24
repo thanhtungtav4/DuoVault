@@ -50,12 +50,31 @@
 //! lock, một commit point infallible, token nội bộ composite
 //! domain không escape/qua request (đường token duy nhất
 //! trong crate; residual composite domain pub snapshot/
-//! binding tự khai least-privilege, `rehydrate`/
-//! `from_storage`/assertion pub, token nameable, actor
-//! `None` của singles effectuate/complete chỉ còn ở
-//! private/`pub(crate)` nội bộ domain, composite enforce
-//! máy đích, docs-sync README/plan đã đồng bộ
-//! plan 1.22 mốc `f1f166a`),
+//! binding tự khai least-privilege; visibility
+//! `rehydrate`/`from_storage`: 43/49 hàm domain/app (gồm
+//! `AtomicGrantLedger::rehydrate` của app) đã thu
+//! `pub(crate)` kèm tripwire `compile_fail` từng hàm +
+//! disclaimer blindness ở doc module tương ứng, chỉ còn
+//! đúng 6 hàm pub —
+//! `AccountDeviceRegistryRecord::from_storage`,
+//! `AccountDeviceRegistry::rehydrate`,
+//! `AccountDeviceRegistry::rehydrate_with_legacy_provenance`
+//! (caller bundle app sổ thiết bị ngoài crate),
+//! `AccountOperationLedger::rehydrate` (caller
+//! `in_memory_dev_store` app), `VaultTransfer::rehydrate`
+//! (caller endpoint app) và
+//! `VaultTransferRecord::from_storage` (giữ pub vì fixture
+//! app dựng record, cặp cùng mức với `rehydrate` của nó);
+//! assertion pub, token nameable. Re-widen protocol: chỉ
+//! mở lại `pub` khi adapter wiring thật có caller hợp lệ
+//! ngoài crate, ghi rõ caller/lý do ở residual doc,
+//! gỡ/điều chỉnh tripwire tương ứng trong cùng thay đổi,
+//! giữ cặp record/aggregate cùng mức và review lại; không
+//! mở vì tiện test/fixture. Actor `None` của singles
+//! effectuate/complete chỉ còn ở private/`pub(crate)` nội
+//! bộ domain, composite enforce máy đích, docs-sync
+//! README/plan cho thu hẹp này để phần sau (mốc trước
+//! plan 1.22 `f1f166a`)),
 //! exact-retry
 //! không ack/partial không heal, presenter nguồn/actor
 //! `None`/sessionless BLOCK chờ quyết định riêng; phiên sống

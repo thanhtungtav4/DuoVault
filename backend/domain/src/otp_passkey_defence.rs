@@ -125,7 +125,7 @@
 //! # Bất biến phía tầng gọi
 //!
 //! - **Nguyên tử một giao dịch/CAS `generation`:** dựng lại
-//!   bằng [`AccountOtpDefence::rehydrate`] đối chiếu
+//!   bằng `AccountOtpDefence::rehydrate` đối chiếu
 //!   `account_id` kỳ vọng, gọi đúng một đường
 //!   `issue`/`begin_verification`/`record_outcome`, ghi
 //!   [`AccountOtpDefence::to_record`] với CAS trên
@@ -283,6 +283,34 @@
 //! ```compile_fail
 //! use duovault_domain::otp_passkey_defence::OtpDefenceEffect;
 //! let _effect = OtpDefenceEffect::default();
+//! ```
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `AccountOtpDefence::rehydrate` (arity 2)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::otp_passkey_defence::AccountOtpDefence;
+//! let _ = AccountOtpDefence::rehydrate(todo!(), todo!());
 //! ```
 
 use std::fmt;
@@ -1203,7 +1231,8 @@ impl AccountOtpDefence {
     /// [`OtpDefenceError::SnapshotMismatch`] khi sai tài
     /// khoản, [`OtpDefenceError::InvalidRecord`] khi bất biến
     /// nào lệch.
-    pub fn rehydrate(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn rehydrate(
         record: AccountOtpDefenceRecord,
         expected_account_id: AccountId,
     ) -> Result<Self, OtpDefenceError> {

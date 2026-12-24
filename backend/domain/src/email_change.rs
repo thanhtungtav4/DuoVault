@@ -316,7 +316,7 @@
 //!   bản ghi đưa vào hàng rào kỳ vọng độc lập, trước khi tin
 //!   cooldown/trần khôi phục.
 //! - Aggregate/bản ghi/khẳng định không `Clone`/cache qua request;
-//!   dựng lại bằng [`AccountEmailChange::rehydrate`] đối chiếu hàng
+//!   dựng lại bằng `AccountEmailChange::rehydrate` đối chiếu hàng
 //!   rào kỳ vọng độc lập (tài khoản/email hiện tại/`generation` từ
 //!   hàng tài khoản, không chép từ bản ghi) trong giao dịch. Tạo mới
 //!   ([`AccountEmailChange::create`]) cùng giao dịch tạo tài khoản +
@@ -435,6 +435,44 @@
 //! fn cancel_with_recovery_grant(grant: SensitiveActionGrant) {
 //!     needs_evidence(grant);
 //! }
+//! ```
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `AccountEmailChangeRecord::from_storage` (arity 9),
+//! `AccountEmailChange::rehydrate` (arity 3)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::email_change::AccountEmailChangeRecord;
+//! let _ = AccountEmailChangeRecord::from_storage(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::email_change::AccountEmailChange;
+//! let _ = AccountEmailChange::rehydrate(todo!(), todo!(), todo!());
 //! ```
 
 use std::fmt;
@@ -1288,7 +1326,7 @@ fn change_completed_effects(
 /// Aggregate vòng đời đổi email của một tài khoản. Không `Clone`,
 /// không `Default`: dựng khi tạo tài khoản
 /// ([`AccountEmailChange::create`]) hoặc
-/// [`AccountEmailChange::rehydrate`] từ bản ghi CSDL trong giao dịch
+/// `AccountEmailChange::rehydrate` từ bản ghi CSDL trong giao dịch
 /// của thao tác. `Debug` chỉ lộ tên kiểu + `generation`, không lộ
 /// định danh. Không chứa địa chỉ email/PII.
 pub struct AccountEmailChange {
@@ -2226,7 +2264,7 @@ pub struct AccountEmailChangeRecord {
 
 impl AccountEmailChangeRecord {
     /// Dựng bản ghi từ một hàng CSDL. Tính nhất quán kiểm ở
-    /// [`AccountEmailChange::rehydrate`], không ở đây. Hai trường
+    /// `AccountEmailChange::rehydrate`, không ở đây. Hai trường
     /// `initiation_history`/`last_cancelled_at` bắt buộc lấy exact
     /// từ hàng lưu trữ: hàng thiếu trường (cột `NULL`/không đọc
     /// được, residual G1 migration 0012 chưa có cột) không được
@@ -2235,7 +2273,8 @@ impl AccountEmailChangeRecord {
     /// vì mặc định sẽ xóa cooldown/trần đã tích lũy.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_storage(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_storage(
         account_id: AccountId,
         current_email: EmailIdentityId,
         generation: u64,
@@ -2379,14 +2418,15 @@ impl AccountEmailChange {
     /// hay sửa toàn bản ghi nhất quán nội bộ. Bản ghi thiếu hai
     /// trường này ở tầng lưu trữ không dựng được tại đây: tầng gọi
     /// coi là `InvalidRecord`, cấm mặc định rỗng/`None` (xem
-    /// [`AccountEmailChangeRecord::from_storage`]).
+    /// `AccountEmailChangeRecord::from_storage`).
     ///
     /// # Errors
     ///
     /// [`EmailChangeError::SnapshotMismatch`] khi hàng rào kỳ vọng
     /// lệch, [`EmailChangeError::InvalidRecord`] khi bất kỳ bất biến
     /// nào khác vỡ; cùng `public_code` generic.
-    pub fn rehydrate(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn rehydrate(
         record: AccountEmailChangeRecord,
         expected: &ExpectedEmailChangeBinding,
         now: UnixSeconds,

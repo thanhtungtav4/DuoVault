@@ -192,7 +192,7 @@
 //! ghi/không tiêu hao nên trình lại đúng định danh cho lần purge sau
 //! vẫn được tới khi có entry hết hạn ghi đúng một lần.
 //!
-//! [`SpaceAuditLog::to_record`]/[`SpaceAuditLog::rehydrate`]: binding
+//! [`SpaceAuditLog::to_record`]/`SpaceAuditLog::rehydrate`: binding
 //! kỳ vọng độc lập (space + policy) suy từ hàng space/CSDL, không chép
 //! từ bản ghi; lệch space/policy là `SnapshotMismatch` (đổi trần là
 //! ghi lại bản ghi + binding kỳ vọng mới cùng giao dịch ở tầng gọi,
@@ -419,6 +419,44 @@
 //! use duovault_domain::space_audit_log::SpaceAuditKind;
 //! fn needs_serialize<T: serde::Serialize>() {}
 //! needs_serialize::<SpaceAuditKind>();
+//! ```
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `SpaceAuditLogRecord::from_storage` (arity 11),
+//! `SpaceAuditLog::rehydrate` (arity 3)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::space_audit_log::SpaceAuditLogRecord;
+//! let _ = SpaceAuditLogRecord::from_storage(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_audit_log::SpaceAuditLog;
+//! let _ = SpaceAuditLog::rehydrate(todo!(), todo!(), todo!());
 //! ```
 
 use std::collections::HashMap;
@@ -1604,8 +1642,8 @@ impl SpaceAuditLog {
 
 /// Bản ghi lưu trữ của sổ nhật ký. Trường riêng tư, không
 /// `Clone`/`Copy`/`Default`/`Serialize`: tầng gọi ánh xạ hàng CSDL qua
-/// [`SpaceAuditLogRecord::from_storage`] và tính nhất quán kiểm ở
-/// [`SpaceAuditLog::rehydrate`], không ở đây. Entry trong bản ghi là
+/// `SpaceAuditLogRecord::from_storage` và tính nhất quán kiểm ở
+/// `SpaceAuditLog::rehydrate`, không ở đây. Entry trong bản ghi là
 /// entry còn theo dõi (tombstone `Deleted` rỗng); entry đã purge/đóng
 /// không còn trong bản ghi, chỉ `purged_count`/`first_sequence`/
 /// fingerprint thao tác cuối giữ dấu vết.
@@ -1633,10 +1671,11 @@ impl fmt::Debug for SpaceAuditLogRecord {
 
 impl SpaceAuditLogRecord {
     /// Dựng bản ghi từ một hàng CSDL. Tính nhất quán kiểm ở
-    /// [`SpaceAuditLog::rehydrate`], không ở đây.
+    /// `SpaceAuditLog::rehydrate`, không ở đây.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_storage(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_storage(
         space_id: SpaceId,
         policy: SpaceAuditLogPolicy,
         phase: SpaceAuditLogPhase,
@@ -1765,7 +1804,8 @@ impl SpaceAuditLog {
     ///
     /// Biến thể của [`SpaceAuditLogError`] với cùng `public_code`
     /// generic; không aggregate nào được dựng khi lỗi.
-    pub fn rehydrate(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn rehydrate(
         record: SpaceAuditLogRecord,
         expected: ExpectedSpaceAuditLogBinding,
         now: UnixSeconds,

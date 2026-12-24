@@ -104,7 +104,7 @@
 //! - Mọi giá trị thẩm quyền (aggregate vòng đời, ảnh chụp, `added_by`,
 //!   `quota_bytes`, bằng chứng, thời gian) suy từ CSDL/server, không bao
 //!   giờ từ request hay đồng hồ máy khách. Aggregate/bản ghi không
-//!   `Clone`/cache qua request; dựng lại bằng [`ItemDeletion::rehydrate`]
+//!   `Clone`/cache qua request; dựng lại bằng `ItemDeletion::rehydrate`
 //!   đối chiếu hàng rào kỳ vọng trong giao dịch của thao tác.
 //! - Ghi bản ghi tệp + bản ghi vòng đời với CAS `generation` **cả hai**,
 //!   audit và outbox hiệu ứng đúng một lần trong cùng một giao dịch;
@@ -215,6 +215,44 @@
 //! use duovault_domain::item_deletion::ItemDeletionRecord;
 //! fn needs_clone<T: Clone>() {}
 //! needs_clone::<ItemDeletionRecord>();
+//! ```
+//!
+//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//!
+//! `ItemDeletionRecord::from_storage` (arity 9),
+//! `ItemDeletion::rehydrate` (arity 3)
+//! đã thu xuống `pub(crate)` (cặp record/aggregate
+//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
+//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
+//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
+//! doctest từ crate ngoài không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
+//! không gọi được từ ngoài nên xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! arity khác, `From`/free function/trait method/impl,
+//! receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
+//! visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
+//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
+//! cùng mức và review lại; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::item_deletion::ItemDeletionRecord;
+//! let _ = ItemDeletionRecord::from_storage(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::item_deletion::ItemDeletion;
+//! let _ = ItemDeletion::rehydrate(todo!(), todo!(), todo!());
 //! ```
 
 use std::fmt;
@@ -641,7 +679,7 @@ fn push_notify(
 }
 
 /// Aggregate xóa của một tệp. Không `Clone`, không `Default`: dựng
-/// tường minh khi tệp được thêm hoặc [`ItemDeletion::rehydrate`] từ bản
+/// tường minh khi tệp được thêm hoặc `ItemDeletion::rehydrate` từ bản
 /// ghi CSDL trong giao dịch của thao tác.
 pub struct ItemDeletion {
     space_id: SpaceId,
@@ -1265,7 +1303,7 @@ impl ItemDeletion {
 }
 
 /// Bản ghi lưu trữ của aggregate xóa tệp. Trường riêng, không `Clone`:
-/// tầng gọi dựng bằng [`ItemDeletionRecord::from_storage`] từ hàng CSDL
+/// tầng gọi dựng bằng `ItemDeletionRecord::from_storage` từ hàng CSDL
 /// và lưu bản từ [`ItemDeletion::to_record`] trong cùng giao dịch/CAS
 /// `generation` với hiệu ứng đã phát.
 pub struct ItemDeletionRecord {
@@ -1284,10 +1322,11 @@ item_getters!(ItemDeletion, ItemDeletionRecord);
 
 impl ItemDeletionRecord {
     /// Dựng bản ghi từ một hàng CSDL. Tính nhất quán kiểm ở
-    /// [`ItemDeletion::rehydrate`], không ở đây.
+    /// `ItemDeletion::rehydrate`, không ở đây.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub fn from_storage(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn from_storage(
         space_id: SpaceId,
         item_id: ItemId,
         added_by: AccountId,
@@ -1354,7 +1393,8 @@ impl ItemDeletion {
     ///
     /// [`ItemDeletionError::InvalidRecord`] khi bất kỳ bất biến nào vỡ,
     /// [`ItemDeletionError::SnapshotMismatch`] khi hàng rào kỳ vọng lệch.
-    pub fn rehydrate(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn rehydrate(
         record: ItemDeletionRecord,
         expected: &ExpectedItemBinding,
         now: UnixSeconds,
