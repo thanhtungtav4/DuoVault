@@ -82,23 +82,25 @@
 //!   không crash giữa tiêu thụ và hiệu ứng sẽ cháy grant không hiệu
 //!   ứng hoặc hiệu ứng không tiêu thụ. Sổ này chỉ khóa hợp đồng và
 //!   thứ tự kiểm.
-//! - **F1 (Medium, điều kiện chặn wiring, không chặn slice
-//!   fake hiện tại):** token `PreparedGrantConsumption` hiện
-//!   **không bind ledger identity** — token không mang định
-//!   danh của sổ đã `prepare`, `commit_burn`/`commit_applied`
-//!   chỉ kiểm loại token + trùng khóa/đầy/tràn generation trên
-//!   sổ nhận commit, nên trong crate một token prepare từ sổ
-//!   này vẫn commit được vào sổ khác instance (split-brain:
-//!   phân loại/ack-candidate của sổ này ghi thành bản ghi của
-//!   sổ kia). Đường này `pub(crate)` và consumer hiện tại
-//!   phía bundle prepare + commit trên cùng handle trong cùng
-//!   critical section store nên slice fake không bị chặn,
-//!   nhưng **cấm wiring consumer mới** (đặc biệt consumer đích
-//!   `change_configuration` phía kho dev) cho tới khi token
-//!   bind ledger identity và commit fail-closed khi lệch sổ,
-//!   kèm test chéo hai sổ — hoặc thiết kế tương đương được
-//!   Security review lại tường minh. Kỷ luật call-site suông
-//!   không đóng F1.
+//! - **F1 (Medium) đã đóng ở tầng fake:** token
+//!   `PreparedGrantConsumption` bind ledger identity của sổ đã
+//!   `prepare` bằng `Weak` tới chính allocation của sổ (clone
+//!   cùng handle khớp, `new`/`rehydrate` là identity mới dù nội
+//!   dung giống hệt, identity không persist/export). Cả
+//!   `commit_burn` lẫn `commit_applied` kiểm identity **trước
+//!   mọi kiểm khác** (kind/poison/trùng khóa/đầy/tràn
+//!   generation): token commit vào sổ khác instance bị
+//!   [`AtomicGrantError::LedgerMismatch`], không ghi sổ nguồn
+//!   lẫn sổ nhận, token tiêu hao theo move, grant không cháy
+//!   (prepare tươi trên sổ đúng vẫn áp dụng được). Đây là lỗi
+//!   lắp ráp nội bộ: caller phải fail-closed, không swap hiệu
+//!   ứng/ack/auto-retry che lỗi. F1 đóng **không** tự mở wiring
+//!   consumer mới (`change_configuration` còn BLOCK
+//!   endpoint/limiter/journal/domain plan-commit/nguồn
+//!   snapshot) và không chặn split-brain inject hai ledger
+//!   riêng cho hai store (mỗi store prepare+commit nhất quán
+//!   trên sổ của mình, token không bao giờ chéo — kỷ luật
+//!   wiring + test chéo một handle vẫn là hàng rào duy nhất).
 //! - **F2 (Low, retained-handle export oracle):** handle là
 //!   `Clone` và `export_snapshot`/`len`/`is_empty` là `pub`,
 //!   nên phía inject giữ lại một clone sau khi dựng hai store
@@ -282,7 +284,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use duovault_domain::ids::{AccountId, DeviceId, SensitiveOperationId};
 use duovault_domain::invite::UnixSeconds;
@@ -387,12 +389,14 @@ pub(crate) enum PreparedGrantKind {
 
 /// Token pha chuẩn bị: trường riêng tư, không `Clone`/`Copy`,
 /// `Debug` che. Bỏ token không commit = không ghi sổ (rollback
-/// staging khi domain/prep từ chối). Token hiện không bind
-/// ledger identity của sổ đã `prepare` (F1 Medium ở doc
-/// module): commit vào sổ khác instance không bị chặn ở tầng
-/// này, cấm wiring consumer mới cho tới khi F1 đóng.
+/// staging khi domain/prep từ chối). Token bind ledger identity
+/// của sổ đã `prepare` (F1, doc module): `ledger` là `Weak` tới
+/// allocation của sổ, chỉ so `ptr_eq` khi commit, không
+/// `upgrade`/lock qua token, không getter, không giữ records
+/// sống khi token bị stash.
 #[must_use]
 pub(crate) struct PreparedGrantConsumption {
+    ledger: Weak<Mutex<Inner>>,
     kind: PreparedGrantKind,
     account_id: AccountId,
     device_id: Option<DeviceId>,
@@ -568,6 +572,10 @@ pub enum AtomicGrantError {
     GenerationExhausted,
     /// Mutex poison: fail-closed toàn sổ.
     Poisoned,
+    /// Token prepare từ sổ khác instance đem commit vào sổ này
+    /// (F1): lỗi lắp ráp nội bộ, không ghi sổ nào, grant không
+    /// cháy. Caller fail-closed, không ack/swap/auto-retry.
+    LedgerMismatch,
 }
 
 impl AtomicGrantError {
@@ -735,6 +743,7 @@ impl AtomicGrantLedger {
             PreparedGrantKind::WouldApply
         };
         Ok(PreparedGrantConsumption {
+            ledger: Arc::downgrade(&self.inner),
             kind,
             account_id: grant.account_id(),
             device_id: grant.device_id(),
@@ -761,6 +770,7 @@ impl AtomicGrantLedger {
         &self,
         prepared: PreparedGrantConsumption,
     ) -> Result<(), AtomicGrantError> {
+        self.check_ledger_identity(&prepared)?;
         let outcome = match prepared.kind {
             PreparedGrantKind::BurnMismatch => GrantConsumptionOutcome::BurnedMismatch,
             PreparedGrantKind::BurnOutsideWindow => GrantConsumptionOutcome::BurnedOutsideWindow,
@@ -782,6 +792,7 @@ impl AtomicGrantLedger {
         &self,
         prepared: PreparedGrantConsumption,
     ) -> Result<GrantConsumptionReceipt, AtomicGrantError> {
+        self.check_ledger_identity(&prepared)?;
         if prepared.kind != PreparedGrantKind::WouldApply {
             return Err(AtomicGrantError::Mismatch);
         }
@@ -799,6 +810,21 @@ impl AtomicGrantLedger {
             generation,
             ..receipt
         })
+    }
+
+    /// F1: token phải thuộc exact allocation của sổ này (clone
+    /// cùng handle khớp; `new`/`rehydrate` khác). Kiểm trước
+    /// kind/poison/trùng khóa để token sai sổ không probe được
+    /// trạng thái sổ nhận và không bị mask thành lỗi khác.
+    fn check_ledger_identity(
+        &self,
+        prepared: &PreparedGrantConsumption,
+    ) -> Result<(), AtomicGrantError> {
+        if Weak::ptr_eq(&prepared.ledger, &Arc::downgrade(&self.inner)) {
+            Ok(())
+        } else {
+            Err(AtomicGrantError::LedgerMismatch)
+        }
     }
 
     fn commit(
@@ -1525,6 +1551,130 @@ mod tests {
     }
 
     #[test]
+    fn cross_ledger_commit_applied_fails_closed_and_grant_not_burned() {
+        // F1: token WouldApply của sổ A commit vào sổ B khác
+        // instance -> LedgerMismatch, không ghi sổ nào; grant
+        // không cháy nên prepare tươi trên sổ đúng vẫn áp dụng.
+        let a = AtomicGrantLedger::new(10).unwrap();
+        let b = AtomicGrantLedger::new(10).unwrap();
+        let prepared = a.prepare(&grant(1), expected(), now()).unwrap();
+        assert_eq!(prepared.kind(), PreparedGrantKind::WouldApply);
+        assert_eq!(
+            b.commit_applied(prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        assert_eq!(a.len().unwrap(), 0);
+        assert_eq!(b.len().unwrap(), 0);
+        let receipt = a.consume(grant(1), expected(), now()).unwrap();
+        assert_eq!(receipt.generation(), 1);
+        assert_eq!(b.len().unwrap(), 0);
+    }
+
+    #[test]
+    fn cross_ledger_commit_burn_fails_closed_both_kinds() {
+        let a = AtomicGrantLedger::new(10).unwrap();
+        let b = AtomicGrantLedger::new(10).unwrap();
+        // BurnMismatch: kỳ vọng lệch phiên presenter.
+        let mut wrong = expected();
+        wrong.session_id = other_session();
+        let prepared = a.prepare(&grant(1), wrong, now()).unwrap();
+        assert_eq!(prepared.kind(), PreparedGrantKind::BurnMismatch);
+        assert_eq!(
+            b.commit_burn(prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        // BurnOutsideWindow: trình sau valid_until.
+        let prepared = a
+            .prepare(&grant(2), expected(), UnixSeconds::new(1_400))
+            .unwrap();
+        assert_eq!(prepared.kind(), PreparedGrantKind::BurnOutsideWindow);
+        assert_eq!(
+            b.commit_burn(prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        assert_eq!(a.len().unwrap(), 0);
+        assert_eq!(b.len().unwrap(), 0);
+    }
+
+    #[test]
+    fn cross_ledger_identity_check_precedes_kind_and_existing_key() {
+        // Token AlreadyConsumed của A commit chéo sang B (cả hai
+        // đường) -> LedgerMismatch, không bị mask thành Mismatch
+        // kind; sổ B đã chiếm cùng khóa cũng không mask thành
+        // AlreadyConsumed và bản ghi B nguyên vẹn.
+        let a = AtomicGrantLedger::new(10).unwrap();
+        let b = AtomicGrantLedger::new(10).unwrap();
+        a.consume(grant(1), expected(), now()).unwrap();
+        b.consume(grant(1), expected(), now()).unwrap();
+        let prepared = a.prepare(&grant(1), expected(), now()).unwrap();
+        assert!(matches!(
+            prepared.kind(),
+            PreparedGrantKind::AlreadyConsumed { .. }
+        ));
+        assert_eq!(
+            b.commit_applied(prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        let prepared = a.prepare(&grant(1), expected(), now()).unwrap();
+        assert_eq!(
+            b.commit_burn(prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        assert_eq!(a.len().unwrap(), 1);
+        assert_eq!(b.len().unwrap(), 1);
+        // WouldApply của A khi B đã có cùng khóa: identity thắng
+        // trùng khóa.
+        let c = AtomicGrantLedger::new(10).unwrap();
+        let prepared = c.prepare(&grant(1), expected(), now()).unwrap();
+        assert_eq!(prepared.kind(), PreparedGrantKind::WouldApply);
+        assert_eq!(
+            b.commit_applied(prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        assert_eq!(b.len().unwrap(), 1);
+        assert_eq!(c.len().unwrap(), 0);
+    }
+
+    #[test]
+    fn clone_of_same_handle_commits_across_clones() {
+        // Đường inject hợp lệ: clone cùng handle là cùng sổ,
+        // prepare/commit chéo clone qua cả hai chiều.
+        let a = AtomicGrantLedger::new(10).unwrap();
+        let clone = a.clone();
+        let prepared = a.prepare(&grant(1), expected(), now()).unwrap();
+        let receipt = clone.commit_applied(prepared).unwrap();
+        assert_eq!(receipt.generation(), 1);
+        let mut wrong = expected();
+        wrong.session_id = other_session();
+        let prepared = clone.prepare(&grant(2), wrong, now()).unwrap();
+        a.commit_burn(prepared).unwrap();
+        assert_eq!(a.len().unwrap(), 2);
+        assert_eq!(clone.len().unwrap(), 2);
+    }
+
+    #[test]
+    fn rehydrated_ledger_is_a_new_identity() {
+        // Rehydrate giống hệt nội dung vẫn là identity mới: token
+        // của sổ gốc không commit vào sổ nạp lại và ngược lại.
+        let a = AtomicGrantLedger::new(10).unwrap();
+        a.consume(grant(1), expected(), now()).unwrap();
+        let (records, binding) = a.export_snapshot().unwrap();
+        let restored = AtomicGrantLedger::rehydrate(10, records, binding).unwrap();
+        let prepared = a.prepare(&grant(2), expected(), now()).unwrap();
+        assert_eq!(
+            restored.commit_applied(prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        let prepared = restored.prepare(&grant(2), expected(), now()).unwrap();
+        assert_eq!(
+            a.commit_applied(prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        assert_eq!(a.len().unwrap(), 1);
+        assert_eq!(restored.len().unwrap(), 1);
+    }
+
+    #[test]
     fn public_code_is_generic_and_debug_redacted() {
         for error in [
             AtomicGrantError::AlreadyConsumed,
@@ -1536,6 +1686,7 @@ mod tests {
             AtomicGrantError::InvalidLimit,
             AtomicGrantError::InvalidRecord,
             AtomicGrantError::GenerationExhausted,
+            AtomicGrantError::LedgerMismatch,
         ] {
             assert_eq!(error.public_code(), "sensitive_action.not_available");
         }

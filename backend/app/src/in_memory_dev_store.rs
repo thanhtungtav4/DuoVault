@@ -210,9 +210,10 @@
 //!   (thả giữa chừng phá nguyên tử chéo phía bundle/kho dev
 //!   và mở cửa sổ đổi trạng thái sau phân loại token), cấm
 //!   `await`/closure tầng gọi dưới khóa như mọi thao tác kho.
-//!   Wiring còn bị chặn bởi F1 của sổ grant (token
-//!   prepare/commit chưa bind ledger identity, doc
-//!   [`crate::atomic_grant`]) cho tới khi F1 đóng. Residual
+//!   F1 của sổ grant (token bind ledger identity, doc
+//!   [`crate::atomic_grant`]) đã đóng ở tầng fake nhưng wiring
+//!   vẫn BLOCK vì endpoint/limiter/journal/domain plan-commit/
+//!   nguồn snapshot chưa làm. Residual
 //!   timing: kiểm phiên
 //!   quét tuyến tính và dừng sớm ở bản ghi trùng, nên thời gian phản
 //!   hồi lộ vị trí/tồn tại của bản ghi trong sổ (chặn bởi trần phiên
@@ -1415,8 +1416,9 @@ pub struct InMemoryDevStore {
     /// Residual: kho dev **chưa có consumer** của sổ này —
     /// consumer đích `change_configuration` thuộc slice wiring
     /// riêng chưa làm (BLOCK wiring endpoint/limiter/journal/
-    /// domain plan-commit còn nguyên, kèm F1 token chưa bind
-    /// ledger identity ở doc [`crate::atomic_grant`]); cấm
+    /// domain plan-commit/nguồn snapshot còn nguyên; F1 token
+    /// bind ledger identity đã đóng, doc
+    /// [`crate::atomic_grant`]); cấm
     /// consumer giả để lấp `dead_code`, `allow` chỉ scoped
     /// đúng trường này. Khi wiring: thứ tự khóa `inner` → sổ
     /// phiên → sổ grant, guard `inner` giữ suốt critical
