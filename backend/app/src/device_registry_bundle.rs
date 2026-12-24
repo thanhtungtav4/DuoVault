@@ -15,10 +15,12 @@
 //!   head+entries+refs, không ghép snapshot hai lần đọc): slot 10
 //!   trục `NULL` đúng khi refs rỗng (lệch hai chiều là reject, không
 //!   tự suy/sửa); refs có thì `t` là `begun_at` của ref
-//!   `resulting_generation` nhỏ nhất và
+//!   `resulting_generation` nhỏ nhất, `t >= created_at` (ngược
+//!   lại `InvalidBundle`, kể cả ref ngoài cửa sổ lịch sử) và
 //!   `E_L = max(0, số mục đăng ký trước `t` trừ genesis)`
-//!   (begin cùng giây genesis: không mục nào trước `t` nên
-//!   `E_L = 0`); `E_L = 0` dùng `rehydrate` thường,
+//!   (saturating chỉ ca begin cùng giây genesis `t == created_at`:
+//!   không mục nào trước `t` nên `E_L = 0`); `E_L = 0` dùng
+//!   `rehydrate` thường,
 //!   `E_L >= 1` trình [`LegacyPendingProvenance`] suy exact từ
 //!   bundle. Lịch sử begin trình domain là exact các `begun_at`
 //!   trong `(slot.created_at - 86_400, slot.created_at]`, không cắt
@@ -2579,6 +2581,14 @@ fn derive_registry(
             (None, count.saturating_sub(1))
         }
         Some(first) => {
+            // Begin không thể xảy ra trước genesis: `t` trước
+            // `created_at` là bundle hỏng, kể cả khi ref nằm ngoài
+            // cửa sổ lịch sử 86_400s (bị lọc khỏi history) và
+            // `before = 0` sẽ saturating E_L về 0. Saturating dưới
+            // đây chỉ dành cho ca `t == created_at`.
+            if first.begun_at < head.created_at {
+                return Err(DeviceRegistryBundleError::InvalidBundle);
+            }
             let before = bundle
                 .entries
                 .iter()
@@ -3948,6 +3958,44 @@ mod tests {
         assert_eq!(
             store
                 .load_registry(f.account, &expected(&f, 3), at(0))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+    }
+
+    #[test]
+    fn first_begin_ref_before_created_at_outside_history_window_rejected() {
+        // Âm tính: ref đầu tiên trước `created_at` (at(0)) và
+        // ngoài cửa sổ lịch sử 86_400s nên bị lọc khỏi history,
+        // đồng thời `before = 0` làm E_L saturating về 0 — cả hai
+        // không được hợp thức hoá bundle: begin không thể xảy ra
+        // trước genesis. Saturating chỉ dành cho t == created_at.
+        let f = fx();
+        let store = new_store();
+        let pending_id = PendingDeviceEnrollmentId::new();
+        let mut head_row = head(&f, 4, 0);
+        head_row.pending_slot = slot_row(
+            pending_id,
+            f.secondary,
+            PendingStatusRow::Pending,
+            0,
+            None,
+            None,
+        );
+        store
+            .seed_bundle(DeviceRegistryBundle {
+                head: head_row,
+                entries: vec![entry(&f, f.primary, 0)],
+                refs: vec![
+                    begin_ref(&f, PendingDeviceEnrollmentId::new(), -100_000, 2),
+                    begin_ref(&f, PendingDeviceEnrollmentId::new(), 0, 3),
+                    begin_ref(&f, pending_id, 0, 4),
+                ],
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 4), at(0))
                 .unwrap_err(),
             DeviceRegistryBundleError::InvalidBundle
         );

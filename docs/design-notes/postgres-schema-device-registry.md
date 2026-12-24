@@ -690,8 +690,11 @@ của chính bundle đó, không ghép đầu sổ một giao dịch với
 entry/refs giao dịch khác; mười trục slot `NULL` đúng khi
 refs = 0, lệch hai chiều là reject fail-closed không tự suy
 hay sửa; refs có thì `t` là `begun_at` của ref
-`resulting_generation` nhỏ nhất và `E_L` suy exact bằng số mục
-đăng ký trước `t` trừ genesis, `E_L = 0` dùng `rehydrate`
+`resulting_generation` nhỏ nhất, `t >= created_at` (ngược lại
+reject `InvalidBundle`, kể cả ref ngoài cửa sổ lịch sử
+86_400s) và `E_L = max(0, số mục đăng ký trước `t` trừ
+genesis)` (saturating chỉ ca `t == created_at`), `E_L = 0`
+dùng `rehydrate`
 thường không provenance, refs = 0 với hơn một thiết bị là
 provenance chưa-từng-begin `E_L` bằng số thiết bị trừ genesis;
 lịch sử trình domain là exact các `begun_at` của refs trong
