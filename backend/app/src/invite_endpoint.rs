@@ -1,37 +1,45 @@
-//! Endpoint lời mời fake, hẹp đúng hai thao tác phía chủ space:
-//! [`InviteEndpoint::generation`] (đọc fence CAS của ô) và
-//! [`InviteEndpoint::issue_invite`] (phát hành lời mời mới, lời mời
-//! cũ còn hiệu lực tự bị thay theo ngữ nghĩa `issue_new` của
-//! domain). Dữ liệu giả/in-memory qua [`InMemoryDevStore`], chưa
-//! nối binary/router/`main`, không phải bằng chứng
-//! G1/production/AC nào, không tick gate/nâng AC/khóa crypto.
+//! Endpoint lời mời fake, hẹp đúng ba thao tác:
+//! [`InviteEndpoint::generation`] (đọc fence CAS của ô, phía
+//! chủ), [`InviteEndpoint::issue_invite`] (phát hành lời mời
+//! mới, lời mời cũ còn hiệu lực tự bị thay theo ngữ nghĩa
+//! `issue_new` của domain, phía chủ) và
+//! [`InviteEndpoint::consume_invite`] (tiêu hao **bind exact**
+//! một `invite_id` cho đúng một tài khoản người nhận, phía
+//! người nhận). Dữ liệu giả/in-memory qua
+//! [`InMemoryDevStore`], chưa nối binary/router/`main`, không
+//! phải bằng chứng G1/production/AC nào, không tick gate/nâng
+//! AC/khóa crypto.
 //!
 //! # BLOCK tường minh (không thuộc phần này)
 //!
-//! Không tiêu hao lời mời (consume), không `replace`, không hủy,
-//! không ghi kết cục tham gia, không tạo ô lời mời (insert) ở
-//! endpoint; không HTTP/router/DTO, không mã/link mời, không băm
-//! mã mời, không eligibility/`join_limit_reached`. Bốn method ô
-//! lời mời của kho dev (`insert_invite_slot`,
-//! `invite_slot_generation`, `issue_invite`, `consume_invite`) đã
-//! thu `pub(crate)`: ngoài crate chỉ còn hai thao tác endpoint
-//! này, insert/consume vẫn là đường nội bộ chưa có endpoint.
-//! **BLOCK expose HTTP** hai thao tác này khi chưa có xác thực
-//! thật, DTO, và rate-limit thật đứng trước: phần fake này
+//! Không `replace`, không hủy (cancel), không ghi kết cục tham
+//! gia (record outcome), không tạo ô lời mời (insert) ở
+//! endpoint; không HTTP/router/DTO, không mã/link mời thật,
+//! không băm (hash) mã mời, không rate-limit. Method ô lời mời
+//! của kho dev (`insert_invite_slot`, `invite_slot_generation`,
+//! `issue_invite`, `consume_invite_bound`) đều `pub(crate)`,
+//! riêng wrapper CAS `consume_invite` của kho chỉ còn
+//! `cfg(test)` cho test cũ trong crate: ngoài crate chỉ còn ba
+//! thao tác endpoint này, insert vẫn là đường nội bộ chưa có
+//! endpoint, và đường consume production duy nhất của kho là
+//! bound exact invite qua endpoint này. **BLOCK expose HTTP**
+//! ba thao tác này khi chưa có xác thực thật, DTO, mã/link mời
+//! thật kèm hash + rate-limit thật đứng trước: phần fake này
 //! **không bịa rate-limit** nào, nên dò fence/phát hành spam
-//! (supersede liên tục làm chết lời mời đang hiệu lực) chưa có
-//! hàng rào tần suất. Consume tương lai còn bắt buộc bind
-//! token/mã mời đã xác thực + eligibility thật trong cùng giao
-//! dịch trước khi mở (xem doc [`crate::auth_scope`]).
+//! (supersede liên tục làm chết lời mời đang hiệu lực)/dò tiêu
+//! hao chưa có hàng rào tần suất.
 //!
 //! # Hợp đồng
 //!
 //! - [`InviteEndpoint`] mượn `&`[`InMemoryDevStore`] và
 //!   `max_scope_age_secs` tường minh lúc dựng (không `Default`,
 //!   không hằng chính sách bịa trong module; trần do cấu hình
-//!   server chốt). Chữ ký không có `AccountId` trần: tài khoản
-//!   đích suy từ [`AuthenticatedScope`], space/chủ/ngữ cảnh/
-//!   deadline suy từ [`ServerResolvedInviteSpace`].
+//!   server chốt). Chữ ký không có `AccountId`/`SpaceId` trần:
+//!   tài khoản đích suy từ [`AuthenticatedScope`],
+//!   space/chủ/ngữ cảnh/deadline phía chủ suy từ
+//!   [`ServerResolvedInviteSpace`], space/lời mời
+//!   exact/người nhận/attempt/eligibility/context phía tiêu
+//!   hao suy từ [`ServerResolvedInviteConsumeAssertion`].
 //! - [`ServerResolvedInviteSpace`] là bundle server-resolved:
 //!   trường private, `Debug` che, không
 //!   `Clone`/`Copy`/`Default`/`Serialize`, constructor
@@ -43,6 +51,21 @@
 //!   phải resolve bundle tươi). `generation` cũng tiêu hao cả
 //!   bundle dù chỉ dùng space/chủ: không có đường đọc fence
 //!   bằng `SpaceId` trần.
+//! - [`ServerResolvedInviteConsumeAssertion`] là assertion
+//!   server-resolved bind exact invite: trường private,
+//!   `Debug` che, không `Clone`/`Copy`/`Default`/`Serialize`,
+//!   không getter, constructor server-named duy nhất
+//!   [`ServerResolvedInviteConsumeAssertion::from_server_resolved_invite_consume`]
+//!   chứa `space_id` + `invite_id` exact + tài khoản người
+//!   nhận + [`JoinAttemptId`] + [`JoinEligibility`] +
+//!   [`SpaceJoinContext`], tiêu hao theo giá trị trên **mọi**
+//!   đường kể cả scope stale/recipient lệch/store từ chối (thử
+//!   lại phải resolve assertion tươi). Constructor **không xác
+//!   thực mã/link mời** nào: nó chỉ gói kết quả server đã
+//!   resolve, và `InviteId` là định danh nội bộ **không phải
+//!   secret**: cấm trả/log nó ra client như mã mời. Assertion
+//!   bind tài khoản người nhận, **không bind session/device**
+//!   (phiên presenter vẫn do kho kiểm theo bộ ba của scope).
 //! - Một `server_now` duy nhất cho mỗi thao tác, chỉ từ đồng hồ
 //!   server, không bao giờ từ máy khách (fake không dựng clock
 //!   trait: kỷ luật call-site). Phát hành truyền
@@ -56,7 +79,8 @@
 //!   NTP là residual vận hành phía server.
 //! - Thứ tự cổng cố định mọi thao tác: (1)
 //!   `scope.require_fresh(server_now, max_scope_age_secs)`
-//!   **trước** mọi lần gọi store; (2) chủ trong bundle phải
+//!   **trước** mọi lần gọi store; (2) chủ trong bundle (phía
+//!   chủ) / người nhận trong assertion (phía tiêu hao) phải
 //!   bằng `scope.account_id()`, lệch là lỗi generic **không
 //!   chạm store**; (3) đúng **một** lần gọi store (kho tự kiểm
 //!   phiên presenter theo bộ ba tài khoản/`session_id`/thiết
@@ -67,12 +91,13 @@
 //!   chính chủ), không phải authority, và thử lại là quyết
 //!   định tường minh của caller với bundle/scope tươi.
 //! - Endpoint tự mint `InviteId::new()` **sau** hai cổng trên,
-//!   ngay trước lần gọi store duy nhất; caller/máy khách không
-//!   trình ID lời mời. Store từ chối thì ID đó cháy, không tái
-//!   dùng, không outcome. `InviteId` là định danh nội bộ,
-//!   **không phải mã/link mời bí mật**: cấm trả nó ra client
-//!   như mã mời, cấm serialize/log outcome; sinh mã mời + lưu
-//!   bản băm là phần riêng chưa làm (BLOCK trên).
+//!   ngay trước lần gọi store duy nhất khi phát hành;
+//!   caller/máy khách không trình ID lời mời mới. Store từ
+//!   chối thì ID đó cháy, không tái dùng, không outcome.
+//!   `InviteId` là định danh nội bộ, **không phải mã/link mời
+//!   bí mật**: cấm trả nó ra client như mã mời, cấm
+//!   serialize/log outcome; sinh mã mời + lưu bản băm là phần
+//!   riêng chưa làm (BLOCK trên).
 //! - Thành công phát hành trả [`InviteIssueOutcome`]: trường
 //!   private, getter `#[must_use]`, không
 //!   `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che, gồm ID
@@ -84,7 +109,25 @@
 //!   lời mời của lần trước và tăng fence thêm 1; caller phải
 //!   coi mỗi lần gọi thành công là một lời mời mới thay lời
 //!   mời cũ, không phải exact-retry.
-//! - Mọi nguyên nhân từ chối gộp một
+//! - Tiêu hao không nhận `expected_generation`: hàng rào đồng
+//!   thời là chính `invite_id` exact đã bind. Kho kiểm phiên
+//!   người nhận → ô tồn tại → poison → take/đối chiếu binding
+//!   aggregate → lời mời hiện tại đúng exact-id (ô rỗng cũng
+//!   lệch) → `checked_add` fence → domain; lệch exact-id
+//!   (assertion của lời mời đã bị supersede) là generic
+//!   `Invalid`, restore, không gọi domain, không đổi fence,
+//!   không poison, và **không ăn lời mời mới** — assertion
+//!   đúng exact-id sau đó vẫn tiêu hao được. Fence chỉ tăng
+//!   khi domain `Consumed`; `Retry` exact cùng tài khoản +
+//!   cùng attempt đã tiêu hao trước đó trả kết cục hiện tại
+//!   của lần thử, fence giữ nguyên, kể cả khi retry đến sau
+//!   hạn/context đầy/chạm trần eligibility (domain xét retry
+//!   trước các kiểm đó); khác attempt sau khi đã tiêu hao là
+//!   generic `Invalid`. Thành công trả
+//!   [`InviteConsumeOutcome`]: trường private, getter
+//!   `#[must_use]`, không `Clone`/`Copy`/`Default`/`Serialize`,
+//!   `Debug` che, gồm fence sau thao tác + kết cục domain.
+//! - Mọi nguyên nhân từ chối phía chủ gộp một
 //!   [`InviteEndpointError`] unit duy nhất, `public_code` đúng
 //!   hằng contracts `INVITE_INVALID` (`invite.invalid`): scope
 //!   stale/tương lai, bundle lệch chủ, phiên presenter chưa
@@ -92,63 +135,102 @@
 //!   ô không tồn tại, CAS lệch, mọi lỗi domain (không phải
 //!   chủ, space không mời được, deadline đã qua, stale do đồng
 //!   hồ lùi, tràn mốc thời gian), poison. Cấm pass-through
-//!   `StoreError::public_code`/biến thể nào, cấm
-//!   `join_limit_reached` ở đường này (không eligibility,
-//!   không consume), không mã lỗi mới, không `source()`/ID/mốc
-//!   trong lỗi, `Debug`/`Display` một nhãn che.
+//!   `StoreError::public_code`/biến thể nào, không mã lỗi mới,
+//!   không `source()`/ID/mốc trong lỗi, `Debug`/`Display` một
+//!   nhãn che.
+//! - Phía tiêu hao, [`InviteConsumeEndpointError`] đúng hai
+//!   biến thể: `Invalid` (`INVITE_INVALID`) gộp mọi nguyên
+//!   nhân như trên cộng recipient lệch, exact-id
+//!   lệch/superseded, ô rỗng, sai space, hết hạn, chủ tự join,
+//!   context không mời được, đã dùng (kể cả khác attempt), và
+//!   `JoinLimitReached` (`INVITE_JOIN_LIMIT_REACHED`) là
+//!   nguyên nhân **duy nhất** được phân biệt — chỉ khi domain
+//!   thật sự chạm kiểm eligibility. Chạm trần kèm hết
+//!   hạn/context đầy/chủ tự join/phiên chết/recipient lệch
+//!   đều bị chặn trước kiểm eligibility nên vẫn `Invalid`:
+//!   phân biệt chạm trần không thành oracle tồn tại/hiệu lực
+//!   cho các nguyên nhân đứng trước. `JoinLimitReached` không
+//!   tiêu hao lời mời, fence giữ nguyên; eligible lại cùng
+//!   attempt sau đó tiêu hao được. Cấm pass-through
+//!   `StoreError::public_code`/biến thể kho nào khác, không
+//!   `source()`/ID/mốc trong lỗi, `Debug`/`Display` che.
 //!
 //! # Giới hạn trung thực / residual
 //!
-//! - Mint scope/bundle vẫn là kỷ luật call-site phía server:
-//!   bất kỳ mã server nào cũng gọi được constructor
-//!   server-named, endpoint không tự chứng minh xác thực thật
-//!   đã xảy ra hay bundle resolve đúng space/chủ/context/
-//!   deadline từ trạng thái server (tương lai: resolve trong
-//!   cùng giao dịch với kiểm chủ space, cấm nhận các trường
-//!   này từ máy khách). Hàng rào cứng còn lại: bundle lệch
-//!   chủ so với scope bị chặn trước store, và domain từ chối
-//!   actor không phải chủ ô khi phát hành. Riêng `generation`:
-//!   kho không đối chiếu chủ ô với bundle, nên bundle mint sai
-//!   (khai chủ là scope nhưng `space_id` của người khác) vẫn
-//!   đọc được fence ô đó — chỉ mint discipline chặn, lỗi
-//!   generic không xóa oracle này nếu call-site resolve sai.
+//! - Mint scope/bundle/assertion vẫn là kỷ luật call-site phía
+//!   server **trong crate**: bất kỳ mã server nào cũng gọi
+//!   được các constructor server-named, endpoint không tự
+//!   chứng minh xác thực thật đã xảy ra, bundle resolve đúng
+//!   space/chủ/context/deadline, hay assertion resolve đúng
+//!   space/lời mời exact/người nhận/attempt/eligibility/
+//!   context từ trạng thái server (tương lai: resolve trong
+//!   cùng giao dịch với kiểm chủ space khi phát hành; cấm nhận
+//!   các trường này từ máy khách). Hàng rào cứng còn lại:
+//!   bundle lệch chủ / assertion lệch recipient so với scope
+//!   bị chặn trước store, domain từ chối actor không phải chủ
+//!   ô khi phát hành, và kho bind exact `invite_id` khi tiêu
+//!   hao. Riêng `generation`: kho không đối chiếu chủ ô với
+//!   bundle, nên bundle mint sai (khai chủ là scope nhưng
+//!   `space_id` của người khác) vẫn đọc được fence ô đó — chỉ
+//!   mint discipline chặn, lỗi generic không xóa oracle này
+//!   nếu call-site resolve sai. Tương tự assertion mint sai
+//!   (khai người nhận là scope nhưng exact-id của lời mời
+//!   người khác trình được) vẫn tiêu hao được lời mời đó —
+//!   chỉ mint discipline của resolver chặn.
+//! - Resolver tương lai (phần riêng, BLOCK trên): xác thực
+//!   mã/link mời bằng hash so sánh **constant-time** +
+//!   rate-limit **trước khi mint** assertion, và
+//!   eligibility/context phải được đọc + tiêu hao trong
+//!   **cùng một giao dịch thật** với consume; ở fake này
+//!   eligibility/context là ảnh chụp (snapshot) trong
+//!   assertion nên có thể stale giữa lúc mint và lúc gọi —
+//!   mint sát lúc gọi, không cache assertion qua request.
+//!   `attempt` phải ổn định theo join intent (cùng một ý định
+//!   tham gia trình lại cùng attempt để exact-retry nhận
+//!   `Retry`, intent mới mint attempt mới), và resolver tương
+//!   lai phải resolve được cả lời mời **đã consumed** cho
+//!   exact-retry cùng attempt, không chỉ lời mời còn hiệu lực.
 //! - Phiên presenter được kho kiểm trên sổ phiên dùng chung,
 //!   nhưng endpoint/kho dev **không** đối chiếu thiết bị
 //!   `Revoked` trong sổ thiết bị: máy đã `Revoked` mà phiên
 //!   còn sống trên sổ dùng chung (miswiring hai sổ, thu hồi
-//!   thiết bị không kèm thu hồi phiên) vẫn qua được hai thao
+//!   thiết bị không kèm thu hồi phiên) vẫn qua được ba thao
 //!   tác này. Login thật bắt buộc qua facade bundle (kiểm
 //!   `Revoked`, cùng một sổ phiên inject vào cả hai store);
 //!   residual ở doc [`crate::in_memory_dev_store`] và
 //!   [`crate::auth_scope`].
 //! - Fake/in-memory một tiến trình: mất dữ liệu khi restart,
 //!   không persistence/đa instance/audit, timing quét phiên
-//!   tuyến tính inherited từ sổ phiên, trần toàn cục của kho
-//!   dev vẫn là điểm DoS nếu tạo tài khoản không rate-limit.
+//!   tuyến tính inherited từ sổ phiên (ánh xạ lỗi generic
+//!   không xóa kênh timing này), trần toàn cục của kho dev vẫn
+//!   là điểm DoS nếu tạo tài khoản không rate-limit.
 //!
 //! Tripwire `compile_fail` dưới đây chỉ gác đúng các hình
 //! dạng đã xét với crate ngoài (clone/default/serialize/dựng
-//! trực tiếp bundle/outcome theo đúng bộ trường hiện tại,
-//! `consume_invite` arity 4 và `issue_invite(AccountId, ..)`
-//! arity 4 trên endpoint, không tính `&self`). Disclaimer
+//! trực tiếp bundle/assertion/outcome theo đúng bộ trường
+//! hiện tại, `issue_invite(AccountId, ..)` arity 4 và
+//! `consume_invite` với `AccountId` trần / `SpaceId` trần
+//! arity 3 trên endpoint, không tính `&self`). Disclaimer
 //! blindness, gồm **arity-blindness tường minh**: mỗi block
 //! chỉ đỏ khi đúng tên + arity + receiver + hình dạng đó tái
 //! xuất hiện gọi được từ ngoài crate; chúng không chặn
 //! rename/tên khác (kể cả thao tác thêm dưới tên khác như
-//! replace/cancel/insert), arity khác, vị trí/kiểu tham số
-//! khác, free function, trait method/impl, `From` hay wrapper
-//! ở nơi khác — chữ ký đổi arity thì lời gọi trong block vẫn
-//! không biên dịch nên block vẫn xanh, tức tripwire không pin
-//! chữ ký hiện tại. Doctest từ crate ngoài cũng không phân
-//! biệt vắng mặt/private/`pub(crate)`/`cfg(test)`: mọi dạng
-//! đều không gọi được từ ngoài nên xanh như nhau, không pin
-//! visibility nội bộ; "đúng hai op" dựa vào visibility +
-//! review + grep inventory, không dựa riêng doctest. Chúng
-//! cũng **không** chứng minh call-site mint scope/bundle
-//! đúng, `server_now` là giờ server thật, context/deadline
-//! resolve đúng, hay mã server không remint bundle tương
-//! đương qua constructor server-named; cũng không chứng minh
-//! HTTP tương lai an toàn khi chưa rate-limit/xác thực thật.
+//! replace/cancel/insert/record outcome), arity khác, vị
+//! trí/kiểu tham số khác, free function, trait method/impl,
+//! `From` hay wrapper ở nơi khác — chữ ký đổi arity thì lời
+//! gọi trong block vẫn không biên dịch nên block vẫn xanh,
+//! tức tripwire không pin chữ ký hiện tại. Doctest từ crate
+//! ngoài cũng không phân biệt vắng mặt/private/`pub(crate)`/
+//! `cfg(test)`: mọi dạng đều không gọi được từ ngoài nên xanh
+//! như nhau, không pin visibility nội bộ; "đúng ba op" dựa
+//! vào visibility + review + grep inventory, không dựa riêng
+//! doctest. Chúng cũng **không** chứng minh call-site mint
+//! scope/bundle/assertion đúng, `server_now` là giờ server
+//! thật, context/deadline/eligibility/attempt resolve đúng,
+//! mã/link mời đã được xác thực, hay mã server không remint
+//! bundle/assertion tương đương qua constructor server-named;
+//! cũng không chứng minh HTTP tương lai an toàn khi chưa
+//! rate-limit/xác thực thật/hash mã mời.
 //!
 //! ```compile_fail
 //! use duovault_app::invite_endpoint::ServerResolvedInviteSpace;
@@ -185,6 +267,42 @@
 //! ```
 //!
 //! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteConsumeAssertion;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<ServerResolvedInviteConsumeAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteConsumeAssertion;
+//! let _assertion = ServerResolvedInviteConsumeAssertion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteConsumeAssertion;
+//! fn serialize(assertion: &ServerResolvedInviteConsumeAssertion) {
+//!     let _ = serde_json::to_string(assertion);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteConsumeAssertion;
+//! use duovault_domain::ids::{AccountId, InviteId, JoinAttemptId, SpaceId};
+//! use duovault_domain::invite::{JoinEligibility, SpaceJoinContext};
+//! use duovault_domain::status::SpaceStatus;
+//! let _assertion = ServerResolvedInviteConsumeAssertion {
+//!     space_id: SpaceId::new(),
+//!     invite_id: InviteId::new(),
+//!     recipient_account_id: AccountId::new(),
+//!     attempt: JoinAttemptId::new(),
+//!     eligibility: JoinEligibility::Eligible,
+//!     context: SpaceJoinContext {
+//!         status: SpaceStatus::DraftOrInvited,
+//!         participant_count: 1,
+//!     },
+//! };
+//! ```
+//!
+//! ```compile_fail
 //! use duovault_app::invite_endpoint::InviteIssueOutcome;
 //! fn needs_clone<T: Clone>() {}
 //! needs_clone::<InviteIssueOutcome>();
@@ -213,10 +331,30 @@
 //! ```
 //!
 //! ```compile_fail
-//! use duovault_app::invite_endpoint::InviteEndpoint;
-//! fn consume(endpoint: &InviteEndpoint<'_>) {
-//!     let _ = endpoint.consume_invite(todo!(), todo!(), todo!(), todo!());
+//! use duovault_app::invite_endpoint::InviteConsumeOutcome;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<InviteConsumeOutcome>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteConsumeOutcome;
+//! let _outcome = InviteConsumeOutcome::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteConsumeOutcome;
+//! fn serialize(outcome: &InviteConsumeOutcome) {
+//!     let _ = serde_json::to_string(outcome);
 //! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteConsumeOutcome;
+//! use duovault_domain::invite::ConsumeOutcome;
+//! let _outcome = InviteConsumeOutcome {
+//!     generation: 1,
+//!     outcome: ConsumeOutcome::Consumed,
+//! };
 //! ```
 //!
 //! ```compile_fail
@@ -226,14 +364,32 @@
 //!     let _ = endpoint.issue_invite(account, todo!(), 0, todo!());
 //! }
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! use duovault_domain::ids::AccountId;
+//! fn raw_account_consume(endpoint: &InviteEndpoint<'_>, account: AccountId) {
+//!     let _ = endpoint.consume_invite(account, todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! use duovault_domain::ids::SpaceId;
+//! fn raw_space_consume(endpoint: &InviteEndpoint<'_>, space: SpaceId) {
+//!     let _ = endpoint.consume_invite(todo!(), space, todo!());
+//! }
+//! ```
 
 use std::fmt;
 
-use duovault_domain::ids::{AccountId, InviteId, SpaceId};
-use duovault_domain::invite::{InviteDeadlineMode, SpaceJoinContext, UnixSeconds};
+use duovault_domain::ids::{AccountId, InviteId, JoinAttemptId, SpaceId};
+use duovault_domain::invite::{
+    ConsumeOutcome, InviteDeadlineMode, InviteError, JoinEligibility, SpaceJoinContext, UnixSeconds,
+};
 
 use crate::auth_scope::AuthenticatedScope;
-use crate::in_memory_dev_store::InMemoryDevStore;
+use crate::in_memory_dev_store::{InMemoryDevStore, StoreError};
 
 /// Lỗi endpoint lời mời duy nhất, generic không chi tiết: mọi
 /// nguyên nhân từ chối (doc module) đều là lỗi unit này.
@@ -263,6 +419,65 @@ impl fmt::Display for InviteEndpointError {
 }
 
 impl std::error::Error for InviteEndpointError {}
+
+/// Lỗi endpoint tiêu hao lời mời: đúng hai biến thể. `Invalid`
+/// gộp mọi nguyên nhân từ chối (doc module) dưới mã generic
+/// `INVITE_INVALID`; `JoinLimitReached` là nguyên nhân duy nhất
+/// được phân biệt, mã `INVITE_JOIN_LIMIT_REACHED`, và chỉ khi
+/// domain thật sự chạm kiểm eligibility (mọi nguyên nhân đứng
+/// trước nó trong thứ tự domain — hết hạn, chủ tự join, context
+/// không mời được — cùng cổng recipient/phiên đều là `Invalid`).
+/// Không ID/mốc nào trong lỗi, `Debug`/`Display` che,
+/// `source()` luôn `None`: cấm pass-through
+/// `StoreError::public_code`/biến thể kho nào khác.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InviteConsumeEndpointError {
+    /// Mọi nguyên nhân từ chối trừ chạm trần join (doc module).
+    Invalid,
+    /// Người nhận chạm trần số space tham gia; lời mời không bị
+    /// tiêu hao, fence không đổi.
+    JoinLimitReached,
+}
+
+impl InviteConsumeEndpointError {
+    /// Mã công khai đúng hằng contracts của biến thể:
+    /// `INVITE_INVALID` cho `Invalid`,
+    /// `INVITE_JOIN_LIMIT_REACHED` cho `JoinLimitReached`.
+    #[must_use]
+    pub const fn public_code(self) -> &'static str {
+        match self {
+            Self::Invalid => duovault_contracts::INVITE_INVALID,
+            Self::JoinLimitReached => duovault_contracts::INVITE_JOIN_LIMIT_REACHED,
+        }
+    }
+
+    /// Nhãn che toàn bộ cho `Debug`/`Display`: không định danh,
+    /// không mốc thời gian. Một bảng duy nhất để hai bề mặt
+    /// không lệch.
+    const fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Invalid => ("InviteConsumeEndpointError::Invalid", "invite invalid"),
+            Self::JoinLimitReached => (
+                "InviteConsumeEndpointError::JoinLimitReached",
+                "invite join limit reached",
+            ),
+        }
+    }
+}
+
+impl fmt::Debug for InviteConsumeEndpointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.labels().0)
+    }
+}
+
+impl fmt::Display for InviteConsumeEndpointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.labels().1)
+    }
+}
+
+impl std::error::Error for InviteConsumeEndpointError {}
 
 /// Bundle space server-resolved cho một thao tác lời mời của
 /// chủ: space, chủ space, ngữ cảnh join và chế độ deadline do
@@ -302,6 +517,61 @@ impl ServerResolvedInviteSpace {
 impl fmt::Debug for ServerResolvedInviteSpace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ServerResolvedInviteSpace(..)")
+    }
+}
+
+/// Assertion server-resolved cho một lần tiêu hao lời mời:
+/// bind **exact** một `invite_id` trong một space cho đúng một
+/// tài khoản người nhận, kèm lần thử join, eligibility và ngữ
+/// cảnh join do server tự cấp. Trường private, `Debug` che,
+/// không `Clone`/`Copy`/`Default`/`Serialize`, không getter,
+/// tiêu hao theo giá trị trên **mọi** đường của
+/// [`InviteEndpoint::consume_invite`] kể cả bị từ chối (thử lại
+/// phải resolve assertion tươi). Constructor **không xác thực
+/// mã/link mời**: nó chỉ gói kết quả server đã resolve, kỷ luật
+/// mint call-site trong crate (doc module); `invite_id` là định
+/// danh nội bộ không phải secret, cấm trả/log nó như mã mời.
+/// Assertion bind tài khoản người nhận, không bind
+/// session/device (phiên presenter vẫn do kho kiểm theo scope).
+pub struct ServerResolvedInviteConsumeAssertion {
+    space_id: SpaceId,
+    invite_id: InviteId,
+    recipient_account_id: AccountId,
+    attempt: JoinAttemptId,
+    eligibility: JoinEligibility,
+    context: SpaceJoinContext,
+}
+
+impl ServerResolvedInviteConsumeAssertion {
+    /// Dựng từ kết quả server đã resolve lời mời exact này cho
+    /// đúng người nhận này, kèm attempt ổn định theo join
+    /// intent, eligibility + context hiện hành phía server; kỷ
+    /// luật call-site, không phải bằng chứng mã/link mời đã
+    /// được xác thực (doc module). Chỉ mint sát lúc gọi, không
+    /// cache qua request.
+    #[must_use]
+    pub const fn from_server_resolved_invite_consume(
+        space_id: SpaceId,
+        invite_id: InviteId,
+        recipient_account_id: AccountId,
+        attempt: JoinAttemptId,
+        eligibility: JoinEligibility,
+        context: SpaceJoinContext,
+    ) -> Self {
+        Self {
+            space_id,
+            invite_id,
+            recipient_account_id,
+            attempt,
+            eligibility,
+            context,
+        }
+    }
+}
+
+impl fmt::Debug for ServerResolvedInviteConsumeAssertion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServerResolvedInviteConsumeAssertion(..)")
     }
 }
 
@@ -345,8 +615,43 @@ impl fmt::Debug for InviteIssueOutcome {
     }
 }
 
-/// Endpoint lời mời fake hai thao tác phía chủ (hợp đồng ở doc
-/// module). Mượn kho dev, trần tuổi scope là cấu hình server.
+/// Kết cục tiêu hao lời mời thành công, nội bộ phía server:
+/// fence của ô sau thao tác (chỉ tăng khi `Consumed`, giữ
+/// nguyên khi `Retry` exact cùng attempt) và kết cục domain.
+/// Trường private, `Debug` che, không
+/// `Clone`/`Copy`/`Default`/`Serialize`; cấm serialize/log
+/// outcome (doc module).
+#[must_use]
+pub struct InviteConsumeOutcome {
+    generation: u64,
+    outcome: ConsumeOutcome,
+}
+
+impl InviteConsumeOutcome {
+    /// Fence của ô sau lần tiêu hao này.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Kết cục domain: `Consumed` lần đầu hoặc `Retry` exact
+    /// cùng tài khoản + cùng attempt đã tiêu hao trước đó.
+    #[must_use]
+    pub const fn outcome(&self) -> ConsumeOutcome {
+        self.outcome
+    }
+}
+
+impl fmt::Debug for InviteConsumeOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InviteConsumeOutcome(..)")
+    }
+}
+
+/// Endpoint lời mời fake ba thao tác: hai phía chủ
+/// (`generation`/`issue_invite`) và tiêu hao bind exact invite
+/// phía người nhận (`consume_invite`); hợp đồng ở doc module.
+/// Mượn kho dev, trần tuổi scope là cấu hình server.
 pub struct InviteEndpoint<'a> {
     store: &'a InMemoryDevStore,
     max_scope_age_secs: u64,
@@ -445,6 +750,62 @@ impl<'a> InviteEndpoint<'a> {
             superseded_invite_id,
         })
     }
+
+    /// Tiêu hao lời mời exact trong assertion cho người nhận là
+    /// tài khoản của `scope`, không `expected_generation`: hàng
+    /// rào đồng thời là chính `invite_id` đã bind, nên assertion
+    /// của lời mời đã bị supersede không ăn được lời mời mới.
+    /// Thứ tự cổng cố định: (1) scope tươi theo `server_now`
+    /// trước mọi lần gọi store; (2) người nhận trong assertion
+    /// bằng `scope.account_id()`, lệch là
+    /// [`InviteConsumeEndpointError::Invalid`] **không chạm
+    /// store**; (3) đúng **một** lần gọi store bound (kho kiểm
+    /// phiên presenter, ô, poison, binding aggregate, exact-id,
+    /// rồi domain — thứ tự ở doc kho). Assertion tiêu hao theo
+    /// giá trị trên mọi đường kể cả bị từ chối; cấm auto-retry.
+    /// Chỉ lỗi domain `JoinLimitReached` được phân biệt thành
+    /// [`InviteConsumeEndpointError::JoinLimitReached`], mọi
+    /// nguyên nhân còn lại (kể cả chạm trần kèm hết hạn/context
+    /// đầy/chủ tự join/phiên chết/recipient lệch, vốn bị chặn
+    /// trước kiểm eligibility) đều là `Invalid` generic.
+    ///
+    /// # Errors
+    /// [`InviteConsumeEndpointError::Invalid`] generic cho mọi
+    /// nguyên nhân trừ chạm trần join, hoặc
+    /// [`InviteConsumeEndpointError::JoinLimitReached`] khi
+    /// domain chạm kiểm eligibility và người nhận chạm trần
+    /// (doc module).
+    pub fn consume_invite(
+        &self,
+        scope: &AuthenticatedScope,
+        assertion: ServerResolvedInviteConsumeAssertion,
+        server_now: UnixSeconds,
+    ) -> Result<InviteConsumeOutcome, InviteConsumeEndpointError> {
+        scope
+            .require_fresh(server_now, self.max_scope_age_secs)
+            .map_err(|_| InviteConsumeEndpointError::Invalid)?;
+        if assertion.recipient_account_id != scope.account_id() {
+            return Err(InviteConsumeEndpointError::Invalid);
+        }
+        match self.store.consume_invite_bound(
+            scope,
+            assertion.space_id,
+            assertion.invite_id,
+            assertion.attempt,
+            assertion.eligibility,
+            assertion.context,
+            server_now,
+        ) {
+            Ok((generation, outcome)) => Ok(InviteConsumeOutcome {
+                generation,
+                outcome,
+            }),
+            Err(StoreError::Invite(InviteError::JoinLimitReached)) => {
+                Err(InviteConsumeEndpointError::JoinLimitReached)
+            }
+            Err(_) => Err(InviteConsumeEndpointError::Invalid),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -454,7 +815,9 @@ mod tests {
     use crate::in_memory_dev_store::{DevStoreLimits, StoreError};
     use crate::session_registry::SessionLedger;
     use duovault_domain::ids::{DeviceId, JoinAttemptId};
-    use duovault_domain::invite::{ConsumeOutcome, INVITE_TTL_SECS, InviteError, JoinEligibility};
+    use duovault_domain::invite::{
+        ConsumeOutcome, INVITE_TTL_SECS, InviteError, JoinEligibility, JoinOutcome,
+    };
     use duovault_domain::operation_ledger::{
         AccountOperationLedgerPolicy, OperationIntentFingerprint,
     };
@@ -594,9 +957,10 @@ mod tests {
         assert!(std::error::Error::source(&error).is_none());
     }
 
-    /// Tiêu hao trực tiếp qua kho `pub(crate)` (endpoint không
-    /// có consume — BLOCK): chỉ để chứng minh `created_at` của
-    /// lời mời endpoint phát hành và lời mời gốc còn sống.
+    /// Tiêu hao trực tiếp qua wrapper CAS `cfg(test)` của kho:
+    /// chỉ để chứng minh `created_at` của lời mời endpoint phát
+    /// hành và lời mời gốc còn sống (đường endpoint bind exact
+    /// invite có test riêng ở dưới).
     fn consume_via_store(
         store: &InMemoryDevStore,
         recipient: &Fx,
@@ -613,6 +977,88 @@ mod tests {
             invitable(),
             at(now_offset),
         )
+    }
+
+    fn full_context() -> SpaceJoinContext {
+        SpaceJoinContext {
+            status: SpaceStatus::DraftOrInvited,
+            participant_count: 2,
+        }
+    }
+
+    fn assertion_for(
+        space: SpaceId,
+        invite_id: InviteId,
+        recipient: AccountId,
+        attempt: JoinAttemptId,
+        eligibility: JoinEligibility,
+        context: SpaceJoinContext,
+    ) -> ServerResolvedInviteConsumeAssertion {
+        ServerResolvedInviteConsumeAssertion::from_server_resolved_invite_consume(
+            space,
+            invite_id,
+            recipient,
+            attempt,
+            eligibility,
+            context,
+        )
+    }
+
+    /// Assertion eligible/context mời được cho người nhận `r`.
+    fn assertion(
+        space: SpaceId,
+        invite_id: InviteId,
+        recipient: &Fx,
+        attempt: JoinAttemptId,
+    ) -> ServerResolvedInviteConsumeAssertion {
+        assertion_for(
+            space,
+            invite_id,
+            recipient.owner,
+            attempt,
+            JoinEligibility::Eligible,
+            invitable(),
+        )
+    }
+
+    fn recipient(store: &InMemoryDevStore) -> Fx {
+        let recipient = fx();
+        ensure_presenter(store, recipient.owner, recipient.device, recipient.session);
+        recipient
+    }
+
+    fn assert_consume_invalid(error: InviteConsumeEndpointError) {
+        assert_eq!(error, InviteConsumeEndpointError::Invalid);
+        assert_eq!(error.public_code(), "invite.invalid");
+        assert_eq!(error.public_code(), duovault_contracts::INVITE_INVALID);
+        assert_ne!(
+            error.public_code(),
+            duovault_contracts::INVITE_JOIN_LIMIT_REACHED
+        );
+        assert_eq!(format!("{error:?}"), "InviteConsumeEndpointError::Invalid");
+        assert_eq!(format!("{error:#?}"), "InviteConsumeEndpointError::Invalid");
+        assert_eq!(error.to_string(), "invite invalid");
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    fn assert_join_limit(error: InviteConsumeEndpointError) {
+        assert_eq!(error, InviteConsumeEndpointError::JoinLimitReached);
+        assert_eq!(error.public_code(), "invite.join_limit_reached");
+        assert_eq!(
+            error.public_code(),
+            duovault_contracts::INVITE_JOIN_LIMIT_REACHED
+        );
+        assert_ne!(error.public_code(), duovault_contracts::INVITE_INVALID);
+        assert_eq!(
+            format!("{error:?}"),
+            "InviteConsumeEndpointError::JoinLimitReached"
+        );
+        assert_eq!(
+            format!("{error:#?}"),
+            "InviteConsumeEndpointError::JoinLimitReached"
+        );
+        assert_eq!(error.to_string(), "invite join limit reached");
+        assert!(std::error::Error::source(&error).is_none());
     }
 
     #[test]
@@ -1212,6 +1658,699 @@ mod tests {
             endpoint
                 .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
                 .unwrap_err(),
+        );
+    }
+
+    #[test]
+    fn consume_success_fence_retry_diff_attempt_already_used_debug_redacted() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        let r = recipient(&store);
+        let attempt = JoinAttemptId::new();
+
+        let pending = assertion(f.space, issued.invite_id(), &r, attempt);
+        assert_eq!(
+            format!("{pending:?}"),
+            "ServerResolvedInviteConsumeAssertion(..)"
+        );
+        assert_eq!(
+            format!("{pending:#?}"),
+            "ServerResolvedInviteConsumeAssertion(..)"
+        );
+        let outcome = endpoint
+            .consume_invite(&scope_at(&r, 0), pending, at(300))
+            .unwrap();
+        assert_eq!(outcome.generation(), 2);
+        assert_eq!(outcome.outcome(), ConsumeOutcome::Consumed);
+        assert_eq!(format!("{outcome:?}"), "InviteConsumeOutcome(..)");
+        assert_eq!(format!("{outcome:#?}"), "InviteConsumeOutcome(..)");
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(300))
+                .unwrap(),
+            2
+        );
+
+        // Exact-retry cùng tài khoản + cùng attempt: Retry kết
+        // cục hiện tại, fence giữ nguyên.
+        let retry = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued.invite_id(), &r, attempt),
+                at(400),
+            )
+            .unwrap();
+        assert_eq!(retry.generation(), 2);
+        assert_eq!(
+            retry.outcome(),
+            ConsumeOutcome::Retry {
+                outcome: JoinOutcome::Pending
+            }
+        );
+
+        // Khác attempt sau consume và người khác dùng lại đều
+        // generic Invalid, fence giữ nguyên.
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion(f.space, issued.invite_id(), &r, JoinAttemptId::new()),
+                    at(400),
+                )
+                .unwrap_err(),
+        );
+        let other = recipient(&store);
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&other, 0),
+                    assertion(f.space, issued.invite_id(), &other, JoinAttemptId::new()),
+                    at(400),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(400))
+                .unwrap(),
+            2
+        );
+
+        // Debug che toàn bộ: không ID nào rò ra ở
+        // assertion/outcome/error.
+        let rendered = [
+            format!("{:?}", assertion(f.space, issued.invite_id(), &r, attempt)),
+            format!("{outcome:?}"),
+            format!("{:?}", InviteConsumeEndpointError::Invalid),
+            format!("{:?}", InviteConsumeEndpointError::JoinLimitReached),
+            InviteConsumeEndpointError::Invalid.to_string(),
+            InviteConsumeEndpointError::JoinLimitReached.to_string(),
+        ];
+        for text in rendered {
+            for identifier in [
+                f.space.to_string(),
+                f.owner.to_string(),
+                r.owner.to_string(),
+                issued.invite_id().to_string(),
+            ] {
+                assert!(!text.contains(&identifier), "{text} lộ {identifier}");
+            }
+        }
+    }
+
+    #[test]
+    fn superseded_assertion_does_not_eat_new_invite_then_correct_consumes() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let first = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        let second = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 1, at(200))
+            .unwrap();
+        assert_eq!(second.superseded_invite_id(), Some(first.invite_id()));
+        let r = recipient(&store);
+        let attempt = JoinAttemptId::new();
+
+        // Assertion bind lời mời đã supersede: generic, không
+        // ăn lời mời mới, fence giữ nguyên, không poison.
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion(f.space, first.invite_id(), &r, attempt),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(300))
+                .unwrap(),
+            2
+        );
+
+        // Assertion đúng exact-id mới, cùng attempt: tiêu hao
+        // được, fence tăng đúng 1.
+        let outcome = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, second.invite_id(), &r, attempt),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome.generation(), 3);
+        assert_eq!(outcome.outcome(), ConsumeOutcome::Consumed);
+    }
+
+    #[test]
+    fn recipient_mismatch_stale_and_dead_session_generic_no_touch() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        let r = recipient(&store);
+        let attempt = JoinAttemptId::new();
+
+        // Recipient trong assertion lệch scope: generic, không
+        // chạm store.
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion_for(
+                        f.space,
+                        issued.invite_id(),
+                        AccountId::new(),
+                        attempt,
+                        JoinEligibility::Eligible,
+                        invitable(),
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        // Scope stale (vượt trần tuổi): generic trước store.
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion(f.space, issued.invite_id(), &r, attempt),
+                    at(MAX_AGE as i64 + 1),
+                )
+                .unwrap_err(),
+        );
+        // Phiên presenter đã thu hồi: generic từ kho.
+        let dead = recipient(&store);
+        store.revoke_session(dead.owner, dead.session).unwrap();
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&dead, 0),
+                    assertion(f.space, issued.invite_id(), &dead, JoinAttemptId::new()),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+
+        // Không lần nào trên đổi trạng thái: fence giữ nguyên,
+        // lời mời gốc còn tiêu hao được.
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(300))
+                .unwrap(),
+            1
+        );
+        let outcome = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued.invite_id(), &r, attempt),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome.generation(), 2);
+        assert_eq!(outcome.outcome(), ConsumeOutcome::Consumed);
+    }
+
+    #[test]
+    fn join_limit_distinct_no_consume_then_eligible_same_attempt() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        let r = recipient(&store);
+        let attempt = JoinAttemptId::new();
+
+        assert_join_limit(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion_for(
+                        f.space,
+                        issued.invite_id(),
+                        r.owner,
+                        attempt,
+                        JoinEligibility::JoinLimitReached,
+                        invitable(),
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        // Không tiêu hao, fence giữ nguyên.
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(300))
+                .unwrap(),
+            1
+        );
+
+        // Eligible lại cùng attempt: tiêu hao được.
+        let outcome = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued.invite_id(), &r, attempt),
+                at(400),
+            )
+            .unwrap();
+        assert_eq!(outcome.generation(), 2);
+        assert_eq!(outcome.outcome(), ConsumeOutcome::Consumed);
+    }
+
+    #[test]
+    fn join_limit_with_earlier_causes_is_invalid_not_distinct() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let r = recipient(&store);
+        let issue_in = |space: SpaceId| {
+            insert_slot(&store, &f, space);
+            endpoint
+                .issue_invite(
+                    &scope_at(&f, 0),
+                    bundle_for(space, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                    0,
+                    at(100),
+                )
+                .unwrap()
+        };
+        let limit = JoinEligibility::JoinLimitReached;
+
+        // Chạm trần + context đầy: Invalid (context xét trước
+        // eligibility), lời mời không bị tiêu hao.
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion_for(
+                        f.space,
+                        issued.invite_id(),
+                        r.owner,
+                        JoinAttemptId::new(),
+                        limit,
+                        full_context(),
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+
+        // Chạm trần + chủ tự join: Invalid, sau đó người nhận
+        // eligible tiêu hao được.
+        let space_b = SpaceId::new();
+        let issued_b = issue_in(space_b);
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&f, 0),
+                    assertion_for(
+                        space_b,
+                        issued_b.invite_id(),
+                        f.owner,
+                        JoinAttemptId::new(),
+                        limit,
+                        invitable(),
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        let outcome_b = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(space_b, issued_b.invite_id(), &r, JoinAttemptId::new()),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome_b.outcome(), ConsumeOutcome::Consumed);
+
+        // Chạm trần + recipient lệch scope: Invalid không chạm
+        // store, sau đó đúng recipient tiêu hao được.
+        let space_c = SpaceId::new();
+        let issued_c = issue_in(space_c);
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion_for(
+                        space_c,
+                        issued_c.invite_id(),
+                        AccountId::new(),
+                        JoinAttemptId::new(),
+                        limit,
+                        invitable(),
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        let outcome_c = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(space_c, issued_c.invite_id(), &r, JoinAttemptId::new()),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome_c.outcome(), ConsumeOutcome::Consumed);
+
+        // Chạm trần + phiên chết: Invalid, sau đó phiên sống
+        // tiêu hao được.
+        let space_d = SpaceId::new();
+        let issued_d = issue_in(space_d);
+        let dead = recipient(&store);
+        store.revoke_session(dead.owner, dead.session).unwrap();
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&dead, 0),
+                    assertion_for(
+                        space_d,
+                        issued_d.invite_id(),
+                        dead.owner,
+                        JoinAttemptId::new(),
+                        limit,
+                        invitable(),
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        let outcome_d = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(space_d, issued_d.invite_id(), &r, JoinAttemptId::new()),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome_d.outcome(), ConsumeOutcome::Consumed);
+
+        // Chạm trần + hết hạn: Invalid, fence giữ nguyên.
+        let space_e = SpaceId::new();
+        let issued_e = issue_in(space_e);
+        let expiry = 100 + INVITE_TTL_SECS;
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, expiry - 10),
+                    assertion_for(
+                        space_e,
+                        issued_e.invite_id(),
+                        r.owner,
+                        JoinAttemptId::new(),
+                        limit,
+                        invitable(),
+                    ),
+                    at(expiry),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(
+                    &scope_at(&f, expiry - 10),
+                    bundle_for(space_e, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                    at(expiry),
+                )
+                .unwrap(),
+            1
+        );
+
+        // Lời mời chính vẫn còn: eligible/context mời được tiêu
+        // hao được sau lần chạm trần + context đầy ở trên.
+        let outcome = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued.invite_id(), &r, JoinAttemptId::new()),
+                at(400),
+            )
+            .unwrap();
+        assert_eq!(outcome.generation(), 2);
+        assert_eq!(outcome.outcome(), ConsumeOutcome::Consumed);
+    }
+
+    #[test]
+    fn retry_same_attempt_after_expiry_context_full_and_limit_fence_held() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        let r = recipient(&store);
+        let attempt = JoinAttemptId::new();
+        let outcome = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued.invite_id(), &r, attempt),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome.generation(), 2);
+        assert_eq!(outcome.outcome(), ConsumeOutcome::Consumed);
+        let retry_outcome = ConsumeOutcome::Retry {
+            outcome: JoinOutcome::Pending,
+        };
+
+        // Retry cùng attempt khi context đã đầy.
+        let retry = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion_for(
+                    f.space,
+                    issued.invite_id(),
+                    r.owner,
+                    attempt,
+                    JoinEligibility::Eligible,
+                    full_context(),
+                ),
+                at(400),
+            )
+            .unwrap();
+        assert_eq!(retry.generation(), 2);
+        assert_eq!(retry.outcome(), retry_outcome);
+
+        // Retry cùng attempt khi chạm trần eligibility.
+        let retry = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion_for(
+                    f.space,
+                    issued.invite_id(),
+                    r.owner,
+                    attempt,
+                    JoinEligibility::JoinLimitReached,
+                    invitable(),
+                ),
+                at(400),
+            )
+            .unwrap();
+        assert_eq!(retry.generation(), 2);
+        assert_eq!(retry.outcome(), retry_outcome);
+
+        // Retry cùng attempt sau hạn lời mời.
+        let expiry = 100 + INVITE_TTL_SECS;
+        let retry = endpoint
+            .consume_invite(
+                &scope_at(&r, expiry - 10),
+                assertion(f.space, issued.invite_id(), &r, attempt),
+                at(expiry),
+            )
+            .unwrap();
+        assert_eq!(retry.generation(), 2);
+        assert_eq!(retry.outcome(), retry_outcome);
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, expiry - 10), bundle(&f), at(expiry))
+                .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn consume_generic_owner_context_expired_empty_and_wrong_space() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let r = recipient(&store);
+        let issue_in = |space: SpaceId| {
+            insert_slot(&store, &f, space);
+            endpoint
+                .issue_invite(
+                    &scope_at(&f, 0),
+                    bundle_for(space, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                    0,
+                    at(100),
+                )
+                .unwrap()
+        };
+
+        // Ô rỗng: exact-id bất kỳ đều lệch generic, không
+        // poison — phát hành + tiêu hao đúng sau đó vẫn được.
+        let empty = SpaceId::new();
+        insert_slot(&store, &f, empty);
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion(empty, InviteId::new(), &r, JoinAttemptId::new()),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(
+                    &scope_at(&f, 0),
+                    bundle_for(empty, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                    at(300),
+                )
+                .unwrap(),
+            0
+        );
+        let issued_empty = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(empty, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                0,
+                at(300),
+            )
+            .unwrap();
+        let outcome_empty = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(empty, issued_empty.invite_id(), &r, JoinAttemptId::new()),
+                at(400),
+            )
+            .unwrap();
+        assert_eq!(outcome_empty.outcome(), ConsumeOutcome::Consumed);
+
+        // Sai space: invite của ô A trình vào ô B generic, cả
+        // hai lời mời còn nguyên.
+        let space_a = SpaceId::new();
+        let issued_a = issue_in(space_a);
+        let space_b = SpaceId::new();
+        let issued_b = issue_in(space_b);
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion(space_b, issued_a.invite_id(), &r, JoinAttemptId::new()),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        for (space, issued) in [(space_a, &issued_a), (space_b, &issued_b)] {
+            let outcome = endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion(space, issued.invite_id(), &r, JoinAttemptId::new()),
+                    at(300),
+                )
+                .unwrap();
+            assert_eq!(outcome.outcome(), ConsumeOutcome::Consumed);
+        }
+
+        // Chủ tự join: generic, người nhận thật còn tiêu hao
+        // được.
+        let space_c = SpaceId::new();
+        let issued_c = issue_in(space_c);
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&f, 0),
+                    assertion_for(
+                        space_c,
+                        issued_c.invite_id(),
+                        f.owner,
+                        JoinAttemptId::new(),
+                        JoinEligibility::Eligible,
+                        invitable(),
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        let outcome_c = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(space_c, issued_c.invite_id(), &r, JoinAttemptId::new()),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome_c.outcome(), ConsumeOutcome::Consumed);
+
+        // Context đầy: generic, cùng attempt với context mời
+        // được sau đó tiêu hao được.
+        let space_d = SpaceId::new();
+        let issued_d = issue_in(space_d);
+        let attempt_d = JoinAttemptId::new();
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion_for(
+                        space_d,
+                        issued_d.invite_id(),
+                        r.owner,
+                        attempt_d,
+                        JoinEligibility::Eligible,
+                        full_context(),
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        let outcome_d = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(space_d, issued_d.invite_id(), &r, attempt_d),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome_d.generation(), 2);
+        assert_eq!(outcome_d.outcome(), ConsumeOutcome::Consumed);
+
+        // Hết hạn: generic, fence giữ nguyên.
+        let space_e = SpaceId::new();
+        let issued_e = issue_in(space_e);
+        let expiry = 100 + INVITE_TTL_SECS;
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, expiry - 10),
+                    assertion(space_e, issued_e.invite_id(), &r, JoinAttemptId::new()),
+                    at(expiry),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(
+                    &scope_at(&f, expiry - 10),
+                    bundle_for(space_e, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                    at(expiry),
+                )
+                .unwrap(),
+            1
         );
     }
 }
