@@ -39,10 +39,11 @@
 //!   định danh — sẽ thành trần toàn cục tự DoS).
 //! - Một [`OtpChallengeRateLimiter::admit_challenge_issue`] =
 //!   ba khóa + `server_now` (giờ server, không giờ client), một
-//!   `Mutex` duy nhất cho cả ba trục: prune → kiểm cả ba → ghi
-//!   cả ba hoặc không trục nào. Không closure/gọi ngoài trong
-//!   khóa. Poison là fail-closed lỗi generic. Chỉ admission
-//!   được cấp mới ghi mốc; bị chối không ghi (không kéo dài cửa
+//!   `Mutex` duy nhất cho cả ba trục: prune chỉ ba khóa được
+//!   chạm → kiểm cả ba → ghi cả ba hoặc không trục nào. Không
+//!   closure/gọi ngoài trong khóa. Poison là fail-closed lỗi
+//!   generic. Chỉ admission được cấp mới ghi mốc; bị chối
+//!   không ghi (không kéo dài cửa
 //!   sổ). Admission tiêu hao ngay khi cấp kể cả phát hành/gửi
 //!   mail phía sau thất bại — không API hoàn/reset, thành công
 //!   OTP cũng không reset bộ đếm. Đồng hồ lùi: mốc tương lai
@@ -59,14 +60,42 @@
 //! - Bounded: mỗi khóa tối đa trần trục mốc; trần số khóa mỗi
 //!   trục do server cấu hình tường minh qua
 //!   [`OtpChallengeRateLimiterLimits`] (chối 0, không
-//!   `Default`). Mỗi gọi prune mốc hết cửa sổ và khóa rỗng cả
-//!   ba trục. Đầy trần số khóa sau prune là chối generic
-//!   fail-closed, **không evict** (evict là reset quota của kẻ
-//!   tấn công); đánh đổi trung thực: xoay khóa ồ ạt lấp trần
-//!   sẽ chối cả người thật tới khi mốc cũ hết cửa sổ — giảm
-//!   thiểu bằng trần khóa đủ lớn + persistence/chia sẻ đa tiến
-//!   trình là residual G1, fake này một tiến trình, restart
-//!   mất bộ đếm.
+//!   `Default`). Hot path chỉ prune mốc hết cửa sổ của đúng ba
+//!   khóa được chạm (mỗi khóa tối đa trần trục mốc) — call khóa
+//!   lạ ở mốc tương lai không xóa quota khóa khác khi đồng hồ
+//!   quay lui (ngoại lệ duy nhất: lần quét toàn trục lúc đầy
+//!   dưới đây thu hồi khóa hết hạn theo cutoff của chính lần
+//!   quét đó, đánh đổi bounded không tránh được), và chi phí
+//!   dưới `Mutex` không tuyến tính theo số khóa đang lưu. Khóa
+//!   hết hạn chưa được chạm vẫn chiếm chỗ trong trần (chỉ tốn
+//!   bộ nhớ bounded, không đổi kết quả
+//!   admission) cho tới khi trục đầy trần số khóa **và** call
+//!   cần khóa mới trên trục đó: chỉ lúc ấy mới quét toàn trục
+//!   đó để thu hồi khóa hết hạn. Mỗi trục giữ watermark cutoff
+//!   của lần quét gần nhất; call chối lặp ở cùng cutoff (hay
+//!   cutoff thấp hơn) không quét lại, chỉ cutoff cao hơn mới
+//!   quét tiếp — ngoại lệ duy nhất là khóa mới ghi mốc
+//!   `<= watermark` khi đồng hồ lùi sẽ hủy watermark trục đó
+//!   để lần đầy trần sau quét lại đúng ngữ nghĩa. Đầy trần số
+//!   khóa sau quét là chối generic fail-closed, **không
+//!   evict** (evict là reset quota của kẻ tấn công); đánh đổi
+//!   trung thực: xoay khóa ồ ạt lấp trần sẽ chối cả người thật
+//!   tới khi mốc cũ hết cửa sổ — giảm thiểu bằng trần khóa đủ
+//!   lớn + persistence/chia sẻ đa tiến trình là residual G1,
+//!   fake này một tiến trình, restart mất bộ đếm.
+//! - Residual CPU/sizing: hot path O(trần trục) mốc mỗi trục
+//!   cộng hash, độc lập trần số khóa. Quét toàn trục tốn
+//!   O(trần số khóa × trần trục) dưới `Mutex` nhưng chỉ khi
+//!   trục đầy và tối đa một lần cho mỗi cutoff tăng dần trên
+//!   trục đó; với giờ server thật (không phải giờ client) cutoff
+//!   tăng theo giây nên trần thực tế khoảng một lần quét/giây/
+//!   trục khi đầy — kẻ tấn công không ép quét nhanh hơn đồng hồ
+//!   server. Server phải chọn trần số khóa cân bằng bộ nhớ
+//!   (mỗi khóa: digest 32 byte + tối đa trần trục mốc + overhead
+//!   hash map) với thời gian giữ `Mutex` của một lần quét và
+//!   nguy cơ chối người thật khi trần bị lấp; trần quá lớn đổi
+//!   lấy quét dài lúc đầy, trần quá nhỏ đổi lấy chối fail-closed
+//!   sớm. Đo/sizing trên tải thật và persistence là residual G1.
 //!
 //! ```compile_fail
 //! use duovault_app::otp_challenge_rate_limiter::{
@@ -276,14 +305,28 @@ impl fmt::Debug for OtpChallengeRateLimiterLimits {
     }
 }
 
-/// Mốc phát hành đã cấp admission theo khóa digest, từng trục.
-/// Mỗi `Vec` tối đa trần trục phần tử, không khóa rỗng tồn tại
-/// sau mỗi lần gọi (prune).
+/// Một trục: mốc phát hành đã cấp admission theo khóa digest,
+/// mỗi `Vec` tối đa trần trục phần tử, không khóa rỗng tồn tại.
+/// Khóa hết hạn chưa được chạm có thể còn nằm trong map (chiếm
+/// trần số khóa) tới lần quét toàn trục lúc đầy.
+#[derive(Default)]
+struct Axis {
+    stamps_by_key: HashMap<[u8; 32], Vec<i64>>,
+    /// Watermark cutoff lần quét toàn trục gần nhất: khẳng định
+    /// không khóa nào trong map hết hạn toàn bộ ở cutoff này
+    /// (mọi khóa còn ít nhất một mốc `> watermark`), nên call
+    /// đầy trần ở cutoff `<= watermark` chối ngay không quét
+    /// lại. Khóa mới ghi mốc `<= watermark` (đồng hồ lùi) hủy
+    /// khẳng định này — xem [`record_stamp`].
+    swept_cutoff: Option<i64>,
+}
+
+/// Ba trục dưới một `Mutex` nguyên tử.
 #[derive(Default)]
 struct Inner {
-    email: HashMap<[u8; 32], Vec<i64>>,
-    device: HashMap<[u8; 32], Vec<i64>>,
-    ip: HashMap<[u8; 32], Vec<i64>>,
+    email: Axis,
+    device: Axis,
+    ip: Axis,
 }
 
 /// Rate-limiter phát hành challenge OTP fake ba trục, một
@@ -299,25 +342,81 @@ impl fmt::Debug for OtpChallengeRateLimiter {
     }
 }
 
-/// Prune mốc `<= cutoff` và khóa rỗng của một trục.
-fn prune_axis(axis: &mut HashMap<[u8; 32], Vec<i64>>, cutoff: i64) {
-    axis.retain(|_, stamps| {
+/// Hot path: prune mốc `<= cutoff` của đúng khóa được chạm,
+/// xóa khóa nếu rỗng. Không chạm khóa khác của trục.
+fn prune_touched(axis: &mut Axis, key: &[u8; 32], cutoff: i64) {
+    if let Some(stamps) = axis.stamps_by_key.get_mut(key) {
+        stamps.retain(|&stamp| stamp > cutoff);
+        if stamps.is_empty() {
+            axis.stamps_by_key.remove(key);
+        }
+    }
+}
+
+/// Quét toàn trục thu hồi khóa hết hạn ở `cutoff` và đặt
+/// watermark. Chỉ gọi khi trục đầy trần số khóa, call cần khóa
+/// mới và `cutoff` vượt watermark hiện tại.
+fn sweep_axis(axis: &mut Axis, cutoff: i64) {
+    axis.stamps_by_key.retain(|_, stamps| {
         stamps.retain(|&stamp| stamp > cutoff);
         !stamps.is_empty()
     });
+    axis.swept_cutoff = Some(cutoff);
 }
 
-/// Trục còn chỗ cho `key` không: dưới trần mốc trong cửa sổ và
-/// (khóa đã có hoặc còn trần số khóa). Chỉ đọc, không ghi.
-fn axis_has_room(
-    axis: &HashMap<[u8; 32], Vec<i64>>,
+/// Tình trạng một trục sau prune khóa được chạm.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AxisRoom {
+    /// Còn chỗ ghi mốc ngay.
+    Room,
+    /// Chối chắc chắn: khóa đã chạm trần mốc, hoặc đầy trần số
+    /// khóa mà watermark cho biết quét ở cutoff này không thu
+    /// hồi được gì.
+    Denied,
+    /// Đầy trần số khóa với khóa mới và cutoff vượt watermark:
+    /// phải quét toàn trục rồi kiểm lại.
+    NeedsSweep,
+}
+
+/// Phân loại trục cho `key` sau [`prune_touched`]. Chỉ đọc.
+fn axis_room(
+    axis: &Axis,
     key: &[u8; 32],
     axis_cap: usize,
     max_keys: usize,
-) -> bool {
-    match axis.get(key) {
-        Some(stamps) => stamps.len() < axis_cap,
-        None => axis.len() < max_keys,
+    cutoff: i64,
+) -> AxisRoom {
+    match axis.stamps_by_key.get(key) {
+        Some(stamps) => {
+            if stamps.len() < axis_cap {
+                AxisRoom::Room
+            } else {
+                AxisRoom::Denied
+            }
+        }
+        None if axis.stamps_by_key.len() < max_keys => AxisRoom::Room,
+        None => match axis.swept_cutoff {
+            Some(watermark) if cutoff <= watermark => AxisRoom::Denied,
+            _ => AxisRoom::NeedsSweep,
+        },
+    }
+}
+
+/// Ghi mốc `now` cho `key` trên trục đã chắc chắn còn chỗ.
+/// Khóa mới với mốc `<= watermark` (chỉ xảy ra khi đồng hồ lùi
+/// qua lần quét gần nhất) là khóa hết hạn toàn bộ ở watermark,
+/// hủy khẳng định watermark để lần đầy trần sau quét lại; mốc
+/// khóa đã có không hủy được vì khóa đó còn mốc `> watermark`.
+fn record_stamp(axis: &mut Axis, key: [u8; 32], now: i64) {
+    use std::collections::hash_map::Entry;
+    match axis.stamps_by_key.entry(key) {
+        Entry::Occupied(mut entry) => entry.get_mut().push(now),
+        Entry::Vacant(entry) => {
+            if axis.swept_cutoff.is_some_and(|watermark| now <= watermark) {
+                axis.swept_cutoff = None;
+            }
+            entry.insert(vec![now]);
+        }
     }
 }
 
@@ -333,7 +432,9 @@ impl OtpChallengeRateLimiter {
     }
 
     /// Xin admission phát hành một challenge OTP: nguyên tử
-    /// prune → kiểm cả ba trục → ghi mốc cả ba hoặc không trục
+    /// prune ba khóa được chạm → kiểm cả ba trục (quét toàn
+    /// trục chỉ khi trục đó đầy trần số khóa và cần khóa mới,
+    /// theo watermark cutoff) → ghi mốc cả ba hoặc không trục
     /// nào. `Ok` nghĩa là admission đã cấp **và đã ghi mốc**
     /// (tiêu hao kể cả phát hành phía sau thất bại; không hoàn,
     /// không reset khi OTP thành công, không idempotent — cấm
@@ -358,28 +459,77 @@ impl OtpChallengeRateLimiter {
             .checked_sub(OTP_ISSUE_WINDOW_SECS)
             .ok_or(OtpChallengeRateLimitError)?;
         let mut inner = self.inner.lock().map_err(|_| OtpChallengeRateLimitError)?;
-        prune_axis(&mut inner.email, cutoff);
-        prune_axis(&mut inner.device, cutoff);
-        prune_axis(&mut inner.ip, cutoff);
-        // Kiểm cả ba trước khi ghi bất kỳ trục nào: chối là
-        // không trục nào bị ghi.
-        if !axis_has_room(
+        // Hot path: chỉ prune đúng ba khóa được chạm, không
+        // quét toàn trục, không xóa quota khóa khác.
+        prune_touched(&mut inner.email, &email.0, cutoff);
+        prune_touched(&mut inner.device, &device.0, cutoff);
+        prune_touched(&mut inner.ip, &ip.0, cutoff);
+        let email_room = axis_room(
             &inner.email,
             &email.0,
             EMAIL_AXIS_CAP,
             self.limits.max_email_keys,
-        ) || !axis_has_room(
+            cutoff,
+        );
+        let device_room = axis_room(
             &inner.device,
             &device.0,
             DEVICE_AXIS_CAP,
             self.limits.max_device_keys,
-        ) || !axis_has_room(&inner.ip, &ip.0, IP_AXIS_CAP, self.limits.max_ip_keys)
+            cutoff,
+        );
+        let ip_room = axis_room(
+            &inner.ip,
+            &ip.0,
+            IP_AXIS_CAP,
+            self.limits.max_ip_keys,
+            cutoff,
+        );
+        // Chối chắc chắn ở bất kỳ trục nào thì chối ngay, không
+        // quét trục nào khác một cách thừa.
+        if [email_room, device_room, ip_room].contains(&AxisRoom::Denied) {
+            return Err(OtpChallengeRateLimitError);
+        }
+        // Chỉ trục đầy trần số khóa cần khóa mới mới quét toàn
+        // trục; watermark chặn quét lại ở cùng cutoff.
+        if email_room == AxisRoom::NeedsSweep {
+            sweep_axis(&mut inner.email, cutoff);
+        }
+        if device_room == AxisRoom::NeedsSweep {
+            sweep_axis(&mut inner.device, cutoff);
+        }
+        if ip_room == AxisRoom::NeedsSweep {
+            sweep_axis(&mut inner.ip, cutoff);
+        }
+        // Kiểm cả ba trước khi ghi bất kỳ trục nào: chối là
+        // không trục nào bị ghi.
+        if axis_room(
+            &inner.email,
+            &email.0,
+            EMAIL_AXIS_CAP,
+            self.limits.max_email_keys,
+            cutoff,
+        ) != AxisRoom::Room
+            || axis_room(
+                &inner.device,
+                &device.0,
+                DEVICE_AXIS_CAP,
+                self.limits.max_device_keys,
+                cutoff,
+            ) != AxisRoom::Room
+            || axis_room(
+                &inner.ip,
+                &ip.0,
+                IP_AXIS_CAP,
+                self.limits.max_ip_keys,
+                cutoff,
+            ) != AxisRoom::Room
         {
             return Err(OtpChallengeRateLimitError);
         }
-        inner.email.entry(email.0).or_default().push(now);
-        inner.device.entry(device.0).or_default().push(now);
-        inner.ip.entry(ip.0).or_default().push(now);
+        record_stamp(&mut inner.email, email.0, now);
+        record_stamp(&mut inner.device, device.0, now);
+        record_stamp(&mut inner.ip, ip.0, now);
         Ok(())
     }
 }
@@ -577,6 +727,130 @@ mod tests {
     }
 
     #[test]
+    fn future_strange_call_does_not_erase_other_keys_quota() {
+        let limiter = big_limiter();
+        // Nạn nhân: email/thiết bị/IP 1 cùng đầy 5 mốc tại T0
+        // (IP trần 20 nên mới dùng 5/20).
+        for _ in 0..5 {
+            admit(&limiter, 1, 1, 1, T0).unwrap();
+        }
+        // Call khóa lạ hoàn toàn ở tương lai xa: hot path chỉ
+        // prune ba khóa 999 được chạm, không quét toàn trục nên
+        // không xóa mốc T0 của khóa 1 trên bất kỳ trục nào.
+        admit(&limiter, 999, 999, 999, T0 + 7200).unwrap();
+        // Đồng hồ quay lui về T0: quota nạn nhân còn nguyên —
+        // email và thiết bị vẫn đầy 5, chối generic.
+        assert_generic(admit(&limiter, 1, 100, 100, T0).unwrap_err());
+        assert_generic(admit(&limiter, 100, 1, 100, T0).unwrap_err());
+        // IP 1 còn đúng 15 chỗ (5 cũ + 15 = 20), lần 21 chối:
+        // mốc cũ không hề bị call tương lai xóa.
+        for i in 0..15 {
+            admit(&limiter, 200 + i, 300 + i, 1, T0).unwrap();
+        }
+        assert_generic(admit(&limiter, 220, 320, 1, T0).unwrap_err());
+        // Mốc tương lai của chính khóa 999 vẫn đếm khi đồng hồ
+        // lùi: thêm đúng 4 nữa là đầy email 999.
+        for i in 0..4 {
+            admit(&limiter, 999, 400 + i, 500 + i, T0).unwrap();
+        }
+        assert_generic(admit(&limiter, 999, 410, 510, T0).unwrap_err());
+    }
+
+    #[test]
+    fn expired_untouched_key_occupies_cap_until_full_sweep() {
+        // Trần 2 khóa email; thiết bị/IP rộng để cô lập.
+        let limiter = limiter(2, 1024, 1024);
+        for i in 0..5 {
+            admit(&limiter, 1, 100 + i, 200 + i, T0).unwrap();
+        }
+        admit(&limiter, 2, 110, 210, T0).unwrap();
+        // T0+3600 chạm khóa email 2 đã có: prune/ghi đúng khóa
+        // đó, trục đầy nhưng không cần khóa mới nên không quét
+        // toàn trục — email 1 hết hạn vẫn nằm nguyên chiếm trần.
+        admit(&limiter, 2, 111, 211, T0 + 3600).unwrap();
+        {
+            let inner = limiter.inner.lock().unwrap();
+            assert_eq!(inner.email.stamps_by_key.len(), 2);
+            assert_eq!(inner.email.stamps_by_key[&digest(1)].len(), 5);
+            assert_eq!(inner.email.swept_cutoff, None);
+        }
+        // Chứng minh hành vi không quét sớm: đồng hồ lùi về
+        // T0+100, email 1 vẫn đầy 5 mốc nên chối; nếu call trên
+        // đã quét toàn trục, email 1 đã bị xóa và call này qua.
+        assert_generic(admit(&limiter, 1, 112, 212, T0 + 100).unwrap_err());
+        // Khóa email mới lúc trục đầy mới kích hoạt quét toàn
+        // trục: email 1 hết hạn bị thu hồi, email 3 vào được.
+        admit(&limiter, 3, 113, 213, T0 + 3600).unwrap();
+        // Đầy lại (email 2, 3 còn hạn): khóa mới nữa chối.
+        assert_generic(admit(&limiter, 4, 114, 214, T0 + 3600).unwrap_err());
+    }
+
+    #[test]
+    fn watermark_blocks_resweep_at_same_or_lower_cutoff() {
+        // Trần 2 khóa email đầy mốc còn hạn tại lần quét.
+        let limiter = limiter(2, 1024, 1024);
+        admit(&limiter, 1, 100, 200, T0 + 100).unwrap();
+        admit(&limiter, 2, 101, 201, T0 + 100).unwrap();
+        // T0+3600 (cutoff T0): khóa mới + đầy trần → quét toàn
+        // trục một lần, không thu hồi được gì, chối, watermark
+        // = T0.
+        assert_generic(admit(&limiter, 3, 102, 202, T0 + 3600).unwrap_err());
+        {
+            let inner = limiter.inner.lock().unwrap();
+            assert_eq!(inner.email.swept_cutoff, Some(T0));
+        }
+        // Đầu dò white-box: cấy thẳng một khóa đã hết hạn ở
+        // cutoff T0 vào map (bỏ qua record_stamp nên watermark
+        // không bị hủy). Call chối lặp cùng cutoff — và cả
+        // cutoff thấp hơn khi đồng hồ lùi — không được quét
+        // lại: khóa cấy vẫn nguyên, call vẫn chối.
+        limiter
+            .inner
+            .lock()
+            .unwrap()
+            .email
+            .stamps_by_key
+            .insert(digest(9), vec![T0]);
+        assert_generic(admit(&limiter, 3, 103, 203, T0 + 3600).unwrap_err());
+        assert_generic(admit(&limiter, 3, 104, 204, T0 + 3500).unwrap_err());
+        {
+            let inner = limiter.inner.lock().unwrap();
+            assert!(inner.email.stamps_by_key.contains_key(&digest(9)));
+            assert_eq!(inner.email.swept_cutoff, Some(T0));
+        }
+        // Cutoff cao hơn watermark mới quét tiếp: T0+3701
+        // (cutoff T0+101) thu hồi cả ba khóa cũ, email 3 qua.
+        admit(&limiter, 3, 105, 205, T0 + 3701).unwrap();
+        let inner = limiter.inner.lock().unwrap();
+        assert_eq!(inner.email.swept_cutoff, Some(T0 + 101));
+        assert!(!inner.email.stamps_by_key.contains_key(&digest(9)));
+    }
+
+    #[test]
+    fn clock_backwards_new_key_invalidates_watermark() {
+        // Trần 3 khóa email.
+        let limiter = limiter(3, 1024, 1024);
+        admit(&limiter, 1, 100, 200, T0 + 100).unwrap();
+        admit(&limiter, 2, 101, 201, T0).unwrap();
+        admit(&limiter, 3, 102, 202, T0).unwrap();
+        // T0+3600 (cutoff T0): đầy trần + khóa mới → quét thu
+        // hồi email 2, 3, ghi email 4; còn 2/3 khóa, watermark
+        // = T0.
+        admit(&limiter, 4, 103, 203, T0 + 3600).unwrap();
+        assert_eq!(limiter.inner.lock().unwrap().email.swept_cutoff, Some(T0));
+        // Đồng hồ lùi sâu: khóa email 5 mới ghi mốc T0-100
+        // (<= watermark) lấp đầy trần 3/3 và hủy watermark, vì
+        // khóa này hết hạn toàn bộ ở cutoff T0.
+        admit(&limiter, 5, 104, 204, T0 - 100).unwrap();
+        assert_eq!(limiter.inner.lock().unwrap().email.swept_cutoff, None);
+        // Quay lại đúng cutoff T0: phải quét lại (không bị
+        // watermark cũ chặn) thu hồi email 5, email 6 qua —
+        // ngữ nghĩa trần giữ nguyên như quét toàn cục.
+        admit(&limiter, 6, 105, 205, T0 + 3600).unwrap();
+        assert_generic(admit(&limiter, 7, 106, 206, T0 + 3600).unwrap_err());
+    }
+
+    #[test]
     fn i64_extremes_checked_no_panic() {
         let limiter = big_limiter();
         // cutoff tràn ở đáy i64: generic, không ghi gì.
@@ -712,10 +986,32 @@ mod tests {
             let _ = admit(&limiter, i % 4, i % 4, i % 4, T0);
         }
         let inner = limiter.inner.lock().unwrap();
-        assert!(inner.email.len() <= 4 && inner.device.len() <= 4 && inner.ip.len() <= 4);
-        assert!(inner.email.values().all(|stamps| stamps.len() <= 5));
-        assert!(inner.device.values().all(|stamps| stamps.len() <= 5));
-        assert!(inner.ip.values().all(|stamps| stamps.len() <= 20));
+        assert!(
+            inner.email.stamps_by_key.len() <= 4
+                && inner.device.stamps_by_key.len() <= 4
+                && inner.ip.stamps_by_key.len() <= 4
+        );
+        assert!(
+            inner
+                .email
+                .stamps_by_key
+                .values()
+                .all(|stamps| stamps.len() <= 5)
+        );
+        assert!(
+            inner
+                .device
+                .stamps_by_key
+                .values()
+                .all(|stamps| stamps.len() <= 5)
+        );
+        assert!(
+            inner
+                .ip
+                .stamps_by_key
+                .values()
+                .all(|stamps| stamps.len() <= 20)
+        );
     }
 
     #[test]
