@@ -305,11 +305,18 @@ impl fmt::Debug for OtpChallengeIssueEndpoint<'_> {
     }
 }
 
-fn rejected_empty() -> OtpChallengeIssueOutcome {
+/// Điểm dựng duy nhất của nhánh `Rejected`: mọi từ chối
+/// (lệch bundle, limiter chặn, unknown, domain) đều qua đây
+/// nên lỗi generic không thể lệch giữa các nhánh.
+fn rejected(effects: Vec<OtpDefenceEffect>) -> OtpChallengeIssueOutcome {
     OtpChallengeIssueOutcome::Rejected {
         error: OtpChallengeIssueEndpointError,
-        effects: Vec::new(),
+        effects,
     }
+}
+
+fn rejected_empty() -> OtpChallengeIssueOutcome {
+    rejected(Vec::new())
 }
 
 impl<'a> OtpChallengeIssueEndpoint<'a> {
@@ -396,10 +403,7 @@ impl<'a> OtpChallengeIssueEndpoint<'a> {
             },
             // Mọi variant lỗi domain bị bỏ tại biên: chỉ lỗi
             // generic duy nhất + hiệu ứng quan sát giữ nguyên.
-            OtpIssueOutcome::Rejected { effects, .. } => OtpChallengeIssueOutcome::Rejected {
-                error: OtpChallengeIssueEndpointError,
-                effects,
-            },
+            OtpIssueOutcome::Rejected { effects, .. } => rejected(effects),
         }
     }
 }
