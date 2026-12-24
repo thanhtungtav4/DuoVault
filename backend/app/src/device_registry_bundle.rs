@@ -15,8 +15,10 @@
 //!   head+entries+refs, không ghép snapshot hai lần đọc): slot 10
 //!   trục `NULL` đúng khi refs rỗng (lệch hai chiều là reject, không
 //!   tự suy/sửa); refs có thì `t` là `begun_at` của ref
-//!   `resulting_generation` nhỏ nhất và `E_L` bằng số mục đăng ký
-//!   trước `t` trừ genesis; `E_L = 0` dùng `rehydrate` thường,
+//!   `resulting_generation` nhỏ nhất và
+//!   `E_L = max(0, số mục đăng ký trước `t` trừ genesis)`
+//!   (begin cùng giây genesis: không mục nào trước `t` nên
+//!   `E_L = 0`); `E_L = 0` dùng `rehydrate` thường,
 //!   `E_L >= 1` trình [`LegacyPendingProvenance`] suy exact từ
 //!   bundle. Lịch sử begin trình domain là exact các `begun_at`
 //!   trong `(slot.created_at - 86_400, slot.created_at]`, không cắt
@@ -2582,9 +2584,11 @@ fn derive_registry(
                 .iter()
                 .filter(|entry| entry.enrolled_at < first.begun_at)
                 .count();
-            let legacy = before
-                .checked_sub(1)
-                .ok_or(DeviceRegistryBundleError::InvalidBundle)?;
+            // Begin cùng giây genesis: `before = 0` (mục genesis
+            // đăng ký đúng `t`, không trước `t`) cho `E_L = 0`,
+            // không phải bundle hỏng; thiết bị thừa cùng mốc vẫn
+            // bị accounting domain/trục thao tác cuối chối.
+            let legacy = before.saturating_sub(1);
             (
                 Some(first.begun_at),
                 u64::try_from(legacy).map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
@@ -3353,13 +3357,26 @@ mod tests {
         candidate: DeviceId,
         now_offset: i64,
     ) -> VerifiedPendingDeviceRequestAssertion {
+        assertion_observed(f, pending_id, candidate, now_offset - 10, now_offset + 100)
+    }
+
+    /// Như [`assertion`] nhưng mốc quan sát tường minh: begin
+    /// cùng giây genesis đòi `observed_at >= last_event_at` nên
+    /// cửa sổ phải bắt đầu đúng at(0), không lùi 10 giây.
+    fn assertion_observed(
+        f: &Fx,
+        pending_id: PendingDeviceEnrollmentId,
+        candidate: DeviceId,
+        observed_offset: i64,
+        valid_until_offset: i64,
+    ) -> VerifiedPendingDeviceRequestAssertion {
         VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
             f.account,
             pending_id,
             candidate,
             binding(),
-            at(now_offset - 10),
-            at(now_offset + 100),
+            at(observed_offset),
+            at(valid_until_offset),
             fixture_session_id(f.account, candidate).session_binding(),
         )
     }
@@ -3738,6 +3755,199 @@ mod tests {
         assert_eq!(
             store
                 .load_registry(f.account, &expected(&f, 2), at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+    }
+
+    #[test]
+    fn genesis_and_first_begin_same_second_loads_gen2() {
+        // Genesis tại at(0) rồi begin ngay cùng giây: mục genesis
+        // đăng ký đúng t (không trước t) nên E_L = max(0, 0 - 1)
+        // = 0, derivation bundle mới trong begin và load lại đều
+        // xanh, không provenance legacy.
+        let f = fx();
+        let store = new_store();
+        assert_eq!(genesis_ok(&store, &f).generation(), 1);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        let outcome = store
+            .begin_pending_device(
+                f.account,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                1,
+                &snapshot(&f),
+                assertion_observed(&f, pending_id, f.secondary, 0, 100),
+                policy(),
+                at(0),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            PendingDeviceOutcome::PendingCreated { .. }
+        ));
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            2
+        );
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 2), at(0))
+            .unwrap();
+        assert_eq!(aggregate.legacy_pending_provenance(), None);
+        assert_eq!(aggregate.pending_begin_history(), &[at(0)]);
+        assert_eq!(aggregate.last_event_at(), at(0));
+        assert_eq!(aggregate.devices().len(), 1);
+        assert_eq!(
+            aggregate
+                .pending_device()
+                .map(|slot| slot.candidate_device_id),
+            Some(f.secondary)
+        );
+    }
+
+    #[test]
+    fn begin_and_enroll_same_second_as_genesis_derives() {
+        // Genesis + begin + enroll trọn trong cùng giây at(0):
+        // cả hai mục đăng ký đúng t nên E_L = 0, last-op enroll đủ
+        // trục thường (không hạ LegacyEnroll), load lại xanh.
+        let f = fx();
+        let store = new_store();
+        assert_eq!(genesis_ok(&store, &f).generation(), 1);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        let outcome = store
+            .begin_pending_device(
+                f.account,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                1,
+                &snapshot(&f),
+                assertion_observed(&f, pending_id, f.secondary, 0, 100),
+                policy(),
+                at(0),
+            )
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            PendingDeviceOutcome::PendingCreated { .. }
+        ));
+        let operation = DeviceOperationId::new();
+        let outcome = store
+            .enroll_device(
+                f.account,
+                f.primary,
+                test_session(&store, f.account, f.primary),
+                2,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                trusted_evidence_observed(&f, operation, f.secondary, pending_id, 0, 0),
+                policy(),
+                at(0),
+                Some(expected_grant_binding()),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(0))
+            .unwrap();
+        assert_eq!(aggregate.legacy_pending_provenance(), None);
+        assert_eq!(aggregate.pending_begin_history(), &[at(0)]);
+        assert_eq!(aggregate.last_event_at(), at(0));
+        assert_eq!(aggregate.devices().len(), 2);
+        assert!(
+            aggregate
+                .devices()
+                .iter()
+                .all(|entry| entry.enrolled_at == at(0))
+        );
+    }
+
+    #[test]
+    fn forged_extra_device_at_created_at_without_accounting_rejected() {
+        // Âm tính: t == created_at và thiết bị thừa đăng ký đúng
+        // created_at không được E_L saturating hợp thức hoá.
+        // (a) Không last-op accounting nào cho thiết bị thừa:
+        // accounting domain chối InvalidRecord.
+        let f = fx();
+        let store = new_store();
+        let pending_id = PendingDeviceEnrollmentId::new();
+        let mut head_row = head(&f, 2, 0);
+        head_row.pending_slot = slot_row(
+            pending_id,
+            f.third,
+            PendingStatusRow::Pending,
+            0,
+            None,
+            None,
+        );
+        store
+            .seed_bundle(DeviceRegistryBundle {
+                head: head_row,
+                entries: sorted_entries(vec![entry(&f, f.primary, 0), entry(&f, f.secondary, 0)]),
+                refs: vec![begin_ref(&f, pending_id, 0, 2)],
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 2), at(0))
+                .unwrap_err(),
+            DeviceRegistryBundleError::Domain(DeviceRegistryError::InvalidRecord)
+        );
+
+        // (b) Last-op enroll đủ trục nhưng pending_id trên trục
+        // không có begin ref accounting tương ứng: InvalidBundle.
+        let f = fx();
+        let store = new_store();
+        let pending_id = PendingDeviceEnrollmentId::new();
+        let mut head_row = head(&f, 3, 0);
+        head_row.last_operation = enroll_op(
+            f.secondary,
+            Some(f.primary),
+            EnrollmentMethodRow::TrustedDeviceApproval,
+            0,
+            f.primary,
+        );
+        head_row.last_operation.pending_id = Some(PendingDeviceEnrollmentId::new());
+        head_row.last_operation.pending_fingerprint_digest = Some([7; 32]);
+        head_row.last_operation.pending_platform_digest = Some([9; 32]);
+        head_row.last_operation.pending_digest_version = Some(1);
+        head_row.last_operation.reauth_method = Some(ReauthMethodRow::VaultPassword);
+        head_row.pending_slot = slot_row(
+            pending_id,
+            f.secondary,
+            PendingStatusRow::Consumed,
+            0,
+            Some(0),
+            None,
+        );
+        store
+            .seed_bundle(DeviceRegistryBundle {
+                head: head_row,
+                entries: sorted_entries(vec![entry(&f, f.primary, 0), entry(&f, f.secondary, 0)]),
+                refs: vec![begin_ref(&f, pending_id, 0, 2)],
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 3), at(0))
                 .unwrap_err(),
             DeviceRegistryBundleError::InvalidBundle
         );
@@ -4506,6 +4716,26 @@ mod tests {
         pending_id: PendingDeviceEnrollmentId,
         now_offset: i64,
     ) -> EnrollmentEvidence {
+        trusted_evidence_observed(
+            f,
+            operation,
+            candidate,
+            pending_id,
+            now_offset,
+            now_offset - 10,
+        )
+    }
+
+    /// Như [`trusted_evidence`] nhưng mốc quan sát grant/assertion
+    /// tường minh cho enroll cùng giây genesis/begin.
+    fn trusted_evidence_observed(
+        f: &Fx,
+        operation: DeviceOperationId,
+        candidate: DeviceId,
+        pending_id: PendingDeviceEnrollmentId,
+        now_offset: i64,
+        observed_offset: i64,
+    ) -> EnrollmentEvidence {
         let grant = authorize_sensitive_action(
             SensitiveActionContext {
                 account_id: f.account,
@@ -4527,7 +4757,7 @@ mod tests {
                         new_device: candidate,
                     },
                     ReauthenticationMethod::VaultPassword,
-                    at(now_offset - 10),
+                    at(observed_offset),
                     at(now_offset + 100),
                     SensitiveGrantBinding {
                         param_digest: [1; 32],
@@ -4553,7 +4783,7 @@ mod tests {
                     candidate,
                     pending_id,
                     binding(),
-                    at(now_offset - 10),
+                    at(observed_offset),
                     at(now_offset + 100),
                     fixture_session_id(f.account, f.primary).session_binding(),
                 ),
