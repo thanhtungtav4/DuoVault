@@ -534,7 +534,12 @@
 //! còn `pub` (chỉ chặn nil) nên caller ngoài crate vẫn forge được bind
 //! phiên tùy ý; endpoint bắt buộc bind fail-closed grant lệch phiên,
 //! còn endpoint không bắt buộc bind vẫn nhận grant bind phiên bất kỳ.
-//! Không claim production wiring cho đường mint này.
+//! Không claim production wiring cho đường mint này. Coverage trung
+//! thực: phía app không còn test endpoint từ chối grant unbound thật
+//! (fixture `None` phía app nay bind phiên tươi khác scope, chỉ phủ
+//! ca lệch phiên); ca evidence/grant unbound thật chỉ còn test nội bộ
+//! domain qua bản plain `pub(crate)` — không đọc thành endpoint-level
+//! unbound rejection đã được test trực tiếp phía app.
 //!
 //! ```compile_fail
 //! let _ = duovault_domain::sensitive_action::VerifiedReauthentication::from_server_verification_with_binding;

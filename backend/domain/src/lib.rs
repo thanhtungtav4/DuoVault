@@ -1660,7 +1660,11 @@
 //!   nil) nên caller ngoài crate forge được bind phiên tùy ý; chỉ
 //!   endpoint bắt buộc bind phiên mới fail-closed grant lệch phiên,
 //!   còn endpoint không bắt buộc bind vẫn nhận grant bind phiên bất
-//!   kỳ. Không claim production wiring cho đường mint này.
+//!   kỳ. Không claim production wiring cho đường mint này. Coverage:
+//!   phía app không còn test endpoint từ chối grant unbound thật
+//!   (fixture `None` nay bind phiên tươi khác scope, chỉ phủ lệch
+//!   phiên); ca unbound thật chỉ còn test nội bộ domain — không claim
+//!   endpoint-level unbound rejection đã phủ trực tiếp phía app.
 //!   Residual `pub` caller-trusted ngoài inventory mint (Low, không
 //!   đổi ở đợt này): `ChangedFields` còn `pub` const singleton
 //!   (`EMPTY` cộng sáu const trường, `Copy`, `bits`/`contains`) và
