@@ -7,9 +7,17 @@
 //! suy từ scope, chống chiếm slot; kỷ luật mint call-site, chưa có xác
 //! thực thật), [`in_memory_dev_store`] — kho dev trong bộ nhớ cho đúng
 //! hai slot (sổ khử trùng lặp cấp tài khoản, genesis bootstrap
-//! miễn kiểm, và ô lời mời của space; phiên presenter kiểm ở mười
-//! thao tác trên [`session_registry::SessionLedger`] duy nhất
-//! dùng chung với bundle thiết bị),
+//! miễn kiểm, và ô lời mời của space; phiên presenter kiểm ở các thao tác kho
+//! dev scope-bound liệt kê tường minh (production `pub(crate)`:
+//! `probe_space_creation_exact_retry`, `create_space_genesis_bound`,
+//! `invite_slot_generation`, `issue_invite`, `consume_invite_bound`,
+//! `cancel_invite_bound`, `reject_join_bound`, `complete_join_bound`;
+//! `cfg(test)`: `account_operation_ledger_generation`,
+//! `lookup_account_operation`, `record_account_operation`, `insert_space_slot`,
+//! `consume_invite`; ngoại lệ không kiểm presenter: genesis tài khoản,
+//! `lookup_genesis_exact_retry`, register/revoke phiên) trên
+//! [`session_registry::SessionLedger`] duy nhất dùng chung với bundle thiết
+//! bị),
 //! [`caller_guard`] — logic thuần canh tầng gọi cho lease/vé (residual
 //! spike S10), [`atomic_grant`] — sổ tiêu thụ grant nhạy cảm nguyên
 //! tử trong bộ nhớ (residual #22; đã nối revoke/enroll phê duyệt
@@ -31,7 +39,7 @@
 //! bind tài khoản + thiết bị/phiên trình diện theo
 //! [`AuthenticatedScope`] đối chiếu sổ thiết bị + sổ phiên fake
 //! trong store (session kiểm ở sáu thao tác sổ thiết bị, chín thao
-//! tác đơn + một composite chuyển két và mười thao tác kho dev trên một sổ phiên duy
+//! tác đơn + một composite chuyển két và các thao tác kho dev scope-bound liệt kê tường minh (production `pub(crate)`: `probe_space_creation_exact_retry`, `create_space_genesis_bound`, `invite_slot_generation`, `issue_invite`, `consume_invite_bound`, `cancel_invite_bound`, `reject_join_bound`, `complete_join_bound`; `cfg(test)`: `account_operation_ledger_generation`, `lookup_account_operation`, `record_account_operation`, `insert_space_slot`, `consume_invite`; ngoại lệ không kiểm presenter: genesis tài khoản, `lookup_genesis_exact_retry`, register/revoke phiên) trên một sổ phiên duy
 //! nhất dùng chung; chưa xác thực thật/call-site register
 //! thật; promote chỉ khôi phục sao lưu/exact-retry presenter
 //! đích, token direct chỉ composite nội bộ qua bundle), một

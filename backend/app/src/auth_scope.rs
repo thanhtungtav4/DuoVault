@@ -19,14 +19,19 @@
 //!   actor/approver/chủ thể, máy `Revoked` bị chối); kho dev chỉ bind
 //!   `device_id` với bản ghi phiên của nó, chưa đối chiếu device
 //!   registry (máy `Revoked` ở sổ thiết bị không tự chặn kho dev).
-//!   `session_id` được đối chiếu với sổ phiên fake **ở sáu thao tác
-//!   sổ thiết bị, chín thao tác đơn pub + một composite chuyển két**
-//!   ([`crate::vault_transfer_endpoint`]) **và mười một thao tác kho dev**
-//!   (generation/tra cứu/ghi sổ, genesis space/đọc fence/phát hành/
-//!   tiêu hao/hủy/từ chối/hoàn tất tham gia composite lần thử lời mời;
-//!   genesis kho dev là bootstrap
-//!   miễn kiểm, seed sổ phiên
-//!   rỗng) theo bộ ba tài khoản/`session_id`/thiết bị, cửa sổ hiệu
+//!   `session_id` được đối chiếu với sổ phiên fake **ở sáu thao tác sổ thiết
+//!   bị, chín thao tác đơn pub + một composite chuyển két**
+//!   ([`crate::vault_transfer_endpoint`]) **và các thao tác kho dev scope-bound
+//!   liệt kê tường minh** (production `pub(crate)`:
+//!   `probe_space_creation_exact_retry`, `create_space_genesis_bound`,
+//!   `invite_slot_generation`, `issue_invite`, `consume_invite_bound`,
+//!   `cancel_invite_bound`, `reject_join_bound`, `complete_join_bound`;
+//!   `cfg(test)`: `account_operation_ledger_generation`,
+//!   `lookup_account_operation`, `record_account_operation`,
+//!   `insert_space_slot`, `consume_invite`; ngoại lệ không kiểm presenter:
+//!   genesis tài khoản là bootstrap miễn kiểm, `lookup_genesis_exact_retry`,
+//!   register/revoke phiên; seed sổ phiên rỗng) theo bộ ba tài
+//!   khoản/`session_id`/thiết bị, cửa sổ hiệu
 //!   lực theo bản ghi, thu hồi từng phiên. Bundle thiết bị và kho
 //!   dev dùng chung **một sổ phiên duy nhất**
 //!   ([`crate::session_registry::SessionLedger`], inject clone
@@ -56,9 +61,12 @@
 //!   composite, eligibility suy trong khóa, kết cục hard-code
 //!   `Accepted` kèm membership/vòng đời/mốc cấu hình/sổ ứng
 //!   viên một critical section, lỗi gộp `invite.invalid` kể cả
-//!   chạm trần ứng viên); sáu method lời mời production của kho
-//!   dev + `create_space_genesis_bound` là `pub(crate)`, wrapper
-//!   consume CAS + seed insert slot chỉ `cfg(test)`, genesis
+//!   chạm trần ứng viên); sáu method lời mời production của kho dev +
+//!   `create_space_genesis_bound` + `probe_space_creation_exact_retry` là
+//!   `pub(crate)`; wrapper consume CAS + seed insert slot và ba hàm sổ
+//!   `lookup_account_operation`/`record_account_operation`/`account_operation_ledger_generation`
+//!   chỉ `#[cfg(test)] pub(crate)` (ba hàm sổ không caller production, BLOCK
+//!   `pub`/`pub(crate)` trần), genesis
 //!   space qua facade fake riêng
 //!   ([`crate::space_creation_endpoint`], scope tươi + phiên
 //!   presenter + assertion thẩm quyền server-resolved).
@@ -83,8 +91,16 @@
 //!   trần tới `expires_at` + retention theo `revoked_at` hoãn
 //!   tường minh); đối chiếu
 //!   `session_id`/`device_id` trong cùng transaction thật (fake đã
-//!   có ở sáu thao tác sổ thiết bị + chín thao tác đơn pub + một composite chuyển két + mười
-//!   thao tác kho dev, trên một sổ phiên duy nhất dùng chung).
+//!   có ở sáu thao tác sổ thiết bị + chín thao tác đơn pub + một composite
+//!   chuyển két + các thao tác kho dev scope-bound liệt kê tường minh
+//!   (production `pub(crate)`: `probe_space_creation_exact_retry`,
+//!   `create_space_genesis_bound`, `invite_slot_generation`, `issue_invite`,
+//!   `consume_invite_bound`, `cancel_invite_bound`, `reject_join_bound`,
+//!   `complete_join_bound`; `cfg(test)`: `account_operation_ledger_generation`,
+//!   `lookup_account_operation`, `record_account_operation`,
+//!   `insert_space_slot`, `consume_invite`; ngoại lệ không kiểm presenter:
+//!   genesis tài khoản, `lookup_genesis_exact_retry`, register/revoke phiên),
+//!   trên một sổ phiên duy nhất dùng chung).
 //!   Genesis bootstrap miễn kiểm phiên chỉ expose qua facade
 //!   fake [`crate::account_creation_endpoint`] (lỗi generic,
 //!   chỉ `plan_account_creation` mint); **BLOCK expose HTTP
@@ -138,8 +154,11 @@
 //!   oracle đã **thu hẹp** xuống presenter có phiên sống (phiên
 //!   chết/chưa có slot sổ là `ScopeSessionMismatch` gộp, kiểm trước
 //!   tồn tại/CAS/domain) nhưng **chưa hết**: câu gộp đó chỉ đúng
-//!   trong ngữ cảnh thao tác lời mời. Thao tác sổ (đọc fence/tra
-//!   cứu/ghi) kiểm slot sổ của chính tài khoản `scope` **trước**
+//!   trong ngữ cảnh thao tác lời mời. Thao tác sổ (đọc fence/tra cứu/ghi; nay
+//!   chỉ fixture `#[cfg(test)] pub(crate)` —
+//!   `account_operation_ledger_generation`/`lookup_account_operation`/`record_account_operation`,
+//!   không caller production) kiểm slot sổ của chính tài khoản `scope`
+//!   **trước**
 //!   phiên, nên presenter phiên chết mà chưa có slot sổ nhận
 //!   `NotFound`, còn đã có slot sổ thì nhận `ScopeSessionMismatch`:
 //!   phân biệt được, nhưng đó là thông tin về chính tài khoản của

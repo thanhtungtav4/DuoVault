@@ -531,9 +531,17 @@
 //!   giữ guard bundles → sessions trong prepared composite tới
 //!   commit): chưa
 //!   xác thực thật (đã có facade login fake qua bundle cấp
-//!   phiên, vẫn chưa auth/login thật), kho dev đã kiểm session ở mười thao tác trên
-//!   cùng một sổ phiên duy nhất dùng chung (genesis bootstrap
-//!   miễn kiểm; BLOCK hai sổ phiên đã gỡ, các BLOCK nối endpoint
+//!   phiên, vẫn chưa auth/login thật), kho dev đã kiểm session ở các thao tác
+//!   kho dev scope-bound liệt kê tường minh (production `pub(crate)`:
+//!   `probe_space_creation_exact_retry`, `create_space_genesis_bound`,
+//!   `invite_slot_generation`, `issue_invite`, `consume_invite_bound`,
+//!   `cancel_invite_bound`, `reject_join_bound`, `complete_join_bound`;
+//!   `cfg(test)`: `account_operation_ledger_generation`,
+//!   `lookup_account_operation`, `record_account_operation`,
+//!   `insert_space_slot`, `consume_invite`; ngoại lệ không kiểm presenter:
+//!   genesis tài khoản, `lookup_genesis_exact_retry`, register/revoke phiên)
+//!   trên cùng một sổ phiên duy nhất dùng chung (BLOCK hai sổ phiên đã gỡ, các
+//!   BLOCK nối endpoint
 //!   thật còn lại nguyên vẹn), đã có logout presenter fake bind bộ ba, chưa nối
 //!   revoke-all vào flow đóng tài khoản/đổi email, chưa
 //!   persistence phiên; brick vĩnh viễn do bản ghi hết hạn đã

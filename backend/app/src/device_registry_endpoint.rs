@@ -259,9 +259,17 @@
 //!   chưa xác thực thật (đã có facade login fake qua bundle cấp
 //!   phiên + mint scope, register giữ `pub(crate)` trên store,
 //!   mint khẳng định vẫn là kỷ luật call-site phía server, cấm
-//!   diễn đạt "thiết bị đã xác thực"), kho dev đã kiểm session ở
-//!   mười thao tác trên cùng một sổ phiên duy nhất dùng chung với
-//!   sổ ở đây (thu hồi một phía chết cả hai), đã có logout presenter fake, chưa
+//!   diễn đạt "thiết bị đã xác thực"), kho dev đã kiểm session ở các thao tác
+//!   kho dev scope-bound liệt kê tường minh (production `pub(crate)`:
+//!   `probe_space_creation_exact_retry`, `create_space_genesis_bound`,
+//!   `invite_slot_generation`, `issue_invite`, `consume_invite_bound`,
+//!   `cancel_invite_bound`, `reject_join_bound`, `complete_join_bound`;
+//!   `cfg(test)`: `account_operation_ledger_generation`,
+//!   `lookup_account_operation`, `record_account_operation`,
+//!   `insert_space_slot`, `consume_invite`; ngoại lệ không kiểm presenter:
+//!   genesis tài khoản, `lookup_genesis_exact_retry`, register/revoke phiên)
+//!   trên cùng một sổ phiên duy nhất dùng chung với sổ ở đây (thu hồi một phía
+//!   chết cả hai), đã có logout presenter fake, chưa
 //!   nối revoke-all vào flow đóng tài khoản/đổi email, chưa
 //!   persistence phiên (mất khi restart, một tiến trình) hay
 //!   worker dọn nền; brick vĩnh viễn do bản ghi hết hạn đã gỡ
