@@ -571,8 +571,13 @@
 //!   [`vault_transfer`] và chỉ sống/tiêu hao nội bộ composite
 //!   domain, gắn tài khoản/nguồn/đích/ảnh chụp két và exact
 //!   phiên presenter máy đích (bundle suy binding từ scope
-//!   đích, presenter đích `Active`; aggregate không enforce
-//!   trục phiên, mint đúng là kỷ luật call-site; kiểu token
+//!   đích sau `check_scope_session`, presenter đích `Active`;
+//!   aggregate đối chiếu token/bằng chứng với
+//!   `expected_session_binding` composite/bundle truyền —
+//!   trong composite đối chiếu token tautological vì cùng
+//!   presenter binding vừa mint token vừa làm phiên kỳ vọng;
+//!   aggregate không thẩm định phiên tồn tại/còn sống/thuộc
+//!   presenter; kiểu token
 //!   vẫn pub nameable, chỉ không construct/obtain/nộp ngoài
 //!   domain), con trỏ đúng máy nguồn `Active`/`Revoked`
 //!   đều được, không grant ở promote (grant `TransferVault` tiêu
