@@ -71,14 +71,16 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `0d1ec8a` gồm `163d853`+`8dc82db`+`8d82c80`+`ee5e967`+`0d1ec8a`
-  trên nền docs 1.35 `4375dea` (mốc code `0d1ec8a` đã push `origin/main`,
-  trước commit đồng bộ docs plan 1.36 này; chưa tuyên bố Dot cross-review
+    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
+  `aa52192` gồm `2d96897`+`2aa015f`+`57167c4`+`e3f8fd5`+`aa52192` trên nền
+  docs 1.36 `9d69b54` (mốc code `aa52192` đã push `origin/main`, trước commit
+  đồng bộ docs plan 1.37 này; chưa tuyên bố Dot cross-review
   các range cũ (`f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`,
   `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`,
   `ad62a0d`..`836cd29`), `a8eabac`..`20eca45`, `eeef797`..`87f0c18`,
   `886023e`..`6b7c80b`, `dda7117`..`3d6714f`, `14049a7`..`47156b3`,
-  `ca01e98`..`fe9b444` và `4375dea`..`0d1ec8a`; không ghi CI xanh không bằng
+  `ca01e98`..`fe9b444`, `4375dea`..`0d1ec8a` và `9d69b54`..`aa52192`; không
+  ghi CI xanh không bằng
   chứng), spec giữ
   1.21, AC 25/24/20/0, gates 5/52
   không tick thêm; PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19
@@ -291,7 +293,53 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   uniqueness toàn lịch sử dựa resolver, exact-retry ack hẹp (policy tiến/đổi trạng thái device chủ mất
   ack kể cả `AlreadyJoined` khi máy chủ không còn `TrustedPrimary`); composite
   fake không phải composite G1,
-  Composite thật G1 chưa có; rate-limit phát hành lời mời fake
+  Composite thật G1 chưa có; tiền điều kiện đổi cấu hình space fake/domain
+  (`2d96897`+`2aa015f`+`57167c4`+`e3f8fd5`+`aa52192`): domain
+  `SensitiveActionGrant::into_configuration_evidence` tiêu hao grant exact
+  `ChangeSpaceConfiguration`/space/device/cửa sổ, operation UUID của grant;
+  `SpaceLifecycle::authorize_configuration` chỉ mint khi
+  `authorize_action(RevokeOrConfigure)` thật trên snapshot lifecycle hiện
+  tại, cửa sổ ≤300s; composite
+  `SpaceConfiguration::change_configuration_with_lifecycle` đối chiếu chéo
+  snapshot lifecycle/bằng chứng/cấu hình, advance `policy_version` nguyên tử
+  trong cùng lần gọi domain và rút effect `Advance`; exact-retry/`NoChange`
+  không advance nhưng `NoChange` vẫn tăng generation + ghi thao tác cuối;
+  `change_configuration` trần thu `pub(crate)` kèm tripwire `compile_fail`
+  arity 6 — disclaimer ngay tại đây: tripwire chỉ pin tên/arity/vị trí/kiểu
+  đã xét, không chứng minh không còn đường gọi khác; residual kề claim
+  domain: không re-check pha lifecycle/account restriction tại thời điểm
+  consume (evidence phải mint tươi cùng giao dịch + wiring restriction phải
+  kiểm kể cả exact-retry), evidence không chứng minh reauth thật đã xảy ra,
+  nguyên tử domain không phải DB transaction/CAS; phía app
+  `AtomicGrantLedger` thành handle `Clone` `Arc<Mutex>` inject cùng một
+  handle vào bundle store + kho dev (miswiring hai ledger khác nhau là
+  split-brain replay mà type không chặn — kỷ luật wiring + test chéo), bỏ
+  field limit grant khỏi bundle (không suy ra trần grant biến mất), field sổ
+  grant kho dev `allow(dead_code)` chưa consumer đích, cấm dựng consumer
+  giả; `SpaceBundle` giữ `audit_log`+`space_operation_ledger` non-`Option`
+  từ genesis, remainder/outcome chỉ còn cloud storage + fingerprint, bất
+  biến `space_id` khớp bundle, seed `cfg(test)` đi qua
+  `plan_space_creation`; drop remainder/bundle là mất, không genesis nguyên
+  tử/persistence, giữ aggregate không đồng nghĩa audit append/dispatch đã
+  nối, journal notify/clear + directive còn residual; hằng CTO
+  `SPACE_CONFIGURATION_CHANGE_MAX_PER_ACCOUNT_PER_HOUR=10`/`SPACE_CONFIGURATION_CHANGE_WINDOW_SECS=3600`
+  cửa sổ nửa mở `(now−3_600, now]`, một trục account-chủ, không alias hằng
+  tạo space/phát hành lời mời, chạm trần không phải lockout, mới hằng + doc
+  chưa limiter/consumer; thứ tự khóa kho dev inner→sổ phiên→sổ grant (probe
+  bundle: bundles→inner→sổ phiên→sổ grant), cấm khóa ngược/thả inner giữa
+  prepare/commit; Security F1 Medium điều kiện chặn wiring: token
+  prepare/commit chưa bind ledger identity nên commit chéo sổ trong crate
+  còn được — cần bind identity + fail-closed khi lệch + test chéo hoặc thiết
+  kế tương đương qua Security review, cấm consumer mới (đặc biệt
+  `change_configuration` phía dev) tới khi F1 đóng; F3 mutex poison sổ grant
+  dùng chung làm brick chéo hai store fail-closed, không recovery giả, không
+  nâng severity; residual giữ nguyên: chưa wiring/endpoint/HTTP đổi cấu hình
+  (BLOCK HTTP nguyên, chặn thêm F1), domain plan/commit audit + space-ledger
+  chưa nối, nguồn snapshot account/restriction chưa có, journal/directive
+  chưa dispatch, limiter đổi cấu hình chưa có — cấm suy ra đã
+  wiring/endpoint/HTTP, limiter đã gác, audit đã ghi/dispatch, atomic
+  production/DB, genesis nguyên tử, F1 đã đóng hay evidence chứng minh
+  reauth; rate-limit phát hành lời mời fake
   (`6dfd57c`+`9574eb6`) chỉ gác `issue_invite` đúng một trục account-chủ
   ≤10/giờ, cửa sổ trượt nửa mở `(now−3_600, now]`, hằng riêng
   `INVITE_ISSUE_MAX_PER_ACCOUNT_PER_HOUR`/`INVITE_ISSUE_WINDOW_SECS` không
@@ -430,9 +478,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `space.creation_not_available`, plan-reject operation chưa cháy,
   exists/capacity xét sau plan, pre-validate đuôi sổ reserve 5%, mint record
   assertion chỉ tại commit trên trục hard-code, `Applied` đúng sequence mới
-  insert slot fence 0 cuối cùng; `Created` trả remainder 3 aggregate +
-  fingerprint, drop là mất vĩnh viễn, không genesis 7 aggregate nguyên
-  tử/persistence; residual genesis: TOCTOU authority snapshot với store khác,
+  insert slot fence 0 cuối cùng; `Created` trả remainder cloud storage +
+  fingerprint (bundle giữ `audit_log`+`space_operation_ledger` từ genesis,
+  đoạn tiền điều kiện đổi cấu hình ở trên), drop là mất vĩnh viễn, không
+  genesis nguyên tử/persistence; residual genesis: TOCTOU authority snapshot với store khác,
   `ledger_fingerprint`/retry lệch policy-fingerprint là kỷ luật resolver,
   `space_id` chiếm trước, timing; cổng chặn family tại câu lệnh đầu
   `record_account_operation` (nay chỉ `#[cfg(test)] pub(crate)`, không caller
@@ -484,8 +533,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `ExpectedPresentation`, cả 6 field `ExpectedGrantUse` và
   `AtomicGrantLedger::consume` đã thu `pub(crate)`, trong khi type/getter/derive
   của ngữ cảnh/kỳ vọng cùng `new`/`export_snapshot`/`len`/`is_empty` của sổ
-  grant giữ `pub`, `Clone`/`Copy` của kỳ vọng giữ nguyên; residual/qualifier kề
-  claim này: mint trong crate vẫn là kỷ luật call-site (remint qua getter +
+  grant giữ `pub`, `Clone`/`Copy` của kỳ vọng giữ nguyên; qualifier F2 (Low,
+  retained-handle export oracle): handle `Clone` giữ lại sau inject vẫn gọi
+  được `export_snapshot`/`len`/`is_empty` `pub` của sổ grant — SEAL trên
+  không đóng oracle này; residual/qualifier kề claim này: mint trong crate vẫn là kỷ luật call-site (remint qua getter +
   constructor `pub(crate)`; dựng ngữ cảnh/kỳ vọng từ trạng thái server, không
   chép từ request/grant; PoP chạy trước đối chiếu; registry phải nhất quán mạnh
   khi wiring thật), cấm API `pub` tương lai trả
@@ -799,10 +850,12 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   khai báo worker
   không phải bằng chứng độc lập, invalidate dựa snapshot server-asserted,
   CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm expose
-  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.671 test (đo lại tại `0d1ec8a` bằng `cargo test --workspace
-  --locked`, cộng `passed` mọi suite gồm 2.804 test thường + 867 doctest; +9
-  so plan 1.35 gồm +7 test tombstone scan-facts poison/scan `Active` hợp bảo
-  thủ và +2 test chặn join mới khi deadline cấu hình đã tới, 0 failed). Composite thật G1 chưa
+  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.686 test (đo lại
+  tại `aa52192` bằng `cargo test --workspace --locked`, cộng `passed` mọi
+  suite gồm 2.818 test thường + 868 doctest; +15 so plan 1.36 gồm +10 phần
+  domain tiền điều kiện đổi cấu hình (9 test thường + 1 doctest tripwire
+  arity 6) và +5 test thường phần app sổ grant dùng chung/bundle giữ
+  audit+ledger, 0 failed). Composite thật G1 chưa
   có (PostgreSQL CAS hai
   hàng/audit/outbox/operation ledger/ack
   mất-response chưa có; fake chỉ là atomicity một tiến trình dưới Mutex);
