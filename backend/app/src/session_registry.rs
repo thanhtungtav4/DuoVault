@@ -665,21 +665,26 @@ mod tests {
         );
 
         // Duplicate-fail vẫn prune bản ghi hết hạn khác (giữ
-        // thứ tự bản ghi còn lại): len giảm và register tiếp
-        // vào chỗ đã dọn thành công.
+        // thứ tự hai bản ghi còn lại xen kẽ bản ghi hết hạn):
+        // len giảm và register tiếp vào chỗ đã dọn thành công.
         let expired = session_id();
+        let second_live = session_id();
         let mut sessions = Vec::new();
-        register(&mut sessions, expired, device, at(0), at(100), 2).unwrap();
-        register(&mut sessions, live, device, at(0), at(1_000), 2).unwrap();
+        register(&mut sessions, expired, device, at(0), at(100), 4).unwrap();
+        register(&mut sessions, live, device, at(0), at(1_000), 4).unwrap();
+        register(&mut sessions, session_id(), device, at(0), at(100), 4).unwrap();
+        register(&mut sessions, second_live, device, at(0), at(1_000), 4).unwrap();
         assert_eq!(
-            register(&mut sessions, live, device, at(200), at(2_000), 2),
+            register(&mut sessions, live, device, at(200), at(2_000), 4),
             Err(RegisterSessionError::DuplicateSessionId)
         );
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].session_id, live);
-        let next = session_id();
-        register(&mut sessions, next, device, at(200), at(2_000), 2).unwrap();
         assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].session_id, live);
+        assert_eq!(sessions[1].session_id, second_live);
+        let next = session_id();
+        register(&mut sessions, next, device, at(200), at(2_000), 4).unwrap();
+        assert_eq!(sessions.len(), 3);
+        assert_eq!(sessions[2].session_id, next);
         assert!(check(&sessions, next, device, at(250)));
     }
 
@@ -706,6 +711,11 @@ mod tests {
         let old = session_id();
         let mut sessions = Vec::new();
         register(&mut sessions, old, device, at(0), at(100), 4).unwrap();
+        assert!(check(&sessions, old, device, at(50)));
+        // Qua expires_at thì chết, đồng hồ lùi vào cửa sổ khi
+        // chưa prune thì hồi sinh (residual).
+        assert!(!check(&sessions, old, device, at(100)));
+        assert!(!check(&sessions, old, device, at(150)));
         assert!(check(&sessions, old, device, at(50)));
         register(&mut sessions, session_id(), device, at(100), at(200), 4).unwrap();
         assert!(!check(&sessions, old, device, at(50)));
