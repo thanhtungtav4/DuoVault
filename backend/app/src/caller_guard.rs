@@ -81,14 +81,79 @@
 //!   đưa `Display`/`Debug` nội bộ ra API hay log. Không kiểu
 //!   nào trong module `Serialize`; `Debug` che định
 //!   danh/digest (trừ [`ClockSkew`] không mang định
-//!   danh/digest). Ngoại lệ `Clone`/`Copy` có từ trước:
-//!   [`ExpectedPresentation`]/[`PresentationClaim`] (field
-//!   `pub`, dựng/sao chép được ngoài crate — giá trị tự
-//!   dựng/sao chép không tự chứng minh nguồn server hay đã
-//!   xác minh proof-of-possession) cùng
-//!   [`CallerGuardError`]/[`CoOnlineExitApplyError`]/
-//!   [`ClockSkew`]; các kiểu thẩm quyền/bằng chứng còn lại
-//!   không `Clone`.
+//!   danh/digest). Ngoại lệ `Clone`/`Copy` + field `pub` duy
+//!   nhất trong nhóm trình vé là [`PresentationClaim`]: dữ
+//!   liệu máy khách trình lên, không mang thẩm quyền — tài
+//!   khoản/thiết bị trong claim là khai báo bị đối chiếu exact
+//!   với kỳ vọng phía server đã seal, xác minh
+//!   proof-of-possession chạy trước đối chiếu sổ, dựng claim
+//!   không chứng minh gì. [`ExpectedPresentation`] giữ
+//!   `Clone`/`Copy` nhưng field `pub(crate)` (ngoài crate
+//!   không dựng/đọc field được; cấm API `pub` trả giá trị này
+//!   theo giá trị trong tương lai mà không review lại, vì cầm
+//!   được giá trị là sao chép được). Cùng ngoại lệ
+//!   `Clone`/`Copy` còn [`CallerGuardError`]/
+//!   [`CoOnlineExitApplyError`]/[`ClockSkew`]; các kiểu thẩm
+//!   quyền/bằng chứng còn lại không `Clone`.
+//!
+//! # Tripwire visibility `ViewingContext::new`/`ExpectedPresentation`
+//!
+//! `ViewingContext::new` (arity 3) và cả 13 field của
+//! [`ExpectedPresentation`] đã thu xuống `pub(crate)`:
+//! caller hợp lệ ngoài crate hiện không có, wiring cấp vé
+//! thật dựng cả hai trong lib crate này từ trạng thái phía
+//! server. Mỗi block `compile_fail` dưới đây là một block
+//! riêng gọi đúng tên + arity/struct-literal đủ field đó từ
+//! crate ngoài bằng `todo!()` hợp lệ về kiểu; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/field đó tái xuất hiện
+//! gọi/dựng được từ ngoài crate. Disclaimer blindness:
+//! block xanh chỉ chứng minh ngoài crate không
+//! mint/dựng **trực tiếp** được hôm nay; không chứng minh kỷ
+//! luật call-site trong crate, facade tương lai không mint
+//! hộ từ ID/digest trần, không remint qua getter, và không
+//! chặn bypass qua endpoint/store/bundle-field `pub` hay
+//! constructor mint domain `pub`. `todo!()` cũng mù kiểu đối
+//! số: đổi kiểu tham số/field mà vẫn `pub(crate)` thì block
+//! vẫn xanh, chỉ pin tên + arity/field + privacy hôm nay.
+//! Điểm mù struct-literal: thêm/đổi tên field làm block
+//! `ExpectedPresentation` đỏ vì lý do khác (thiếu/thừa/tên
+//! field lạ) mà doctest vẫn xanh như khi privacy chặn, nên
+//! thêm/đổi tên field phải sửa tripwire trong cùng thay đổi;
+//! tripwire không chặn facade/`From`/getter-remint hay kỷ
+//! luật trong crate. Wiring tương lai (router/facade/
+//! resolver/worker/suy digest HMAC/cấp phiên) phải nằm trong
+//! lib crate này, `main.rs` chỉ `build_router`; cấm nới lại
+//! `pub`, cấm shim/wrapper/`pub use` lách, cấm facade `pub`
+//! nhận ID/digest trần rồi mint hộ. Re-widen protocol: chỉ
+//! mở lại `pub` khi có caller hợp lệ ngoài crate do adapter
+//! wiring thật, ghi rõ caller/lý do trong residual doc,
+//! gỡ/điều chỉnh tripwire tương ứng trong cùng thay đổi, giữ
+//! cặp record/aggregate cùng mức và review lại; không mở vì
+//! tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ViewingContext;
+//! let _ = ViewingContext::new(todo!(), todo!(), todo!());
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::caller_guard::ExpectedPresentation;
+//! let _ = ExpectedPresentation {
+//!     ticket_id: todo!(),
+//!     account_id: todo!(),
+//!     device_id: todo!(),
+//!     space_id: todo!(),
+//!     item_id: todo!(),
+//!     operation: todo!(),
+//!     method: todo!(),
+//!     range: todo!(),
+//!     body_digest: todo!(),
+//!     audience_digest: todo!(),
+//!     challenge_digest: todo!(),
+//!     issued_at: todo!(),
+//!     expires_at: todo!(),
+//! };
+//! ```
 
 use std::cell::Cell;
 use std::fmt;
@@ -861,8 +926,10 @@ pub fn plan_expired_co_online_exit(
 /// Ngữ cảnh đang xem phía server: đối tượng đang xem, đoạn
 /// hiện tại đang phát và đoạn kế tiếp liền sau (nếu có). Suy
 /// từ trạng thái phiên phát phía server, **không** lấy từ
-/// nhãn/khai báo của máy khách. Không `Clone`/`Serialize`,
-/// `Debug` che.
+/// nhãn/khai báo của máy khách. Constructor `pub(crate)`:
+/// chỉ dựng trong lib crate này từ trạng thái server, ngoài
+/// crate không tự khai ngữ cảnh đang xem được. Không
+/// `Clone`/`Serialize`, `Debug` che.
 pub struct ViewingContext {
     current_item: ItemId,
     current_segment: ByteRange,
@@ -872,7 +939,9 @@ pub struct ViewingContext {
 redacted_debug!(ViewingContext);
 
 impl ViewingContext {
-    /// Dựng ngữ cảnh: đoạn kế, nếu có, phải bắt đầu đúng cuối
+    /// Dựng ngữ cảnh trong lib crate từ trạng thái phiên phát
+    /// phía server (`pub(crate)`, xem doc kiểu): đoạn kế, nếu
+    /// có, phải bắt đầu đúng cuối
     /// đoạn hiện tại (đoạn kế tiếp thật, không phải đoạn xa
     /// tùy ý máy khách chỉ định). Mỗi đoạn dài tối đa
     /// [`TICKET_MAX_RANGE_BYTES`]: đoạn dài hơn biến mọi vị trí
@@ -884,7 +953,11 @@ impl ViewingContext {
     /// [`CallerGuardError::InvalidViewingContext`] khi đoạn kế
     /// không liền sau đoạn hiện tại hoặc đoạn nào vượt trần
     /// khoảng vé.
-    pub fn new(
+    // Chỉ fixture test dựng hôm nay; wiring cấp vé thật dựng trong lib
+    // crate từ trạng thái server (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) fn new(
         current_item: ItemId,
         current_segment: ByteRange,
         next_segment: Option<ByteRange>,
@@ -1016,34 +1089,44 @@ pub fn check_binding_purpose(
 /// Giá trị kỳ vọng server đã cấp cho một lần trình vé (F4/F8):
 /// challenge sinh mới bằng CSPRNG mỗi lần trình và body digest
 /// của thân request kỳ vọng (thân rỗng cho request không thân),
-/// gắn exact mọi trục của lần trình. Trường `pub` cho tầng gọi
-/// dựng từ bản ghi phía server; sổ kỳ vọng kiểm cửa sổ/trùng
-/// lặp khi đăng ký. `Debug` che.
+/// gắn exact mọi trục của lần trình. Field `pub(crate)`: chỉ
+/// dựng trong lib crate này từ bản ghi phía server, ngoài
+/// crate không tự khai kỳ vọng được; sổ kỳ vọng kiểm cửa
+/// sổ/trùng lặp khi đăng ký. Giữ `Clone`/`Copy` cho dùng
+/// trong crate — cấm API `pub` trả giá trị này theo giá trị
+/// trong tương lai mà không review lại, vì cầm được giá trị
+/// là sao chép/remint được ngoài crate. `Debug` che.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ExpectedPresentation {
-    pub ticket_id: TicketId,
-    pub account_id: AccountId,
-    pub device_id: DeviceId,
-    pub space_id: SpaceId,
-    pub item_id: ItemId,
-    pub operation: TicketOperation,
-    pub method: TicketMethod,
-    pub range: Option<ByteRange>,
-    pub body_digest: BodyDigest,
-    pub audience_digest: AudienceDigest,
-    pub challenge_digest: ChallengeDigest,
+    pub(crate) ticket_id: TicketId,
+    pub(crate) account_id: AccountId,
+    pub(crate) device_id: DeviceId,
+    pub(crate) space_id: SpaceId,
+    pub(crate) item_id: ItemId,
+    pub(crate) operation: TicketOperation,
+    pub(crate) method: TicketMethod,
+    pub(crate) range: Option<ByteRange>,
+    pub(crate) body_digest: BodyDigest,
+    pub(crate) audience_digest: AudienceDigest,
+    pub(crate) challenge_digest: ChallengeDigest,
     /// Giờ server cấp challenge.
-    pub issued_at: UnixSeconds,
+    pub(crate) issued_at: UnixSeconds,
     /// Hạn trình: cửa sổ `issued_at <= now < expires_at`,
     /// độ dài không quá TTL vé [`TICKET_TTL_SECS`] giây.
-    pub expires_at: UnixSeconds,
+    pub(crate) expires_at: UnixSeconds,
 }
 
 redacted_debug!(ExpectedPresentation);
 
 /// Phần trình thực tế tại proxy/broker kèm challenge/body
 /// digest máy khách trình, để đối chiếu exact với
-/// [`ExpectedPresentation`]. `Debug` che.
+/// [`ExpectedPresentation`]. Field `pub` + `Clone`/`Copy` cố
+/// ý giữ nguyên: đây là dữ liệu máy khách trình lên, không
+/// mang thẩm quyền — tài khoản/thiết bị trong claim là khai
+/// báo bị đối chiếu exact với kỳ vọng phía server đã seal,
+/// xác minh proof-of-possession phải chạy trước đối chiếu
+/// sổ, và dựng/sao chép claim không chứng minh gì. `Debug`
+/// che.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PresentationClaim {
     pub ticket_id: TicketId,

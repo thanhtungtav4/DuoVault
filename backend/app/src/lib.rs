@@ -166,25 +166,32 @@
 //! call-site trong crate, facade tương lai không mint hộ,
 //! không remint qua getter, và không chặn bypass qua
 //! endpoint/store/bundle-field `pub` hay 65 constructor mint
-//! domain `pub` giữ nguyên. Exclusion tường minh ngoài 24
-//! mint trên (không sealed bởi đợt này):
-//! `caller_guard::ViewingContext::new` còn `pub` (ngoài crate
-//! dựng được ngữ cảnh đang xem chỉ qua kiểm nhất quán
-//! đoạn/trần, chưa chứng minh suy từ trạng thái phát phía
-//! server), `caller_guard::ExpectedPresentation`/
-//! `caller_guard::PresentationClaim` còn field `pub` +
-//! `Clone`/`Copy` (dựng/sao chép được ngoài crate), và
-//! `ExpectedGrantUse` còn field `pub` + `Clone`/`Copy` cùng
-//! `AtomicGrantLedger::consume` còn `pub` (khi có grant +
-//! ledger, ngoài crate tự khai kỳ vọng rồi gọi tiêu thụ
-//! standalone; `ServerExpectedGrantBinding` sealed không gác
-//! đường `consume` này). Residual: trước wiring cấp vé thật
-//! phải quyết seal `ViewingContext` (constructor
-//! `pub(crate)`/dựng trong lib crate từ trạng thái server)
-//! hoặc ghi rationale giữ `pub` kèm kỷ luật call-site chứng
-//! minh được; phần này không seal, không đổi visibility/API
-//! các exclusion trên. Không tuyên bố app đã sealed; BLOCK
-//! HTTP/auth thật ở các module vẫn nguyên.
+//! domain `pub` giữ nguyên. Ba exclusion tường minh ngoài 24
+//! mint trên nay đã đóng: `caller_guard::ViewingContext::new`
+//! thu `pub(crate)` (dựng trong lib crate từ trạng thái phát
+//! phía server), cả 13 field của
+//! `caller_guard::ExpectedPresentation` thu `pub(crate)`, và
+//! cả 6 field của `ExpectedGrantUse` cùng
+//! `AtomicGrantLedger::consume` thu `pub(crate)` (ngoài
+//! crate không tự khai kỳ vọng rồi tiêu thụ standalone được
+//! nữa), kèm tripwire `compile_fail` từng mục + disclaimer
+//! blindness ở doc module `caller_guard`/`atomic_grant`.
+//! Ngoại lệ rationale-keep duy nhất còn lại của nhóm này là
+//! `caller_guard::PresentationClaim` giữ field `pub` +
+//! `Clone`/`Copy`: dữ liệu máy khách trình lên, không mang
+//! thẩm quyền — tài khoản/thiết bị trong claim là khai báo bị
+//! đối chiếu exact với kỳ vọng phía server đã seal, xác minh
+//! proof-of-possession chạy trước đối chiếu sổ, dựng claim
+//! không chứng minh gì. Residual chuyển sang kỷ luật
+//! call-site trong crate (dựng ngữ cảnh/kỳ vọng từ trạng
+//! thái server, không chép từ request/grant trình lên), thứ
+//! tự proof-of-possession trước đối chiếu sổ kỳ vọng, và sổ
+//! kỳ vọng nhất quán mạnh ở registry khi wiring thật.
+//! `ExpectedPresentation`/`ExpectedGrantUse` giữ
+//! `Clone`/`Copy` cho dùng trong crate: cấm API `pub` trả
+//! các giá trị này theo giá trị trong tương lai mà không
+//! review lại. Không tuyên bố app đã sealed; BLOCK HTTP/auth
+//! thật ở các module vẫn nguyên.
 #![forbid(unsafe_code)]
 
 pub mod account_creation_endpoint;

@@ -139,6 +139,59 @@
 //! use duovault_app::atomic_grant::ServerExpectedGrantBinding;
 //! let _minted = ServerExpectedGrantBinding::from_server_computation(todo!());
 //! ```
+//!
+//! Tripwire visibility `ExpectedGrantUse`/`consume` dưới
+//! đây: cả 6 field của [`ExpectedGrantUse`] và
+//! `AtomicGrantLedger::consume` (arity 3) đã thu xuống
+//! `pub(crate)` — ngoài crate không tự khai kỳ vọng rồi gọi
+//! tiêu thụ standalone được nữa (`new`/`export_snapshot`/
+//! `len`/`is_empty` giữ `pub`). Mỗi block `compile_fail` là
+//! một block riêng dựng struct-literal đủ 6 field / gọi đúng
+//! tên + arity + receiver đó từ crate ngoài bằng `todo!()`
+//! hợp lệ về kiểu; nó chỉ đỏ (doctest fail) khi đúng
+//! field/tên/arity/receiver đó tái xuất hiện dựng/gọi được
+//! từ ngoài crate. Disclaimer blindness: block xanh chỉ
+//! chứng minh ngoài crate không mint/dựng/gọi **trực tiếp**
+//! được hôm nay; không chứng minh kỷ luật call-site trong
+//! crate, facade tương lai không mint hộ từ ID/digest trần,
+//! không remint qua getter, và không chặn bypass qua
+//! endpoint/store/bundle-field `pub` hay constructor mint
+//! domain `pub`. `todo!()` cũng mù kiểu đối số: đổi kiểu
+//! tham số/field mà vẫn `pub(crate)` thì block vẫn xanh, chỉ
+//! pin tên + arity/field + privacy hôm nay. Điểm mù
+//! struct-literal: thêm/đổi tên field làm block
+//! `ExpectedGrantUse` đỏ vì lý do khác (thiếu/thừa/tên field
+//! lạ) mà doctest vẫn xanh như khi privacy chặn, nên
+//! thêm/đổi tên field phải sửa tripwire trong cùng thay đổi;
+//! tripwire không chặn facade/`From`/getter-remint hay kỷ
+//! luật trong crate. Wiring tương lai (router/facade/
+//! resolver/worker/suy digest HMAC/cấp phiên) phải nằm trong
+//! lib crate này, `main.rs` chỉ `build_router`; cấm nới lại
+//! `pub`, cấm shim/wrapper/`pub use` lách, cấm facade `pub`
+//! nhận ID/digest trần rồi mint hộ. Re-widen protocol: chỉ
+//! mở lại `pub` khi có caller hợp lệ ngoài crate do adapter
+//! wiring thật, ghi rõ caller/lý do trong residual doc,
+//! gỡ/điều chỉnh tripwire tương ứng trong cùng thay đổi, giữ
+//! cặp record/aggregate cùng mức và review lại; không mở vì
+//! tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ExpectedGrantUse;
+//! let _ = ExpectedGrantUse {
+//!     account_id: todo!(),
+//!     device_id: todo!(),
+//!     session_id: todo!(),
+//!     action: todo!(),
+//!     binding: todo!(),
+//!     pending_email_change_retry: todo!(),
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::AtomicGrantLedger;
+//! let ledger: AtomicGrantLedger = todo!();
+//! let _ = ledger.consume(todo!(), todo!(), todo!());
+//! ```
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -158,12 +211,17 @@ use crate::auth_scope::AuthSessionId;
 const MAX_GRANT_WINDOW_SECS: i64 = duovault_domain::cto_policy::REAUTHENTICATION_WINDOW_SECS;
 
 /// Kỳ vọng exact của aggregate đích cho lần tiêu thụ này, suy từ trạng
-/// thái server trong cùng giao dịch. Không `Default`; `Debug` che.
+/// thái server trong cùng giao dịch. Field `pub(crate)`: chỉ dựng
+/// trong lib crate này từ trạng thái server, ngoài crate không tự
+/// khai kỳ vọng được. Giữ `Clone`/`Copy` cho dùng trong crate —
+/// cấm API `pub` trả giá trị này theo giá trị trong tương lai mà
+/// không review lại, vì cầm được giá trị là sao chép/remint được
+/// ngoài crate. Không `Default`; `Debug` che.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ExpectedGrantUse {
-    pub account_id: AccountId,
+    pub(crate) account_id: AccountId,
     /// Thiết bị actor kỳ vọng; `None` chỉ khớp grant máy lạ.
-    pub device_id: Option<DeviceId>,
+    pub(crate) device_id: Option<DeviceId>,
     /// Phiên đăng nhập presenter kỳ vọng, suy từ
     /// `AuthenticatedScope` đã xác thực của request trình grant
     /// (không chép từ request/grant): grant phải bind exact phiên
@@ -171,10 +229,10 @@ pub struct ExpectedGrantUse {
     /// `Mismatch` và cháy khóa (ngoài cửa sổ kết cục
     /// `OutsideWindow` thắng, khóa vẫn cháy).
     /// Non-`Option` cố ý: không có đường tiêu thụ không phiên.
-    pub session_id: AuthSessionId,
-    pub action: SensitiveAction,
-    pub binding: SensitiveGrantBinding,
-    pub pending_email_change_retry: bool,
+    pub(crate) session_id: AuthSessionId,
+    pub(crate) action: SensitiveAction,
+    pub(crate) binding: SensitiveGrantBinding,
+    pub(crate) pending_email_change_retry: bool,
 }
 
 impl fmt::Debug for ExpectedGrantUse {
@@ -682,14 +740,21 @@ impl AtomicGrantLedger {
         Ok(generation)
     }
 
-    /// Tiêu thụ `grant` nguyên tử đối chiếu `expected` tại `now`.
-    /// Grant tiêu hao theo giá trị kể cả khi bị từ chối; lần trình đầu
-    /// chiếm khóa vĩnh viễn (xem doc module).
+    /// Tiêu thụ `grant` nguyên tử đối chiếu `expected` tại `now`
+    /// (`pub(crate)`: chỉ gọi trong lib crate này với kỳ vọng suy
+    /// từ trạng thái server, ngoài crate không tự khai kỳ vọng rồi
+    /// tiêu thụ standalone được). Grant tiêu hao theo giá trị kể
+    /// cả khi bị từ chối; lần trình đầu chiếm khóa vĩnh viễn (xem
+    /// doc module).
     ///
     /// # Errors
     /// [`AtomicGrantError`] phân biệt lý do cho nội bộ; ra ngoài chỉ
     /// trả `public_code`.
-    pub fn consume(
+    // Chỉ fixture test gọi hôm nay; wiring thật gọi trong lib crate
+    // (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng hàm này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) fn consume(
         &self,
         grant: SensitiveActionGrant,
         expected: ExpectedGrantUse,
