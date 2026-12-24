@@ -1,7 +1,8 @@
 //! Kho dev trong bộ nhớ cho đúng hai loại slot domain: sổ khử trùng lặp
 //! thao tác cấp tài khoản ([`AccountOperationLedger`]) và bundle space
-//! (vòng đời + membership + cấu hình + ô lời mời
-//! [`SpaceInviteSlot`] + mốc tham gia cấu hình + journal hiệu ứng
+//! sáu aggregate (vòng đời + membership + cấu hình + ô lời mời
+//! [`SpaceInviteSlot`] + nhật ký audit + sổ thao tác phía space +
+//! mốc tham gia cấu hình + journal hiệu ứng
 //! tham gia fake app-owned, một fence chung).
 //!
 //! # Giới hạn (đọc trước khi dùng)
@@ -56,10 +57,11 @@
 //!   lời mời hiện tại, không trả hiệu ứng ra caller)/sổ ứng viên
 //!   cùng critical section, mọi lỗi kể cả chạm trần ứng viên và
 //!   đầy journal gộp một `invite.invalid`); residual tường minh
-//!   của journal fake: audit domain thật chưa nối (aggregate
-//!   audit genesis nằm ở remainder trả caller, drop remainder
-//!   là mất vĩnh viễn và lần join không append vào aggregate
-//!   đó), notification enqueue/dispatch + resolve người nhận
+//!   của journal fake: audit domain thật chưa nối vào join
+//!   (aggregate audit genesis nay nằm trong bundle của kho,
+//!   nhưng lần join vẫn không append vào aggregate đó — journal
+//!   fake là nhãn nội bộ, không phải mục audit domain),
+//!   notification enqueue/dispatch + resolve người nhận
 //!   thật chưa nối, persistence/outbox chưa có (journal mất khi
 //!   restart như mọi dữ liệu kho), journal không phải audit đã
 //!   xác thực và wiring thật không được dedup theo journal này
@@ -171,9 +173,11 @@
 //!   tại/trần/poison qua genesis đã đóng ở facade. **BLOCK
 //!   expose HTTP genesis** vẫn nguyên khi chưa có luồng xác
 //!   thực thật + rate-limit đứng trước facade.
-//! - **Một sổ phiên duy nhất dùng chung** với bundle thiết bị
-//!   ([`crate::session_registry::SessionLedger`], inject clone
-//!   cùng handle lúc dựng, cấm tự tạo nội bộ): register/revoke
+//! - **Một sổ phiên + một sổ grant duy nhất dùng chung** với
+//!   bundle thiết bị ([`crate::session_registry::SessionLedger`] +
+//!   [`crate::atomic_grant::AtomicGrantLedger`], inject clone
+//!   cùng handle lúc dựng, cấm tự tạo/`Default`/getter công
+//!   khai): register/revoke
 //!   một phía thấy ở phía kia, revoke-device/cancel phía bundle
 //!   giết phiên ở đây tại điểm commit. Cổng tồn tại giữ nguyên
 //!   từng phía (register/revoke ở đây đòi slot sổ; thao tác lời
@@ -189,8 +193,12 @@
 //!   `bundles` → `inner` → sổ phiên) — kho này tự thân vẫn
 //!   không kiểm sổ thiết bị, residual ack-loss/cancel-reject
 //!   bundle hỏng/quota/timing/contention ở doc
-//!   [`crate::invite_endpoint`]. Caller inject hai sổ
-//!   riêng cho hai store là miswiring quay lại hai sổ. Residual
+//!   [`crate::invite_endpoint`]. Caller inject hai sổ phiên
+//!   riêng hay hai sổ grant riêng cho hai store là miswiring
+//!   quay lại hai sổ (sổ grant: split-brain replay, doc
+//!   [`crate::atomic_grant`]). Kho dev chưa có consumer của sổ
+//!   grant — consumer đích `change_configuration` là slice
+//!   wiring riêng chưa làm, cấm consumer giả. Residual
 //!   timing: kiểm phiên
 //!   quét tuyến tính và dừng sớm ở bản ghi trùng, nên thời gian phản
 //!   hồi lộ vị trí/tồn tại của bản ghi trong sổ (chặn bởi trần phiên
@@ -244,10 +252,11 @@
 //! [`Mutex`], nhưng hai loại slot giữ dữ liệu khác nhau: sổ vẫn
 //! record-based (lấy bản ghi ra (`take`) → dựng lại aggregate bằng
 //! `rehydrate` → gọi domain → ghi lại `to_record`), còn slot space giữ
-//! trực tiếp bundle bốn aggregate (vòng đời/membership/cấu hình/ô lời
-//! mời) + mốc tham gia cấu hình + journal hiệu ứng tham gia fake
+//! trực tiếp bundle sáu aggregate (vòng đời/membership/cấu hình/ô lời
+//! mời/nhật ký audit/sổ thao tác phía space) + mốc tham gia cấu
+//! hình + journal hiệu ứng tham gia fake
 //! (take bundle ra → đối chiếu bất biến
-//! chéo: bốn aggregate cùng `space_id` bằng khóa slot, chủ
+//! chéo: sáu aggregate cùng `space_id` bằng khóa slot, chủ
 //! vòng đời/cấu hình/lời mời bằng `owner_id` giữ tách trong slot,
 //! thành viên vòng đời bằng thành viên hiện tại membership, mốc tham
 //! gia cấu hình bằng `joined_at` hiện tại, journal gồm các nhóm bốn
@@ -706,6 +715,7 @@ use duovault_domain::space_creation::{
 use duovault_domain::space_operation_ledger::{SpaceOperationLedger, SpaceOperationLedgerPolicy};
 use uuid::Uuid;
 
+use crate::atomic_grant::AtomicGrantLedger;
 #[cfg(test)]
 use crate::auth_scope::VerifiedSpaceOwnershipAssertion;
 use crate::auth_scope::{AuthSessionId, AuthenticatedScope};
@@ -1006,14 +1016,14 @@ pub(crate) struct SpaceCreationGenesisInput<'a> {
     pub(crate) cloud_connection: &'a AccountCloudConnection,
 }
 
-/// Ba aggregate genesis còn lại + fingerprint trả caller persist:
-/// kho giữ bốn aggregate bundle + mục sổ tài khoản, caller drop
-/// remainder là mất vĩnh viễn (exact-retry không khôi phục).
-/// Trường chỉ trong crate, `Debug` che.
+/// Aggregate genesis còn lại + fingerprint trả caller persist:
+/// kho giữ sáu aggregate bundle (gồm nhật ký audit + sổ thao tác
+/// phía space từ kế hoạch genesis) + mục sổ tài khoản, caller
+/// drop remainder (cloud storage + fingerprint) là mất vĩnh viễn
+/// (exact-retry không khôi phục/heal). Trường chỉ trong crate,
+/// `Debug` che.
 pub(crate) struct SpaceCreationGenesisRemainder {
     pub(crate) cloud_storage: SpaceCloudStorage,
-    pub(crate) audit_log: SpaceAuditLog,
-    pub(crate) space_operation_ledger: SpaceOperationLedger,
     pub(crate) fingerprint: SpaceCreationFingerprint,
 }
 
@@ -1215,12 +1225,17 @@ impl JoinEffectRecord {
     }
 }
 
-/// Bundle bốn aggregate của một space giữ trực tiếp trong kho:
-/// vòng đời, tư cách thành viên, cấu hình và ô lời mời, cộng mốc
+/// Bundle sáu aggregate của một space giữ trực tiếp trong kho:
+/// vòng đời, tư cách thành viên, cấu hình, ô lời mời, nhật ký
+/// audit và sổ thao tác phía space (hai aggregate đích của
+/// `change_configuration` tương lai, genesis từ
+/// `plan_space_creation` — seed `cfg(test)` cũng dựng qua kế
+/// hoạch đó với thẩm quyền giả lập, không aggregate chế tay),
+/// cộng mốc
 /// thành viên tham gia đồng bộ với cấu hình
 /// (`config_member_joined_at`, nguồn sự thật là
 /// `membership.current_member().joined_at`). Bất biến chéo kiểm ở
-/// mỗi lần take (doc module): bốn aggregate cùng `space_id` với
+/// mỗi lần take (doc module): sáu aggregate cùng `space_id` với
 /// khóa slot; chủ vòng đời/cấu hình/ô lời mời bằng `owner_id` giữ
 /// tách trong slot; thành viên vòng đời bằng thành viên hiện tại
 /// của membership; `config_member_joined_at` bằng `joined_at` của
@@ -1233,6 +1248,8 @@ struct SpaceBundle {
     membership: SpaceMembership,
     config: SpaceConfiguration,
     invite_slot: SpaceInviteSlot,
+    audit_log: SpaceAuditLog,
+    space_operation_ledger: SpaceOperationLedger,
     config_member_joined_at: Option<UnixSeconds>,
     join_effect_journal: Vec<JoinEffectRecord>,
 }
@@ -1302,7 +1319,7 @@ impl SpacePoisonFacts {
 /// không phải `Active(None)`).
 enum SpaceSlotState {
     // Bundle box để slot poison chỉ giữ tombstone nhỏ, không
-    // phình mọi slot theo kích thước bundle bốn aggregate.
+    // phình mọi slot theo kích thước bundle sáu aggregate.
     Active(Option<Box<SpaceBundle>>),
     Poisoned(SpacePoisonFacts),
 }
@@ -1376,6 +1393,17 @@ pub struct InMemoryDevStore {
     /// bộ: hai sổ trá hình). Thứ tự khóa: `inner` → sổ phiên;
     /// guard giữ suốt thao tác có kiểm phiên.
     sessions: SessionLedger,
+    /// Sổ tiêu thụ grant nguyên tử duy nhất dùng chung với
+    /// bundle thiết bị (inject clone cùng handle lúc dựng, cấm
+    /// tự tạo nội bộ/`Default`/getter công khai: hai sổ trá
+    /// hình là split-brain replay, doc [`crate::atomic_grant`]).
+    /// Residual: kho dev **chưa có consumer** của sổ này —
+    /// consumer đích `change_configuration` thuộc slice wiring
+    /// riêng chưa làm (BLOCK wiring endpoint/limiter/journal/
+    /// domain plan-commit còn nguyên); cấm consumer giả để lấp
+    /// `dead_code`, `allow` chỉ scoped đúng trường này.
+    #[allow(dead_code)]
+    grant_ledger: AtomicGrantLedger,
 }
 
 impl fmt::Debug for InMemoryDevStore {
@@ -1409,16 +1437,33 @@ impl PreparedLedgerGenesis<'_> {
 }
 
 impl InMemoryDevStore {
-    /// Dựng kho rỗng với trần tường minh + sổ phiên dùng chung:
-    /// `sessions` phải là clone của cùng handle inject vào bundle
-    /// thiết bị, cấm sổ riêng cho mỗi store (doc module).
+    /// Dựng kho rỗng với trần tường minh + sổ phiên + sổ grant
+    /// dùng chung: `sessions` và `grant_ledger` đều phải là clone
+    /// của cùng handle inject vào bundle thiết bị, cấm sổ riêng
+    /// cho mỗi store (doc module); kho không tự tạo/`Default` sổ
+    /// nào và không có getter sổ công khai.
     #[must_use]
-    pub fn new(limits: DevStoreLimits, sessions: SessionLedger) -> Self {
+    pub fn new(
+        limits: DevStoreLimits,
+        sessions: SessionLedger,
+        grant_ledger: AtomicGrantLedger,
+    ) -> Self {
         Self {
             limits,
             inner: Mutex::new(Inner::default()),
             sessions,
+            grant_ledger,
         }
+    }
+
+    /// Chỉ cho test chéo hai store: handle sổ grant kho đang giữ,
+    /// để assert burn/applied phía bundle nhìn thấy qua phía kho
+    /// dev (`len`/`contains`) khi hai store inject clone cùng một
+    /// handle. `cfg(test)` + `pub(crate)`: không vào
+    /// binary/release, không phải getter production.
+    #[cfg(test)]
+    pub(crate) fn grant_ledger_for_test(&self) -> &AtomicGrantLedger {
+        &self.grant_ledger
     }
 
     #[must_use]
@@ -1863,22 +1908,27 @@ impl InMemoryDevStore {
         }
     }
 
-    // --- Slot bundle của space (vòng đời + membership + cấu hình + ô lời mời) ---
+    // --- Slot bundle của space (sáu aggregate genesis) ---
 
     /// Seed bundle genesis giả cho space trong `assertion`, fence
     /// khởi đầu 0; space/chủ suy từ khẳng định sở hữu phía server,
-    /// không nhận ID trần. Genesis dựng **trong kho** từ
-    /// `config`/`delete_mode` tường minh của fixture: vòng đời
-    /// thành viên `None`, epoch [`Epoch::INITIAL`],
-    /// `policy_version` 1, pha `Open`; membership genesis rỗng;
-    /// cấu hình genesis (hiệu ứng audit tạo space của domain bị
-    /// tiêu thụ tại chỗ, không phát lại — fake không audit thật);
-    /// ô lời mời rỗng; `config_member_joined_at` là `None`; journal
-    /// hiệu ứng tham gia fake rỗng. Đây
-    /// là seed fake fixture `cfg(test)` trong crate, **không**
-    /// qua `plan_space_creation`, không tuyên bố tạo space thật;
-    /// đường genesis production duy nhất ngoài crate là facade
-    /// [`crate::space_creation_endpoint`]. Thứ tự kiểm
+    /// không nhận ID trần. Bundle dựng **trong kho** qua
+    /// `plan_space_creation` nội bộ `cfg(test)` với thẩm quyền giả
+    /// lập (helper `seed_space_bundle_for_test`: aggregate thẩm
+    /// quyền dựng tại mốc trước `now` bằng phép trừ checked, lỗi
+    /// tràn/kế hoạch chối đều [`StoreError::InvalidSpaceConfig`];
+    /// policy nhật ký/sổ space tường minh trong helper, operation +
+    /// fingerprint genesis mint trong helper, effects +
+    /// cloud storage + fingerprint tiêu thụ tại chỗ, seed
+    /// **không ghi sổ tài khoản**) từ `config`/`delete_mode`
+    /// tường minh của fixture: sáu aggregate genesis exact của kế
+    /// hoạch (gồm nhật ký audit sequence 1 + sổ thao tác phía
+    /// space generation 3/last sequence 2, cùng `space_id` khóa
+    /// slot nên qua bất biến take), `config_member_joined_at` là
+    /// `None`, journal hiệu ứng tham gia fake rỗng. Đây là seed
+    /// fake fixture `cfg(test)` trong crate, không tuyên bố tạo
+    /// space thật; đường genesis production duy nhất ngoài crate
+    /// là facade [`crate::space_creation_endpoint`]. Thứ tự kiểm
     /// cố định, vô điều kiện: (a) chủ trong khẳng định khác tài
     /// khoản `scope` là [`StoreError::ScopeMismatch`], kiểm
     /// **trước khi lấy mutex** nên thắng cả mutex poison, kiểm
@@ -1920,31 +1970,17 @@ impl InMemoryDevStore {
         if owner_id != scope.account_id() {
             return Err(StoreError::ScopeMismatch);
         }
-        // Genesis thuần trước khóa: cấu hình hỏng không chạm kho,
-        // không tạo slot nửa vời.
-        let lifecycle = SpaceLifecycle::new(
+        // Genesis thuần trước khóa qua kế hoạch domain với thẩm
+        // quyền giả lập `cfg(test)`: cấu hình/kế hoạch hỏng không
+        // chạm kho, không tạo slot nửa vời, không ghi sổ tài khoản.
+        let bundle = seed_space_bundle_for_test(
             space_id,
             owner_id,
-            None,
+            scope.device_id(),
+            config,
             delete_mode,
-            Epoch::INITIAL,
-            PolicyVersion::new(1),
             now,
-        )
-        .map_err(|_| StoreError::InvalidSpaceConfig)?;
-        let created_config = SpaceConfiguration::create(space_id, owner_id, config, now)
-            .map_err(|_| StoreError::InvalidSpaceConfig)?;
-        // Hiệu ứng audit tạo space tiêu thụ tại chỗ: seed fake
-        // không audit thật, cấm phát lại hiệu ứng genesis.
-        let _created_effects = created_config.effects;
-        let bundle = SpaceBundle {
-            lifecycle,
-            membership: SpaceMembership::create(space_id, now),
-            config: created_config.configuration,
-            invite_slot: SpaceInviteSlot::new(space_id, owner_id),
-            config_member_joined_at: None,
-            join_effect_journal: Vec::new(),
-        };
+        )?;
         let mut inner = self.lock()?;
         let _sessions = self.check_presenter_session(&inner, scope, now)?;
         if let Some(slot) = inner.spaces.get(&space_id) {
@@ -2231,6 +2267,8 @@ impl InMemoryDevStore {
             membership: parts.membership,
             config: parts.configuration,
             invite_slot: parts.invite_slot,
+            audit_log: parts.audit_log,
+            space_operation_ledger: parts.space_operation_ledger,
             config_member_joined_at: None,
             join_effect_journal: Vec::new(),
         };
@@ -2345,8 +2383,6 @@ impl InMemoryDevStore {
             fence: 0,
             remainder: Box::new(SpaceCreationGenesisRemainder {
                 cloud_storage: parts.cloud_storage,
-                audit_log: parts.audit_log,
-                space_operation_ledger: parts.space_operation_ledger,
                 fingerprint: parts.fingerprint,
             }),
         })
@@ -3624,7 +3660,7 @@ fn cas_next_fence_space(slot: &mut SpaceSlot, expected_generation: u64) -> Resul
 }
 
 /// Bất biến chéo của bundle so với khóa `space_id` + `owner_id`
-/// giữ tách trong slot: bốn aggregate cùng space; chủ vòng
+/// giữ tách trong slot: sáu aggregate cùng space; chủ vòng
 /// đời/cấu hình/ô lời mời (kèm lời mời hiện tại nếu có) bằng chủ
 /// kỳ vọng; thành viên vòng đời bằng thành viên hiện tại của
 /// membership; `config_member_joined_at` bằng `joined_at` của
@@ -3679,6 +3715,8 @@ fn space_bundle_invariant_holds(
         && bundle.membership.space_id() == space_id
         && bundle.config.space_id() == space_id
         && bundle.invite_slot.space_id() == space_id
+        && bundle.audit_log.space_id() == space_id
+        && bundle.space_operation_ledger.space_id() == space_id
         && bundle.lifecycle.owner() == owner_id
         && bundle.config.owner() == owner_id
         && bundle.invite_slot.owner_id() == owner_id
@@ -3963,6 +4001,129 @@ fn scan_joined_spaces_and_alias(
         }
     }
     Some((joined_count, alias_duplicate))
+}
+
+/// Dựng bundle seed `cfg(test)` qua [`plan_space_creation`] với
+/// thẩm quyền giả lập: aggregate thẩm quyền (sổ thiết bị/đóng tài
+/// khoản/đổi email/kết nối cloud) dựng tươi cho đúng chủ/thiết bị
+/// presenter tại mốc `now - 1_000` bằng phép trừ **checked**
+/// (tràn là [`StoreError::InvalidSpaceConfig`], như mọi lỗi kế
+/// hoạch — gồm cấu hình không dựng được genesis). Policy nhật ký
+/// audit + sổ thao tác phía space tường minh tại đây (100/100),
+/// operation genesis + hai fingerprint genesis mint tại đây,
+/// `owned_spaces = 0`/`max_owned_spaces = 1` là trục giả lập của
+/// seed (trần slot thật của kho vẫn kiểm ở `insert_space_slot`
+/// theo thứ tự cũ). Effects genesis + cloud storage +
+/// fingerprint tiêu thụ tại chỗ (drop, không phát lại, không
+/// remainder); seed không ghi sổ tài khoản. Helper + mọi import
+/// riêng của nó chỉ tồn tại `cfg(test)`: production không có
+/// đường dựng thẩm quyền giả.
+#[cfg(test)]
+fn seed_space_bundle_for_test(
+    space_id: SpaceId,
+    owner_id: AccountId,
+    device_id: DeviceId,
+    config: SpaceConfig,
+    delete_mode: DeleteMode,
+    now: UnixSeconds,
+) -> Result<SpaceBundle, StoreError> {
+    use duovault_domain::cloud_connection::{
+        CloudConnectionPolicy, CloudConnectionSnapshot, CloudProvider,
+        VerifiedCloudConnectAssertion,
+    };
+    use duovault_domain::ids::{
+        CloudConnectionId, CloudConnectionOperationId, EmailIdentityId, OAuthScopeBindingId,
+        ProviderAccountRefId, StorageConnectionId,
+    };
+    use duovault_domain::sensitive_action::{AccountRestriction, DeviceTrustState};
+
+    let authority_at = now
+        .get()
+        .checked_sub(1_000)
+        .map(UnixSeconds::new)
+        .ok_or(StoreError::InvalidSpaceConfig)?;
+    let assertion_valid_until = authority_at
+        .get()
+        .checked_add(300)
+        .map(UnixSeconds::new)
+        .ok_or(StoreError::InvalidSpaceConfig)?;
+    let device_registry = AccountDeviceRegistry::create(owner_id, device_id, authority_at);
+    let account_closure = AccountClosure::create(owner_id, authority_at);
+    let email_change = AccountEmailChange::create(owner_id, EmailIdentityId::new(), authority_at);
+    let cloud_operation = CloudConnectionOperationId::new();
+    let cloud_connection = AccountCloudConnection::create(
+        cloud_operation,
+        &CloudConnectionSnapshot::new(
+            owner_id,
+            AccountState::Active,
+            Some(device_id),
+            DeviceTrustState::TrustedPrimary,
+            AccountRestriction::None,
+        ),
+        VerifiedCloudConnectAssertion::from_server_verification(
+            owner_id,
+            device_id,
+            CloudConnectionId::new(),
+            StorageConnectionId::new(),
+            CloudProvider::GoogleDrive,
+            ProviderAccountRefId::new(),
+            OAuthScopeBindingId::new(),
+            cloud_operation,
+            0,
+            authority_at,
+            assertion_valid_until,
+        ),
+        CloudConnectionPolicy {
+            max_assertion_window_secs: 300,
+        },
+        authority_at,
+    )
+    .map_err(|_| StoreError::InvalidSpaceConfig)?;
+    let request = SpaceCreationRequest {
+        operation_id: SpaceCreationOperationId::new(),
+        space_id,
+        owner: owner_id,
+        device_id,
+        config,
+        delete_mode,
+        owned_spaces: 0,
+        max_owned_spaces: 1,
+        audit_policy: SpaceAuditLogPolicy {
+            max_tracked_entries: 100,
+        },
+        storage_operation_id: SpaceCloudMigrationOperationId::new(),
+        config_operation_id: SpaceConfigOperationId::new(),
+        space_operation_ledger_policy: SpaceOperationLedgerPolicy {
+            max_tracked_entries: 100,
+        },
+        config_genesis_fingerprint: OperationIntentFingerprint::from_bytes([0x51; 32]),
+        storage_genesis_fingerprint: OperationIntentFingerprint::from_bytes([0x52; 32]),
+        now,
+    };
+    let authority = SpaceCreationAuthority {
+        device_registry: &device_registry,
+        account_closure: &account_closure,
+        email_change: &email_change,
+        cloud_connection: &cloud_connection,
+    };
+    let parts = plan_space_creation(request, authority)
+        .map_err(|_| StoreError::InvalidSpaceConfig)?
+        .into_parts();
+    // Effects + remainder seed tiêu thụ tại chỗ: không phát lại
+    // hiệu ứng genesis, không trả remainder, không ghi sổ tài
+    // khoản (seed không phải genesis production).
+    let _consumed_effects = parts.effects;
+    let _consumed_remainder = (parts.cloud_storage, parts.fingerprint);
+    Ok(SpaceBundle {
+        lifecycle: parts.lifecycle,
+        membership: parts.membership,
+        config: parts.configuration,
+        invite_slot: parts.invite_slot,
+        audit_log: parts.audit_log,
+        space_operation_ledger: parts.space_operation_ledger,
+        config_member_joined_at: None,
+        join_effect_journal: Vec::new(),
+    })
 }
 
 /// Cấu hình space giả cho fixture seed trong crate: quyền thành
@@ -4378,6 +4539,76 @@ impl InMemoryDevStore {
             return None;
         };
         Some(bundle.join_effect_journal.clone())
+    }
+
+    /// Chỉ cho test: quan sát hai aggregate đích trong bundle
+    /// không mutate — (`space_id` nhật ký audit, `last_sequence`
+    /// audit, `space_id` sổ thao tác phía space, `generation` sổ,
+    /// `last_sequence` sổ) — trả `None` khi slot vắng/poison/
+    /// `Active(None)`. `pub(crate)` trong `cfg(test)` để test
+    /// genesis/seed assert audit + sổ nằm trong bundle nội bộ;
+    /// không phải bề mặt đọc production và outcome facade không
+    /// mang hai aggregate này.
+    pub(crate) fn inspect_space_audit_ledger_for_test(
+        &self,
+        space_id: SpaceId,
+    ) -> Option<(SpaceId, u64, SpaceId, u64, u64)> {
+        let inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get(&space_id)?;
+        let SpaceSlotState::Active(Some(bundle)) = &slot.state else {
+            return None;
+        };
+        Some((
+            bundle.audit_log.space_id(),
+            bundle.audit_log.last_sequence(),
+            bundle.space_operation_ledger.space_id(),
+            bundle.space_operation_ledger.generation(),
+            bundle.space_operation_ledger.last_sequence(),
+        ))
+    }
+
+    /// Chỉ cho test: hoán đổi nhật ký audit giữa hai bundle
+    /// (transplant khác space) để lần take kế tiếp lệch bất biến
+    /// chéo `audit_log.space_id()` và poison slot.
+    pub(crate) fn swap_space_audit_log_for_test(&self, first: SpaceId, second: SpaceId) {
+        let mut inner = self.inner.lock().unwrap();
+        let [Some(first_slot), Some(second_slot)] =
+            inner.spaces.get_disjoint_mut([&first, &second])
+        else {
+            panic!("expected both space slots present");
+        };
+        let (
+            SpaceSlotState::Active(Some(first_bundle)),
+            SpaceSlotState::Active(Some(second_bundle)),
+        ) = (&mut first_slot.state, &mut second_slot.state)
+        else {
+            panic!("expected both space bundles active");
+        };
+        std::mem::swap(&mut first_bundle.audit_log, &mut second_bundle.audit_log);
+    }
+
+    /// Chỉ cho test: hoán đổi sổ thao tác phía space giữa hai
+    /// bundle (transplant khác space) để lần take kế tiếp lệch
+    /// bất biến chéo `space_operation_ledger.space_id()` và
+    /// poison slot.
+    pub(crate) fn swap_space_operation_ledger_for_test(&self, first: SpaceId, second: SpaceId) {
+        let mut inner = self.inner.lock().unwrap();
+        let [Some(first_slot), Some(second_slot)] =
+            inner.spaces.get_disjoint_mut([&first, &second])
+        else {
+            panic!("expected both space slots present");
+        };
+        let (
+            SpaceSlotState::Active(Some(first_bundle)),
+            SpaceSlotState::Active(Some(second_bundle)),
+        ) = (&mut first_slot.state, &mut second_slot.state)
+        else {
+            panic!("expected both space bundles active");
+        };
+        std::mem::swap(
+            &mut first_bundle.space_operation_ledger,
+            &mut second_bundle.space_operation_ledger,
+        );
     }
 
     /// Chỉ cho test: lấp journal hiệu ứng tham gia fake tới
@@ -4933,6 +5164,7 @@ mod tests {
         InMemoryDevStore::new(
             DevStoreLimits::new(32, 32, 32).unwrap(),
             crate::session_registry::SessionLedger::new(8).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         )
     }
 
@@ -6253,6 +6485,7 @@ mod tests {
         let store = InMemoryDevStore::new(
             DevStoreLimits::new(1, 1, 1).unwrap(),
             crate::session_registry::SessionLedger::new(4).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         );
         let account_id = AccountId::new();
         genesis(&store, account_id, 10);
@@ -6499,6 +6732,107 @@ mod tests {
         assert_eq!(
             store
                 .invite_slot_generation(&scope(owner_id), space_id, T0)
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+    }
+
+    #[test]
+    fn seed_space_slot_bundle_carries_genesis_audit_and_ledger() {
+        // Seed qua `plan_space_creation` thẩm quyền giả lập: audit
+        // sequence 1 + sổ space generation 3/last sequence 2 đúng
+        // `space_id` khóa slot, và bundle qua bất biến take
+        // (phát hành lời mời thành công, fence 0 -> 1).
+        let store = store();
+        let space_id = SpaceId::new();
+        let owner_id = AccountId::new();
+        assert_eq!(
+            insert_space_slot_as_owner(&store, space_id, owner_id).unwrap(),
+            0
+        );
+        assert_eq!(
+            store.inspect_space_audit_ledger_for_test(space_id),
+            Some((space_id, 1, space_id, 3, 2))
+        );
+        let (fence, superseded) = store
+            .issue_invite(
+                &scope(owner_id),
+                space_id,
+                0,
+                InviteId::new(),
+                T0,
+                InviteDeadlineMode::FromJoin,
+                invitable(),
+                T0,
+            )
+            .unwrap();
+        assert_eq!(fence, 1);
+        assert_eq!(superseded, None);
+    }
+
+    #[test]
+    fn transplanted_audit_log_poisons_on_next_take() {
+        // Audit của space khác transplant vào bundle: bất biến
+        // take lệch `audit_log.space_id()` -> poison slot, domain
+        // không chạy.
+        let store = store();
+        let owner_id = AccountId::new();
+        let (first, second) = (SpaceId::new(), SpaceId::new());
+        insert_space_slot_as_owner(&store, first, owner_id).unwrap();
+        insert_space_slot_as_owner(&store, second, owner_id).unwrap();
+        store.swap_space_audit_log_for_test(first, second);
+        assert_eq!(
+            store
+                .issue_invite(
+                    &scope(owner_id),
+                    first,
+                    0,
+                    InviteId::new(),
+                    T0,
+                    InviteDeadlineMode::FromJoin,
+                    invitable(),
+                    T0,
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(owner_id), first, T0)
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+    }
+
+    #[test]
+    fn transplanted_space_operation_ledger_poisons_on_next_take() {
+        // Sổ thao tác phía space của space khác transplant vào
+        // bundle: bất biến take lệch
+        // `space_operation_ledger.space_id()` -> poison slot.
+        let store = store();
+        let owner_id = AccountId::new();
+        let (first, second) = (SpaceId::new(), SpaceId::new());
+        insert_space_slot_as_owner(&store, first, owner_id).unwrap();
+        insert_space_slot_as_owner(&store, second, owner_id).unwrap();
+        store.swap_space_operation_ledger_for_test(first, second);
+        assert_eq!(
+            store
+                .issue_invite(
+                    &scope(owner_id),
+                    first,
+                    0,
+                    InviteId::new(),
+                    T0,
+                    InviteDeadlineMode::FromJoin,
+                    invitable(),
+                    T0,
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(owner_id), first, T0)
                 .unwrap_err(),
             StoreError::Poisoned
         );
@@ -6841,6 +7175,7 @@ mod tests {
         let store = Arc::new(InMemoryDevStore::new(
             DevStoreLimits::new(4, 4, 4).unwrap(),
             crate::session_registry::SessionLedger::new(4).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         ));
         let barrier = Arc::new(Barrier::new(16));
         let handles: Vec<_> = (0..16)
@@ -6925,6 +7260,7 @@ mod tests {
         let store = Arc::new(InMemoryDevStore::new(
             DevStoreLimits::new(4, 4, 4).unwrap(),
             crate::session_registry::SessionLedger::new(4).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         ));
         let account_id = AccountId::new();
         let space_id = SpaceId::new();
@@ -7321,6 +7657,7 @@ mod tests {
         let store = InMemoryDevStore::new(
             DevStoreLimits::new(1, 1, 1).unwrap(),
             crate::session_registry::SessionLedger::new(4).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         );
         let account_id = AccountId::new();
         let (fence, _) = genesis(&store, account_id, 10);
@@ -7699,6 +8036,7 @@ mod tests {
         let store = InMemoryDevStore::new(
             DevStoreLimits::new(1, 2, 2).unwrap(),
             crate::session_registry::SessionLedger::new(4).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         );
         assert_eq!(store.limits(), DevStoreLimits::new(1, 2, 2).unwrap());
 
@@ -8651,6 +8989,7 @@ mod tests {
         let store = InMemoryDevStore::new(
             DevStoreLimits::new(4, 4, 2).unwrap(),
             crate::session_registry::SessionLedger::new(4).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         );
         let account_a = AccountId::new();
         let account_b = AccountId::new();
@@ -8668,6 +9007,7 @@ mod tests {
         let store = InMemoryDevStore::new(
             DevStoreLimits::new(4, 4, 1).unwrap(),
             crate::session_registry::SessionLedger::new(4).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         );
         let space_id = SpaceId::new();
         let fence = issued_invite(&store, space_id, account_a);
@@ -8777,6 +9117,7 @@ mod tests {
         let store = InMemoryDevStore::new(
             DevStoreLimits::new(1, 1, 1).unwrap(),
             crate::session_registry::SessionLedger::new(4).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         );
         let account_a = AccountId::new();
         let account_b = AccountId::new();
@@ -8829,6 +9170,7 @@ mod tests {
         let store = InMemoryDevStore::new(
             DevStoreLimits::new(4, 2, 1).unwrap(),
             crate::session_registry::SessionLedger::new(4).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         );
         for _ in 0..3 {
             assert_eq!(
@@ -9152,6 +9494,7 @@ mod tests {
         let store2 = InMemoryDevStore::new(
             DevStoreLimits::new(4, 4, 4).unwrap(),
             crate::session_registry::SessionLedger::new(4).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         );
         let account_id = AccountId::new();
         genesis(&store2, account_id, 10);
@@ -9555,6 +9898,7 @@ mod tests {
         let capped = InMemoryDevStore::new(
             DevStoreLimits::new(4, 4, 4).unwrap(),
             crate::session_registry::SessionLedger::new(2).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         );
         let capped_account = AccountId::new();
         genesis(&capped, capped_account, 10);
@@ -10610,6 +10954,7 @@ mod tests {
         let capped = InMemoryDevStore::new(
             DevStoreLimits::new(4, 1, 1).unwrap(),
             crate::session_registry::SessionLedger::new(4).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         );
         let capped_owner = AccountId::new();
         insert_space_slot_as_owner(&capped, SpaceId::new(), capped_owner).unwrap();

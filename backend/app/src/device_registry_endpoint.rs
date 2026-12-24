@@ -775,11 +775,15 @@ mod tests {
     }
 
     fn store() -> DeviceRegistryBundleStore {
-        store_with_sessions(crate::session_registry::SessionLedger::new(4096).unwrap())
+        store_with_sessions(
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
+        )
     }
 
     fn store_with_sessions(
         sessions: crate::session_registry::SessionLedger,
+        grant_ledger: crate::atomic_grant::AtomicGrantLedger,
     ) -> DeviceRegistryBundleStore {
         DeviceRegistryBundleStore::new(
             DeviceRegistryBundleStoreLimits {
@@ -787,23 +791,25 @@ mod tests {
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 64,
-                max_grant_consumption_records: 4096,
             },
             sessions,
+            grant_ledger,
         )
         .unwrap()
     }
 
-    /// Kho dev dùng chung sổ phiên với bundle + genesis slot sổ
+    /// Kho dev dùng chung sổ phiên + sổ grant với bundle + genesis slot sổ
     /// cho tài khoản fixture: chứng minh hiệu ứng phiên phía
     /// bundle (revoke-device/cancel) chết/sống cả phía dev.
     fn dev_store_sharing(
         sessions: crate::session_registry::SessionLedger,
+        grant_ledger: crate::atomic_grant::AtomicGrantLedger,
         f: &Fx,
     ) -> crate::in_memory_dev_store::InMemoryDevStore {
         let dev = crate::in_memory_dev_store::InMemoryDevStore::new(
             crate::in_memory_dev_store::DevStoreLimits::new(8, 8, 8).unwrap(),
             sessions,
+            grant_ledger,
         );
         dev.insert_account_operation_ledger_genesis(
             &scope(f, 0),
@@ -2908,9 +2914,10 @@ mod tests {
     fn session_revoke_device_kills_target_sessions_actor_lives() {
         let f = fx();
         let sessions = crate::session_registry::SessionLedger::new(4096).unwrap();
-        let store = store_with_sessions(sessions.clone());
+        let grant_ledger = crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap();
+        let store = store_with_sessions(sessions.clone(), grant_ledger.clone());
         genesis(&store, &f);
-        let dev = dev_store_sharing(sessions, &f);
+        let dev = dev_store_sharing(sessions, grant_ledger, &f);
         let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
         let snap = snapshot(&f);
 
@@ -3069,9 +3076,10 @@ mod tests {
     fn session_pre_enroll_candidate_cancel_kills_enroll_lives() {
         let f = fx();
         let sessions = crate::session_registry::SessionLedger::new(4096).unwrap();
-        let store = store_with_sessions(sessions.clone());
+        let grant_ledger = crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap();
+        let store = store_with_sessions(sessions.clone(), grant_ledger.clone());
         genesis(&store, &f);
-        let dev = dev_store_sharing(sessions, &f);
+        let dev = dev_store_sharing(sessions, grant_ledger, &f);
         let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
         let snap = snapshot(&f);
 
@@ -3182,20 +3190,19 @@ mod tests {
                 max_entries_per_bundle: 1,
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 1,
-                max_grant_consumption_records: 4096,
             },
             DeviceRegistryBundleStoreLimits {
                 max_bundles: 1,
                 max_entries_per_bundle: 0,
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 1,
-                max_grant_consumption_records: 4096,
             },
         ] {
             assert_eq!(
                 DeviceRegistryBundleStore::new(
                     limits,
                     crate::session_registry::SessionLedger::new(1).unwrap(),
+                    crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
                 )
                 .unwrap_err(),
                 DeviceRegistryBundleError::InvalidLimits
@@ -3287,9 +3294,9 @@ mod tests {
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 64,
-                max_grant_consumption_records: 4096,
             },
             crate::session_registry::SessionLedger::new(2).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         )
         .unwrap();
         genesis(&capped, &f);
@@ -3585,9 +3592,9 @@ mod tests {
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 64,
-                max_grant_consumption_records: 4096,
             },
             crate::session_registry::SessionLedger::new(2).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         )
         .unwrap();
         genesis(&capped, &f);

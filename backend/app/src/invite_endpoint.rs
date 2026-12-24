@@ -2656,22 +2656,29 @@ mod tests {
     /// nhìn cùng một sổ.
     fn stores() -> (InMemoryDevStore, DeviceRegistryBundleStore, SessionLedger) {
         let sessions = SessionLedger::new(64).unwrap();
-        let bundle_store = new_bundle_store(sessions.clone());
-        let store =
-            InMemoryDevStore::new(DevStoreLimits::new(32, 32, 32).unwrap(), sessions.clone());
+        let grant_ledger = crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap();
+        let bundle_store = new_bundle_store(sessions.clone(), grant_ledger.clone());
+        let store = InMemoryDevStore::new(
+            DevStoreLimits::new(32, 32, 32).unwrap(),
+            sessions.clone(),
+            grant_ledger,
+        );
         (store, bundle_store, sessions)
     }
 
-    fn new_bundle_store(sessions: SessionLedger) -> DeviceRegistryBundleStore {
+    fn new_bundle_store(
+        sessions: SessionLedger,
+        grant_ledger: crate::atomic_grant::AtomicGrantLedger,
+    ) -> DeviceRegistryBundleStore {
         DeviceRegistryBundleStore::new(
             DeviceRegistryBundleStoreLimits {
                 max_bundles: 32,
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 64,
-                max_grant_consumption_records: 4096,
             },
             sessions,
+            grant_ledger,
         )
         .unwrap()
     }
@@ -4134,9 +4141,13 @@ mod tests {
     #[test]
     fn poisoned_session_ledger_generic() {
         let sessions = SessionLedger::new(16).unwrap();
-        let bundle_store = new_bundle_store(sessions.clone());
-        let store =
-            InMemoryDevStore::new(DevStoreLimits::new(32, 32, 32).unwrap(), sessions.clone());
+        let grant_ledger = crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap();
+        let bundle_store = new_bundle_store(sessions.clone(), grant_ledger.clone());
+        let store = InMemoryDevStore::new(
+            DevStoreLimits::new(32, 32, 32).unwrap(),
+            sessions.clone(),
+            grant_ledger,
+        );
         let f = fx();
         setup(&store, &bundle_store, &f);
         assert!(
@@ -12439,7 +12450,8 @@ mod tests {
             let fixed_bundle_store;
             let generation_limiter = gen_limiter();
             let fixed_endpoint = if presenter_is_secondary {
-                fixed_bundle_store = new_bundle_store(sessions.clone());
+                fixed_bundle_store =
+                    new_bundle_store(sessions.clone(), store.grant_ledger_for_test().clone());
                 genesis_bundle(&fixed_bundle_store, f.owner, f.device);
                 InviteEndpoint::new(
                     &store,
@@ -12499,7 +12511,8 @@ mod tests {
         let intent = join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0xA3);
         let retry_snapshot = owner_snapshot(&f, f.space, Some(r.owner), 1, 2);
 
-        let changed_bundle_store = new_bundle_store(sessions.clone());
+        let changed_bundle_store =
+            new_bundle_store(sessions.clone(), store.grant_ledger_for_test().clone());
         genesis_bundle(&changed_bundle_store, f.owner, DeviceId::new());
         let generation_limiter = gen_limiter();
         let changed_endpoint = InviteEndpoint::new(
@@ -13247,7 +13260,8 @@ mod tests {
                     MAX_AGE,
                 )
             } else {
-                fixed_bundle_store = new_bundle_store(sessions.clone());
+                fixed_bundle_store =
+                    new_bundle_store(sessions.clone(), store.grant_ledger_for_test().clone());
                 genesis_bundle(&fixed_bundle_store, f.owner, f.device);
                 genesis_bundle(&fixed_bundle_store, r.owner, r.device);
                 InviteEndpoint::new(

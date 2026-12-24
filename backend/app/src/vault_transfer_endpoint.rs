@@ -1231,9 +1231,9 @@ mod tests {
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle,
-                max_grant_consumption_records: 4096,
             },
             crate::session_registry::SessionLedger::new(64).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         )
         .unwrap();
         let operation = AccountCreationOperationId::new();

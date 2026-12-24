@@ -55,10 +55,22 @@
 //!
 //! # Giới hạn trung thực / residual G1
 //!
-//! - Đây là sổ dev trong bộ nhớ một tiến trình, đã nối vào store
-//!   sổ thiết bị fake (revoke + enroll phê duyệt máy chính, hai
-//!   pha prepare/commit trong cùng critical section store; cổng
-//!   trước `prepare` từ chối thì không cháy khóa, domain/prep
+//! - Đây là sổ dev trong bộ nhớ một tiến trình, handle clone
+//!   inject tường minh vào cả store sổ thiết bị fake lẫn kho dev
+//!   fake lúc dựng (cùng một handle, như sổ phiên): phía bundle
+//!   đã nối revoke + enroll phê duyệt máy chính, hai pha
+//!   prepare/commit trong cùng critical section store; phía kho
+//!   dev mới giữ handle, **chưa có consumer** — consumer đích
+//!   `change_configuration` là slice wiring riêng chưa làm
+//!   (BLOCK wiring endpoint/limiter/journal/domain plan-commit
+//!   còn nguyên), cấm consumer giả để lấp `dead_code`. Miswiring
+//!   hai ledger riêng cho hai store (mỗi store một
+//!   `AtomicGrantLedger::new`) là split-brain replay: khóa cháy/
+//!   áp dụng phía bundle không nhìn thấy phía kho dev và ngược
+//!   lại, type system không chặn được vì cả hai đều là handle hợp
+//!   lệ — kỷ luật wiring + test chéo một handle là hàng rào duy
+//!   nhất ở tầng fake này. Cổng trước `prepare` từ chối thì
+//!   không cháy khóa, domain/prep
 //!   từ chối sau `prepare` exact thì không ghi sổ — lệch có chủ
 //!   đích so với `consume` standalone ở trên, khớp transaction
 //!   DB thật rollback staging), chưa nối router/binary/persistence
@@ -237,7 +249,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use duovault_domain::ids::{AccountId, DeviceId, SensitiveOperationId};
 use duovault_domain::invite::UnixSeconds;
@@ -538,10 +550,19 @@ struct Inner {
 }
 
 /// Sổ tiêu thụ grant nguyên tử trong bộ nhớ (dev). Xem doc module về
-/// hợp đồng và residual G1 CSDL.
+/// hợp đồng và residual G1 CSDL. Handle clone được như
+/// [`crate::session_registry::SessionLedger`]: clone là cùng một
+/// sổ (cùng `Arc<Mutex<Inner>>` + cùng trần), hai store phải nhận
+/// clone của **cùng** một handle lúc dựng, cấm tự tạo sổ riêng cho
+/// mỗi store (hai sổ trá hình: burn/applied phía bundle không nhìn
+/// thấy phía kho dev, replay chéo store không bị chặn). Không
+/// `Default`, không getter sổ công khai — bề mặt công khai chỉ
+/// dựng + clone để inject + `len`/`is_empty`/`export_snapshot`;
+/// `Debug` che toàn bộ.
+#[derive(Clone)]
 pub struct AtomicGrantLedger {
     limit: usize,
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
 }
 
 impl fmt::Debug for AtomicGrantLedger {
@@ -561,10 +582,10 @@ impl AtomicGrantLedger {
         }
         Ok(Self {
             limit,
-            inner: Mutex::new(Inner {
+            inner: Arc::new(Mutex::new(Inner {
                 records: HashMap::new(),
                 next_generation: 1,
-            }),
+            })),
         })
     }
 
@@ -622,10 +643,10 @@ impl AtomicGrantLedger {
             .ok_or(AtomicGrantError::InvalidRecord)?;
         Ok(Self {
             limit,
-            inner: Mutex::new(Inner {
+            inner: Arc::new(Mutex::new(Inner {
                 records: by_key,
                 next_generation,
-            }),
+            })),
         })
     }
 

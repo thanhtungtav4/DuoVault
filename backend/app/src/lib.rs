@@ -24,9 +24,12 @@
 //! bị),
 //! [`caller_guard`] — logic thuần canh tầng gọi cho lease/vé (residual
 //! spike S10), [`atomic_grant`] — sổ tiêu thụ grant nhạy cảm nguyên
-//! tử trong bộ nhớ (residual #22; đã nối revoke/enroll phê duyệt
-//! của store sổ thiết bị, hai pha prepare/commit cùng critical
-//! section), và [`device_registry_bundle`] —
+//! tử trong bộ nhớ (residual #22; handle clone inject cùng một
+//! sổ vào cả store sổ thiết bị lẫn kho dev, đã nối revoke/enroll
+//! phê duyệt phía bundle hai pha prepare/commit cùng critical
+//! section, phía kho dev chưa consumer — đích
+//! `change_configuration` là slice wiring riêng), và
+//! [`device_registry_bundle`] —
 //! adapter bundle sổ thiết bị fake/in-memory khóa derivation legacy
 //! pending provenance + ghi begin/cancel/enroll/revoke/promote nguyên tử dưới CAS,
 //! sổ tham chiếu thao tác thiết bị append-only khử trùng lặp A-B-A, và

@@ -468,18 +468,23 @@ mod tests {
     /// nhất (clone cùng handle), đúng wiring production fake.
     fn stores() -> (InMemoryDevStore, DeviceRegistryBundleStore) {
         let sessions = SessionLedger::new(64).unwrap();
+        let grant_ledger = crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap();
         let bundle_store = DeviceRegistryBundleStore::new(
             DeviceRegistryBundleStoreLimits {
                 max_bundles: 32,
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 64,
-                max_grant_consumption_records: 4096,
             },
             sessions.clone(),
+            grant_ledger.clone(),
         )
         .unwrap();
-        let store = InMemoryDevStore::new(DevStoreLimits::new(32, 32, 32).unwrap(), sessions);
+        let store = InMemoryDevStore::new(
+            DevStoreLimits::new(32, 32, 32).unwrap(),
+            sessions,
+            grant_ledger,
+        );
         (store, bundle_store)
     }
 

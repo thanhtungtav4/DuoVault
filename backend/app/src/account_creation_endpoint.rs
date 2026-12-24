@@ -695,18 +695,23 @@ mod tests {
         AccountCreationRateLimiter,
     ) {
         let sessions = SessionLedger::new(4096).unwrap();
+        let grant_ledger = crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap();
         let bundle = DeviceRegistryBundleStore::new(
             DeviceRegistryBundleStoreLimits {
                 max_bundles,
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 64,
-                max_grant_consumption_records: 4096,
             },
             sessions.clone(),
+            grant_ledger.clone(),
         )
         .unwrap();
-        let dev = InMemoryDevStore::new(DevStoreLimits::new(max_ledgers, 8, 8).unwrap(), sessions);
+        let dev = InMemoryDevStore::new(
+            DevStoreLimits::new(max_ledgers, 8, 8).unwrap(),
+            sessions,
+            grant_ledger,
+        );
         let limiter = AccountCreationRateLimiter::new(
             AccountCreationRateLimiterLimits::new(4096, 4096).unwrap(),
         );

@@ -1,6 +1,6 @@
 //! Facade genesis space fake: đường expose duy nhất ngoài crate
 //! để tạo space qua [`plan_space_creation`] trên kho dev (bundle
-//! bốn aggregate + sổ khử trùng lặp cấp tài khoản, một critical
+//! sáu aggregate + sổ khử trùng lặp cấp tài khoản, một critical
 //! section). Seed `insert_space_slot` của kho chỉ còn `cfg(test)`.
 //!
 //! # Hợp đồng
@@ -155,8 +155,9 @@
 //!   space + hai fingerprint genesis không nằm trong
 //!   fingerprint ý định theo domain: retry lệch hai trục đó
 //!   vẫn ack.
-//! - Kho giữ bốn aggregate bundle + mục sổ tài khoản; caller
-//!   drop remainder (cloud/audit/sổ space + fingerprint) là
+//! - Kho giữ sáu aggregate bundle (gồm nhật ký audit + sổ thao
+//!   tác phía space) + mục sổ tài khoản; caller
+//!   drop remainder (cloud storage + fingerprint) là
 //!   mất vĩnh viễn, exact-retry không khôi phục, mất phản hồi
 //!   sau commit cũng vậy. Không tuyên bố genesis bảy aggregate
 //!   nguyên tử/persistence; wiring tương lai persist remainder
@@ -215,11 +216,11 @@ use duovault_domain::ids::{
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::lifecycle::DeleteMode;
 use duovault_domain::operation_ledger::OperationIntentFingerprint;
-use duovault_domain::space_audit_log::{SpaceAuditLog, SpaceAuditLogPolicy};
+use duovault_domain::space_audit_log::SpaceAuditLogPolicy;
 use duovault_domain::space_cloud_migration::SpaceCloudStorage;
 use duovault_domain::space_config::SpaceConfig;
 use duovault_domain::space_creation::SpaceCreationFingerprint;
-use duovault_domain::space_operation_ledger::{SpaceOperationLedger, SpaceOperationLedgerPolicy};
+use duovault_domain::space_operation_ledger::SpaceOperationLedgerPolicy;
 
 use crate::auth_scope::AuthenticatedScope;
 use crate::in_memory_dev_store::{
@@ -362,8 +363,10 @@ impl fmt::Display for SpaceCreationEndpointError {
 impl std::error::Error for SpaceCreationEndpointError {}
 
 /// Kết cục tạo space qua facade: `Created` ghi thật lần này
-/// (fence slot 0 + ba aggregate remainder caller phải persist +
-/// fingerprint), `AlreadyCreated` exact-retry đã commit (fence
+/// (fence slot 0 + cloud storage remainder caller phải persist +
+/// fingerprint; nhật ký audit + sổ thao tác phía space nằm
+/// trong bundle của kho, không còn ở outcome), `AlreadyCreated`
+/// exact-retry đã commit (fence
 /// hiện tại, không remainder/fingerprint/effects). Variant
 /// field công khai để caller match lấy remainder persist (caller
 /// dựng được outcome giả nếu có aggregate — outcome không phải
@@ -376,8 +379,6 @@ pub enum SpaceCreationOutcome {
         space_id: SpaceId,
         fence: u64,
         cloud_storage: Box<SpaceCloudStorage>,
-        audit_log: Box<SpaceAuditLog>,
-        space_operation_ledger: SpaceOperationLedger,
         fingerprint: Box<SpaceCreationFingerprint>,
     },
     /// Intent exact này đã tạo trước đó; không mutation.
@@ -523,8 +524,6 @@ impl<'a> SpaceCreationEndpoint<'a> {
                     space_id,
                     fence,
                     cloud_storage: Box::new(remainder.cloud_storage),
-                    audit_log: Box::new(remainder.audit_log),
-                    space_operation_ledger: remainder.space_operation_ledger,
                     fingerprint: Box::new(remainder.fingerprint),
                 })
             }
@@ -648,6 +647,7 @@ mod tests {
         InMemoryDevStore::new(
             DevStoreLimits::new(ledgers, spaces, per_owner).unwrap(),
             SessionLedger::new(16).unwrap(),
+            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         )
     }
 
@@ -657,18 +657,23 @@ mod tests {
     /// seed bundle genesis cho chủ, wiring đúng một sổ).
     fn stores() -> (InMemoryDevStore, DeviceRegistryBundleStore) {
         let sessions = SessionLedger::new(16).unwrap();
+        let grant_ledger = crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap();
         let bundle_store = DeviceRegistryBundleStore::new(
             DeviceRegistryBundleStoreLimits {
                 max_bundles: 8,
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 64,
-                max_grant_consumption_records: 4096,
             },
             sessions.clone(),
+            grant_ledger.clone(),
         )
         .unwrap();
-        let store = InMemoryDevStore::new(DevStoreLimits::new(32, 32, 32).unwrap(), sessions);
+        let store = InMemoryDevStore::new(
+            DevStoreLimits::new(32, 32, 32).unwrap(),
+            sessions,
+            grant_ledger,
+        );
         (store, bundle_store)
     }
 
@@ -830,19 +835,19 @@ mod tests {
         assert_eq!(outcome.space_id(), first.space_id);
         assert_eq!(outcome.fence(), 0);
         assert!(!outcome.is_already_created());
+        // Match exhaustive không `..`: outcome `Created` chỉ còn
+        // cloud storage + fingerprint, hết audit/sổ space.
         match &outcome {
             SpaceCreationOutcome::Created {
+                space_id,
+                fence,
                 cloud_storage,
-                audit_log,
-                space_operation_ledger,
                 fingerprint,
-                ..
             } => {
+                assert_eq!(*space_id, first.space_id);
+                assert_eq!(*fence, 0);
                 assert_eq!(cloud_storage.space_id(), first.space_id);
                 assert_eq!(cloud_storage.owner(), f.owner);
-                assert_eq!(audit_log.last_sequence(), 1);
-                assert_eq!(space_operation_ledger.generation(), 3);
-                assert_eq!(space_operation_ledger.last_sequence(), 2);
                 assert_eq!(fingerprint.operation_id(), first.operation_id);
                 assert_eq!(fingerprint.space_id(), first.space_id);
                 assert_eq!(fingerprint.owner(), f.owner);
@@ -855,11 +860,16 @@ mod tests {
                     first.storage_operation_id
                 );
                 assert_eq!(fingerprint.config_operation_id(), first.config_operation_id);
-                assert_eq!(audit_log.space_id(), first.space_id);
-                assert_eq!(space_operation_ledger.space_id(), first.space_id);
             }
             SpaceCreationOutcome::AlreadyCreated { .. } => panic!("expected Created"),
         }
+        // Genesis thật: audit sequence 1 + sổ space generation
+        // 3/last sequence 2 nằm trong bundle nội bộ của kho, đúng
+        // `space_id` khóa slot (không còn ở remainder/outcome).
+        assert_eq!(
+            store.inspect_space_audit_ledger_for_test(first.space_id),
+            Some((first.space_id, 1, first.space_id, 3, 2))
+        );
         // Bundle dùng được qua endpoint lời mời: fence 0, phát hành được.
         let limiter = InviteIssueRateLimiter::new(InviteIssueRateLimiterLimits::new(4096).unwrap());
         let generation_limiter =
@@ -1220,6 +1230,36 @@ mod tests {
             .create_space(&scope(&f), assertion(&f, &second, 2), at(20))
             .unwrap();
         assert!(!outcome.is_already_created());
+    }
+
+    #[test]
+    fn exact_retry_transplanted_audit_generic_without_heal() {
+        // Bundle genesis bị transplant audit của space khác:
+        // exact-retry không ack (bất biến chéo lệch ở probe +
+        // create) và không heal bundle về audit đúng — inspect
+        // sau retry vẫn thấy audit của space kia.
+        let store = store();
+        let f = fx();
+        ensure_presenter(&store, &f);
+        let limiter = space_limiter();
+        let ep = endpoint(&store, &limiter);
+        let first = intent();
+        let _ = ep
+            .create_space(&scope(&f), assertion(&f, &first, 2), at(0))
+            .unwrap();
+        let second = intent();
+        let _ = ep
+            .create_space(&scope(&f), assertion(&f, &second, 2), at(10))
+            .unwrap();
+        store.swap_space_audit_log_for_test(first.space_id, second.space_id);
+        assert_generic(
+            ep.create_space(&scope(&f), assertion(&f, &first, 2), at(20))
+                .unwrap_err(),
+        );
+        assert_eq!(
+            store.inspect_space_audit_ledger_for_test(first.space_id),
+            Some((second.space_id, 1, first.space_id, 3, 2))
+        );
     }
 
     #[test]
