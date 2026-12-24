@@ -21473,10 +21473,10 @@ EXPECTED_HASHES_0025 = {'alter-add-column:account_audit_log_entries': '32449187b
  'function:guard_notification_deliveries': 'c4e3af7ab490c27a',
  'function:validate_account_audit_log': 'b62bdeca259de26b',
  'index:uq_notification_deliveries_dedupe': '0961774d14d4e7a3',
- 'migration:normalized': '0b6222a614339ff9',
+ 'migration:normalized': '57cfad2ceb2323d2',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': '6763c3921c3ce18a',
+ 'statement:do:0': 'e97e14c1fbd952af',
  'statement:revoke:0': '20cf8deacfe7e812',
  'statement:revoke:1': 'fa4f01b8a78a8467',
  'statement:revoke:2': '616937762104aa42',
@@ -21838,7 +21838,10 @@ EXPECTED_REVOKES_0025 = {
 # the canonicalizer or the SQL chain) also mirrors three
 # catalog facts the first real PG17 run exposed (55/64 records
 # off): a check constraint's conkey is the expression's
-# referenced columns in attnum order, a foreign key's
+# referenced columns in first-reference order (the
+# second real PG17 run proved 16/64 records differ from
+# attnum order, and the operation-matrix simple CASE
+# deparses searched), a foreign key's
 # conindid is the referenced primary-key/unique index (parsed
 # from the frozen chain, exactly one match asserted), and the
 # deparse casts a bigint operand to numeric beside an
@@ -22068,17 +22071,92 @@ def _0025_literal_multiset(expr: str) -> str:
 
 def _check_conkey(expr: str, columns: list) -> str:
     """conkey of a check constraint as PostgreSQL fills it:
-    the columns the expression references, in attnum order
-    (the frozen inventory order), comma-joined, or '-' when
-    the expression references no column (conkey NULL, the
-    coalesce form in the SQL record). String literals are
-    blanked first, so a literal spelling a column name never
-    counts as a reference."""
+    StoreRelCheck walks the transformed expression tree
+    (pull_var_clause) and keeps each referenced column at
+    its first reference, so the order is first-reference
+    order, never attnum order -- the real PG17 run proved
+    16 of the 64 slice 0025 records differ on exactly this.
+    For the construct set in the frozen sources (BETWEEN,
+    IN / NOT IN, IS [NOT] DISTINCT FROM, EXTRACT, searched
+    and simple CASE, COALESCE / GREATEST / LEAST / FLOOR /
+    num_nonnulls, casts) first-reference order in the
+    source text is the tree-traversal order; a construct
+    whose transform reorders its operands is unsupported
+    and fails the derivation closed instead of guessing a
+    pin. Comma-joined, or '-' when the expression
+    references no column (conkey NULL, the coalesce form
+    in the SQL record). String literals are blanked first,
+    so a literal spelling a column name never counts as a
+    reference."""
     stripped = re.sub(r"'(?:[^']|'')*'", "''", expr.lower())
-    identifiers = set(re.findall(r"[a-z_][a-z0-9_]*", stripped))
-    referenced = [name for name, _kind, _not_null in columns
-                  if name in identifiers]
+    assert not re.search(
+        r"\b(?:symmetric|nullif|position|substring|trim"
+        r"|overlay|similar|collate)\b"
+        r"|\bat\s+time\s+zone\b", stripped), expr
+    names = {name for name, _kind, _not_null in columns}
+    referenced = []
+    for identifier in re.findall(r"[a-z_][a-z0-9_]*",
+                                 stripped):
+        if identifier in names \
+                and identifier not in referenced:
+            referenced.append(identifier)
     return ",".join(referenced) if referenced else "-"
+
+
+def _expand_simple_case(expr: str, columns: list) -> str:
+    """Expand the one simple-CASE shape the frozen sources
+    carry to the searched form the PG17 deparse showed for
+    ck_notification_deliveries_operation_matrix (the real
+    run's expression digest differed on exactly that
+    constraint): CASE <bigint column> WHEN <integer>
+    THEN ... ELSE ... END becomes CASE WHEN <column> =
+    <integer> THEN ... . Any other simple-CASE shape is
+    unsupported and fails the derivation closed, so a
+    planted or future shape is never silently treated as
+    equivalent to a searched CASE."""
+    col_types = {name: kind for name, kind, _not_null
+                 in columns}
+    tokens = _0025_EXPR_TOKEN.findall(expr)
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        if tokens[i] != "case" or (
+                i + 1 < len(tokens)
+                and tokens[i + 1] == "when"):
+            out.append(tokens[i])
+            i += 1
+            continue
+        assert i + 2 < len(tokens) \
+            and col_types.get(tokens[i + 1]) == "bigint" \
+            and tokens[i + 2] == "when", expr
+        operand = tokens[i + 1]
+        out.append("case")
+        i += 2
+        nested = 0
+        while i < len(tokens):
+            token = tokens[i]
+            if token == "case":
+                assert i + 1 < len(tokens) \
+                    and tokens[i + 1] == "when", expr
+                nested += 1
+            elif token == "end":
+                if nested == 0:
+                    out.append(token)
+                    i += 1
+                    break
+                nested -= 1
+            elif token == "when" and nested == 0:
+                assert i + 2 < len(tokens) \
+                    and tokens[i + 1].isdigit() \
+                    and tokens[i + 2] == "then", expr
+                out += ["when", operand, "="]
+                i += 1
+                continue
+            out.append(token)
+            i += 1
+        else:
+            raise AssertionError(expr)
+    return " ".join(out)
 
 
 _PK_UQ_CACHE: dict = {}
@@ -22182,8 +22260,13 @@ def _derived_check_expr(expr: str, columns: list) -> str:
     ::numeric on a column or expression in the frozen source
     is a plant and fails here: the cast is derived, never
     authored, so it cannot be smuggled into the source to
-    make a planted definition hash like the frozen one."""
-    text = _0025_expand_between(expr.lower())
+    make a planted definition hash like the frozen one.
+    The simple CASE over a bigint column with integer WHEN
+    values (ck_notification_deliveries_operation_matrix)
+    is expanded to its searched deparse form first; any
+    other simple-CASE shape fails closed."""
+    text = _expand_simple_case(
+        _0025_expand_between(expr.lower()), columns)
     assert not re.search(
         r"(?:[a-z_][a-z0-9_]*|\))\s*::\s*numeric\b", text), expr
     col_types = {name: kind for name, kind, _not_null
@@ -22892,16 +22975,30 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
               "policy_max_delivery_age_seconds > 0 AND "
               "state_kind = 'created_at'",
               notification_columns)
-          == "policy_max_delivery_age_seconds,occurred_at,"
-             "created_at,state_kind"
+          == "created_at,occurred_at,"
+             "policy_max_delivery_age_seconds,state_kind"
+          and _derived_check_expr(
+              "policy_initial_backoff_seconds * "
+              "(CASE last_attempt WHEN 1 THEN 1 WHEN 2 "
+              "THEN 2 ELSE 128 END) > 0",
+              notification_columns)
+          == canonical(
+              "policy_initial_backoff_seconds * "
+              "(CASE WHEN last_attempt = 1 THEN 1 WHEN "
+              "last_attempt = 2 THEN 2 ELSE 128 END) > 0")
+          and plant_rejected(
+              "CASE state_kind WHEN 'pending' THEN 1 "
+              "ELSE 2 END = 1")
           and _fk_conindid(
               "account_devices",
               ["account_id", "device_id"], 25)
           == "pk_account_devices",
           "0025 constraint records carry the SQL record's "
-          "22 fields, check conkey in attnum order ignoring "
-          "literals, foreign-key conindid the referenced "
-          "primary-key index")
+          "22 fields, check conkey in first-reference order ignoring "
+          "literals, simple CASE over a bigint column "
+          "expanded to its searched deparse form and any "
+          "other simple-CASE shape rejected, foreign-key "
+          "conindid the referenced primary-key index")
     check(_uq_for_pk_plant_rejected(
               definition_hashes["_constraint_rows"]),
           "0025 referenced primary key swapped for a "
@@ -25678,10 +25775,10 @@ EXPECTED_HASHES_0026 = {'alter-add-column:account_device_registries': 'b90446393
  'function:guard_account_pending_device_begin_refs': '369b3eb67a3e607e',
  'function:validate_account_device_registry': '9df8c0115c15e09c',
  'index:ix_account_pending_device_begin_refs_begun': '4913affe3a5850b4',
- 'migration:normalized': 'c7eb5dc802b68b69',
+ 'migration:normalized': '5187fd2b5d87e2d7',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': 'f050877d01846956',
+ 'statement:do:0': '001cce6a3524f47d',
  'statement:grant:0': '7aabfaf481c09ef0',
  'statement:revoke:0': 'f8be0c36017dd8de',
  'statement:revoke:1': '08b2ba0992029c9e',
@@ -25938,7 +26035,7 @@ EXPECTED_REVOKES_0026 = {
 # 0002 added to leases and owner_approval_consumptions), and
 # every column. The expression normalization is the slice 0025
 # canonicalizer, reused unchanged, with the same derivation:
-# check conkey in attnum order, foreign-key referenced
+# check conkey in first-reference order, foreign-key referenced
 # constraint identity parsed from the frozen chain,
 # ::numeric inserted by type rule.
 _0026_TARGET_TABLES = [
@@ -26444,7 +26541,7 @@ def validate_0026(sql: str) -> tuple[int, list[str]]:
               "account_device_registries", ["account_id"], 26)
           == "pk_account_device_registries",
           "0026 constraint records carry the SQL record's "
-          "22 fields, check conkey in attnum order, "
+          "22 fields, check conkey in first-reference order, "
           "foreign-key conindid the referenced primary-key "
           "index")
     check(_uq_for_pk_plant_rejected(
@@ -26726,10 +26823,10 @@ def mutation_fixtures_0026(sql: str) -> list[tuple[str, str, bool]]:
          once("string_agg(rc.contype::text",
               "string_agg(con.contype::text"), True),
         ("0026 preflight definition hash edited rejected",
-         once("7bf08016e2d5ab0b565f7c4baad6a584c3748871d929"
-              "6b9daebfb434dd503fb5",
-              "0bf08016e2d5ab0b565f7c4baad6a584c3748871d929"
-              "6b9daebfb434dd503fb5"), True),
+         once("c63919f9153c2955cd4b7ea350ebabe529f665702d3b4"
+              "c6211283832cef1a262",
+              "063919f9153c2955cd4b7ea350ebabe529f665702d3b4"
+              "c6211283832cef1a262"), True),
         ("0026 worker grant added rejected",
          once("GRANT SELECT, INSERT\n"
               "    ON TABLE app.account_pending_device_begin_refs\n"
@@ -26841,10 +26938,10 @@ EXPECTED_HASHES_0027 = {'alter-add-column:notification_deliveries': 'a2553389c39
  'function-body:guard_notification_deliveries': '4494b72f08228312',
  'function:guard_notification_deliveries': '29d304833f8c6957',
  'index:uq_notification_deliveries_dedupe': 'bb3b6ac40a957c2d',
- 'migration:normalized': '3d2d3c0f41f79bd1',
+ 'migration:normalized': '7b3af066d1268da2',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': '073838970ff70523',
+ 'statement:do:0': '84c8da62887d89de',
  'statement:revoke:0': '9093a09802e3eb60'}
 EXPECTED_KINDS_0027 = [
     'begin', 'do', 'alter-add-column', 'alter', 'alter',
@@ -27037,7 +27134,7 @@ EXPECTED_REVOKES_0027 = {
 # payload columns last; attcollation, attacl IS NULL,
 # atttypmod). The expression normalization is the slice 0025
 # canonicalizer, reused unchanged, with the same derivation:
-# check conkey in attnum order, foreign-key referenced
+# check conkey in first-reference order, foreign-key referenced
 # constraint identity parsed from the frozen chain,
 # ::numeric inserted by type rule.
 # The exact ACL row sets
@@ -27721,7 +27818,7 @@ def validate_0027(sql: str) -> tuple[int, list[str]]:
           and _fk_conindid("spaces", ["space_id"], 27)
           == "pk_spaces",
           "0027 constraint records carry the SQL record's "
-          "22 fields, check conkey in attnum order, "
+          "22 fields, check conkey in first-reference order, "
           "foreign-key conindid the referenced primary-key "
           "index")
     check(_uq_for_pk_plant_rejected(
@@ -29167,10 +29264,10 @@ EXPECTED_HASHES_0029 = {
         '886c4be7e0a7b44d',
     'function:validate_account_relay_admissions':
         'b358efc775c67027',
-    'migration:normalized': 'a3a90d121fe8e1ed',
+    'migration:normalized': '8d448fe421b2c530',
     'statement:begin': 'e6f07d43b5c21db0',
     'statement:commit': '9505cacb7c710ed1',
-    'statement:do:0': 'cd4c8a6ce902ec4a',
+    'statement:do:0': '2cb77bf912154da5',
     'statement:revoke:0': 'c37dd61689258bcc'}
 EXPECTED_KINDS_0029 = [
     'begin', 'do', 'function-replace', 'revoke', 'commit']
@@ -30545,13 +30642,13 @@ EXPECTED_HASHES_0030 = {
     'function:validate_account_lock':
         '3bb220fb914731f2',
     'migration:normalized':
-        'ba169479e81b060a',
+        '8b208d3f5e7787cb',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        '35f08e1b4d7983f0',
+        'ce1de94ecfbaa8d8',
     'statement:revoke:0':
         '2cdc031bf3285918'}
 EXPECTED_KINDS_0030 = [
@@ -31887,13 +31984,13 @@ EXPECTED_HASHES_0031 = {
     'function:validate_account_device_registry':
         '2049414b3f80cdb7',
     'migration:normalized':
-        '7c738c03688b9bf0',
+        '0d3cf957daf8c9c1',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        '5b09e16526a8e4b5',
+        '66b32c3d90468cd3',
     'statement:revoke:0':
         '2b73b2ae5e2fa104'}
 EXPECTED_KINDS_0031 = [
@@ -33472,13 +33569,13 @@ EXPECTED_HASHES_0032 = {
     'function:validate_account_device_registry':
         '0d644d89a4d4e63b',
     'migration:normalized':
-        '5501e11b4ca0001d',
+        '139a7706956d26b8',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        'b4d0373221bae21f',
+        'd90ea4c986e1dfc7',
     'statement:revoke:0':
         '08b2ba0992029c9e',
     'statement:revoke:1':

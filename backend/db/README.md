@@ -2159,7 +2159,9 @@ catalog/định nghĩa/ACL/digest gồm hai function thông báo pin
 thêm, cast chỉ sau string literal/hằng nguyên cạnh cast
 text/kiểu cột qualify namespace, và chứng minh canonicalizer
 nguồn↔deparse khớp mà cast cột bị reject, derivation
-conkey attnum/danh tính constraint FK tham chiếu
+conkey thứ tự tham chiếu đầu tiên (PG17 thật: 16/64 record
+lệch attnum) + simple CASE cột bigint deparse dạng searched,
+shape khác fail closed/danh tính constraint FK tham chiếu
 (contype/conkey/conindid, plant PK→UNIQUE cùng cột/cùng
 tên `pk_` bị reject)/`::numeric` cạnh EXTRACT(EPOCH)
 chèn theo rule kiểu và plant `::numeric` thủ công bị reject;

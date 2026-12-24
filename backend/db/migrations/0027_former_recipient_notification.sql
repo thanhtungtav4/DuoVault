@@ -834,7 +834,7 @@ BEGIN
             WHERE c.relnamespace = app_schema_oid
                 AND c.relname = 'notification_deliveries'), ''),
             'UTF8')), 'hex')
-            <> '01be7dca86c708f5bb0b389d916e0b055366ffd26e4ca4536e4c83cbf89eeb63'
+            <> 'ad26d16b15881c50b231e91803a6692690a273ffb731cad93dae71d28649d49c'
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(
                 ic.relname || ':'
