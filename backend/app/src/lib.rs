@@ -27,7 +27,7 @@
 //! nhất dùng chung; chưa xác thực thật/call-site register
 //! thật), một
 //! `public_code` generic duy nhất, không
-//! HTTP/DTO/credential thật, [`login_session_endpoint`] — facade login fake register phiên qua bundle (kiểm máy `Revoked`) vào một sổ phiên duy nhất rồi mới mint scope, khẳng định server-asserted, chưa xác thực thật, một `public_code` generic `auth.not_available`, [`logout_session_endpoint`] — endpoint logout fake thu hồi đúng phiên presenter bind bộ ba trên một sổ duy nhất, idempotent `Ok` generic (chỉ poison lỗi), không freshness/assertion, [`otp_challenge_rate_limiter`] — component rate-limit phát hành challenge OTP fake tiền-xác-thực độc lập chưa nối dây (ba trục email đích/thiết bị/IP, khóa digest mờ không hoán đổi chéo, một admission nguyên tử một `Mutex`, cửa sổ trượt nửa mở một giờ, bounded trần khóa fail-closed không evict, lỗi generic duy nhất `auth.not_available`; không gác passkey/thiết bị tin cậy/facade/phiên, chạm trần không phải lockout, không idempotent), [`vault_transfer_endpoint`] —
+//! HTTP/DTO/credential thật, [`login_session_endpoint`] — facade login fake register phiên qua bundle (kiểm máy `Revoked`) vào một sổ phiên duy nhất rồi mới mint scope, khẳng định server-asserted, chưa xác thực thật, một `public_code` generic `auth.not_available`, [`logout_session_endpoint`] — endpoint logout fake thu hồi đúng phiên presenter bind bộ ba trên một sổ duy nhất, idempotent `Ok` generic (chỉ poison lỗi), không freshness/assertion, [`otp_challenge_issue_endpoint`] — endpoint phát hành challenge OTP fake nối rate-limit vào issuance domain (bundle server-resolved, unknown `None` không dummy qua limiter tiêu quota như known, lệch bundle không chạm limiter/domain, exact-retry còn hạn bypass limiter, admission tiêu hao không hoàn kể cả domain từ chối, một `public_code` generic `otp.not_available`, caller CAS + hiệu ứng đúng một lần mọi nhánh gọi domain, chỉ `Issued` gửi mail tương lai; chưa HTTP/router/`main`/mail/mã/HMAC/lookup/genesis), [`otp_challenge_rate_limiter`] — component rate-limit phát hành challenge OTP fake tiền-xác-thực đã nối vào endpoint phát hành OTP fake trên, vẫn chưa router/`main`/HTTP (ba trục email đích/thiết bị/IP, khóa digest mờ không hoán đổi chéo, một admission nguyên tử một `Mutex`, cửa sổ trượt nửa mở một giờ, bounded trần khóa fail-closed không evict, lỗi generic duy nhất `auth.not_available`; không gác passkey/thiết bị tin cậy/facade/phiên, chạm trần không phải lockout, không idempotent), [`vault_transfer_endpoint`] —
 //! endpoint layer fake chuyển két enforce bind phiên presenter
 //! (mười thao tác presenter người dùng: khởi tạo/thử lại/begin/
 //! progress (một op, trục gửi)/lưu tạm máy nguồn,
@@ -52,6 +52,7 @@ pub mod device_registry_endpoint;
 pub mod in_memory_dev_store;
 pub mod login_session_endpoint;
 pub mod logout_session_endpoint;
+pub mod otp_challenge_issue_endpoint;
 pub mod otp_challenge_rate_limiter;
 #[cfg(test)]
 mod session_ledger_cross_tests;
@@ -78,6 +79,10 @@ pub use login_session_endpoint::{
     LoginSessionEndpoint, LoginSessionEndpointError, VerifiedLoginAssertion,
 };
 pub use logout_session_endpoint::{LogoutSessionEndpoint, LogoutSessionEndpointError};
+pub use otp_challenge_issue_endpoint::{
+    OtpChallengeIssueEndpoint, OtpChallengeIssueEndpointError, OtpChallengeIssueOutcome,
+    OtpIssueAccount,
+};
 pub use otp_challenge_rate_limiter::{
     OtpChallengeDeviceKey, OtpChallengeEmailKey, OtpChallengeIpKey, OtpChallengeRateLimitError,
     OtpChallengeRateLimiter, OtpChallengeRateLimiterLimits,

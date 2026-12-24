@@ -1,10 +1,14 @@
-//! Rate-limit phát hành challenge OTP fake, tiền-xác-thực, độc
-//! lập và **chưa nối dây**: chưa endpoint/router/`main`/facade/
-//! domain nào gọi component này, không HTTP/DTO.
+//! Rate-limit phát hành challenge OTP fake, tiền-xác-thực, đã
+//! nối vào [`crate::otp_challenge_issue_endpoint`] fake:
+//! endpoint gọi component này đúng một lần trước domain ở
+//! mọi lần phát hành thường (kể cả unknown), trừ lệch bundle
+//! và exact-retry còn hạn không gọi. Vẫn chưa
+//! router/`main`/facade/HTTP/DTO, domain không gọi component
+//! này.
 //!
 //! # Phạm vi hẹp (hợp đồng)
 //!
-//! - Chỉ gác **phát hành challenge OTP** của endpoint tương lai:
+//! - Chỉ gác **phát hành challenge OTP** của endpoint fake:
 //!   một admission nguyên tử trên ba trục độc lập — email đích
 //!   tối đa
 //!   [`OTP_MAX_CHALLENGES_PER_EMAIL_PER_HOUR`]/giờ, thiết bị
@@ -44,14 +48,17 @@
 //!   closure/gọi ngoài trong khóa. Poison là fail-closed lỗi
 //!   generic. Chỉ admission được cấp mới ghi mốc; bị chối
 //!   không ghi (không kéo dài cửa
-//!   sổ). Admission tiêu hao ngay khi cấp kể cả phát hành/gửi
-//!   mail phía sau thất bại — không API hoàn/reset, thành công
-//!   OTP cũng không reset bộ đếm. Đồng hồ lùi: mốc tương lai
+//!   sổ). Admission tiêu hao ngay khi cấp kể cả domain từ
+//!   chối, unknown hay phát hành/gửi mail phía sau thất bại —
+//!   không API hoàn/reset, thành công OTP cũng không reset bộ
+//!   đếm. Đồng hồ lùi: mốc tương lai
 //!   vẫn đếm, chỉ prune mốc `<= now - 3_600`. Arithmetic checked:
 //!   tràn là lỗi generic, không panic.
 //! - **Không idempotent, cấm retry mù**: gọi lại là admission
-//!   mới và đếm thêm. Call-site chỉ gọi đúng một lần khi sắp
-//!   phát hành; dedupe/idempotency-key cho retry mạng là
+//!   mới và đếm thêm. Endpoint chỉ gọi đúng một lần khi sắp
+//!   phát hành thường; ngoại lệ retry duy nhất là exact-retry
+//!   còn hạn ở endpoint bypass hẳn component này (không gọi),
+//!   dedupe/idempotency-key rộng hơn cho retry mạng là
 //!   residual G1.
 //! - Lỗi duy nhất [`OtpChallengeRateLimitError`], `public_code`
 //!   `auth.not_available`, không `source()`, `Debug`/`Display`
@@ -330,7 +337,8 @@ struct Inner {
 }
 
 /// Rate-limiter phát hành challenge OTP fake ba trục, một
-/// `Mutex` nguyên tử (hợp đồng ở doc module). Chưa nối dây.
+/// `Mutex` nguyên tử (hợp đồng ở doc module). Đã nối vào
+/// endpoint phát hành OTP fake, chưa router/`main`/HTTP.
 pub struct OtpChallengeRateLimiter {
     limits: OtpChallengeRateLimiterLimits,
     inner: Mutex<Inner>,
