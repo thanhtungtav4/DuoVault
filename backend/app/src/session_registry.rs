@@ -47,15 +47,31 @@
 //!   clone/inject vào hai store.
 //! - `expires_at` theo từng bản ghi do server cấp lúc register
 //!   (chính sách tuổi phiên là quyết định của tầng cấp phiên,
-//!   module này không đặt hằng policy nào). Register chối
-//!   `expires_at <= issued_at` và chối `session_id` đã tồn tại ở
-//!   bất kỳ trạng thái nào (sống/đã thu hồi/hết hạn): định danh
-//!   phiên không bao giờ tái dùng trong một tài khoản. Một trần
-//!   phiên duy nhất cho một tài khoản do [`SessionLedger`] sở
-//!   hữu (chối 0 lúc dựng), đếm cả bản ghi đã thu hồi/hết hạn,
-//!   đầy là chối, không evict/prune. Bound toàn cục suy được từ
-//!   trần tài khoản của hai store nhân trần phiên vì register bị
-//!   cổng tồn tại của một trong hai store chặn.
+//!   module này không đặt hằng policy nào); `issued_at` là mốc
+//!   server tin cậy tương đương `server_now`, cấm future-date.
+//!   Register thuần theo thứ tự duy nhất: (a)
+//!   `expires_at <= issued_at` → `InvalidWindow`, không chạm
+//!   sổ; (b) prune mọi bản ghi `expires_at <= issued_at` (so
+//!   sánh trực tiếp, không cộng/trừ, không phân biệt đã thu
+//!   hồi, giữ thứ tự bản ghi còn lại, không `swap_remove`);
+//!   (c) trùng định danh trên sổ đã prune; (d) trần trên sổ đã
+//!   prune; (e) append. Không API prune tường minh cho worker:
+//!   retention chỉ chạy kèm register cửa sổ hợp lệ, và từ chối
+//!   trùng/đầy trần vẫn đã prune bản ghi hết hạn khác (chỉ
+//!   `InvalidWindow` giữ sổ nguyên vẹn). Invariant định danh
+//!   hạ tường minh: `session_id` không tái dùng khi còn bản
+//!   ghi (chưa hết hạn tại mốc register mới, kể cả đã thu hồi
+//!   và chưa tới `issued_at`); sau prune tái dùng được nếu
+//!   caller cấp lại — hàng rào là mint UUID tươi phía server,
+//!   rủi ro mint lỗi cấp lại đúng UUID + thiết bị thì
+//!   credential cũ sống trong cửa sổ mới (khác thiết bị thì
+//!   scope cũ mismatch). Một trần phiên duy nhất cho một tài
+//!   khoản do [`SessionLedger`] sở hữu (chối 0 lúc dựng), đếm
+//!   bản ghi còn giữ sau prune: bản ghi sống/đã thu hồi chưa
+//!   hết hạn chiếm trần tới `expires_at` (tombstone), đầy là
+//!   chối, không evict bản ghi chưa hết hạn. Bound toàn cục
+//!   suy được từ trần tài khoản của hai store nhân trần phiên
+//!   vì register bị cổng tồn tại của một trong hai store chặn.
 //! - Check hợp lệ đúng khi bản ghi tồn tại, đúng thiết bị,
 //!   `issued_at <= now < expires_at` và chưa thu hồi; so sánh
 //!   mốc trực tiếp, không phép trừ (không tràn số ở cực trị).
@@ -63,12 +79,14 @@
 //!   riêng của endpoint.
 //! - Quét tuyến tính theo `session_id`, cố ý không `Hash` cho
 //!   [`AuthSessionId`] (xem doc kiểu đó: `Hash` là kênh trích
-//!   byte). Residual timing: `check`/`register`/`revoke` dừng
-//!   sớm ở bản ghi trùng `session_id`, nên thời gian chạy phụ
-//!   thuộc vị trí bản ghi, tồn tại hay không và độ dài sổ —
-//!   không constant-time, và ánh xạ lỗi generic ở endpoint
-//!   không xóa kênh này; trần mỗi tài khoản chỉ chặn độ lớn của
-//!   kênh. Khi nối thật phải đo/đánh giá kênh timing này (trần
+//!   byte). Residual timing: `register` nay quét prune
+//!   `retain` O(trần) trên toàn sổ trước quét trùng dừng sớm;
+//!   `check`/`revoke` và quét trùng của `register` dừng sớm ở
+//!   bản ghi trùng `session_id`, nên thời gian chạy phụ thuộc
+//!   độ dài sổ, số bản ghi hết hạn bị prune, vị trí bản ghi và
+//!   tồn tại hay không — không constant-time, và ánh xạ lỗi
+//!   generic ở endpoint không xóa kênh này; trần mỗi tài khoản
+//!   chỉ chặn độ lớn của kênh. Khi nối thật phải đo/đánh giá kênh timing này (trần
 //!   nhỏ, cấu trúc tra cứu không qua `Hash` trích byte, hoặc
 //!   quét không dừng sớm) thay vì tuyên bố đã kín.
 //! - Revoke idempotent: thu hồi phiên không tồn tại/đã thu hồi
@@ -91,10 +109,22 @@
 //!   expose endpoint genesis khi chưa có luồng tạo tài
 //!   khoản/xác thực thật) — nay trên một sổ duy nhất, BLOCK hai
 //!   sổ phiên đã gỡ; các BLOCK còn lại (genesis expose,
-//!   auth/login/logout thật, nối endpoint thật, retention,
-//!   timing) nguyên vẹn. Trần phiên đầy là brick register mới
-//!   tới khi có retention/prune. Không phải bằng chứng
-//!   G1/production/AC, không khóa crypto.
+//!   auth/login/logout thật, nối endpoint thật, timing) nguyên
+//!   vẹn. Brick vĩnh viễn do bản ghi hết hạn đã gỡ nhờ prune
+//!   kèm register, nhưng không tuyên bố hết brick tuyệt đối:
+//!   residual là bản ghi sống/đã thu hồi chưa hết hạn vẫn chiếm
+//!   trần tới `expires_at` nên churn login/logout trong TTL
+//!   vẫn brick register mới tới `expires_at` xa nhất, bound
+//!   theo cấu hình TTL của tầng cấp phiên; retention ngắn hơn
+//!   theo `revoked_at` hoãn tường minh. Đồng hồ nhảy tới rồi
+//!   lùi: register mốc tương lai prune phiên chưa hết hạn theo
+//!   đồng hồ thật (mass-logout fail-closed), bản ghi đã prune
+//!   không hồi sinh khi đồng hồ lùi, còn bản ghi hết hạn chưa
+//!   prune vẫn hồi sinh khi đồng hồ lùi vào cửa sổ — residual
+//!   nguyên vẹn. Chưa persistence/worker dọn nền (tài khoản
+//!   không register nữa giữ bản ghi tới register kế hoặc
+//!   restart mất sổ). Không phải bằng chứng G1/production/AC,
+//!   không khóa crypto.
 
 use std::collections::HashMap;
 use std::fmt;

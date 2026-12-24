@@ -48,7 +48,11 @@
 //!   ([`crate::login_session_endpoint`]) nhưng mint khẳng định
 //!   vẫn là kỷ luật call-site phía server, chưa auth/login thật,
 //!   đã có logout presenter fake bind bộ ba (carve-out freshness: scope stale vẫn giết phiên), chưa nối revoke-all vào đóng tài khoản/đổi
-//!   email, chưa persistence/retention phiên); đối chiếu
+//!   email, chưa persistence phiên/worker dọn nền; prune hết
+//!   hạn kèm register đã gỡ brick vĩnh viễn do bản ghi hết
+//!   hạn, residual bản ghi sống/đã thu hồi chưa hết hạn chiếm
+//!   trần tới `expires_at` + retention theo `revoked_at` hoãn
+//!   tường minh); đối chiếu
 //!   `session_id`/`device_id` trong cùng transaction thật (fake đã
 //!   có ở sáu thao tác sổ thiết bị + mười thao tác chuyển két + bảy
 //!   thao tác kho dev, trên một sổ phiên duy nhất dùng chung).

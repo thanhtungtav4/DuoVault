@@ -39,7 +39,11 @@
 //!   vẫn phải vứt credential. Không tombstone: logout phiên
 //!   chưa register là no-op, login cùng `session_id` sau điểm
 //!   tuyến tính hóa là login mới. Bản ghi đã thu hồi vẫn chiếm
-//!   trần, `session_id` không tái dùng.
+//!   trần và `session_id` không tái dùng tới `expires_at` của
+//!   bản ghi; register tại mốc >= `expires_at` prune bản ghi
+//!   nên cấp lại được nếu caller mint lại (hàng rào mint UUID
+//!   tươi phía server, hợp đồng ở
+//!   [`crate::session_registry`]).
 //! - Lỗi duy nhất: poison sổ phiên →
 //!   [`LogoutSessionEndpointError`] generic, `public_code`
 //!   `auth.not_available` (khớp hằng contracts, không mã mới),
@@ -67,7 +71,11 @@
 //!   được bộ ba của nạn nhân thì logout hộ được — DoS only,
 //!   không đọc dữ liệu), chưa xác thực thật, chưa audit/
 //!   persistence/HTTP/CSRF/rate-limit, timing quét tuyến tính
-//!   inherited, một tiến trình. G1 thật: scope suy từ
+//!   inherited, một tiến trình. Bản ghi đã logout là tombstone
+//!   chiếm trần tới `expires_at` (churn login/logout trong
+//!   TTL vẫn brick tới `expires_at` xa nhất, bound theo cấu
+//!   hình TTL; retention theo `revoked_at` hoãn tường minh),
+//!   prune chỉ kèm register sau đó, chưa worker dọn nền. G1 thật: scope suy từ
 //!   credential trình diện, revoke trong cùng transaction
 //!   PostgreSQL. Không tick gate/nâng AC/khóa crypto, không
 //!   phải bằng chứng G1/production.

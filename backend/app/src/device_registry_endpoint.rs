@@ -207,10 +207,16 @@
 //!   bảy thao tác trên cùng một sổ phiên duy nhất dùng chung với
 //!   sổ ở đây (thu hồi một phía chết cả hai), đã có logout presenter fake, chưa
 //!   nối revoke-all vào flow đóng tài khoản/đổi email, chưa
-//!   persistence phiên
-//!   (mất khi restart, một tiến trình), trần phiên đầy là brick
-//!   register mới tới khi có retention/prune, timing quét tuyến
-//!   tính chưa xử lý. G1 thật: bản ghi phiên kiểm trong cùng
+//!   persistence phiên (mất khi restart, một tiến trình) hay
+//!   worker dọn nền; brick vĩnh viễn do bản ghi hết hạn đã gỡ
+//!   nhờ prune kèm register, residual là bản ghi sống/đã thu
+//!   hồi chưa hết hạn chiếm trần tới `expires_at` (churn
+//!   login/logout trong TTL vẫn brick tới `expires_at` xa
+//!   nhất, bound theo cấu hình TTL, retention theo
+//!   `revoked_at` hoãn tường minh), rollback bản ghi hết hạn
+//!   chưa prune vẫn hồi sinh (đã prune thì không), timing quét
+//!   tuyến tính (prune `retain` O(trần) trước quét trùng dừng
+//!   sớm) chưa xử lý. G1 thật: bản ghi phiên kiểm trong cùng
 //!   transaction PostgreSQL với đối chiếu trình diện.
 //! - Bind phiên của grant/assertion/token enforce ở endpoint sổ
 //!   thiết bị này; riêng grant `TransferVault`/

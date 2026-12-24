@@ -105,8 +105,14 @@
 //!   thực thật (passkey/token; đã có facade login fake qua
 //!   bundle cấp phiên, register giữ `pub(crate)` trên store),
 //!   đã có logout presenter fake, chưa persistence phiên/aggregate
-//!   (mất khi restart, một tiến trình), trần phiên đầy là brick
-//!   register mới tới khi có retention/prune. Aggregate không
+//!   (mất khi restart, một tiến trình) hay worker dọn nền; brick
+//!   vĩnh viễn do bản ghi hết hạn đã gỡ nhờ prune kèm register,
+//!   residual là bản ghi sống/đã thu hồi chưa hết hạn chiếm trần
+//!   tới `expires_at` (churn login/logout trong TTL vẫn brick
+//!   tới `expires_at` xa nhất, bound theo cấu hình TTL,
+//!   retention theo `revoked_at` hoãn tường minh), rollback bản
+//!   ghi hết hạn chưa prune vẫn hồi sinh (đã prune thì không),
+//!   timing quét tuyến tính chưa xử lý. Aggregate không
 //!   nằm trong store: caller giữ aggregate và vẫn gọi thẳng
 //!   domain công khai được ngoài endpoint (endpoint là kỷ luật
 //!   call-site, không phải hàng rào duy nhất như sổ thiết bị

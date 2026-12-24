@@ -57,7 +57,8 @@
 //!   call-site duy nhất: hai bước rời cho phép mint scope lệch
 //!   bản ghi. Scope tự nó không cấp quyền; mọi thao tác vẫn đối
 //!   chiếu sổ phiên như hiện nay. Mọi lỗi: không scope, không
-//!   bản ghi phiên mới.
+//!   bản ghi phiên mới (register đã tới sổ vẫn có thể đã prune
+//!   bản ghi hết hạn khác, bullet dưới).
 //! - Tuyến tính hóa với revoke-device có sẵn ở bundle và facade
 //!   không phá: register giữ mutex bundle suốt kiểm `Revoked`
 //!   rồi khóa sổ phiên (thứ tự khóa bundle → sổ phiên → sổ
@@ -70,11 +71,19 @@
 //!   tiên thì kiểm phiên ở thao tác đó chối generic. Facade
 //!   không thêm khóa/closure.
 //! - Hai cái cháy khác nhau: khẳng định cháy mọi đường;
-//!   `session_id` chỉ cháy khi register thành công (hoặc đã tồn
-//!   tại từ trước — trùng bị chối vĩnh viễn mọi trạng thái).
-//!   Lỗi cửa sổ/chưa genesis/máy `Revoked`/đầy trần/poison chưa
-//!   tạo bản ghi, thử lại cùng `session_id` với khẳng định tươi
-//!   được phép.
+//!   `session_id` chỉ cháy khi register thành công (hoặc còn
+//!   bản ghi chưa hết hạn từ trước — trùng bị chối tới
+//!   `expires_at` của bản ghi cũ, kể cả đã thu hồi; register
+//!   tại mốc >= `expires_at` đó prune bản ghi cũ nên cấp lại
+//!   được nếu caller mint lại, hàng rào là mint UUID tươi
+//!   phía server và facade không tự sinh `session_id`, rủi ro
+//!   mint lỗi cấp lại đúng UUID + thiết bị thì credential cũ
+//!   sống trong cửa sổ mới). Lỗi cửa sổ khẳng định/chưa
+//!   genesis/máy `Revoked` không chạm sổ nên không prune; đầy
+//!   trần/trùng không tạo bản ghi mới nhưng register đã prune
+//!   bản ghi hết hạn khác. Mọi lỗi trên thử lại cùng
+//!   `session_id` với khẳng định tươi được phép (vẫn có thể
+//!   chối trùng/đầy trần tới khi bản ghi cũ hết hạn).
 //! - Mọi lỗi ánh xạ vào một [`LoginSessionEndpointError`] duy
 //!   nhất, `public_code` generic `auth.not_available` (khớp hằng
 //!   contracts, 404 chống oracle): cửa sổ khẳng định
@@ -119,9 +128,16 @@
 //!   login; máy chưa enroll vẫn có phiên nếu khẳng định được
 //!   mint (hàng rào là kỷ luật mint). Đã có logout presenter fake; chưa revoke-all
 //!   wiring, chưa thu hồi phiên cũ khi login (đa phiên theo sổ
-//!   hiện tại), chưa persistence/retention (đầy trần vẫn brick
-//!   register mới), timing quét tuyến tính chưa xử lý, một tiến
-//!   trình. G1 thật: kiểm tài khoản + `Revoked` + insert phiên
+//!   hiện tại), chưa persistence/worker dọn nền; brick vĩnh
+//!   viễn do bản ghi hết hạn đã gỡ nhờ prune kèm register
+//!   (mốc prune là `server_now`), residual là bản ghi sống/đã
+//!   thu hồi chưa hết hạn chiếm trần tới `expires_at` nên
+//!   churn login/logout trong TTL vẫn brick tới `expires_at`
+//!   xa nhất (bound theo `session_ttl_secs` cấu hình,
+//!   retention theo `revoked_at` hoãn tường minh), rollback
+//!   bản ghi hết hạn chưa prune vẫn hồi sinh (đã prune thì
+//!   không), timing quét tuyến tính (prune `retain` O(trần)
+//!   trước quét trùng dừng sớm) chưa xử lý, một tiến trình. G1 thật: kiểm tài khoản + `Revoked` + insert phiên
 //!   trong cùng transaction PostgreSQL. Không tick gate/nâng
 //!   AC/khóa crypto, không phải bằng chứng G1/production.
 

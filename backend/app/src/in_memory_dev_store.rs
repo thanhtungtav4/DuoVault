@@ -18,9 +18,11 @@
 //!   mời), không nhận ID trần tầng gọi tự khai, để tài khoản đã xác thực
 //!   không chiếm trước slot của tài khoản khác; giới hạn/residual của
 //!   kỷ luật mint scope ở doc [`crate::auth_scope`].
-//! - Không delete/evict: slot và mục sổ không bao giờ bị xóa để nhường
-//!   chỗ; đầy trần là [`StoreError::CapacityFull`] fail-closed. (Phát
-//!   hành lại lời mời thay lời mời hiện tại theo đúng ngữ nghĩa
+//! - Không delete/evict slot/mục sổ: slot và mục sổ không bao giờ bị
+//!   xóa để nhường chỗ; đầy trần là [`StoreError::CapacityFull`]
+//!   fail-closed (ngoại lệ duy nhất là bản ghi phiên hết hạn bị prune
+//!   kèm register trên sổ phiên dùng chung, bullet retention dưới).
+//!   (Phát hành lại lời mời thay lời mời hiện tại theo đúng ngữ nghĩa
 //!   [`SpaceInviteSlot`] của domain; kho không giữ bản ghi lời mời đã bị
 //!   thay.)
 //! - **Phiên presenter được kiểm ở 7/8 thao tác.** Bất biến: tài khoản
@@ -82,11 +84,21 @@
 //!   tài khoản có phiên sống vẫn dò được tồn tại/fence/`CasConflict`/
 //!   `NotOwner` của space người khác ở tầng kho; endpoint phải ánh xạ
 //!   generic + rate-limit (doc [`crate::auth_scope`]).
-//! - Retention phiên là brick: bản ghi phiên append-only theo định
-//!   danh, đã thu hồi/hết hạn vẫn chiếm trần và giữ `session_id`
-//!   không tái dùng; đầy trần là register mới bị chối vĩnh viễn tới
-//!   khi có retention/prune thật. Slot sổ cũng không bao giờ bị xóa
-//!   nên sổ phiên không có đường dọn.
+//! - Retention phiên: register prune bản ghi `expires_at <=
+//!   issued_at` trước kiểm trùng/trần (thứ tự ở
+//!   [`crate::session_registry`]) nên brick vĩnh viễn do bản ghi
+//!   hết hạn đã gỡ; `session_id` không tái dùng khi còn bản ghi
+//!   chưa hết hạn tại mốc register mới, sau prune cấp lại được
+//!   nếu caller cấp lại (hàng rào mint UUID tươi phía server).
+//!   Residual: bản ghi sống/đã thu hồi chưa hết hạn vẫn chiếm
+//!   trần tới `expires_at` nên churn login/logout trong TTL vẫn
+//!   brick tới `expires_at` xa nhất (bound theo cấu hình TTL,
+//!   retention theo `revoked_at` hoãn tường minh), rollback bản
+//!   ghi hết hạn chưa prune vẫn hồi sinh (đã prune thì không),
+//!   chưa persistence/worker dọn nền, timing quét tuyến tính
+//!   (prune `retain` O(trần) trước quét trùng dừng sớm). Slot sổ
+//!   không bao giờ bị xóa nên tài khoản không register nữa giữ
+//!   bản ghi phiên tới register kế hoặc restart.
 //!
 //! # Mô hình đồng thời và CAS
 //!
@@ -263,7 +275,8 @@ pub enum StoreError {
     NotFound,
     /// Slot đã tồn tại; không ghi đè.
     AlreadyExists,
-    /// Đã chạm trần số slot; không evict slot cũ.
+    /// Đã chạm trần số slot, hoặc trần bản ghi phiên còn giữ
+    /// sau prune; không evict slot/bản ghi chưa hết hạn.
     CapacityFull,
     /// `expected_generation` lệch fence hiện tại; domain không được gọi.
     CasConflict,
@@ -279,8 +292,10 @@ pub enum StoreError {
     /// Cửa sổ hiệu lực phiên register rỗng/âm (`expires_at <=
     /// issued_at`).
     InvalidSessionWindow,
-    /// `session_id` register đã tồn tại trong tài khoản ở bất kỳ trạng
-    /// thái nào; định danh phiên không tái dùng.
+    /// `session_id` register còn bản ghi chưa hết hạn tại mốc
+    /// register mới trong tài khoản (kể cả đã thu hồi); không
+    /// tái dùng khi bản ghi còn được giữ, sau prune kèm
+    /// register tại mốc >= `expires_at` cũ thì cấp lại được.
     SessionIdAlreadyUsed,
     /// Slot (hoặc toàn kho, khi mutex poison) đã poison vĩnh viễn.
     Poisoned,
@@ -532,8 +547,13 @@ impl InMemoryDevStore {
     /// trong sổ thiết bị hay đã `Revoked` ở đó (bất đối xứng
     /// residual doc module; login thật bắt buộc qua facade
     /// bundle). Slot sổ đã poison vẫn register
-    /// được. Thứ tự chối của hàm thuần: cửa sổ → trùng định danh →
-    /// trần.
+    /// được. `issued_at` là mốc server tin cậy tương đương
+    /// `server_now`, cấm future-date. Thứ tự của hàm thuần: cửa
+    /// sổ (rỗng/âm không prune) → prune bản ghi hết hạn theo
+    /// `issued_at` → trùng định danh → trần → append; từ chối
+    /// trùng/đầy trần vẫn đã prune bản ghi hết hạn khác, còn
+    /// [`StoreError::NotFound`] chối trước khi chạm sổ nên
+    /// không prune.
     ///
     /// # Errors
     ///

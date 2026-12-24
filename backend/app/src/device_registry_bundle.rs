@@ -247,9 +247,17 @@
 //!   `pub(crate)`): tài khoản chưa genesis là `NotFound`, thiết
 //!   bị `Revoked` bị chối, `Active`/ứng viên pending/chưa có
 //!   trong sổ được nhận (phiên tiền-enroll), `session_id` đã
-//!   tồn tại bất kỳ trạng thái bị chối vĩnh viễn,
-//!   `expires_at <= issued_at` bị chối, đầy trần là
-//!   `CapacityFull` không evict/prune. Revoke một phiên/tất
+//!   tồn tại còn bản ghi chưa hết hạn tại mốc register mới bị
+//!   chối trùng (kể cả đã thu hồi; sau prune kèm register tại
+//!   mốc >= `expires_at` của bản ghi cũ thì cấp lại được —
+//!   hàng rào mint UUID tươi phía server, hợp đồng ở
+//!   [`crate::session_registry`]), `expires_at <= issued_at`
+//!   bị chối không prune, đầy trần trên sổ đã prune là
+//!   `CapacityFull` không evict bản ghi chưa hết hạn; từ chối
+//!   trùng/đầy trần vẫn đã prune bản ghi hết hạn khác, còn
+//!   `NotFound`/thiết bị `Revoked` chối trước khi chạm sổ nên
+//!   không prune. `issued_at` là mốc server tin cậy tương
+//!   đương `server_now`, cấm future-date. Revoke một phiên/tất
 //!   cả/theo thiết bị (ba hàm cũ) idempotent (tài khoản không
 //!   tồn tại là `NotFound` nội bộ); ngoại lệ logout presenter
 //!   bind bộ ba không cổng genesis, tài khoản vắng vẫn `Ok`. Hiệu ứng tại điểm commit: revoke thiết
@@ -330,11 +338,16 @@
 //!   miễn kiểm; BLOCK hai sổ phiên đã gỡ, các BLOCK nối endpoint
 //!   thật còn lại nguyên vẹn), đã có logout presenter fake bind bộ ba, chưa nối
 //!   revoke-all vào flow đóng tài khoản/đổi email, chưa
-//!   persistence phiên; trần phiên đầy
-//!   là brick register phiên mới vĩnh viễn trong store tới khi
-//!   có retention/prune (bản ghi đã thu hồi/hết hạn vẫn chiếm
-//!   trần và giữ định danh không tái dùng), timing quét tuyến
-//!   tính chưa xử lý. Cấm diễn đạt quá: mint scope/register
+//!   persistence phiên; brick vĩnh viễn do bản ghi hết hạn đã
+//!   gỡ nhờ prune kèm register, residual là bản ghi sống/đã
+//!   thu hồi chưa hết hạn vẫn chiếm trần và giữ định danh tới
+//!   `expires_at` nên churn login/logout trong TTL vẫn brick
+//!   tới `expires_at` xa nhất (bound theo cấu hình TTL,
+//!   retention theo `revoked_at` hoãn tường minh), rollback
+//!   bản ghi hết hạn chưa prune vẫn hồi sinh (đã prune thì
+//!   không), chưa persistence/worker dọn nền, timing quét
+//!   tuyến tính (prune `retain` O(trần) trước quét trùng dừng
+//!   sớm) chưa xử lý. Cấm diễn đạt quá: mint scope/register
 //!   vẫn là kỷ luật call-site phía server.
 
 use std::collections::{HashMap, HashSet};
@@ -1211,8 +1224,16 @@ impl DeviceRegistryBundleStore {
     /// Thiết bị `Active`/ứng viên pending/chưa có trong sổ đều
     /// đăng ký được (phiên tiền-enroll cho ứng viên
     /// begin/enroll-recovery); thiết bị đã `Revoked` bị chối.
-    /// `session_id` đã tồn tại ở bất kỳ trạng thái nào bị chối
-    /// vĩnh viễn, không tái dùng.
+    /// `issued_at` là mốc server tin cậy tương đương
+    /// `server_now`, cấm future-date. Register prune bản ghi
+    /// `expires_at <= issued_at` trước kiểm trùng/trần (thứ tự
+    /// ở [`crate::session_registry`]): `session_id` còn bản
+    /// ghi chưa hết hạn tại mốc register mới bị chối trùng kể
+    /// cả đã thu hồi, sau prune cấp lại được nếu caller cấp
+    /// lại (hàng rào mint UUID tươi phía server). Cửa sổ rỗng
+    /// không prune; từ chối trùng/đầy trần vẫn đã prune bản
+    /// ghi hết hạn khác; `NotFound`/thiết bị `Revoked` chối
+    /// trước khi chạm sổ nên không prune.
     ///
     /// # Errors
     /// `NotFound` khi tài khoản chưa genesis,
