@@ -250,8 +250,10 @@
 //! tràn/poison, không mutation/đốt `operation_id`; mục genesis
 //! space chỉ genesis bound ghi trực tiếp kèm bundle) → khóa → slot
 //! sổ `NotFound` → phiên → fence/CAS/dựng lại/domain. Tra cứu sổ
-//! vẫn `pub` read-only kể cả trục `SpaceCreation`, nhưng tóm tắt
-//! `ExactRetry` của mục đó không phải ack tạo space. Đọc fence/phát hành: khóa
+//! `lookup_account_operation` chỉ `#[cfg(test)] pub(crate)`
+//! read-only (không caller production) kể cả trục
+//! `SpaceCreation`, nhưng tóm tắt `ExactRetry` của mục đó không
+//! phải ack tạo space. Đọc fence/phát hành: khóa
 //! → phiên presenter → ô `NotFound` → CAS → take/đối chiếu binding
 //! aggregate/domain. Tiêu hao/hủy/từ chối bound: khóa →
 //! phiên người nhận/chủ → ô `NotFound` → poison → take/đối
@@ -4222,8 +4224,11 @@ mod tests {
         )
     }
 
-    /// Tra cứu trục `SpaceCreation` thật (read-only, vẫn `pub`):
-    /// chứng minh `operation_id` bị chặn không cháy (`Unseen`).
+    /// Tra cứu trục `SpaceCreation` thật qua
+    /// `lookup_account_operation` `#[cfg(test)] pub(crate)`
+    /// read-only (không caller production): chứng minh
+    /// `operation_id` bị chặn không cháy (`Unseen`); tóm tắt của
+    /// nó không phải ack tạo space.
     fn lookup_space_creation(
         store: &InMemoryDevStore,
         account_id: AccountId,
