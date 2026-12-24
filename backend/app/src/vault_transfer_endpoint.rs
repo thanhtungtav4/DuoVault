@@ -364,10 +364,14 @@
 //!   duy nhất ở bề mặt endpoint này: effectuate/complete đơn
 //!   đã thu hẹp `#[cfg(test)] pub(crate)` nên caller ngoài
 //!   test không gọi được, token không qua request ở bề mặt
-//!   này; nhưng caller vẫn gọi thẳng domain công khai được
-//!   và `promote_primary` của endpoint sổ thiết bị vẫn nhận
-//!   evidence mang token — hai đường đó chưa bị type chặn,
-//!   quyết định riêng. Effects
+//!   này, và `promote_primary` của endpoint sổ thiết bị nay
+//!   chỉ nhận khôi phục sao lưu/exact-retry (kiểu bằng chứng
+//!   không có biến thể mang token) nên token không nộp qua
+//!   endpoint đó được. Residual còn lại: caller vẫn gọi
+//!   thẳng domain `pub` được (giữ token qua request ở đường
+//!   đó không bị type chặn) và bundle promote/prepare
+//!   `pub(crate)` vẫn đủ ba đường trong crate/test; fake/
+//!   in-memory chưa HTTP/auth thật. Effects
 //!   thực thi đúng một lần, persistence hai aggregate và mint
 //!   scope là kỷ luật call-site; effects trích trước swap
 //!   nên không còn điểm panic tường minh giữa hai gán ở
@@ -1021,10 +1025,11 @@ impl<'a> VaultTransferEndpoint<'a> {
     /// prepared-promote, một commit point infallible: đường
     /// duy nhất ở bề mặt endpoint này thay cho gọi tuần tự ba
     /// endpoint đơn giữ token/prepared qua request
-    /// (effectuate/complete đơn nay test-only
-    /// `#[cfg(test)]`; caller vẫn gọi thẳng domain công khai
-    /// được và nộp token qua `promote_primary` endpoint sổ
-    /// thiết bị — chưa type chặn, residual doc module). Chữ ký không tham số `AccountId`/destination/
+    /// (effectuate/complete đơn nay test-only `#[cfg(test)]`,
+    /// `promote_primary` endpoint sổ thiết bị chỉ nhận khôi
+    /// phục sao lưu/exact-retry nên token không nộp qua đó
+    /// được; residual domain-direct `pub` + bundle
+    /// `pub(crate)`, doc module). Chữ ký không tham số `AccountId`/destination/
     /// binding/token/evidence/policy/complete-snapshot/actor:
     /// tài khoản + presenter đích suy từ scope + aggregate,
     /// binding mint token suy từ scope máy đích, policy nội bộ
@@ -3947,24 +3952,29 @@ mod tests {
         assert_eq!(transfer.generation(), generation + 1);
         assert_eq!(transfer.phase(), VaultTransferPhase::PromotePending);
 
-        // Promote qua DeviceRegistryEndpoint cùng scope đích
-        // (cùng transaction fake: token tiêu hao ngay, không giữ
-        // qua request), rồi complete qua endpoint presenter.
-        let registry = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        // Promote qua store bundle `pub(crate)` cùng presenter/
+        // phiên đích (token direct không qua
+        // DeviceRegistryEndpoint — type chặn; test tầng bundle
+        // giữ e2e đơn, đường wiring là composite; cùng
+        // transaction fake: token tiêu hao ngay, không giữ qua
+        // request), rồi complete qua endpoint presenter.
         let registry_snapshot = DeviceRegistrySnapshot {
             account_id: f.account,
             account_state: AccountState::Active,
             restriction: AccountRestriction::None,
             primary_device_id: f.primary,
         };
-        let outcome = registry
+        let outcome = store
             .promote_primary(
-                &scope(&f, f.secondary, f.destination_session, effective),
+                f.account,
+                f.secondary,
+                f.destination_session,
                 3,
                 DeviceOperationId::new(),
                 f.secondary,
                 &registry_snapshot,
                 PromotionEvidence::CompletedDirectTransfer { completion },
+                DeviceRegistryEndpoint::policy(),
                 at(effective),
             )
             .unwrap();
@@ -5485,8 +5495,10 @@ mod tests {
         );
         assert_unchanged(&store, &f, &transfer, &before, effective);
 
-        // Partial dạng 2: đã effectuate + promote qua đường
-        // đơn, chưa complete. Composite generic cả với snapshot
+        // Partial dạng 2: đã effectuate + promote qua store
+        // bundle (đường đơn test-only/bundle, token không qua
+        // endpoint sổ thiết bị), chưa complete. Composite
+        // generic cả với snapshot
         // cũ lẫn snapshot trung thực primary mới; complete đơn
         // sau đó vẫn chạy (composite không heal, không phá).
         let (store, f) = setup();
@@ -5506,15 +5518,17 @@ mod tests {
             VaultTransferOutcome::PromoteReady { completion, .. } => completion,
             other => panic!("effectuate phải PromoteReady, nhận {other:?}"),
         };
-        let registry = DeviceRegistryEndpoint::new(&store, MAX_AGE);
-        registry
+        store
             .promote_primary(
-                &scope(&f, f.secondary, f.destination_session, effective),
+                f.account,
+                f.secondary,
+                f.destination_session,
                 3,
                 DeviceOperationId::new(),
                 f.secondary,
                 &registry_snapshot(&f),
                 PromotionEvidence::CompletedDirectTransfer { completion },
+                DeviceRegistryEndpoint::policy(),
                 at(effective),
             )
             .unwrap();
