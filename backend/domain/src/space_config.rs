@@ -4958,6 +4958,34 @@ mod tests {
             Err(SpaceConfigError::ClockRollback)
         );
         assert_eq!(bundle_state(&b), before);
+        // Đồng hồ sổ tài khoản (đích cuối) đã tới at(100): cả
+        // Applied lẫn NoChange tươi tại at(20) đều lùi, kế hoạch
+        // audit/sổ space đã lập cũng không commit dở.
+        for proposed in [changed_watermark(), base()] {
+            let mut b = bundle(&f, true);
+            record_account_change(
+                &mut b,
+                &f,
+                SpaceConfigOperationId::new(),
+                SensitiveRecordedOutcome::Applied,
+                fp(9),
+                at(100),
+            );
+            let before = bundle_state(&b);
+            assert_eq!(
+                change_audited_id(
+                    &f,
+                    &mut b,
+                    SpaceConfigOperationId::new(),
+                    proposed,
+                    at(20),
+                    true,
+                    fp(7),
+                ),
+                Err(SpaceConfigError::ClockRollback)
+            );
+            assert_eq!(bundle_state(&b), before);
+        }
         // Đồng hồ vòng đời lùi chặn Applied tươi nhưng không chặn
         // NoChange tươi (không advance).
         let mut b = bundle(&f, true);
