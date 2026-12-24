@@ -1,19 +1,26 @@
 //! Endpoint layer fake cho chuyển két: enforce bind phiên
 //! presenter cho mọi thao tác presenter người dùng của
-//! aggregate (ba thao tác mang grant nhạy cảm, xác nhận nhận
-//! két, lưu tạm relay, begin/progress/begin-receipt/effectuate/
-//! complete/cancel), một `public_code` generic duy nhất.
+//! aggregate — mười một thao tác đơn + một composite
+//! effectuate → promote → complete một lần gọi presenter máy
+//! đích (ba thao tác mang grant nhạy cảm, xác nhận nhận két,
+//! lưu tạm relay, begin/progress/begin-receipt/effectuate/
+//! complete/cancel là mười một thao tác đơn), một
+//! `public_code` generic duy nhất.
 //!
 //! # Hợp đồng
 //!
 //! - [`VaultTransferEndpoint`] mượn [`DeviceRegistryBundleStore`]
 //!   (sổ phiên fake + sổ thiết bị) và trần tuổi scope do cấu hình
 //!   server gắn lúc dựng (constructor tường minh, không
-//!   `Default`, không hằng bịa). Mười một thao tác:
-//!   `create_transfer`, `retry_create_transfer`,
+//!   `Default`, không hằng bịa). Mười một thao tác đơn +
+//!   một composite: `create_transfer`, `retry_create_transfer`,
 //!   `begin_transfer`, `report_progress`, `mark_stored`,
 //!   `begin_receipt`, `confirm_receipt`, `initiate_promotion`,
-//!   `effectuate_promotion`, `complete_promotion`, `cancel`.
+//!   `effectuate_promotion`, `complete_promotion`, `cancel`,
+//!   và composite `effectuate_promote_complete` (staged-
+//!   transfer + prepared-promote, một commit point
+//!   infallible, presenter máy đích, token/prepared không
+//!   qua request; hợp đồng đầy đủ ở doc method).
 //!   Không
 //!   HTTP/DTO/credential thật, không
 //!   nối router/`main`/binary, không persistence aggregate:
@@ -158,6 +165,104 @@
 //! }
 //! ```
 //!
+//! Tripwire composite dưới đây hẹp, trung thực: chỉ đỏ khi
+//! chữ ký `effectuate_promote_complete` của endpoint này
+//! nhận `Option<&AuthenticatedScope>` ở đúng arity 9, hoặc
+//! thêm tham số thứ 10 đúng một trong các kiểu đã xét, hoặc
+//! outcome composite có trường `completion` truy cập được.
+//! Nó không chặn tên khác, arity khác ngoài 9/10 đã xét,
+//! free function, trait method/impl hay đường ngoài inherent
+//! method trên endpoint này; composite không
+//! token/evidence/binding/actor là thiết kế + review, không
+//! dựa riêng tripwire.
+//!
+//! ```compile_fail
+//! use duovault_app::AuthenticatedScope;
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! fn composite_option_scope(
+//!     endpoint: &VaultTransferEndpoint<'_>,
+//!     scope: Option<&AuthenticatedScope>,
+//! ) {
+//!     let _ = endpoint.effectuate_promote_complete(
+//!         scope, todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! use duovault_domain::sensitive_action::GrantSessionBinding;
+//! fn composite_binding_10(
+//!     endpoint: &VaultTransferEndpoint<'_>,
+//!     binding: GrantSessionBinding,
+//! ) {
+//!     let _ = endpoint.effectuate_promote_complete(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!         binding,
+//!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! use duovault_domain::device_registry::VaultTransferCompletion;
+//! fn composite_completion_10(
+//!     endpoint: &VaultTransferEndpoint<'_>,
+//!     completion: VaultTransferCompletion,
+//! ) {
+//!     let _ = endpoint.effectuate_promote_complete(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!         completion,
+//!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! use duovault_domain::device_registry::PromotionEvidence;
+//! fn composite_evidence_10(
+//!     endpoint: &VaultTransferEndpoint<'_>,
+//!     evidence: PromotionEvidence,
+//! ) {
+//!     let _ = endpoint.effectuate_promote_complete(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!         evidence,
+//!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! use duovault_domain::vault_transfer::VaultTransferSnapshot;
+//! fn composite_snapshot_10(
+//!     endpoint: &VaultTransferEndpoint<'_>,
+//!     snapshot: VaultTransferSnapshot,
+//! ) {
+//!     let _ = endpoint.effectuate_promote_complete(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!         snapshot,
+//!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! use duovault_domain::ids::AccountId;
+//! fn composite_account_10(endpoint: &VaultTransferEndpoint<'_>, account: AccountId) {
+//!     let _ = endpoint.effectuate_promote_complete(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!         account,
+//!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::EffectuatePromoteCompleteOutcome;
+//! fn composite_outcome_completion(outcome: EffectuatePromoteCompleteOutcome) {
+//!     let _ = outcome.completion;
+//! }
+//! ```
+//!
 //! # Giới hạn trung thực / residual G1
 //!
 //! - Fake/in-memory: mint scope là kỷ luật call-site, chưa xác
@@ -181,7 +286,8 @@
 //!   ngang thu hồi phiên/thiết bị trong tiến trình fake; G1
 //!   thật kiểm bản ghi phiên + trình diện trong cùng giao dịch
 //!   PostgreSQL với CAS aggregate.
-//! - Mười một thao tác presenter người dùng được expose (ba
+//! - Mười một thao tác đơn + một composite presenter người
+//!   dùng được expose (ba
 //!   thao tác mang grant + confirm + lưu tạm relay + begin/
 //!   progress/begin-receipt/effectuate/complete/cancel không
 //!   bằng chứng, hàng rào là phiên sống + presenter đúng vai;
@@ -223,6 +329,24 @@
 //!   observe/expire/fail/invalidate/cleanup qua endpoint hệ
 //!   thống. Mở rộng enforce sang các đường còn
 //!   lại là phần sau, không suy ra từ phần này.
+//! - Composite `effectuate_promote_complete` là fake một lần
+//!   gọi presenter máy đích, staged-transfer + prepared-
+//!   promote, một commit point infallible trong tiến trình:
+//!   composite thật G1 chưa có (PostgreSQL CAS hai hàng +
+//!   audit/outbox + ledger + ack mất-response + snapshot hàng
+//!   DB + auth thật là phần sau, không tuyên bố đã đồng bộ
+//!   docs/plan/gates/AC). Presenter máy nguồn/actor `None`/
+//!   sessionless cho composite bị BLOCK chờ quyết định riêng,
+//!   không dummy binding/`Option` bypass. Composite là đường
+//!   hỗ trợ wiring mới: caller vẫn gọi thẳng domain/endpoint
+//!   đơn được, giữ token qua request ở đường đơn không bị
+//!   type chặn, gỡ endpoint đơn là follow-up riêng. Effects
+//!   thực thi đúng một lần, persistence hai aggregate và mint
+//!   scope là kỷ luật call-site; panic/OOM giữa hai gán ở
+//!   commit point + poison mutex là residual (fail-closed,
+//!   không heal partial); timing side-channel chưa xử lý.
+//!   Exact-retry composite không ack, partial thủ công không
+//!   heal: cả hai generic không đổi.
 //! - Ảnh chụp thẩm quyền fake là server-asserted; G1 thật suy
 //!   từ hàng tài khoản/sổ thiết bị trong cùng transaction/CAS.
 //!   Timing side-channel, rate-limit, DoS trần store chưa xử
@@ -232,18 +356,26 @@
 use std::fmt;
 
 use duovault_contracts::VAULT_TRANSFER_NOT_AVAILABLE;
-use duovault_domain::ids::{DeviceId, VaultTransferId, VaultTransferOperationId};
+use duovault_domain::device_registry::{
+    DeviceRegistryEffect, DeviceRegistryOutcome, DeviceRegistrySnapshot, PromotionEvidence,
+};
+use duovault_domain::ids::{
+    DeviceId, DeviceOperationId, VaultTransferId, VaultTransferOperationId,
+};
 use duovault_domain::invite::UnixSeconds;
-use duovault_domain::sensitive_action::{GrantSessionBinding, SensitiveActionGrant};
+use duovault_domain::sensitive_action::{
+    DeviceTrustState, GrantSessionBinding, SensitiveActionGrant,
+};
 use duovault_domain::vault_transfer::{
-    VaultTransfer, VaultTransferCancelReason, VaultTransferCreateOutcome, VaultTransferError,
-    VaultTransferOutcome, VaultTransferPhase, VaultTransferPolicy, VaultTransferSnapshot,
-    VerifiedRelayStoredAssertion, VerifiedVaultPairingAssertion,
-    VerifiedVaultReceiptIntegrityAssertion,
+    ExpectedVaultTransferBinding, VaultTransfer, VaultTransferCancelReason,
+    VaultTransferCreateOutcome, VaultTransferEffect, VaultTransferError, VaultTransferOutcome,
+    VaultTransferPhase, VaultTransferPolicy, VaultTransferSnapshot, VerifiedRelayStoredAssertion,
+    VerifiedVaultPairingAssertion, VerifiedVaultReceiptIntegrityAssertion,
 };
 
 use crate::auth_scope::AuthenticatedScope;
 use crate::device_registry_bundle::DeviceRegistryBundleStore;
+use crate::device_registry_endpoint::DeviceRegistryEndpoint;
 
 /// Lỗi endpoint chuyển két duy nhất: mọi nguyên nhân (scope
 /// stale, snapshot/presenter/phiên lệch, mọi lỗi store/domain)
@@ -274,6 +406,29 @@ impl fmt::Display for VaultTransferEndpointError {
 }
 
 impl std::error::Error for VaultTransferEndpointError {}
+
+/// Kết cục composite effectuate → promote → complete một lần
+/// gọi ([`VaultTransferEndpoint::effectuate_promote_complete`]):
+/// effects của ba pha theo đúng thứ tự thực thi. Không token
+/// hoàn tất (token chỉ sống trong composite, tiêu hao ở pha
+/// promote nội bộ), không `AlreadyApplied`/`NoChange` (exact-
+/// retry composite là lỗi generic, không ack), không
+/// `Clone`/`Serialize`, `Debug` một nhãn che. Effects là nội
+/// bộ server: chứa định danh máy/chuyển nên không serialize
+/// ra client/DTO/log; caller thực thi đúng một lần sau `Ok`
+/// theo thứ tự effectuate → promote → complete, `Err` không
+/// có effects nào để thực thi.
+pub struct EffectuatePromoteCompleteOutcome {
+    pub effectuate_effects: Vec<VaultTransferEffect>,
+    pub promote_effects: Vec<DeviceRegistryEffect>,
+    pub complete_effects: Vec<VaultTransferEffect>,
+}
+
+impl fmt::Debug for EffectuatePromoteCompleteOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EffectuatePromoteCompleteOutcome(..)")
+    }
+}
 
 /// Endpoint fake chuyển két bind theo scope (hợp đồng ở doc
 /// module). Mượn store sổ thiết bị/phiên, trần tuổi scope là
@@ -782,6 +937,245 @@ impl<'a> VaultTransferEndpoint<'a> {
         )
     }
 
+    /// Stage một bản sao identity của aggregate cho đúng một
+    /// lần gọi composite: `to_record` + `rehydrate` với hàng
+    /// rào kỳ vọng suy từ chính getter của aggregate. Chỉ
+    /// staging nội bộ endpoint: bản staged không escape/cache/
+    /// qua request, drop khi abort; cấm pattern này ở
+    /// call-site/persistence (aggregate không `Clone`, staging
+    /// không phải đường sao chép qua request). Rehydrate chối
+    /// là lỗi generic, aggregate gốc nguyên vẹn. Không sửa
+    /// hành vi domain.
+    fn stage_transfer(
+        transfer: &VaultTransfer,
+        server_now: UnixSeconds,
+    ) -> Result<VaultTransfer, VaultTransferEndpointError> {
+        let expected = ExpectedVaultTransferBinding {
+            account_id: transfer.account_id(),
+            transfer_id: transfer.transfer_id(),
+            generation: transfer.generation(),
+            source_device_id: transfer.source_device_id(),
+            destination_device_id: transfer.destination_device_id(),
+            channel: transfer.channel(),
+            total_bytes: transfer.total_bytes(),
+            declared_vault_ciphertext_bytes: transfer.declared_vault_ciphertext_bytes(),
+            manifest_digest: transfer.manifest_digest(),
+            pairing_deadline: transfer.pairing_deadline(),
+            relay_deadline: transfer.relay_deadline(),
+            retention_deadline: transfer.retention_deadline(),
+            received_deadline: transfer.received_deadline(),
+            promote_effective_at: transfer.promote_effective_at(),
+        };
+        VaultTransfer::rehydrate(
+            transfer.to_record(),
+            &expected,
+            VaultTransferPolicy::cto(),
+            server_now,
+        )
+        .map_err(|_| VaultTransferEndpointError)
+    }
+
+    /// Composite effectuate → promote → complete trong **một
+    /// lần gọi**, presenter máy đích, staged-transfer +
+    /// prepared-promote, một commit point infallible: đường
+    /// hỗ trợ wiring mới thay cho gọi tuần tự ba endpoint đơn
+    /// giữ token/prepared qua request (cấm ở đường composite;
+    /// endpoint đơn vẫn còn, gỡ là follow-up riêng — caller
+    /// vẫn gọi thẳng domain/endpoint đơn được và giữ token qua
+    /// request ở đường đơn không bị type chặn, residual doc
+    /// module). Chữ ký không tham số `AccountId`/destination/
+    /// binding/token/evidence/policy/complete-snapshot/actor:
+    /// tài khoản + presenter đích suy từ scope + aggregate,
+    /// binding mint token suy từ scope máy đích, policy nội bộ
+    /// [`VaultTransferPolicy::cto`] + policy sổ thiết bị một
+    /// nguồn duy nhất từ endpoint sổ thiết bị,
+    /// `expected_generation` (CAS sổ thiết bị) nguyên caller
+    /// cấp — cấm tự đọc generation điền, auto-refresh/retry;
+    /// không `expected_transfer_generation`. Ba operation id
+    /// riêng caller cấp, pairwise khác nhau gồm chéo họ. Một
+    /// `server_now` duy nhất cho cả ba pha.
+    ///
+    /// Thứ tự cố định: (1) cổng trước lock — scope tươi,
+    /// aggregate đúng tài khoản scope, presenter = máy đích =
+    /// thiết bị scope, `transfer_snapshot` đúng tài khoản +
+    /// actor đúng máy đích, `registry_snapshot` đúng tài
+    /// khoản, hai snapshot khớp `account_state`/`restriction`/
+    /// `primary_device_id`, ba operation UUID pairwise khác
+    /// nhau; lệch là generic chưa chạm store/domain. (2)
+    /// Stage aggregate, effectuate trên bản staged với
+    /// binding suy scope đích; chỉ `PromoteReady` đi tiếp,
+    /// khác/lỗi generic abort, gốc nguyên vẹn. (3) Prepare
+    /// promote trong bundle với token hoàn tất nội bộ, đích
+    /// suy từ aggregate, `expected_generation` nguyên caller:
+    /// phiên sống + token bind exact phiên + snapshot + CAS +
+    /// derivation + presenter `Active` + reuse + burned-grant
+    /// peek + domain promote + capacity/bundle/self-check/ref;
+    /// lỗi generic abort cả hai gốc nguyên vẹn, ba id không
+    /// cháy. CAS-trước-effectuate thỏa ở mức committed
+    /// effectuate: mint trên bản staged bị hủy cùng bản staged
+    /// khi abort, retry sau abort mint token staged mới —
+    /// không phải re-mint sau committed effectuate. (4)
+    /// Prepared `AlreadyApplied` là generic abort, không
+    /// heal/ack; chỉ `Promoted` đi tiếp. (5) Ảnh chụp complete
+    /// dựng nội bộ (tài khoản scope; `account_state`/
+    /// `restriction`/`other_active_transfer` chép
+    /// `transfer_snapshot` đã cross-check; primary = máy đích;
+    /// trust nguồn/đích/actor suy từ aggregate sổ thiết bị sau
+    /// promote trong prepared — nguồn `TrustedSecondary`/
+    /// `Revoked`, đích `TrustedPrimary`, assert tường minh,
+    /// lệch generic abort trước commit, domain kiểm lại; actor
+    /// đúng máy đích), complete trên bản staged; chỉ `Applied`
+    /// đi tiếp, khác/lỗi generic abort, drop prepared chưa
+    /// swap. (6) Commit infallible: swap sổ thiết bị, gán
+    /// aggregate staged, drop prepared, trả
+    /// [`EffectuatePromoteCompleteOutcome`]. Thành công:
+    /// transfer +2 generation `Completed`, sổ thiết bị +1
+    /// generation primary = máy đích.
+    ///
+    /// Presenter chỉ máy đích: presenter nguồn/actor `None`/
+    /// sessionless bị BLOCK chờ quyết định riêng, không dummy
+    /// binding/`Option` bypass. Một lỗi generic duy nhất
+    /// `vault.transfer_not_available` mọi nguyên nhân, không
+    /// phân biệt stage, không `source()`. Exact-retry composite
+    /// không ack: gọi lại sau `Ok` (cùng id hay id mới) là
+    /// generic không đổi; partial thủ công (đã effectuate/
+    /// promote qua đường đơn) là generic không heal. Effects
+    /// nội bộ server, caller thực thi đúng một lần sau `Ok`
+    /// theo thứ tự; `Err` không effects.
+    ///
+    /// # Errors
+    /// [`VaultTransferEndpointError`] generic duy nhất.
+    #[allow(clippy::too_many_arguments)]
+    pub fn effectuate_promote_complete(
+        &self,
+        scope: &AuthenticatedScope,
+        transfer: &mut VaultTransfer,
+        expected_generation: i64,
+        effectuate_operation_id: VaultTransferOperationId,
+        promote_operation_id: DeviceOperationId,
+        complete_operation_id: VaultTransferOperationId,
+        transfer_snapshot: &VaultTransferSnapshot,
+        registry_snapshot: &DeviceRegistrySnapshot,
+        server_now: UnixSeconds,
+    ) -> Result<EffectuatePromoteCompleteOutcome, VaultTransferEndpointError> {
+        // (1) Cổng trước lock: mọi lệch generic chưa chạm
+        // store/domain, ba id không cháy.
+        scope
+            .require_fresh(server_now, self.max_scope_age_secs)
+            .map_err(|_| VaultTransferEndpointError)?;
+        let destination = transfer.destination_device_id();
+        let source = transfer.source_device_id();
+        if transfer.account_id() != scope.account_id()
+            || scope.device_id() != destination
+            || transfer_snapshot.account_id() != scope.account_id()
+            || transfer_snapshot.actor_device_id() != Some(destination)
+            || registry_snapshot.account_id != scope.account_id()
+            || transfer_snapshot.account_state() != registry_snapshot.account_state
+            || transfer_snapshot.restriction() != registry_snapshot.restriction
+            || transfer_snapshot.primary_device_id() != registry_snapshot.primary_device_id
+            || effectuate_operation_id.as_uuid() == promote_operation_id.as_uuid()
+            || effectuate_operation_id.as_uuid() == complete_operation_id.as_uuid()
+            || promote_operation_id.as_uuid() == complete_operation_id.as_uuid()
+        {
+            return Err(VaultTransferEndpointError);
+        }
+
+        // (2) Stage + effectuate trên bản staged, binding suy
+        // scope máy đích. Chỉ PromoteReady đi tiếp.
+        let mut staged = Self::stage_transfer(transfer, server_now)?;
+        let (effectuate_effects, completion) = match staged.effectuate_promotion(
+            effectuate_operation_id,
+            transfer_snapshot,
+            scope.session_id().session_binding(),
+            VaultTransferPolicy::cto(),
+            server_now,
+        ) {
+            Ok(VaultTransferOutcome::PromoteReady {
+                effects,
+                completion,
+            }) => (effects, completion),
+            _ => return Err(VaultTransferEndpointError),
+        };
+
+        // (3) Prepare promote: phiên sống + token bind exact
+        // phiên + CAS nguyên caller + presenter Active + reuse
+        // + burned-grant peek + domain + capacity/bundle/
+        // self-check/ref, chưa swap. Lỗi abort cả hai gốc.
+        let mut prepared = self
+            .store
+            .prepare_promote_primary(
+                scope.account_id(),
+                scope.device_id(),
+                scope.session_id(),
+                expected_generation,
+                promote_operation_id,
+                destination,
+                registry_snapshot,
+                PromotionEvidence::CompletedDirectTransfer { completion },
+                DeviceRegistryEndpoint::policy(),
+                server_now,
+            )
+            .map_err(|_| VaultTransferEndpointError)?;
+
+        // (4) AlreadyApplied prepared: generic abort, không
+        // heal/ack. Chỉ Promoted đi tiếp.
+        if prepared.is_already_applied() {
+            return Err(VaultTransferEndpointError);
+        }
+
+        // (5) Ảnh chụp complete nội bộ: trust suy từ aggregate
+        // sau promote trong prepared, assert tường minh trước
+        // commit; complete trên bản staged, chỉ Applied.
+        let source_trust = prepared.trust_state(Some(source));
+        let destination_trust = prepared.trust_state(Some(destination));
+        let actor_trust = prepared.trust_state(Some(destination));
+        if !matches!(
+            source_trust,
+            DeviceTrustState::TrustedSecondary | DeviceTrustState::Revoked
+        ) || destination_trust != DeviceTrustState::TrustedPrimary
+            || actor_trust != DeviceTrustState::TrustedPrimary
+        {
+            return Err(VaultTransferEndpointError);
+        }
+        let complete_snapshot = VaultTransferSnapshot::new(
+            scope.account_id(),
+            transfer_snapshot.account_state(),
+            transfer_snapshot.restriction(),
+            destination,
+            source_trust,
+            destination_trust,
+            Some(destination),
+            actor_trust,
+            transfer_snapshot.other_active_transfer(),
+        );
+        let complete_effects = match staged.complete_promotion(
+            complete_operation_id,
+            &complete_snapshot,
+            VaultTransferPolicy::cto(),
+            server_now,
+        ) {
+            Ok(VaultTransferOutcome::Applied { effects }) => effects,
+            _ => return Err(VaultTransferEndpointError),
+        };
+
+        // (6) Commit infallible duy nhất: swap sổ thiết bị,
+        // gán aggregate staged, drop prepared (thả guard).
+        let promote_effects = match prepared.commit() {
+            DeviceRegistryOutcome::Promoted { effects } => effects,
+            // Bất khả thi theo construction của prepared +
+            // kiểm AlreadyApplied ở (4); panic ở đây thuộc
+            // residual panic giữa hai gán (doc module).
+            _ => unreachable!("prepared promote outcome checked Promoted"),
+        };
+        *transfer = staged;
+        drop(prepared);
+        Ok(EffectuatePromoteCompleteOutcome {
+            effectuate_effects,
+            promote_effects,
+            complete_effects,
+        })
+    }
+
     /// Hủy bởi người dùng trình diện: presenter là chính
     /// thiết bị của scope (máy nguồn, máy đích, hoặc thiết bị
     /// tin cậy thứ ba ở pha domain cho phép), ảnh chụp actor
@@ -838,9 +1232,10 @@ mod tests {
     };
     use duovault_domain::device_directive::DeviceDirectivePolicy;
     use duovault_domain::device_registry::{
-        DeviceRegistryOutcome, DeviceRegistrySnapshot, EnrollmentEvidence, PendingDeviceBinding,
-        PromotionEvidence, VerifiedPendingDeviceRequestAssertion,
-        VerifiedPrimaryDeviceApprovalAssertion,
+        DeviceRegistryAuditKind, DeviceRegistryEffect, DeviceRegistryOutcome,
+        DeviceRegistrySnapshot, EnrollmentEvidence, ExpectedDeviceBinding, PendingDeviceBinding,
+        PrimaryTransferPath, PromotionEvidence, VerifiedPendingDeviceRequestAssertion,
+        VerifiedPrimaryDeviceApprovalAssertion, VerifiedRecoveryKeyEnrollmentAssertion,
     };
     use duovault_domain::email_change::EmailIdentityAvailability;
     use duovault_domain::ids::{
@@ -896,6 +1291,10 @@ mod tests {
     /// Store đã genesis máy chính + phiên sống cho nguồn/đích
     /// (đích chưa enroll vẫn register được, phiên tiền-enroll).
     fn setup() -> (DeviceRegistryBundleStore, Fx) {
+        setup_with_refs(64)
+    }
+
+    fn setup_with_refs(max_operation_refs_per_bundle: usize) -> (DeviceRegistryBundleStore, Fx) {
         let f = Fx {
             account: AccountId::new(),
             primary: DeviceId::new(),
@@ -908,7 +1307,7 @@ mod tests {
                 max_bundles: 8,
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
-                max_operation_refs_per_bundle: 64,
+                max_operation_refs_per_bundle,
                 max_grant_consumption_records: 4096,
             },
             crate::session_registry::SessionLedger::new(64).unwrap(),
@@ -3121,15 +3520,24 @@ mod tests {
 
     /// Enroll máy đích `Active` qua endpoint sổ thiết bị trên
     /// cùng store (begin generation 1 -> 2, enroll 2 -> 3) để
-    /// promote e2e trình token được.
-    fn enroll_secondary(store: &DeviceRegistryBundleStore, f: &Fx) {
+    /// promote e2e trình token được. Trả operation enroll.
+    fn enroll_secondary(store: &DeviceRegistryBundleStore, f: &Fx) -> DeviceOperationId {
+        enroll_additional(store, f, f.secondary, f.destination_session, 1, 0)
+    }
+
+    /// Enroll một ứng viên `Active` qua endpoint sổ thiết bị:
+    /// begin tại `begin_generation`, enroll generation kế,
+    /// mốc fixture `t`/`t+10`/`t+20`. Trả operation enroll.
+    fn enroll_additional(
+        store: &DeviceRegistryBundleStore,
+        f: &Fx,
+        candidate: DeviceId,
+        candidate_session: AuthSessionId,
+        begin_generation: i64,
+        t: i64,
+    ) -> DeviceOperationId {
         let registry = DeviceRegistryEndpoint::new(store, MAX_AGE);
-        let registry_snapshot = DeviceRegistrySnapshot {
-            account_id: f.account,
-            account_state: AccountState::Active,
-            restriction: AccountRestriction::None,
-            primary_device_id: f.primary,
-        };
+        let registry_snapshot = registry_snapshot(f);
         let pending_binding = PendingDeviceBinding {
             fingerprint_digest: [7; 32],
             platform_digest: [9; 32],
@@ -3138,19 +3546,19 @@ mod tests {
         let pending_id = PendingDeviceEnrollmentId::new();
         registry
             .begin_pending_device(
-                &destination_scope(f),
-                1,
+                &scope(f, candidate, candidate_session, t),
+                begin_generation,
                 &registry_snapshot,
                 VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                     f.account,
                     pending_id,
-                    f.secondary,
+                    candidate,
                     pending_binding,
-                    at(0),
-                    at(110),
-                    f.destination_session.session_binding(),
+                    at(t),
+                    at(t + 110),
+                    candidate_session.session_binding(),
                 ),
-                at(10),
+                at(t + 10),
             )
             .unwrap();
         let enroll_operation = DeviceOperationId::new();
@@ -3164,7 +3572,7 @@ mod tests {
                 restriction: AccountRestriction::None,
             },
             SensitiveAction::AddDevice {
-                new_device: f.secondary,
+                new_device: candidate,
             },
             Some(
                 VerifiedReauthentication::from_server_verification_with_binding_and_session(
@@ -3172,11 +3580,11 @@ mod tests {
                     Some(f.primary),
                     SensitiveOperationId::from_uuid(enroll_operation.as_uuid()).unwrap(),
                     SensitiveAction::AddDevice {
-                        new_device: f.secondary,
+                        new_device: candidate,
                     },
                     ReauthenticationMethod::VaultPassword,
-                    at(10),
-                    at(120),
+                    at(t + 10),
+                    at(t + 120),
                     SensitiveGrantBinding {
                         param_digest: [1; 32],
                         fence_digest: [2; 32],
@@ -3189,15 +3597,15 @@ mod tests {
             SensitiveActionPolicy {
                 max_reauthentication_window_secs: 300,
             },
-            at(20),
+            at(t + 10),
         )
         .unwrap();
         registry
             .enroll_device(
-                &source_scope(f),
-                2,
+                &scope(f, f.primary, f.source_session, t),
+                begin_generation + 1,
                 enroll_operation,
-                f.secondary,
+                candidate,
                 &registry_snapshot,
                 EnrollmentEvidence::PrimaryDeviceApproval {
                     assertion:
@@ -3205,19 +3613,268 @@ mod tests {
                             f.account,
                             enroll_operation,
                             f.primary,
-                            f.secondary,
+                            candidate,
                             pending_id,
                             pending_binding,
-                            at(10),
-                            at(110),
+                            at(t + 10),
+                            at(t + 110),
                             f.source_session.session_binding(),
                         ),
                     grant: enroll_grant,
                 },
-                at(20),
+                at(t + 20),
                 Some(expected_grant_binding()),
             )
             .unwrap();
+        enroll_operation
+    }
+
+    /// Enroll máy đích bằng khóa khôi phục (không grant, sổ
+    /// grant không bản ghi): last-op enroll này trình lại làm
+    /// promote operation sẽ tới domain promote và bị chối xung
+    /// đột fingerprint, không bị burned-grant peek chặn trước.
+    fn enroll_secondary_recovery(store: &DeviceRegistryBundleStore, f: &Fx) -> DeviceOperationId {
+        let registry = DeviceRegistryEndpoint::new(store, MAX_AGE);
+        let pending_binding = PendingDeviceBinding {
+            fingerprint_digest: [7; 32],
+            platform_digest: [9; 32],
+            digest_version: 1,
+        };
+        let pending_id = PendingDeviceEnrollmentId::new();
+        registry
+            .begin_pending_device(
+                &destination_scope(f),
+                1,
+                &registry_snapshot(f),
+                VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
+                    f.account,
+                    pending_id,
+                    f.secondary,
+                    pending_binding,
+                    at(0),
+                    at(110),
+                    f.destination_session.session_binding(),
+                ),
+                at(10),
+            )
+            .unwrap();
+        let enroll_operation = DeviceOperationId::new();
+        registry
+            .enroll_device(
+                &destination_scope(f),
+                2,
+                enroll_operation,
+                f.secondary,
+                &registry_snapshot(f),
+                EnrollmentEvidence::RecoveryKey(
+                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
+                        f.account,
+                        enroll_operation,
+                        f.secondary,
+                        pending_id,
+                        pending_binding,
+                        at(10),
+                        at(110),
+                        f.destination_session.session_binding(),
+                    ),
+                ),
+                at(20),
+                None,
+            )
+            .unwrap();
+        enroll_operation
+    }
+
+    /// Thu hồi một thiết bị qua endpoint sổ thiết bị bởi actor
+    /// `Active` khác đích, grant bind phiên actor.
+    fn revoke_device(
+        store: &DeviceRegistryBundleStore,
+        f: &Fx,
+        actor: DeviceId,
+        actor_session: AuthSessionId,
+        target: DeviceId,
+        expected_generation: i64,
+        now: i64,
+    ) {
+        let registry = DeviceRegistryEndpoint::new(store, MAX_AGE);
+        let operation = DeviceOperationId::new();
+        let action = SensitiveAction::RevokeDevice {
+            target_device: target,
+        };
+        let grant = authorize_sensitive_action(
+            SensitiveActionContext {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                device_id: Some(actor),
+                device_trust: if actor == f.primary {
+                    DeviceTrustState::TrustedPrimary
+                } else {
+                    DeviceTrustState::TrustedSecondary
+                },
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction: AccountRestriction::None,
+            },
+            action,
+            Some(
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    f.account,
+                    Some(actor),
+                    SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                    at(now),
+                    at(now + 300),
+                    SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                    Some(actor_session.session_binding()),
+                ),
+            ),
+            SensitiveActionPolicy {
+                max_reauthentication_window_secs: 300,
+            },
+            at(now),
+        )
+        .unwrap();
+        registry
+            .revoke_device(
+                &scope(f, actor, actor_session, now),
+                expected_generation,
+                operation,
+                target,
+                &registry_snapshot(f),
+                grant,
+                at(now),
+                expected_grant_binding(),
+            )
+            .unwrap();
+    }
+
+    fn registry_snapshot(f: &Fx) -> DeviceRegistrySnapshot {
+        DeviceRegistrySnapshot {
+            account_id: f.account,
+            account_state: AccountState::Active,
+            restriction: AccountRestriction::None,
+            primary_device_id: f.primary,
+        }
+    }
+
+    /// Ảnh chụp chuyển mặc định cho composite: actor máy đích,
+    /// nguồn `TrustedPrimary`, đích `TrustedSecondary`.
+    fn composite_snapshot(f: &Fx) -> VaultTransferSnapshot {
+        snapshot(f, f.secondary, OtherActiveVaultTransfer::ThisTransfer)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_composite(
+        endpoint: &VaultTransferEndpoint<'_>,
+        scope: &AuthenticatedScope,
+        transfer: &mut VaultTransfer,
+        expected_generation: i64,
+        effectuate_operation_id: VaultTransferOperationId,
+        promote_operation_id: DeviceOperationId,
+        complete_operation_id: VaultTransferOperationId,
+        transfer_snapshot: &VaultTransferSnapshot,
+        registry_snapshot: &DeviceRegistrySnapshot,
+        now: i64,
+    ) -> Result<EffectuatePromoteCompleteOutcome, VaultTransferEndpointError> {
+        endpoint.effectuate_promote_complete(
+            scope,
+            transfer,
+            expected_generation,
+            effectuate_operation_id,
+            promote_operation_id,
+            complete_operation_id,
+            transfer_snapshot,
+            registry_snapshot,
+            at(now),
+        )
+    }
+
+    /// Composite mặc định presenter máy đích, snapshot mặc định.
+    #[allow(clippy::too_many_arguments)]
+    fn composite_default(
+        endpoint: &VaultTransferEndpoint<'_>,
+        f: &Fx,
+        transfer: &mut VaultTransfer,
+        expected_generation: i64,
+        effectuate_operation_id: VaultTransferOperationId,
+        promote_operation_id: DeviceOperationId,
+        complete_operation_id: VaultTransferOperationId,
+        now: i64,
+    ) -> Result<EffectuatePromoteCompleteOutcome, VaultTransferEndpointError> {
+        run_composite(
+            endpoint,
+            &scope(f, f.secondary, f.destination_session, now),
+            transfer,
+            expected_generation,
+            effectuate_operation_id,
+            promote_operation_id,
+            complete_operation_id,
+            &composite_snapshot(f),
+            &registry_snapshot(f),
+            now,
+        )
+    }
+
+    /// Trạng thái kỳ vọng không đổi sau một composite fail:
+    /// transfer generation/phase/effectuated/last-operation +
+    /// sổ thiết bị generation/primary (derivation với hàng rào
+    /// kỳ vọng exact, lệch là load chối).
+    struct Unchanged {
+        transfer_generation: u64,
+        phase: VaultTransferPhase,
+        effectuated_at: Option<UnixSeconds>,
+        last_operation: VaultTransferOperationId,
+        registry_generation: i64,
+        primary: DeviceId,
+    }
+
+    fn unchanged(
+        transfer: &VaultTransfer,
+        registry_generation: i64,
+        primary: DeviceId,
+    ) -> Unchanged {
+        Unchanged {
+            transfer_generation: transfer.generation(),
+            phase: transfer.phase(),
+            effectuated_at: transfer.promote_effectuated_at(),
+            last_operation: transfer.last_operation().id,
+            registry_generation,
+            primary,
+        }
+    }
+
+    fn assert_unchanged(
+        store: &DeviceRegistryBundleStore,
+        f: &Fx,
+        transfer: &VaultTransfer,
+        expected: &Unchanged,
+        now: i64,
+    ) {
+        assert_eq!(transfer.generation(), expected.transfer_generation);
+        assert_eq!(transfer.phase(), expected.phase);
+        assert_eq!(transfer.promote_effectuated_at(), expected.effectuated_at);
+        assert_eq!(transfer.last_operation().id, expected.last_operation);
+        let aggregate = store
+            .load_registry(
+                f.account,
+                &ExpectedDeviceBinding {
+                    account_id: f.account,
+                    generation: u64::try_from(expected.registry_generation).unwrap(),
+                    primary_device_id: expected.primary,
+                },
+                at(now),
+            )
+            .unwrap();
+        assert_eq!(
+            aggregate.generation(),
+            u64::try_from(expected.registry_generation).unwrap()
+        );
+        assert_eq!(aggregate.primary_device_id(), expected.primary);
     }
 
     #[test]
@@ -3644,5 +4301,1240 @@ mod tests {
         assert_eq!(transfer.phase(), VaultTransferPhase::PromotePending);
         assert_eq!(transfer.generation(), generation);
         assert_eq!(transfer.promote_effectuated_at(), Some(at(effective)));
+    }
+    #[test]
+    fn composite_success_at_effective_at_exact_retry_and_cancel_generic() {
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _transfer_id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let effective = 86_400;
+        let generation = transfer.generation();
+        let effectuate_id = VaultTransferOperationId::new();
+        let promote_id = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+
+        let outcome = composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.effectuate_effects,
+            vec![VaultTransferEffect::RecordAudit {
+                kind: VaultTransferAuditKind::PromoteEffectuated,
+            }]
+        );
+        assert_eq!(
+            outcome.promote_effects,
+            vec![
+                DeviceRegistryEffect::RecordAudit {
+                    kind: DeviceRegistryAuditKind::PrimaryTransferred {
+                        path: PrimaryTransferPath::DirectTransfer,
+                    },
+                },
+                DeviceRegistryEffect::RequireVaultWipeOnNextConnect {
+                    device_id: f.primary,
+                },
+                DeviceRegistryEffect::NotifyPrimaryTransferred {
+                    from_device_id: f.primary,
+                    to_device_id: f.secondary,
+                },
+            ]
+        );
+        assert_eq!(
+            outcome.complete_effects,
+            vec![
+                VaultTransferEffect::RecordAudit {
+                    kind: VaultTransferAuditKind::Completed,
+                },
+                VaultTransferEffect::NotifyTransferEvent {
+                    kind: VaultTransferNotificationKind::Completed,
+                    source_device_id: f.primary,
+                    destination_device_id: f.secondary,
+                },
+            ]
+        );
+        assert_eq!(
+            format!("{outcome:?}"),
+            "EffectuatePromoteCompleteOutcome(..)"
+        );
+        assert!(!format!("{outcome:?}").contains(&f.account.to_string()));
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+        assert_eq!(transfer.generation(), generation + 2);
+        assert_eq!(transfer.promote_effectuated_at(), Some(at(effective)));
+        assert_eq!(transfer.last_operation().id, complete_id);
+        let done = unchanged(&transfer, 4, f.secondary);
+        assert_unchanged(&store, &f, &transfer, &done, effective);
+
+        // Exact-retry composite không ack: cùng ba id và id mới
+        // đều generic không đổi; cancel sau success generic.
+        for (eff, prom, comp) in [
+            (effectuate_id, promote_id, complete_id),
+            (
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+            ),
+        ] {
+            assert_generic(
+                composite_default(&endpoint, &f, &mut transfer, 4, eff, prom, comp, effective)
+                    .unwrap_err(),
+                &f,
+            );
+            assert_unchanged(&store, &f, &transfer, &done, effective);
+        }
+        assert_generic(
+            endpoint
+                .cancel(
+                    &scope(&f, f.secondary, f.destination_session, effective),
+                    &mut transfer,
+                    VaultTransferOperationId::new(),
+                    VaultTransferCancelReason::UserCancelled,
+                    &composite_snapshot(&f),
+                    at(effective),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &done, effective);
+    }
+
+    #[test]
+    fn composite_success_at_received_deadline_fresh_session() {
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _transfer_id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let deadline = 604_800;
+        let fresh = new_session();
+        store
+            .register_session(
+                f.account,
+                f.secondary,
+                fresh,
+                at(deadline - 1_000),
+                at(deadline + 1_000),
+            )
+            .unwrap();
+        let generation = transfer.generation();
+        let outcome = run_composite(
+            &endpoint,
+            &scope(&f, f.secondary, fresh, deadline),
+            &mut transfer,
+            3,
+            VaultTransferOperationId::new(),
+            DeviceOperationId::new(),
+            VaultTransferOperationId::new(),
+            &composite_snapshot(&f),
+            &registry_snapshot(&f),
+            deadline,
+        )
+        .unwrap();
+        assert!(!outcome.promote_effects.is_empty());
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+        assert_eq!(transfer.generation(), generation + 2);
+        assert_eq!(transfer.promote_effectuated_at(), Some(at(deadline)));
+        assert_unchanged(
+            &store,
+            &f,
+            &transfer,
+            &unchanged(&transfer, 4, f.secondary),
+            deadline,
+        );
+    }
+
+    #[test]
+    fn composite_source_revoked_success_destination_revoked_or_not_active_fail() {
+        // Nguồn Revoked sau initiate: composite thành công,
+        // trust nguồn sau promote là Revoked (không wipe
+        // effect cho máy đã thu hồi).
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        revoke_device(
+            &store,
+            &f,
+            f.secondary,
+            f.destination_session,
+            f.primary,
+            3,
+            30,
+        );
+        let effective = 86_400;
+        let revoked_source_snapshot = VaultTransferSnapshot::new(
+            f.account,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.primary,
+            DeviceTrustState::Revoked,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.secondary),
+            DeviceTrustState::TrustedSecondary,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        let outcome = run_composite(
+            &endpoint,
+            &scope(&f, f.secondary, f.destination_session, effective),
+            &mut transfer,
+            4,
+            VaultTransferOperationId::new(),
+            DeviceOperationId::new(),
+            VaultTransferOperationId::new(),
+            &revoked_source_snapshot,
+            &registry_snapshot(&f),
+            effective,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.promote_effects,
+            vec![
+                DeviceRegistryEffect::RecordAudit {
+                    kind: DeviceRegistryAuditKind::PrimaryTransferred {
+                        path: PrimaryTransferPath::DirectTransfer,
+                    },
+                },
+                DeviceRegistryEffect::NotifyPrimaryTransferred {
+                    from_device_id: f.primary,
+                    to_device_id: f.secondary,
+                },
+            ]
+        );
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+        assert_unchanged(
+            &store,
+            &f,
+            &transfer,
+            &unchanged(&transfer, 5, f.secondary),
+            effective,
+        );
+
+        // Đích Revoked (phiên đích bị thu hồi cùng swap): generic
+        // không đổi cả hai aggregate.
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        revoke_device(&store, &f, f.primary, f.source_session, f.secondary, 3, 30);
+        let before = unchanged(&transfer, 4, f.primary);
+        assert_generic(
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                4,
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+                effective,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, effective);
+
+        // Đích chưa enroll (không Active): generic không đổi, ba
+        // id dùng lại được sau enroll.
+        let (store, f) = setup();
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let before = unchanged(&transfer, 1, f.primary);
+        let effectuate_id = VaultTransferOperationId::new();
+        let promote_id = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+        assert_generic(
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                1,
+                effectuate_id,
+                promote_id,
+                complete_id,
+                effective,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, effective);
+        enroll_secondary(&store, &f);
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+    }
+
+    #[test]
+    fn composite_presenter_scope_session_account_matrix_ids_reusable() {
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let effective = 86_400;
+        let before = unchanged(&transfer, 3, f.primary);
+        let effectuate_id = VaultTransferOperationId::new();
+        let promote_id = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+
+        let third = DeviceId::new();
+        let third_session = new_session();
+        store
+            .register_session(f.account, third, third_session, at(-1_000), at(100_000))
+            .unwrap();
+        let revoked_session = new_session();
+        store
+            .register_session(
+                f.account,
+                f.secondary,
+                revoked_session,
+                at(-1_000),
+                at(100_000),
+            )
+            .unwrap();
+        store.revoke_session(f.account, revoked_session).unwrap();
+        let expired_session = new_session();
+        store
+            .register_session(
+                f.account,
+                f.secondary,
+                expired_session,
+                at(effective - 1_000),
+                at(effective - 10),
+            )
+            .unwrap();
+        let other_account = AccountId::new();
+        let wrong_account_snapshot = VaultTransferSnapshot::new(
+            other_account,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.primary,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.secondary),
+            DeviceTrustState::TrustedSecondary,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        let mut wrong_account_registry = registry_snapshot(&f);
+        wrong_account_registry.account_id = other_account;
+
+        let attempts: Vec<(
+            AuthenticatedScope,
+            VaultTransferSnapshot,
+            DeviceRegistrySnapshot,
+        )> = vec![
+            // Presenter máy nguồn.
+            (
+                scope(&f, f.primary, f.source_session, effective),
+                snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
+                registry_snapshot(&f),
+            ),
+            // Presenter thiết bị thứ ba.
+            (
+                scope(&f, third, third_session, effective),
+                snapshot(&f, third, OtherActiveVaultTransfer::ThisTransfer),
+                registry_snapshot(&f),
+            ),
+            // Scope stale.
+            (
+                scope(&f, f.secondary, f.destination_session, effective - 61),
+                composite_snapshot(&f),
+                registry_snapshot(&f),
+            ),
+            // Phiên chưa register (chết).
+            (
+                scope(&f, f.secondary, new_session(), effective),
+                composite_snapshot(&f),
+                registry_snapshot(&f),
+            ),
+            // Phiên đã thu hồi.
+            (
+                scope(&f, f.secondary, revoked_session, effective),
+                composite_snapshot(&f),
+                registry_snapshot(&f),
+            ),
+            // Phiên hết hạn.
+            (
+                scope(&f, f.secondary, expired_session, effective),
+                composite_snapshot(&f),
+                registry_snapshot(&f),
+            ),
+            // Scope tài khoản khác, aggregate không thuộc scope.
+            (
+                AuthenticatedScope::from_server_verification(
+                    other_account,
+                    f.secondary,
+                    f.destination_session,
+                    at(effective),
+                ),
+                wrong_account_snapshot,
+                wrong_account_registry,
+            ),
+        ];
+        for (attempt_scope, transfer_snapshot, registry_snapshot) in &attempts {
+            assert_generic(
+                run_composite(
+                    &endpoint,
+                    attempt_scope,
+                    &mut transfer,
+                    3,
+                    effectuate_id,
+                    promote_id,
+                    complete_id,
+                    transfer_snapshot,
+                    registry_snapshot,
+                    effective,
+                )
+                .unwrap_err(),
+                &f,
+            );
+            assert_unchanged(&store, &f, &transfer, &before, effective);
+        }
+
+        // Cùng ba id dùng lại được bởi presenter đúng.
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+    }
+
+    #[test]
+    fn composite_snapshot_axes_and_cross_snapshot_mismatch_ids_reusable() {
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let effective = 86_400;
+        let before = unchanged(&transfer, 3, f.primary);
+        let effectuate_id = VaultTransferOperationId::new();
+        let promote_id = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+        let third = DeviceId::new();
+        let locked = AccountRestriction::Locked {
+            pending_email_change_initiator: None,
+        };
+        #[allow(clippy::too_many_arguments)]
+        let mk = |account: AccountId,
+                  state: AccountState,
+                  restriction: AccountRestriction,
+                  primary: DeviceId,
+                  source_trust: DeviceTrustState,
+                  destination_trust: DeviceTrustState,
+                  actor: Option<DeviceId>,
+                  actor_trust: DeviceTrustState| {
+            VaultTransferSnapshot::new(
+                account,
+                state,
+                restriction,
+                primary,
+                source_trust,
+                destination_trust,
+                actor,
+                actor_trust,
+                OtherActiveVaultTransfer::ThisTransfer,
+            )
+        };
+        let base = |f: &Fx| {
+            mk(
+                f.account,
+                AccountState::Active,
+                AccountRestriction::None,
+                f.primary,
+                DeviceTrustState::TrustedPrimary,
+                DeviceTrustState::TrustedSecondary,
+                Some(f.secondary),
+                DeviceTrustState::TrustedSecondary,
+            )
+        };
+        let other_account = AccountId::new();
+        let mut registry_other_account = registry_snapshot(&f);
+        registry_other_account.account_id = other_account;
+        let mut registry_inactive = registry_snapshot(&f);
+        registry_inactive.account_state = AccountState::Inactive;
+        let mut registry_locked = registry_snapshot(&f);
+        registry_locked.restriction = locked;
+        let mut registry_primary_destination = registry_snapshot(&f);
+        registry_primary_destination.primary_device_id = f.secondary;
+
+        let attempts: Vec<(VaultTransferSnapshot, DeviceRegistrySnapshot)> = vec![
+            // transfer_snapshot lệch từng trục.
+            (
+                mk(
+                    other_account,
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    f.primary,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.secondary),
+                    DeviceTrustState::TrustedSecondary,
+                ),
+                registry_snapshot(&f),
+            ),
+            (
+                mk(
+                    f.account,
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    f.primary,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.primary),
+                    DeviceTrustState::TrustedPrimary,
+                ),
+                registry_snapshot(&f),
+            ),
+            (
+                mk(
+                    f.account,
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    f.primary,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::TrustedSecondary,
+                    None,
+                    DeviceTrustState::Untrusted,
+                ),
+                registry_snapshot(&f),
+            ),
+            (
+                mk(
+                    f.account,
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    f.primary,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(third),
+                    DeviceTrustState::TrustedSecondary,
+                ),
+                registry_snapshot(&f),
+            ),
+            // Hai snapshot mâu thuẫn từng trục cross-check.
+            (
+                mk(
+                    f.account,
+                    AccountState::Inactive,
+                    AccountRestriction::None,
+                    f.primary,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.secondary),
+                    DeviceTrustState::TrustedSecondary,
+                ),
+                registry_snapshot(&f),
+            ),
+            (
+                mk(
+                    f.account,
+                    AccountState::Active,
+                    locked,
+                    f.primary,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.secondary),
+                    DeviceTrustState::TrustedSecondary,
+                ),
+                registry_snapshot(&f),
+            ),
+            (
+                mk(
+                    f.account,
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    f.secondary,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.secondary),
+                    DeviceTrustState::TrustedSecondary,
+                ),
+                registry_snapshot(&f),
+            ),
+            // Trust trục nguồn/đích/actor lệch domain.
+            (
+                mk(
+                    f.account,
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    f.primary,
+                    DeviceTrustState::TrustedSecondary,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.secondary),
+                    DeviceTrustState::TrustedSecondary,
+                ),
+                registry_snapshot(&f),
+            ),
+            (
+                mk(
+                    f.account,
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    f.primary,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::TrustedPrimary,
+                    Some(f.secondary),
+                    DeviceTrustState::TrustedPrimary,
+                ),
+                registry_snapshot(&f),
+            ),
+            (
+                mk(
+                    f.account,
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    f.primary,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::Revoked,
+                    Some(f.secondary),
+                    DeviceTrustState::Revoked,
+                ),
+                registry_snapshot(&f),
+            ),
+            (
+                mk(
+                    f.account,
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    f.primary,
+                    DeviceTrustState::TrustedPrimary,
+                    DeviceTrustState::TrustedSecondary,
+                    Some(f.secondary),
+                    DeviceTrustState::TrustedPrimary,
+                ),
+                registry_snapshot(&f),
+            ),
+            // registry_snapshot lệch từng trục.
+            (base(&f), registry_other_account),
+            (base(&f), registry_inactive),
+            (base(&f), registry_locked),
+            (base(&f), registry_primary_destination),
+        ];
+        for (transfer_snapshot, registry_snapshot) in &attempts {
+            assert_generic(
+                run_composite(
+                    &endpoint,
+                    &scope(&f, f.secondary, f.destination_session, effective),
+                    &mut transfer,
+                    3,
+                    effectuate_id,
+                    promote_id,
+                    complete_id,
+                    transfer_snapshot,
+                    registry_snapshot,
+                    effective,
+                )
+                .unwrap_err(),
+                &f,
+            );
+            assert_unchanged(&store, &f, &transfer, &before, effective);
+        }
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+    }
+
+    #[test]
+    fn composite_cas_conflict_rollback_retry_same_ids_and_cancel_after() {
+        // CAS cũ + tương lai: generic, transfer chưa
+        // effectuated, retry cùng ba id generation đúng thành
+        // công (bắt buộc).
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let effective = 86_400;
+        let before = unchanged(&transfer, 3, f.primary);
+        let effectuate_id = VaultTransferOperationId::new();
+        let promote_id = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+        for expected_generation in [2, 4] {
+            assert_generic(
+                composite_default(
+                    &endpoint,
+                    &f,
+                    &mut transfer,
+                    expected_generation,
+                    effectuate_id,
+                    promote_id,
+                    complete_id,
+                    effective,
+                )
+                .unwrap_err(),
+                &f,
+            );
+            assert_unchanged(&store, &f, &transfer, &before, effective);
+            assert_eq!(transfer.promote_effectuated_at(), None);
+        }
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+        assert_unchanged(
+            &store,
+            &f,
+            &transfer,
+            &unchanged(&transfer, 4, f.secondary),
+            effective,
+        );
+
+        // Rollback proof riêng: CAS conflict xong cancel chạy.
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        assert_generic(
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                2,
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+                effective,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_eq!(transfer.promote_effectuated_at(), None);
+        endpoint
+            .cancel(
+                &scope(&f, f.secondary, f.destination_session, effective),
+                &mut transfer,
+                VaultTransferOperationId::new(),
+                VaultTransferCancelReason::UserCancelled,
+                &composite_snapshot(&f),
+                at(effective),
+            )
+            .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Cancelled);
+        assert_unchanged(
+            &store,
+            &f,
+            &transfer,
+            &unchanged(&transfer, 3, f.primary),
+            effective,
+        );
+    }
+
+    #[test]
+    fn composite_prepare_rejects_rollback_reuse_burned_domain_capacity() {
+        let effective = 86_400;
+
+        // Reuse A-B-A họ Device: promote id là enroll đích đã
+        // không còn last-op (enroll máy thứ ba sau đó).
+        let (store, f) = setup();
+        let enroll_operation = enroll_secondary(&store, &f);
+        let third = DeviceId::new();
+        let third_session = new_session();
+        store
+            .register_session(f.account, third, third_session, at(-1_000), at(100_000))
+            .unwrap();
+        enroll_additional(&store, &f, third, third_session, 3, 30);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let before = unchanged(&transfer, 5, f.primary);
+        let effectuate_id = VaultTransferOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+        assert_generic(
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                5,
+                effectuate_id,
+                enroll_operation,
+                complete_id,
+                effective,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, effective);
+        assert_eq!(transfer.promote_effectuated_at(), None);
+        // Effectuate/complete id không cháy: promote id mới
+        // cùng hai id còn lại thành công.
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            5,
+            effectuate_id,
+            DeviceOperationId::new(),
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+
+        // Burned-grant peek: promote id là enroll operation đã
+        // tiêu hao grant (last-op).
+        let (store, f) = setup();
+        let enroll_operation = enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let before = unchanged(&transfer, 3, f.primary);
+        let effectuate_id = VaultTransferOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+        assert_generic(
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                3,
+                effectuate_id,
+                enroll_operation,
+                complete_id,
+                effective,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, effective);
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            effectuate_id,
+            DeviceOperationId::new(),
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+
+        // Promote domain reject: promote id là enroll khóa khôi
+        // phục (last-op, không grant) — domain chối xung đột
+        // fingerprint sau staged effectuate, rollback nguyên.
+        let (store, f) = setup();
+        let enroll_operation = enroll_secondary_recovery(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let before = unchanged(&transfer, 3, f.primary);
+        let effectuate_id = VaultTransferOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+        assert_generic(
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                3,
+                effectuate_id,
+                enroll_operation,
+                complete_id,
+                effective,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, effective);
+        assert_eq!(transfer.promote_effectuated_at(), None);
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            effectuate_id,
+            DeviceOperationId::new(),
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+
+        // Refs đầy CapacityFull ở prepare: rollback nguyên,
+        // cancel sau đó chạy.
+        let (store, f) = setup_with_refs(1);
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let before = unchanged(&transfer, 3, f.primary);
+        assert_generic(
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                3,
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+                effective,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, effective);
+        assert_eq!(transfer.promote_effectuated_at(), None);
+        endpoint
+            .cancel(
+                &scope(&f, f.secondary, f.destination_session, effective),
+                &mut transfer,
+                VaultTransferOperationId::new(),
+                VaultTransferCancelReason::UserCancelled,
+                &composite_snapshot(&f),
+                at(effective),
+            )
+            .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Cancelled);
+    }
+
+    #[test]
+    fn composite_window_authority_generic_then_observe_expires_after_deadline() {
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let effective = 86_400;
+        let before = unchanged(&transfer, 3, f.primary);
+        let effectuate_id = VaultTransferOperationId::new();
+        let promote_id = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+        let locked = AccountRestriction::Locked {
+            pending_email_change_initiator: None,
+        };
+        let pending_email = AccountRestriction::PendingEmailChangeWithoutOldEmail {
+            initiator: RestrictionInitiator::Unknown,
+        };
+        let authority_attempts: Vec<(AccountState, AccountRestriction)> = vec![
+            (AccountState::Active, locked),
+            (AccountState::Active, pending_email),
+            (AccountState::Inactive, AccountRestriction::None),
+            (AccountState::Unknown, AccountRestriction::None),
+            (AccountState::Active, AccountRestriction::Unknown),
+        ];
+        // Trước cửa sổ hiệu lực.
+        assert_generic(
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                3,
+                effectuate_id,
+                promote_id,
+                complete_id,
+                effective - 1,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, effective - 1);
+        // Authority nhất quán hai snapshot: Locked/chờ đổi
+        // email/Inactive/Unknown generic không đổi.
+        for (state, restriction) in authority_attempts {
+            let mut registry = registry_snapshot(&f);
+            registry.account_state = state;
+            registry.restriction = restriction;
+            assert_generic(
+                run_composite(
+                    &endpoint,
+                    &scope(&f, f.secondary, f.destination_session, effective),
+                    &mut transfer,
+                    3,
+                    effectuate_id,
+                    promote_id,
+                    complete_id,
+                    &snapshot_authority(&f, f.secondary, state, restriction),
+                    &registry,
+                    effective,
+                )
+                .unwrap_err(),
+                &f,
+            );
+            assert_unchanged(&store, &f, &transfer, &before, effective);
+        }
+        // Ba id dùng lại được khi authority đúng.
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+
+        // Sau received_deadline: composite generic không đổi,
+        // scheduler observe_time hết hạn kèm wipe vẫn chạy.
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, transfer_id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let deadline = 604_800;
+        let fresh = new_session();
+        store
+            .register_session(
+                f.account,
+                f.secondary,
+                fresh,
+                at(deadline - 1_000),
+                at(deadline + 1_000),
+            )
+            .unwrap();
+        let before = unchanged(&transfer, 3, f.primary);
+        assert_generic(
+            run_composite(
+                &endpoint,
+                &scope(&f, f.secondary, fresh, deadline + 1),
+                &mut transfer,
+                3,
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+                &composite_snapshot(&f),
+                &registry_snapshot(&f),
+                deadline + 1,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, deadline + 1);
+        let system = VaultTransferSystemEndpoint::new();
+        let observe_operation = VaultTransferOperationId::new();
+        let outcome = system
+            .observe_time(
+                &mut transfer,
+                VerifiedVaultTransferObserveWorkerAssertion::from_server_verification(
+                    f.account,
+                    transfer_id,
+                    observe_operation,
+                    VaultTransferChannel::Local,
+                    at(deadline + 1),
+                    at(deadline + 301),
+                ),
+                &snapshot_no_actor(&f),
+                at(deadline + 1),
+            )
+            .unwrap();
+        match outcome {
+            VaultTransferOutcome::Applied { effects } => {
+                assert!(
+                    effects.contains(&VaultTransferEffect::RequireVaultWipeOnDevice {
+                        device_id: f.secondary,
+                    })
+                );
+            }
+            other => panic!("observe sau deadline phải Applied expire, nhận {other:?}"),
+        }
+        assert_eq!(transfer.phase(), VaultTransferPhase::Expired);
+    }
+
+    #[test]
+    fn composite_operation_id_collisions_each_pair_cross_family() {
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let effective = 86_400;
+        let before = unchanged(&transfer, 3, f.primary);
+        let effectuate_id = VaultTransferOperationId::new();
+        let promote_id = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+        let attempts = [
+            // effectuate == promote (chéo họ).
+            (
+                effectuate_id,
+                DeviceOperationId::from_uuid(effectuate_id.as_uuid()).unwrap(),
+                complete_id,
+            ),
+            // effectuate == complete.
+            (effectuate_id, promote_id, effectuate_id),
+            // promote == complete (chéo họ).
+            (
+                effectuate_id,
+                DeviceOperationId::from_uuid(complete_id.as_uuid()).unwrap(),
+                complete_id,
+            ),
+        ];
+        for (eff, prom, comp) in attempts {
+            assert_generic(
+                composite_default(&endpoint, &f, &mut transfer, 3, eff, prom, comp, effective)
+                    .unwrap_err(),
+                &f,
+            );
+            assert_unchanged(&store, &f, &transfer, &before, effective);
+        }
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+    }
+
+    #[test]
+    fn composite_partial_manual_generic_no_heal() {
+        let effective = 86_400;
+        // Partial dạng 1: đã effectuate qua đường đơn, sổ chưa
+        // promote. Composite generic không heal, không đổi.
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let outcome = endpoint
+            .effectuate_promotion(
+                &scope(&f, f.secondary, f.destination_session, effective),
+                &mut transfer,
+                VaultTransferOperationId::new(),
+                &composite_snapshot(&f),
+                at(effective),
+            )
+            .unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::PromoteReady { .. }));
+        drop(outcome);
+        let before = unchanged(&transfer, 3, f.primary);
+        assert_generic(
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                3,
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+                effective,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, effective);
+
+        // Partial dạng 2: đã effectuate + promote qua đường
+        // đơn, chưa complete. Composite generic cả với snapshot
+        // cũ lẫn snapshot trung thực primary mới; complete đơn
+        // sau đó vẫn chạy (composite không heal, không phá).
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let outcome = endpoint
+            .effectuate_promotion(
+                &scope(&f, f.secondary, f.destination_session, effective),
+                &mut transfer,
+                VaultTransferOperationId::new(),
+                &composite_snapshot(&f),
+                at(effective),
+            )
+            .unwrap();
+        let completion = match outcome {
+            VaultTransferOutcome::PromoteReady { completion, .. } => completion,
+            other => panic!("effectuate phải PromoteReady, nhận {other:?}"),
+        };
+        let registry = DeviceRegistryEndpoint::new(&store, MAX_AGE);
+        registry
+            .promote_primary(
+                &scope(&f, f.secondary, f.destination_session, effective),
+                3,
+                DeviceOperationId::new(),
+                f.secondary,
+                &registry_snapshot(&f),
+                PromotionEvidence::CompletedDirectTransfer { completion },
+                at(effective),
+            )
+            .unwrap();
+        let before = unchanged(&transfer, 4, f.secondary);
+        assert_generic(
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                4,
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+                effective,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, effective);
+        let honest_snapshot = VaultTransferSnapshot::new(
+            f.account,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.secondary,
+            DeviceTrustState::TrustedSecondary,
+            DeviceTrustState::TrustedPrimary,
+            Some(f.secondary),
+            DeviceTrustState::TrustedPrimary,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        let mut honest_registry = registry_snapshot(&f);
+        honest_registry.primary_device_id = f.secondary;
+        assert_generic(
+            run_composite(
+                &endpoint,
+                &scope(&f, f.secondary, f.destination_session, effective),
+                &mut transfer,
+                4,
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+                &honest_snapshot,
+                &honest_registry,
+                effective,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, effective);
+        endpoint
+            .complete_promotion(
+                &scope(&f, f.secondary, f.destination_session, effective),
+                &mut transfer,
+                VaultTransferOperationId::new(),
+                &honest_snapshot,
+                at(effective),
+            )
+            .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
     }
 }

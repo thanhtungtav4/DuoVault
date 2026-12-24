@@ -204,6 +204,38 @@
 //! use duovault_app::device_registry_bundle::DeviceRegistryBundleStore;
 //! let _ = DeviceRegistryBundleStore::backfill_last_operation_axes;
 //! ```
+//! - Promote hai pha `pub(crate)` cho composite chuyển két
+//!   (mười một thao tác đơn + một composite ở
+//!   [`crate::vault_transfer_endpoint`]): pha chuẩn bị chạy
+//!   toàn bộ kiểm fallible của promote (phiên sống + token
+//!   bind exact phiên + snapshot + CAS nguyên caller +
+//!   derivation + presenter `Active` + reuse + burned-grant
+//!   peek + domain trên aggregate derive-clone + capacity/
+//!   bundle/self-check/append ref trên clone) chưa swap,
+//!   guard bundles → sessions giữ trong prepared tới commit
+//!   infallible chỉ gán slot tồn tại; drop prepared là abort
+//!   sạch. Đường promote đơn cũ là prepare + commit ngay.
+//!   Prepared/commit/post-trust getter không expose ngoài
+//!   crate. Tripwire dưới đây hẹp, trung thực: chỉ đỏ khi
+//!   kiểu prepared import được ngoài crate hoặc inherent
+//!   method chuẩn bị promote gọi được ngoài crate đúng tên/
+//!   arity đã xét; không chặn tên khác, arity khác, free
+//!   function, trait method/impl hay đường `cfg(test)`.
+//!
+//! ```compile_fail
+//! use duovault_app::device_registry_bundle::PreparedPromotePrimary;
+//! fn needs_prepared(_prepared: PreparedPromotePrimary<'_>) {}
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::device_registry_bundle::DeviceRegistryBundleStore;
+//! fn prepare_outside(store: &DeviceRegistryBundleStore) {
+//!     let _ = store.prepare_promote_primary(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!         todo!(),
+//!     );
+//! }
+//! ```
 //! - BLOCK trigger grandfather (canonical tại header này;
 //!   README/design-note chỉ trỏ tới đây): diff chạm bất kỳ
 //!   điều nào sau đây bắt buộc cross-review Tech Lead +
@@ -455,8 +487,10 @@
 //!   liệu mất khi restart, không nối binary/router, không phải
 //!   bằng chứng G1/production/AC, không khóa crypto. Session
 //!   được kiểm ở sáu thao tác sổ thiết bị trên và mười một thao
-//!   tác chuyển két (endpoint chuyển két giữ khóa store suốt
-//!   thao tác domain qua `with_live_presenter_session`): chưa
+//!   tác đơn + một composite chuyển két (endpoint chuyển két giữ khóa store suốt
+//!   thao tác domain qua `with_live_presenter_session`, composite
+//!   giữ guard bundles → sessions trong prepared promote tới
+//!   commit): chưa
 //!   xác thực thật (đã có facade login fake qua bundle cấp
 //!   phiên, vẫn chưa auth/login thật), kho dev đã kiểm session ở bảy thao tác trên
 //!   cùng một sổ phiên duy nhất dùng chung (genesis bootstrap
@@ -505,7 +539,7 @@ use duovault_domain::invite::UnixSeconds;
 use duovault_domain::operation_ledger::AccountOperationLedger;
 use duovault_domain::quota_ledger::AccountQuotaLedger;
 use duovault_domain::sensitive_action::{
-    ReauthenticationMethod, SensitiveAction, SensitiveActionGrant,
+    DeviceTrustState, ReauthenticationMethod, SensitiveAction, SensitiveActionGrant,
 };
 use duovault_domain::vault_backup::AccountVaultBackup;
 
@@ -1199,6 +1233,70 @@ impl PreparedGenesisRegistry<'_> {
             },
         );
         1
+    }
+}
+
+/// Promote phía bundle đã chuẩn bị xong mọi kiểm fallible,
+/// guard khóa bundle + sổ phiên còn giữ (thứ tự khóa
+/// bundles → sessions), chưa swap: [`Self::commit`] chỉ gán
+/// slot đã tồn tại, drop là abort sạch (không swap, không
+/// đốt `operation_id`). Chỉ composite chuyển két trong crate
+/// ([`crate::vault_transfer_endpoint`]) giữ qua pha complete
+/// trên aggregate staged; đường promote đơn cũ là
+/// prepare + commit ngay. Trường private, không expose
+/// prepare/commit/post-trust ngoài crate.
+pub(crate) struct PreparedPromotePrimary<'a> {
+    bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
+    // Guard sổ phiên giữ tới commit như genesis giữ guard
+    // bundle: phiên presenter không bị thu hồi chen ngang
+    // giữa prepare và commit.
+    _sessions: crate::session_registry::SessionLedgerGuard<'a>,
+    account_id: AccountId,
+    /// Giá trị lưu trữ kế tiếp đã dựng xong (bundle từ record
+    /// sau promote + ref thao tác đã append trên clone);
+    /// `None` đúng ở `AlreadyApplied` (không swap).
+    next: Option<StoredDeviceRegistry>,
+    /// Aggregate sau promote (hoặc nguyên trạng ở
+    /// `AlreadyApplied`) cho getter trust sau promote.
+    aggregate: AccountDeviceRegistry,
+    outcome: Option<DeviceRegistryOutcome>,
+}
+
+impl PreparedPromotePrimary<'_> {
+    /// Kết cục đã chuẩn bị là `AlreadyApplied` (không swap)
+    /// hay `Promoted` chờ commit. Composite abort generic ở
+    /// `AlreadyApplied`, không heal/ack.
+    pub(crate) const fn is_already_applied(&self) -> bool {
+        matches!(self.outcome, Some(DeviceRegistryOutcome::AlreadyApplied))
+    }
+
+    /// Độ tin cậy sau promote suy từ chính aggregate đã
+    /// chuẩn bị (delegation
+    /// [`AccountDeviceRegistry::trust_state`], nguồn duy
+    /// nhất): composite dựng ảnh chụp complete từ đây, không
+    /// chép trust từ snapshot caller.
+    pub(crate) fn trust_state(&self, device_id: Option<DeviceId>) -> DeviceTrustState {
+        self.aggregate.trust_state(device_id)
+    }
+
+    /// Swap giá trị đã chuẩn bị vào slot đã tồn tại và trả
+    /// outcome. Infallible: mọi kiểm đã xong ở pha chuẩn bị,
+    /// chỉ gán qua `get_mut` (không insert cấp phát). Guard
+    /// khóa **vẫn giữ trong prepared** sau swap như genesis:
+    /// composite gán aggregate chuyển két xong mới drop, nên
+    /// không observer nào thấy promote một phía. Gọi đúng một
+    /// lần.
+    pub(crate) fn commit(&mut self) -> DeviceRegistryOutcome {
+        if let Some(next) = self.next.take() {
+            let slot = self
+                .bundles
+                .get_mut(&self.account_id)
+                .expect("prepared promote slot present");
+            *slot = next;
+        }
+        self.outcome
+            .take()
+            .expect("prepared promote outcome present")
     }
 }
 
@@ -2460,7 +2558,9 @@ impl DeviceRegistryBundleStore {
     /// chiếu phiên trình diện, trước snapshot/CAS/derivation/
     /// presenter/reuse/domain: lệch là `ScopeSessionMismatch`,
     /// không đốt `operation_id`, trạng thái không đổi. Self-check
-    /// dùng primary mới từ record.
+    /// dùng primary mới từ record. Đường đơn này là
+    /// prepare + commit ngay của
+    /// [`Self::prepare_promote_primary`], không drift logic.
     ///
     /// # Errors
     /// Như [`Self::enroll_device`] (gồm `OperationIdAlreadyUsed`
@@ -2479,7 +2579,53 @@ impl DeviceRegistryBundleStore {
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryBundleError> {
-        let mut bundles = self.lock()?;
+        let mut prepared = self.prepare_promote_primary(
+            account_id,
+            scope_device_id,
+            scope_session_id,
+            expected_generation,
+            operation_id,
+            destination_device_id,
+            snapshot,
+            evidence,
+            policy,
+            now,
+        )?;
+        Ok(prepared.commit())
+    }
+
+    /// Pha chuẩn bị promote: toàn bộ kiểm fallible của
+    /// [`Self::promote_primary`] theo đúng thứ tự cũ (phiên
+    /// sống + token/evidence bind exact phiên → snapshot →
+    /// CAS `expected_generation` nguyên caller, cấm tự đọc
+    /// generation điền → derivation → presenter `Active` →
+    /// reuse A-B-A → burned-grant peek → domain promote trên
+    /// aggregate derive-clone → capacity → bundle từ record →
+    /// self-check → append operation ref trên clone), **chưa
+    /// swap**. Guard bundles → sessions giữ trong
+    /// [`PreparedPromotePrimary`] tới commit; drop prepared
+    /// là abort sạch, `operation_id` không cháy. Chỉ composite
+    /// chuyển két trong crate giữ prepared qua pha complete;
+    /// `AlreadyApplied` chuẩn bị không swap và composite abort
+    /// generic, không heal/ack.
+    ///
+    /// # Errors
+    /// Như [`Self::promote_primary`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_promote_primary(
+        &self,
+        account_id: AccountId,
+        scope_device_id: DeviceId,
+        scope_session_id: AuthSessionId,
+        expected_generation: i64,
+        operation_id: DeviceOperationId,
+        destination_device_id: DeviceId,
+        snapshot: &DeviceRegistrySnapshot,
+        evidence: PromotionEvidence,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+    ) -> Result<PreparedPromotePrimary<'_>, DeviceRegistryBundleError> {
+        let bundles = self.lock()?;
         let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
@@ -2576,7 +2722,14 @@ impl DeviceRegistryBundleStore {
             now,
         )?;
         if matches!(outcome, DeviceRegistryOutcome::AlreadyApplied) {
-            return Ok(outcome);
+            return Ok(PreparedPromotePrimary {
+                bundles,
+                _sessions: sessions,
+                account_id,
+                next: None,
+                aggregate,
+                outcome: Some(outcome),
+            });
         }
         if !matches!(outcome, DeviceRegistryOutcome::Promoted { .. }) {
             return Err(DeviceRegistryBundleError::InvalidBundle);
@@ -2594,15 +2747,18 @@ impl DeviceRegistryBundleStore {
             destination_device_id,
             now,
         )?;
-        bundles.insert(
+        Ok(PreparedPromotePrimary {
+            bundles,
+            _sessions: sessions,
             account_id,
-            StoredDeviceRegistry {
+            next: Some(StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
                 genesis_operation_id,
-            },
-        );
-        Ok(outcome)
+            }),
+            aggregate,
+            outcome: Some(outcome),
+        })
     }
 }
 
@@ -5975,6 +6131,188 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.secondary,
+                    test_session(&store, f.account, f.secondary),
+                    at(0)
+                )
+                .unwrap(),
+            5
+        );
+    }
+
+    #[test]
+    fn prepare_promote_drop_aborts_commit_swaps_already_applied_no_swap() {
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(revoked_primary_bundle(&f)).unwrap();
+        let operation = DeviceOperationId::new();
+        let snapshot_id = VaultSnapshotId::new();
+        let begin_op = VaultBackupOperationId::new();
+        let complete_op = VaultBackupOperationId::new();
+        let evidence = |observed: i64, valid_until: i64| PromotionEvidence::BackupRestore {
+            assertion:
+                VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                    f.account,
+                    operation,
+                    f.secondary,
+                    snapshot_id,
+                    1,
+                    ReauthenticationMethod::RecoveryKey,
+                    begin_op,
+                    complete_op,
+                    [5; 32],
+                    1,
+                    false,
+                    false,
+                    at(observed),
+                    at(valid_until),
+                    fixture_session_id(f.account, f.secondary).session_binding(),
+                ),
+            receipt: VerifiedVaultReceiptAssertion::from_server_verification_with_session(
+                f.account,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                f.primary,
+                f.secondary,
+                snapshot_id,
+                Some(1),
+                Some(ReauthenticationMethod::RecoveryKey),
+                Some(begin_op),
+                Some(complete_op),
+                Some([5; 32]),
+                Some(at(350)),
+                Some(1),
+                Some(false),
+                Some(false),
+                at(observed),
+                at(valid_until),
+                fixture_session_id(f.account, f.secondary).session_binding(),
+            ),
+        };
+
+        // Prepare rồi drop: abort sạch, không swap, operation
+        // không cháy; trust sau promote đọc từ prepared.
+        let prepared = store
+            .prepare_promote_primary(
+                f.account,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                4,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                evidence(390, 500),
+                policy(),
+                at(400),
+            )
+            .unwrap();
+        assert!(!prepared.is_already_applied());
+        assert_eq!(
+            prepared.trust_state(Some(f.secondary)),
+            DeviceTrustState::TrustedPrimary
+        );
+        assert_eq!(
+            prepared.trust_state(Some(f.primary)),
+            DeviceTrustState::Revoked
+        );
+        drop(prepared);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.secondary,
+                    test_session(&store, f.account, f.secondary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 4), at(400))
+            .unwrap();
+        assert_eq!(aggregate.primary_device_id(), f.primary);
+
+        // Prepare lại cùng operation + commit: swap đúng một
+        // generation, primary mới.
+        let mut prepared = store
+            .prepare_promote_primary(
+                f.account,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                4,
+                operation,
+                f.secondary,
+                &snapshot(&f),
+                evidence(390, 500),
+                policy(),
+                at(400),
+            )
+            .unwrap();
+        let outcome = prepared.commit();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        drop(prepared);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.secondary,
+                    test_session(&store, f.account, f.secondary),
+                    at(0)
+                )
+                .unwrap(),
+            5
+        );
+
+        // Prepared AlreadyApplied (exact-retry receipt tươi):
+        // commit trả AlreadyApplied, không swap/tăng generation.
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
+            f.account,
+            operation,
+            PrimaryTransferPath::BackupRestore,
+            f.primary,
+            f.secondary,
+            snapshot_id,
+            Some(1),
+            Some(ReauthenticationMethod::RecoveryKey),
+            Some(begin_op),
+            Some(complete_op),
+            Some([5; 32]),
+            Some(at(350)),
+            Some(1),
+            Some(false),
+            Some(false),
+            at(440),
+            at(550),
+            fixture_session_id(f.account, f.secondary).session_binding(),
+        );
+        let mut snap = snapshot(&f);
+        snap.primary_device_id = f.secondary;
+        let mut prepared = store
+            .prepare_promote_primary(
+                f.account,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                5,
+                operation,
+                f.secondary,
+                &snap,
+                PromotionEvidence::ExactRetry { receipt },
+                policy(),
+                at(450),
+            )
+            .unwrap();
+        assert!(prepared.is_already_applied());
+        assert_eq!(
+            prepared.trust_state(Some(f.secondary)),
+            DeviceTrustState::TrustedPrimary
+        );
+        let outcome = prepared.commit();
+        assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
+        drop(prepared);
         assert_eq!(
             store
                 .generation(

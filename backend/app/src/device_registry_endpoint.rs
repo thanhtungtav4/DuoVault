@@ -114,8 +114,14 @@
 //!   không có thao tác chuyển két, endpoint chuyển két fake
 //!   ([`crate::vault_transfer_endpoint`]) enforce phiên sống +
 //!   presenter đúng vai và suy expected từ scope cho mười một
-//!   thao tác presenter người dùng đó (gồm effectuate presenter
-//!   máy đích, token chỉ cùng transaction promote/complete) —
+//!   thao tác đơn + một composite presenter người dùng đó (gồm
+//!   effectuate presenter máy đích, token chỉ cùng transaction
+//!   promote/complete; composite effectuate → promote →
+//!   complete một lần gọi staged + prepared, token nội bộ
+//!   không qua request, CAS-trước-effectuate thỏa ở mức
+//!   committed effectuate — mint staged abort hủy cùng bản
+//!   staged, retry sau abort mint token staged mới, không
+//!   phải re-mint sau committed) —
 //!   residual: aggregate do caller giữ/gọi thẳng domain được,
 //!   thao tác hệ thống chuyển két (fail/invalidate/observe/
 //!   cleanup) chưa endpoint phiên người dùng,
@@ -204,7 +210,7 @@
 //!   `&` dùng lại nhiều call trong tiến trình không bị kiểu ngăn;
 //!   remint scope trong tiến trình qua getter công khai vẫn được.
 //! - `session_id` được kiểm ở sáu thao tác sổ thiết bị
-//!   này (và mười một thao tác chuyển két ở endpoint riêng), đối
+//!   này (và mười một thao tác đơn + một composite chuyển két ở endpoint riêng), đối
 //!   chiếu sổ phiên fake trong store (bind
 //!   account+device, `issued_at`/`expires_at` theo bản ghi, thu
 //!   hồi từng phiên/theo thiết bị/tất cả ở tầng store). Residual:
@@ -321,8 +327,11 @@ impl<'a> DeviceRegistryEndpoint<'a> {
     }
 
     /// Policy nội bộ: trần cửa sổ khẳng định CTO, không nhận từ
-    /// caller.
-    const fn policy() -> DeviceRegistryPolicy {
+    /// caller. Nguồn duy nhất trong crate: composite chuyển két
+    /// ([`crate::vault_transfer_endpoint`]) dùng chung qua
+    /// `pub(crate)`, cấm chép hằng
+    /// [`AUTH_ASSERTION_WINDOW_SECS`] ở chỗ thứ hai.
+    pub(crate) const fn policy() -> DeviceRegistryPolicy {
         DeviceRegistryPolicy {
             max_assertion_window_secs: AUTH_ASSERTION_WINDOW_SECS,
         }
