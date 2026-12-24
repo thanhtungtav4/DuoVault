@@ -205,7 +205,7 @@
 //! let _ = DeviceRegistryBundleStore::backfill_last_operation_axes;
 //! ```
 //! - Promote hai pha `pub(crate)` cho composite chuyển két
-//!   (mười một thao tác đơn + một composite ở
+//!   (chín thao tác đơn pub + một composite ở
 //!   [`crate::vault_transfer_endpoint`]): pha chuẩn bị chạy
 //!   toàn bộ kiểm fallible của promote (phiên sống + token
 //!   bind exact phiên + snapshot + CAS nguyên caller +
@@ -486,7 +486,7 @@
 //!   genesis là `pub(crate)`), chưa xác thực thật/rate-limit; dữ
 //!   liệu mất khi restart, không nối binary/router, không phải
 //!   bằng chứng G1/production/AC, không khóa crypto. Session
-//!   được kiểm ở sáu thao tác sổ thiết bị trên và mười một thao
+//!   được kiểm ở sáu thao tác sổ thiết bị trên và chín thao
 //!   tác đơn + một composite chuyển két (endpoint chuyển két giữ khóa store suốt
 //!   thao tác domain qua `with_live_presenter_session`, composite
 //!   giữ guard bundles → sessions trong prepared promote tới

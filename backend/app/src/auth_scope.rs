@@ -20,7 +20,7 @@
 //!   `device_id` với bản ghi phiên của nó, chưa đối chiếu device
 //!   registry (máy `Revoked` ở sổ thiết bị không tự chặn kho dev).
 //!   `session_id` được đối chiếu với sổ phiên fake **ở sáu thao tác
-//!   sổ thiết bị, mười một thao tác đơn + một composite chuyển két**
+//!   sổ thiết bị, chín thao tác đơn pub + một composite chuyển két**
 //!   ([`crate::vault_transfer_endpoint`]) **và bảy thao tác kho dev**
 //!   (sổ/generation/tra cứu/ghi, tạo ô/đọc fence/phát hành/tiêu hao
 //!   lời mời; genesis kho dev là bootstrap miễn kiểm, seed sổ phiên
@@ -54,7 +54,7 @@
 //!   trần tới `expires_at` + retention theo `revoked_at` hoãn
 //!   tường minh); đối chiếu
 //!   `session_id`/`device_id` trong cùng transaction thật (fake đã
-//!   có ở sáu thao tác sổ thiết bị + mười một thao tác đơn + một composite chuyển két + bảy
+//!   có ở sáu thao tác sổ thiết bị + chín thao tác đơn pub + một composite chuyển két + bảy
 //!   thao tác kho dev, trên một sổ phiên duy nhất dùng chung).
 //!   Genesis bootstrap miễn kiểm phiên chỉ expose qua facade
 //!   fake [`crate::account_creation_endpoint`] (lỗi generic,

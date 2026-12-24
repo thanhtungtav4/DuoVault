@@ -113,7 +113,7 @@
 //!   đích kỳ vọng, bằng chứng không bind tự fail); endpoint này
 //!   không có thao tác chuyển két, endpoint chuyển két fake
 //!   ([`crate::vault_transfer_endpoint`]) enforce phiên sống +
-//!   presenter đúng vai và suy expected từ scope cho mười một
+//!   presenter đúng vai và suy expected từ scope cho chín
 //!   thao tác đơn + một composite presenter người dùng đó (gồm
 //!   effectuate presenter máy đích, token chỉ cùng transaction
 //!   promote/complete; composite effectuate → promote →
@@ -210,7 +210,7 @@
 //!   `&` dùng lại nhiều call trong tiến trình không bị kiểu ngăn;
 //!   remint scope trong tiến trình qua getter công khai vẫn được.
 //! - `session_id` được kiểm ở sáu thao tác sổ thiết bị
-//!   này (và mười một thao tác đơn + một composite chuyển két ở endpoint riêng), đối
+//!   này (và chín thao tác đơn pub + một composite chuyển két ở endpoint riêng), đối
 //!   chiếu sổ phiên fake trong store (bind
 //!   account+device, `issued_at`/`expires_at` theo bản ghi, thu
 //!   hồi từng phiên/theo thiết bị/tất cả ở tầng store). Residual:

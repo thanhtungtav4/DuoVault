@@ -924,7 +924,7 @@ impl PendingEmailChangeRetryBinding {
 /// grant `PromoteVaultTransfer` bind exact phiên đích kỳ vọng
 /// ở `initiate_promotion` — bằng chứng không bind (`None`) tự
 /// fail. Endpoint chuyển két fake ở tầng app enforce phiên
-/// còn sống/presenter đúng vai cho mười một thao tác đơn +
+/// còn sống/presenter đúng vai cho chín thao tác đơn pub +
 /// một composite presenter người dùng đó (ba grant + confirm +
 /// lưu tạm relay +
 /// begin/progress/begin-receipt/effectuate/complete/cancel) và

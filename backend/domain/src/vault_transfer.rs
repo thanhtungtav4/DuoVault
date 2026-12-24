@@ -305,9 +305,9 @@
 //! brick thử lại `mark_stored` sau đăng nhập lại.
 //! Endpoint chuyển két fake ở tầng app đã suy expected từ
 //! scope, kiểm phiên sống + presenter đúng vai và từ chối
-//! generic cho mười một thao tác đơn + một composite presenter người dùng (ba thao
+//! generic cho chín thao tác đơn pub + một composite presenter người dùng (ba thao
 //! tác grant + confirm + lưu tạm relay + begin/progress/
-//! begin-receipt/effectuate/complete/cancel; khởi tạo/thử lại/lưu tạm/confirm qua đó
+//! begin-receipt/cancel, effectuate/complete đơn test-only qua composite; khởi tạo/thử lại/lưu tạm/confirm qua đó
 //! enforce luôn bind phiên của khẳng định ghép cặp/lưu tạm/
 //! toàn vẹn). Khẳng định dọn relay
 //! (`VerifiedRelayCleanupAssertion`) cố ý **không** bind
@@ -529,9 +529,9 @@
 //! attestation sessionless, residual xác thực nội bộ
 //! worker/scheduler + xác minh xóa relay là BLOCK sub-scope
 //! riêng; endpoint chuyển két fake mới enforce trục phiên cho
-//! mười một thao tác đơn + một composite presenter người dùng (ba grant + confirm +
-//! lưu tạm relay + begin/progress/begin-receipt/effectuate/
-//! complete/cancel, gồm khẳng định ghép cặp/lưu tạm/toàn vẹn) — domain chỉ
+//! chín thao tác đơn pub + một composite presenter người dùng (ba grant + confirm +
+//! lưu tạm relay + begin/progress/begin-receipt/cancel,
+//! effectuate/complete đơn test-only qua composite, gồm khẳng định ghép cặp/lưu tạm/toàn vẹn) — domain chỉ
 //! đối chiếu exact binding được trình, không thẩm định
 //! presenter/phiên sống),
 //! người nhận thông báo/email, cơ chế ack wipe G2 và

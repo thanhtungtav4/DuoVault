@@ -1025,10 +1025,10 @@
 //!   bind/bind phiên cũ không ack): residual domain không thẩm
 //!   định binding thuộc presenter/phiên sống; endpoint chuyển
 //!   két fake ở tầng app suy expected từ scope + enforce phiên
-//!   sống/presenter đúng vai cho mười một thao tác đơn +
+//!   sống/presenter đúng vai cho chín thao tác đơn pub +
 //!   một composite presenter người dùng (ba grant + confirm +
 //!   lưu tạm relay + begin/
-//!   progress/begin-receipt/effectuate/complete/cancel; aggregate caller
+//!   progress/begin-receipt/cancel, effectuate/complete đơn test-only qua composite; aggregate caller
 //!   giữ, thao tác hệ thống còn lại chưa endpoint phiên người dùng; điều kiện wiring G1: khẳng định
 //!   lưu tạm re-mint được từ xác minh relay tươi trong phiên
 //!   retry), khẳng định dọn relay cố ý không bind phiên người

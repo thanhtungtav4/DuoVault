@@ -1,10 +1,11 @@
 //! Endpoint layer fake cho chuyển két: enforce bind phiên
 //! presenter cho mọi thao tác presenter người dùng của
-//! aggregate — mười một thao tác đơn + một composite
+//! aggregate — chín thao tác đơn pub + một composite
 //! effectuate → promote → complete một lần gọi presenter máy
 //! đích (ba thao tác mang grant nhạy cảm, xác nhận nhận két,
 //! lưu tạm relay, begin/progress/begin-receipt/effectuate/
-//! complete/cancel là mười một thao tác đơn), một
+//! complete/cancel là mười một thao tác đơn; effectuate/
+//! complete đơn nay test-only, bề mặt pub còn chín), một
 //! `public_code` generic duy nhất.
 //!
 //! # Hợp đồng
@@ -12,8 +13,9 @@
 //! - [`VaultTransferEndpoint`] mượn [`DeviceRegistryBundleStore`]
 //!   (sổ phiên fake + sổ thiết bị) và trần tuổi scope do cấu hình
 //!   server gắn lúc dựng (constructor tường minh, không
-//!   `Default`, không hằng bịa). Mười một thao tác đơn +
-//!   một composite: `create_transfer`, `retry_create_transfer`,
+//!   `Default`, không hằng bịa). Chín thao tác đơn pub +
+//!   một composite (effectuate/complete đơn test-only
+//!   `#[cfg(test)]`, không phải đường wiring): `create_transfer`, `retry_create_transfer`,
 //!   `begin_transfer`, `report_progress`, `mark_stored`,
 //!   `begin_receipt`, `confirm_receipt`, `initiate_promotion`,
 //!   `effectuate_promotion`, `complete_promotion`, `cancel`,
@@ -165,6 +167,27 @@
 //! }
 //! ```
 //!
+//! Tripwire composite-only: hai `compile_fail` dưới gọi đúng
+//! chữ ký 5 tham số hiện tại của effectuate/complete đơn —
+//! đỏ vì hai op là `#[cfg(test)]`, không tồn tại ở bề mặt
+//! production. Các tripwire raw-binding/`Option` ở trên nay
+//! cũng fail vì visibility, chỉ còn vai trò gác tái-expose
+//! dạng nguy hiểm, không chứng minh binding-suy-từ-scope.
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! fn single_effectuate(endpoint: &VaultTransferEndpoint<'_>) {
+//!     let _ = endpoint.effectuate_promotion(todo!(), todo!(), todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! fn single_complete(endpoint: &VaultTransferEndpoint<'_>) {
+//!     let _ = endpoint.complete_promotion(todo!(), todo!(), todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
 //! Tripwire composite dưới đây hẹp, trung thực: chỉ đỏ khi
 //! chữ ký `effectuate_promote_complete` của endpoint này
 //! nhận `Option<&AuthenticatedScope>` ở đúng arity 9, hoặc
@@ -286,8 +309,8 @@
 //!   ngang thu hồi phiên/thiết bị trong tiến trình fake; G1
 //!   thật kiểm bản ghi phiên + trình diện trong cùng giao dịch
 //!   PostgreSQL với CAS aggregate.
-//! - Mười một thao tác đơn + một composite presenter người
-//!   dùng được expose (ba
+//! - Chín thao tác đơn pub + một composite presenter người
+//!   dùng được expose, effectuate/complete đơn test-only (ba
 //!   thao tác mang grant + confirm + lưu tạm relay + begin/
 //!   progress/begin-receipt/effectuate/complete/cancel không
 //!   bằng chứng, hàng rào là phiên sống + presenter đúng vai;
@@ -338,9 +361,13 @@
 //!   docs/plan/gates/AC). Presenter máy nguồn/actor `None`/
 //!   sessionless cho composite bị BLOCK chờ quyết định riêng,
 //!   không dummy binding/`Option` bypass. Composite là đường
-//!   hỗ trợ wiring mới: caller vẫn gọi thẳng domain/endpoint
-//!   đơn được, giữ token qua request ở đường đơn không bị
-//!   type chặn, gỡ endpoint đơn là follow-up riêng. Effects
+//!   duy nhất ở bề mặt endpoint này: effectuate/complete đơn
+//!   đã thu hẹp `#[cfg(test)] pub(crate)` nên caller ngoài
+//!   test không gọi được, token không qua request ở bề mặt
+//!   này; nhưng caller vẫn gọi thẳng domain công khai được
+//!   và `promote_primary` của endpoint sổ thiết bị vẫn nhận
+//!   evidence mang token — hai đường đó chưa bị type chặn,
+//!   quyết định riêng. Effects
 //!   thực thi đúng một lần, persistence hai aggregate và mint
 //!   scope là kỷ luật call-site; effects trích trước swap
 //!   nên không còn điểm panic tường minh giữa hai gán ở
@@ -873,9 +900,16 @@ impl<'a> VaultTransferEndpoint<'a> {
     /// aggregate nguyên vẹn, `operation_id` không bị ghi khi
     /// bị chối trước domain/ghi.
     ///
+    /// Test-only fixture (`#[cfg(test)]`): không phải đường
+    /// wiring production — đường duy nhất ở bề mặt endpoint
+    /// này là composite
+    /// [`Self::effectuate_promote_complete`], token không qua
+    /// request. Giữ cho test dựng trạng thái/partial.
+    ///
     /// # Errors
     /// [`VaultTransferEndpointError`] generic duy nhất.
-    pub fn effectuate_promotion(
+    #[cfg(test)]
+    pub(crate) fn effectuate_promotion(
         &self,
         scope: &AuthenticatedScope,
         transfer: &mut VaultTransfer,
@@ -911,9 +945,14 @@ impl<'a> VaultTransferEndpoint<'a> {
     /// sessionless cho effectuate/complete theo thiết kế —
     /// scheduler chỉ observe/expire/fail/invalidate/cleanup.
     ///
+    /// Test-only fixture (`#[cfg(test)]`): không phải đường
+    /// wiring production — hoàn tất chỉ qua composite
+    /// [`Self::effectuate_promote_complete`].
+    ///
     /// # Errors
     /// [`VaultTransferEndpointError`] generic duy nhất.
-    pub fn complete_promotion(
+    #[cfg(test)]
+    pub(crate) fn complete_promotion(
         &self,
         scope: &AuthenticatedScope,
         transfer: &mut VaultTransfer,
@@ -980,12 +1019,12 @@ impl<'a> VaultTransferEndpoint<'a> {
     /// Composite effectuate → promote → complete trong **một
     /// lần gọi**, presenter máy đích, staged-transfer +
     /// prepared-promote, một commit point infallible: đường
-    /// hỗ trợ wiring mới thay cho gọi tuần tự ba endpoint đơn
-    /// giữ token/prepared qua request (cấm ở đường composite;
-    /// endpoint đơn vẫn còn, gỡ là follow-up riêng — caller
-    /// vẫn gọi thẳng domain/endpoint đơn được và giữ token qua
-    /// request ở đường đơn không bị type chặn, residual doc
-    /// module). Chữ ký không tham số `AccountId`/destination/
+    /// duy nhất ở bề mặt endpoint này thay cho gọi tuần tự ba
+    /// endpoint đơn giữ token/prepared qua request
+    /// (effectuate/complete đơn nay test-only
+    /// `#[cfg(test)]`; caller vẫn gọi thẳng domain công khai
+    /// được và nộp token qua `promote_primary` endpoint sổ
+    /// thiết bị — chưa type chặn, residual doc module). Chữ ký không tham số `AccountId`/destination/
     /// binding/token/evidence/policy/complete-snapshot/actor:
     /// tài khoản + presenter đích suy từ scope + aggregate,
     /// binding mint token suy từ scope máy đích, policy nội bộ
