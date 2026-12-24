@@ -9,11 +9,12 @@
 //!   hình/policy/TTL riêng, không tham số `now`/scope/ID trần:
 //!   `now`/policy/availability nằm trong
 //!   [`AccountCreationRequest`] do server caller cấp (kỷ luật
-//!   call-site, residual dưới). Một method duy nhất
-//!   [`AccountCreationEndpoint::create_account`]: request + hai
+//!   call-site, residual dưới). Hai method:
+//!   [`AccountCreationEndpoint::create_account`] (request + hai
 //!   khẳng định genesis theo giá trị, cháy trên mọi đường kể cả
-//!   lỗi/poison; facade không tự retry, không tự mint khẳng
-//!   định/scope/phiên, không login sau genesis. Không
+//!   lỗi/poison) và tra exact-retry sau commit ở dưới; facade
+//!   không tự retry, không tự mint khẳng định/scope/phiên,
+//!   không login sau genesis. Không
 //!   HTTP/DTO/credential thật, không nối router/`main`/binary.
 //! - Nguyên tử hai store bằng prepare/commit hai pha, không
 //!   wrapper tuần tự: (1) khóa bundle →
@@ -134,14 +135,25 @@
 //! ```compile_fail
 //! use duovault_app::account_creation_endpoint::AccountCreationExactRetryReceipt;
 //! fn forge_receipt() -> AccountCreationExactRetryReceipt {
-//!     AccountCreationExactRetryReceipt { todo!() }
+//!     AccountCreationExactRetryReceipt {
+//!         account_id: todo!(),
+//!         operation_id: todo!(),
+//!         sequence: 1,
+//!         recorded_at: todo!(),
+//!     }
 //! }
 //! ```
 //!
 //! ```compile_fail
 //! use duovault_app::account_creation_endpoint::VerifiedGenesisCeremonyAssertion;
 //! fn forge_ceremony() -> VerifiedGenesisCeremonyAssertion {
-//!     VerifiedGenesisCeremonyAssertion { todo!() }
+//!     VerifiedGenesisCeremonyAssertion {
+//!         account_id: todo!(),
+//!         operation_id: todo!(),
+//!         device_id: todo!(),
+//!         observed_at: todo!(),
+//!         valid_until: todo!(),
+//!     }
 //! }
 //! ```
 //!
@@ -158,7 +170,7 @@
 //!   chống oracle): plan reject mọi biến thể, đã genesis, slot
 //!   đã tồn tại, capacity hai phía, poison hai phía, effects
 //!   lệch/self-check — không phân biệt được từ ngoài, không
-//!   `AlreadyApplied`/exact-retry, không `source()` lộ lỗi
+//!   biến thể `AlreadyApplied`, không `source()` lộ lỗi
 //!   trong, `Debug`/`Display` một nhãn che. Oracle tồn
 //!   tại/trần/poison của genesis kho dev cũ đóng ở facade này.
 //!   Exact-retry conflict/nửa vời/chưa genesis cũng cùng một
