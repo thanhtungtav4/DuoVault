@@ -92,12 +92,26 @@
 //!   (Phát hành lại lời mời thay lời mời hiện tại theo đúng ngữ nghĩa
 //!   [`SpaceInviteSlot`] trong bundle của domain; kho không giữ bản ghi lời mời đã bị
 //!   thay.)
-//! - **Phiên presenter được kiểm ở 11/12 thao tác.** Bất biến: tài khoản
-//!   tồn tại trong kho dev đúng khi có slot sổ; sổ phiên đăng nhập
-//!   là sổ duy nhất dùng chung với bundle thiết bị
+//! - **Phiên presenter được kiểm ở mọi thao tác scope-bound của
+//!   kho** (liệt kê tường minh thay số đếm tổng dễ stale khi thêm
+//!   probe/wrapper): production `pub(crate)` gồm
+//!   `probe_space_creation_exact_retry`,
+//!   `create_space_genesis_bound` và sáu method lời mời
+//!   (`invite_slot_generation`, `issue_invite`,
+//!   `consume_invite_bound`, `cancel_invite_bound`,
+//!   `reject_join_bound`, `complete_join_bound`); `cfg(test)` gồm
+//!   `account_operation_ledger_generation`,
+//!   `lookup_account_operation`, `record_account_operation`,
+//!   `insert_space_slot`, `consume_invite`. Ngoại lệ không kiểm
+//!   presenter: genesis tài khoản (bullet dưới),
+//!   `lookup_genesis_exact_retry` (probe retry chưa login, doc
+//!   hàm) và register/revoke phiên (quản trị sổ phiên, không
+//!   trình scope). Bất biến: tài khoản tồn tại trong kho dev
+//!   đúng khi có slot sổ; sổ phiên đăng nhập là sổ duy nhất dùng
+//!   chung với bundle thiết bị
 //!   ([`crate::session_registry::SessionLedger`], một trần phiên
 //!   duy nhất do sổ sở hữu, thứ tự khóa `inner` → sổ phiên, guard
-//!   giữ suốt thao tác). Mười một thao tác còn lại đối chiếu bộ ba
+//!   giữ suốt thao tác). Các thao tác có kiểm đối chiếu bộ ba
 //!   (tài khoản khóa slot, `session_id` của scope, thiết bị trình
 //!   diện) trong cùng critical section: hợp lệ đúng khi bản ghi tồn
 //!   tại, đúng thiết bị, chưa thu hồi và
@@ -106,15 +120,18 @@
 //!   nguyên nhân lệch (chưa register, sai thiết bị, đã thu hồi, hết
 //!   hạn, chưa tới `issued_at`, presenter chưa có slot sổ ở thao tác
 //!   lời mời) gộp một [`StoreError::ScopeSessionMismatch`] nội bộ,
-//!   `public_code` `None`; kho không tự register phiên khi kiểm và
-//!   không tự kiểm `require_fresh`/`verified_at` (cổng tươi của
+//!   `public_code` `None` (riêng probe genesis space gộp thành
+//!   `None` không phân biệt, doc hàm); kho không tự register
+//!   phiên khi kiểm và không tự kiểm
+//!   `require_fresh`/`verified_at` (cổng tươi của
 //!   endpoint). Register/revoke phiên là `pub(crate)`, chưa có
 //!   call-site login/logout thật.
 //! - **Genesis là bootstrap miễn kiểm phiên**: trước tạo tài khoản
 //!   không tồn tại phiên nào để kiểm, genesis không chạm sổ phiên
 //!   dùng chung và kho không tự register phiên genesis. Hệ quả:
-//!   ngay sau genesis, mọi thao tác còn lại đều
-//!   `ScopeSessionMismatch` tới khi tầng server register phiên
+//!   ngay sau genesis, mọi thao tác scope-bound có kiểm presenter
+//!   đều `ScopeSessionMismatch` (probe genesis space: `None`)
+//!   tới khi tầng server register phiên
 //!   thật (trừ phiên đã register phía bundle trước genesis kho
 //!   dev: phiên đó sống tiếp trên sổ dùng chung). Genesis chỉ
 //!   expose qua facade fake [`crate::account_creation_endpoint`]:
@@ -8503,7 +8520,7 @@ mod tests {
             assert_eq!(format!("{error:?}"), expected);
         }
     }
-    // --- Bind phiên presenter kho dev (10/11 thao tác) ---
+    // --- Bind phiên presenter kho dev (thao tác scope-bound, liệt kê ở doc module) ---
 
     #[test]
     fn session_register_revoke_lifecycle_and_errors() {
