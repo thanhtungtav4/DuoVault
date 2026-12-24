@@ -1707,8 +1707,13 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `candidate.enrolled_at >= min(begun_at)` của các ref
   đó; legacy-provable là không begin ref hoặc
   `candidate.enrolled_at < min(begun_at)`, candidate là
-  mục `account_devices` của
-  `last_operation_target_device_id`) VÀ 4 trục pending
+  mục `account_devices` cùng `account_id` với đầu sổ
+  (`candidate.account_id = head.account_id`) và là
+  `last_operation_target_device_id`
+  (`candidate.device_id =
+  head.last_operation_target_device_id`); không có
+  candidate hoặc mục của `account_id` khác thì không
+  đếm) VÀ 4 trục pending
   NULL (`last_operation_pending_id`,
   `last_operation_pending_fingerprint_digest`,
   `last_operation_pending_platform_digest`,

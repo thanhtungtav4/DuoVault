@@ -882,10 +882,15 @@ class GrandfatherPreflightTests(unittest.TestCase):
 
     The SQL is data only (nothing executes it here, no
     PostgreSQL 17 evidence yet -- that residual stays open);
-    these tests pin its structure exactly so loosening a
-    branch -- flipping the backup reauth test to IS NULL,
-    dropping one axis, dropping the candidate account join --
-    turns the suite red instead of failing open at G1.
+    these tests pin its structure exactly, per FILTER branch
+    rather than by whole-SQL string counts, so loosening or
+    swapping a branch predicate -- swapping the two reauth
+    tests or the two kind tests between branches, flipping
+    the backup reauth test to IS NULL, turning an enroll
+    AND into OR, dropping one axis, dropping the candidate
+    account join -- turns the suite red instead of failing
+    open at G1.  Whole-SQL counts cannot see a swap: every
+    swapped string still occurs exactly as often overall.
     """
 
     PENDING_AXES = (
@@ -904,6 +909,58 @@ class GrandfatherPreflightTests(unittest.TestCase):
         "writing_present",
         "newer_complete_all_unusable",
     )
+
+    def filter_branches(self):
+        """Split the count SQL into its two FILTER branches.
+
+        Returns ``(enroll, backup, tail)``: the predicate text
+        of the ``count(*) FILTER (...)`` aliased
+        ``grandfather_enroll_count``, the same for
+        ``grandfather_backup_promote_count``, and everything
+        after the second alias (the FROM/JOIN tail).  The
+        split itself is pinned: exactly two FILTERs, the
+        enroll alias closing the first and the backup alias
+        closing the second, in that order -- so a predicate
+        can only be credited to the branch whose alias it
+        actually feeds, never to the SQL as a whole.
+        """
+        sql = mr.GRANDFATHER_PREFLIGHT_COUNT_SQL
+        enroll_alias = ") AS grandfather_enroll_count,"
+        backup_alias = ") AS grandfather_backup_promote_count"
+        self.assertEqual(sql.count("count(*) FILTER ("), 2)
+        self.assertEqual(sql.count(enroll_alias), 1)
+        self.assertEqual(sql.count(backup_alias), 1)
+        first, rest = sql.split("count(*) FILTER (", 1)
+        self.assertEqual(first, "SELECT\n    ")
+        enroll, rest = rest.split(enroll_alias, 1)
+        between, rest = rest.split("count(*) FILTER (", 1)
+        self.assertEqual(between, "\n    ")
+        backup, tail = rest.split(backup_alias, 1)
+        return enroll, backup, tail
+
+    def assert_branch_predicates(self, branch, predicates):
+        """Pin one branch: exact predicates, order, connectors.
+
+        Each expected predicate occurs exactly once, in the
+        listed order, and the branch is their plain
+        conjunction: one ``AND`` between consecutive
+        predicates and no ``OR`` anywhere, so weakening a
+        single AND to OR (or dropping/duplicating a
+        predicate) cannot stay green.
+        """
+        positions = []
+        for predicate in predicates:
+            self.assertEqual(branch.count(predicate), 1,
+                             msg=predicate)
+            positions.append(branch.index(predicate))
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(branch.count(" AND "),
+                         len(predicates) - 1)
+        self.assertEqual(branch.count(" OR "), 0)
+
+    def axis_predicates(self, axes):
+        return ["head.last_operation_%s IS NULL" % axis
+                for axis in axes]
 
     def test_evaluator_zero_zero_passes(self):
         self.assertIsNone(
@@ -981,66 +1038,93 @@ class GrandfatherPreflightTests(unittest.TestCase):
             self.assertNotRegex(
                 lowered, r"\b%s\b" % forbidden, msg=forbidden)
 
-    def test_count_sql_axes_cross_axis_and_reauth_exact(self):
-        sql = mr.GRANDFATHER_PREFLIGHT_COUNT_SQL
-        # Every one of the twelve axes IS NULL exactly twice:
-        # its own branch plus the cross-axis branch, so a
-        # partial/cross-axis non-NULL head is never counted.
-        for axis in self.PENDING_AXES + self.PROMOTE_AXES:
-            self.assertEqual(
-                sql.count(
-                    "head.last_operation_%s IS NULL" % axis),
-                2, msg=axis)
-        # Reauth is branch-exact, never a shared IS NULL test:
-        # enroll NULL once, backup 'recovery_key' once.
-        self.assertEqual(
-            sql.count("head.last_operation_reauth_method IS NULL"),
-            1)
-        self.assertEqual(
-            sql.count(
-                "head.last_operation_reauth_method"
-                " = 'recovery_key'"),
-            1)
-        self.assertEqual(
-            sql.count("head.last_operation_kind = 'enroll'"), 1)
-        self.assertEqual(
-            sql.count("head.last_operation_kind = 'promote'"), 1)
-        self.assertEqual(
-            sql.count(
-                "head.last_operation_transfer_path"
-                " = 'backup_restore'"),
-            1)
+    def test_count_sql_enroll_branch_predicates_exact(self):
+        enroll, backup, _tail = self.filter_branches()
+        # The enroll FILTER itself -- not the SQL overall --
+        # carries kind 'enroll', all twelve axes IS NULL
+        # (four pending plus eight promote cross-axis, so a
+        # partial/cross-axis non-NULL head is not counted),
+        # reauth IS NULL and the candidate condition, as one
+        # conjunction.  Swapping kind or reauth with the
+        # backup branch, or weakening an AND to OR, breaks
+        # this branch even though whole-SQL counts survive.
+        self.assert_branch_predicates(enroll, [
+            "head.last_operation_kind = 'enroll'",
+        ] + self.axis_predicates(self.PENDING_AXES)
+            + self.axis_predicates(self.PROMOTE_AXES) + [
+            "head.last_operation_reauth_method IS NULL",
+            "candidate.enrolled_at >= (",
+        ])
+        # Nothing from the backup branch leaks into enroll:
+        # no promote kind, no transfer path, no recovery_key.
+        for absent in ("head.last_operation_kind = 'promote'",
+                       "head.last_operation_transfer_path",
+                       "'backup_restore'",
+                       "head.last_operation_reauth_method"
+                       " = 'recovery_key'"):
+            self.assertNotIn(absent, enroll)
         # No status/generation/method/actor filter may hide a
-        # grandfather head from the count.
+        # grandfather head from either branch.
         for absent in ("status", "generation",
                        "enrollment_method", "actor"):
-            self.assertNotIn(absent, sql)
+            self.assertNotIn(absent, enroll)
+            self.assertNotIn(absent, backup)
+
+    def test_count_sql_backup_branch_predicates_exact(self):
+        _enroll, backup, _tail = self.filter_branches()
+        # The backup FILTER itself carries kind 'promote',
+        # transfer 'backup_restore', all twelve axes IS NULL
+        # (eight promote plus four pending cross-axis) and
+        # reauth exactly 'recovery_key' -- never IS NULL,
+        # which would count this branch as zero forever
+        # (fail-open), and never the enroll branch's reauth
+        # or kind swapped in.
+        self.assert_branch_predicates(backup, [
+            "head.last_operation_kind = 'promote'",
+            "head.last_operation_transfer_path"
+            " = 'backup_restore'",
+        ] + self.axis_predicates(self.PROMOTE_AXES)
+            + self.axis_predicates(self.PENDING_AXES) + [
+            "head.last_operation_reauth_method"
+            " = 'recovery_key'",
+        ])
+        # Nothing from the enroll branch leaks into backup:
+        # no enroll kind, no reauth IS NULL, and the
+        # candidate condition belongs to enroll only.
+        for absent in ("head.last_operation_kind = 'enroll'",
+                       "head.last_operation_reauth_method IS NULL",
+                       "candidate",
+                       "enrolled_at",
+                       "account_pending_device_begin_refs"):
+            self.assertNotIn(absent, backup)
 
     def test_count_sql_candidate_join_and_refs_exact(self):
-        sql = mr.GRANDFATHER_PREFLIGHT_COUNT_SQL
-        # Candidate joins on account AND target device: an
-        # absent candidate or another account's device row
-        # leaves enrolled_at NULL and is not counted.
+        enroll, _backup, tail = self.filter_branches()
+        # Candidate joins on account AND target device, in
+        # the FROM/JOIN tail after both FILTERs: an absent
+        # candidate or another account's device row leaves
+        # enrolled_at NULL and is not counted.
         self.assertEqual(
-            sql.count(
+            tail.count(
                 "ON candidate.account_id = head.account_id"), 1)
         self.assertEqual(
-            sql.count(
+            tail.count(
                 "AND candidate.device_id"
                 " = head.last_operation_target_device_id"),
             1)
-        # Non-legacy-provable: enrolled_at at or after the
-        # earliest begin ref of the same account, timestamptz
-        # compared directly -- no flooring/truncation, and the
-        # refs subquery touches only account_id/begun_at.
-        self.assertEqual(sql.count("candidate.enrolled_at >= ("), 1)
-        self.assertEqual(sql.count("SELECT min(begun_at)"), 1)
-        self.assertEqual(sql.count("begun_at"), 1)
+        # Non-legacy-provable, inside the enroll branch only:
+        # enrolled_at at or after the earliest begin ref of
+        # the same account, timestamptz compared directly --
+        # no flooring/truncation, and the refs subquery
+        # touches only account_id/begun_at.
+        self.assertEqual(enroll.count("SELECT min(begun_at)"), 1)
+        self.assertEqual(enroll.count("begun_at"), 1)
         self.assertEqual(
-            sql.count("app.account_pending_device_begin_refs"), 1)
+            enroll.count(
+                "FROM app.account_pending_device_begin_refs"), 1)
         self.assertEqual(
-            sql.count("WHERE account_id = head.account_id"), 1)
-        lowered = sql.lower()
+            enroll.count("WHERE account_id = head.account_id"), 1)
+        lowered = enroll.lower()
         for forbidden in ("floor", "date_trunc", "extract"):
             self.assertNotIn(forbidden, lowered)
 

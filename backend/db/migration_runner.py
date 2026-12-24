@@ -659,6 +659,14 @@ VERIFY_STATE_STATEMENT = (
 #: ``STATE_INVENTORY_ASSERT_SQL`` and after planning, before the
 #: first real enroll / backup-restore promote traffic and
 #: before any claim that the grandfather residual is closed.
+#: If 0032 is applied in the same run, that means after all of
+#: 0032's ``build_apply_steps`` have completed, ``verify_state``
+#: included -- never immediately after the initial plan, which
+#: merely schedules 0032 while the applied prefix does not yet
+#: include it.  Re-read the applied state and re-plan first if
+#: that is what it takes to establish that the prefix now
+#: includes 0032; a plan made before 0032 was applied is not
+#: evidence that it has been.
 #: Require exactly one result row, pass both counts to
 #: ``evaluate_grandfather_preflight_counts``, and stop on any
 #: error, a missing or extra row, a NULL count or a count
@@ -2060,8 +2068,13 @@ def evaluate_grandfather_preflight_counts(enroll_count: object,
     ``GRANDFATHER_PREFLIGHT_COUNT_SQL`` under the contract on
     that constant (applied prefix includes 0032, pinned
     session under the advisory lock after
-    ``STATE_INVENTORY_ASSERT_SQL`` and planning, before the
-    first real enroll / backup-restore promote traffic and
+    ``STATE_INVENTORY_ASSERT_SQL`` and planning -- and, if
+    0032 was applied in the same run, after all of its
+    ``build_apply_steps`` including ``verify_state``, never
+    immediately after the initial plan that merely scheduled
+    it, re-reading the applied state and re-planning first if
+    needed to establish the prefix now includes 0032 -- before
+    the first real enroll / backup-restore promote traffic and
     before any claim the residual is closed; re-run when G1
     opens because the advisory lock does not exclude
     application writers), requires exactly one result row --
