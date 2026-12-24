@@ -4526,8 +4526,9 @@ mod tests {
 
     // Cổng chỉ soi assertion.family(): family SpaceCreation + kind
     // lệch vẫn chặn trước mutex; family khác + kind SpaceCreation
-    // qua cổng rồi chết InvalidMatrix ở ma trận domain; assertion
-    // tài khoản khác family SpaceCreation cũng chặn trước mutex.
+    // qua cổng (scope chưa slot -> NotFound; có slot -> chết
+    // InvalidMatrix ở ma trận domain); assertion tài khoản khác
+    // family SpaceCreation cũng chặn trước mutex.
     #[test]
     fn record_space_creation_gate_checks_family_only() {
         let blocked_error = StoreError::Ledger(AccountOperationLedgerError::InvalidMatrix);
@@ -4575,6 +4576,34 @@ mod tests {
                 )
                 .unwrap_err(),
             blocked_error
+        );
+
+        // Family Sensitive, kind SpaceCreation trên cùng scope chưa
+        // slot: qua cổng nên NotFound, không InvalidMatrix — pin
+        // phân biệt cổng soi family với cổng chặn cả kind (trường
+        // hợp có slot dưới đây cả hai cách đều InvalidMatrix).
+        let missing_family_sensitive_kind_space =
+            VerifiedOperationRecordAssertion::from_server_verification(
+                missing_account,
+                Uuid::new_v4(),
+                OperationFamily::Sensitive,
+                OperationKind::SpaceCreation(SpaceCreationOperationKind::Create),
+                OperationTarget::Space(space_id),
+                None,
+                fingerprint(7),
+                OperationRecordedOutcome::SpaceCreation(SpaceCreationRecordedOutcome::Created),
+                None,
+            );
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &scope(missing_account),
+                    0,
+                    missing_family_sensitive_kind_space,
+                    at(1)
+                )
+                .unwrap_err(),
+            StoreError::NotFound
         );
 
         // Family Sensitive, kind SpaceCreation: qua cổng, chết
