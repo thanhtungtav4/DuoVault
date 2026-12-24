@@ -166,8 +166,25 @@
 //! call-site trong crate, facade tương lai không mint hộ,
 //! không remint qua getter, và không chặn bypass qua
 //! endpoint/store/bundle-field `pub` hay 65 constructor mint
-//! domain `pub` giữ nguyên. Không tuyên bố app đã sealed;
-//! BLOCK HTTP/auth thật ở các module vẫn nguyên.
+//! domain `pub` giữ nguyên. Exclusion tường minh ngoài 24
+//! mint trên (không sealed bởi đợt này):
+//! `caller_guard::ViewingContext::new` còn `pub` (ngoài crate
+//! dựng được ngữ cảnh đang xem chỉ qua kiểm nhất quán
+//! đoạn/trần, chưa chứng minh suy từ trạng thái phát phía
+//! server), `caller_guard::ExpectedPresentation`/
+//! `caller_guard::PresentationClaim` còn field `pub` +
+//! `Clone`/`Copy` (dựng/sao chép được ngoài crate), và
+//! `ExpectedGrantUse` còn field `pub` + `Clone`/`Copy` cùng
+//! `AtomicGrantLedger::consume` còn `pub` (khi có grant +
+//! ledger, ngoài crate tự khai kỳ vọng rồi gọi tiêu thụ
+//! standalone; `ServerExpectedGrantBinding` sealed không gác
+//! đường `consume` này). Residual: trước wiring cấp vé thật
+//! phải quyết seal `ViewingContext` (constructor
+//! `pub(crate)`/dựng trong lib crate từ trạng thái server)
+//! hoặc ghi rationale giữ `pub` kèm kỷ luật call-site chứng
+//! minh được; phần này không seal, không đổi visibility/API
+//! các exclusion trên. Không tuyên bố app đã sealed; BLOCK
+//! HTTP/auth thật ở các module vẫn nguyên.
 #![forbid(unsafe_code)]
 
 pub mod account_creation_endpoint;

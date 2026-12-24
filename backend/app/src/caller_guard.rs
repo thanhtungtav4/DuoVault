@@ -78,9 +78,17 @@
 //!   socket, là residual đo ở staging.
 //! - Lỗi chi tiết chỉ cho phía server/test; ra ngoài chỉ
 //!   [`CallerGuardError::public_code`] generic duy nhất, cấm
-//!   đưa `Display`/`Debug` nội bộ ra API hay log. Mọi kiểu
-//!   trong module không `Clone`/`Serialize`, `Debug` che toàn
-//!   bộ định danh/digest.
+//!   đưa `Display`/`Debug` nội bộ ra API hay log. Không kiểu
+//!   nào trong module `Serialize`; `Debug` che định
+//!   danh/digest (trừ [`ClockSkew`] không mang định
+//!   danh/digest). Ngoại lệ `Clone`/`Copy` có từ trước:
+//!   [`ExpectedPresentation`]/[`PresentationClaim`] (field
+//!   `pub`, dựng/sao chép được ngoài crate — giá trị tự
+//!   dựng/sao chép không tự chứng minh nguồn server hay đã
+//!   xác minh proof-of-possession) cùng
+//!   [`CallerGuardError`]/[`CoOnlineExitApplyError`]/
+//!   [`ClockSkew`]; các kiểu thẩm quyền/bằng chứng còn lại
+//!   không `Clone`.
 
 use std::cell::Cell;
 use std::fmt;
