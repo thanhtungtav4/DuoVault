@@ -71,12 +71,12 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
-  `836cd29` gồm `ad62a0d`+`53942b4`+`9ec0b5a`+`836cd29` trên nền docs 1.28
-  `f6caac7` (code nền `fbe072a`; trước commit đồng bộ docs plan 1.29 này, chưa
-  tuyên bố Dot cross-review các range cũ (`f507ecc`..`0984a15`,
-  `ccda72e`..`f0d6fe0`, `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281`,
-  `9128bab`..`fbe072a`) và `ad62a0d`..`836cd29`; không tuyên bố CI xanh không
+    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
+  `20eca45` gồm `8275667`+`368709c`+`d812db6`+`7fa4fdf`+`5a394f0`+`20eca45` trên
+  nền docs 1.29 `a8eabac` (trước commit đồng bộ docs plan 1.30 này, chưa tuyên
+  bố Dot cross-review các range cũ (`f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`,
+  `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`,
+  `ad62a0d`..`836cd29`) và `a8eabac`..`20eca45`; không tuyên bố CI xanh không
   bằng chứng), AC 25/24/20/0,
   gates 5/52 không tick thêm; PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19
   fixture merge `4c7c2a5`; [bằng
@@ -132,9 +132,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `Invite::rehydrate`/`SpaceInviteSlot::from_record`, kèm tripwire
   `compile_fail` + disclaimer blindness như trên, ngoài mẫu số inventory 49 nên
   mẫu số 43/49 không đổi, không cộng vào mẫu số; kèm ngay residual
-  least-privilege còn lại, không claim đóng mọi đường forge: chỉ còn đường phát
-  hành tươi vẫn `pub` (`SpaceInviteSlot::new`/`issue_new`/`replace`,
-  `Invite::issue`); wiring persistence thật bắt buộc reintroduce rehydrate
+    least-privilege còn lại, không claim đóng mọi đường forge: chỉ còn đường
+  phát hành tươi phía domain vẫn `pub`
+  (`SpaceInviteSlot::new`/`issue_new`/`replace`, `Invite::issue`); wiring
+  persistence thật bắt buộc reintroduce rehydrate
   validation + poison và quyết lại visibility của cả bộ bốn
   `InviteRecord`/`Invite::to_record`/`Invite::rehydrate`/`SpaceInviteSlot::from_record`
   trong phần riêng — BLOCK mở lại `pub` bất kỳ thành viên nào của bộ bốn chỉ để
@@ -147,8 +148,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `InviteNotActive`), residual: `Invite::issue` vẫn dựng được object chết ngoài
   ô (không cài lại được vào ô qua `replace` khi đã hết hiệu lực tại `now`),
   `now`/context ở đường domain-direct vẫn caller-supplied, endpoint fake lời mời
-  cấp server-time/context qua bundle server-resolved nhưng mint
-  bundle/`server_now` là kỷ luật call-site nên không claim đã đóng residual
+    cấp server-time/context qua bundle server-resolved nhưng mint bundle trong
+  crate/`server_now` là kỷ luật call-site nên không claim đã đóng residual
   `now`/context; endpoint lời mời fake/in-memory một tiến trình/Mutex, mất khi
   restart, chưa binary/router/HTTP/DTO/auth/hash/token thật, không bằng chứng
   G1/production/AC, không tick gate/nâng AC/khóa crypto, đúng sáu thao tác
@@ -201,8 +202,9 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   kể cả ở MAX, chỉ nhánh ghi thật tràn fence mới poison ô + generic, mọi
   lệch/`Accepted`/`VerificationFailed`/chưa consume gộp generic duy nhất
   `invite.invalid` fence nguyên, không `expected_generation`, không
-  rate-limit/không đốt quota issue, không đòi thiết bị chính; residual reject:
-  mint assertion kỷ luật call-site, pending bị reissue supersede mất đường
+    rate-limit/không đốt quota issue, không đòi thiết bị chính; residual reject:
+  mint assertion trong crate kỷ luật call-site, pending bị reissue supersede mất
+  đường
   reject, không audit/notification; `complete_join` op thứ sáu (fake/in-memory
   một tiến trình/Mutex, mất khi restart, chưa
   binary/router/HTTP/DTO/auth/hash/token thật, không bằng chứng
@@ -217,8 +219,9 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `RecordInviteAccepted`/`ApplyLifecycleMemberJoined`/`ConsumeJoinedSpaceSlot`/`AssignWatermarkAlias`,
   `Accepted` ghi duy nhất trong composite bởi chủ, fence +1 chỉ khi `Joined`,
   exact-retry `AlreadyJoined` không đổi gì kể cả fence `u64::MAX`, không
-  rate-limit; residual complete: mint
-  snapshot/candidate-state/key/alias/fingerprint kỷ luật call-site, không đối
+    rate-limit; residual complete: mint
+  snapshot/candidate-state/key/alias/fingerprint trong crate kỷ luật call-site,
+  không đối
   chiếu device `Revoked`/primary, audit/notify chỉ kiểm hình không thực thi,
   suất trần free đếm hiện tại, bundle poison chặn join mới toàn cục (scan
   fail-closed), config expiry đã qua chưa observe vẫn join được,
@@ -278,15 +281,18 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   (`cancel_invite`)/tiêu hao qua assertion đã mint/`reject_join`/`complete_join`
   vẫn chưa hàng rào tần suất, BLOCK expose HTTP sáu thao tác nguyên tới auth
   thật + DTO + mã/link/token thật + hash + resolver nối consume limiter trước
-  lookup/hash-compare/mint assertion; mint scope/bundle/assertion là kỷ luật
-  call-site (constructor `pub`, crate phụ thuộc cũng mint được), endpoint không
+    lookup/hash-compare/mint assertion; mint scope/bundle/assertion trong crate
+  là kỷ luật call-site (constructor đã thu `pub(crate)`, crate phụ thuộc không
+  mint trực tiếp được; chi tiết đoạn mint/seal visibility trong khối này),
+  endpoint không
   chứng minh xác thực thật/resolve đúng, `server_now` cũng kỷ luật call-site;
-  oracle còn lại: bundle mint sai đọc được fence ô người khác ở `generation`,
-  assertion consume mint sai tiêu hao được lời mời người khác, cancel (khi scope
+    oracle còn lại: bundle mint sai trong crate đọc được fence ô người khác ở
+  `generation`, assertion consume mint sai trong crate tiêu hao được lời mời
+  người khác, cancel (khi scope
   trung thực) không residual tương tự vì domain từ chối actor không phải chủ ô;
   resolver tương lai bắt buộc nối component rate-limit trình mã/link (chưa nối
-  dây, chi tiết đoạn rate-limit lời mời trong khối này) trước
-  lookup/hash-compare/mint assertion và so hash constant-time,
+    dây, chi tiết đoạn rate-limit lời mời trong khối này) trước
+  lookup/hash-compare/mint assertion trong crate và so hash constant-time,
   eligibility/context snapshot có thể stale nên phải đọc + tiêu hao cùng giao
   dịch thật, `attempt` ổn định theo join intent và resolve được cả lời mời đã
   consumed cho exact-retry; thiết bị `Revoked` mà phiên còn sống vẫn qua sáu
@@ -331,9 +337,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   tripwire `compile_fail` arity 8/4/2 tương ứng chỉ pin đúng tên/arity đã xét
   gọi được từ ngoài crate, disclaimer: không pin `cfg(test)`/visibility nội bộ
   (vắng mặt/private/`pub(crate)`/`#[cfg(test)] pub(crate)` xanh như nhau), không
-  chặn rename/arity khác/wrapper/free function/trait khác; residual mint
-  scope/assertion `pub` là kỷ luật call-site (crate phụ thuộc cũng mint được,
-  cấm mint scope trước xác thực phiên thật), domain
+    chặn rename/arity khác/wrapper/free function/trait khác; residual mint
+  scope/assertion trong crate là kỷ luật call-site (constructor `pub(crate)`,
+  cấm mint scope trước xác thực phiên thật; chi tiết đoạn mint/seal visibility
+  trong khối này), domain
   `lookup`/`record`/`rehydrate` vẫn `pub` trên aggregate/ledger caller tự giữ
   không sink vào store, không claim đóng forge (caller gọi thẳng domain trên
   aggregate tự giữ vẫn qua); summary lookup ≠ ack, ack duy nhất là facade
@@ -341,8 +348,47 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   restart, BLOCK expose HTTP nguyên (tạo space/lời mời/genesis/login tới auth
   thật + DTO + meter probe tầng HTTP + persistence limiter như các đoạn dưới),
   PG17 `0025–0032` chưa proven chờ Dot chạy lại + cross-review, Docker PASS chỉ
-  mức báo cáo chưa đóng D9, G0 chưa ký, crypto chưa khóa, family khác là kỷ luật
-  mint;
+      mức báo cáo chưa đóng D9, G0 chưa ký, crypto chưa khóa, family khác là kỷ
+  luật mint trong crate; mint/seal visibility app
+  (`8275667`+`368709c`+`d812db6`+`7fa4fdf`+`5a394f0`+`20eca45`; enumeration
+  ngoại lệ không kiểm presenter của `a8eabac` nêu tên production `pub(crate)`
+  `prepare_account_operation_ledger_genesis` + `PreparedLedgerGenesis::commit`
+  không nhận scope và `#[cfg(test)] pub(crate)`
+  `insert_account_operation_ledger_genesis` nhận `&AuthenticatedScope` chỉ lấy
+  `account_id`): `AuthenticatedScope::from_server_verification` +
+  `VerifiedSpaceOwnershipAssertion::from_server_verification` đã thu
+  `pub(crate)` — mint scope production duy nhất là facade login fake trong
+  crate, ownership chưa có caller production, getter scope vẫn `pub` (đọc được,
+  không remint trực tiếp ngoài crate); 24 mint còn lại của app cũng đã thu
+  `pub(crate)` (14 assertion/bundle server-resolved,
+  `AuthSessionId::from_server_issued`, 9 khóa rate-limit digest), đếm 2+24 mint
+  và không đếm seal dưới đây thành mint; wiring tương lai phải nằm trong lib
+  crate (`main.rs` chỉ `build_router`), cấm nới `pub`/shim/wrapper/`pub
+  use`/facade mint hộ ID/digest trần; SEAL: `ViewingContext::new`, cả 13 field
+  `ExpectedPresentation`, cả 6 field `ExpectedGrantUse` và
+  `AtomicGrantLedger::consume` đã thu `pub(crate)`, trong khi type/getter/derive
+  của ngữ cảnh/kỳ vọng cùng `new`/`export_snapshot`/`len`/`is_empty` của sổ
+  grant giữ `pub`, `Clone`/`Copy` của kỳ vọng giữ nguyên; residual/qualifier kề
+  claim này: mint trong crate vẫn là kỷ luật call-site (remint qua getter +
+  constructor `pub(crate)`; dựng ngữ cảnh/kỳ vọng từ trạng thái server, không
+  chép từ request/grant; PoP chạy trước đối chiếu; registry phải nhất quán mạnh
+  khi wiring thật), cấm API `pub` tương lai trả
+  `ExpectedPresentation`/`ExpectedGrantUse` theo giá trị mà không review (vì
+  `Clone`/`Copy` còn), domain mint vẫn `pub` (65 mint, caller app cross-crate
+  hợp lệ) và domain `lookup`/`record`/`rehydrate` vẫn `pub` trên aggregate
+  caller tự giữ, không sink vào store; `PresentationClaim` giữ `pub` có
+  rationale: dữ liệu máy khách trình, không mang thẩm quyền, account/device là
+  khai báo đối chiếu exact với kỳ vọng đã seal, seal claim sẽ ép facade mint hộ;
+  BLOCK HTTP/auth thật nguyên trước khi thu facade login fake; không tuyên bố
+  app sealed/đóng forge/visibility toàn hệ thống; tripwire `compile_fail` từng
+  type/field chỉ pin tên/arity/field đã liệt kê gọi/truy cập được từ ngoài crate
+  và bắt partial re-widen đúng field đó, blindness kề claim: không pin
+  visibility nội bộ/`cfg(test)`, không chặn rename/wrapper/free
+  function/trait/API `pub` mới — mức thu hẹp dựa visibility + review + grep; ba
+  hàm sổ `cfg(test)` ở trên, summary lookup ≠ ack, fake/in-memory một tiến
+  trình/Mutex/mất khi restart, Docker PASS mức báo cáo chưa đóng D9, G0 chưa ký,
+  crypto chưa khóa, Dependabot #8 HOLD/#18 chưa verdict vẫn nguyên như các đoạn
+  kề;
   rate-limit tạo space fake (fake/in-memory một tiến trình/Mutex, mất khi
   restart, chưa binary/router/HTTP/DTO/auth thật, không bằng chứng
   G1/production/AC) đúng một trục account-chủ ≤10/giờ, cửa sổ trượt nửa mở
@@ -377,9 +423,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   re-widen protocol: chỉ mở lại `pub` khi adapter wiring thật có caller hợp lệ
   ngoài crate, ghi rõ caller/lý do ở residual, gỡ/điều chỉnh tripwire tương ứng
   trong cùng thay đổi, giữ cặp record/aggregate cùng mức và review lại, không mở
-  vì tiện test/fixture (grandfather trên là ngoại lệ duy nhất đã ghi); assertion
-  constructor vẫn `pub` forge được `Completed` record tự khai cùng 6 hàm `pub` ở
-  trên (`from_record` cùng `InviteRecord`/`Invite::to_record` đã thu
+    vì tiện test/fixture (grandfather trên là ngoại lệ duy nhất đã ghi);
+  assertion constructor phía domain vẫn `pub` forge được `Completed` record tự
+  khai cùng 6 hàm `pub` ở trên (`from_record` cùng
+  `InviteRecord`/`Invite::to_record` đã thu
   `pub(crate)`, không còn trong danh sách forge ngoài crate) (G1 không nhận
   record/expected từ request), không claim đóng mọi đường forge/không còn đường
   `rehydrate` ngoài crate/inventory đầy đủ/an toàn chống code độc, kiểu
@@ -473,13 +520,14 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   exact-retry cần assertion tươi; không phải auth worker thật, không suy ra
   HTTP/router) — BLOCK sub-scope worker còn lại chưa đóng (auth worker/scheduler
   thật G1, xác minh xoá relay vật lý thật), effectuate sessionless không còn là
-  mục chờ mở (đóng bằng quyết định thiết kế ở trên), mint assertion là kỷ luật
-  call-site, caller gọi thẳng domain vẫn qua, fail cause là khai báo worker
+    mục chờ mở (đóng bằng quyết định thiết kế ở trên), mint assertion trong
+  crate là kỷ luật call-site, caller gọi thẳng domain vẫn qua, fail cause là
+  khai báo worker
   không phải bằng chứng độc lập, invalidate dựa snapshot server-asserted,
   CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm expose
-  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.460 test (đo lại tại
-  `836cd29` bằng `cargo test --workspace --locked`, cộng `passed` mọi suite gồm
-  2.711 test thường + 749 doctest; +3 so mốc 3.457 trước, 0 failed). Composite
+    HTTP, timing/rate-limit worker chưa xử lý, workspace 3.505 test (đo lại tại
+  `20eca45` bằng `cargo test --workspace --locked`, cộng `passed` mọi suite gồm
+  2.711 test thường + 794 doctest; +45 so mốc 3.460 trước, 0 failed). Composite
   thật G1 chưa có (PostgreSQL CAS hai hàng/audit/outbox/operation ledger/ack
   mất-response chưa có; fake chỉ là atomicity một tiến trình dưới Mutex);
   presenter nguồn + actor `None` composite chưa expose, còn BLOCK chờ quyết định
@@ -487,9 +535,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   bề mặt `pub` domain như trên (đơn effectuate/complete/promote-token nội bộ),
   nhưng qualifier kề claim đầu vẫn nguyên: least-privilege/API discipline, không
   ranh giới chống code độc, composite domain `pub` caller
-  aggregate+snapshot/binding tự khai vẫn promote, 6 hàm
-  `rehydrate`/`from_storage` `pub` còn lại + assertion constructor `pub` vẫn
-  forge được `Completed` record tự khai như residual rehydrate visibility ở trên
+    aggregate+snapshot/binding tự khai vẫn promote, 6 hàm
+  `rehydrate`/`from_storage` `pub` còn lại + assertion constructor phía domain
+  `pub` vẫn forge được `Completed` record tự khai như residual rehydrate
+  visibility ở trên
   (residual thứ 7 `SpaceInviteSlot::from_record` ngoài mẫu số đã đóng, mẫu số
   43/49 không đổi; residual least-privilege chỉ còn đường phát hành tươi `pub`
   kèm ngay ở trên (`InviteRecord` 6 field + `Invite::to_record` đã thu
@@ -501,8 +550,9 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `ExactRetry` vẫn endpoint/domain/bundle hai đường, partial không heal/ack và
   không complete đơn thủ công — recovery là việc G1; operation id chỉ pairwise
   ba id composite, chưa kiểm reuse so lịch sử/chéo họ; trục policy lưu trong
-  aggregate không revalidate CTO khi trộn aggregate domain-direct; effects đúng
-  một lần + mint assertion/scope là kỷ luật call-site, snapshot server-asserted,
+    aggregate không revalidate CTO khi trộn aggregate domain-direct; effects
+  đúng một lần + mint assertion/scope trong crate là kỷ luật call-site, snapshot
+  server-asserted,
   panic/OOM + mutex poison fail-closed, không crash-atomicity, timing
   side-channel chưa xử lý; tripwire `compile_fail` inventory thật: domain
   `effectuate_promotion` arity 5, `complete_promotion` arity 4, variant
