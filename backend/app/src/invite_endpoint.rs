@@ -2560,9 +2560,11 @@ mod tests {
         ConsumeOutcome, INVITE_TTL_SECS, InviteError, InviteState, JoinEligibility, JoinOutcome,
         JoinOutcomeRecorder, SpaceInviteSlot,
     };
-    use duovault_domain::lease::{AccountState, DeviceState, MembershipState, PolicyVersion};
-    use duovault_domain::lifecycle::DeleteMode;
+    use duovault_domain::lease::{
+        AccessMode, AccountState, CoOnlineRequirement, DeviceState, MembershipState, PolicyVersion,
+    };
     use duovault_domain::lifecycle::LifecycleSnapshot;
+    use duovault_domain::lifecycle::{DeleteMode, ExpiryBehavior};
     use duovault_domain::membership::MembershipRecordedOutcome;
     use duovault_domain::membership::VerifiedMemberKeyProvisionAssertion;
     use duovault_domain::operation_ledger::{
@@ -2574,6 +2576,7 @@ mod tests {
     use duovault_domain::quota_ledger::AccountQuotaLedgerPolicy;
     use duovault_domain::sensitive_action::AccountRestriction;
     use duovault_domain::space::{Epoch, Role};
+    use duovault_domain::space_config::{ExpiryStart, SpaceConfig, SpaceExpiry};
     use duovault_domain::status::SpaceStatus;
     use duovault_domain::vault_backup::VaultBackupPolicy;
     use uuid::Uuid;
@@ -2927,18 +2930,51 @@ mod tests {
     }
 
     fn insert_slot(store: &InMemoryDevStore, f: &Fx, space: SpaceId) {
+        insert_slot_with_config(store, f, space, fake_space_config_for_test());
+    }
+
+    fn insert_slot_with_config(
+        store: &InMemoryDevStore,
+        f: &Fx,
+        space: SpaceId,
+        config: SpaceConfig,
+    ) {
         assert_eq!(
             store
                 .insert_space_slot(
                     &scope_at(f, 0),
                     VerifiedSpaceOwnershipAssertion::from_server_verification(space, f.owner),
-                    fake_space_config_for_test(),
+                    config,
                     DeleteMode::Recovery24h,
                     at(0)
                 )
                 .unwrap(),
             0
         );
+    }
+
+    /// Cấu hình giả cùng quyền thành viên với seed mặc định,
+    /// trục truy cập/thời hạn tường minh cho test expiry lag.
+    fn space_config_with_expiry(
+        access_mode: AccessMode,
+        expiry: Option<(i64, ExpiryStart, ExpiryBehavior)>,
+    ) -> SpaceConfig {
+        SpaceConfig::new(
+            MemberPermissions {
+                can_view: true,
+                can_add: true,
+                can_delete_own_items: true,
+                can_delete_space: false,
+            },
+            access_mode,
+            expiry.map(|(duration_secs, start, behavior)| {
+                SpaceExpiry::new(duration_secs, start, behavior).unwrap()
+            }),
+            true,
+            true,
+            duovault_domain::space_config::UnknownDevicePolicy::Block,
+        )
+        .unwrap()
     }
 
     fn setup(store: &InMemoryDevStore, bundle_store: &DeviceRegistryBundleStore, f: &Fx) {
@@ -3243,8 +3279,55 @@ mod tests {
         snapshot: LifecycleSnapshot,
         now_offset: i64,
     ) -> Result<InviteCompleteJoinOutcome, InviteEndpointError> {
+        try_complete_with_scope_verified_offset(
+            endpoint, owner, space, invite_id, candidate, attempt, intent, snapshot, now_offset, 0,
+        )
+    }
+
+    /// Như [`try_complete`] nhưng scope chủ tươi tại
+    /// `now - 10`, cho lần hoàn tất lag dài vượt `MAX_AGE` kể
+    /// từ mốc scope fixture `at(0)`.
+    #[allow(clippy::too_many_arguments)]
+    fn try_complete_with_fresh_scope(
+        endpoint: &InviteEndpoint<'_>,
+        owner: &Fx,
+        space: SpaceId,
+        invite_id: InviteId,
+        candidate: AccountId,
+        attempt: JoinAttemptId,
+        intent: JoinIntent,
+        snapshot: LifecycleSnapshot,
+        now_offset: i64,
+    ) -> Result<InviteCompleteJoinOutcome, InviteEndpointError> {
+        try_complete_with_scope_verified_offset(
+            endpoint,
+            owner,
+            space,
+            invite_id,
+            candidate,
+            attempt,
+            intent,
+            snapshot,
+            now_offset,
+            now_offset - 10,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_complete_with_scope_verified_offset(
+        endpoint: &InviteEndpoint<'_>,
+        owner: &Fx,
+        space: SpaceId,
+        invite_id: InviteId,
+        candidate: AccountId,
+        attempt: JoinAttemptId,
+        intent: JoinIntent,
+        snapshot: LifecycleSnapshot,
+        now_offset: i64,
+        scope_verified_offset: i64,
+    ) -> Result<InviteCompleteJoinOutcome, InviteEndpointError> {
         endpoint.complete_join(
-            &scope_at(owner, 0),
+            &scope_at(owner, scope_verified_offset),
             complete_assertion(
                 space,
                 invite_id,
@@ -11858,6 +11941,313 @@ mod tests {
                 outcome: JoinOutcome::Pending,
             })
         );
+    }
+
+    #[test]
+    fn complete_join_config_expiry_from_creation_boundary_modes_abort_intact_reject_and_retry() {
+        // Space tạo ở at(0), expiry FromCreation 250 giây nên
+        // deadline cấu hình là at(250), nằm giữa consume
+        // at(200) và complete: deadline-1 qua, đúng deadline
+        // chặn ở mọi access mode/hành vi hết hạn (không chỉ
+        // TimeLimited), abort generic nguyên trạng và chủ vẫn
+        // reject được; exact-retry sau deadline vẫn ack.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+
+        let before = recipient(&store, &bundle_store);
+        let before_space = SpaceId::new();
+        insert_slot_with_config(
+            &store,
+            &f,
+            before_space,
+            space_config_with_expiry(
+                AccessMode::Free,
+                Some((250, ExpiryStart::FromCreation, ExpiryBehavior::DeleteSpace)),
+            ),
+        );
+        let (invite_id, attempt) = pending_join(&endpoint, &f, before_space, &before);
+        let intent = join_intent(0xa1);
+        let joined = try_complete(
+            &endpoint,
+            &f,
+            before_space,
+            invite_id,
+            before.owner,
+            attempt,
+            intent,
+            owner_snapshot(&f, before_space, None, 1, 1),
+            249,
+        )
+        .unwrap();
+        assert_eq!(joined.generation(), 3);
+        assert_eq!(joined.outcome(), CompleteJoinOutcome::Joined);
+        let inspected = store
+            .inspect_space_bundle_for_test(before_space, at(249))
+            .unwrap();
+        assert_eq!(inspected.4, Some(at(249)));
+        assert_eq!(inspected.5, Some(at(249)));
+        assert_eq!(
+            store
+                .inspect_join_effect_journal_for_test(before_space)
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope_at(&before, 0), at(249))
+                .unwrap(),
+            2
+        );
+        // Exact-retry sau deadline: miễn trừ kiểm expiry của
+        // đường mới, không đổi fence/sổ/journal.
+        for retry_at in [260, 300] {
+            let retry = try_complete(
+                &endpoint,
+                &f,
+                before_space,
+                invite_id,
+                before.owner,
+                attempt,
+                intent,
+                owner_snapshot(&f, before_space, Some(before.owner), 1, 2),
+                retry_at,
+            )
+            .unwrap();
+            assert_eq!(retry.generation(), 3);
+            assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        }
+        assert_eq!(
+            store
+                .inspect_join_effect_journal_for_test(before_space)
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope_at(&before, 0), at(300))
+                .unwrap(),
+            2
+        );
+
+        for (index, (access_mode, behavior)) in [
+            (AccessMode::Free, ExpiryBehavior::DeleteSpace),
+            (
+                AccessMode::CoOnline(CoOnlineRequirement::BothAppsOnline),
+                ExpiryBehavior::CeaseAccess,
+            ),
+            (AccessMode::TimeLimited, ExpiryBehavior::CeaseAccess),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = recipient(&store, &bundle_store);
+            let space = SpaceId::new();
+            insert_slot_with_config(
+                &store,
+                &f,
+                space,
+                space_config_with_expiry(
+                    access_mode,
+                    Some((250, ExpiryStart::FromCreation, behavior)),
+                ),
+            );
+            let (invite_id, attempt) = pending_join(&endpoint, &f, space, &r);
+            let intent = join_intent(0xa2 + u8::try_from(index).unwrap());
+            let bundle_before = store.inspect_space_bundle_for_test(space, at(250)).unwrap();
+            assert_eq!(bundle_before.0, 2);
+            assert_eq!(bundle_before.2, None);
+            assert_eq!(bundle_before.5, None);
+            assert_eq!(
+                bundle_before.8,
+                Some(InviteState::Consumed {
+                    by: r.owner,
+                    attempt,
+                    outcome: JoinOutcome::Pending,
+                })
+            );
+            let journal_before = store.inspect_join_effect_journal_for_test(space).unwrap();
+            assert!(journal_before.is_empty());
+            let ledger_fence_before = store
+                .account_operation_ledger_generation(&scope_at(&r, 0), at(250))
+                .unwrap();
+
+            assert_generic(
+                try_complete(
+                    &endpoint,
+                    &f,
+                    space,
+                    invite_id,
+                    r.owner,
+                    attempt,
+                    intent,
+                    owner_snapshot(&f, space, None, 1, 1),
+                    250,
+                )
+                .unwrap_err(),
+            );
+
+            // Abort nguyên trạng: không poison (bundle còn đọc
+            // được), fence/Pending/journal/sổ ứng viên/mốc
+            // tham gia cấu hình giữ nguyên, intent chưa bị đốt
+            // trong sổ.
+            assert_eq!(
+                store.inspect_space_bundle_for_test(space, at(250)),
+                Some(bundle_before)
+            );
+            assert_eq!(
+                store.inspect_join_effect_journal_for_test(space),
+                Some(journal_before)
+            );
+            assert_eq!(
+                store
+                    .account_operation_ledger_generation(&scope_at(&r, 0), at(250))
+                    .unwrap(),
+                ledger_fence_before
+            );
+            let (ledger_fence, lookup) = store
+                .lookup_account_operation(
+                    &scope_at(&r, 0),
+                    intent.operation_id.as_uuid(),
+                    OperationFamily::Membership,
+                    OperationKind::Membership(MembershipOperationKind::Join),
+                    OperationTarget::Membership {
+                        space_id: space,
+                        member: r.owner,
+                    },
+                    intent.fingerprint,
+                    None,
+                    at(250),
+                )
+                .unwrap();
+            assert_eq!(ledger_fence, ledger_fence_before);
+            assert!(matches!(lookup, OperationLookupOutcome::Unseen));
+
+            // Chủ vẫn reject lần thử Pending sau abort.
+            let rejected = endpoint
+                .reject_join(
+                    &scope_at(&f, 0),
+                    reject_assertion(space, invite_id, f.owner, r.owner, attempt),
+                    at(260),
+                )
+                .unwrap();
+            assert_eq!(rejected.generation(), 3);
+            assert_eq!(rejected.outcome(), RejectJoinOutcome::Recorded);
+            let inspected = store.inspect_space_bundle_for_test(space, at(260)).unwrap();
+            assert_eq!(inspected.2, None);
+            assert_eq!(inspected.5, None);
+            assert_eq!(
+                inspected.8,
+                Some(InviteState::Consumed {
+                    by: r.owner,
+                    attempt,
+                    outcome: JoinOutcome::Rejected,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn complete_join_config_expiry_from_join_long_lag_and_no_expiry_still_join() {
+        // Expiry FromJoin: Pending lag dài hơn cả TTL lời mời
+        // lẫn duration vẫn join, mốc tham gia là lúc complete
+        // nên deadline cấu hình đếm từ mốc đó. Không expiry
+        // cũng không có deadline ẩn chặn lag dài.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let complete_at = 300_000;
+        assert!(complete_at - 200 > INVITE_TTL_SECS);
+
+        let from_join = recipient(&store, &bundle_store);
+        let from_join_space = SpaceId::new();
+        insert_slot_with_config(
+            &store,
+            &f,
+            from_join_space,
+            space_config_with_expiry(
+                AccessMode::Free,
+                Some((600, ExpiryStart::FromJoin, ExpiryBehavior::CeaseAccess)),
+            ),
+        );
+        let (invite_id, attempt) = pending_join(&endpoint, &f, from_join_space, &from_join);
+        let joined = try_complete_with_fresh_scope(
+            &endpoint,
+            &f,
+            from_join_space,
+            invite_id,
+            from_join.owner,
+            attempt,
+            join_intent(0xa5),
+            owner_snapshot(&f, from_join_space, None, 1, 1),
+            complete_at,
+        )
+        .unwrap();
+        assert_eq!(joined.generation(), 3);
+        assert_eq!(joined.outcome(), CompleteJoinOutcome::Joined);
+        let inspected = store
+            .inspect_space_bundle_for_test(from_join_space, at(complete_at))
+            .unwrap();
+        assert_eq!(inspected.2, Some(from_join.owner));
+        assert_eq!(inspected.4, Some(at(complete_at)));
+        assert_eq!(inspected.5, Some(at(complete_at)));
+        assert_eq!(
+            store
+                .inspect_join_effect_journal_for_test(from_join_space)
+                .unwrap()
+                .len(),
+            4
+        );
+
+        let no_expiry = recipient(&store, &bundle_store);
+        let no_expiry_space = SpaceId::new();
+        insert_slot_with_config(
+            &store,
+            &f,
+            no_expiry_space,
+            space_config_with_expiry(AccessMode::Free, None),
+        );
+        let (invite_id, attempt) = pending_join(&endpoint, &f, no_expiry_space, &no_expiry);
+        let joined = try_complete_with_fresh_scope(
+            &endpoint,
+            &f,
+            no_expiry_space,
+            invite_id,
+            no_expiry.owner,
+            attempt,
+            join_intent(0xa6),
+            owner_snapshot(&f, no_expiry_space, None, 1, 1),
+            complete_at,
+        )
+        .unwrap();
+        assert_eq!(joined.generation(), 3);
+        assert_eq!(joined.outcome(), CompleteJoinOutcome::Joined);
+        let inspected = store
+            .inspect_space_bundle_for_test(no_expiry_space, at(complete_at))
+            .unwrap();
+        assert_eq!(inspected.2, Some(no_expiry.owner));
+        assert_eq!(inspected.4, Some(at(complete_at)));
+        assert_eq!(inspected.5, Some(at(complete_at)));
     }
 
     #[test]

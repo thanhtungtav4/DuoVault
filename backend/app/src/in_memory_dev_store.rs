@@ -344,7 +344,10 @@
 //! `lifecycle_operation_id` không trùng thao tác cuối vòng đời
 //! lẫn bất kỳ nhóm journal cũ nào,
 //! journal còn chỗ cho nhóm bốn bản ghi trong trần fake 64,
-//! deadline cấu hình tại mốc join) → eligibility suy trong
+//! deadline cấu hình tại mốc join chưa tới —
+//! `expiry_deadline(Some(now))` tính được và không
+//! `Some(deadline <= now)`, mọi cấu hình có expiry, exact-retry
+//! miễn trừ) → eligibility suy trong
 //! khóa đếm bundle `Active` ứng viên còn khai ở hợp bảo thủ
 //! thành viên hiện tại membership/thành viên vòng đời (như tập
 //! thành viên tombstone; bundle lệch chưa take vẫn đếm suất)
@@ -2387,6 +2390,14 @@ impl InMemoryDevStore {
     /// [`crate::invite_endpoint::InviteEndpoint::issue_invite`]
     /// (`created_at = now = server_now` duy nhất, ID endpoint mint
     /// sau cổng tươi/bundle, mọi lỗi gộp `invite.invalid`).
+    /// Residual tường minh: `deadline_mode` là snapshot phía
+    /// server-resolved trình vào, kho **không** đối chiếu nó
+    /// với `bundle.config` (`invite_deadline_mode()` của cấu
+    /// hình lưu) tại đây, nên snapshot lệch có thể làm hạn lời
+    /// mời khác deadline cấu hình; kiểm expiry tại
+    /// `complete_join_bound` chỉ chặn đường join mới vào space
+    /// đã tới deadline cấu hình, không sửa snapshot này và
+    /// không thay wiring suy `deadline_mode` từ cấu hình thật.
     ///
     /// # Errors
     ///
@@ -2792,7 +2803,17 @@ impl InMemoryDevStore {
     /// tham gia fake còn chỗ cho nhóm bốn bản ghi trong trần nội
     /// bộ 64 (đầy là abort generic nguyên trạng, lời mời giữ
     /// `Pending`, không partial; exact-retry không append), và
-    /// `config.expiry_deadline(Some(now))` tính được; space khác
+    /// deadline cấu hình tại mốc join chưa tới:
+    /// `config.expiry_deadline(Some(now))` phải tính được và
+    /// không phải `Some(deadline)` với `deadline <= now` (đúng
+    /// biên cũng chặn; mọi cấu hình có expiry đều xét, không
+    /// chỉ `TimeLimited` — đếm từ lúc tạo là deadline cố định
+    /// nên `Pending` lag qua deadline bị abort generic nguyên
+    /// trạng, đếm từ lúc tham gia neo deadline tại `now` nên
+    /// lag dài vẫn qua, không expiry là `None`; exact-retry
+    /// không qua pre-validate này nên `AlreadyJoined` sau
+    /// deadline vẫn ack, không grace/backdate mốc join);
+    /// space khác
     /// poison đã biết facts xét bằng tombstone của nó (không
     /// liên quan thì không chặn, ứng viên/alias trong tombstone
     /// vẫn đếm/chặn), chỉ tombstone không biết facts hoặc
@@ -3042,7 +3063,26 @@ impl InMemoryDevStore {
                 {
                     return None;
                 }
-                bundle.config.expiry_deadline(Some(now)).ok()?;
+                // Expiry lag: `Consumed Pending` không tự hết
+                // hạn theo thời gian, nên đường mới phải đối
+                // chiếu deadline cấu hình tại chính mốc join
+                // này trong khóa, trước mutation. Mọi cấu hình
+                // có expiry đều xét (không chỉ `TimeLimited`):
+                // đếm từ lúc tạo cho deadline cố định, đã tới
+                // (`deadline <= now`, gồm đúng biên) là abort
+                // generic nguyên trạng; đếm từ lúc tham gia cho
+                // deadline `now + duration` nên lag Pending dài
+                // vẫn qua và deadline neo tại mốc join; không
+                // expiry là `None`. Lỗi tính deadline (tràn/
+                // mốc join trước mốc tạo) vẫn abort như trước.
+                // Exact-retry không qua pre-validate này nên
+                // `AlreadyJoined` sau deadline vẫn ack.
+                if matches!(
+                    bundle.config.expiry_deadline(Some(now)).ok()?,
+                    Some(deadline) if deadline <= now
+                ) {
+                    return None;
+                }
                 // Đuôi ghi sổ ứng viên: đồng hồ, sức chứa theo
                 // làn thường (Join không khẩn cấp, reserve 5%),
                 // generation/sequence và resulting_generation
