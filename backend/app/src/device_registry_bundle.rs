@@ -51,8 +51,8 @@
 //!   build test) là đường genesis duy nhất phía bundle: nhận
 //!   [`AccountCreationRequest`] + hai khẳng định genesis theo giá
 //!   trị (cháy trên mọi đường, kể cả lỗi), tự gọi
-//!   [`plan_account_creation`] trong cùng critical section với
-//!   insert — không nhận `account_id`/`device_id`/`now` rời,
+//!   [`plan_account_creation`] trong critical section chuẩn bị
+//!   (guard giữ qua cả hai insert ở facade) — không nhận `account_id`/`device_id`/`now` rời,
 //!   không nhận bundle đã plan sẵn (cửa sổ khẳng định/khả dụng
 //!   email cũ, transplant aggregate), không bool/scope thay kế
 //!   hoạch. Thứ tự cố định: lock → plan → kiểm effects exact
@@ -73,7 +73,7 @@
 //!   fingerprint; không bản sao sổ thiết bị, không effects —
 //!   đã tiêu thụ tại chỗ trong bundle). Mọi lỗi drop
 //!   remainder/effects, không trả phần nào. Lỗi genesis bọc
-//!   [`GenesisRegistryError`], `public_code` generic duy nhất
+//!   `GenesisRegistryError` nội bộ, `public_code` generic duy nhất
 //!   `account.creation_not_available` mọi biến thể. `seed_bundle`
 //!   chỉ tồn tại trong build test (`#[cfg(test)]`), bề mặt
 //!   production không có đường insert bundle dựng tay:
@@ -480,13 +480,14 @@ impl From<AtomicGrantError> for DeviceRegistryBundleError {
 /// không phân biệt plan/`AlreadySeeded`/`CapacityFull`/`Poisoned`
 /// (oracle tồn tại tài khoản/email). `Debug` che toàn bộ.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum GenesisRegistryError {
+pub(crate) enum GenesisRegistryError {
     Plan(AccountCreationError),
     Bundle(DeviceRegistryBundleError),
 }
 
 impl GenesisRegistryError {
     /// Mã công khai generic duy nhất cho mọi biến thể genesis.
+    #[cfg(test)]
     #[must_use]
     pub const fn public_code(self) -> &'static str {
         "account.creation_not_available"
@@ -514,12 +515,12 @@ impl From<DeviceRegistryBundleError> for GenesisRegistryError {
     }
 }
 
-/// Bảy aggregate genesis còn lại + fingerprint sau khi sổ thiết
-/// bị đã insert vào store: caller persist trong cùng giao dịch
-/// genesis của mình (fake: residual nửa vời ở doc module).
-/// Trường private, getter tham chiếu; không bản sao sổ thiết bị,
-/// không effects (đã tiêu thụ tại chỗ), không `Clone`.
-pub struct AccountCreationRemainder {
+/// Bảy aggregate genesis còn lại + fingerprint, chỉ cho seed
+/// một phía trong build test: production facade tách phần qua
+/// `AccountCreationRemainderParts`, không trả remainder này.
+/// Trường private, getter tham chiếu, không `Clone`.
+#[cfg(test)]
+pub(crate) struct AccountCreationRemainder {
     email_change: AccountEmailChange,
     account_closure: AccountClosure,
     vault_backup: AccountVaultBackup,
@@ -530,12 +531,14 @@ pub struct AccountCreationRemainder {
     fingerprint: AccountCreationFingerprint,
 }
 
+#[cfg(test)]
 impl fmt::Debug for AccountCreationRemainder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AccountCreationRemainder(..)")
     }
 }
 
+#[cfg(test)]
 macro_rules! remainder_getters {
     ($($field:ident: $ty:ty),+ $(,)?) => {$(
         #[must_use]
@@ -559,20 +562,8 @@ pub(crate) struct AccountCreationRemainderParts {
     pub(crate) fingerprint: AccountCreationFingerprint,
 }
 
+#[cfg(test)]
 impl AccountCreationRemainder {
-    pub(crate) fn into_parts(self) -> AccountCreationRemainderParts {
-        AccountCreationRemainderParts {
-            email_change: self.email_change,
-            account_closure: self.account_closure,
-            vault_backup: self.vault_backup,
-            audit_log: self.audit_log,
-            quota_ledger: self.quota_ledger,
-            operation_ledger: self.operation_ledger,
-            device_directive_ledger: self.device_directive_ledger,
-            fingerprint: self.fingerprint,
-        }
-    }
-
     remainder_getters!(
         email_change: AccountEmailChange,
         account_closure: AccountClosure,
@@ -585,19 +576,23 @@ impl AccountCreationRemainder {
     );
 }
 
-/// Kết quả genesis thành công: `generation` sổ thiết bị đã insert
-/// (luôn 1) + remainder caller phải persist. `Debug` che.
-pub struct GenesisRegistryOutcome {
+/// Kết quả seed genesis một phía trong build test:
+/// `generation` sổ thiết bị đã insert (luôn 1) + remainder.
+/// Production dùng outcome của facade genesis. `Debug` che.
+#[cfg(test)]
+pub(crate) struct GenesisRegistryOutcome {
     generation: i64,
     remainder: AccountCreationRemainder,
 }
 
+#[cfg(test)]
 impl fmt::Debug for GenesisRegistryOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("GenesisRegistryOutcome(..)")
     }
 }
 
+#[cfg(test)]
 impl GenesisRegistryOutcome {
     #[must_use]
     pub const fn generation(&self) -> i64 {
@@ -607,12 +602,6 @@ impl GenesisRegistryOutcome {
     #[must_use]
     pub const fn remainder(&self) -> &AccountCreationRemainder {
         &self.remainder
-    }
-
-    /// Tiêu hao outcome lấy remainder theo giá trị để persist.
-    #[must_use]
-    pub fn into_remainder(self) -> AccountCreationRemainder {
-        self.remainder
     }
 }
 
@@ -1009,9 +998,12 @@ pub(crate) struct PreparedGenesisRegistry<'a> {
 
 impl PreparedGenesisRegistry<'_> {
     /// Insert bundle đã chuẩn bị; trả `generation = 1`.
-    /// Infallible: mọi kiểm đã xong ở pha chuẩn bị và guard giữ
-    /// suốt nên không ai chen vào được.
-    pub(crate) fn commit(mut self) -> i64 {
+    /// Infallible: mọi kiểm đã xong ở pha chuẩn bị. Guard khóa
+    /// **vẫn giữ trong prepared** sau insert: facade giữ cả
+    /// hai guard tới khi insert phía dev xong mới drop, nên
+    /// không observer nào thấy genesis một phía giữa hai
+    /// insert. Gọi đúng một lần.
+    pub(crate) fn commit(&mut self) -> i64 {
         self.bundles.insert(
             self.account_id,
             StoredDeviceRegistry {
@@ -1262,7 +1254,7 @@ impl DeviceRegistryBundleStore {
                 account_id,
                 bundle: Some(next),
             },
-            AccountCreationRemainder {
+            AccountCreationRemainderParts {
                 email_change: parts.email_change,
                 account_closure: parts.account_closure,
                 vault_backup: parts.vault_backup,
@@ -1271,8 +1263,7 @@ impl DeviceRegistryBundleStore {
                 operation_ledger: parts.operation_ledger,
                 device_directive_ledger: parts.device_directive_ledger,
                 fingerprint: parts.fingerprint,
-            }
-            .into_parts(),
+            },
         ))
     }
 
@@ -1290,7 +1281,7 @@ impl DeviceRegistryBundleStore {
         otp: VerifiedAccountEmailOtpAssertion,
         vault: VerifiedVaultGenesisAssertion,
     ) -> Result<GenesisRegistryOutcome, GenesisRegistryError> {
-        let (prepared, parts) = self.prepare_genesis_registry(request, otp, vault)?;
+        let (mut prepared, parts) = self.prepare_genesis_registry(request, otp, vault)?;
         let generation = prepared.commit();
         Ok(GenesisRegistryOutcome {
             generation,

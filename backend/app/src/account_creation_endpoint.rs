@@ -251,7 +251,7 @@ impl<'a> AccountCreationEndpoint<'a> {
     ) -> Result<AccountCreationOutcome, AccountCreationEndpointError> {
         // Pha 1: khóa bundle + plan + mọi kiểm fallible phía
         // bundle, chưa insert. Lỗi ở đây chưa chạm kho dev.
-        let (prepared_bundle, parts) = self
+        let (mut prepared_bundle, parts) = self
             .bundle_store
             .prepare_genesis_registry(request, otp, vault)
             .map_err(|_| AccountCreationEndpointError)?;
@@ -259,12 +259,21 @@ impl<'a> AccountCreationEndpoint<'a> {
         // slot/capacity/hình genesis, chưa insert. Lỗi ở đây
         // drop cả hai prepared: bundle không insert, ledger và
         // sáu aggregate còn lại drop theo.
-        let prepared_dev = self
+        // Đối chiếu rẻ tiền: ledger đã plan phải cùng tài khoản
+        // với fingerprint bundle (plan bảo đảm; lệch là bất khả
+        // thi nội bộ, generic, rollback cả hai prepared).
+        if parts.operation_ledger.account_id() != parts.fingerprint.account_id() {
+            return Err(AccountCreationEndpointError);
+        }
+        let mut prepared_dev = self
             .dev_store
             .prepare_account_operation_ledger_genesis(parts.operation_ledger)
             .map_err(|_| AccountCreationEndpointError)?;
         // Pha 3: hai insert infallible, không bước fallible
-        // chen giữa.
+        // chen giữa; cả hai guard còn giữ trong prepared tới
+        // khi outcome dựng xong rồi mới drop cùng lúc, nên
+        // không observer nào thấy genesis một phía giữa hai
+        // insert lúc chạy bình thường.
         let generation = prepared_bundle.commit();
         let _fence = prepared_dev.commit();
         Ok(AccountCreationOutcome {
@@ -491,12 +500,8 @@ mod tests {
 
     #[test]
     fn dev_side_failure_rolls_back_bundle() {
-        // Dev trần 1 đã đầy bởi tài khoản khác: bundle không
-        // được insert (chứng minh bằng genesis tài khoản thứ
-        // ba khi dev còn chỗ ở store riêng? ở đây đếm capacity
-        // bundle trần 1: nếu bundle đã insert thì tài khoản
-        // đầu tiên retry vẫn generic nhưng tài khoản mới cũng
-        // generic vì bundle đầy — dùng trần bundle 2, dev 1).
+        // Dev trần 1 đã đầy bởi tài khoản khác, bundle trần 2:
+        // genesis thứ hai fail phía dev, bundle không insert.
         let (bundle, dev) = stores(2, 1);
         let first = fx();
         let _outcome = create(&bundle, &dev, &first).unwrap();
@@ -524,11 +529,7 @@ mod tests {
     #[test]
     fn bundle_side_failure_rolls_back_dev() {
         // Bundle trần 1 đầy, dev trần 2: genesis thứ hai fail
-        // phía bundle, dev không insert slot thứ hai (chứng
-        // minh: dev vẫn nhận genesis tài khoản thứ hai qua
-        // store bundle mới? slot dev của second vắng nên
-        // generation lookup NotFound/mismatch generic, và
-        // capacity dev còn nguyên cho seed kiểm đếm).
+        // phía bundle, dev không insert slot thứ hai.
         let (bundle, dev) = stores(1, 2);
         let first = fx();
         let _outcome = create(&bundle, &dev, &first).unwrap();
@@ -563,6 +564,68 @@ mod tests {
         assert_eq!(format!("{duplicate:?}"), format!("{junk:?}"));
         assert_eq!(duplicate.to_string(), junk.to_string());
         assert_eq!(duplicate.public_code(), junk.public_code());
+    }
+
+    #[test]
+    fn preexisting_half_genesis_not_healed_either_side() {
+        // Nửa vời có sẵn phía bundle (seed test một phía):
+        // facade generic, slot dev vẫn không được tạo.
+        let (bundle, dev) = stores(8, 8);
+        let f = fx();
+        let _seed = bundle
+            .create_genesis_registry(request(&f), otp(&f), vault(&f))
+            .unwrap();
+        assert!(create(&bundle, &dev, &f).is_err());
+        let scope = AuthenticatedScope::from_server_verification(
+            f.account,
+            f.device,
+            AuthSessionId::from_server_issued(uuid::Uuid::new_v4()).unwrap(),
+            at(0),
+        );
+        assert_eq!(
+            dev.account_operation_ledger_generation(&scope, at(10)),
+            Err(crate::StoreError::NotFound)
+        );
+
+        // Nửa vời có sẵn phía dev: facade generic, bundle vẫn
+        // không được tạo (login generic).
+        let (bundle, dev) = stores(8, 8);
+        let f = fx();
+        dev.insert_account_operation_ledger_genesis(
+            &scope_for(&f),
+            AccountOperationLedgerPolicy {
+                max_tracked_entries: 10,
+            },
+            uuid::Uuid::new_v4(),
+            OperationIntentFingerprint::from_bytes([0x33; 32]),
+            at(0),
+        )
+        .unwrap();
+        assert!(create(&bundle, &dev, &f).is_err());
+        assert!(
+            LoginSessionEndpoint::new(&bundle, 3600)
+                .unwrap()
+                .register_login_session(
+                    VerifiedLoginAssertion::from_server_verification(
+                        f.account,
+                        f.device,
+                        AuthSessionId::from_server_issued(uuid::Uuid::new_v4()).unwrap(),
+                        at(0),
+                        at(300),
+                    ),
+                    at(10),
+                )
+                .is_err()
+        );
+    }
+
+    fn scope_for(f: &Fx) -> AuthenticatedScope {
+        AuthenticatedScope::from_server_verification(
+            f.account,
+            f.device,
+            AuthSessionId::from_server_issued(uuid::Uuid::new_v4()).unwrap(),
+            at(0),
+        )
     }
 
     #[test]

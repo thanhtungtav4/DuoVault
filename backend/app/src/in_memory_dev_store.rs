@@ -467,8 +467,10 @@ pub(crate) struct PreparedLedgerGenesis<'a> {
 
 impl PreparedLedgerGenesis<'_> {
     /// Insert slot đã chuẩn bị; trả fence khởi đầu 1.
-    /// Infallible: mọi kiểm đã xong ở pha chuẩn bị.
-    pub(crate) fn commit(mut self) -> u64 {
+    /// Infallible: mọi kiểm đã xong ở pha chuẩn bị. Guard khóa
+    /// vẫn giữ trong prepared sau insert tới khi facade drop
+    /// cả hai prepared. Gọi đúng một lần.
+    pub(crate) fn commit(&mut self) -> u64 {
         let slot = self.slot.take().expect("prepared slot present");
         let fence = slot.fence;
         self.inner.ledgers.insert(self.account_id, slot);
@@ -574,9 +576,8 @@ impl InMemoryDevStore {
             now,
         )
         .map_err(StoreError::Ledger)?;
-        let fence = self
-            .prepare_account_operation_ledger_genesis(ledger)?
-            .commit();
+        let mut prepared = self.prepare_account_operation_ledger_genesis(ledger)?;
+        let fence = prepared.commit();
         Ok((fence, effect))
     }
 

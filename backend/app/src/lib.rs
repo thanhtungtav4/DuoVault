@@ -75,9 +75,8 @@ pub use auth_scope::{
     AuthScopeError, AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion,
 };
 pub use device_registry_bundle::{
-    AccountCreationRemainder, DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleError,
-    DeviceRegistryBundleStore, DeviceRegistryBundleStoreLimits, DeviceRegistryHeadRow,
-    DeviceStatusRow, EnrollmentMethodRow, GenesisRegistryError, GenesisRegistryOutcome,
+    DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleError, DeviceRegistryBundleStore,
+    DeviceRegistryBundleStoreLimits, DeviceRegistryHeadRow, DeviceStatusRow, EnrollmentMethodRow,
     LastOperationKindRow, LastOperationRow, PendingBeginRefRow, PendingSlotRow, PendingStatusRow,
     ReauthMethodRow, TransferPathRow,
 };
