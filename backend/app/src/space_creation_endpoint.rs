@@ -136,10 +136,12 @@
 //!   thật — ack duy nhất là `AlreadyCreated` của facade này),
 //!   nên mã server không còn ghi được mục `SpaceCreation`
 //!   không kèm bundle qua đường ghi sổ trần.
-//!   `lookup_account_operation` vẫn `pub` read-only kể cả trục
+//!   `lookup_account_operation` đã thu `#[cfg(test)] pub(crate)`
+//!   read-only (không caller production) kể cả trục
 //!   `SpaceCreation`: tóm tắt `ExactRetry` của mục đó không
 //!   phải ack tạo space (facade còn kiểm slot đúng chủ + bất
-//!   biến chéo), cấm dùng summary lookup thay `AlreadyCreated`.
+//!   biến chéo), cấm dùng summary lookup thay `AlreadyCreated`
+//!   — ack duy nhất là `AlreadyCreated` của facade này.
 //! - Probe exact-retry đứng trước admission nên không bị
 //!   quota gác (Security F1, chi tiết doc limiter): mọi
 //!   request scope tươi, kể cả ack exact-retry lặp lại hay

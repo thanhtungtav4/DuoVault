@@ -56,8 +56,10 @@
 //!   không tuyên bố tạo space thật/persistence; ghi sổ trần
 //!   `record_account_operation` chặn family `SpaceCreation` trước
 //!   mutex nên không ghi được mục genesis không kèm bundle, tra
-//!   cứu `lookup_account_operation` vẫn `pub` read-only và tóm tắt
-//!   của nó không phải ack tạo space), đường
+//!   cứu `lookup_account_operation` đã thu `#[cfg(test)] pub(crate)`
+//!   read-only (không caller production) và tóm tắt của nó không
+//!   phải ack tạo space — ack duy nhất là `AlreadyCreated` của
+//!   facade), đường
 //!   consume/cancel/reject/complete production
 //!   duy nhất của kho là bound exact invite (không
 //!   `expected_generation`, không eligibility caller trình,
@@ -374,12 +376,14 @@
 //! Sáu method lời mời production cùng
 //! `create_space_genesis_bound` và
 //! `probe_space_creation_exact_retry` là `pub(crate)`,
-//! wrapper consume CAS + seed insert slot chỉ
-//! `cfg(test)`: crate ngoài không gọi thẳng được, chỉ endpoint
+//! wrapper consume CAS + seed insert slot + tra cứu sổ
+//! `lookup_account_operation` chỉ `#[cfg(test)] pub(crate)`
+//! (lookup không caller production, BLOCK giữ `pub`/`pub(crate)`
+//! trần): crate ngoài không gọi thẳng được, chỉ endpoint
 //! fake sáu thao tác lời mời ([`crate::invite_endpoint`]) +
 //! facade genesis space ([`crate::space_creation_endpoint`])
 //! là bề mặt ngoài. Disclaimer
-//! blindness, gồm **arity-blindness tường minh**: mười block
+//! blindness, gồm **arity-blindness tường minh**: mười một block
 //! dưới chỉ đỏ khi đúng tên + arity đã xét tái xuất hiện gọi
 //! được từ ngoài crate (`insert_space_slot` arity 5,
 //! `create_space_genesis_bound` arity 3,
@@ -388,6 +392,7 @@
 //! `consume_invite` arity 7, `consume_invite_bound` arity 7,
 //! `cancel_invite_bound` arity 4, `reject_join_bound` arity 6,
 //! `complete_join_bound` arity 12,
+//! `lookup_account_operation` arity 8,
 //! không tính `&self`); chúng không chặn rename/tên khác,
 //! arity khác, vị trí/kiểu tham số khác, free function, trait
 //! method/impl hay wrapper ở nơi khác — chữ ký đổi arity thì
@@ -396,8 +401,11 @@
 //! ngoài cũng không phân biệt vắng mặt/private/`pub(crate)`/
 //! `cfg(test)`: mọi dạng đều không gọi được từ ngoài nên xanh
 //! như nhau, không pin visibility nội bộ (block
-//! `consume_invite` xanh như nhau dù wrapper vắng mặt,
-//! `cfg(test)` hay `pub(crate)`); mức thu hẹp dựa vào
+//! `consume_invite`/`lookup_account_operation` xanh như nhau dù
+//! hàm vắng mặt, private, `#[cfg(test)] pub(crate)` hay
+//! `pub(crate)` trần không `cfg(test)` — tripwire chỉ đỏ khi
+//! tái mở `pub` gọi được từ ngoài crate, không tự pin
+//! `cfg(test)`); mức thu hẹp dựa vào
 //! visibility + review + grep inventory, không dựa riêng
 //! doctest. Tripwire cũng không chứng minh call-site mint
 //! scope/bundle/assertion đúng, mã/link mời đã được xác thực,
@@ -486,6 +494,15 @@
 //!     );
 //! }
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
+//! fn lookup(store: &InMemoryDevStore) {
+//!     let _ = store.lookup_account_operation(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     );
+//! }
+//! ```
 
 use std::collections::HashMap;
 use std::fmt;
@@ -526,6 +543,7 @@ use duovault_domain::operation_ledger::{
     SpaceCreationRecordedOutcome, VerifiedOperationRecordAssertion,
 };
 use duovault_domain::quota::{FREE_MAX_JOINED_SPACES, join_eligibility};
+#[cfg(test)]
 use duovault_domain::sensitive_action::SensitiveAction;
 #[cfg(test)]
 use duovault_domain::space::Epoch;
@@ -1364,8 +1382,12 @@ impl InMemoryDevStore {
 
     /// Tra cứu thuần một thao tác trong sổ của tài khoản `scope` (ủy
     /// quyền [`AccountOperationLedger::lookup`]): không CAS, không tăng
-    /// fence, read-only và vẫn `pub` kể cả với trục `SpaceCreation`.
-    /// Trả kèm fence hiện tại để tầng gọi ghi tiếp bằng CAS nếu
+    /// fence, read-only và chỉ `#[cfg(test)] pub(crate)` kể cả với
+    /// trục `SpaceCreation` (không caller production; BLOCK giữ
+    /// `pub`/`pub(crate)` trần — wiring thật muốn tra cứu phải quyết
+    /// lại visibility trong phần riêng kèm caller hợp lệ +
+    /// gỡ/điều chỉnh tripwire, không mở lại vì tiện fixture).
+    /// Trả kèm fence hiện tại để test ghi tiếp bằng CAS nếu
     /// `Unseen` (family `SpaceCreation` không ghi tiếp qua
     /// [`Self::record_account_operation`]: đường đó chặn family này
     /// trước mutex). Tóm tắt `ExactRetry` của một mục
@@ -1375,17 +1397,18 @@ impl InMemoryDevStore {
     /// bất biến chéo); cấm dùng summary lookup thay ack đó. Phiên
     /// presenter kiểm theo `now` sau [`StoreError::NotFound`] của
     /// slot sổ và trước dựng lại bản ghi (phiên chết không poison
-    /// slot). Chỉ gọi sau xác thực thật + `require_fresh` phía tầng
-    /// gọi như doc domain/module yêu cầu; kho không tự kiểm
-    /// `require_fresh`.
+    /// slot). Fixture test vẫn theo kỷ luật xác thực thật +
+    /// `require_fresh` phía tầng gọi như doc domain/module yêu cầu;
+    /// kho không tự kiểm `require_fresh`.
     ///
     /// # Errors
     ///
     /// [`StoreError::NotFound`], [`StoreError::ScopeSessionMismatch`],
     /// [`StoreError::Poisoned`] (kể cả khi bản ghi không dựng lại được:
     /// slot poison vĩnh viễn).
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
-    pub fn lookup_account_operation(
+    pub(crate) fn lookup_account_operation(
         &self,
         scope: &AuthenticatedScope,
         operation_uuid: Uuid,
@@ -1608,7 +1631,7 @@ impl InMemoryDevStore {
     /// phân loại lại trong khóa của nó. Probe **không ghi**
     /// fence/generation/mục sổ/slot và không heal: sổ take/
     /// restore nguyên trạng như tra cứu read-only
-    /// [`Self::lookup_account_operation`] (bản ghi sổ hỏng
+    /// `lookup_account_operation` `cfg(test)` (bản ghi sổ hỏng
     /// không dựng lại được vẫn poison slot sổ fail-closed
     /// như tra cứu đó), bundle chỉ kiểm theo tham chiếu
     /// không take/poison. Tóm tắt lookup tự thân không phải
