@@ -232,7 +232,22 @@
 //!   thì domain từ chối `StaleInvite`, ánh xạ generic như mọi
 //!   lỗi (dưới); phát hành lại đúng cùng mốc `created_at` thì
 //!   không stale và supersede bình thường. Đồng hồ đơn điệu/
-//!   NTP là residual vận hành phía server.
+//!   NTP là residual vận hành phía server. Residual lấy mẫu
+//!   gắn với kiểm deadline cấu hình của `complete_join`:
+//!   `server_now` do call-site lấy mẫu **trước** các cổng/
+//!   probe/khóa kho và không được lấy mẫu lại trong critical
+//!   section, nên kiểm `deadline <= server_now` chỉ đúng tại
+//!   mốc đã lấy mẫu, không phải giờ thực tại mutation — mẫu
+//!   cũ (chờ khóa/contention qua deadline) hoặc đồng hồ lùi
+//!   nông (vẫn không dưới các mốc neo `verified_at` của
+//!   scope, `created_at` của space, `last_event_at` của
+//!   bundle chủ và `last_recorded_at` của sổ ứng viên, là các
+//!   mốc mà cổng khác chặn khi lùi sâu hơn) vẫn có thể cho
+//!   join mới qua dù giờ thực đã tới deadline đếm từ lúc tạo,
+//!   và mốc tham gia ghi theo `server_now` đó. Cấm tuyên bố
+//!   kiểm này chặn theo giờ thực tại mutation; wiring thật
+//!   phải lấy mẫu sát lúc gọi trên đồng hồ đơn điệu đã hiệu
+//!   chỉnh, hoặc lấy mẫu lại trong giao dịch thật.
 //! - Thứ tự cổng cố định mọi thao tác: (1)
 //!   `scope.require_fresh(server_now, max_scope_age_secs)`
 //!   **trước** mọi lần gọi store; (2) chủ trong bundle/assertion
@@ -457,7 +472,16 @@
 //!   trùng thao tác cuối vòng đời lẫn nhóm journal cũ nào,
 //!   journal hiệu ứng tham gia fake
 //!   còn chỗ cho nhóm bốn bản ghi trong trần 64, deadline cấu
-//!   hình) →
+//!   hình tại mốc join chưa tới —
+//!   `config.expiry_deadline(Some(server_now))` tính được và
+//!   không `Some(deadline <= server_now)`, mọi cấu hình có
+//!   expiry chứ không chỉ `TimeLimited`: đếm từ lúc tạo là
+//!   deadline cố định nên `Pending` lag qua deadline (gồm
+//!   đúng biên) abort generic nguyên trạng, đếm từ lúc tham
+//!   gia neo deadline tại `server_now` nên lag dài vẫn qua,
+//!   không expiry là `None`, exact-retry miễn trừ nên
+//!   `AlreadyJoined` sau deadline vẫn ack, không
+//!   grace/backdate mốc join) →
 //!   eligibility suy trong khóa đếm bundle `Active` ứng viên còn
 //!   khai ở hợp bảo thủ thành viên hiện tại membership/thành viên
 //!   vòng đời (như tombstone; bundle lệch chưa take vẫn đếm) cộng
@@ -1494,9 +1518,18 @@ impl std::error::Error for InviteConsumeEndpointError {}
 /// Bundle space server-resolved cho một thao tác lời mời của
 /// chủ: space, chủ space, ngữ cảnh join và chế độ deadline do
 /// server tự cấp từ trạng thái/chính sách phía server, không
-/// nhận từ máy khách. Trường private, `Debug` che, không
-/// `Clone`/`Copy`/`Default`/`Serialize`, tiêu hao theo giá trị
-/// trên mọi đường của endpoint kể cả bị từ chối. Constructor
+/// nhận từ máy khách. Riêng `deadline_mode` là snapshot phía
+/// resolver trình vào: endpoint/kho **không** đối chiếu nó
+/// với `bundle.config` (`invite_deadline_mode()` của cấu
+/// hình lưu trong kho) khi phát hành, nên snapshot lệch có
+/// thể làm hạn lời mời khác deadline cấu hình thật — kiểm
+/// expiry tại `complete_join` chỉ chặn đường join mới vào
+/// space đã tới deadline cấu hình, không sửa snapshot này
+/// và không thay wiring suy `deadline_mode` từ cấu hình
+/// thật trong cùng giao dịch resolve. Trường private, `Debug`
+/// che, không `Clone`/`Copy`/`Default`/`Serialize`, tiêu hao
+/// theo giá trị trên mọi đường của endpoint kể cả bị từ chối.
+/// Constructor
 /// mint `pub(crate)` sealed ngoài crate (doc module).
 pub struct ServerResolvedInviteSpace {
     space_id: SpaceId,
@@ -2447,8 +2480,17 @@ impl<'a> InviteEndpoint<'a> {
     /// phiên) (kho kiểm phiên chủ, bundle/bất biến chéo,
     /// claim đối chiếu vòng đời lưu, exact invite, sổ ứng
     /// viên, pre-validate đuôi, rồi domain — thứ tự ở doc
-    /// kho). Không qua admission rate-limit nào và không
-    /// đốt/hoàn quota phát hành/đọc. Assertion + khẳng định cấp
+    /// kho). Pre-validate đường join mới gồm deadline cấu
+    /// hình tại mốc join: `expiry_deadline(Some(server_now))`
+    /// phải tính được và không `Some(deadline <= server_now)`
+    /// ở mọi cấu hình có expiry (đếm từ lúc tạo đã tới deadline
+    /// gồm đúng biên là generic nguyên trạng, `Pending` giữ
+    /// nguyên; đếm từ lúc tham gia/không expiry vẫn qua;
+    /// exact-retry miễn trừ, `AlreadyJoined` sau deadline vẫn
+    /// ack) — đúng tại mốc `server_now` đã lấy mẫu, residual
+    /// lấy mẫu/đồng hồ lùi ở doc module. Không qua admission
+    /// rate-limit nào và không đốt/hoàn quota phát hành/đọc.
+    /// Assertion + khẳng định cấp
     /// khóa tiêu hao theo giá trị trên mọi đường kể cả bị từ
     /// chối; endpoint/store cấm mint
     /// `operation_id`/alias/`lifecycle_operation_id`/
