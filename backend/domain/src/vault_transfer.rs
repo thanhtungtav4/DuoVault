@@ -174,7 +174,8 @@
 //! `promote_effective_at <= now <= received_deadline` (trước
 //! mốc hiệu lực: `PromoteWindowNotElapsed`; sau deadline:
 //! `SessionExpired`), actor hệ thống (`None`) hoặc máy đích ở
-//! tầng singles nội bộ — composite tự enforce actor đúng máy
+//! tầng singles private/`pub(crate)` nội bộ — composite tự
+//! enforce actor đúng máy
 //! đích, không nhận actor `None`/presenter nguồn — mint token
 //! hoàn tất [`crate::device_registry::VaultTransferCompletion`]
 //! bind exact phiên presenter máy đích trong kết cục
@@ -186,7 +187,8 @@
 //! không thẩm định binding thuộc presenter nào (mint đúng là
 //! kỷ luật call-site; composite domain pub với snapshot/
 //! binding tự khai là least-privilege, không phải ranh giới
-//! chống code độc). `complete_promotion` pub residual chỉ
+//! chống code độc). `complete_promotion` private nội bộ
+//! module (chỉ composite gọi) chỉ
 //! `PromotePending` đã effectuated -> `Completed` khi ảnh chụp
 //! con trỏ đã là máy đích (promote đã xảy ra cùng giao dịch, xem
 //! dưới); relay realtime vào cleanup `Pending` kèm hiệu ứng
@@ -288,13 +290,16 @@
 //! composite (actor `None`/presenter nguồn không được
 //! composite chấp nhận), cấm dummy UUID/`Option` bypass,
 //! scheduler chỉ observe/expire/fail/invalidate/cleanup.
-//! Residual tường minh: `complete_promotion` pub
-//! domain-direct + complete đơn endpoint `#[cfg(test)]`;
-//! composite domain pub — caller có aggregate + snapshot tự
-//! khai + binding tự khai vẫn promote được
-//! (least-privilege/API discipline, không phải ranh giới
-//! chống code độc; `rehydrate`/`from_storage`/assertion
-//! constructor pub); fake/in-memory, composite G1 thật chưa
+//! Residual tường minh: composite domain pub — caller có
+//! aggregate + snapshot tự khai + binding tự khai vẫn
+//! promote được (least-privilege/API discipline, không phải
+//! ranh giới chống code độc; `rehydrate`/`from_storage`/
+//! assertion constructor pub, kiểu token vẫn pub nameable
+//! chỉ không construct/obtain ngoài domain;
+//! `complete_promotion` private chỉ composite gọi, actor
+//! `None` chỉ còn ở singles private/`pub(crate)` nội bộ
+//! domain, composite enforce actor máy đích);
+//! fake/in-memory, composite G1 thật chưa
 //! có, docs-sync README/plan để phần sau.
 //! `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain:
 //! `create`/`retry_create` đối chiếu exact phiên nguồn kỳ vọng
@@ -320,7 +325,10 @@
 //! scope, kiểm phiên sống + presenter đúng vai và từ chối
 //! generic cho chín thao tác đơn pub + một composite presenter người dùng (ba thao
 //! tác grant + confirm + lưu tạm relay + begin/progress/
-//! begin-receipt/cancel, effectuate đơn đã xóa khỏi endpoint, complete đơn `#[cfg(test)]` residual, composite là đường token duy nhất trong crate; khởi tạo/thử lại/lưu tạm/confirm qua đó
+//! begin-receipt/cancel, effectuate/complete đơn không tồn
+//! tại ở endpoint, domain complete private chỉ composite
+//! gọi, composite là đường token duy nhất trong crate;
+//! khởi tạo/thử lại/lưu tạm/confirm qua đó
 //! enforce luôn bind phiên của khẳng định ghép cặp/lưu tạm/
 //! toàn vẹn). Khẳng định dọn relay
 //! (`VerifiedRelayCleanupAssertion`) cố ý **không** bind
@@ -526,7 +534,8 @@
 //! `ReceivedVerified`/`PromotePending` kèm wipe gồm máy thứ ba
 //! `TrustedSecondary`; effectuation ở tầng app là
 //! presenter-transaction-only máy đích nội bộ composite
-//! (singles nội bộ domain còn nhận actor `None`/máy đích,
+//! (singles private/`pub(crate)` nội bộ domain còn nhận
+//! actor `None`/máy đích,
 //! composite tự enforce actor máy đích, presenter nguồn
 //! không được chấp nhận, token bind exact phiên presenter
 //! máy đích và không escape, không đường scheduler
@@ -545,7 +554,10 @@
 //! riêng; endpoint chuyển két fake mới enforce trục phiên cho
 //! chín thao tác đơn pub + một composite presenter người dùng (ba grant + confirm +
 //! lưu tạm relay + begin/progress/begin-receipt/cancel,
-//! effectuate đơn đã xóa khỏi endpoint, complete đơn `#[cfg(test)]` residual, composite là đường token duy nhất trong crate, gồm khẳng định ghép cặp/lưu tạm/toàn vẹn) — domain chỉ
+//! effectuate/complete đơn không tồn tại ở endpoint, domain
+//! complete private chỉ composite gọi, composite là đường
+//! token duy nhất trong crate, gồm khẳng định ghép cặp/lưu
+//! tạm/toàn vẹn) — domain chỉ
 //! đối chiếu exact binding được trình, không thẩm định
 //! presenter/phiên sống),
 //! người nhận thông báo/email, cơ chế ack wipe G2 và
@@ -603,6 +615,22 @@
 //!     let _ = transfer.effectuate_promotion(
 //!         todo!(), todo!(), todo!(), todo!(), todo!(),
 //!     );
+//! }
+//! ```
+//!
+//! Tripwire complete đơn dưới đây hẹp, trung thực: chỉ đỏ
+//! khi một inherent method tên `complete_promotion` trên
+//! `VaultTransfer` gọi được từ crate ngoài domain đúng arity
+//! 4 (không tính `&mut self`) — hiện fn private chỉ composite
+//! nội bộ module gọi. Nó không chặn tên khác/rename, arity
+//! khác, free function, trait method/impl, receiver khác hay
+//! wrapper ở nơi khác; vắng mặt đường complete đơn dựa vào
+//! visibility + review, không dựa riêng tripwire.
+//!
+//! ```compile_fail
+//! use duovault_domain::vault_transfer::VaultTransfer;
+//! fn complete_single(transfer: &mut VaultTransfer) {
+//!     let _ = transfer.complete_promotion(todo!(), todo!(), todo!(), todo!());
 //! }
 //! ```
 
@@ -3650,7 +3678,8 @@ impl VaultTransfer {
     /// nhận `presenter_session_binding` của presenter sẽ trình
     /// promote cùng transaction (composite tự enforce actor
     /// máy đích + binding suy scope đích ở bundle; actor
-    /// `None` chỉ còn ở singles nội bộ domain này, không được
+    /// `None` chỉ còn ở singles private/`pub(crate)` nội bộ
+    /// domain này, không được
     /// composite chấp nhận, không có đường scheduler
     /// sessionless cho effectuate theo thiết kế, cấm dummy
     /// UUID/`Option` bypass, scheduler chỉ
@@ -3733,7 +3762,11 @@ impl VaultTransfer {
         })
     }
 
-    /// Hoàn tất sau promote `PromotePending -> Completed`: chỉ
+    /// Hoàn tất sau promote `PromotePending -> Completed`, nội
+    /// bộ module này (fn private, chỉ composite
+    /// [`VaultTransfer::effectuate_promote_complete`] gọi; actor
+    /// `None` chỉ còn ở singles private/`pub(crate)` nội bộ
+    /// domain, composite tự enforce actor đúng máy đích): chỉ
     /// khi đã effectuated (token đã mint/tiêu hao ở promote cùng
     /// giao dịch), ảnh chụp con trỏ đã là máy đích, đích là máy
     /// chính tin cậy, nguồn phụ/thu hồi. Relay realtime vào
@@ -3744,7 +3777,7 @@ impl VaultTransfer {
     /// # Errors
     ///
     /// Như [`VaultTransfer::begin_transfer`].
-    pub fn complete_promotion(
+    fn complete_promotion(
         &mut self,
         operation_id: VaultTransferOperationId,
         snapshot: &VaultTransferSnapshot,
@@ -3839,9 +3872,11 @@ impl VaultTransfer {
     /// Residual tường minh: đây là least-privilege/API
     /// discipline, không phải ranh giới chống code độc — caller
     /// domain-direct có sẵn aggregate + ảnh chụp tự khai +
-    /// binding tự khai vẫn gọi composite này promote được, và
-    /// `complete_promotion` đơn vẫn `pub` domain-direct (kèm
-    /// endpoint complete `#[cfg(test)]` ở tầng app);
+    /// binding tự khai vẫn gọi composite này promote được
+    /// (`complete_promotion` đơn là fn private chỉ composite
+    /// này gọi, không còn đường domain-direct/endpoint đơn;
+    /// actor `None` chỉ còn ở singles private/`pub(crate)`
+    /// nội bộ domain, composite enforce actor máy đích);
     /// `rehydrate`/`from_storage`/constructor khẳng định
     /// `from_server_verification` vẫn `pub` như trước. Fake/
     /// in-memory ở tầng app; composite G1 thật (transaction
@@ -6992,6 +7027,10 @@ mod tests {
         assert_eq!(error, EffectuatePromoteCompleteError::SnapshotMismatch);
         assert_eq!(transfer.phase(), VaultTransferPhase::PromotePending);
         assert_eq!((transfer.generation(), registry.generation()), generations);
+        // Composite reject không heal/không phá: complete nội
+        // bộ module (fn private) sau đó vẫn đưa tới Completed.
+        complete_ok(&mut transfer, &f, 166);
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
     }
 
     fn clone_record(record: &VaultTransferRecord) -> VaultTransferRecord {

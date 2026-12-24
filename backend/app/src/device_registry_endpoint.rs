@@ -104,7 +104,8 @@
 //!   composite, token tiêu hao nội bộ composite, cấm
 //!   re-mint/giữ token qua request/phiên; actor `None`/
 //!   presenter nguồn không được composite chấp nhận, chỉ còn
-//!   ở singles nội bộ domain, residual ở mục giới hạn).
+//!   ở singles private/`pub(crate)` nội bộ domain, residual
+//!   ở mục giới hạn).
 //!   Không có đường scheduler sessionless
 //!   cho effectuate theo thiết kế, cấm dummy UUID/`Option`
 //!   bypass; scheduler chỉ observe/expire/fail/invalidate/
@@ -299,12 +300,13 @@
 //!   đường token duy nhất trong crate presenter máy đích.
 //!   Residual tường minh: kiểu token/`PromoteReady` vẫn pub
 //!   nameable, chỉ không construct/obtain được ngoài domain;
-//!   `complete_promotion` domain pub domain-direct + complete
-//!   đơn endpoint chuyển két `#[cfg(test)]`; composite domain
-//!   pub — caller có aggregate + snapshot tự khai + binding
-//!   tự khai vẫn promote được (least-privilege/API discipline,
-//!   không phải ranh giới chống code độc;
-//!   `rehydrate`/`from_storage`/assertion constructor pub).
+//!   composite domain pub — caller có aggregate + snapshot/
+//!   binding tự khai vẫn promote được (least-privilege/API
+//!   discipline, không phải ranh giới chống code độc;
+//!   `rehydrate`/`from_storage`/assertion constructor pub;
+//!   `complete_promotion` private chỉ composite gọi, actor
+//!   `None` chỉ còn ở singles private/`pub(crate)` nội bộ
+//!   domain, composite enforce actor máy đích).
 //!   Fake/in-memory chưa HTTP/auth thật, composite G1 thật
 //!   chưa có. Docs-sync README/plan cho thu hẹp này để phần
 //!   sau (residual ghi tường minh ở đây, không tuyên bố đã

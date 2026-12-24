@@ -41,15 +41,20 @@
 //! (chín thao tác đơn pub + một composite presenter người
 //! dùng: khởi tạo/thử lại/begin/progress (một op, trục
 //! gửi)/lưu tạm máy nguồn, begin-receipt/progress (trục
-//! nhận)/confirm/initiate promote máy đích (effectuate đơn đã
-//! xóa khỏi endpoint, complete đơn `#[cfg(test)]` residual), cancel presenter bất kỳ vai domain cho phép, và
+//! nhận)/confirm/initiate promote máy đích (effectuate/
+//! complete đơn không tồn tại ở endpoint, domain complete
+//! private chỉ composite gọi), cancel presenter bất kỳ vai
+//! domain cho phép, và
 //! composite effectuate → promote → complete một lần gọi
 //! presenter máy đích staged + bundle prepare composite giữ
 //! lock, một commit point infallible, token nội bộ composite
 //! domain không escape/qua request (đường token duy nhất
-//! trong crate; residual `complete_promotion` domain pub,
-//! composite domain pub snapshot/binding tự khai
-//! least-privilege, docs-sync README/plan để phần sau),
+//! trong crate; residual composite domain pub snapshot/
+//! binding tự khai least-privilege, `rehydrate`/
+//! `from_storage`/assertion pub, token nameable, actor
+//! `None` chỉ singles private/`pub(crate)` nội bộ domain,
+//! composite enforce máy đích, docs-sync README/plan để
+//! phần sau),
 //! exact-retry
 //! không ack/partial không heal, presenter nguồn/actor
 //! `None`/sessionless BLOCK chờ quyết định riêng; phiên sống

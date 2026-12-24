@@ -4,10 +4,10 @@
 //! effectuate → promote → complete một lần gọi presenter máy
 //! đích (ba thao tác mang grant nhạy cảm, xác nhận nhận két,
 //! lưu tạm relay, begin/progress/begin-receipt/cancel là chín
-//! thao tác đơn pub; effectuate đơn đã xóa khỏi endpoint này
-//! và thu hẹp `pub(crate)` trong domain — chỉ còn sống nội bộ
-//! composite domain, complete đơn còn `#[cfg(test)]`
-//! residual), một `public_code` generic duy nhất.
+//! thao tác đơn pub; effectuate/complete đơn không tồn tại ở
+//! endpoint này — domain effectuate `pub(crate)`, complete
+//! private, cả hai chỉ sống nội bộ composite domain), một
+//! `public_code` generic duy nhất.
 //!
 //! # Hợp đồng
 //!
@@ -15,9 +15,9 @@
 //!   (sổ phiên fake + sổ thiết bị) và trần tuổi scope do cấu hình
 //!   server gắn lúc dựng (constructor tường minh, không
 //!   `Default`, không hằng bịa). Chín thao tác đơn pub +
-//!   một composite (effectuate đơn không tồn tại ở endpoint
-//!   này; complete đơn `#[cfg(test)]` residual, không phải
-//!   đường wiring): `create_transfer`, `retry_create_transfer`,
+//!   một composite (effectuate/complete đơn không tồn tại ở
+//!   endpoint này, không phải đường wiring): `create_transfer`,
+//!   `retry_create_transfer`,
 //!   `begin_transfer`, `report_progress`, `mark_stored`,
 //!   `begin_receipt`, `confirm_receipt`, `initiate_promotion`,
 //!   `cancel`, và composite `effectuate_promote_complete`
@@ -47,8 +47,9 @@
 //!   scope; (3) presenter đúng vai — khởi tạo/thử lại khởi tạo/
 //!   begin/lưu tạm relay là máy nguồn (nguồn trong khẳng định
 //!   ghép cặp khi khởi tạo, nguồn của aggregate còn lại),
-//!   begin-receipt/confirm/initiate/effectuate/complete promote
-//!   là máy đích của aggregate, progress theo trục pha
+//!   begin-receipt/confirm/initiate promote và composite
+//!   effectuate → promote → complete là máy đích của
+//!   aggregate, progress theo trục pha
 //!   (`Transferring` nguồn, `Receiving` đích, pha khác generic),
 //!   cancel là chính thiết bị của scope (domain quyết vai/
 //!   trust/pha); (4) trong cùng
@@ -173,11 +174,15 @@
 //! ```
 //!
 //! Tripwire composite-only: hai `compile_fail` dưới gọi đúng
-//! chữ ký 5 tham số của effectuate/complete đơn — đỏ vì
-//! effectuate đơn không tồn tại ở endpoint này (domain
-//! `effectuate_promotion` cũng `pub(crate)`) và complete đơn
-//! là `#[cfg(test)]` residual, không tồn tại ở bề mặt
-//! production. Các tripwire raw-binding/`Option` ở trên nay
+//! chữ ký 5 tham số của effectuate/complete đơn — đỏ vì cả
+//! hai method đơn đã bị xóa, không tồn tại ở endpoint này
+//! (domain `effectuate_promotion` `pub(crate)`,
+//! `complete_promotion` private chỉ composite nội bộ module
+//! domain gọi). Tripwire hẹp, trung thực: chỉ pin tên +
+//! arity 5 của inherent method trên endpoint này, không chặn
+//! rename/tên khác, arity khác, free function, trait
+//! method/impl, receiver khác hay wrapper ở nơi khác. Các
+//! tripwire raw-binding/`Option` ở trên nay
 //! cũng fail vì method không tồn tại, chỉ còn vai trò gác
 //! tái-expose dạng nguy hiểm, không chứng minh
 //! binding-suy-từ-scope. Compile-fail từ crate ngoài domain
@@ -323,8 +328,8 @@
 //!   thật kiểm bản ghi phiên + trình diện trong cùng giao dịch
 //!   PostgreSQL với CAS aggregate.
 //! - Chín thao tác đơn pub + một composite presenter người
-//!   dùng được expose; effectuate đơn đã xóa khỏi endpoint
-//!   này, complete đơn `#[cfg(test)]` residual (ba thao tác
+//!   dùng được expose; effectuate/complete đơn không tồn tại
+//!   ở endpoint này (ba thao tác
 //!   mang grant + confirm + lưu tạm relay + begin/progress/
 //!   begin-receipt/cancel không bằng chứng, hàng rào là phiên
 //!   sống + presenter đúng vai; progress presenter theo trục
@@ -334,8 +339,8 @@
 //!   domain đó, cấm giữ qua request/phiên khác, exact-retry
 //!   không token/ack, presenter máy nguồn/actor `None` không
 //!   được composite chấp nhận; actor `None` kèm binding
-//!   nguồn chỉ còn ở singles nội bộ domain, không phải đường
-//!   endpoint/composite này). Các
+//!   nguồn chỉ còn ở singles private/`pub(crate)` nội bộ
+//!   domain, không phải đường endpoint/composite này). Các
 //!   thao tác hệ thống của aggregate (fail/invalidate/observe/
 //!   cleanup) cố ý chưa có endpoint phiên người dùng; khẳng
 //!   định lưu tạm relay đã bind phiên nguồn và endpoint này
@@ -385,14 +390,15 @@
 //!   bundle promote/prepare `pub(crate)` chỉ còn hai đường đó
 //!   presenter máy đích. Residual tường minh: kiểu token/
 //!   `PromoteReady` vẫn pub nameable, chỉ không construct/
-//!   obtain được ngoài domain; `complete_promotion` domain
-//!   vẫn pub domain-direct + complete đơn endpoint
-//!   `#[cfg(test)]`; composite domain pub — caller có
-//!   aggregate + snapshot tự khai + binding tự khai vẫn
+//!   obtain được ngoài domain; composite domain pub — caller
+//!   có aggregate + snapshot tự khai + binding tự khai vẫn
 //!   promote được qua đường đó (least-privilege/API
 //!   discipline, không phải ranh giới chống code độc;
 //!   `rehydrate`/`from_storage`/assertion constructor vẫn
-//!   pub); fake/in-memory chưa HTTP/auth thật. Effects
+//!   pub; `complete_promotion` private chỉ composite gọi,
+//!   actor `None` chỉ còn ở singles private/`pub(crate)` nội
+//!   bộ domain, composite enforce actor máy đích);
+//!   fake/in-memory chưa HTTP/auth thật. Effects
 //!   thực thi đúng một lần, persistence hai aggregate và mint
 //!   scope là kỷ luật call-site; effects trích trước swap
 //!   nên không còn điểm panic tường minh giữa hai gán ở
@@ -552,8 +558,7 @@ impl<'a> VaultTransferEndpoint<'a> {
 
     /// Khung chung của các thao tác trên aggregate đã tồn tại
     /// (thử lại khởi tạo/begin/progress/lưu tạm relay/
-    /// begin-receipt/xác nhận nhận/initiate/cancel pub +
-    /// complete `#[cfg(test)]` residual):
+    /// begin-receipt/xác nhận nhận/initiate/cancel pub):
     /// cổng presenter, aggregate đúng tài khoản của scope, rồi
     /// chạy thao tác domain trong critical section phiên sống
     /// với binding kỳ vọng suy từ scope. Thứ tự cố định một chỗ
@@ -897,49 +902,6 @@ impl<'a> VaultTransferEndpoint<'a> {
         )
     }
 
-    /// Hoàn tất promote bởi máy đích trình diện: phiên còn
-    /// sống trong critical section, aggregate đúng tài khoản
-    /// của scope. Endpoint phiên người dùng này chỉ nhận
-    /// presenter máy đích, không có đường actor `None`/dummy
-    /// session; actor `None` của domain `complete_promotion`
-    /// pub là residual domain-direct, và không có đường
-    /// scheduler sessionless cho effectuate/complete theo
-    /// thiết kế —
-    /// scheduler chỉ observe/expire/fail/invalidate/cleanup.
-    ///
-    /// Test-only fixture (`#[cfg(test)]`): không phải đường
-    /// wiring production — hoàn tất chỉ qua composite
-    /// [`Self::effectuate_promote_complete`].
-    ///
-    /// # Errors
-    /// [`VaultTransferEndpointError`] generic duy nhất.
-    #[cfg(test)]
-    pub(crate) fn complete_promotion(
-        &self,
-        scope: &AuthenticatedScope,
-        transfer: &mut VaultTransfer,
-        operation_id: VaultTransferOperationId,
-        server_snapshot: &VaultTransferSnapshot,
-        server_now: UnixSeconds,
-    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
-        let presenter = transfer.destination_device_id();
-        self.run_on_transfer(
-            scope,
-            transfer,
-            server_snapshot,
-            presenter,
-            server_now,
-            move |transfer, _expected| {
-                transfer.complete_promotion(
-                    operation_id,
-                    server_snapshot,
-                    VaultTransferPolicy::cto(),
-                    server_now,
-                )
-            },
-        )
-    }
-
     /// Stage một bản sao identity của aggregate cho đúng một
     /// lần gọi composite: `to_record` + `rehydrate` với hàng
     /// rào kỳ vọng suy từ chính getter của aggregate. Chỉ
@@ -982,14 +944,15 @@ impl<'a> VaultTransferEndpoint<'a> {
     /// lần gọi**, presenter máy đích, staged-transfer + một
     /// lần gọi bundle prepare composite giữ lock, một commit
     /// point infallible: đường token duy nhất ở bề mặt
-    /// endpoint này và trong crate app (effectuate đơn không
-    /// tồn tại ở endpoint, domain `effectuate_promotion`
-    /// `pub(crate)` chỉ sống nội bộ composite domain, complete
-    /// đơn `#[cfg(test)]` residual, `promote_primary` endpoint
-    /// sổ thiết bị + bundle promote/prepare chỉ nhận khôi
-    /// phục sao lưu/exact-retry presenter máy đích nên token
-    /// không construct/obtain/nộp được ngoài domain; residual
-    /// domain-direct composite pub + `complete_promotion` pub,
+    /// endpoint này và trong crate app (effectuate/complete
+    /// đơn không tồn tại ở endpoint, domain
+    /// `effectuate_promotion` `pub(crate)` và
+    /// `complete_promotion` private chỉ sống nội bộ composite
+    /// domain, `promote_primary` endpoint sổ thiết bị +
+    /// bundle promote/prepare chỉ nhận khôi phục sao lưu/
+    /// exact-retry presenter máy đích nên token không
+    /// construct/obtain/nộp được ngoài domain; residual
+    /// domain-direct composite pub snapshot/binding tự khai,
     /// doc module). Chữ ký không tham số `AccountId`/
     /// destination/binding/token/evidence/policy/
     /// complete-snapshot/actor: tài khoản + presenter đích suy
@@ -2988,13 +2951,13 @@ mod tests {
     }
 
     #[test]
-    fn remaining_presenter_ops_happy_begin_progress_receipt_cancel_complete() {
+    fn remaining_presenter_ops_happy_begin_progress_receipt_cancel() {
         let (store, f) = setup();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
 
         // Begin/progress: presenter sai vai generic, đúng vai
         // nguồn qua endpoint, exact-retry begin ack.
-        let (mut transfer, transfer_id, _operation, vault_snapshot) =
+        let (mut transfer, _transfer_id, _operation, _vault_snapshot) =
             create_via_endpoint(&endpoint, &f);
         let begin_operation = VaultTransferOperationId::new();
         assert_generic(
@@ -3056,87 +3019,6 @@ mod tests {
                 at(0),
             )
             .unwrap();
-
-        // Confirm + initiate qua endpoint, effectuate domain
-        // trực tiếp (setup hệ thống), complete qua endpoint
-        // bởi máy đích sau cửa sổ hủy 24 giờ; nguồn trình
-        // complete generic trước đó.
-        let confirm_operation = VaultTransferOperationId::new();
-        endpoint
-            .confirm_receipt(
-                &destination_scope(&f),
-                &mut transfer,
-                confirm_operation,
-                receipt(
-                    &f,
-                    transfer_id,
-                    confirm_operation,
-                    vault_snapshot,
-                    Some(f.destination_session),
-                ),
-                &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
-                at(0),
-            )
-            .unwrap();
-        let initiate_operation = VaultTransferOperationId::new();
-        endpoint
-            .initiate_promotion(
-                &destination_scope(&f),
-                &mut transfer,
-                initiate_operation,
-                grant(
-                    &f,
-                    f.secondary,
-                    SensitiveAction::PromoteVaultTransfer {
-                        destination_device: f.secondary,
-                    },
-                    initiate_operation,
-                    Some(f.destination_session),
-                ),
-                &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
-                at(0),
-            )
-            .unwrap();
-        let later = 24 * 60 * 60;
-        // Trạng thái đã effectuate dựng qua record fixture
-        // from_storage + rehydrate (effectuate đơn không còn
-        // đường app/domain-direct; complete đơn cfg(test) vẫn
-        // giữ cho test này).
-        transfer = effectuated_transfer(&transfer, VaultTransferOperationId::new(), later);
-        let complete_snapshot = VaultTransferSnapshot::new(
-            f.account,
-            AccountState::Active,
-            AccountRestriction::None,
-            f.secondary,
-            DeviceTrustState::TrustedSecondary,
-            DeviceTrustState::TrustedPrimary,
-            Some(f.secondary),
-            DeviceTrustState::TrustedPrimary,
-            OtherActiveVaultTransfer::ThisTransfer,
-        );
-        assert_generic(
-            endpoint
-                .complete_promotion(
-                    &scope(&f, f.primary, f.source_session, later),
-                    &mut transfer,
-                    VaultTransferOperationId::new(),
-                    &snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
-                    at(later),
-                )
-                .unwrap_err(),
-            &f,
-        );
-        let outcome = endpoint
-            .complete_promotion(
-                &scope(&f, f.secondary, f.destination_session, later),
-                &mut transfer,
-                VaultTransferOperationId::new(),
-                &complete_snapshot,
-                at(later),
-            )
-            .unwrap();
-        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
-        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
 
         // Begin-receipt/progress trục nhận/cancel trên đường
         // store-and-forward: nguồn begin-receipt generic, đích
@@ -5433,9 +5315,10 @@ mod tests {
         // transfer này đưa registry primary = đích gen 4) +
         // transfer partial đã effectuate chưa complete dựng lại
         // qua record fixture. Composite generic cả với snapshot
-        // cũ lẫn snapshot trung thực primary mới; complete đơn
-        // cfg(test) sau đó vẫn chạy (composite không heal,
-        // không phá).
+        // cũ lẫn snapshot trung thực primary mới; composite
+        // generic không heal, không đổi (assert_unchanged dưới;
+        // complete nội bộ sau reject chứng ở domain test
+        // composite_domain_partial_promoted_no_heal).
         let (store, f) = setup();
         enroll_secondary(&store, &f);
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
@@ -5507,15 +5390,5 @@ mod tests {
             &f,
         );
         assert_unchanged(&store, &f, &transfer, &before, effective);
-        endpoint
-            .complete_promotion(
-                &scope(&f, f.secondary, f.destination_session, effective),
-                &mut transfer,
-                VaultTransferOperationId::new(),
-                &honest_snapshot,
-                at(effective),
-            )
-            .unwrap();
-        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
     }
 }

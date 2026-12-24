@@ -17,9 +17,11 @@
 //! [`crate::vault_transfer_endpoint::VaultTransferEndpoint`],
 //! domain `effectuate_promotion` `pub(crate)`, token mint bind
 //! exact phiên presenter máy đích và chỉ tiêu hao nội bộ
-//! composite, không escape; residual `complete_promotion`
-//! domain pub + complete đơn endpoint `#[cfg(test)]`), không
-//! có đường
+//! composite, không escape; `complete_promotion` private
+//! chỉ composite gọi, actor `None` chỉ còn ở singles
+//! private/`pub(crate)` nội bộ domain, composite enforce
+//! actor máy đích; residual composite domain pub snapshot/
+//! binding tự khai), không có đường
 //! scheduler sessionless cho effectuate — scheduler chỉ
 //! observe/expire/fail/invalidate/cleanup ở đây.
 //!

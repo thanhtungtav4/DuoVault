@@ -488,10 +488,13 @@
 //!   trong lock và abort không đốt ba id, G1 thật phải giữ
 //!   effectuate -> promote -> complete cùng transaction và
 //!   promote/complete reject thì rollback effectuate, cấm
-//!   re-mint token qua request; residual `complete_promotion`
-//!   domain pub + complete đơn endpoint `#[cfg(test)]`,
-//!   composite domain pub với snapshot/binding tự khai là
-//!   least-privilege không phải ranh giới chống code độc,
+//!   re-mint token qua request; residual composite domain
+//!   pub với snapshot/binding tự khai là least-privilege
+//!   không phải ranh giới chống code độc
+//!   (`complete_promotion` private chỉ composite gọi, actor
+//!   `None` chỉ còn ở singles private/`pub(crate)` nội bộ
+//!   domain, composite enforce actor máy đích;
+//!   `rehydrate`/`from_storage`/assertion constructor pub),
 //!   fake/in-memory composite G1 thật chưa có, docs-sync
 //!   README/plan để phần sau. Effectuate
 //!   presenter-transaction-only máy đích theo thiết kế, không

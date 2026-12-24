@@ -1020,11 +1020,15 @@
 //!   (effectuate presenter-transaction-only máy đích nội bộ
 //!   composite, scheduler chỉ
 //!   observe/expire/fail/invalidate/cleanup, cấm dummy
-//!   UUID/`Option` bypass). Residual: `complete_promotion`
-//!   pub domain-direct + complete đơn endpoint `#[cfg(test)]`,
-//!   composite domain pub với snapshot/binding tự khai là
-//!   least-privilege không phải ranh giới chống code độc,
-//!   fake/in-memory composite G1 thật chưa có, docs-sync
+//!   UUID/`Option` bypass). Residual: composite domain pub
+//!   với snapshot/binding tự khai là least-privilege không
+//!   phải ranh giới chống code độc (`complete_promotion`
+//!   private chỉ composite gọi, actor `None` chỉ còn ở
+//!   singles private/`pub(crate)` nội bộ domain, composite
+//!   enforce actor máy đích; `rehydrate`/`from_storage`/
+//!   assertion constructor pub, kiểu token pub nameable chỉ
+//!   không construct/obtain ngoài domain), fake/in-memory
+//!   composite G1 thật chưa có, docs-sync
 //!   README/plan để phần sau. Grant
 //!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
 //!   (`create`/`retry_create` exact phiên nguồn cho cả grant lẫn
@@ -1041,7 +1045,10 @@
 //!   sống/presenter đúng vai cho chín thao tác đơn pub +
 //!   một composite presenter người dùng (ba grant + confirm +
 //!   lưu tạm relay + begin/
-//!   progress/begin-receipt/cancel, effectuate đơn đã xóa khỏi endpoint, complete đơn `#[cfg(test)]` residual, composite đường token duy nhất trong crate; aggregate caller
+//!   progress/begin-receipt/cancel, effectuate/complete đơn
+//!   không tồn tại ở endpoint, domain complete private chỉ
+//!   composite gọi, composite đường token duy nhất trong
+//!   crate; aggregate caller
 //!   giữ, thao tác hệ thống còn lại chưa endpoint phiên người dùng; điều kiện wiring G1: khẳng định
 //!   lưu tạm re-mint được từ xác minh relay tươi trong phiên
 //!   retry), khẳng định dọn relay cố ý không bind phiên người
