@@ -103,7 +103,12 @@
 //!   `account_operation_ledger_generation`,
 //!   `lookup_account_operation`, `record_account_operation`,
 //!   `insert_space_slot`, `consume_invite`. Ngoại lệ không kiểm
-//!   presenter: genesis tài khoản (bullet dưới),
+//!   presenter: genesis tài khoản (production `pub(crate)`
+//!   `prepare_account_operation_ledger_genesis` +
+//!   `PreparedLedgerGenesis::commit` không nhận scope;
+//!   `#[cfg(test)] pub(crate)`
+//!   `insert_account_operation_ledger_genesis` nhận
+//!   `&AuthenticatedScope` chỉ lấy `account_id`; bullet dưới),
 //!   `lookup_genesis_exact_retry` (probe retry chưa login, doc
 //!   hàm) và register/revoke phiên (quản trị sổ phiên, không
 //!   trình scope). Bất biến: tài khoản tồn tại trong kho dev
