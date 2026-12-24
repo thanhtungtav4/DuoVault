@@ -424,12 +424,13 @@ impl<'a> DeviceRegistryEndpoint<'a> {
         }
     }
 
-    /// Policy nội bộ: trần cửa sổ khẳng định CTO, không nhận từ
-    /// caller. Nguồn duy nhất trong crate: composite chuyển két
-    /// ([`crate::vault_transfer_endpoint`]) dùng chung qua
-    /// `pub(crate)`, cấm chép hằng
-    /// [`AUTH_ASSERTION_WINDOW_SECS`] ở chỗ thứ hai.
-    pub(crate) const fn policy() -> DeviceRegistryPolicy {
+    /// Policy nội bộ endpoint này: trần cửa sổ khẳng định CTO,
+    /// không nhận từ caller. Composite domain chuyển két không
+    /// gọi qua đây — nó hardcode `DeviceRegistryPolicy::cto()`
+    /// nội bộ domain, cùng nguồn
+    /// [`AUTH_ASSERTION_WINDOW_SECS`] qua `cto_policy`, nên hai
+    /// đường không drift giá trị dù không dùng chung hàm này.
+    const fn policy() -> DeviceRegistryPolicy {
         DeviceRegistryPolicy {
             max_assertion_window_secs: AUTH_ASSERTION_WINDOW_SECS,
         }

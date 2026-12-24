@@ -3845,7 +3845,16 @@ impl VaultTransfer {
     /// `rehydrate`/`from_storage`/constructor khẳng định
     /// `from_server_verification` vẫn `pub` như trước. Fake/
     /// in-memory ở tầng app; composite G1 thật (transaction
-    /// PostgreSQL) chưa có.
+    /// PostgreSQL) chưa có. Residual LOW còn lại: ba operation
+    /// id chỉ kiểm pairwise khác nhau trong chính composite
+    /// này, chưa kiểm reuse so với lịch sử thao tác hay chéo họ
+    /// định danh ngoài ba id đó (khử trùng lặp vĩnh viễn vẫn là
+    /// nghĩa vụ tầng gọi/sổ); các trục policy đã lưu trong
+    /// aggregate (TTL/cửa sổ đã áp lúc tạo) không được
+    /// revalidate theo CTO tại composite — policy CTO cố định
+    /// chỉ governing thao tác của composite, nên aggregate dựng
+    /// domain-direct bằng policy khác trộn vào đường endpoint
+    /// (create qua endpoint dùng CTO) vẫn giữ trục đã lưu đó.
     ///
     /// # Errors
     ///
@@ -6948,11 +6957,10 @@ mod tests {
             166,
         )
         .unwrap_err();
-        assert!(matches!(
-            error,
-            EffectuatePromoteCompleteError::SnapshotMismatch
-                | EffectuatePromoteCompleteError::Effectuate(_)
-        ));
+        // Exact: registry staged đã sang máy đích sau promote,
+        // ảnh chụp trình lại primary = máy nguồn nên composite
+        // chối SnapshotMismatch ở pre-check, trước effectuate.
+        assert_eq!(error, EffectuatePromoteCompleteError::SnapshotMismatch);
     }
 
     #[test]

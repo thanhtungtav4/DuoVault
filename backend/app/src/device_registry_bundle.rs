@@ -2893,6 +2893,16 @@ impl DeviceRegistryBundleStore {
     /// completed staged transfer + effects ba pha; commit
     /// infallible ở prepared, drop là abort sạch.
     ///
+    /// Residual LOW: ba operation id chỉ pairwise khác nhau
+    /// trong composite (bundle chỉ kiểm reuse A-B-A/burned cho
+    /// promote id), chưa kiểm reuse của effectuate/complete id
+    /// so với lịch sử hay chéo họ định danh ngoài ba id đó; trục
+    /// policy đã lưu trong staged transfer không revalidate
+    /// theo CTO ở đây — create qua endpoint dùng CTO, nhưng
+    /// aggregate dựng domain-direct bằng policy khác trộn vào
+    /// vẫn giữ trục đã lưu (composite chỉ áp CTO cho thao tác
+    /// của chính nó).
+    ///
     /// # Errors
     /// Như [`Self::promote_primary`], cộng `Composite(..)` khi
     /// composite domain từ chối.

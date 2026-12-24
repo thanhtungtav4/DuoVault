@@ -2052,12 +2052,16 @@ impl EnrollmentEvidence {
 /// clone hay transplant token sang tài khoản/cặp máy/ảnh chụp/
 /// phiên khác được. Token bind exact
 /// [`GrantSessionBinding`] của presenter sẽ trình promote cùng
-/// transaction (không `Option`, không getter trích xuất; chỉ
-/// [`VaultTransferCompletion::is_bound_to_session`] đối chiếu
-/// exact cho endpoint/store enforce, aggregate sổ thiết bị không
-/// enforce trục phiên). Grant §4.4 `TransferVault` đã tiêu thụ
-/// lúc khởi tạo chuyển két; token mang phương thức xác thực lại
-/// của grant đó cho fingerprint promote (binding phiên không vào
+/// transaction (không `Option`, không getter trích xuất;
+/// [`VaultTransferCompletion::is_bound_to_session`] chỉ đối
+/// chiếu exact, hiện không caller ngoài domain — endpoint/store
+/// không còn nhận token nên không enforce trục này, aggregate
+/// sổ thiết bị cũng không; binding thực chất do composite nhận
+/// từ scope đích ở tầng bundle rồi mint + tiêu hao token trong
+/// cùng một lần gọi, không có bước đối chiếu độc lập). Grant
+/// §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển két;
+/// token mang phương thức xác thực lại của grant đó cho
+/// fingerprint promote (binding phiên không vào
 /// fingerprint/bản ghi/rehydrate/CSDL). Token tiêu hao theo giá
 /// trị khi trình cho promote, kể cả khi bị từ chối, và chỉ dùng
 /// trong giao dịch effectuate -> promote -> complete đã mint nó;
@@ -2103,12 +2107,13 @@ impl VaultTransferCompletion {
         }
     }
 
-    /// Token có bind exact phiên presenter sẽ trình promote hay
-    /// không: endpoint/store sổ thiết bị đối chiếu với phiên của
-    /// scope trình diện, lệch là từ chối fail-closed trước mọi
-    /// ghi nhận định danh. Chỉ đối chiếu, không trích xuất binding
-    /// (chống transplant sang token/bằng chứng khác); aggregate
-    /// sổ thiết bị không enforce trục phiên này.
+    /// Token có bind exact phiên presenter đã mint nó hay không.
+    /// Chỉ đối chiếu, không trích xuất binding (chống transplant
+    /// sang token/bằng chứng khác). Hiện không caller ngoài
+    /// domain (chỉ test nội bộ domain): endpoint/store không còn
+    /// nhận token và aggregate sổ thiết bị không enforce trục
+    /// phiên này — xem doc kiểu token về mức enforce thực tế qua
+    /// composite mint + tiêu hao cùng một lần gọi.
     #[must_use]
     pub fn is_bound_to_session(&self, expected: GrantSessionBinding) -> bool {
         self.session_binding == expected
