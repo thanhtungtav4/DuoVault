@@ -1,7 +1,8 @@
 //! Kho dev trong bộ nhớ cho đúng hai loại slot domain: sổ khử trùng lặp
 //! thao tác cấp tài khoản ([`AccountOperationLedger`]) và bundle space
 //! (vòng đời + membership + cấu hình + ô lời mời
-//! [`SpaceInviteSlot`] + mốc tham gia cấu hình, một fence chung).
+//! [`SpaceInviteSlot`] + mốc tham gia cấu hình + journal hiệu ứng
+//! tham gia fake app-owned, một fence chung).
 //!
 //! # Giới hạn (đọc trước khi dùng)
 //!
@@ -48,8 +49,21 @@
 //!   kèm khẳng định cấp khóa tươi, cổng tươi + claim khớp trước
 //!   đúng một lần gọi kho composite, eligibility suy trong khóa,
 //!   kết cục hard-code `Accepted` bởi chủ kèm membership/vòng
-//!   đời/mốc cấu hình/sổ ứng viên cùng critical section, mọi
-//!   lỗi kể cả chạm trần ứng viên gộp một `invite.invalid`);
+//!   đời/mốc cấu hình/journal hiệu ứng tham gia fake (đúng bốn
+//!   bản ghi mỗi lần `Joined`, đúng thứ tự hiệu ứng vòng đời,
+//!   chỉ ghi trong kho fake: **không** append `SpaceAuditLog`
+//!   domain, **không** enqueue/dispatch notification, không hủy
+//!   lời mời hiện tại, không trả hiệu ứng ra caller)/sổ ứng viên
+//!   cùng critical section, mọi lỗi kể cả chạm trần ứng viên và
+//!   đầy journal gộp một `invite.invalid`); residual tường minh
+//!   của journal fake: audit domain thật chưa nối (aggregate
+//!   audit genesis nằm ở remainder trả caller, drop remainder
+//!   là mất vĩnh viễn và lần join không append vào aggregate
+//!   đó), notification enqueue/dispatch + resolve người nhận
+//!   thật chưa nối, persistence/outbox chưa có (journal mất khi
+//!   restart như mọi dữ liệu kho), trần 64 bản ghi là trần fake
+//!   fail-closed generic (đầy là abort nguyên trạng, không mã
+//!   lỗi riêng), **BLOCK HTTP** vẫn nguyên;
 //!   genesis space qua facade fake
 //!   [`crate::space_creation_endpoint`] bind `plan_space_creation`
 //!   trong một critical section (seed insert chỉ `cfg(test)`,
@@ -229,11 +243,14 @@
 //! record-based (lấy bản ghi ra (`take`) → dựng lại aggregate bằng
 //! `rehydrate` → gọi domain → ghi lại `to_record`), còn slot space giữ
 //! trực tiếp bundle bốn aggregate (vòng đời/membership/cấu hình/ô lời
-//! mời) + mốc tham gia cấu hình (take bundle ra → đối chiếu bất biến
+//! mời) + mốc tham gia cấu hình + journal hiệu ứng tham gia fake
+//! (take bundle ra → đối chiếu bất biến
 //! chéo: bốn aggregate cùng `space_id` bằng khóa slot, chủ
 //! vòng đời/cấu hình/lời mời bằng `owner_id` giữ tách trong slot,
 //! thành viên vòng đời bằng thành viên hiện tại membership, mốc tham
-//! gia cấu hình bằng `joined_at` hiện tại — lệch là poison slot → gọi
+//! gia cấu hình bằng `joined_at` hiện tại, journal gồm các nhóm bốn
+//! bản ghi trọn vẹn đúng thứ tự/đích trong trần 64 — lệch là poison
+//! slot → gọi
 //! domain trên `invite_slot` của bundle với năm thao tác cũ, hoặc
 //! composite trên cả bundle + sổ ứng viên với `complete_join_bound`
 //! → đặt bundle trở lại, kể cả khi domain lỗi, trước khi xét kết
@@ -322,16 +339,21 @@
 //! Pending`/`Consumed Accepted` exact, alias không trùng thành
 //! viên hiện tại/last-departure mọi bundle trừ exact-retry này,
 //! `lifecycle_operation_id` không trùng thao tác cuối vòng đời,
+//! journal còn chỗ cho nhóm bốn bản ghi trong trần fake 64,
 //! deadline cấu hình tại mốc join) → eligibility suy trong
 //! khóa đếm bundle ứng viên đang là thành viên hiện tại theo
 //! trần free (bundle poison/`Active(None)` khác chặn join mới
 //! fail-closed vì không kiểm chứng được; exact-retry vẫn ack)
 //! → membership domain → kiểm bốn hiệu ứng đúng thứ tự/trục →
 //! ghi `Accepted` bởi chủ → vòng đời quan sát tham gia (hiệu
-//! ứng audit/notify/hủy lời mời kiểm đúng hình/thứ tự, không
-//! thực thi ở fake, không trả ra) → hàng rào epoch nguyên/
-//! `policy_version` +1/thành viên bằng ứng viên → mốc tham gia
-//! cấu hình → mint khẳng định ghi sổ ứng viên chỉ tại điểm này
+//! ứng audit/notify/hủy lời mời kiểm đúng hình/thứ tự) → hàng
+//! rào epoch nguyên/`policy_version` +1/thành viên bằng ứng
+//! viên → ghi đúng bốn bản ghi journal fake trong kho theo thứ
+//! tự hiệu ứng, đích chủ/ứng viên đã resolve (không append
+//! audit domain, không enqueue/dispatch notification, không
+//! hủy lời mời hiện tại `Consumed Accepted`, không trả hiệu
+//! ứng ra) + mốc tham gia cấu hình → bất biến cuối → mint
+//! khẳng định ghi sổ ứng viên chỉ tại điểm này
 //! kèm record `Applied` → fence space +1, fence sổ +1, restore
 //! cả hai. Lệch pre-validate/domain là abort restore nguyên
 //! trạng không poison (kể cả join mới ở fence `u64::MAX`, khác
@@ -368,7 +390,8 @@
 //! tác vi phạm bất biến fence/`generation` kỳ vọng, bundle space ở
 //! `Active(None)` ngoài critical section (vi phạm bất biến take/put-
 //! back), bất biến chéo bundle lệch ở bất kỳ lần take nào (bốn
-//! aggregate/`owner_id` giữ tách/thành viên/mốc tham gia), hoặc
+//! aggregate/`owner_id` giữ tách/thành viên/mốc tham gia/journal
+//! hiệu ứng tham gia fake), hoặc
 //! composite phát hiện trạng thái đã joined không có bằng chứng sổ
 //! `ExactRetry`/lệch bất biến sau mutation/record sổ không
 //! `Applied` thì slot bị **poison vĩnh viễn** (record sổ lệch poison
@@ -1057,6 +1080,68 @@ fn classify_space_creation_exact_retry(
     }
 }
 
+/// Trần số bản ghi journal hiệu ứng tham gia fake trong một
+/// bundle: trần nội bộ của kho, không thuộc [`DevStoreLimits`],
+/// fail-closed generic khi nhóm bốn bản ghi kế tiếp không còn
+/// chỗ (pre-validate của `complete_join_bound`, doc hàm).
+const MAX_JOIN_EFFECT_RECORDS: usize = 64;
+
+/// Loại hiệu ứng vòng đời của một lần tham gia được ghi vào
+/// journal fake của kho, đúng thứ tự hiệu ứng domain trả về:
+/// audit thành viên tham gia, thông báo chủ, thông báo thành
+/// viên, hủy lời mời. Đây chỉ là nhãn journal nội bộ của kho
+/// fake, không phải mục audit domain hay thông báo thật.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum JoinEffectKind {
+    /// Hiệu ứng audit `MemberJoined` của vòng đời.
+    AuditMemberJoined,
+    /// Hiệu ứng thông báo cho chủ space.
+    NotifyOwner,
+    /// Hiệu ứng thông báo cho thành viên vừa tham gia.
+    NotifyMember,
+    /// Hiệu ứng hủy lời mời còn lại của space.
+    CancelInvites,
+}
+
+/// Một bản ghi journal hiệu ứng tham gia fake, app-owned và
+/// private trong kho: chỉ bốn trục tối thiểu (thao tác vòng đời
+/// sinh hiệu ứng, loại hiệu ứng đóng, tài khoản đích đã resolve
+/// phía kho, mốc xảy ra). Không thiết bị/email/trạng thái gửi/
+/// lần thử/sequence kiểu domain; ghi journal không append
+/// `SpaceAuditLog` domain, không enqueue/dispatch thông báo và
+/// không trả hiệu ứng ra caller (residual doc module).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct JoinEffectRecord {
+    lifecycle_operation_id: LifecycleOperationId,
+    kind: JoinEffectKind,
+    target_account: Option<AccountId>,
+    occurred_at: UnixSeconds,
+}
+
+#[cfg(test)]
+impl JoinEffectRecord {
+    /// Chỉ cho test: thao tác vòng đời sinh hiệu ứng này.
+    pub(crate) const fn lifecycle_operation_id(&self) -> LifecycleOperationId {
+        self.lifecycle_operation_id
+    }
+
+    /// Chỉ cho test: loại hiệu ứng đóng của bản ghi.
+    pub(crate) const fn kind(&self) -> JoinEffectKind {
+        self.kind
+    }
+
+    /// Chỉ cho test: tài khoản đích đã resolve (`None` cho
+    /// audit/hủy lời mời).
+    pub(crate) const fn target_account(&self) -> Option<AccountId> {
+        self.target_account
+    }
+
+    /// Chỉ cho test: mốc hiệu ứng xảy ra (mốc tham gia).
+    pub(crate) const fn occurred_at(&self) -> UnixSeconds {
+        self.occurred_at
+    }
+}
+
 /// Bundle bốn aggregate của một space giữ trực tiếp trong kho:
 /// vòng đời, tư cách thành viên, cấu hình và ô lời mời, cộng mốc
 /// thành viên tham gia đồng bộ với cấu hình
@@ -1066,13 +1151,17 @@ fn classify_space_creation_exact_retry(
 /// khóa slot; chủ vòng đời/cấu hình/ô lời mời bằng `owner_id` giữ
 /// tách trong slot; thành viên vòng đời bằng thành viên hiện tại
 /// của membership; `config_member_joined_at` bằng `joined_at` của
-/// thành viên hiện tại. Lệch bất kỳ trục nào là poison slot.
+/// thành viên hiện tại; `join_effect_journal` là journal hiệu
+/// ứng tham gia fake app-owned (nhóm bốn bản ghi mỗi lần
+/// `Joined`, bất biến ở `space_bundle_invariant_holds`). Lệch
+/// bất kỳ trục nào là poison slot.
 struct SpaceBundle {
     lifecycle: SpaceLifecycle,
     membership: SpaceMembership,
     config: SpaceConfiguration,
     invite_slot: SpaceInviteSlot,
     config_member_joined_at: Option<UnixSeconds>,
+    join_effect_journal: Vec<JoinEffectRecord>,
 }
 
 type SpaceSlotState = SlotState<SpaceBundle>;
@@ -1598,7 +1687,8 @@ impl InMemoryDevStore {
     /// `policy_version` 1, pha `Open`; membership genesis rỗng;
     /// cấu hình genesis (hiệu ứng audit tạo space của domain bị
     /// tiêu thụ tại chỗ, không phát lại — fake không audit thật);
-    /// ô lời mời rỗng; `config_member_joined_at` là `None`. Đây
+    /// ô lời mời rỗng; `config_member_joined_at` là `None`; journal
+    /// hiệu ứng tham gia fake rỗng. Đây
     /// là seed fake fixture `cfg(test)` trong crate, **không**
     /// qua `plan_space_creation`, không tuyên bố tạo space thật;
     /// đường genesis production duy nhất ngoài crate là facade
@@ -1667,6 +1757,7 @@ impl InMemoryDevStore {
             config: created_config.configuration,
             invite_slot: SpaceInviteSlot::new(space_id, owner_id),
             config_member_joined_at: None,
+            join_effect_journal: Vec::new(),
         };
         let mut inner = self.lock()?;
         let _sessions = self.check_presenter_session(&inner, scope, now)?;
@@ -1955,6 +2046,7 @@ impl InMemoryDevStore {
             config: parts.configuration,
             invite_slot: parts.invite_slot,
             config_member_joined_at: None,
+            join_effect_journal: Vec::new(),
         };
         if !axes_ok || !space_bundle_invariant_holds(&space_bundle, input.space_id, owner_id) {
             restore_ledger(
@@ -2450,7 +2542,8 @@ impl InMemoryDevStore {
     /// Hoàn tất tham gia **composite** bind exact `invite_id`:
     /// một critical section duy nhất (`inner` → sổ phiên) thực
     /// thi nguyên tử membership + ghi `Accepted` cho lời mời +
-    /// quan sát vòng đời + đồng bộ `config_member_joined_at` +
+    /// quan sát vòng đời + ghi journal hiệu ứng tham gia fake +
+    /// đồng bộ `config_member_joined_at` +
     /// ghi sổ khử trùng lặp của **ứng viên**, không compose tuần
     /// tự qua các op đơn. Bề mặt ngoài duy nhất là
     /// [`crate::invite_endpoint::InviteEndpoint::complete_join`]
@@ -2468,8 +2561,10 @@ impl InMemoryDevStore {
     /// sách membership là `MembershipPolicy::cto()` nội bộ, kết
     /// cục ghi sổ hard-code `Accepted` bởi chủ, và hiệu ứng suất
     /// không trả ra ngoài (suất là chính số đếm thành viên hiện
-    /// tại trong kho fake; audit/notify của vòng đời không thực
-    /// thi, residual doc module).
+    /// tại trong kho fake; hiệu ứng audit/notify/hủy lời mời của
+    /// vòng đời chỉ ghi thành bốn bản ghi journal fake trong
+    /// kho, không append audit domain/enqueue-dispatch
+    /// notification/hủy lời mời hiện tại, residual doc module).
     ///
     /// Thứ tự kiểm cố định: khóa → phiên chủ theo `now` → slot
     /// space tồn tại → slot đã poison → take bundle + bất biến
@@ -2486,7 +2581,8 @@ impl InMemoryDevStore {
     /// `Conflict` abort restore cả hai; `ExactRetry` chỉ là
     /// đường thử lại và bundle không đã-joined exact mọi trục
     /// (membership/lời mời `Accepted`/vòng đời/fingerprint thao
-    /// tác cuối/tóm tắt sổ) thì abort không ack; `Unseen` là
+    /// tác cuối/tóm tắt sổ/nhóm journal cuối) thì abort không
+    /// ack, không heal/append bù journal; `Unseen` là
     /// tham gia mới. Trước mọi mutation của đường mới, đuôi
     /// infallible được pre-validate trong khóa: fence space +
     /// fence sổ ứng viên `checked_add`, sức chứa/generation/
@@ -2498,7 +2594,10 @@ impl InMemoryDevStore {
     /// `lifecycle_operation_id` không trùng `id` của thao tác
     /// cuối vòng đời lưu (trùng thì quan sát tham gia sau
     /// mutation sẽ `OperationConflict`/`AlreadyApplied` và
-    /// poison slot — chặn trước mutation), và
+    /// poison slot — chặn trước mutation), journal hiệu ứng
+    /// tham gia fake còn chỗ cho nhóm bốn bản ghi trong trần nội
+    /// bộ 64 (đầy là abort generic nguyên trạng, lời mời giữ
+    /// `Pending`, không partial; exact-retry không append), và
     /// `config.expiry_deadline(Some(now))` tính được; bundle
     /// khác poison/`Active(None)` làm số đếm suất/alias không
     /// kiểm chứng được nên đường mới abort fail-closed. Mọi
@@ -2518,10 +2617,16 @@ impl InMemoryDevStore {
     /// (lỗi là poison slot), quan sát vòng đời thành viên
     /// tham gia phải `Applied` đúng bốn hiệu ứng
     /// audit/notify chủ/notify thành viên/hủy lời mời (khác là
-    /// poison; audit/notify không thực thi ở fake, không trả
-    /// hiệu ứng), hàng rào epoch nguyên/`policy_version` +1/
-    /// thành viên đúng ứng viên (lệch poison),
-    /// `config_member_joined_at = Some(joined_at)`, rồi mới
+    /// poison), hàng rào epoch nguyên/`policy_version` +1/
+    /// thành viên đúng ứng viên (lệch poison), ghi đúng bốn bản
+    /// ghi journal fake đúng thứ tự hiệu ứng (đích chủ/ứng viên
+    /// đã resolve, audit/hủy lời mời không đích, mốc `now`;
+    /// không append audit domain, không enqueue/dispatch
+    /// notification, hiệu ứng hủy lời mời chỉ là bản ghi thứ tư
+    /// — lời mời hiện tại giữ `Consumed Accepted` làm bằng
+    /// chứng exact-retry, không trả hiệu ứng ra caller) +
+    /// `config_member_joined_at = Some(joined_at)`, kiểm bất
+    /// biến cuối, rồi mới
     /// mint khẳng định ghi sổ ứng viên **chỉ tại điểm này**
     /// (ứng viên, UUID thao tác, `Membership`/`Join`, đích
     /// trên, không cặp nhạy cảm, fingerprint,
@@ -2701,6 +2806,14 @@ impl InMemoryDevStore {
                 if alias_duplicate {
                     return None;
                 }
+                // Journal hiệu ứng tham gia fake phải còn chỗ
+                // cho đúng nhóm bốn bản ghi của lần join này:
+                // đầy trần nội bộ là abort generic nguyên trạng
+                // (lời mời giữ `Pending`, không partial), trần
+                // fake fail-closed ở doc module.
+                if bundle.join_effect_journal.len() + 4 > MAX_JOIN_EFFECT_RECORDS {
+                    return None;
+                }
                 // Trùng id thao tác cuối vòng đời (vd lần rời
                 // gần nhất) thì observe_member_joined sau
                 // mutation membership/Accepted sẽ conflict/
@@ -2860,8 +2973,41 @@ impl InMemoryDevStore {
                     poison_space_and_restore_ledger(&mut inner, space_id, candidate, &ledger)?;
                     return Err(StoreError::Poisoned);
                 }
-                // Audit/notify không thực thi ở fake (residual
-                // doc module); hiệu ứng không trả ra ngoài.
+                // Ghi đúng bốn bản ghi journal hiệu ứng tham
+                // gia fake trong kho, đúng thứ tự hiệu ứng vòng
+                // đời vừa kiểm, đích đã resolve (chủ/ứng viên;
+                // audit/hủy lời mời không đích): không append
+                // `SpaceAuditLog` domain, không enqueue/dispatch
+                // thông báo, không gọi hủy lời mời hiện tại
+                // (lời mời `Consumed Accepted` giữ nguyên làm
+                // bằng chứng exact-retry), không trả hiệu ứng
+                // ra caller (residual doc module).
+                bundle.join_effect_journal.extend([
+                    JoinEffectRecord {
+                        lifecycle_operation_id,
+                        kind: JoinEffectKind::AuditMemberJoined,
+                        target_account: None,
+                        occurred_at: now,
+                    },
+                    JoinEffectRecord {
+                        lifecycle_operation_id,
+                        kind: JoinEffectKind::NotifyOwner,
+                        target_account: Some(owner_id),
+                        occurred_at: now,
+                    },
+                    JoinEffectRecord {
+                        lifecycle_operation_id,
+                        kind: JoinEffectKind::NotifyMember,
+                        target_account: Some(candidate),
+                        occurred_at: now,
+                    },
+                    JoinEffectRecord {
+                        lifecycle_operation_id,
+                        kind: JoinEffectKind::CancelInvites,
+                        target_account: None,
+                        occurred_at: now,
+                    },
+                ]);
                 bundle.config_member_joined_at = Some(now);
                 if !space_bundle_invariant_holds(&bundle, space_id, owner_id) {
                     poison_space_and_restore_ledger(&mut inner, space_id, candidate, &ledger)?;
@@ -3177,7 +3323,13 @@ fn cas_next_fence<T>(
 /// đời/cấu hình/ô lời mời (kèm lời mời hiện tại nếu có) bằng chủ
 /// kỳ vọng; thành viên vòng đời bằng thành viên hiện tại của
 /// membership; `config_member_joined_at` bằng `joined_at` của
-/// thành viên hiện tại. Kiểm ở **mỗi lần take** của mọi thao tác
+/// thành viên hiện tại; journal hiệu ứng tham gia fake gồm các
+/// nhóm bốn bản ghi trọn vẹn trong trần nội bộ, từng nhóm đúng
+/// thứ tự/loại hiệu ứng, cùng thao tác vòng đời/mốc xảy ra trong
+/// nhóm, đích thông báo khớp chủ/thành viên của nhóm (audit/hủy
+/// lời mời không đích). Journal không buộc thành viên hiện tại
+/// phải có nhóm journal (seed/genesis rỗng, thành viên đã rời
+/// vẫn giữ nhóm cũ). Kiểm ở **mỗi lần take** của mọi thao tác
 /// chạm bundle; lệch là poison slot (không tự sửa/heal).
 fn space_bundle_invariant_holds(
     bundle: &SpaceBundle,
@@ -3185,6 +3337,31 @@ fn space_bundle_invariant_holds(
     owner_id: AccountId,
 ) -> bool {
     let current = bundle.membership.current_member();
+    let journal = &bundle.join_effect_journal;
+    let journal_holds = journal.len().is_multiple_of(4)
+        && journal.len() <= MAX_JOIN_EFFECT_RECORDS
+        && journal.chunks_exact(4).all(|group| {
+            let kinds = [
+                JoinEffectKind::AuditMemberJoined,
+                JoinEffectKind::NotifyOwner,
+                JoinEffectKind::NotifyMember,
+                JoinEffectKind::CancelInvites,
+            ];
+            group
+                .iter()
+                .zip(kinds)
+                .all(|(record, kind)| record.kind == kind)
+                && group.iter().all(|record| {
+                    record.lifecycle_operation_id == group[0].lifecycle_operation_id
+                        && record.occurred_at == group[0].occurred_at
+                })
+                && group[0].target_account.is_none()
+                && group[1].target_account == Some(owner_id)
+                && group[2]
+                    .target_account
+                    .is_some_and(|member| member != owner_id)
+                && group[3].target_account.is_none()
+        });
     bundle.lifecycle.space_id() == space_id
         && bundle.membership.space_id() == space_id
         && bundle.config.space_id() == space_id
@@ -3198,6 +3375,7 @@ fn space_bundle_invariant_holds(
             .is_none_or(|invite| invite.space_id() == space_id && invite.owner_id() == owner_id)
         && bundle.lifecycle.member() == current.map(|member| member.account)
         && bundle.config_member_joined_at == current.map(|member| member.joined_at)
+        && journal_holds
 }
 
 /// Lấy bundle ra khỏi slot và đối chiếu bất biến chéo với khóa
@@ -3278,10 +3456,14 @@ fn poison_space_and_restore_ledger(
 /// viên hiện tại đúng ứng viên/alias/lời mời/attempt, vòng đời
 /// đúng thành viên, thao tác cuối membership là chính lần join
 /// này (fingerprint mọi trục, hàng rào kỳ vọng bằng snapshot
-/// hiện tại, base `policy_version` thấp hơn đúng 1), và tóm tắt
+/// hiện tại, base `policy_version` thấp hơn đúng 1), tóm tắt
 /// sổ ứng viên ghi kết cục `Joined` với
-/// `resulting_generation` bằng generation membership hiện tại.
-/// Hình lời mời `Accepted` exact kiểm riêng ở caller.
+/// `resulting_generation` bằng generation membership hiện tại,
+/// và nhóm bốn bản ghi journal hiệu ứng tham gia fake cuối cùng
+/// khớp exact thao tác vòng đời/ứng viên/chủ/`joined_at` của
+/// thành viên hiện tại (thiếu/lệch là abort không ack, không
+/// heal/append bù ở caller). Hình lời mời `Accepted` exact
+/// kiểm riêng ở caller.
 #[allow(clippy::too_many_arguments)]
 fn bundle_already_joined_exact(
     bundle: &SpaceBundle,
@@ -3325,6 +3507,31 @@ fn bundle_already_joined_exact(
     // tác cuối vòng đời phải là chính lần quan sát tham gia này
     // (đọc qua bản ghi vì aggregate không phơi getter này).
     let lifecycle_last = bundle.lifecycle.to_record().last_operation();
+    // Nhóm journal cuối là bằng chứng hiệu ứng của chính lần
+    // join này: thiếu nhóm (journal rỗng/ngắn) hay lệch bất kỳ
+    // trục nào đều không ack exact-retry.
+    let journal = &bundle.join_effect_journal;
+    let journal_exact = journal.len() >= 4 && {
+        let group = &journal[journal.len() - 4..];
+        let kinds = [
+            JoinEffectKind::AuditMemberJoined,
+            JoinEffectKind::NotifyOwner,
+            JoinEffectKind::NotifyMember,
+            JoinEffectKind::CancelInvites,
+        ];
+        group
+            .iter()
+            .zip(kinds)
+            .all(|(record, kind)| record.kind == kind)
+            && group.iter().all(|record| {
+                record.lifecycle_operation_id == lifecycle_operation_id
+                    && record.occurred_at == current.joined_at
+            })
+            && group[0].target_account.is_none()
+            && group[1].target_account == Some(owner_id)
+            && group[2].target_account == Some(candidate)
+            && group[3].target_account.is_none()
+    };
     let lifecycle_exact = matches!(
         lifecycle_last,
         Some(last)
@@ -3336,7 +3543,8 @@ fn bundle_already_joined_exact(
                 && last.outcome == LifecycleRecordedOutcome::Applied
                 && last.resulting_policy_version == snapshot.policy_version
     );
-    lifecycle_exact
+    journal_exact
+        && lifecycle_exact
         && last.id == operation_id
         && last.outcome == MembershipOutcomeRecorded::Joined
         && last.fingerprint
@@ -3687,6 +3895,112 @@ impl InMemoryDevStore {
                 .current()
                 .map(|invite| invite.state_at(now)),
         ))
+    }
+
+    /// Chỉ cho test: quan sát journal hiệu ứng tham gia fake
+    /// không mutate, trả `None` khi slot vắng/poison/
+    /// `Active(None)` như `inspect_space_bundle_for_test`.
+    /// `pub(crate)` trong `cfg(test)` cho test endpoint assert
+    /// bản ghi sau composite; không phải bề mặt đọc production
+    /// và outcome endpoint không mang journal/hiệu ứng.
+    pub(crate) fn inspect_join_effect_journal_for_test(
+        &self,
+        space_id: SpaceId,
+    ) -> Option<Vec<JoinEffectRecord>> {
+        let inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get(&space_id)?;
+        let SpaceSlotState::Active(Some(bundle)) = &slot.state else {
+            return None;
+        };
+        Some(bundle.join_effect_journal.clone())
+    }
+
+    /// Chỉ cho test: lấp journal hiệu ứng tham gia fake tới
+    /// đúng trần nội bộ bằng các nhóm bốn bản ghi hợp lệ bất
+    /// biến (đích thông báo chủ/thành viên `member`, mốc
+    /// `occurred_at`, thao tác vòng đời tươi mỗi nhóm) để pin
+    /// pre-validate đầy journal abort generic nguyên trạng.
+    /// Journal phải đang rỗng để hình lấp xác định.
+    pub(crate) fn fill_join_effect_journal_to_capacity_for_test(
+        &self,
+        space_id: SpaceId,
+        member: AccountId,
+        occurred_at: UnixSeconds,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get_mut(&space_id).unwrap();
+        let owner_id = slot.owner_id;
+        let SpaceSlotState::Active(Some(bundle)) = &mut slot.state else {
+            panic!("expected active space bundle");
+        };
+        assert!(
+            bundle.join_effect_journal.is_empty(),
+            "fill journal fixture expects empty journal"
+        );
+        while bundle.join_effect_journal.len() < MAX_JOIN_EFFECT_RECORDS {
+            let lifecycle_operation_id = LifecycleOperationId::new();
+            bundle.join_effect_journal.extend([
+                JoinEffectRecord {
+                    lifecycle_operation_id,
+                    kind: JoinEffectKind::AuditMemberJoined,
+                    target_account: None,
+                    occurred_at,
+                },
+                JoinEffectRecord {
+                    lifecycle_operation_id,
+                    kind: JoinEffectKind::NotifyOwner,
+                    target_account: Some(owner_id),
+                    occurred_at,
+                },
+                JoinEffectRecord {
+                    lifecycle_operation_id,
+                    kind: JoinEffectKind::NotifyMember,
+                    target_account: Some(member),
+                    occurred_at,
+                },
+                JoinEffectRecord {
+                    lifecycle_operation_id,
+                    kind: JoinEffectKind::CancelInvites,
+                    target_account: None,
+                    occurred_at,
+                },
+            ]);
+        }
+    }
+
+    /// Chỉ cho test: làm lệch đích thông báo chủ của nhóm
+    /// journal đầu tiên khỏi chủ slot để lần take kế tiếp lệch
+    /// bất biến chéo và poison slot. Journal phải không rỗng.
+    pub(crate) fn tamper_join_effect_journal_for_test(&self, space_id: SpaceId) {
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get_mut(&space_id).unwrap();
+        let owner_id = slot.owner_id;
+        let SpaceSlotState::Active(Some(bundle)) = &mut slot.state else {
+            panic!("expected active space bundle");
+        };
+        let mut wrong_target = AccountId::new();
+        while wrong_target == owner_id {
+            wrong_target = AccountId::new();
+        }
+        bundle
+            .join_effect_journal
+            .get_mut(1)
+            .expect("join effect journal fixture non-empty")
+            .target_account = Some(wrong_target);
+    }
+
+    /// Chỉ cho test: xóa sạch journal hiệu ứng tham gia fake
+    /// (bất biến vẫn đạt vì journal rỗng hợp lệ) để pin
+    /// exact-retry thiếu nhóm journal cuối abort không ack,
+    /// không heal/append bù.
+    pub(crate) fn clear_join_effect_journal_for_test(&self, space_id: SpaceId) {
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get_mut(&space_id).unwrap();
+        if let SpaceSlotState::Active(Some(bundle)) = &mut slot.state {
+            bundle.join_effect_journal.clear();
+        } else {
+            panic!("expected active space bundle");
+        }
     }
 
     /// Chỉ cho test: cài bundle đã joined exact (membership qua

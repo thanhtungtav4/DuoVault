@@ -870,6 +870,11 @@ mod tests {
             InviteDeadlineMode::FromJoin,
         );
         assert_eq!(invite_ep.generation(&scope(&f), bundle, at(10)).unwrap(), 0);
+        // Genesis bound khởi tạo journal hiệu ứng tham gia fake rỗng.
+        assert_eq!(
+            store.inspect_join_effect_journal_for_test(first.space_id),
+            Some(Vec::new())
+        );
         // Lần hai intent mới ở max=1: chạm hạn mức phân biệt.
         let second = intent();
         let error = ep
