@@ -1,10 +1,11 @@
 //! Rate-limit login attempt (thử đăng nhập) fake,
-//! tiền-xác-thực, **chưa nối dây**: component độc lập cho
-//! endpoint xác thực tương lai gọi đúng một lần, việc đầu
-//! tiên sau parse rẻ có bound, trước lookup tài khoản và
-//! kiểm credential. Không nối facade login (chỉ register
-//! sau xác thực — đếm ở đó chỉ đếm thành công), router/
-//! `main`/HTTP/DTO; domain không gọi component này.
+//! tiền-xác-thực, **đã nối composite fake**
+//! [`crate::login_attempt_endpoint`]: composite gọi đúng một
+//! lần, việc đầu tiên sau parse rẻ có bound, trước seam xác
+//! thực và register phiên hậu-xác-thực (đếm ở register chỉ
+//! đếm thành công nên không gác ở đó). Vẫn chưa router/
+//! `main`/HTTP/DTO và chưa xác thực thật; domain không gọi
+//! component này.
 //!
 //! # Phạm vi hẹp (hợp đồng, CTO-AUTH-01 bổ sung 24/12/2026)
 //!
@@ -320,8 +321,9 @@ struct Inner {
 }
 
 /// Rate-limiter login attempt fake hai trục, một `Mutex` nguyên tử
-/// (hợp đồng ở doc module). Chưa nối dây vào endpoint/facade/
-/// router/`main`/HTTP nào.
+/// (hợp đồng ở doc module). Đã nối composite fake
+/// [`crate::login_attempt_endpoint`]; vẫn chưa router/`main`/
+/// HTTP và chưa xác thực thật.
 pub struct LoginAttemptRateLimiter {
     limits: LoginAttemptRateLimiterLimits,
     inner: Mutex<Inner>,

@@ -131,8 +131,10 @@
 //!   [`LOGIN_ATTEMPT_MAX_PER_IP_PER_HOUR`],
 //!   [`LOGIN_ATTEMPT_WINDOW_SECS`] (CTO-AUTH-01 bổ sung
 //!   24/12/2026: hai trục thiết bị/IP gác thử đăng nhập
-//!   tiền-xác-thực, tiêu thụ ở limiter tầng app chưa nối dây;
-//!   domain không sở hữu cơ chế, không trục email/tài khoản),
+//!   tiền-xác-thực, tiêu thụ ở limiter tầng app đã nối
+//!   composite login attempt fake, chưa router/HTTP/xác thực
+//!   thật; domain không sở hữu cơ chế, không trục
+//!   email/tài khoản),
 //!   [`INVITE_ISSUE_MAX_PER_ACCOUNT_PER_HOUR`],
 //!   [`INVITE_ISSUE_WINDOW_SECS`] (CTO-AUTH-01 bổ sung
 //!   24/12/2026: một trục account-chủ gác phát hành lời mời,

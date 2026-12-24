@@ -96,6 +96,14 @@
 //!   chạm kho dev. Bất đối xứng register phía kho dev không kiểm
 //!   `Revoked` vẫn là residual trong crate (xem
 //!   [`crate::session_registry`]).
+//! - Facade này là register **hậu-xác-thực, không tự gác**
+//!   rate-limit login attempt: chỉ composite fake
+//!   [`crate::login_attempt_endpoint`] gác admission
+//!   tiền-xác-thực trước seam xác thực rồi mới gọi register ở
+//!   đây. Mã trong crate gọi thẳng
+//!   [`LoginSessionEndpoint::register_login_session`] là bypass
+//!   admission hoàn toàn — residual kỷ luật call-site trong
+//!   crate, composite không đóng được đường direct này.
 //!
 //! ```compile_fail
 //! use duovault_app::login_session_endpoint::LoginSessionEndpoint;
@@ -152,9 +160,12 @@
 //!   được, nhưng mã trong crate mint sai vẫn qua, cấm diễn
 //!   đạt "thiết bị/tài khoản đã xác thực". Chưa
 //!   kiểm `account_state`/`restriction`/đóng tài khoản, chưa
-//!   method/trust trong scope, chưa rate-limit/lockout/chống dò
-//!   login; máy chưa enroll vẫn có phiên nếu khẳng định được
-//!   mint (hàng rào là kỷ luật mint). Đã có logout presenter fake; chưa revoke-all
+//!   method/trust trong scope, facade này không tự rate-limit/
+//!   lockout (composite fake đã gác admission trước seam xác
+//!   thực nhưng direct register trong crate bypass, chưa HTTP/
+//!   xác thực thật nên cấm claim chống dò); máy chưa enroll vẫn
+//!   có phiên nếu khẳng định được mint (hàng rào là kỷ luật
+//!   mint). Đã có logout presenter fake; chưa revoke-all
 //!   wiring, chưa thu hồi phiên cũ khi login (đa phiên theo sổ
 //!   hiện tại), chưa persistence/worker dọn nền; brick vĩnh
 //!   viễn do bản ghi hết hạn đã gỡ nhờ prune kèm register
