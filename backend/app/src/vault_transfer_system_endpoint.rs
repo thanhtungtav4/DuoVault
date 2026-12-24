@@ -13,10 +13,13 @@
 //! phiên đã chết, và khẳng định dọn relay của domain cũng cố ý
 //! không bind phiên. Effectuate cố ý **không** thuộc endpoint
 //! này theo thiết kế: effectuate là presenter-transaction-only
-//! (presenter máy đích qua
+//! nội bộ composite (presenter máy đích qua
 //! [`crate::vault_transfer_endpoint::VaultTransferEndpoint`],
-//! token mint bind exact phiên presenter và chỉ tiêu hao trong
-//! cùng transaction promote/complete), không có đường
+//! domain `effectuate_promotion` `pub(crate)`, token mint bind
+//! exact phiên presenter máy đích và chỉ tiêu hao nội bộ
+//! composite, không escape; residual `complete_promotion`
+//! domain pub + complete đơn endpoint `#[cfg(test)]`), không
+//! có đường
 //! scheduler sessionless cho effectuate — scheduler chỉ
 //! observe/expire/fail/invalidate/cleanup ở đây.
 //!
@@ -341,9 +344,9 @@
 //! - BLOCK sub-scope chưa đóng: xác thực nội bộ worker/scheduler
 //!   sessionless thật (G1) và xác minh xóa relay thật.
 //!   Effectuate không còn là BLOCK chờ đường sessionless:
-//!   effectuate presenter-transaction-only theo thiết kế
-//!   (presenter máy đích, token bind exact phiên presenter,
-//!   chỉ tiêu hao cùng transaction promote/complete, cấm dummy
+//!   effectuate presenter-transaction-only nội bộ composite
+//!   theo thiết kế (presenter máy đích, token bind exact phiên
+//!   presenter máy đích, chỉ tiêu hao nội bộ composite, cấm dummy
 //!   UUID/`Option` bypass; tripwire `compile_fail` ở trên chỉ
 //!   đỏ khi thêm inherent method đúng tên
 //!   `effectuate_promotion` với 3/4/5/6 tham số trên endpoint
@@ -938,10 +941,12 @@ mod tests {
         authorize_sensitive_action,
     };
     use duovault_domain::vault_transfer::{
-        OtherActiveVaultTransfer, RelayCleanupState, VaultTransferAuditKind,
-        VaultTransferCancelReason, VaultTransferEffect, VaultTransferError,
-        VaultTransferNotificationKind, VaultTransferPhase, VerifiedRelayStoredAssertion,
-        VerifiedVaultPairingAssertion, VerifiedVaultReceiptIntegrityAssertion,
+        ExpectedVaultTransferBinding, OtherActiveVaultTransfer, RelayCleanupState,
+        VaultTransferAuditKind, VaultTransferCancelReason, VaultTransferEffect, VaultTransferError,
+        VaultTransferFingerprintKind, VaultTransferLastOperation, VaultTransferNotificationKind,
+        VaultTransferOperationFingerprint, VaultTransferPhase, VaultTransferRecord,
+        VerifiedRelayStoredAssertion, VerifiedVaultPairingAssertion,
+        VerifiedVaultReceiptIntegrityAssertion,
     };
     use uuid::Uuid;
 
@@ -1360,46 +1365,125 @@ mod tests {
         (f, t)
     }
 
+    /// Dựng lại transfer ở pha/mốc cho trước qua record
+    /// `from_storage` + `rehydrate` trục fixture đã biết
+    /// (transfer tạo dưới policy CTO, kèm fingerprint thao tác
+    /// cuối exact). Fixture dựng trạng thái, không phải đường
+    /// wiring: effectuate đơn đã thu hẹp `pub(crate)` trong
+    /// domain, token không mint ở đây.
+    fn rebuild_transfer(
+        transfer: &VaultTransfer,
+        phase: VaultTransferPhase,
+        effectuated_at: Option<i64>,
+        last_kind: VaultTransferFingerprintKind,
+        now: i64,
+    ) -> VaultTransfer {
+        let policy = VaultTransferPolicy::cto();
+        assert_eq!(
+            transfer.pairing_deadline().get() - transfer.created_at().get(),
+            policy.pairing_ttl_secs
+        );
+        let generation = transfer.generation() + 1;
+        let last_id = VaultTransferOperationId::new();
+        let record = VaultTransferRecord::from_storage(
+            transfer.account_id(),
+            transfer.transfer_id(),
+            transfer.source_device_id(),
+            transfer.destination_device_id(),
+            transfer.channel(),
+            phase,
+            transfer.relay_cleanup_state(),
+            transfer.vault_snapshot_id(),
+            transfer.total_bytes(),
+            transfer.declared_vault_ciphertext_bytes(),
+            transfer.manifest_digest(),
+            transfer.sent_bytes(),
+            transfer.received_bytes(),
+            transfer.relay_consent(),
+            transfer.cellular_allowed(),
+            transfer.method(),
+            policy.pairing_ttl_secs,
+            policy.relay_session_ttl_secs,
+            policy.store_forward_retention_secs,
+            transfer.received_verified_ttl_secs(),
+            transfer.promote_cancellation_window_secs(),
+            transfer.created_at(),
+            transfer.pairing_deadline(),
+            transfer.relay_deadline(),
+            transfer.stored_at(),
+            transfer.retention_deadline(),
+            transfer.received_verified_at(),
+            transfer.received_deadline(),
+            transfer.promote_initiated_at(),
+            transfer.promote_effective_at(),
+            effectuated_at.map(at),
+            generation,
+            at(now),
+            Some(VaultTransferLastOperation {
+                id: last_id,
+                fingerprint: VaultTransferOperationFingerprint {
+                    kind: last_kind,
+                    base_generation: generation - 1,
+                    resulting_generation: generation,
+                    resulting_phase: phase,
+                    resulting_relay_cleanup: transfer.relay_cleanup_state(),
+                    resulting_sent_bytes: transfer.sent_bytes(),
+                    resulting_received_bytes: transfer.received_bytes(),
+                },
+                recorded_at: at(now),
+            }),
+        );
+        let expected = ExpectedVaultTransferBinding {
+            account_id: transfer.account_id(),
+            transfer_id: transfer.transfer_id(),
+            generation,
+            source_device_id: transfer.source_device_id(),
+            destination_device_id: transfer.destination_device_id(),
+            channel: transfer.channel(),
+            total_bytes: transfer.total_bytes(),
+            declared_vault_ciphertext_bytes: transfer.declared_vault_ciphertext_bytes(),
+            manifest_digest: transfer.manifest_digest(),
+            pairing_deadline: transfer.pairing_deadline(),
+            relay_deadline: transfer.relay_deadline(),
+            retention_deadline: transfer.retention_deadline(),
+            received_deadline: transfer.received_deadline(),
+            promote_effective_at: transfer.promote_effective_at(),
+        };
+        VaultTransfer::rehydrate(record, &expected, policy, at(now)).unwrap()
+    }
+
     /// `PromotePending` đã effectuate tại mốc hiệu lực
-    /// 161 + 86_400, mốc sự kiện cuối 86_561.
+    /// 161 + 86_400, mốc sự kiện cuối 86_561 (record fixture).
     fn effectuated_promote_pending() -> (Fx, VaultTransfer) {
-        let (f, mut t) = promote_pending();
-        let outcome = t
-            .effectuate_promotion(
-                VaultTransferOperationId::new(),
-                &snap(&f, Some(f.destination)),
-                destination_binding(),
-                VaultTransferPolicy::cto(),
-                at(86_561),
-            )
-            .unwrap();
-        assert!(matches!(outcome, VaultTransferOutcome::PromoteReady { .. }));
+        let (f, t) = promote_pending();
+        let t = rebuild_transfer(
+            &t,
+            VaultTransferPhase::PromotePending,
+            Some(86_561),
+            VaultTransferFingerprintKind::EffectuatePromotion {
+                actor_device_id: Some(f.destination),
+            },
+            86_561,
+        );
         assert_eq!(t.phase(), VaultTransferPhase::PromotePending);
         assert_eq!(t.promote_effectuated_at(), Some(at(86_561)));
         (f, t)
     }
 
     /// `Completed` lưu tạm, cleanup còn `Pending` từ confirm,
-    /// mốc sự kiện cuối 86_562.
+    /// mốc sự kiện cuối 86_562 (record fixture từ bản đã
+    /// effectuate, fingerprint `CompletePromotion`).
     fn completed() -> (Fx, VaultTransfer) {
-        let (f, mut t) = effectuated_promote_pending();
-        let snapshot = snap_full(
-            &f,
-            f.destination,
-            DeviceTrustState::TrustedSecondary,
-            DeviceTrustState::TrustedPrimary,
-            Some(f.destination),
-            DeviceTrustState::TrustedPrimary,
-            AccountState::Active,
-            AccountRestriction::None,
+        let (f, t) = effectuated_promote_pending();
+        let t = rebuild_transfer(
+            &t,
+            VaultTransferPhase::Completed,
+            Some(86_561),
+            VaultTransferFingerprintKind::CompletePromotion {
+                actor_device_id: Some(f.destination),
+            },
+            86_562,
         );
-        t.complete_promotion(
-            VaultTransferOperationId::new(),
-            &snapshot,
-            VaultTransferPolicy::cto(),
-            at(86_562),
-        )
-        .unwrap();
         assert_eq!(t.phase(), VaultTransferPhase::Completed);
         (f, t)
     }

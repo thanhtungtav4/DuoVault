@@ -86,19 +86,26 @@
 //!   còn thiết bị tin cậy nào khác thì không đường thu hồi máy chính
 //!   bằng mật khẩu trên máy lạ: mất máy duy nhất chỉ-có-mật-khẩu
 //!   fail-closed.
-//! - **Chuyển máy chính** ([`AccountDeviceRegistry::promote_primary`]):
-//!   đích là thiết bị phụ `Active` đã nhận két. Hai đường: chuyển
-//!   trực tiếp chỉ bằng token hoàn tất [`VaultTransferCompletion`]
-//!   mint tại `effectuate_promotion` của [`crate::vault_transfer`]
-//!   sau cửa sổ hủy promote, trong cùng giao dịch effectuate ->
-//!   promote -> complete, gắn exact tài khoản/nguồn/đích/ảnh chụp
-//!   két và exact phiên presenter sẽ trình promote (endpoint/
-//!   store enforce bind phiên, presenter nguồn hoặc đích
-//!   `Active`; aggregate này không enforce trục phiên, domain
-//!   không thẩm định binding thuộc presenter nào — mint đúng là
-//!   kỷ luật call-site, actor đích + presenter nguồn không bị
-//!   chặn ở domain-direct, endpoint presenter chuyển két chặn
-//!   presenter nguồn cho effectuate), con trỏ hiện tại đúng máy
+//! - **Chuyển máy chính** ([`AccountDeviceRegistry::promote_primary`]
+//!   pub nhận đúng hai đường khôi phục sao lưu/exact-retry,
+//!   presenter máy đích ở tầng app): đích là thiết bị phụ
+//!   `Active` đã nhận két. Đường chuyển trực tiếp không có
+//!   biến thể ở enum bằng chứng pub: token hoàn tất
+//!   [`VaultTransferCompletion`] mint tại `effectuate_promotion`
+//!   nội bộ (`pub(crate)`) của [`crate::vault_transfer`] sau
+//!   cửa sổ hủy promote và chỉ sống/tiêu hao nội bộ composite
+//!   domain
+//!   [`crate::vault_transfer::VaultTransfer::effectuate_promote_complete`]
+//!   trong cùng giao dịch effectuate -> promote -> complete,
+//!   gắn exact tài khoản/nguồn/đích/ảnh chụp két và exact
+//!   phiên presenter máy đích (bundle suy binding từ scope
+//!   đích, presenter đích `Active`; aggregate này không
+//!   enforce trục phiên, domain không thẩm định binding thuộc
+//!   presenter nào — mint đúng là kỷ luật call-site; actor
+//!   `None`/presenter nguồn không được composite chấp nhận,
+//!   chỉ còn ở singles nội bộ domain; kiểu token vẫn pub
+//!   nameable, chỉ không construct/obtain/nộp được ngoài
+//!   domain), con trỏ hiện tại đúng máy
 //!   nguồn (nguồn `Active` hay
 //!   `Revoked` đều được, AC-35) —
 //!   grant §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển
@@ -257,7 +264,7 @@
 //!    fingerprint exact là thử lại, cùng định danh khác bất kỳ trục
 //!    nào là `OperationConflict`. Chuyển máy chính nhận diện mọi
 //!    trục gồm trục chuỗi khôi phục của biên nhận; thử lại chỉ nhận
-//!    bằng chứng `ExactRetry` (token/khẳng định promote trình cho thử
+//!    bằng chứng `ExactRetry` (token nội bộ/khẳng định promote trình cho thử
 //!    lại là lỗi), và `ExactRetry` trình cho thao tác mới là lỗi.
 //! 3. Ảnh chụp khớp + tài khoản `Active` + hạn chế (trên).
 //! 4. Chính sách hợp lệ (`max_assertion_window_secs` thuộc
@@ -597,6 +604,29 @@
 //! ```compile_fail
 //! use duovault_domain::device_registry::VaultTransferCompletion;
 //! let _token = VaultTransferCompletion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::PromotionEvidence;
+//! fn direct_variant() {
+//!     let _ = PromotionEvidence::CompletedDirectTransfer {
+//!         completion: todo!(),
+//!     };
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::AccountDeviceRegistry;
+//! fn promote_token_internal(registry: &mut AccountDeviceRegistry) {
+//!     let _ = registry.promote_primary_internal(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::device_registry::InternalPromotionEvidence;
+//! fn internal_evidence(_evidence: InternalPromotionEvidence) {}
 //! ```
 //!
 //! ```compile_fail
@@ -2115,21 +2145,25 @@ impl VaultTransferCompletion {
     }
 }
 
-/// Bằng chứng chuyển máy chính: đúng ba đường đóng. `ExactRetry` chỉ
-/// cho thử lại exact của lần chuyển cuối đã ghi (biên nhận tươi cùng
-/// gắn kết), không bao giờ cho chuyển mới; chuyển mới trình
-/// `ExactRetry`, hoặc thử lại trình token/khóa khôi phục, đều là
-/// lỗi. Không còn đường grant trực tiếp ở promote: grant
-/// `TransferVault` tiêu thụ lúc khởi tạo chuyển két, promote đường
-/// trực tiếp chỉ tiêu hao token hoàn tất.
+/// Bằng chứng chuyển máy chính trình qua bề mặt `pub` của domain:
+/// đúng hai đường đóng, khôi phục sao lưu và exact-retry.
+/// `ExactRetry` chỉ cho thử lại exact của lần chuyển cuối đã ghi
+/// (biên nhận tươi cùng gắn kết), không bao giờ cho chuyển mới;
+/// chuyển mới trình `ExactRetry`, hoặc thử lại trình khẳng định
+/// khôi phục, đều là lỗi. Đường chuyển trực tiếp **không** có
+/// biến thể ở enum `pub` này: token hoàn tất
+/// [`VaultTransferCompletion`] chỉ sống nội bộ trong composite
+/// domain [`crate::vault_transfer::VaultTransfer::effectuate_promote_complete`]
+/// (mint + tiêu hao trong cùng một lần gọi, không escape ra
+/// caller), nên caller ngoài crate domain không construct/obtain
+/// token và không nộp token vào promote được. Kiểu token vẫn
+/// `pub` nameable (trường riêng tư, không constructor `pub`,
+/// mint `pub(crate)`) — thu hẹp này là least-privilege/API
+/// discipline, không phải ranh giới chống code độc có sẵn
+/// aggregate + ảnh chụp tự khai (residual ở doc composite và
+/// doc module). Không còn đường grant trực tiếp ở promote:
+/// grant `TransferVault` tiêu thụ lúc khởi tạo chuyển két.
 pub enum PromotionEvidence {
-    /// Token hoàn tất chuyển két trực tiếp mint tại
-    /// `effectuate_promotion` của [`crate::vault_transfer`], gắn exact
-    /// tài khoản/nguồn/đích/ảnh chụp két và exact phiên presenter
-    /// sẽ trình promote (endpoint/store enforce bind phiên).
-    /// Không grant, không tiêu hao `SensitiveOperationId` ở
-    /// promote.
-    CompletedDirectTransfer { completion: VaultTransferCompletion },
     /// Khẳng định khóa tươi đúng loại đã khôi phục (kiểu riêng
     /// promote) + biên nhận đường khôi phục sao lưu nguồn là máy
     /// chính cũ, gắn exact chuỗi D5; chỉ khi máy chính cũ đã
@@ -2146,6 +2180,46 @@ pub enum PromotionEvidence {
 }
 
 impl PromotionEvidence {
+    /// Chuyển sang bằng chứng nội bộ ba đường cho logic promote
+    /// dùng chung; không kiểm tra thêm, thứ tự kiểm giữ nguyên.
+    fn into_internal(self) -> InternalPromotionEvidence {
+        match self {
+            Self::BackupRestore { assertion, receipt } => {
+                InternalPromotionEvidence::BackupRestore { assertion, receipt }
+            }
+            Self::ExactRetry { receipt } => InternalPromotionEvidence::ExactRetry { receipt },
+        }
+    }
+}
+
+/// Bằng chứng chuyển máy chính nội bộ domain: đủ ba đường đóng,
+/// gồm token hoàn tất chuyển trực tiếp. `pub(crate)`: chỉ
+/// composite domain trong crate này dựng đường
+/// `CompletedDirectTransfer` từ token mint nội bộ và tiêu hao
+/// ngay trong cùng lần gọi; caller ngoài crate domain không
+/// name/construct/nộp được biến thể token. Hai đường còn lại
+/// gương đúng [`PromotionEvidence`] `pub`.
+pub(crate) enum InternalPromotionEvidence {
+    /// Token hoàn tất chuyển két trực tiếp mint tại
+    /// `effectuate_promotion` nội bộ của
+    /// [`crate::vault_transfer`], gắn exact tài khoản/nguồn/đích/
+    /// ảnh chụp két và exact phiên presenter sẽ trình promote
+    /// (composite/bundle enforce bind phiên qua binding suy từ
+    /// scope đích). Không grant, không tiêu hao
+    /// `SensitiveOperationId` ở promote.
+    CompletedDirectTransfer { completion: VaultTransferCompletion },
+    /// Như [`PromotionEvidence::BackupRestore`].
+    BackupRestore {
+        assertion: VerifiedBackupRestorePromotionAssertion,
+        receipt: VerifiedVaultReceiptAssertion,
+    },
+    /// Như [`PromotionEvidence::ExactRetry`].
+    ExactRetry {
+        receipt: VerifiedVaultReceiptAssertion,
+    },
+}
+
+impl InternalPromotionEvidence {
     /// Trục nguồn/đích/đường/ảnh chụp trình lại cho nhận diện thử
     /// lại/xung đột, bất kể loại bằng chứng.
     fn axes(&self) -> (DeviceId, DeviceId, PrimaryTransferPath, VaultSnapshotId) {
@@ -2704,6 +2778,7 @@ redacted_debug!(
     VaultTransferCompletion,
     EnrollmentEvidence,
     PromotionEvidence,
+    InternalPromotionEvidence,
     DeviceRegistryEffect,
     DeviceRegistryOutcome,
     DeviceOperationFingerprint,
@@ -3938,41 +4013,29 @@ impl AccountDeviceRegistry {
         Ok(DeviceRegistryOutcome::Revoked { effects })
     }
 
-    /// Chuyển vai máy chính sang thiết bị phụ `Active` đã nhận két
-    /// (FR-02a): chuyển trực tiếp chỉ bằng token hoàn tất
-    /// [`VaultTransferCompletion`] mint tại `effectuate_promotion`
-    /// của [`crate::vault_transfer`] sau cửa sổ hủy promote, trong
-    /// cùng giao dịch effectuate -> promote -> complete — grant
-    /// §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển két và
-    /// grant `PromoteVaultTransfer` lúc khởi tạo promote, promote
-    /// hiệu lực không trình grant, không tiêu hao
-    /// `SensitiveOperationId`, fingerprint lấy phương thức từ token
-    /// và mọi trục sao lưu `None`; token phải khớp tài khoản/nguồn/
-    /// đích/ảnh chụp và bind exact phiên presenter sẽ trình
-    /// promote (endpoint/store enforce trục phiên, aggregate này
-    /// không enforce), con trỏ hiện tại đúng máy nguồn (nguồn
-    /// `Active` hay `Revoked` đều được: mất máy nguồn sau khi lưu
-    /// tạm, AC-35), đích phụ `Active`. Khôi phục sao lưu đòi khẳng
-    /// định khóa tươi đúng loại đã khôi phục + biên nhận
-    /// `BackupRestore` gắn exact chuỗi D5 và ba trục freshness mint
-    /// từ aggregate sao lưu cùng giao dịch, nguồn là máy chính cũ và
-    /// chỉ khi máy chính cũ đã `Revoked`, trong 30 ngày nửa mở từ
-    /// mốc hoàn tất khôi phục không trước mốc thu hồi, không bản
-    /// `Writing` và không bản `Complete` mới hơn chưa marker (trừ
-    /// fallback qua marker); mật khẩu két
-    /// chỉ trên máy đích tin cậy này, máy chưa tin cậy fail-closed.
-    /// Aggregate không tiêu thụ grant `RestoreBackup`/`PromoteBackup`.
-    /// Hạn chế khóa phòng thủ thuần cho đường khôi phục qua nhưng
-    /// chặn chuyển trực tiếp; trục chờ đổi email (thuần hoặc kèm
-    /// khóa) chặn cả hai đường.
-    /// Sau chuyển máy cũ còn `Active` thành phụ + yêu cầu xóa két;
-    /// không xoay epoch/hủy phiên. Thứ tự: đồng hồ → nhận diện thử
-    /// lại mọi trục → ảnh chụp/hạn chế → chính sách → gắn kết exact
-    /// → cửa sổ khẳng định rồi biên nhận → thử lại exact → trạng
-    /// thái đích/máy chính cũ → hạn promote → ghi. Thử lại exact lần
-    /// chuyển cuối chỉ bằng `ExactRetry` biên nhận tươi, không kiểm
-    /// lại trạng thái/hạn; token/khẳng định promote trình cho thử
-    /// lại, hoặc `ExactRetry` trình cho chuyển mới, đều là lỗi.
+    /// Chuyển vai máy chính sang thiết bị phụ `Active` đã nhận
+    /// két (FR-02a) qua bề mặt `pub`: chỉ khôi phục sao lưu
+    /// (khẳng định khóa tươi đúng loại đã khôi phục + biên nhận
+    /// `BackupRestore` gắn exact chuỗi D5 và ba trục freshness
+    /// mint từ aggregate sao lưu cùng giao dịch, nguồn là máy
+    /// chính cũ và chỉ khi máy chính cũ đã `Revoked`, trong 30
+    /// ngày nửa mở từ mốc hoàn tất khôi phục không trước mốc
+    /// thu hồi, không bản `Writing` và không bản `Complete` mới
+    /// hơn chưa marker trừ fallback qua marker; mật khẩu két
+    /// chỉ trên máy đích tin cậy, máy chưa tin cậy fail-closed)
+    /// và exact-retry lần chuyển cuối (chỉ biên nhận tươi, không
+    /// kiểm lại trạng thái/hạn). Đường chuyển trực tiếp không
+    /// trình qua hàm này được: token hoàn tất chỉ sống nội bộ
+    /// trong composite domain
+    /// [`crate::vault_transfer::VaultTransfer::effectuate_promote_complete`],
+    /// caller ngoài crate domain không construct/obtain/nộp
+    /// token được (kiểu token `pub` nameable, trường riêng tư,
+    /// mint `pub(crate)`). Aggregate không tiêu thụ grant
+    /// `RestoreBackup`/`PromoteBackup`. Hạn chế khóa phòng thủ
+    /// thuần cho đường khôi phục qua nhưng chặn chuyển trực
+    /// tiếp; trục chờ đổi email (thuần hoặc kèm khóa) chặn cả
+    /// hai đường. Sau chuyển máy cũ còn `Active` thành phụ +
+    /// yêu cầu xóa két; không xoay epoch/hủy phiên.
     ///
     /// # Errors
     ///
@@ -3984,6 +4047,53 @@ impl AccountDeviceRegistry {
         destination_device_id: DeviceId,
         snapshot: &DeviceRegistrySnapshot,
         evidence: PromotionEvidence,
+        policy: DeviceRegistryPolicy,
+        now: UnixSeconds,
+    ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
+        self.promote_primary_internal(
+            operation_id,
+            destination_device_id,
+            snapshot,
+            evidence.into_internal(),
+            policy,
+            now,
+        )
+    }
+
+    /// Logic promote ba đường dùng chung nội bộ domain
+    /// (`pub(crate)`): đường chuyển trực tiếp chỉ qua token
+    /// hoàn tất [`VaultTransferCompletion`] mint tại
+    /// `effectuate_promotion` nội bộ của
+    /// [`crate::vault_transfer`] sau cửa sổ hủy promote, trong
+    /// cùng giao dịch effectuate -> promote -> complete — grant
+    /// §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển két
+    /// và grant `PromoteVaultTransfer` lúc khởi tạo promote,
+    /// promote hiệu lực không trình grant, không tiêu hao
+    /// `SensitiveOperationId`, fingerprint lấy phương thức từ
+    /// token và mọi trục sao lưu `None`; token phải khớp tài
+    /// khoản/nguồn/đích/ảnh chụp và bind exact phiên presenter
+    /// sẽ trình promote (composite/bundle enforce trục phiên
+    /// qua binding suy từ scope đích, aggregate này không
+    /// enforce), con trỏ hiện tại đúng máy nguồn (nguồn
+    /// `Active` hay `Revoked` đều được: mất máy nguồn sau khi
+    /// lưu tạm, AC-35), đích phụ `Active`. Khôi phục sao lưu
+    /// và exact-retry như [`Self::promote_primary`]. Thứ tự
+    /// kiểm/fingerprint/effects giữ nguyên cho cả ba đường:
+    /// đồng hồ → nhận diện thử lại mọi trục → ảnh chụp/hạn chế
+    /// → chính sách → gắn kết exact → cửa sổ khẳng định rồi
+    /// biên nhận → thử lại exact → trạng thái đích/máy chính cũ
+    /// → hạn promote → ghi. Caller ngoài crate domain không
+    /// gọi được hàm này và không nộp token vào được.
+    ///
+    /// # Errors
+    ///
+    /// Như [`AccountDeviceRegistry::enroll_device`].
+    pub(crate) fn promote_primary_internal(
+        &mut self,
+        operation_id: DeviceOperationId,
+        destination_device_id: DeviceId,
+        snapshot: &DeviceRegistrySnapshot,
+        evidence: InternalPromotionEvidence,
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
@@ -4043,9 +4153,9 @@ impl AccountDeviceRegistry {
                         return Err(DeviceRegistryError::OperationConflict);
                     }
                     match evidence {
-                        PromotionEvidence::ExactRetry { .. } => true,
-                        PromotionEvidence::CompletedDirectTransfer { .. }
-                        | PromotionEvidence::BackupRestore { .. } => {
+                        InternalPromotionEvidence::ExactRetry { .. } => true,
+                        InternalPromotionEvidence::CompletedDirectTransfer { .. }
+                        | InternalPromotionEvidence::BackupRestore { .. } => {
                             return Err(DeviceRegistryError::ExactRetryRequired);
                         }
                     }
@@ -4057,7 +4167,7 @@ impl AccountDeviceRegistry {
                 }
             },
             _ => {
-                if matches!(evidence, PromotionEvidence::ExactRetry { .. }) {
+                if matches!(evidence, InternalPromotionEvidence::ExactRetry { .. }) {
                     return Err(DeviceRegistryError::ExactRetryNotAllowed);
                 }
                 false
@@ -4101,7 +4211,7 @@ impl AccountDeviceRegistry {
             ReauthenticationMethod,
             BackupAxes,
         ) = match &evidence {
-            PromotionEvidence::CompletedDirectTransfer { completion } => {
+            InternalPromotionEvidence::CompletedDirectTransfer { completion } => {
                 if completion.account_id != self.account_id
                     || completion.source_device_id != self.primary_device_id
                     || completion.destination_device_id != destination_device_id
@@ -4122,7 +4232,7 @@ impl AccountDeviceRegistry {
                     (None, None, None, None, None, None, None, None),
                 )
             }
-            PromotionEvidence::BackupRestore { assertion, receipt } => {
+            InternalPromotionEvidence::BackupRestore { assertion, receipt } => {
                 if assertion.account_id != self.account_id
                     || assertion.operation_id != operation_id
                     || assertion.destination_device_id != destination_device_id
@@ -4174,7 +4284,7 @@ impl AccountDeviceRegistry {
                     ),
                 )
             }
-            PromotionEvidence::ExactRetry { receipt } => {
+            InternalPromotionEvidence::ExactRetry { receipt } => {
                 let axes_valid = match receipt.path {
                     PrimaryTransferPath::DirectTransfer => {
                         receipt.snapshot_sequence.is_none()
@@ -4241,7 +4351,7 @@ impl AccountDeviceRegistry {
         // Cửa sổ bằng chứng sau gắn kết: khẳng định khóa tươi trước,
         // biên nhận sau. Token hoàn tất không cửa sổ: mint và tiêu
         // hao trong cùng giao dịch effectuate -> promote -> complete.
-        if let PromotionEvidence::BackupRestore { assertion, .. } = &evidence {
+        if let InternalPromotionEvidence::BackupRestore { assertion, .. } = &evidence {
             self.check_assertion_window(assertion.observed_at, assertion.valid_until, policy, now)?;
         }
         if let Some(receipt) = evidence.receipt() {
@@ -9040,7 +9150,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -9513,7 +9623,7 @@ mod tests {
         vault_snapshot: VaultSnapshotId,
         method: ReauthenticationMethod,
         now: UnixSeconds,
-    ) -> PromotionEvidence {
+    ) -> InternalPromotionEvidence {
         let transfer_id = VaultTransferId::new();
         let create_operation = VaultTransferOperationId::new();
         let grant_operation = DeviceOperationId::from_uuid(create_operation.as_uuid()).unwrap();
@@ -9677,7 +9787,7 @@ mod tests {
             .unwrap()
         {
             VaultTransferOutcome::PromoteReady { completion, .. } => {
-                PromotionEvidence::CompletedDirectTransfer { completion }
+                InternalPromotionEvidence::CompletedDirectTransfer { completion }
             }
             _ => panic!("effectuate must mint completion token"),
         }
@@ -9689,7 +9799,7 @@ mod tests {
         destination: DeviceId,
         vault_snapshot: VaultSnapshotId,
         now: UnixSeconds,
-    ) -> PromotionEvidence {
+    ) -> InternalPromotionEvidence {
         completion_evidence_with_method(
             account,
             source,
@@ -9706,7 +9816,7 @@ mod tests {
         destination: DeviceId,
         vault_snapshot: VaultSnapshotId,
         now: UnixSeconds,
-    ) -> PromotionEvidence {
+    ) -> InternalPromotionEvidence {
         completion_evidence(f.account, f.primary, destination, vault_snapshot, now)
     }
 
@@ -9755,7 +9865,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         let outcome = aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -9890,7 +10000,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         let outcome = aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -9934,7 +10044,7 @@ mod tests {
         // Đích lạ/chưa tin cậy.
         let operation = DeviceOperationId::new();
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 operation,
                 f.stranger,
                 &snap,
@@ -9947,7 +10057,7 @@ mod tests {
         // Đích đã thu hồi.
         let operation = DeviceOperationId::new();
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 operation,
                 f.third,
                 &snap,
@@ -9992,7 +10102,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         // Token tài khoản khác.
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -10010,7 +10120,7 @@ mod tests {
         );
         // Token đích khác trình cho đích này.
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -10022,7 +10132,7 @@ mod tests {
         );
         // Token nguồn không phải con trỏ máy chính hiện tại.
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -10037,7 +10147,7 @@ mod tests {
         // Con trỏ đã dời: token của lần chuyển cũ (nguồn máy chính
         // cũ) không promote tiếp được cho đích khác.
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -10048,7 +10158,7 @@ mod tests {
             .unwrap();
         let snap = snapshot(&f, &aggregate);
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 DeviceOperationId::new(),
                 f.third,
                 &snap,
@@ -10072,7 +10182,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -10277,7 +10387,7 @@ mod tests {
         let snap = snapshot(&f, &aggregate);
         let operation = DeviceOperationId::new();
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -10346,7 +10456,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -10611,7 +10721,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -10839,7 +10949,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -10877,7 +10987,7 @@ mod tests {
         // Token trình cho thử lại là lỗi, kể cả token exact trục:
         // thử lại chỉ biên nhận ExactRetry tươi.
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -11157,7 +11267,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -11249,7 +11359,7 @@ mod tests {
             Err(DeviceRegistryError::OperationConflict)
         );
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 enroll_operation,
                 f.secondary,
                 &snap,
@@ -11327,7 +11437,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -11396,7 +11506,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -11410,7 +11520,7 @@ mod tests {
         // con trỏ hiện tại, đích token cũng lệch.
         let snap = snapshot(&f, &aggregate);
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 DeviceOperationId::new(),
                 f.primary,
                 &snap,
@@ -11467,7 +11577,7 @@ mod tests {
             );
             let operation = DeviceOperationId::new();
             assert_eq!(
-                aggregate.promote_primary(
+                aggregate.promote_primary_internal(
                     operation,
                     f.secondary,
                     &bad_snap,
@@ -11531,7 +11641,7 @@ mod tests {
             );
             let operation = DeviceOperationId::new();
             assert_eq!(
-                aggregate.promote_primary(
+                aggregate.promote_primary_internal(
                     operation,
                     f.secondary,
                     &snap,
@@ -11585,7 +11695,7 @@ mod tests {
         // mint trước lần chờ (hạn chế None lúc mint).
         let operation = DeviceOperationId::new();
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -11664,7 +11774,7 @@ mod tests {
             let snap = snapshot_with(&f, &aggregate, AccountState::Active, locked);
             let operation = DeviceOperationId::new();
             assert_eq!(
-                aggregate.promote_primary(
+                aggregate.promote_primary_internal(
                     operation,
                     f.secondary,
                     &snap,
@@ -11781,7 +11891,7 @@ mod tests {
         );
         let operation = DeviceOperationId::new();
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -12078,7 +12188,7 @@ mod tests {
         );
         let operation = DeviceOperationId::new();
         assert_eq!(
-            aggregate.promote_primary(
+            aggregate.promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -12171,7 +12281,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -12252,7 +12362,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -12758,7 +12868,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -13093,7 +13203,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -13233,7 +13343,7 @@ mod tests {
                 let operation = DeviceOperationId::new();
                 let snap = snapshot(&f, aggregate);
                 aggregate
-                    .promote_primary(
+                    .promote_primary_internal(
                         operation,
                         destination,
                         &snap,
@@ -13569,11 +13679,11 @@ mod tests {
                 EnrollmentEvidence::RecoveryKey(_) => "recovery_key",
             }
         }
-        fn path_name(evidence: &PromotionEvidence) -> &'static str {
+        fn path_name(evidence: &InternalPromotionEvidence) -> &'static str {
             match evidence {
-                PromotionEvidence::CompletedDirectTransfer { .. } => "direct",
-                PromotionEvidence::BackupRestore { .. } => "backup",
-                PromotionEvidence::ExactRetry { .. } => "exact_retry",
+                InternalPromotionEvidence::CompletedDirectTransfer { .. } => "direct",
+                InternalPromotionEvidence::BackupRestore { .. } => "backup",
+                InternalPromotionEvidence::ExactRetry { .. } => "exact_retry",
             }
         }
         let f = fx();
@@ -14875,7 +14985,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -15427,7 +15537,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -15548,7 +15658,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -15593,7 +15703,7 @@ mod tests {
                 let operation = DeviceOperationId::new();
                 let snap = snapshot(&f, aggregate);
                 aggregate
-                    .promote_primary(
+                    .promote_primary_internal(
                         operation,
                         destination,
                         &snap,
@@ -15982,7 +16092,7 @@ mod tests {
                 let operation = DeviceOperationId::new();
                 let snap = snapshot(&f, aggregate);
                 aggregate
-                    .promote_primary(
+                    .promote_primary_internal(
                         operation,
                         destination,
                         &snap,
@@ -16319,7 +16429,7 @@ mod tests {
                 let operation = DeviceOperationId::new();
                 let snap = snapshot(&f, aggregate);
                 aggregate
-                    .promote_primary(
+                    .promote_primary_internal(
                         operation,
                         destination,
                         &snap,
@@ -16551,7 +16661,7 @@ mod tests {
                 let operation = DeviceOperationId::new();
                 let snap = snapshot(&f, aggregate);
                 aggregate
-                    .promote_primary(
+                    .promote_primary_internal(
                         operation,
                         destination,
                         &snap,
@@ -17911,7 +18021,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -18313,7 +18423,7 @@ mod tests {
         let mut pair = with_secondary(&f);
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &pair);
-        pair.promote_primary(
+        pair.promote_primary_internal(
             operation,
             f.secondary,
             &snap,
@@ -18340,7 +18450,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         let outcome = aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -18436,7 +18546,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -20145,7 +20255,7 @@ mod tests {
         let snap = snapshot(&f, &aggregate);
         assert!(matches!(
             aggregate
-                .promote_primary(
+                .promote_primary_internal(
                     operation,
                     candidate,
                     &snap,
@@ -20541,7 +20651,7 @@ mod tests {
             let operation = DeviceOperationId::new();
             let snap = snapshot(&f, &aggregate);
             aggregate
-                .promote_primary(
+                .promote_primary_internal(
                     operation,
                     destination,
                     &snap,
@@ -20626,7 +20736,7 @@ mod tests {
             let operation = DeviceOperationId::new();
             let snap = snapshot(&f, aggregate);
             aggregate
-                .promote_primary(
+                .promote_primary_internal(
                     operation,
                     destination,
                     &snap,
@@ -21616,7 +21726,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -23223,7 +23333,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &registry);
         registry
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,
@@ -24084,7 +24194,7 @@ mod tests {
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
         let outcome = aggregate
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.secondary,
                 &snap,

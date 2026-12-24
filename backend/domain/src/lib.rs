@@ -564,13 +564,17 @@
 //!   đích máy chính, không nghĩa vụ/cờ thử lại, UUID trùng thao tác,
 //!   tự thu hồi/OTP/passkey/lạ cấm); chuyển máy chính đích phụ
 //!   `Active` đã nhận két
-//!   — trực tiếp chỉ bằng token hoàn tất
-//!   [`device_registry::VaultTransferCompletion`] mint tại
-//!   `effectuate_promotion` của [`vault_transfer`] gắn tài khoản/nguồn/
-//!   đích/ảnh chụp két và exact phiên presenter sẽ trình promote
-//!   (endpoint/store sổ thiết bị enforce bind phiên, presenter
-//!   nguồn/đích `Active`; aggregate không enforce, mint đúng là
-//!   kỷ luật call-site), con trỏ đúng máy nguồn `Active`/`Revoked`
+//!   — trực tiếp không có biến thể ở bằng chứng promote pub
+//!   (chỉ khôi phục sao lưu/exact-retry presenter máy đích):
+//!   token hoàn tất [`device_registry::VaultTransferCompletion`]
+//!   mint tại `effectuate_promotion` nội bộ `pub(crate)` của
+//!   [`vault_transfer`] và chỉ sống/tiêu hao nội bộ composite
+//!   domain, gắn tài khoản/nguồn/đích/ảnh chụp két và exact
+//!   phiên presenter máy đích (bundle suy binding từ scope
+//!   đích, presenter đích `Active`; aggregate không enforce
+//!   trục phiên, mint đúng là kỷ luật call-site; kiểu token
+//!   vẫn pub nameable, chỉ không construct/obtain/nộp ngoài
+//!   domain), con trỏ đúng máy nguồn `Active`/`Revoked`
 //!   đều được, không grant ở promote (grant `TransferVault` tiêu
 //!   thụ lúc khởi tạo chuyển két, fingerprint lấy phương thức từ
 //!   token, trục sao lưu `None`); khôi phục sao lưu khẳng định khóa
@@ -982,14 +986,14 @@
 //!   grant `PromoteVaultTransfer` tươi bind exact phiên đích kỳ
 //!   vọng trên máy đích mở cửa sổ hủy 24 giờ (`PromotePending`,
 //!   chậm nhất 24 giờ trước `received_deadline`), effectuate sau
-//!   cửa sổ mới mint token hoàn tất bind exact phiên presenter sẽ
-//!   trình promote (actor hệ thống `None`/máy đích đều nhận
-//!   binding presenter; domain không thẩm định binding thuộc
-//!   presenter nào — ở domain-direct actor đích + presenter
-//!   nguồn không bị chặn, endpoint presenter tầng app chặn
-//!   presenter nguồn cho effectuate, binding suy từ scope máy
-//!   đích; binding không vào fingerprint/bản ghi/rehydrate/CSDL)
-//!   không `Clone`/transplant chỉ aggregate này mint được; nguồn
+//!   cửa sổ mới mint token hoàn tất nội bộ composite bind exact
+//!   phiên presenter máy đích (composite tự enforce actor máy
+//!   đích, không nhận actor `None`/presenter nguồn; domain
+//!   không thẩm định binding thuộc presenter nào, binding suy
+//!   từ scope máy đích ở bundle; binding không vào
+//!   fingerprint/bản ghi/rehydrate/CSDL) không
+//!   `Clone`/transplant/escape, chỉ aggregate này mint được;
+//!   nguồn
 //!   thu hồi vẫn nhận/confirm/initiate/effectuate/complete trong
 //!   hạn (AC-35),
 //!   đích thu hồi vô hiệu mọi pha chưa terminal kèm cờ xóa két bền
@@ -1002,17 +1006,26 @@
 //!   hết hạn phiên/retention/nhận đúng mốc là hết (promote pending
 //!   chưa effectuated chỉ sau `received_deadline`), xác nhận dọn relay chỉ bằng
 //!   khẳng định xóa vật lý exact. Một giao dịch: orchestrator suy
-//!   binding từ cùng scope promote, CAS-check trước effectuate,
-//!   effectuate -> promote (token bind exact phiên presenter,
-//!   không grant/không tiêu hao định danh nhạy cảm, đích phụ
-//!   `Active`, con trỏ đúng nguồn `Active`/`Revoked`) ->
-//!   complete -> CAS cả hai aggregate + audit/outbox đúng một lần,
-//!   promote reject rollback effectuate, cấm re-mint token, lỗi
-//!   hủy toàn bộ; không có đường scheduler sessionless cho
-//!   effectuate theo thiết kế (effectuate
-//!   presenter-transaction-only máy đích, scheduler chỉ
+//!   binding từ cùng scope máy đích, CAS/reuse/burned/capacity
+//!   trước effectuate ở bundle, composite domain trên bản
+//!   staged/derived effectuate -> promote (token nội bộ bind
+//!   exact phiên presenter máy đích, không grant/không tiêu
+//!   hao định danh nhạy cảm, đích phụ `Active`, con trỏ đúng
+//!   nguồn `Active`/`Revoked`) -> complete (`AlreadyApplied`
+//!   bất kỳ pha là lỗi composite không heal/ack, `Err` discard
+//!   cả hai bản) -> CAS cả hai aggregate + audit/outbox đúng
+//!   một lần, promote/complete reject rollback effectuate, cấm
+//!   re-mint token qua request, lỗi hủy toàn bộ; không có
+//!   đường scheduler sessionless cho effectuate theo thiết kế
+//!   (effectuate presenter-transaction-only máy đích nội bộ
+//!   composite, scheduler chỉ
 //!   observe/expire/fail/invalidate/cleanup, cấm dummy
-//!   UUID/`Option` bypass). Grant
+//!   UUID/`Option` bypass). Residual: `complete_promotion`
+//!   pub domain-direct + complete đơn endpoint `#[cfg(test)]`,
+//!   composite domain pub với snapshot/binding tự khai là
+//!   least-privilege không phải ranh giới chống code độc,
+//!   fake/in-memory composite G1 thật chưa có, docs-sync
+//!   README/plan để phần sau. Grant
 //!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
 //!   (`create`/`retry_create` exact phiên nguồn cho cả grant lẫn
 //!   khẳng định ghép cặp presenter máy nguồn, `mark_stored`
@@ -1028,7 +1041,7 @@
 //!   sống/presenter đúng vai cho chín thao tác đơn pub +
 //!   một composite presenter người dùng (ba grant + confirm +
 //!   lưu tạm relay + begin/
-//!   progress/begin-receipt/cancel, effectuate/complete đơn test-only qua composite; aggregate caller
+//!   progress/begin-receipt/cancel, effectuate đơn đã xóa khỏi endpoint, complete đơn `#[cfg(test)]` residual, composite đường token duy nhất trong crate; aggregate caller
 //!   giữ, thao tác hệ thống còn lại chưa endpoint phiên người dùng; điều kiện wiring G1: khẳng định
 //!   lưu tạm re-mint được từ xác minh relay tươi trong phiên
 //!   retry), khẳng định dọn relay cố ý không bind phiên người

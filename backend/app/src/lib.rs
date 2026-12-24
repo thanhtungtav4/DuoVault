@@ -41,11 +41,16 @@
 //! (chín thao tác đơn pub + một composite presenter người
 //! dùng: khởi tạo/thử lại/begin/progress (một op, trục
 //! gửi)/lưu tạm máy nguồn, begin-receipt/progress (trục
-//! nhận)/confirm/initiate promote máy (effectuate/complete đơn test-only)
-//! đích, cancel presenter bất kỳ vai domain cho phép, và
+//! nhận)/confirm/initiate promote máy đích (effectuate đơn đã
+//! xóa khỏi endpoint, complete đơn `#[cfg(test)]` residual), cancel presenter bất kỳ vai domain cho phép, và
 //! composite effectuate → promote → complete một lần gọi
-//! presenter máy đích staged + prepared một commit point
-//! infallible, token/prepared không qua request, exact-retry
+//! presenter máy đích staged + bundle prepare composite giữ
+//! lock, một commit point infallible, token nội bộ composite
+//! domain không escape/qua request (đường token duy nhất
+//! trong crate; residual `complete_promotion` domain pub,
+//! composite domain pub snapshot/binding tự khai
+//! least-privilege, docs-sync README/plan để phần sau),
+//! exact-retry
 //! không ack/partial không heal, presenter nguồn/actor
 //! `None`/sessionless BLOCK chờ quyết định riêng; phiên sống
 //! cùng presenter đúng vai trong critical section
@@ -61,7 +66,7 @@
 //! actor `None`, policy CTO cố định, cùng một `public_code`
 //! generic; chưa xác thực worker thật/xác minh relay thật;
 //! không có đường scheduler sessionless cho effectuate theo
-//! thiết kế — effectuate presenter-transaction-only máy đích,
+//! thiết kế — effectuate presenter-transaction-only máy đích nội bộ composite,
 //! scheduler chỉ observe/expire/fail/invalidate/cleanup).
 //! Chưa có DTO,
 //! xác thực thật hay persistence DB thật; các module trên

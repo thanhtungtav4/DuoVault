@@ -3,10 +3,11 @@
 //! aggregate — chín thao tác đơn pub + một composite
 //! effectuate → promote → complete một lần gọi presenter máy
 //! đích (ba thao tác mang grant nhạy cảm, xác nhận nhận két,
-//! lưu tạm relay, begin/progress/begin-receipt/effectuate/
-//! complete/cancel là mười một thao tác đơn; effectuate/
-//! complete đơn nay test-only, bề mặt pub còn chín), một
-//! `public_code` generic duy nhất.
+//! lưu tạm relay, begin/progress/begin-receipt/cancel là chín
+//! thao tác đơn pub; effectuate đơn đã xóa khỏi endpoint này
+//! và thu hẹp `pub(crate)` trong domain — chỉ còn sống nội bộ
+//! composite domain, complete đơn còn `#[cfg(test)]`
+//! residual), một `public_code` generic duy nhất.
 //!
 //! # Hợp đồng
 //!
@@ -14,15 +15,16 @@
 //!   (sổ phiên fake + sổ thiết bị) và trần tuổi scope do cấu hình
 //!   server gắn lúc dựng (constructor tường minh, không
 //!   `Default`, không hằng bịa). Chín thao tác đơn pub +
-//!   một composite (effectuate/complete đơn test-only
-//!   `#[cfg(test)]`, không phải đường wiring): `create_transfer`, `retry_create_transfer`,
+//!   một composite (effectuate đơn không tồn tại ở endpoint
+//!   này; complete đơn `#[cfg(test)]` residual, không phải
+//!   đường wiring): `create_transfer`, `retry_create_transfer`,
 //!   `begin_transfer`, `report_progress`, `mark_stored`,
 //!   `begin_receipt`, `confirm_receipt`, `initiate_promotion`,
-//!   `effectuate_promotion`, `complete_promotion`, `cancel`,
-//!   và composite `effectuate_promote_complete` (staged-
-//!   transfer + prepared-promote, một commit point
-//!   infallible, presenter máy đích, token/prepared không
-//!   qua request; hợp đồng đầy đủ ở doc method).
+//!   `cancel`, và composite `effectuate_promote_complete`
+//!   (staged-transfer + một lần gọi bundle prepare composite
+//!   giữ lock, một commit point infallible, presenter máy
+//!   đích, token không qua request và không escape khỏi
+//!   composite domain; hợp đồng đầy đủ ở doc method).
 //!   Không
 //!   HTTP/DTO/credential thật, không
 //!   nối router/`main`/binary, không persistence aggregate:
@@ -33,10 +35,11 @@
 //!   ký không có tham số `AccountId` nào và không có tham số
 //!   `expected_session_binding` nào: binding kỳ vọng luôn suy từ
 //!   chính phiên của scope trình diện, cấm nhận binding từ
-//!   request/tầng gọi; riêng `effectuate_promotion` binding
-//!   suy từ scope máy đích là binding mint token hoàn tất, token
-//!   chỉ sống trong cùng transaction promote/complete, cấm giữ
-//!   qua request, exact-retry không token. Thứ tự cố định mọi
+//!   request/tầng gọi; riêng composite binding suy từ scope
+//!   máy đích trong bundle là binding mint token hoàn tất nội
+//!   bộ domain composite, token chỉ sống trong composite đó,
+//!   cấm giữ qua request, exact-retry không token/ack. Thứ tự
+//!   cố định mọi
 //!   thao tác: (1)
 //!   `scope.require_fresh(server_now, max_scope_age_secs)` trước
 //!   mọi lần gọi store/domain; (2) ảnh chụp đúng tài khoản của
@@ -150,10 +153,12 @@
 //! }
 //! ```
 //!
-//! Tripwire raw-binding ở trên là hẹp: chỉ đỏ khi chữ ký
-//! `effectuate_promotion` của endpoint này nhận
-//! `GrantSessionBinding` trần ở vị trí 4 của 5 tham số, hoặc
-//! vị trí 4/5/6 của 6 tham số (không tính `&self`). Nó không
+//! Tripwire raw-binding ở trên là hẹp: chỉ đỏ khi một method
+//! tên `effectuate_promotion` tái xuất hiện trên endpoint này
+//! nhận `GrantSessionBinding` trần ở vị trí 4 của 5 tham số,
+//! hoặc vị trí 4/5/6 của 6 tham số (không tính `&self`).
+//! Effectuate đơn nay không tồn tại ở endpoint này và domain
+//! `effectuate_promotion` là `pub(crate)`; tripwire không
 //! chặn tên khác, arity khác, binding ở vị trí khác, hay
 //! đường ngoài inherent method trên endpoint này; binding
 //! suy từ scope là thiết kế + review, không dựa riêng
@@ -168,11 +173,19 @@
 //! ```
 //!
 //! Tripwire composite-only: hai `compile_fail` dưới gọi đúng
-//! chữ ký 5 tham số hiện tại của effectuate/complete đơn —
-//! đỏ vì hai op là `#[cfg(test)]`, không tồn tại ở bề mặt
+//! chữ ký 5 tham số của effectuate/complete đơn — đỏ vì
+//! effectuate đơn không tồn tại ở endpoint này (domain
+//! `effectuate_promotion` cũng `pub(crate)`) và complete đơn
+//! là `#[cfg(test)]` residual, không tồn tại ở bề mặt
 //! production. Các tripwire raw-binding/`Option` ở trên nay
-//! cũng fail vì visibility, chỉ còn vai trò gác tái-expose
-//! dạng nguy hiểm, không chứng minh binding-suy-từ-scope.
+//! cũng fail vì method không tồn tại, chỉ còn vai trò gác
+//! tái-expose dạng nguy hiểm, không chứng minh
+//! binding-suy-từ-scope. Compile-fail từ crate ngoài domain
+//! cho chính các đường token (gọi domain
+//! `effectuate_promotion`, dựng
+//! `PromotionEvidence::CompletedDirectTransfer`, dựng
+//! `VaultTransferCompletion`, gọi promote-token internal) ở
+//! doc module domain `device_registry`/`vault_transfer`.
 //!
 //! ```compile_fail
 //! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
@@ -310,18 +323,19 @@
 //!   thật kiểm bản ghi phiên + trình diện trong cùng giao dịch
 //!   PostgreSQL với CAS aggregate.
 //! - Chín thao tác đơn pub + một composite presenter người
-//!   dùng được expose, effectuate/complete đơn test-only (ba
-//!   thao tác mang grant + confirm + lưu tạm relay + begin/
-//!   progress/begin-receipt/effectuate/complete/cancel không
-//!   bằng chứng, hàng rào là phiên sống + presenter đúng vai;
-//!   progress presenter theo trục pha, cancel presenter là
-//!   thiết bị của scope và domain quyết vai/trust, effectuate
-//!   chỉ presenter máy đích trong cùng transaction promote/
-//!   complete — token hoàn tất chỉ sống trong transaction đó,
-//!   cấm giữ qua request/phiên khác, exact-retry không token,
-//!   presenter máy nguồn chưa expose ở tầng app: actor `None`
-//!   kèm binding nguồn của domain là đường orchestrator
-//!   domain-direct/G1, không phải đường endpoint này). Các
+//!   dùng được expose; effectuate đơn đã xóa khỏi endpoint
+//!   này, complete đơn `#[cfg(test)]` residual (ba thao tác
+//!   mang grant + confirm + lưu tạm relay + begin/progress/
+//!   begin-receipt/cancel không bằng chứng, hàng rào là phiên
+//!   sống + presenter đúng vai; progress presenter theo trục
+//!   pha, cancel presenter là thiết bị của scope và domain
+//!   quyết vai/trust, effectuate chỉ presenter máy đích nội
+//!   bộ composite — token hoàn tất chỉ sống trong composite
+//!   domain đó, cấm giữ qua request/phiên khác, exact-retry
+//!   không token/ack, presenter máy nguồn/actor `None` không
+//!   được composite chấp nhận; actor `None` kèm binding
+//!   nguồn chỉ còn ở singles nội bộ domain, không phải đường
+//!   endpoint/composite này). Các
 //!   thao tác hệ thống của aggregate (fail/invalidate/observe/
 //!   cleanup) cố ý chưa có endpoint phiên người dùng; khẳng
 //!   định lưu tạm relay đã bind phiên nguồn và endpoint này
@@ -347,31 +361,38 @@
 //!   tử tầng app đã mang trục phiên presenter nhưng chưa nối
 //!   endpoint này. Không có đường scheduler sessionless cho
 //!   effectuate theo thiết kế (token mint bind exact phiên
-//!   presenter máy đích, dummy binding sẽ mồ côi token): cấm
-//!   dummy UUID/`Option` bypass, scheduler chỉ
-//!   observe/expire/fail/invalidate/cleanup qua endpoint hệ
-//!   thống. Mở rộng enforce sang các đường còn
-//!   lại là phần sau, không suy ra từ phần này.
+//!   presenter máy đích nội bộ composite, dummy binding sẽ mồ
+//!   côi token): cấm dummy UUID/`Option` bypass, scheduler
+//!   chỉ observe/expire/fail/invalidate/cleanup qua endpoint
+//!   hệ thống. Mở rộng enforce sang các đường còn lại là
+//!   phần sau, không suy ra từ phần này.
 //! - Composite `effectuate_promote_complete` là fake một lần
-//!   gọi presenter máy đích, staged-transfer + prepared-
-//!   promote, một commit point infallible trong tiến trình:
-//!   composite thật G1 chưa có (PostgreSQL CAS hai hàng +
-//!   audit/outbox + ledger + ack mất-response + snapshot hàng
-//!   DB + auth thật là phần sau, không tuyên bố đã đồng bộ
-//!   docs/plan/gates/AC). Presenter máy nguồn/actor `None`/
-//!   sessionless cho composite bị BLOCK chờ quyết định riêng,
-//!   không dummy binding/`Option` bypass. Composite là đường
-//!   duy nhất ở bề mặt endpoint này: effectuate/complete đơn
-//!   đã thu hẹp `#[cfg(test)] pub(crate)` nên caller ngoài
-//!   test không gọi được, token không qua request ở bề mặt
-//!   này, và `promote_primary` của endpoint sổ thiết bị nay
-//!   chỉ nhận khôi phục sao lưu/exact-retry (kiểu bằng chứng
-//!   không có biến thể mang token) nên token không nộp qua
-//!   endpoint đó được. Residual còn lại: caller vẫn gọi
-//!   thẳng domain `pub` được (giữ token qua request ở đường
-//!   đó không bị type chặn) và bundle promote/prepare
-//!   `pub(crate)` vẫn đủ ba đường trong crate/test; fake/
-//!   in-memory chưa HTTP/auth thật. Effects
+//!   gọi presenter máy đích, staged-transfer + bundle prepare
+//!   composite giữ lock, một commit point infallible trong
+//!   tiến trình: composite thật G1 chưa có (PostgreSQL CAS
+//!   hai hàng + audit/outbox + ledger + ack mất-response +
+//!   snapshot hàng DB + auth thật là phần sau, không tuyên bố
+//!   đã đồng bộ docs/plan/gates/AC; docs-sync README/plan để
+//!   phần sau, ghi residual tường minh ở đây). Presenter máy
+//!   nguồn/actor `None`/sessionless cho composite bị BLOCK
+//!   chờ quyết định riêng, không dummy binding/`Option`
+//!   bypass. Composite là đường token duy nhất ở bề mặt
+//!   endpoint này và trong crate app: effectuate đơn không
+//!   tồn tại ở endpoint, domain `effectuate_promotion`
+//!   `pub(crate)`, `PromotionEvidence` pub chỉ còn khôi phục
+//!   sao lưu/exact-retry (không biến thể mang token) nên
+//!   token không construct/obtain/nộp được ngoài domain, và
+//!   bundle promote/prepare `pub(crate)` chỉ còn hai đường đó
+//!   presenter máy đích. Residual tường minh: kiểu token/
+//!   `PromoteReady` vẫn pub nameable, chỉ không construct/
+//!   obtain được ngoài domain; `complete_promotion` domain
+//!   vẫn pub domain-direct + complete đơn endpoint
+//!   `#[cfg(test)]`; composite domain pub — caller có
+//!   aggregate + snapshot tự khai + binding tự khai vẫn
+//!   promote được qua đường đó (least-privilege/API
+//!   discipline, không phải ranh giới chống code độc;
+//!   `rehydrate`/`from_storage`/assertion constructor vẫn
+//!   pub); fake/in-memory chưa HTTP/auth thật. Effects
 //!   thực thi đúng một lần, persistence hai aggregate và mint
 //!   scope là kỷ luật call-site; effects trích trước swap
 //!   nên không còn điểm panic tường minh giữa hai gán ở
@@ -389,16 +410,12 @@
 use std::fmt;
 
 use duovault_contracts::VAULT_TRANSFER_NOT_AVAILABLE;
-use duovault_domain::device_registry::{
-    DeviceRegistryEffect, DeviceRegistrySnapshot, PromotionEvidence,
-};
+use duovault_domain::device_registry::{DeviceRegistryEffect, DeviceRegistrySnapshot};
 use duovault_domain::ids::{
     DeviceId, DeviceOperationId, VaultTransferId, VaultTransferOperationId,
 };
 use duovault_domain::invite::UnixSeconds;
-use duovault_domain::sensitive_action::{
-    DeviceTrustState, GrantSessionBinding, SensitiveActionGrant,
-};
+use duovault_domain::sensitive_action::{GrantSessionBinding, SensitiveActionGrant};
 use duovault_domain::vault_transfer::{
     ExpectedVaultTransferBinding, VaultTransfer, VaultTransferCancelReason,
     VaultTransferCreateOutcome, VaultTransferEffect, VaultTransferError, VaultTransferOutcome,
@@ -408,7 +425,6 @@ use duovault_domain::vault_transfer::{
 
 use crate::auth_scope::AuthenticatedScope;
 use crate::device_registry_bundle::DeviceRegistryBundleStore;
-use crate::device_registry_endpoint::DeviceRegistryEndpoint;
 
 /// Lỗi endpoint chuyển két duy nhất: mọi nguyên nhân (scope
 /// stale, snapshot/presenter/phiên lệch, mọi lỗi store/domain)
@@ -534,10 +550,10 @@ impl<'a> VaultTransferEndpoint<'a> {
             .map_err(|_| VaultTransferEndpointError)
     }
 
-    /// Khung chung của mười thao tác trên aggregate đã tồn tại
+    /// Khung chung của các thao tác trên aggregate đã tồn tại
     /// (thử lại khởi tạo/begin/progress/lưu tạm relay/
-    /// begin-receipt/xác nhận nhận/initiate/effectuate/complete/
-    /// cancel):
+    /// begin-receipt/xác nhận nhận/initiate/cancel pub +
+    /// complete `#[cfg(test)]` residual):
     /// cổng presenter, aggregate đúng tài khoản của scope, rồi
     /// chạy thao tác domain trong critical section phiên sống
     /// với binding kỳ vọng suy từ scope. Thứ tự cố định một chỗ
@@ -881,72 +897,14 @@ impl<'a> VaultTransferEndpoint<'a> {
         )
     }
 
-    /// Effectuate promote bởi máy đích trình diện khi cửa sổ
-    /// hủy đã kết thúc: scope tươi, ảnh chụp actor đúng máy
-    /// đích, phiên còn sống trong critical section, aggregate
-    /// đúng tài khoản của scope. Binding phiên presenter suy
-    /// từ chính scope (chữ ký không tham số binding/`Option`/
-    /// policy, chính sách nội bộ CTO cố định) và token hoàn
-    /// tất trong kết cục `PromoteReady` bind exact phiên đó:
-    /// token chỉ được tiêu hao trong cùng transaction
-    /// effectuate -> promote -> complete, cấm giữ qua
-    /// request/phiên khác, cấm re-mint; promote reject thì
-    /// caller rollback effectuate (CAS-check trước effectuate,
-    /// doc module domain). Exact-retry cùng thao tác/actor đích
-    /// nhận `AlreadyApplied` **không token**. Presenter máy
-    /// nguồn chưa expose ở tầng app: actor `None` + binding
-    /// nguồn mà domain chấp nhận là đường orchestrator
-    /// domain-direct/G1, không có đường scheduler sessionless
-    /// cho effectuate theo thiết kế (dummy binding sẽ mồ côi
-    /// token: cancel bị chặn, observe không hết hạn, không
-    /// re-mint được) — scheduler chỉ
-    /// observe/expire/fail/invalidate/cleanup. Lỗi generic giữ
-    /// aggregate nguyên vẹn, `operation_id` không bị ghi khi
-    /// bị chối trước domain/ghi.
-    ///
-    /// Test-only fixture (`#[cfg(test)]`): không phải đường
-    /// wiring production — đường duy nhất ở bề mặt endpoint
-    /// này là composite
-    /// [`Self::effectuate_promote_complete`], token không qua
-    /// request. Giữ cho test dựng trạng thái/partial.
-    ///
-    /// # Errors
-    /// [`VaultTransferEndpointError`] generic duy nhất.
-    #[cfg(test)]
-    pub(crate) fn effectuate_promotion(
-        &self,
-        scope: &AuthenticatedScope,
-        transfer: &mut VaultTransfer,
-        operation_id: VaultTransferOperationId,
-        server_snapshot: &VaultTransferSnapshot,
-        server_now: UnixSeconds,
-    ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
-        let presenter = transfer.destination_device_id();
-        self.run_on_transfer(
-            scope,
-            transfer,
-            server_snapshot,
-            presenter,
-            server_now,
-            move |transfer, expected| {
-                transfer.effectuate_promotion(
-                    operation_id,
-                    server_snapshot,
-                    expected,
-                    VaultTransferPolicy::cto(),
-                    server_now,
-                )
-            },
-        )
-    }
-
     /// Hoàn tất promote bởi máy đích trình diện: phiên còn
     /// sống trong critical section, aggregate đúng tài khoản
     /// của scope. Endpoint phiên người dùng này chỉ nhận
     /// presenter máy đích, không có đường actor `None`/dummy
-    /// session; actor `None` của domain là đường orchestrator
-    /// domain-direct/G1, và không có đường scheduler
-    /// sessionless cho effectuate/complete theo thiết kế —
+    /// session; actor `None` của domain `complete_promotion`
+    /// pub là residual domain-direct, và không có đường
+    /// scheduler sessionless cho effectuate/complete theo
+    /// thiết kế —
     /// scheduler chỉ observe/expire/fail/invalidate/cleanup.
     ///
     /// Test-only fixture (`#[cfg(test)]`): không phải đường
@@ -1021,24 +979,27 @@ impl<'a> VaultTransferEndpoint<'a> {
     }
 
     /// Composite effectuate → promote → complete trong **một
-    /// lần gọi**, presenter máy đích, staged-transfer +
-    /// prepared-promote, một commit point infallible: đường
-    /// duy nhất ở bề mặt endpoint này thay cho gọi tuần tự ba
-    /// endpoint đơn giữ token/prepared qua request
-    /// (effectuate/complete đơn nay test-only `#[cfg(test)]`,
-    /// `promote_primary` endpoint sổ thiết bị chỉ nhận khôi
-    /// phục sao lưu/exact-retry nên token không nộp qua đó
-    /// được; residual domain-direct `pub` + bundle
-    /// `pub(crate)`, doc module). Chữ ký không tham số `AccountId`/destination/
-    /// binding/token/evidence/policy/complete-snapshot/actor:
-    /// tài khoản + presenter đích suy từ scope + aggregate,
-    /// binding mint token suy từ scope máy đích, policy nội bộ
-    /// [`VaultTransferPolicy::cto`] + policy sổ thiết bị một
-    /// nguồn duy nhất từ endpoint sổ thiết bị,
-    /// `expected_generation` (CAS sổ thiết bị) nguyên caller
-    /// cấp — cấm tự đọc generation điền, auto-refresh/retry;
-    /// không `expected_transfer_generation`. Ba operation id
-    /// riêng caller cấp, pairwise khác nhau gồm chéo họ. Một
+    /// lần gọi**, presenter máy đích, staged-transfer + một
+    /// lần gọi bundle prepare composite giữ lock, một commit
+    /// point infallible: đường token duy nhất ở bề mặt
+    /// endpoint này và trong crate app (effectuate đơn không
+    /// tồn tại ở endpoint, domain `effectuate_promotion`
+    /// `pub(crate)` chỉ sống nội bộ composite domain, complete
+    /// đơn `#[cfg(test)]` residual, `promote_primary` endpoint
+    /// sổ thiết bị + bundle promote/prepare chỉ nhận khôi
+    /// phục sao lưu/exact-retry presenter máy đích nên token
+    /// không construct/obtain/nộp được ngoài domain; residual
+    /// domain-direct composite pub + `complete_promotion` pub,
+    /// doc module). Chữ ký không tham số `AccountId`/
+    /// destination/binding/token/evidence/policy/
+    /// complete-snapshot/actor: tài khoản + presenter đích suy
+    /// từ scope + aggregate, binding mint token suy từ scope
+    /// máy đích trong bundle, hai policy CTO hardcode nội bộ
+    /// composite domain, `expected_generation` (CAS sổ thiết
+    /// bị) nguyên caller cấp — cấm tự đọc generation điền,
+    /// auto-refresh/retry; không
+    /// `expected_transfer_generation`. Ba operation id riêng
+    /// caller cấp, pairwise khác nhau gồm chéo họ. Một
     /// `server_now` duy nhất cho cả ba pha.
     ///
     /// Thứ tự cố định: (1) cổng trước lock — scope tươi,
@@ -1048,46 +1009,36 @@ impl<'a> VaultTransferEndpoint<'a> {
     /// khoản, hai snapshot khớp `account_state`/`restriction`/
     /// `primary_device_id`, ba operation UUID pairwise khác
     /// nhau; lệch là generic chưa chạm store/domain. (2)
-    /// Stage aggregate, effectuate trên bản staged với
-    /// binding suy scope đích; chỉ `PromoteReady` đi tiếp,
-    /// khác/lỗi generic abort, gốc nguyên vẹn. (3) Prepare
-    /// promote trong bundle với token hoàn tất nội bộ, đích
-    /// suy từ aggregate, `expected_generation` nguyên caller:
-    /// phiên sống + token bind exact phiên + snapshot + CAS +
-    /// derivation + presenter `Active` + reuse + burned-grant
-    /// peek + domain promote + capacity/bundle/self-check/ref;
+    /// Stage aggregate (record + rehydrate), rồi đúng một lần
+    /// gọi bundle `prepare_effectuate_promote_complete` với
+    /// bản staged theo giá trị: trong lock phiên sống →
+    /// account/destination khớp transfer → snapshot account →
+    /// CAS `expected_generation` nguyên caller → derive
+    /// registry → scope device `Active` → reuse A-B-A →
+    /// burned-grant peek → capacity pre-check → composite
+    /// domain (effectuate → promote token nội bộ không escape
+    /// → complete, snapshot complete dựng nội bộ từ trust
+    /// state sau promote, `AlreadyApplied` bất kỳ pha là lỗi
+    /// composite không heal/ack) → bundle/self-check/ref;
     /// lỗi generic abort cả hai gốc nguyên vẹn, ba id không
-    /// cháy. CAS-trước-effectuate thỏa ở mức committed
-    /// effectuate: mint trên bản staged bị hủy cùng bản staged
-    /// khi abort, retry sau abort mint token staged mới —
-    /// không phải re-mint sau committed effectuate. (4)
-    /// Prepared `AlreadyApplied` là generic abort, không
-    /// heal/ack; chỉ `Promoted` đi tiếp. (5) Ảnh chụp complete
-    /// dựng nội bộ (tài khoản scope; `account_state`/
-    /// `restriction`/`other_active_transfer` chép
-    /// `transfer_snapshot` đã cross-check; primary = máy đích;
-    /// trust nguồn/đích/actor suy từ aggregate sổ thiết bị sau
-    /// promote trong prepared — nguồn `TrustedSecondary`/
-    /// `Revoked`, đích `TrustedPrimary`, assert tường minh,
-    /// lệch generic abort trước commit, domain kiểm lại; actor
-    /// đúng máy đích), complete trên bản staged; chỉ `Applied`
-    /// đi tiếp, khác/lỗi generic abort, drop prepared chưa
-    /// swap. (6) Commit infallible: swap sổ thiết bị, gán
-    /// aggregate staged, drop prepared, trả
-    /// [`EffectuatePromoteCompleteOutcome`]. Thành công:
-    /// transfer +2 generation `Completed`, sổ thiết bị +1
-    /// generation primary = máy đích.
+    /// cháy (reuse/burned/capacity kiểm trước effectuate là
+    /// đổi thứ tự quan sát duy nhất được phép). (3) Commit
+    /// infallible: trích effects + bản staged completed →
+    /// swap sổ thiết bị → gán aggregate staged → drop
+    /// prepared, trả [`EffectuatePromoteCompleteOutcome`].
+    /// Thành công: transfer +2 generation `Completed`, sổ
+    /// thiết bị +1 generation primary = máy đích.
     ///
     /// Presenter chỉ máy đích: presenter nguồn/actor `None`/
     /// sessionless bị BLOCK chờ quyết định riêng, không dummy
     /// binding/`Option` bypass. Một lỗi generic duy nhất
     /// `vault.transfer_not_available` mọi nguyên nhân, không
-    /// phân biệt stage, không `source()`. Exact-retry composite
-    /// không ack: gọi lại sau `Ok` (cùng id hay id mới) là
-    /// generic không đổi; partial thủ công (đã effectuate/
-    /// promote qua đường đơn) là generic không heal. Effects
-    /// nội bộ server, caller thực thi đúng một lần sau `Ok`
-    /// theo thứ tự; `Err` không effects.
+    /// phân biệt stage, không `source()`. Exact-retry
+    /// composite không ack: gọi lại sau `Ok` (cùng id hay id
+    /// mới) là generic không đổi; partial thủ công (đã
+    /// effectuate/promote qua đường đơn/fixture) là generic
+    /// không heal. Effects nội bộ server, caller thực thi
+    /// đúng một lần sau `Ok` theo thứ tự; `Err` không effects.
     ///
     /// # Errors
     /// [`VaultTransferEndpointError`] generic duy nhất.
@@ -1110,7 +1061,6 @@ impl<'a> VaultTransferEndpoint<'a> {
             .require_fresh(server_now, self.max_scope_age_secs)
             .map_err(|_| VaultTransferEndpointError)?;
         let destination = transfer.destination_device_id();
-        let source = transfer.source_device_id();
         if transfer.account_id() != scope.account_id()
             || scope.device_id() != destination
             || transfer_snapshot.account_id() != scope.account_id()
@@ -1126,96 +1076,45 @@ impl<'a> VaultTransferEndpoint<'a> {
             return Err(VaultTransferEndpointError);
         }
 
-        // (2) Stage + effectuate trên bản staged, binding suy
-        // scope máy đích. Chỉ PromoteReady đi tiếp.
-        let mut staged = Self::stage_transfer(transfer, server_now)?;
-        let (effectuate_effects, completion) = match staged.effectuate_promotion(
-            effectuate_operation_id,
-            transfer_snapshot,
-            scope.session_id().session_binding(),
-            VaultTransferPolicy::cto(),
-            server_now,
-        ) {
-            Ok(VaultTransferOutcome::PromoteReady {
-                effects,
-                completion,
-            }) => (effects, completion),
-            _ => return Err(VaultTransferEndpointError),
-        };
-
-        // (3) Prepare promote: phiên sống + token bind exact
-        // phiên + CAS nguyên caller + presenter Active + reuse
-        // + burned-grant peek + domain + capacity/bundle/
-        // self-check/ref, chưa swap. Lỗi abort cả hai gốc.
+        // (2) Stage aggregate rồi một lần gọi bundle prepare
+        // composite: phiên sống + account/destination khớp
+        // transfer + snapshot account + CAS nguyên caller +
+        // derive + presenter đích Active + reuse A-B-A +
+        // burned-grant peek + capacity pre-check (trước
+        // effectuate) + composite domain (effectuate ->
+        // promote token nội bộ -> complete, binding suy scope
+        // đích) + bundle/self-check/ref, chưa swap. Lỗi generic
+        // abort: gốc nguyên vẹn, ba id không cháy.
+        let staged = Self::stage_transfer(transfer, server_now)?;
         let mut prepared = self
             .store
-            .prepare_promote_primary(
+            .prepare_effectuate_promote_complete(
+                staged,
                 scope.account_id(),
                 scope.device_id(),
                 scope.session_id(),
                 expected_generation,
+                effectuate_operation_id,
                 promote_operation_id,
-                destination,
+                complete_operation_id,
+                transfer_snapshot,
                 registry_snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
-                DeviceRegistryEndpoint::policy(),
                 server_now,
             )
             .map_err(|_| VaultTransferEndpointError)?;
 
-        // (4) AlreadyApplied prepared: generic abort, không
-        // heal/ack. Chỉ Promoted đi tiếp.
-        if prepared.is_already_applied() {
-            return Err(VaultTransferEndpointError);
-        }
-
-        // (5) Ảnh chụp complete nội bộ: trust suy từ aggregate
-        // sau promote trong prepared, assert tường minh trước
-        // commit; complete trên bản staged, chỉ Applied.
-        let source_trust = prepared.trust_state(Some(source));
-        let destination_trust = prepared.trust_state(Some(destination));
-        let actor_trust = prepared.trust_state(Some(destination));
-        if !matches!(
-            source_trust,
-            DeviceTrustState::TrustedSecondary | DeviceTrustState::Revoked
-        ) || destination_trust != DeviceTrustState::TrustedPrimary
-            || actor_trust != DeviceTrustState::TrustedPrimary
-        {
-            return Err(VaultTransferEndpointError);
-        }
-        let complete_snapshot = VaultTransferSnapshot::new(
-            scope.account_id(),
-            transfer_snapshot.account_state(),
-            transfer_snapshot.restriction(),
-            destination,
-            source_trust,
-            destination_trust,
-            Some(destination),
-            actor_trust,
-            transfer_snapshot.other_active_transfer(),
-        );
-        let complete_effects = match staged.complete_promotion(
-            complete_operation_id,
-            &complete_snapshot,
-            VaultTransferPolicy::cto(),
-            server_now,
-        ) {
-            Ok(VaultTransferOutcome::Applied { effects }) => effects,
-            _ => return Err(VaultTransferEndpointError),
-        };
-
-        // (6) Commit infallible duy nhất: trích effects
-        // trước swap (unreachable bất khả thi nằm trước mọi
-        // gán), swap sổ thiết bị, gán aggregate staged kề
-        // ngay sau — không điểm panic tường minh giữa hai
-        // gán — rồi drop prepared (thả guard).
-        let promote_effects = prepared.commit_promoted();
+        // (3) Commit infallible duy nhất: trích effects +
+        // completed staged transfer trước swap (expect bất khả
+        // thi nằm trước mọi gán), swap sổ thiết bị, gán
+        // aggregate staged kề ngay sau — không điểm panic tường
+        // minh giữa hai gán — rồi drop prepared (thả guard).
+        let (outcome, staged) = prepared.commit_promoted();
         *transfer = staged;
         drop(prepared);
         Ok(EffectuatePromoteCompleteOutcome {
-            effectuate_effects,
-            promote_effects,
-            complete_effects,
+            effectuate_effects: outcome.effectuate_effects,
+            promote_effects: outcome.promote_effects,
+            complete_effects: outcome.complete_effects,
         })
     }
 
@@ -1275,10 +1174,10 @@ mod tests {
     };
     use duovault_domain::device_directive::DeviceDirectivePolicy;
     use duovault_domain::device_registry::{
-        DeviceRegistryAuditKind, DeviceRegistryEffect, DeviceRegistryOutcome,
-        DeviceRegistrySnapshot, EnrollmentEvidence, ExpectedDeviceBinding, PendingDeviceBinding,
-        PrimaryTransferPath, PromotionEvidence, VerifiedPendingDeviceRequestAssertion,
-        VerifiedPrimaryDeviceApprovalAssertion, VerifiedRecoveryKeyEnrollmentAssertion,
+        DeviceRegistryAuditKind, DeviceRegistryEffect, DeviceRegistrySnapshot, EnrollmentEvidence,
+        ExpectedDeviceBinding, PendingDeviceBinding, PrimaryTransferPath,
+        VerifiedPendingDeviceRequestAssertion, VerifiedPrimaryDeviceApprovalAssertion,
+        VerifiedRecoveryKeyEnrollmentAssertion,
     };
     use duovault_domain::email_change::EmailIdentityAvailability;
     use duovault_domain::ids::{
@@ -1298,7 +1197,9 @@ mod tests {
     use duovault_domain::vault_backup::VaultBackupPolicy;
     use duovault_domain::vault_transfer::{
         OtherActiveVaultTransfer, RelayCleanupState, VaultTransferAuditKind, VaultTransferChannel,
-        VaultTransferEffect, VaultTransferNotificationKind, VaultTransferPhase,
+        VaultTransferEffect, VaultTransferFingerprintKind, VaultTransferLastOperation,
+        VaultTransferNotificationKind, VaultTransferOperationFingerprint, VaultTransferPhase,
+        VaultTransferRecord,
     };
     use uuid::Uuid;
 
@@ -3197,15 +3098,11 @@ mod tests {
             )
             .unwrap();
         let later = 24 * 60 * 60;
-        transfer
-            .effectuate_promotion(
-                VaultTransferOperationId::new(),
-                &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
-                f.destination_session.session_binding(),
-                VaultTransferPolicy::cto(),
-                at(later),
-            )
-            .unwrap();
+        // Trạng thái đã effectuate dựng qua record fixture
+        // from_storage + rehydrate (effectuate đơn không còn
+        // đường app/domain-direct; complete đơn cfg(test) vẫn
+        // giữ cho test này).
+        transfer = effectuated_transfer(&transfer, VaultTransferOperationId::new(), later);
         let complete_snapshot = VaultTransferSnapshot::new(
             f.account,
             AccountState::Active,
@@ -3920,97 +3817,152 @@ mod tests {
         assert_eq!(aggregate.primary_device_id(), expected.primary);
     }
 
+    /// Dựng bản `PromotePending` đã effectuate tại `now` từ
+    /// một transfer `PromotePending` tạo dưới policy CTO (mọi
+    /// fixture endpoint đều vậy) qua record
+    /// `from_storage` + `rehydrate` trục fixture đã biết, kèm
+    /// fingerprint thao tác cuối `EffectuatePromotion` actor
+    /// máy đích. Đây là fixture dựng trạng thái partial, không
+    /// phải đường wiring: effectuate đơn đã thu hẹp
+    /// `pub(crate)` trong domain, token không mint ở đây.
+    fn effectuated_transfer(
+        transfer: &VaultTransfer,
+        effectuate_id: VaultTransferOperationId,
+        now: i64,
+    ) -> VaultTransfer {
+        assert_eq!(transfer.phase(), VaultTransferPhase::PromotePending);
+        assert_eq!(transfer.promote_effectuated_at(), None);
+        let policy = VaultTransferPolicy::cto();
+        assert_eq!(
+            transfer.pairing_deadline().get() - transfer.created_at().get(),
+            policy.pairing_ttl_secs
+        );
+        let generation = transfer.generation() + 1;
+        let record = VaultTransferRecord::from_storage(
+            transfer.account_id(),
+            transfer.transfer_id(),
+            transfer.source_device_id(),
+            transfer.destination_device_id(),
+            transfer.channel(),
+            VaultTransferPhase::PromotePending,
+            transfer.relay_cleanup_state(),
+            transfer.vault_snapshot_id(),
+            transfer.total_bytes(),
+            transfer.declared_vault_ciphertext_bytes(),
+            transfer.manifest_digest(),
+            transfer.sent_bytes(),
+            transfer.received_bytes(),
+            transfer.relay_consent(),
+            transfer.cellular_allowed(),
+            transfer.method(),
+            policy.pairing_ttl_secs,
+            policy.relay_session_ttl_secs,
+            policy.store_forward_retention_secs,
+            transfer.received_verified_ttl_secs(),
+            transfer.promote_cancellation_window_secs(),
+            transfer.created_at(),
+            transfer.pairing_deadline(),
+            transfer.relay_deadline(),
+            transfer.stored_at(),
+            transfer.retention_deadline(),
+            transfer.received_verified_at(),
+            transfer.received_deadline(),
+            transfer.promote_initiated_at(),
+            transfer.promote_effective_at(),
+            Some(at(now)),
+            generation,
+            at(now),
+            Some(VaultTransferLastOperation {
+                id: effectuate_id,
+                fingerprint: VaultTransferOperationFingerprint {
+                    kind: VaultTransferFingerprintKind::EffectuatePromotion {
+                        actor_device_id: Some(transfer.destination_device_id()),
+                    },
+                    base_generation: generation - 1,
+                    resulting_generation: generation,
+                    resulting_phase: VaultTransferPhase::PromotePending,
+                    resulting_relay_cleanup: transfer.relay_cleanup_state(),
+                    resulting_sent_bytes: transfer.sent_bytes(),
+                    resulting_received_bytes: transfer.received_bytes(),
+                },
+                recorded_at: at(now),
+            }),
+        );
+        let expected = ExpectedVaultTransferBinding {
+            account_id: transfer.account_id(),
+            transfer_id: transfer.transfer_id(),
+            generation,
+            source_device_id: transfer.source_device_id(),
+            destination_device_id: transfer.destination_device_id(),
+            channel: transfer.channel(),
+            total_bytes: transfer.total_bytes(),
+            declared_vault_ciphertext_bytes: transfer.declared_vault_ciphertext_bytes(),
+            manifest_digest: transfer.manifest_digest(),
+            pairing_deadline: transfer.pairing_deadline(),
+            relay_deadline: transfer.relay_deadline(),
+            retention_deadline: transfer.retention_deadline(),
+            received_deadline: transfer.received_deadline(),
+            promote_effective_at: transfer.promote_effective_at(),
+        };
+        let effectuated = VaultTransfer::rehydrate(record, &expected, policy, at(now)).unwrap();
+        assert_eq!(effectuated.promote_effectuated_at(), Some(at(now)));
+        effectuated
+    }
+
     #[test]
-    fn effectuate_at_effective_at_e2e_promote_and_complete_same_scope() {
+    fn composite_at_effective_at_promote_and_complete_same_scope() {
+        // Convert từ test effectuate đơn e2e cũ sang
+        // composite-level: đúng biên effective_at, presenter
+        // máy đích, một lần gọi hoàn tất cả ba pha. Assertion
+        // token bind phiên chỉ còn đúng ở domain (token nội bộ
+        // composite, không escape) — giữ ở domain test
+        // effectuate/promote-token nội bộ.
         let (store, f) = setup();
         enroll_secondary(&store, &f);
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, _transfer_id) = promote_pending_via_endpoint(&endpoint, &f, 30);
         let effective = 30 + 86_400;
         let generation = transfer.generation();
-
-        // Effectuate đúng biên effective_at bởi presenter máy
-        // đích: PromoteReady, token bind exact phiên đích của
-        // scope, không bind phiên nguồn/phiên khác.
-        let outcome = endpoint
-            .effectuate_promotion(
-                &scope(&f, f.secondary, f.destination_session, effective),
-                &mut transfer,
-                VaultTransferOperationId::new(),
-                &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
-                at(effective),
-            )
-            .unwrap();
-        let completion = match outcome {
-            VaultTransferOutcome::PromoteReady { completion, .. } => completion,
-            other => panic!("effectuate phải PromoteReady, nhận {other:?}"),
-        };
-        assert!(completion.is_bound_to_session(f.destination_session.session_binding()));
-        assert!(!completion.is_bound_to_session(f.source_session.session_binding()));
-        assert!(!completion.is_bound_to_session(new_session().session_binding()));
-        assert_eq!(transfer.promote_effectuated_at(), Some(at(effective)));
-        assert_eq!(transfer.generation(), generation + 1);
-        assert_eq!(transfer.phase(), VaultTransferPhase::PromotePending);
-
-        // Promote qua store bundle `pub(crate)` cùng presenter/
-        // phiên đích (token direct không qua
-        // DeviceRegistryEndpoint — type chặn; test tầng bundle
-        // giữ e2e đơn, đường wiring là composite; cùng
-        // transaction fake: token tiêu hao ngay, không giữ qua
-        // request), rồi complete qua endpoint presenter.
-        let registry_snapshot = DeviceRegistrySnapshot {
-            account_id: f.account,
-            account_state: AccountState::Active,
-            restriction: AccountRestriction::None,
-            primary_device_id: f.primary,
-        };
-        let outcome = store
-            .promote_primary(
-                f.account,
-                f.secondary,
-                f.destination_session,
-                3,
-                DeviceOperationId::new(),
-                f.secondary,
-                &registry_snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
-                DeviceRegistryEndpoint::policy(),
-                at(effective),
-            )
-            .unwrap();
-        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
-        let complete_snapshot = VaultTransferSnapshot::new(
-            f.account,
-            AccountState::Active,
-            AccountRestriction::None,
-            f.secondary,
-            DeviceTrustState::TrustedSecondary,
-            DeviceTrustState::TrustedPrimary,
-            Some(f.secondary),
-            DeviceTrustState::TrustedPrimary,
-            OtherActiveVaultTransfer::ThisTransfer,
-        );
-        let outcome = endpoint
-            .complete_promotion(
-                &scope(&f, f.secondary, f.destination_session, effective),
-                &mut transfer,
-                VaultTransferOperationId::new(),
-                &complete_snapshot,
-                at(effective),
-            )
-            .unwrap();
-        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        let outcome = composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            VaultTransferOperationId::new(),
+            DeviceOperationId::new(),
+            VaultTransferOperationId::new(),
+            effective,
+        )
+        .unwrap();
+        assert_eq!(outcome.effectuate_effects.len(), 1);
+        assert_eq!(outcome.promote_effects.len(), 3);
+        assert_eq!(outcome.complete_effects.len(), 2);
         assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+        assert_eq!(transfer.generation(), generation + 2);
+        assert_eq!(transfer.promote_effectuated_at(), Some(at(effective)));
+        let aggregate = store
+            .load_registry(
+                f.account,
+                &ExpectedDeviceBinding {
+                    account_id: f.account,
+                    generation: 4,
+                    primary_device_id: f.secondary,
+                },
+                at(effective),
+            )
+            .unwrap();
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
     }
 
     #[test]
-    fn effectuate_at_received_deadline_boundary_fresh_destination_session() {
+    fn composite_at_received_deadline_boundary_fresh_destination_session() {
+        // Convert từ test effectuate tại deadline cũ: composite
+        // đúng biên received_deadline với phiên đích tươi.
         let (store, f) = setup();
+        enroll_secondary(&store, &f);
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, _transfer_id) = promote_pending_via_endpoint(&endpoint, &f, 0);
         let deadline = 604_800;
-        // Phiên đích fixture hết hạn trước deadline: đăng nhập
-        // lại phiên tươi sống qua deadline, token bind phiên mới.
         let fresh = new_session();
         store
             .register_session(
@@ -4021,36 +3973,39 @@ mod tests {
                 at(deadline + 1_000),
             )
             .unwrap();
-        let outcome = endpoint
-            .effectuate_promotion(
-                &scope(&f, f.secondary, fresh, deadline),
-                &mut transfer,
-                VaultTransferOperationId::new(),
-                &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
-                at(deadline),
-            )
-            .unwrap();
-        match outcome {
-            VaultTransferOutcome::PromoteReady { completion, .. } => {
-                assert!(completion.is_bound_to_session(fresh.session_binding()));
-                assert!(!completion.is_bound_to_session(f.destination_session.session_binding()));
-            }
-            other => panic!("effectuate tại deadline phải PromoteReady, nhận {other:?}"),
-        }
+        let outcome = run_composite(
+            &endpoint,
+            &scope(&f, f.secondary, fresh, deadline),
+            &mut transfer,
+            3,
+            VaultTransferOperationId::new(),
+            DeviceOperationId::new(),
+            VaultTransferOperationId::new(),
+            &composite_snapshot(&f),
+            &registry_snapshot(&f),
+            deadline,
+        )
+        .unwrap();
+        assert_eq!(outcome.effectuate_effects.len(), 1);
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
         assert_eq!(transfer.promote_effectuated_at(), Some(at(deadline)));
     }
 
     #[test]
-    fn effectuate_presenter_matrix_generic_no_change_operation_reusable() {
+    fn composite_presenter_matrix_generic_no_change_ids_reusable() {
+        // Convert từ ma trận presenter effectuate đơn cũ sang
+        // composite-level: nguồn/thứ ba/stale/phiên chết/actor
+        // lệch/actor None/sai tài khoản đều generic không đổi,
+        // ba id dùng lại được bởi presenter đúng.
         let (store, f) = setup();
+        enroll_secondary(&store, &f);
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, _transfer_id) = promote_pending_via_endpoint(&endpoint, &f, 0);
         let effective = 86_400;
-        let generation = transfer.generation();
-        let operation = VaultTransferOperationId::new();
-        let dest_snap = snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer);
-
-        // Thiết bị thứ ba có phiên sống riêng: sai vai generic.
+        let before = unchanged(&transfer, 3, f.primary);
+        let effectuate_id = VaultTransferOperationId::new();
+        let promote_id = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
         let third = DeviceId::new();
         let third_session = new_session();
         store
@@ -4070,50 +4025,35 @@ mod tests {
                 OtherActiveVaultTransfer::ThisTransfer,
             )
         };
-        let attempts: Vec<(AuthenticatedScope, VaultTransferSnapshot, i64)> = vec![
-            // Presenter máy nguồn.
+        let attempts: Vec<(AuthenticatedScope, VaultTransferSnapshot)> = vec![
             (
                 scope(&f, f.primary, f.source_session, effective),
                 snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
-                effective,
             ),
-            // Presenter thiết bị thứ ba.
             (
                 scope(&f, third, third_session, effective),
                 snapshot(&f, third, OtherActiveVaultTransfer::ThisTransfer),
-                effective,
             ),
-            // Scope stale (age = MAX_AGE + 1).
             (
                 scope(&f, f.secondary, f.destination_session, effective - 61),
                 snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
-                effective,
             ),
-            // Phiên đích chưa register (phiên chết).
             (
                 scope(&f, f.secondary, new_session(), effective),
                 snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
-                effective,
             ),
-            // Snapshot actor lệch presenter (actor máy nguồn).
             (
                 scope(&f, f.secondary, f.destination_session, effective),
                 snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
-                effective,
             ),
-            // Snapshot actor None (đường sessionless): chối.
             (
                 scope(&f, f.secondary, f.destination_session, effective),
                 snapshot_no_actor(&f),
-                effective,
             ),
-            // Snapshot sai tài khoản.
             (
                 scope(&f, f.secondary, f.destination_session, effective),
                 wrong_account_snapshot(),
-                effective,
             ),
-            // Scope tài khoản khác, aggregate không thuộc scope.
             (
                 AuthenticatedScope::from_server_verification(
                     other_account,
@@ -4122,109 +4062,105 @@ mod tests {
                     at(effective),
                 ),
                 wrong_account_snapshot(),
-                effective,
             ),
         ];
-        for (attempt_scope, attempt_snapshot, now) in &attempts {
+        for (attempt_scope, attempt_snapshot) in &attempts {
             assert_generic(
-                endpoint
-                    .effectuate_promotion(
-                        attempt_scope,
-                        &mut transfer,
-                        operation,
-                        attempt_snapshot,
-                        at(*now),
-                    )
-                    .unwrap_err(),
+                run_composite(
+                    &endpoint,
+                    attempt_scope,
+                    &mut transfer,
+                    3,
+                    effectuate_id,
+                    promote_id,
+                    complete_id,
+                    attempt_snapshot,
+                    &registry_snapshot(&f),
+                    effective,
+                )
+                .unwrap_err(),
                 &f,
             );
-            assert_eq!(transfer.phase(), VaultTransferPhase::PromotePending);
-            assert_eq!(transfer.generation(), generation);
-            assert_eq!(transfer.promote_effectuated_at(), None);
+            assert_unchanged(&store, &f, &transfer, &before, effective);
         }
-
-        // Cùng operation_id dùng lại được bởi presenter đúng.
-        let outcome = endpoint
-            .effectuate_promotion(
-                &scope(&f, f.secondary, f.destination_session, effective),
-                &mut transfer,
-                operation,
-                &dest_snap,
-                at(effective),
-            )
-            .unwrap();
-        assert!(matches!(outcome, VaultTransferOutcome::PromoteReady { .. }));
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
         assert_eq!(transfer.promote_effectuated_at(), Some(at(effective)));
     }
 
     #[test]
-    fn effectuate_window_and_authority_generic_then_observe_expires_after_deadline() {
+    fn composite_window_and_authority_generic_then_observe_expires_after_deadline() {
+        // Convert từ test cửa sổ/thẩm quyền effectuate đơn cũ
+        // sang composite-level (registry snapshot khớp trục
+        // thẩm quyền để composite domain là phía chối), rồi
+        // scheduler observe hết hạn sau deadline.
         let (store, f) = setup();
+        enroll_secondary(&store, &f);
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, transfer_id) = promote_pending_via_endpoint(&endpoint, &f, 0);
         let effective = 86_400;
-        let generation = transfer.generation();
-        let operation = VaultTransferOperationId::new();
-
-        // Trước effective_at, Locked, chờ đổi email, Inactive:
-        // generic, aggregate không đổi, operation không cháy.
-        let attempts: Vec<(i64, VaultTransferSnapshot)> = vec![
+        let before = unchanged(&transfer, 3, f.primary);
+        let effectuate_id = VaultTransferOperationId::new();
+        let promote_id = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+        let attempts: Vec<(i64, AccountState, AccountRestriction)> = vec![
             (
                 effective - 1,
-                snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
+                AccountState::Active,
+                AccountRestriction::None,
             ),
             (
                 effective,
-                snapshot_authority(
-                    &f,
-                    f.secondary,
-                    AccountState::Active,
-                    AccountRestriction::Locked {
-                        pending_email_change_initiator: None,
-                    },
-                ),
+                AccountState::Active,
+                AccountRestriction::Locked {
+                    pending_email_change_initiator: None,
+                },
             ),
             (
                 effective,
-                snapshot_authority(
-                    &f,
-                    f.secondary,
-                    AccountState::Active,
-                    AccountRestriction::PendingEmailChangeWithoutOldEmail {
-                        initiator: RestrictionInitiator::Unknown,
-                    },
-                ),
+                AccountState::Active,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
             ),
-            (
-                effective,
-                snapshot_authority(
-                    &f,
-                    f.secondary,
-                    AccountState::Inactive,
-                    AccountRestriction::None,
-                ),
-            ),
+            (effective, AccountState::Inactive, AccountRestriction::None),
         ];
-        for (now, attempt_snapshot) in &attempts {
+        for (now, state, restriction) in attempts {
+            let transfer_snapshot = snapshot_authority(&f, f.secondary, state, restriction);
+            let registry_snapshot = DeviceRegistrySnapshot {
+                account_id: f.account,
+                account_state: state,
+                restriction,
+                primary_device_id: f.primary,
+            };
             assert_generic(
-                endpoint
-                    .effectuate_promotion(
-                        &scope(&f, f.secondary, f.destination_session, *now),
-                        &mut transfer,
-                        operation,
-                        attempt_snapshot,
-                        at(*now),
-                    )
-                    .unwrap_err(),
+                run_composite(
+                    &endpoint,
+                    &scope(&f, f.secondary, f.destination_session, now),
+                    &mut transfer,
+                    3,
+                    effectuate_id,
+                    promote_id,
+                    complete_id,
+                    &transfer_snapshot,
+                    &registry_snapshot,
+                    now,
+                )
+                .unwrap_err(),
                 &f,
             );
-            assert_eq!(transfer.generation(), generation);
-            assert_eq!(transfer.promote_effectuated_at(), None);
+            assert_unchanged(&store, &f, &transfer, &before, effective);
         }
-        // Sau received_deadline: generic không đổi (phiên tươi
-        // sống qua deadline), rồi scheduler observe_time qua
-        // endpoint hệ thống hết hạn kèm wipe máy đích — scheduler
-        // chỉ observe/expire, không effectuate sessionless.
         let deadline = 604_800;
         let fresh = new_session();
         store
@@ -4237,21 +4173,22 @@ mod tests {
             )
             .unwrap();
         assert_generic(
-            endpoint
-                .effectuate_promotion(
-                    &scope(&f, f.secondary, fresh, deadline + 1),
-                    &mut transfer,
-                    operation,
-                    &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
-                    at(deadline + 1),
-                )
-                .unwrap_err(),
+            run_composite(
+                &endpoint,
+                &scope(&f, f.secondary, fresh, deadline + 1),
+                &mut transfer,
+                3,
+                effectuate_id,
+                promote_id,
+                complete_id,
+                &composite_snapshot(&f),
+                &registry_snapshot(&f),
+                deadline + 1,
+            )
+            .unwrap_err(),
             &f,
         );
-        assert_eq!(transfer.generation(), generation);
-        assert_eq!(transfer.promote_effectuated_at(), None);
-        assert_eq!(transfer.phase(), VaultTransferPhase::PromotePending);
-
+        assert_unchanged(&store, &f, &transfer, &before, effective);
         let system = VaultTransferSystemEndpoint::new();
         let observe_operation = VaultTransferOperationId::new();
         let outcome = system
@@ -4283,56 +4220,62 @@ mod tests {
     }
 
     #[test]
-    fn effectuate_exact_retry_no_token_new_operation_and_cancel_generic() {
+    fn composite_exact_retry_no_ack_new_ids_and_cancel_generic() {
+        // Convert từ test exact-retry effectuate đơn cũ sang
+        // composite-level: composite thành công, gọi lại cùng
+        // ba id generic không ack, id mới generic, cancel sau
+        // Completed generic.
         let (store, f) = setup();
+        enroll_secondary(&store, &f);
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, _transfer_id) = promote_pending_via_endpoint(&endpoint, &f, 0);
         let effective = 86_400;
-        let operation = VaultTransferOperationId::new();
-        let dest_snap = snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer);
-        let outcome = endpoint
-            .effectuate_promotion(
-                &scope(&f, f.secondary, f.destination_session, effective),
-                &mut transfer,
-                operation,
-                &dest_snap,
-                at(effective),
-            )
-            .unwrap();
-        assert!(matches!(outcome, VaultTransferOutcome::PromoteReady { .. }));
-        let generation = transfer.generation();
-
-        // Exact-retry cùng operation/actor đích: AlreadyApplied
-        // không token, generation không đổi.
-        let outcome = endpoint
-            .effectuate_promotion(
-                &scope(&f, f.secondary, f.destination_session, effective),
-                &mut transfer,
-                operation,
-                &dest_snap,
-                at(effective),
-            )
-            .unwrap();
-        assert_eq!(outcome, VaultTransferOutcome::AlreadyApplied);
-        assert_eq!(transfer.generation(), generation);
-        assert_eq!(transfer.promote_effectuated_at(), Some(at(effective)));
-
-        // Operation mới sau effectuate: generic không token.
+        let effectuate_id = VaultTransferOperationId::new();
+        let promote_id = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+        let before = unchanged(&transfer, 4, f.secondary);
         assert_generic(
-            endpoint
-                .effectuate_promotion(
-                    &scope(&f, f.secondary, f.destination_session, effective),
-                    &mut transfer,
-                    VaultTransferOperationId::new(),
-                    &dest_snap,
-                    at(effective),
-                )
-                .unwrap_err(),
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                4,
+                effectuate_id,
+                promote_id,
+                complete_id,
+                effective,
+            )
+            .unwrap_err(),
             &f,
         );
-        assert_eq!(transfer.generation(), generation);
-
-        // Cancel sau effectuate: generic, không quay lại được.
+        assert_unchanged(&store, &f, &transfer, &before, effective);
+        assert_generic(
+            composite_default(
+                &endpoint,
+                &f,
+                &mut transfer,
+                4,
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+                effective,
+            )
+            .unwrap_err(),
+            &f,
+        );
+        assert_unchanged(&store, &f, &transfer, &before, effective);
         assert_generic(
             endpoint
                 .cancel(
@@ -4340,16 +4283,15 @@ mod tests {
                     &mut transfer,
                     VaultTransferOperationId::new(),
                     VaultTransferCancelReason::UserCancelled,
-                    &dest_snap,
+                    &composite_snapshot(&f),
                     at(effective),
                 )
                 .unwrap_err(),
             &f,
         );
-        assert_eq!(transfer.phase(), VaultTransferPhase::PromotePending);
-        assert_eq!(transfer.generation(), generation);
-        assert_eq!(transfer.promote_effectuated_at(), Some(at(effective)));
+        assert_unchanged(&store, &f, &transfer, &before, effective);
     }
+
     #[test]
     fn composite_success_at_effective_at_exact_retry_and_cancel_generic() {
         let (store, f) = setup();
@@ -5461,23 +5403,15 @@ mod tests {
     #[test]
     fn composite_partial_manual_generic_no_heal() {
         let effective = 86_400;
-        // Partial dạng 1: đã effectuate qua đường đơn, sổ chưa
-        // promote. Composite generic không heal, không đổi.
+        // Partial dạng 1: đã effectuate (record fixture
+        // from_storage + rehydrate), sổ chưa promote.
+        // Composite generic không heal, không đổi.
         let (store, f) = setup();
         enroll_secondary(&store, &f);
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
-        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
-        let outcome = endpoint
-            .effectuate_promotion(
-                &scope(&f, f.secondary, f.destination_session, effective),
-                &mut transfer,
-                VaultTransferOperationId::new(),
-                &composite_snapshot(&f),
-                at(effective),
-            )
-            .unwrap();
-        assert!(matches!(outcome, VaultTransferOutcome::PromoteReady { .. }));
-        drop(outcome);
+        let (transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        let mut transfer =
+            effectuated_transfer(&transfer, VaultTransferOperationId::new(), effective);
         let before = unchanged(&transfer, 3, f.primary);
         assert_generic(
             composite_default(
@@ -5495,43 +5429,38 @@ mod tests {
         );
         assert_unchanged(&store, &f, &transfer, &before, effective);
 
-        // Partial dạng 2: đã effectuate + promote qua store
-        // bundle (đường đơn test-only/bundle, token không qua
-        // endpoint sổ thiết bị), chưa complete. Composite
-        // generic cả với snapshot
+        // Partial dạng 2: sổ đã promote (composite trên chính
+        // transfer này đưa registry primary = đích gen 4) +
+        // transfer partial đã effectuate chưa complete dựng lại
+        // qua record fixture. Composite generic cả với snapshot
         // cũ lẫn snapshot trung thực primary mới; complete đơn
-        // sau đó vẫn chạy (composite không heal, không phá).
+        // cfg(test) sau đó vẫn chạy (composite không heal,
+        // không phá).
         let (store, f) = setup();
         enroll_secondary(&store, &f);
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
-        let outcome = endpoint
-            .effectuate_promotion(
-                &scope(&f, f.secondary, f.destination_session, effective),
-                &mut transfer,
-                VaultTransferOperationId::new(),
-                &composite_snapshot(&f),
-                at(effective),
-            )
-            .unwrap();
-        let completion = match outcome {
-            VaultTransferOutcome::PromoteReady { completion, .. } => completion,
-            other => panic!("effectuate phải PromoteReady, nhận {other:?}"),
-        };
-        store
-            .promote_primary(
-                f.account,
-                f.secondary,
-                f.destination_session,
-                3,
-                DeviceOperationId::new(),
-                f.secondary,
-                &registry_snapshot(&f),
-                PromotionEvidence::CompletedDirectTransfer { completion },
-                DeviceRegistryEndpoint::policy(),
-                at(effective),
-            )
-            .unwrap();
+        let pending_transfer_generation = transfer.generation();
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            VaultTransferOperationId::new(),
+            DeviceOperationId::new(),
+            VaultTransferOperationId::new(),
+            effective,
+        )
+        .unwrap();
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+        // Dựng lại partial: cùng trục transfer nhưng pha
+        // PromotePending đã effectuate (generation pending + 1)
+        // qua record fixture từ một transfer pending tương
+        // đương trục fixture.
+        let (pending, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        assert_eq!(pending.generation(), pending_transfer_generation);
+        let mut transfer =
+            effectuated_transfer(&pending, VaultTransferOperationId::new(), effective);
         let before = unchanged(&transfer, 4, f.secondary);
         assert_generic(
             composite_default(

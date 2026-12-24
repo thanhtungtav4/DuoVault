@@ -204,27 +204,45 @@
 //! use duovault_app::device_registry_bundle::DeviceRegistryBundleStore;
 //! let _ = DeviceRegistryBundleStore::backfill_last_operation_axes;
 //! ```
-//! - Promote hai pha `pub(crate)` cho composite chuyển két
-//!   (chín thao tác đơn pub + một composite ở
-//!   [`crate::vault_transfer_endpoint`]): pha chuẩn bị chạy
-//!   toàn bộ kiểm fallible của promote (phiên sống + token
-//!   bind exact phiên + snapshot + CAS nguyên caller +
-//!   derivation + presenter `Active` + reuse + burned-grant
-//!   peek + domain trên aggregate derive-clone + capacity/
-//!   bundle/self-check/append ref trên clone) chưa swap,
-//!   guard bundles → sessions giữ trong prepared tới commit
-//!   infallible chỉ gán slot tồn tại; drop prepared là abort
-//!   sạch. Đường promote đơn cũ là prepare + commit ngay.
-//!   Prepared/commit/post-trust getter không expose ngoài
-//!   crate. Tripwire dưới đây hẹp, trung thực: chỉ đỏ khi
-//!   kiểu prepared import được ngoài crate hoặc inherent
-//!   method chuẩn bị promote gọi được ngoài crate đúng tên/
-//!   arity đã xét; không chặn tên khác, arity khác, free
-//!   function, trait method/impl hay đường `cfg(test)`.
+//! - Promote hai pha `pub(crate)` (khôi phục sao lưu/
+//!   exact-retry, presenter máy đích) + composite chuyển két
+//!   hai pha `pub(crate)` (chín thao tác đơn pub + một
+//!   composite ở [`crate::vault_transfer_endpoint`]): pha
+//!   chuẩn bị promote chạy toàn bộ kiểm fallible (phiên sống,
+//!   evidence bind exact phiên, snapshot, CAS nguyên caller,
+//!   derivation, presenter `Active`, reuse, burned-grant
+//!   peek, domain trên aggregate derive-clone,
+//!   capacity/bundle/self-check/append ref trên clone) chưa
+//!   swap; pha chuẩn bị composite nhận staged transfer theo
+//!   giá trị, trong lock đúng thứ tự phiên sống →
+//!   account/destination khớp transfer → snapshot account →
+//!   CAS nguyên caller → derivation → scope device `Active`
+//!   → reuse A-B-A → burned-grant peek → capacity pre-check
+//!   → composite domain (token nội bộ không escape, binding
+//!   suy scope session, không binding/token/evidence/policy
+//!   param) → bundle/self-check/append ref, chưa swap —
+//!   reuse/burned/capacity trước effectuate là đổi thứ tự
+//!   quan sát duy nhất được phép, abort không đốt ba id.
+//!   Guard bundles → sessions giữ trong prepared tới commit
+//!   infallible (trích effects → swap registry → gán
+//!   transfer ở endpoint → drop prepared); drop prepared là
+//!   abort sạch. Đường promote đơn là prepare + commit ngay.
+//!   Prepared/commit không expose ngoài crate; composite
+//!   bundle là đường token duy nhất trong crate. Tripwire
+//!   dưới đây hẹp, trung thực: chỉ đỏ khi kiểu prepared
+//!   import được ngoài crate hoặc inherent method chuẩn bị
+//!   promote gọi được ngoài crate đúng tên/arity đã xét;
+//!   không chặn tên khác, arity khác, free function, trait
+//!   method/impl hay đường `cfg(test)`.
 //!
 //! ```compile_fail
 //! use duovault_app::device_registry_bundle::PreparedPromotePrimary;
 //! fn needs_prepared(_prepared: PreparedPromotePrimary<'_>) {}
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::device_registry_bundle::PreparedEffectuatePromoteComplete;
+//! fn needs_prepared_composite(_prepared: PreparedEffectuatePromoteComplete<'_>) {}
 //! ```
 //!
 //! ```compile_fail
@@ -258,8 +276,10 @@
 //!   refs nguyên vẹn; genesis refs rỗng; seed nạp một ref từ
 //!   last-op seed nếu có id. Thứ tự cố định: lock → `NotFound` →
 //!   đối chiếu phiên trình diện (bullet dưới) → bind phiên của
-//!   grant/assertion/token hoàn tất chuyển trực tiếp (hợp đồng ở
-//!   [`crate::device_registry_endpoint`]) → snapshot tài
+//!   grant/assertion (hợp đồng ở
+//!   [`crate::device_registry_endpoint`]; token hoàn tất
+//!   không nộp qua bundle, chỉ nội bộ composite domain) →
+//!   snapshot tài
 //!   khoản → CAS → derivation → đối chiếu thiết bị
 //!   trình diện của scope (`scope_device_id`, hợp đồng ở
 //!   [`crate::device_registry_endpoint`]) → bất biến refs +
@@ -461,14 +481,22 @@
 //!   PostgreSQL thật. Trần refs đầy là brick ghi thao tác thiết
 //!   bị mới vĩnh viễn trong store. Effects trả ra chưa
 //!   được thực thi (caller/G1 thực thi đúng một lần cùng
-//!   transaction), token direct-transfer bind phiên presenter
-//!   cháy trên từ chối adapter nên G1 phải CAS-check trước
-//!   effectuate, effectuate -> promote -> complete cùng
-//!   transaction và promote reject thì rollback effectuate, cấm
-//!   re-mint token; effectuate presenter-transaction-only máy
-//!   đích theo thiết kế, không có đường scheduler sessionless
-//!   cho effectuate (scheduler chỉ observe/expire/fail/
-//!   invalidate/cleanup).
+//!   transaction); token direct-transfer chỉ sống nội bộ
+//!   composite domain (không construct/obtain/nộp ngoài
+//!   domain, kiểu token vẫn pub nameable), bundle composite
+//!   kiểm phiên/CAS/reuse/burned/capacity trước effectuate
+//!   trong lock và abort không đốt ba id, G1 thật phải giữ
+//!   effectuate -> promote -> complete cùng transaction và
+//!   promote/complete reject thì rollback effectuate, cấm
+//!   re-mint token qua request; residual `complete_promotion`
+//!   domain pub + complete đơn endpoint `#[cfg(test)]`,
+//!   composite domain pub với snapshot/binding tự khai là
+//!   least-privilege không phải ranh giới chống code độc,
+//!   fake/in-memory composite G1 thật chưa có, docs-sync
+//!   README/plan để phần sau. Effectuate
+//!   presenter-transaction-only máy đích theo thiết kế, không
+//!   có đường scheduler sessionless cho effectuate
+//!   (scheduler chỉ observe/expire/fail/invalidate/cleanup).
 //! - Genesis fake không atomic toàn tài khoản: sổ thiết bị đã
 //!   insert trong store này trước khi caller persist remainder;
 //!   caller drop/lỗi giữa chừng là genesis nửa vời. API không
@@ -489,7 +517,7 @@
 //!   được kiểm ở sáu thao tác sổ thiết bị trên và chín thao
 //!   tác đơn + một composite chuyển két (endpoint chuyển két giữ khóa store suốt
 //!   thao tác domain qua `with_live_presenter_session`, composite
-//!   giữ guard bundles → sessions trong prepared promote tới
+//!   giữ guard bundles → sessions trong prepared composite tới
 //!   commit): chưa
 //!   xác thực thật (đã có facade login fake qua bundle cấp
 //!   phiên, vẫn chưa auth/login thật), kho dev đã kiểm session ở bảy thao tác trên
@@ -523,25 +551,29 @@ use duovault_domain::account_creation::{
 use duovault_domain::device_directive::DeviceDirectiveLedger;
 use duovault_domain::device_registry::{
     AccountDeviceRegistry, AccountDeviceRegistryRecord, DeviceEntry, DeviceLastOperation,
-    DeviceOperationFingerprint, DeviceRecordedOutcome, DeviceRegistryEffect, DeviceRegistryError,
-    DeviceRegistryOutcome, DeviceRegistryPolicy, DeviceRegistrySnapshot, DeviceStatus,
-    EnrollmentEvidence, EnrollmentMethod, ExpectedDeviceBinding, LegacyPendingProvenance,
-    PendingDeviceBinding, PendingDeviceEnrollment, PendingDeviceOutcome, PendingDeviceStatus,
-    PrimaryTransferPath, PromotionEvidence, VerifiedPendingDeviceCancellationAssertion,
+    DeviceOperationFingerprint, DeviceRecordedOutcome, DeviceRegistryError, DeviceRegistryOutcome,
+    DeviceRegistryPolicy, DeviceRegistrySnapshot, DeviceStatus, EnrollmentEvidence,
+    EnrollmentMethod, ExpectedDeviceBinding, LegacyPendingProvenance, PendingDeviceBinding,
+    PendingDeviceEnrollment, PendingDeviceOutcome, PendingDeviceStatus, PrimaryTransferPath,
+    PromotionEvidence, VerifiedPendingDeviceCancellationAssertion,
     VerifiedPendingDeviceRequestAssertion,
 };
 use duovault_domain::email_change::AccountEmailChange;
 use duovault_domain::ids::{
     AccountCreationOperationId, AccountId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId,
-    SensitiveOperationId, VaultBackupOperationId, VaultSnapshotId,
+    SensitiveOperationId, VaultBackupOperationId, VaultSnapshotId, VaultTransferOperationId,
 };
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::operation_ledger::AccountOperationLedger;
 use duovault_domain::quota_ledger::AccountQuotaLedger;
 use duovault_domain::sensitive_action::{
-    DeviceTrustState, ReauthenticationMethod, SensitiveAction, SensitiveActionGrant,
+    ReauthenticationMethod, SensitiveAction, SensitiveActionGrant,
 };
 use duovault_domain::vault_backup::AccountVaultBackup;
+use duovault_domain::vault_transfer::{
+    EffectuatePromoteCompleteError, EffectuatePromoteCompleteOutcome, VaultTransfer,
+    VaultTransferSnapshot,
+};
 
 use crate::atomic_grant::{
     AtomicGrantError, AtomicGrantLedger, ExpectedGrantUse, PreparedGrantConsumption,
@@ -580,6 +612,10 @@ pub enum DeviceRegistryBundleError {
     /// Sổ tiêu thụ grant nguyên tử từ chối (cháy khóa, đã tiêu
     /// thụ, đầy, poison): lý do nội bộ, ra ngoài generic.
     GrantConsumption(AtomicGrantError),
+    /// Composite domain effectuate → promote → complete từ
+    /// chối (phân biệt pha cho nội bộ, không chứa token); ra
+    /// ngoài generic như mọi lỗi bundle.
+    Composite(EffectuatePromoteCompleteError),
 }
 
 impl DeviceRegistryBundleError {
@@ -611,8 +647,15 @@ impl fmt::Debug for DeviceRegistryBundleError {
             Self::Poisoned => "Poisoned",
             Self::Domain(_) => "Domain(..)",
             Self::GrantConsumption(_) => "GrantConsumption(..)",
+            Self::Composite(_) => "Composite(..)",
         };
         f.write_str(name)
+    }
+}
+
+impl From<EffectuatePromoteCompleteError> for DeviceRegistryBundleError {
+    fn from(error: EffectuatePromoteCompleteError) -> Self {
+        Self::Composite(error)
     }
 }
 
@@ -1240,11 +1283,11 @@ impl PreparedGenesisRegistry<'_> {
 /// guard khóa bundle + sổ phiên còn giữ (thứ tự khóa
 /// bundles → sessions), chưa swap: [`Self::commit`] chỉ gán
 /// slot đã tồn tại, drop là abort sạch (không swap, không
-/// đốt `operation_id`). Chỉ composite chuyển két trong crate
-/// ([`crate::vault_transfer_endpoint`]) giữ qua pha complete
-/// trên aggregate staged; đường promote đơn cũ là
-/// prepare + commit ngay. Trường private, không expose
-/// prepare/commit/commit_promoted/post-trust ngoài crate.
+/// đốt `operation_id`). Chỉ khôi phục sao lưu/exact-retry
+/// presenter máy đích; đường promote đơn là prepare + commit
+/// ngay, đường token duy nhất trong crate là prepared
+/// composite riêng. Trường private, không expose
+/// prepare/commit ngoài crate.
 pub(crate) struct PreparedPromotePrimary<'a> {
     bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
     // Guard sổ phiên giữ tới commit như genesis giữ guard
@@ -1257,15 +1300,17 @@ pub(crate) struct PreparedPromotePrimary<'a> {
     /// `None` đúng ở `AlreadyApplied` (không swap).
     next: Option<StoredDeviceRegistry>,
     /// Aggregate sau promote (hoặc nguyên trạng ở
-    /// `AlreadyApplied`) cho getter trust sau promote.
-    aggregate: AccountDeviceRegistry,
+    /// `AlreadyApplied`) cho getter trust sau promote ở test;
+    /// production không đọc (composite dựng trust nội bộ
+    /// domain).
+    _aggregate: AccountDeviceRegistry,
     outcome: Option<DeviceRegistryOutcome>,
 }
 
 impl PreparedPromotePrimary<'_> {
     /// Kết cục đã chuẩn bị là `AlreadyApplied` (không swap)
-    /// hay `Promoted` chờ commit. Composite abort generic ở
-    /// `AlreadyApplied`, không heal/ack.
+    /// hay `Promoted` chờ commit (getter test).
+    #[cfg(test)]
     pub(crate) const fn is_already_applied(&self) -> bool {
         matches!(self.outcome, Some(DeviceRegistryOutcome::AlreadyApplied))
     }
@@ -1273,10 +1318,14 @@ impl PreparedPromotePrimary<'_> {
     /// Độ tin cậy sau promote suy từ chính aggregate đã
     /// chuẩn bị (delegation
     /// [`AccountDeviceRegistry::trust_state`], nguồn duy
-    /// nhất): composite dựng ảnh chụp complete từ đây, không
-    /// chép trust từ snapshot caller.
-    pub(crate) fn trust_state(&self, device_id: Option<DeviceId>) -> DeviceTrustState {
-        self.aggregate.trust_state(device_id)
+    /// nhất; getter test — composite dựng ảnh chụp complete
+    /// nội bộ domain từ trust state sau promote).
+    #[cfg(test)]
+    pub(crate) fn trust_state(
+        &self,
+        device_id: Option<DeviceId>,
+    ) -> duovault_domain::sensitive_action::DeviceTrustState {
+        self._aggregate.trust_state(device_id)
     }
 
     /// Swap giá trị đã chuẩn bị vào slot đã tồn tại và trả
@@ -1293,26 +1342,6 @@ impl PreparedPromotePrimary<'_> {
             .expect("prepared promote outcome present")
     }
 
-    /// Như [`Self::commit`] cho composite chuyển két, nhưng
-    /// trích effects của `Promoted` **trước** swap: kiểm
-    /// `AlreadyApplied` ở composite + construction của
-    /// prepared làm nhánh `unreachable!` bất khả thi, và nếu
-    /// nó xảy ra thì panic trước mọi gán (cả hai aggregate
-    /// nguyên trạng), không còn điểm panic tường minh giữa
-    /// swap sổ thiết bị và gán aggregate staged ở composite.
-    /// Guard khóa vẫn giữ trong prepared sau swap như
-    /// [`Self::commit`]: composite gán aggregate chuyển két
-    /// xong mới drop. Chỉ gọi khi không `AlreadyApplied`,
-    /// đúng một lần.
-    pub(crate) fn commit_promoted(&mut self) -> Vec<DeviceRegistryEffect> {
-        let effects = match self.outcome.take() {
-            Some(DeviceRegistryOutcome::Promoted { effects }) => effects,
-            _ => unreachable!("prepared promote outcome checked Promoted"),
-        };
-        self.swap_next();
-        effects
-    }
-
     /// Swap giá trị đã chuẩn bị vào slot đã tồn tại;
     /// `AlreadyApplied` (`next` là `None`) không swap.
     fn swap_next(&mut self) {
@@ -1323,6 +1352,70 @@ impl PreparedPromotePrimary<'_> {
                 .expect("prepared promote slot present");
             *slot = next;
         }
+    }
+}
+
+/// Composite effectuate → promote → complete phía bundle đã
+/// chuẩn bị xong mọi kiểm fallible, guard khóa bundle + sổ
+/// phiên còn giữ (thứ tự khóa bundles → sessions), chưa swap:
+/// giữ completed staged transfer + effects ba pha tách riêng.
+/// [`Self::commit_promoted`] trích effects + transfer trước
+/// swap rồi swap registry infallible; endpoint gán transfer
+/// ngay sau và drop prepared — commit point infallible duy
+/// nhất, không điểm panic tường minh giữa swap và gán. Drop
+/// prepared là abort sạch (không swap, ba operation id không
+/// cháy ở bundle; bản staged bị hủy cùng prepared). Trường
+/// private, không expose ngoài crate; token hoàn tất không
+/// tồn tại ở tầng này (chỉ sống nội bộ composite domain).
+pub(crate) struct PreparedEffectuatePromoteComplete<'a> {
+    bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
+    _sessions: crate::session_registry::SessionLedgerGuard<'a>,
+    account_id: AccountId,
+    next: Option<StoredDeviceRegistry>,
+    transfer: Option<VaultTransfer>,
+    outcome: Option<EffectuatePromoteCompleteOutcome>,
+}
+
+impl fmt::Debug for PreparedEffectuatePromoteComplete<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PreparedEffectuatePromoteComplete(..)")
+    }
+}
+
+impl PreparedEffectuatePromoteComplete<'_> {
+    /// Completed staged transfer đã chuẩn bị (chưa gán vào
+    /// aggregate gốc của caller, registry chưa swap; getter
+    /// test).
+    #[cfg(test)]
+    pub(crate) fn transfer(&self) -> &VaultTransfer {
+        self.transfer
+            .as_ref()
+            .expect("prepared composite transfer present")
+    }
+
+    /// Trích effects ba pha + completed staged transfer
+    /// **trước** swap, rồi swap registry vào slot đã tồn tại.
+    /// Infallible: mọi kiểm đã xong ở pha chuẩn bị, các
+    /// `expect` nằm trước mọi gán. Guard khóa vẫn giữ trong
+    /// prepared sau swap: caller gán transfer xong mới drop,
+    /// nên không observer nào thấy một phía đã commit. Gọi
+    /// đúng một lần.
+    pub(crate) fn commit_promoted(&mut self) -> (EffectuatePromoteCompleteOutcome, VaultTransfer) {
+        let outcome = self
+            .outcome
+            .take()
+            .expect("prepared composite outcome present");
+        let transfer = self
+            .transfer
+            .take()
+            .expect("prepared composite transfer present");
+        let next = self.next.take().expect("prepared composite bundle present");
+        let slot = self
+            .bundles
+            .get_mut(&self.account_id)
+            .expect("prepared composite slot present");
+        *slot = next;
+        (outcome, transfer)
     }
 }
 
@@ -2576,17 +2669,20 @@ impl DeviceRegistryBundleStore {
     }
 
     /// Promote nguyên tử dưới CAS `generation`, cùng hợp đồng
-    /// [`Self::enroll_device`]: grandfather `backup_restore` là
-    /// `UnsupportedLastOperationAxes` cấm ghi đè, evidence (kể cả
-    /// token direct-transfer) cháy theo giá trị trên mọi từ chối,
-    /// `AlreadyApplied` không swap. Bind phiên của mọi evidence —
-    /// gồm token hoàn tất chuyển trực tiếp — kiểm ngay sau đối
-    /// chiếu phiên trình diện, trước snapshot/CAS/derivation/
-    /// presenter/reuse/domain: lệch là `ScopeSessionMismatch`,
-    /// không đốt `operation_id`, trạng thái không đổi. Self-check
-    /// dùng primary mới từ record. Đường đơn này là
-    /// prepare + commit ngay của
-    /// [`Self::prepare_promote_primary`], không drift logic.
+    /// [`Self::enroll_device`], chỉ khôi phục sao lưu/
+    /// exact-retry presenter máy đích (evidence domain hai
+    /// đường, không biến thể mang token): grandfather
+    /// `backup_restore` là `UnsupportedLastOperationAxes` cấm
+    /// ghi đè, evidence cháy theo giá trị trên mọi từ chối,
+    /// `AlreadyApplied` không swap. Bind phiên của mọi
+    /// evidence kiểm ngay sau đối chiếu phiên trình diện,
+    /// trước snapshot/CAS/derivation/presenter/reuse/domain:
+    /// lệch là `ScopeSessionMismatch`, không đốt
+    /// `operation_id`, trạng thái không đổi. Self-check dùng
+    /// primary mới từ record. Đường đơn này là prepare +
+    /// commit ngay của [`Self::prepare_promote_primary`],
+    /// không drift logic; đường token duy nhất trong crate là
+    /// [`Self::prepare_effectuate_promote_complete`].
     ///
     /// # Errors
     /// Như [`Self::enroll_device`] (gồm `OperationIdAlreadyUsed`
@@ -2620,20 +2716,19 @@ impl DeviceRegistryBundleStore {
         Ok(prepared.commit())
     }
 
-    /// Pha chuẩn bị promote: toàn bộ kiểm fallible của
+    /// Pha chuẩn bị promote khôi phục sao lưu/exact-retry
+    /// presenter máy đích: toàn bộ kiểm fallible của
     /// [`Self::promote_primary`] theo đúng thứ tự cũ (phiên
-    /// sống + token/evidence bind exact phiên → snapshot →
-    /// CAS `expected_generation` nguyên caller, cấm tự đọc
+    /// sống + evidence bind exact phiên → snapshot → CAS
+    /// `expected_generation` nguyên caller, cấm tự đọc
     /// generation điền → derivation → presenter `Active` →
     /// reuse A-B-A → burned-grant peek → domain promote trên
     /// aggregate derive-clone → capacity → bundle từ record →
     /// self-check → append operation ref trên clone), **chưa
     /// swap**. Guard bundles → sessions giữ trong
     /// [`PreparedPromotePrimary`] tới commit; drop prepared
-    /// là abort sạch, `operation_id` không cháy. Chỉ composite
-    /// chuyển két trong crate giữ prepared qua pha complete;
-    /// `AlreadyApplied` chuẩn bị không swap và composite abort
-    /// generic, không heal/ack.
+    /// là abort sạch, `operation_id` không cháy;
+    /// `AlreadyApplied` chuẩn bị không swap, không heal/ack.
     ///
     /// # Errors
     /// Như [`Self::promote_primary`].
@@ -2680,9 +2775,6 @@ impl DeviceRegistryBundleStore {
             PromotionEvidence::ExactRetry { receipt } => {
                 receipt.is_bound_to_session(scope_session_id.session_binding())
             }
-            PromotionEvidence::CompletedDirectTransfer { completion } => {
-                completion.is_bound_to_session(scope_session_id.session_binding())
-            }
         };
         if !evidence_bound {
             return Err(DeviceRegistryBundleError::ScopeSessionMismatch);
@@ -2701,20 +2793,6 @@ impl DeviceRegistryBundleStore {
         };
         let mut aggregate = derive_registry(&bundle, &expected, now)?;
         match &evidence {
-            PromotionEvidence::CompletedDirectTransfer { completion } => {
-                if completion.destination_device_id() != destination_device_id {
-                    return Err(DeviceRegistryBundleError::ScopeDeviceMismatch);
-                }
-                check_scope_device(
-                    &aggregate,
-                    scope_device_id,
-                    &[
-                        completion.source_device_id(),
-                        completion.destination_device_id(),
-                    ],
-                    true,
-                )?;
-            }
             PromotionEvidence::BackupRestore { assertion, receipt } => {
                 if assertion.destination_device_id() != destination_device_id
                     || receipt.destination_device_id() != destination_device_id
@@ -2753,7 +2831,7 @@ impl DeviceRegistryBundleStore {
                 _sessions: sessions,
                 account_id,
                 next: None,
-                aggregate,
+                _aggregate: aggregate,
                 outcome: Some(outcome),
             });
         }
@@ -2782,7 +2860,139 @@ impl DeviceRegistryBundleStore {
                 operation_refs,
                 genesis_operation_id,
             }),
-            aggregate,
+            _aggregate: aggregate,
+            outcome: Some(outcome),
+        })
+    }
+    /// Pha chuẩn bị composite effectuate → promote → complete
+    /// (`pub(crate)`, đường token duy nhất trong crate):
+    /// nhận staged transfer theo giá trị (bản derived của
+    /// caller, bị hủy cùng prepared khi abort/drop) + scope
+    /// account/device/session + `expected_generation` nguyên
+    /// caller (cấm tự đọc generation điền/auto-retry) + ba
+    /// operation id + hai ảnh chụp + `now`. Không tham số
+    /// binding/token/evidence/policy: binding suy từ
+    /// `scope_session_id`, policy CTO cố định nội bộ composite
+    /// domain, presenter chỉ máy đích.
+    ///
+    /// Thứ tự trong lock cố định: phiên sống → account/
+    /// destination khớp transfer (`scope_device_id` đúng máy
+    /// đích) → tài khoản hai ảnh chụp → CAS
+    /// `expected_generation` → derive registry → scope device
+    /// `Active` → reuse A-B-A (promote id) → burned-grant peek
+    /// → capacity pre-check → composite domain (effectuate →
+    /// promote token nội bộ → complete) → bundle từ record →
+    /// self-check → append operation ref trên clone, **chưa
+    /// swap**. Đổi thứ tự quan sát duy nhất so với composite
+    /// cũ: reuse/burned/capacity xét trước effectuate, nên
+    /// abort ở các cổng đó (và mọi abort khác) không đốt ba
+    /// operation id — retry cùng ba id trên bản staged tươi
+    /// qua được. `AlreadyApplied` bất kỳ pha là lỗi composite
+    /// (`Composite(..)`), không heal/ack. Trả
+    /// [`PreparedEffectuatePromoteComplete`] giữ lock +
+    /// completed staged transfer + effects ba pha; commit
+    /// infallible ở prepared, drop là abort sạch.
+    ///
+    /// # Errors
+    /// Như [`Self::promote_primary`], cộng `Composite(..)` khi
+    /// composite domain từ chối.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_effectuate_promote_complete(
+        &self,
+        mut staged_transfer: VaultTransfer,
+        account_id: AccountId,
+        scope_device_id: DeviceId,
+        scope_session_id: AuthSessionId,
+        expected_generation: i64,
+        effectuate_operation_id: VaultTransferOperationId,
+        promote_operation_id: DeviceOperationId,
+        complete_operation_id: VaultTransferOperationId,
+        transfer_snapshot: &VaultTransferSnapshot,
+        registry_snapshot: &DeviceRegistrySnapshot,
+        now: UnixSeconds,
+    ) -> Result<PreparedEffectuatePromoteComplete<'_>, DeviceRegistryBundleError> {
+        let bundles = self.lock()?;
+        let stored = bundles
+            .get(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?
+            .clone();
+        let bundle = stored.bundle;
+        let operation_refs = stored.operation_refs;
+        let genesis_operation_id = stored.genesis_operation_id;
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?;
+        check_scope_session(
+            &sessions,
+            account_id,
+            scope_session_id,
+            scope_device_id,
+            now,
+        )?;
+        if staged_transfer.account_id() != account_id {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        if scope_device_id != staged_transfer.destination_device_id() {
+            return Err(DeviceRegistryBundleError::ScopeDeviceMismatch);
+        }
+        if transfer_snapshot.account_id() != account_id
+            || registry_snapshot.account_id != account_id
+        {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        if bundle.head.generation != expected_generation {
+            return Err(DeviceRegistryBundleError::CasConflict);
+        }
+        let expected = ExpectedDeviceBinding {
+            account_id,
+            generation: u64::try_from(expected_generation)
+                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
+            primary_device_id: registry_snapshot.primary_device_id,
+        };
+        let mut aggregate = derive_registry(&bundle, &expected, now)?;
+        check_scope_device(&aggregate, scope_device_id, &[scope_device_id], true)?;
+        check_operation_reuse(
+            &operation_refs,
+            &aggregate,
+            promote_operation_id,
+            self.limits.max_operation_refs_per_bundle,
+        )?;
+        self.reject_burned_grant_operation(account_id, promote_operation_id)?;
+        if operation_refs.len() >= self.limits.max_operation_refs_per_bundle {
+            return Err(DeviceRegistryBundleError::CapacityFull);
+        }
+        let outcome = staged_transfer.effectuate_promote_complete(
+            &mut aggregate,
+            effectuate_operation_id,
+            promote_operation_id,
+            complete_operation_id,
+            transfer_snapshot,
+            registry_snapshot,
+            scope_session_id.session_binding(),
+            now,
+        )?;
+        let destination_device_id = staged_transfer.destination_device_id();
+        let next = bundle_from_record(&aggregate, Some(&bundle), true)?;
+        self_check(&next, &aggregate, now)?;
+        let operation_refs = append_operation_ref(
+            operation_refs,
+            &next,
+            promote_operation_id,
+            LastOperationKindRow::Promote,
+            destination_device_id,
+            now,
+        )?;
+        Ok(PreparedEffectuatePromoteComplete {
+            bundles,
+            _sessions: sessions,
+            account_id,
+            next: Some(StoredDeviceRegistry {
+                bundle: next,
+                operation_refs,
+                genesis_operation_id,
+            }),
+            transfer: Some(staged_transfer),
             outcome: Some(outcome),
         })
     }
@@ -3690,14 +3900,14 @@ mod tests {
     use duovault_domain::quota_ledger::AccountQuotaLedgerPolicy;
     use duovault_domain::sensitive_action::DeviceTrustState;
     use duovault_domain::sensitive_action::{
-        AccountRestriction, GrantSessionBinding, SensitiveAction, SensitiveActionContext,
-        SensitiveActionPolicy, SensitiveGrantBinding, SessionAuthentication,
-        VerifiedReauthentication, authorize_sensitive_action,
+        AccountRestriction, SensitiveAction, SensitiveActionContext, SensitiveActionPolicy,
+        SensitiveGrantBinding, SessionAuthentication, VerifiedReauthentication,
+        authorize_sensitive_action,
     };
     use duovault_domain::vault_backup::VaultBackupPolicy;
     use duovault_domain::vault_transfer::{
-        OtherActiveVaultTransfer, VaultTransfer, VaultTransferChannel, VaultTransferOutcome,
-        VaultTransferPolicy, VaultTransferSnapshot, VerifiedVaultPairingAssertion,
+        OtherActiveVaultTransfer, VaultTransfer, VaultTransferChannel, VaultTransferPolicy,
+        VaultTransferSnapshot, VerifiedVaultPairingAssertion,
         VerifiedVaultReceiptIntegrityAssertion,
     };
     use std::sync::Arc;
@@ -5662,16 +5872,14 @@ mod tests {
         )
     }
 
-    /// Token hoàn tất chuyển trực tiếp primary -> secondary mint
-    /// qua aggregate vault_transfer thật (fake): grant khởi tạo
-    /// bind phiên nguồn, grant initiate bind phiên đích,
-    /// effectuate tại `now_offset + 60`, token bind exact phiên
-    /// presenter sẽ trình promote.
-    fn direct_promotion_evidence(
-        f: &Fx,
-        presenter_binding: GrantSessionBinding,
-        now_offset: i64,
-    ) -> PromotionEvidence {
+    /// Transfer `PromotePending` primary -> secondary qua
+    /// aggregate vault_transfer thật (fake): grant khởi tạo
+    /// bind phiên nguồn, grant initiate bind phiên đích tại
+    /// `now_offset`, hiệu lực promote `now_offset + 60`.
+    /// Token hoàn tất không mint ở fixture nữa: composite
+    /// bundle/domain mint + tiêu hao nội bộ tại
+    /// `now_offset + 60`.
+    fn direct_promote_pending_transfer(f: &Fx, now_offset: i64) -> VaultTransfer {
         let transfer_id = VaultTransferId::new();
         let create_operation = VaultTransferOperationId::new();
         let vault_snapshot = VaultSnapshotId::new();
@@ -5834,21 +6042,49 @@ mod tests {
                 at(now_offset),
             )
             .unwrap();
-        match transfer
-            .effectuate_promotion(
-                VaultTransferOperationId::new(),
-                &snapshot(None, OtherActiveVaultTransfer::ThisTransfer),
-                presenter_binding,
-                transfer_policy,
-                at(now_offset + 60),
-            )
-            .unwrap()
-        {
-            VaultTransferOutcome::PromoteReady { completion, .. } => {
-                PromotionEvidence::CompletedDirectTransfer { completion }
-            }
-            _ => panic!("effectuate phải mint completion token"),
-        }
+        transfer
+    }
+
+    /// Một lần gọi bundle prepare composite với staged
+    /// transfer fixture tươi (khởi tạo promote tại
+    /// `now_offset`, composite tại `now_offset + 60`), ba id
+    /// tường minh để test id không cháy sau abort.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_direct_composite<'a>(
+        store: &'a DeviceRegistryBundleStore,
+        f: &Fx,
+        presenter: DeviceId,
+        presenter_session: AuthSessionId,
+        expected_generation: i64,
+        effectuate_id: VaultTransferOperationId,
+        promote_id: DeviceOperationId,
+        complete_id: VaultTransferOperationId,
+        now_offset: i64,
+    ) -> Result<PreparedEffectuatePromoteComplete<'a>, DeviceRegistryBundleError> {
+        let transfer_snapshot = VaultTransferSnapshot::new(
+            f.account,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.primary,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.secondary),
+            DeviceTrustState::TrustedSecondary,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        store.prepare_effectuate_promote_complete(
+            direct_promote_pending_transfer(f, now_offset),
+            f.account,
+            presenter,
+            presenter_session,
+            expected_generation,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            &transfer_snapshot,
+            &snapshot(f),
+            at(now_offset + 60),
+        )
     }
 
     #[test]
@@ -6927,13 +7163,17 @@ mod tests {
     }
 
     #[test]
-    fn direct_promote_token_binding_enforced_at_store_direct_before_cas() {
-        // Gọi thẳng store: token bind phiên máy đích trình ở phiên
-        // nguồn là ScopeSessionMismatch kể cả generation sai
-        // (kiểm binding trước snapshot/CAS/derivation/presenter/
-        // reuse/domain), operation_id không bị đốt, trạng thái
-        // không đổi; token tươi bind đúng phiên presenter cùng
-        // operation_id qua.
+    fn direct_promote_composite_presenter_destination_only_session_and_cas_ids_reusable() {
+        // Convert từ test token-binding cũ sang composite-level:
+        // token không còn nộp qua bundle được, binding suy từ
+        // scope session. Presenter máy nguồn bị chối
+        // ScopeDeviceMismatch kể cả generation sai (kiểm
+        // destination khớp transfer trước CAS), phiên chết bị
+        // chối ScopeSessionMismatch, CAS sai bị chối
+        // CasConflict — cả ba abort không đốt ba operation id,
+        // trạng thái không đổi; presenter máy đích + phiên sống
+        // + CAS đúng cùng ba id qua, commit swap registry +
+        // completed staged transfer.
         let f = fx();
         let store = new_store();
         genesis_ok(&store, &f);
@@ -6966,31 +7206,59 @@ mod tests {
                 None,
             )
             .unwrap();
+        let effectuate_id = VaultTransferOperationId::new();
         let promote_op = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
         for expected_generation in [999, 3] {
             assert_eq!(
-                store
-                    .promote_primary(
-                        f.account,
-                        f.primary,
-                        test_session(&store, f.account, f.primary),
-                        expected_generation,
-                        promote_op,
-                        f.secondary,
-                        &snapshot(&f),
-                        direct_promotion_evidence(
-                            &f,
-                            fixture_session_id(f.account, f.secondary).session_binding(),
-                            300,
-                        ),
-                        policy(),
-                        at(360),
-                    )
-                    .unwrap_err(),
-                DeviceRegistryBundleError::ScopeSessionMismatch,
+                prepare_direct_composite(
+                    &store,
+                    &f,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    expected_generation,
+                    effectuate_id,
+                    promote_op,
+                    complete_id,
+                    300,
+                )
+                .unwrap_err(),
+                DeviceRegistryBundleError::ScopeDeviceMismatch,
                 "expected_generation={expected_generation}"
             );
         }
+        // Phiên chết (chưa register) của máy đích.
+        assert_eq!(
+            prepare_direct_composite(
+                &store,
+                &f,
+                f.secondary,
+                AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap(),
+                3,
+                effectuate_id,
+                promote_op,
+                complete_id,
+                300,
+            )
+            .unwrap_err(),
+            DeviceRegistryBundleError::ScopeSessionMismatch
+        );
+        // CAS sai, presenter/phiên đúng.
+        assert_eq!(
+            prepare_direct_composite(
+                &store,
+                &f,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                999,
+                effectuate_id,
+                promote_op,
+                complete_id,
+                300,
+            )
+            .unwrap_err(),
+            DeviceRegistryBundleError::CasConflict
+        );
         assert_eq!(
             store
                 .generation(
@@ -7002,25 +7270,55 @@ mod tests {
                 .unwrap(),
             3
         );
-        let outcome = store
-            .promote_primary(
+        // Cùng ba id qua được: abort không đốt id. Prepared giữ
+        // completed staged transfer + effects ba pha, registry
+        // chưa swap tới commit.
+        let mut prepared = prepare_direct_composite(
+            &store,
+            &f,
+            f.secondary,
+            test_session(&store, f.account, f.secondary),
+            3,
+            effectuate_id,
+            promote_op,
+            complete_id,
+            300,
+        )
+        .unwrap();
+        assert_eq!(
+            prepared.transfer().phase(),
+            duovault_domain::vault_transfer::VaultTransferPhase::Completed
+        );
+        let (outcome, transfer) = prepared.commit_promoted();
+        drop(prepared);
+        assert_eq!(outcome.effectuate_effects.len(), 1);
+        assert_eq!(outcome.promote_effects.len(), 3);
+        assert_eq!(outcome.complete_effects.len(), 2);
+        assert_eq!(transfer.last_operation().id, complete_id);
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.secondary,
+                    test_session(&store, f.account, f.secondary),
+                    at(360),
+                )
+                .unwrap(),
+            4
+        );
+        let aggregate = store
+            .load_registry(
                 f.account,
-                f.primary,
-                test_session(&store, f.account, f.primary),
-                3,
-                promote_op,
-                f.secondary,
-                &snapshot(&f),
-                direct_promotion_evidence(
-                    &f,
-                    fixture_session_id(f.account, f.primary).session_binding(),
-                    300,
-                ),
-                policy(),
+                &ExpectedDeviceBinding {
+                    account_id: f.account,
+                    generation: 4,
+                    primary_device_id: f.secondary,
+                },
                 at(360),
             )
             .unwrap();
-        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
+        assert_eq!(aggregate.last_operation().unwrap().id, promote_op);
     }
 
     #[test]
@@ -9231,26 +9529,23 @@ mod tests {
             )
             .unwrap();
         assert!(probe(&store));
-        // Promote secondary gen 6: primary genesis rời ghế.
+        // Promote secondary gen 6 qua composite bundle
+        // presenter máy đích: primary genesis rời ghế.
         let promote_operation = DeviceOperationId::new();
-        store
-            .promote_primary(
-                f.account,
-                f.primary,
-                test_session(&store, f.account, f.primary),
-                5,
-                promote_operation,
-                f.secondary,
-                &snapshot(&f),
-                direct_promotion_evidence(
-                    &f,
-                    fixture_session_id(f.account, f.primary).session_binding(),
-                    500,
-                ),
-                policy(),
-                at(560),
-            )
-            .unwrap();
+        let mut prepared = prepare_direct_composite(
+            &store,
+            &f,
+            f.secondary,
+            test_session(&store, f.account, f.secondary),
+            5,
+            VaultTransferOperationId::new(),
+            promote_operation,
+            VaultTransferOperationId::new(),
+            500,
+        )
+        .unwrap();
+        let (_outcome, _transfer) = prepared.commit_promoted();
+        drop(prepared);
         assert!(probe(&store));
         // Revoke chính thiết bị ceremony gen 7 bởi primary mới.
         let mut snap = snapshot(&f);

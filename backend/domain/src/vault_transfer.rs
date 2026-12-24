@@ -168,22 +168,25 @@
 //! `promote_effective_at = initiated + window` checked — biên
 //! `effective == received_deadline` hợp lệ. Trong cửa sổ hủy máy
 //! đích chưa thành máy chính, nguồn vẫn máy chính.
-//! `effectuate_promotion` chỉ `PromotePending` chưa effectuated
-//! khi `promote_effective_at <= now <= received_deadline` (trước
+//! `effectuate_promotion` nội bộ (`pub(crate)`, chỉ sống trong
+//! composite [`VaultTransfer::effectuate_promote_complete`])
+//! chỉ `PromotePending` chưa effectuated khi
+//! `promote_effective_at <= now <= received_deadline` (trước
 //! mốc hiệu lực: `PromoteWindowNotElapsed`; sau deadline:
-//! `SessionExpired`), actor hệ thống (`None`) hoặc máy đích — cả
-//! hai đều nhận `presenter_session_binding` của presenter sẽ
-//! trình promote cùng transaction — mint token hoàn tất
-//! [`crate::device_registry::VaultTransferCompletion`] bind exact
-//! phiên presenter đó tại đây trong kết cục `PromoteReady`:
-//! token trường riêng tư, không `Clone`, chỉ aggregate này mint
-//! được (`pub(crate)`), tầng gọi không dựng/transplant được.
-//! Binding không vào fingerprint/bản ghi/rehydrate/CSDL; domain
-//! không thẩm định binding thuộc presenter nào (mint đúng là kỷ
-//! luật call-site; ở domain-direct actor đích + presenter nguồn
-//! không bị chặn, endpoint presenter tầng app chặn presenter
-//! nguồn cho effectuate — binding suy từ scope máy đích).
-//! `complete_promotion` chỉ
+//! `SessionExpired`), actor hệ thống (`None`) hoặc máy đích ở
+//! tầng singles nội bộ — composite tự enforce actor đúng máy
+//! đích, không nhận actor `None`/presenter nguồn — mint token
+//! hoàn tất [`crate::device_registry::VaultTransferCompletion`]
+//! bind exact phiên presenter máy đích trong kết cục
+//! `PromoteReady` nội bộ: token trường riêng tư, không
+//! `Clone`, chỉ aggregate này mint được (`pub(crate)`), tầng
+//! gọi ngoài domain không construct/obtain/transplant được
+//! (kiểu token/`PromoteReady` vẫn pub nameable). Binding
+//! không vào fingerprint/bản ghi/rehydrate/CSDL; domain
+//! không thẩm định binding thuộc presenter nào (mint đúng là
+//! kỷ luật call-site; composite domain pub với snapshot/
+//! binding tự khai là least-privilege, không phải ranh giới
+//! chống code độc). `complete_promotion` pub residual chỉ
 //! `PromotePending` đã effectuated -> `Completed` khi ảnh chụp
 //! con trỏ đã là máy đích (promote đã xảy ra cùng giao dịch, xem
 //! dưới); relay realtime vào cleanup `Pending` kèm hiệu ứng
@@ -199,11 +202,11 @@
 //! hủy hai pha sau kèm `RequireVaultWipeOnDevice(destination)`,
 //! chạy cả khi chờ đổi email/tài khoản không hoạt động. Đã
 //! effectuate là điểm không quay lại: cửa sổ hủy đã kết thúc và
-//! token hoàn tất bind exact phiên presenter đã mint cho giao
-//! dịch effectuate -> promote -> complete nên hủy sau
-//! effectuate là `InvalidPhase` — ghi `Cancelled` + wipe trong
-//! khi token giữ lại vẫn promote được máy đích (đúng phiên
-//! presenter đã bind) là lách cửa sổ hủy khi tách giao dịch;
+//! token hoàn tất bind exact phiên presenter máy đích đã mint
+//! nội bộ composite cho giao dịch effectuate -> promote ->
+//! complete nên hủy sau effectuate là `InvalidPhase` — ghi
+//! `Cancelled` + wipe trong khi trạng thái đã effectuate vẫn
+//! complete được là lách cửa sổ hủy khi tách giao dịch;
 //! vô hiệu
 //! đích thu hồi vẫn chạy sau effectuate vì sổ thiết bị chặn
 //! promote tới đích `Revoked`. `fail`
@@ -258,31 +261,41 @@
 //! mở cửa sổ hủy 24 giờ (thông báo máy nguồn qua hiệu ứng
 //! `NotifyTransferEvent(PromoteInitiated)`). Giao dịch hiệu lực
 //! duy nhất, khóa hàng chuyển + sổ thiết bị: orchestrator suy
-//! binding phiên presenter từ cùng scope sẽ trình promote,
-//! CAS-check trước effectuate, đọc ảnh chụp thẩm quyền cùng giao
-//! dịch (độ tin cậy chỉ qua
+//! binding phiên presenter từ cùng scope máy đích sẽ trình
+//! promote, CAS-check + reuse/burned/capacity trước
+//! effectuate (bundle tầng app), đọc ảnh chụp thẩm quyền cùng
+//! giao dịch (độ tin cậy chỉ qua
 //! [`crate::device_registry::AccountDeviceRegistry::trust_state`])
-//! -> `effectuate_promotion` mint token bind exact phiên
-//! presenter -> `promote_primary` đường
-//! `CompletedDirectTransfer { completion }` tiêu hao token
-//! (không grant, không tiêu hao `SensitiveOperationId` lần nữa;
-//! endpoint/store sổ thiết bị enforce bind phiên presenter
-//! `Active` nguồn/đích) -> `complete_promotion` -> CAS
-//! `generation` **cả hai** aggregate + audit + outbox hiệu ứng
-//! đúng một lần + sổ khử trùng lặp, cùng giao dịch đó. Promote
-//! reject thì rollback effectuate; bất kỳ bước nào lỗi hủy toàn
-//! bộ: không dời con trỏ một phần, không báo chuyển/xóa trước
-//! xác nhận, cấm re-mint token. Token không giữ qua
-//! request/giao dịch/phiên khác; promote bằng token của chuyển
-//! khác (transplant tài khoản/nguồn/đích/ảnh chụp) bị sổ thiết
-//! bị từ chối, token bind phiên khác bị endpoint/store từ chối
-//! generic/`ScopeSessionMismatch`. Không có đường scheduler
-//! sessionless cho effectuate theo thiết kế: effectuate
-//! presenter-transaction-only (presenter máy đích ở tầng app,
-//! binding suy từ scope đó; actor `None` + binding nguồn của
-//! domain là đường orchestrator domain-direct/G1 chưa expose),
-//! cấm dummy UUID/`Option` bypass, scheduler chỉ
-//! observe/expire/fail/invalidate/cleanup. Grant
+//! -> composite domain `effectuate_promote_complete` trên bản
+//! staged/derived (effectuate nội bộ mint token bind exact
+//! phiên presenter máy đích -> promote nội bộ tiêu hao token,
+//! không grant, không tiêu hao `SensitiveOperationId` lần
+//! nữa, presenter đích `Active` kiểm ở bundle -> complete,
+//! snapshot complete dựng nội bộ từ trust state sau promote;
+//! `AlreadyApplied` bất kỳ pha là lỗi composite không
+//! heal/ack, `Err` có thể mutate một phần nên caller discard
+//! cả hai bản staged/derived) -> CAS `generation` **cả hai**
+//! aggregate + audit + outbox hiệu ứng đúng một lần + sổ khử
+//! trùng lặp, cùng giao dịch đó. Promote/complete reject thì
+//! rollback effectuate ở tầng giao dịch; bất kỳ bước nào lỗi
+//! hủy toàn bộ: không dời con trỏ một phần, không báo
+//! chuyển/xóa trước xác nhận, cấm re-mint token qua request.
+//! Token không giữ qua request/giao dịch/phiên khác và không
+//! escape khỏi composite; transplant tài khoản/nguồn/đích/
+//! ảnh chụp bị sổ thiết bị từ chối nội bộ. Không có đường
+//! scheduler sessionless cho effectuate theo thiết kế:
+//! effectuate presenter-transaction-only máy đích nội bộ
+//! composite (actor `None`/presenter nguồn không được
+//! composite chấp nhận), cấm dummy UUID/`Option` bypass,
+//! scheduler chỉ observe/expire/fail/invalidate/cleanup.
+//! Residual tường minh: `complete_promotion` pub
+//! domain-direct + complete đơn endpoint `#[cfg(test)]`;
+//! composite domain pub — caller có aggregate + snapshot tự
+//! khai + binding tự khai vẫn promote được
+//! (least-privilege/API discipline, không phải ranh giới
+//! chống code độc; `rehydrate`/`from_storage`/assertion
+//! constructor pub); fake/in-memory, composite G1 thật chưa
+//! có, docs-sync README/plan để phần sau.
 //! `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain:
 //! `create`/`retry_create` đối chiếu exact phiên nguồn kỳ vọng
 //! cho cả grant lẫn khẳng định ghép cặp (presenter máy nguồn),
@@ -307,7 +320,7 @@
 //! scope, kiểm phiên sống + presenter đúng vai và từ chối
 //! generic cho chín thao tác đơn pub + một composite presenter người dùng (ba thao
 //! tác grant + confirm + lưu tạm relay + begin/progress/
-//! begin-receipt/cancel, effectuate/complete đơn test-only qua composite; khởi tạo/thử lại/lưu tạm/confirm qua đó
+//! begin-receipt/cancel, effectuate đơn đã xóa khỏi endpoint, complete đơn `#[cfg(test)]` residual, composite là đường token duy nhất trong crate; khởi tạo/thử lại/lưu tạm/confirm qua đó
 //! enforce luôn bind phiên của khẳng định ghép cặp/lưu tạm/
 //! toàn vẹn). Khẳng định dọn relay
 //! (`VerifiedRelayCleanupAssertion`) cố ý **không** bind
@@ -512,11 +525,12 @@
 //! `Revoked` vẫn initiate/effectuate được; hủy
 //! `ReceivedVerified`/`PromotePending` kèm wipe gồm máy thứ ba
 //! `TrustedSecondary`; effectuation ở tầng app là
-//! presenter-transaction-only máy đích (domain còn nhận actor
-//! `None`/máy đích cho orchestrator domain-direct/G1, presenter
-//! nguồn chưa expose, token bind exact phiên presenter sẽ trình
-//! promote cùng transaction, không đường scheduler sessionless
-//! theo thiết kế); biên
+//! presenter-transaction-only máy đích nội bộ composite
+//! (singles nội bộ domain còn nhận actor `None`/máy đích,
+//! composite tự enforce actor máy đích, presenter nguồn
+//! không được chấp nhận, token bind exact phiên presenter
+//! máy đích và không escape, không đường scheduler
+//! sessionless theo thiết kế); biên
 //! `promote_effective_at == received_deadline` hợp lệ (initiate
 //! tại `deadline - window`, effectuate tại deadline, observe
 //! `PromotePending` tại deadline `NoChange`). Điểm chờ Smith/G1/
@@ -531,7 +545,7 @@
 //! riêng; endpoint chuyển két fake mới enforce trục phiên cho
 //! chín thao tác đơn pub + một composite presenter người dùng (ba grant + confirm +
 //! lưu tạm relay + begin/progress/begin-receipt/cancel,
-//! effectuate/complete đơn test-only qua composite, gồm khẳng định ghép cặp/lưu tạm/toàn vẹn) — domain chỉ
+//! effectuate đơn đã xóa khỏi endpoint, complete đơn `#[cfg(test)]` residual, composite là đường token duy nhất trong crate, gồm khẳng định ghép cặp/lưu tạm/toàn vẹn) — domain chỉ
 //! đối chiếu exact binding được trình, không thẩm định
 //! presenter/phiên sống),
 //! người nhận thông báo/email, cơ chế ack wipe G2 và
@@ -583,12 +597,26 @@
 //! let _token = VaultTransferCompletion::default();
 //! ```
 
+//! ```compile_fail
+//! use duovault_domain::vault_transfer::VaultTransfer;
+//! fn effectuate_single(transfer: &mut VaultTransfer) {
+//!     let _ = transfer.effectuate_promotion(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     );
+//! }
+//! ```
+
 use std::fmt;
 
 use thiserror::Error;
 
 use crate::account_closure::ActiveVaultTransferState;
-use crate::device_registry::VaultTransferCompletion;
+use crate::device_registry::{
+    AccountDeviceRegistry, DeviceRegistryEffect, DeviceRegistryError, DeviceRegistryOutcome,
+    DeviceRegistryPolicy, DeviceRegistrySnapshot, InternalPromotionEvidence,
+    VaultTransferCompletion,
+};
+use crate::ids::DeviceOperationId;
 use crate::ids::{AccountId, DeviceId, VaultSnapshotId, VaultTransferId, VaultTransferOperationId};
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
@@ -1701,6 +1729,79 @@ pub enum VaultTransferOutcome {
     AlreadyApplied,
 }
 
+/// Kết cục composite domain
+/// [`VaultTransfer::effectuate_promote_complete`]: effects của
+/// ba pha tách riêng theo đúng thứ tự thực thi effectuate →
+/// promote → complete. Không mang token hoàn tất (token chỉ
+/// sống nội bộ trong composite, tiêu hao ở pha promote, không
+/// escape ra caller), không `AlreadyApplied`/`NoChange` (mọi
+/// pha `AlreadyApplied` là lỗi composite, không heal/ack),
+/// không `Clone`/`Serialize`, `Debug` che. Effects là nội bộ
+/// server: caller thực thi đúng một lần sau `Ok` theo thứ tự;
+/// `Err` không có effects nào để thực thi.
+#[derive(PartialEq, Eq)]
+pub struct EffectuatePromoteCompleteOutcome {
+    pub effectuate_effects: Vec<VaultTransferEffect>,
+    pub promote_effects: Vec<DeviceRegistryEffect>,
+    pub complete_effects: Vec<VaultTransferEffect>,
+}
+
+/// Lỗi composite domain
+/// [`VaultTransfer::effectuate_promote_complete`], phân biệt pha
+/// cho nội bộ; không chứa token hoàn tất. Ra ngoài chỉ
+/// [`Self::public_code`] generic duy nhất và `Display`/`Debug`
+/// đã che, cấm đưa ra API hay log.
+#[derive(Clone, Copy, PartialEq, Eq, Error)]
+pub enum EffectuatePromoteCompleteError {
+    /// Ba operation id không pairwise khác nhau (kể cả chéo họ).
+    #[error("vault transfer not available")]
+    InvalidOperationIds,
+    /// Actor của ảnh chụp chuyển không phải đúng máy đích
+    /// (`None`/máy nguồn/máy thứ ba đều chối; không đường
+    /// sessionless/presenter nguồn ở composite).
+    #[error("vault transfer not available")]
+    ActorNotDestination,
+    /// Tài khoản/con trỏ máy chính/trạng thái/hạn chế lệch giữa
+    /// hai aggregate và hai ảnh chụp, hoặc độ tin cậy sau
+    /// promote không đúng trục complete kỳ vọng.
+    #[error("vault transfer not available")]
+    SnapshotMismatch,
+    /// Pha effectuate từ chối.
+    #[error("vault transfer not available")]
+    Effectuate(VaultTransferError),
+    /// Pha promote từ chối.
+    #[error("vault transfer not available")]
+    Promote(DeviceRegistryError),
+    /// Pha complete từ chối.
+    #[error("vault transfer not available")]
+    Complete(VaultTransferError),
+    /// Pha effectuate trả `AlreadyApplied`: lỗi composite,
+    /// không heal/ack, không mint lại token.
+    #[error("vault transfer not available")]
+    EffectuateAlreadyApplied,
+    /// Pha promote trả `AlreadyApplied`: lỗi composite, không
+    /// heal/ack.
+    #[error("vault transfer not available")]
+    PromoteAlreadyApplied,
+    /// Pha complete trả `AlreadyApplied`: lỗi composite, không
+    /// heal/ack.
+    #[error("vault transfer not available")]
+    CompleteAlreadyApplied,
+    /// Kết cục pha không thuộc hợp đồng composite (bất khả thi
+    /// với aggregate hiện tại; fail-closed thay vì ack).
+    #[error("vault transfer not available")]
+    UnexpectedOutcome,
+}
+
+impl EffectuatePromoteCompleteError {
+    /// Mã lỗi công khai duy nhất được phép trả ra ngoài, giống
+    /// nhau cho mọi lý do/pha.
+    #[must_use]
+    pub const fn public_code(self) -> &'static str {
+        PUBLIC_CODE
+    }
+}
+
 /// Kết cục khởi tạo mới: aggregate `Paired` `generation` 1 kèm hiệu
 /// ứng khởi tạo. Thử lại khởi tạo exact đi qua
 /// [`VaultTransfer::retry_create`] trên aggregate đã có, không qua
@@ -1929,6 +2030,8 @@ redacted_debug!(
     VaultTransferNotificationKind,
     VaultTransferEffect,
     VaultTransferOutcome,
+    EffectuatePromoteCompleteOutcome,
+    EffectuatePromoteCompleteError,
     VaultTransferCreateOutcome,
     VaultTransferFingerprintKind,
     VaultTransferOperationFingerprint,
@@ -3536,7 +3639,8 @@ impl VaultTransfer {
         })
     }
 
-    /// Effectuate promote khi cửa sổ hủy đã kết thúc không bị
+    /// Effectuate promote nội bộ domain (`pub(crate)`, chỉ
+    /// composite gọi) khi cửa sổ hủy đã kết thúc không bị
     /// hủy: chỉ `PromotePending` chưa effectuated,
     /// `promote_effective_at <= now <= received_deadline` (đúng
     /// hai mốc biên được chấp nhận; trước mốc hiệu lực là
@@ -3544,10 +3648,10 @@ impl VaultTransfer {
     /// `SessionExpired` — quan sát đồng hồ sẽ hết hạn kèm xóa bản
     /// đích). Actor không có hoặc chính máy đích — cả hai đều
     /// nhận `presenter_session_binding` của presenter sẽ trình
-    /// promote cùng transaction (orchestrator suy binding từ
-    /// cùng scope promote; tầng app chỉ expose presenter máy
-    /// đích, actor `None` + binding nguồn là đường orchestrator
-    /// domain-direct/G1 chưa expose, không có đường scheduler
+    /// promote cùng transaction (composite tự enforce actor
+    /// máy đích + binding suy scope đích ở bundle; actor
+    /// `None` chỉ còn ở singles nội bộ domain này, không được
+    /// composite chấp nhận, không có đường scheduler
     /// sessionless cho effectuate theo thiết kế, cấm dummy
     /// UUID/`Option` bypass, scheduler chỉ
     /// observe/expire/fail/invalidate/cleanup)
@@ -3562,16 +3666,16 @@ impl VaultTransfer {
     /// audit `PromoteEffectuated`. Binding không vào
     /// fingerprint/bản ghi/rehydrate/CSDL và domain không thẩm
     /// định binding thuộc presenter nào (mint đúng là kỷ luật
-    /// call-site; ở domain-direct actor đích + presenter nguồn
-    /// không bị chặn, endpoint presenter tầng app chặn presenter
-    /// nguồn cho effectuate — binding suy từ scope máy đích).
+    /// call-site; token không escape khỏi composite, kiểu
+    /// token vẫn pub nameable chỉ không construct/obtain ngoài
+    /// domain).
     /// Thử lại exact nhận `AlreadyApplied` **không token** bất kể
     /// binding lượt thử lại.
     ///
     /// # Errors
     ///
     /// Như [`VaultTransfer::begin_transfer`].
-    pub fn effectuate_promotion(
+    pub(crate) fn effectuate_promotion(
         &mut self,
         operation_id: VaultTransferOperationId,
         snapshot: &VaultTransferSnapshot,
@@ -3687,6 +3791,171 @@ impl VaultTransfer {
             false,
             now,
         )
+    }
+
+    /// Composite domain effectuate → promote → complete trong
+    /// **một lần gọi**: đường `pub` duy nhất tiêu hao token
+    /// hoàn tất chuyển trực tiếp. Token mint ở pha effectuate
+    /// nội bộ và tiêu hao ngay ở pha promote nội bộ trong chính
+    /// hàm này — token không escape ra caller, caller ngoài
+    /// crate domain không construct/obtain/nộp token vào
+    /// promote/bundle/endpoint được (kiểu token
+    /// [`VaultTransferCompletion`] vẫn `pub` nameable, trường
+    /// riêng tư, mint `pub(crate)`; `effectuate_promotion` đơn
+    /// và promote-token nội bộ đều `pub(crate)`).
+    ///
+    /// Chính sách cố định nội bộ
+    /// [`VaultTransferPolicy::cto`] +
+    /// [`DeviceRegistryPolicy::cto`]: chữ ký không nhận policy,
+    /// binding dummy, `Option` bypass hay actor `None`.
+    /// `presenter_session_binding` là binding phiên presenter
+    /// máy đích do caller suy từ scope đã xác thực (domain
+    /// không thẩm định binding thuộc presenter nào — kỷ luật
+    /// call-site như trước). Tự enforce trước mọi mutation: ba
+    /// operation id pairwise khác nhau kể cả chéo họ; actor của
+    /// `transfer_snapshot` đúng `Some(destination)` (nguồn/
+    /// `None`/thứ ba đều chối); tài khoản khớp giữa transfer,
+    /// registry và cả hai ảnh chụp; con trỏ máy chính của cả
+    /// hai ảnh chụp và của registry đúng máy nguồn;
+    /// `account_state`/`restriction` hai ảnh chụp khớp nhau.
+    /// Thứ tự pha cố định effectuate → promote (token nội bộ)
+    /// → complete; ảnh chụp complete dựng nội bộ từ
+    /// `registry.trust_state` sau promote cộng các trường còn
+    /// lại của `transfer_snapshot`, assert nguồn
+    /// `TrustedSecondary`|`Revoked`, đích/actor
+    /// `TrustedPrimary`. `AlreadyApplied` ở bất kỳ pha nào là
+    /// `Err` composite riêng pha, không heal/ack/re-mint.
+    ///
+    /// **Hợp đồng staged/derived:** chỉ gọi trên bản
+    /// staged/derived của cả hai aggregate trong một
+    /// transaction. `Err` có thể đã mutate một phần (pha trước
+    /// đã ghi trên bản staged) — caller phải discard cả hai
+    /// bản staged và không thực thi effects nào; không tự đọc
+    /// generation CAS, không auto-retry. Thành công: transfer
+    /// +2 `generation` vào `Completed`, registry +1
+    /// `generation` primary = máy đích, effects ba pha trả
+    /// tách riêng.
+    ///
+    /// Residual tường minh: đây là least-privilege/API
+    /// discipline, không phải ranh giới chống code độc — caller
+    /// domain-direct có sẵn aggregate + ảnh chụp tự khai +
+    /// binding tự khai vẫn gọi composite này promote được, và
+    /// `complete_promotion` đơn vẫn `pub` domain-direct (kèm
+    /// endpoint complete `#[cfg(test)]` ở tầng app);
+    /// `rehydrate`/`from_storage`/constructor khẳng định
+    /// `from_server_verification` vẫn `pub` như trước. Fake/
+    /// in-memory ở tầng app; composite G1 thật (transaction
+    /// PostgreSQL) chưa có.
+    ///
+    /// # Errors
+    ///
+    /// [`EffectuatePromoteCompleteError`] phân biệt pha cho nội
+    /// bộ, không chứa token; ra ngoài chỉ `public_code`
+    /// generic duy nhất.
+    #[allow(clippy::too_many_arguments)]
+    pub fn effectuate_promote_complete(
+        &mut self,
+        registry: &mut AccountDeviceRegistry,
+        effectuate_operation_id: VaultTransferOperationId,
+        promote_operation_id: DeviceOperationId,
+        complete_operation_id: VaultTransferOperationId,
+        transfer_snapshot: &VaultTransferSnapshot,
+        registry_snapshot: &DeviceRegistrySnapshot,
+        presenter_session_binding: GrantSessionBinding,
+        now: UnixSeconds,
+    ) -> Result<EffectuatePromoteCompleteOutcome, EffectuatePromoteCompleteError> {
+        if effectuate_operation_id.as_uuid() == promote_operation_id.as_uuid()
+            || effectuate_operation_id.as_uuid() == complete_operation_id.as_uuid()
+            || promote_operation_id.as_uuid() == complete_operation_id.as_uuid()
+        {
+            return Err(EffectuatePromoteCompleteError::InvalidOperationIds);
+        }
+        if transfer_snapshot.actor_device_id != Some(self.destination_device_id) {
+            return Err(EffectuatePromoteCompleteError::ActorNotDestination);
+        }
+        if self.account_id != registry.account_id()
+            || transfer_snapshot.account_id != self.account_id
+            || registry_snapshot.account_id != self.account_id
+            || transfer_snapshot.primary_device_id != self.source_device_id
+            || registry_snapshot.primary_device_id != self.source_device_id
+            || registry.primary_device_id() != self.source_device_id
+            || transfer_snapshot.account_state != registry_snapshot.account_state
+            || transfer_snapshot.restriction != registry_snapshot.restriction
+        {
+            return Err(EffectuatePromoteCompleteError::SnapshotMismatch);
+        }
+        let (effectuate_effects, completion) = match self.effectuate_promotion(
+            effectuate_operation_id,
+            transfer_snapshot,
+            presenter_session_binding,
+            VaultTransferPolicy::cto(),
+            now,
+        ) {
+            Ok(VaultTransferOutcome::PromoteReady {
+                effects,
+                completion,
+            }) => (effects, completion),
+            Ok(VaultTransferOutcome::AlreadyApplied) => {
+                return Err(EffectuatePromoteCompleteError::EffectuateAlreadyApplied);
+            }
+            Ok(_) => return Err(EffectuatePromoteCompleteError::UnexpectedOutcome),
+            Err(error) => return Err(EffectuatePromoteCompleteError::Effectuate(error)),
+        };
+        let promote_effects = match registry.promote_primary_internal(
+            promote_operation_id,
+            self.destination_device_id,
+            registry_snapshot,
+            InternalPromotionEvidence::CompletedDirectTransfer { completion },
+            DeviceRegistryPolicy::cto(),
+            now,
+        ) {
+            Ok(DeviceRegistryOutcome::Promoted { effects }) => effects,
+            Ok(DeviceRegistryOutcome::AlreadyApplied) => {
+                return Err(EffectuatePromoteCompleteError::PromoteAlreadyApplied);
+            }
+            Ok(_) => return Err(EffectuatePromoteCompleteError::UnexpectedOutcome),
+            Err(error) => return Err(EffectuatePromoteCompleteError::Promote(error)),
+        };
+        let source_trust = registry.trust_state(Some(self.source_device_id));
+        let destination_trust = registry.trust_state(Some(self.destination_device_id));
+        let actor_trust = registry.trust_state(Some(self.destination_device_id));
+        if !matches!(
+            source_trust,
+            DeviceTrustState::TrustedSecondary | DeviceTrustState::Revoked
+        ) || destination_trust != DeviceTrustState::TrustedPrimary
+            || actor_trust != DeviceTrustState::TrustedPrimary
+        {
+            return Err(EffectuatePromoteCompleteError::SnapshotMismatch);
+        }
+        let complete_snapshot = VaultTransferSnapshot::new(
+            self.account_id,
+            transfer_snapshot.account_state,
+            transfer_snapshot.restriction,
+            self.destination_device_id,
+            source_trust,
+            destination_trust,
+            Some(self.destination_device_id),
+            actor_trust,
+            transfer_snapshot.other_active_transfer,
+        );
+        let complete_effects = match self.complete_promotion(
+            complete_operation_id,
+            &complete_snapshot,
+            VaultTransferPolicy::cto(),
+            now,
+        ) {
+            Ok(VaultTransferOutcome::Applied { effects }) => effects,
+            Ok(VaultTransferOutcome::AlreadyApplied) => {
+                return Err(EffectuatePromoteCompleteError::CompleteAlreadyApplied);
+            }
+            Ok(_) => return Err(EffectuatePromoteCompleteError::UnexpectedOutcome),
+            Err(error) => return Err(EffectuatePromoteCompleteError::Complete(error)),
+        };
+        Ok(EffectuatePromoteCompleteOutcome {
+            effectuate_effects,
+            promote_effects,
+            complete_effects,
+        })
     }
 }
 
@@ -5187,8 +5456,9 @@ mod tests {
     use super::*;
     use crate::device_registry::{
         AccountDeviceRegistry, DeviceRegistryEffect, DeviceRegistryError, DeviceRegistryOutcome,
-        DeviceRegistryPolicy, DeviceRegistrySnapshot, EnrollmentEvidence, PrimaryTransferPath,
-        PromotionEvidence, VerifiedPrimaryDeviceApprovalAssertion, VerifiedVaultReceiptAssertion,
+        DeviceRegistryPolicy, DeviceRegistrySnapshot, EnrollmentEvidence,
+        InternalPromotionEvidence, PrimaryTransferPath, PromotionEvidence,
+        VerifiedPrimaryDeviceApprovalAssertion, VerifiedVaultReceiptAssertion,
     };
     use crate::ids::{DeviceOperationId, EmailIdentityId, SensitiveOperationId};
     use crate::sensitive_action::{
@@ -6241,11 +6511,11 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snapshot = registry_snapshot(f, registry, AccountRestriction::None);
         let outcome = registry
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.destination,
                 &snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
+                InternalPromotionEvidence::CompletedDirectTransfer { completion },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -6254,6 +6524,466 @@ mod tests {
             .unwrap();
         assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
         operation
+    }
+
+    /// Fixture composite domain: transfer `PromotePending`
+    /// (khởi tạo promote 161, hiệu lực 166) + registry nguồn
+    /// primary/đích phụ `Active` (generation 3).
+    fn composite_ready() -> (Fx, VaultTransfer, AccountDeviceRegistry) {
+        let (f, transfer) = advance(
+            VaultTransferChannel::Local,
+            VaultTransferPhase::PromotePending,
+        );
+        let registry = registry(&f);
+        (f, transfer, registry)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_domain_composite(
+        f: &Fx,
+        transfer: &mut VaultTransfer,
+        registry: &mut AccountDeviceRegistry,
+        effectuate_id: VaultTransferOperationId,
+        promote_id: DeviceOperationId,
+        complete_id: VaultTransferOperationId,
+        transfer_snapshot: &VaultTransferSnapshot,
+        registry_snapshot: &DeviceRegistrySnapshot,
+        now: i64,
+    ) -> Result<EffectuatePromoteCompleteOutcome, EffectuatePromoteCompleteError> {
+        let _ = f;
+        transfer.effectuate_promote_complete(
+            registry,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            transfer_snapshot,
+            registry_snapshot,
+            destination_session_binding(),
+            at(now),
+        )
+    }
+
+    #[test]
+    fn composite_domain_success_generations_effects_token_not_in_outcome() {
+        let (f, mut transfer, mut registry) = composite_ready();
+        let transfer_generation = transfer.generation();
+        let registry_generation = registry.generation();
+        let effectuate_id = VaultTransferOperationId::new();
+        let promote_id = DeviceOperationId::new();
+        let complete_id = VaultTransferOperationId::new();
+        let registry_snap = registry_snapshot(&f, &registry, AccountRestriction::None);
+        let outcome = run_domain_composite(
+            &f,
+            &mut transfer,
+            &mut registry,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            &snap_destination(&f),
+            &registry_snap,
+            166,
+        )
+        .unwrap();
+        // Effects ba pha tách riêng, đúng thứ tự/kind; outcome
+        // không mang token (kiểu không có trường token).
+        assert_eq!(
+            outcome.effectuate_effects,
+            vec![VaultTransferEffect::RecordAudit {
+                kind: VaultTransferAuditKind::PromoteEffectuated,
+            }]
+        );
+        assert_eq!(
+            outcome.promote_effects,
+            vec![
+                DeviceRegistryEffect::RecordAudit {
+                    kind: crate::device_registry::DeviceRegistryAuditKind::PrimaryTransferred {
+                        path: PrimaryTransferPath::DirectTransfer,
+                    },
+                },
+                DeviceRegistryEffect::RequireVaultWipeOnNextConnect {
+                    device_id: f.source,
+                },
+                DeviceRegistryEffect::NotifyPrimaryTransferred {
+                    from_device_id: f.source,
+                    to_device_id: f.destination,
+                },
+            ]
+        );
+        assert_eq!(
+            outcome.complete_effects,
+            audit_notify(
+                &f,
+                VaultTransferAuditKind::Completed,
+                VaultTransferNotificationKind::Completed,
+            )
+        );
+        assert_eq!(transfer.generation(), transfer_generation + 2);
+        assert_eq!(transfer.phase(), VaultTransferPhase::Completed);
+        assert_eq!(transfer.last_operation().id, complete_id);
+        assert_eq!(registry.generation(), registry_generation + 1);
+        assert_eq!(registry.primary_device_id(), f.destination);
+        assert_eq!(registry.last_operation().unwrap().id, promote_id);
+        // Exact-retry composite cùng ba id: Err, không ack/heal,
+        // trạng thái không đổi. (AlreadyApplied pha promote/
+        // complete là nhánh phòng thủ bất khả thi dưới pairwise
+        // id + thứ tự pha + tiền kiểm primary: pha effectuate
+        // chối trước khi tới hai pha đó ở trạng thái nhất quán.)
+        let retry = run_domain_composite(
+            &f,
+            &mut transfer,
+            &mut registry,
+            effectuate_id,
+            promote_id,
+            complete_id,
+            &snap_destination(&f),
+            &DeviceRegistrySnapshot {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                restriction: AccountRestriction::None,
+                primary_device_id: f.source,
+            },
+            166,
+        );
+        assert!(retry.is_err());
+        assert_eq!(transfer.generation(), transfer_generation + 2);
+        assert_eq!(registry.generation(), registry_generation + 1);
+    }
+
+    #[test]
+    fn composite_domain_actor_none_source_third_rejected_no_mutation() {
+        for actor in [None, Some(DeviceId::new())] {
+            let (f, mut transfer, mut registry) = composite_ready();
+            let snapshot = snap(&f, actor);
+            let registry_snap = registry_snapshot(&f, &registry, AccountRestriction::None);
+            let generations = (transfer.generation(), registry.generation());
+            let error = run_domain_composite(
+                &f,
+                &mut transfer,
+                &mut registry,
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+                &snapshot,
+                &registry_snap,
+                166,
+            )
+            .unwrap_err();
+            assert_eq!(error, EffectuatePromoteCompleteError::ActorNotDestination);
+            assert_eq!((transfer.generation(), registry.generation()), generations);
+            assert_eq!(transfer.promote_effectuated_at(), None);
+        }
+        // Actor máy nguồn tường minh.
+        let (f, mut transfer, mut registry) = composite_ready();
+        let registry_snap = registry_snapshot(&f, &registry, AccountRestriction::None);
+        let error = run_domain_composite(
+            &f,
+            &mut transfer,
+            &mut registry,
+            VaultTransferOperationId::new(),
+            DeviceOperationId::new(),
+            VaultTransferOperationId::new(),
+            &snap_source(&f),
+            &registry_snap,
+            166,
+        )
+        .unwrap_err();
+        assert_eq!(error, EffectuatePromoteCompleteError::ActorNotDestination);
+        assert_eq!(transfer.promote_effectuated_at(), None);
+    }
+
+    #[test]
+    fn composite_domain_snapshot_mismatch_and_duplicate_ids_no_mutation() {
+        // Id trùng từng cặp (kể cả chéo họ).
+        for pair in 0..3 {
+            let (f, mut transfer, mut registry) = composite_ready();
+            let shared = uuid::Uuid::new_v4();
+            // pair 0: effectuate=promote; 1: effectuate=complete;
+            // 2: promote=complete.
+            let effectuate_id = if pair == 2 {
+                VaultTransferOperationId::new()
+            } else {
+                VaultTransferOperationId::from_uuid(shared).unwrap()
+            };
+            let promote_id = if pair == 1 {
+                DeviceOperationId::new()
+            } else {
+                DeviceOperationId::from_uuid(shared).unwrap()
+            };
+            let complete_id = if pair == 0 {
+                VaultTransferOperationId::new()
+            } else {
+                VaultTransferOperationId::from_uuid(shared).unwrap()
+            };
+            let generations = (transfer.generation(), registry.generation());
+            let registry_snap = registry_snapshot(&f, &registry, AccountRestriction::None);
+            let error = run_domain_composite(
+                &f,
+                &mut transfer,
+                &mut registry,
+                effectuate_id,
+                promote_id,
+                complete_id,
+                &snap_destination(&f),
+                &registry_snap,
+                166,
+            )
+            .unwrap_err();
+            assert_eq!(error, EffectuatePromoteCompleteError::InvalidOperationIds);
+            assert_eq!((transfer.generation(), registry.generation()), generations);
+        }
+        // Snapshot lệch: primary ảnh chụp chuyển, primary ảnh
+        // chụp registry, tài khoản ảnh chụp registry, hạn chế
+        // chéo hai ảnh chụp.
+        let (f, mut transfer, mut registry) = composite_ready();
+        let generations = (transfer.generation(), registry.generation());
+        let wrong_primary_transfer = VaultTransferSnapshot::new(
+            f.account,
+            AccountState::Active,
+            AccountRestriction::None,
+            f.destination,
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedSecondary,
+            Some(f.destination),
+            DeviceTrustState::TrustedSecondary,
+            OtherActiveVaultTransfer::ThisTransfer,
+        );
+        for (transfer_snapshot, registry_snapshot) in [
+            (
+                wrong_primary_transfer,
+                registry_snapshot(&f, &registry, AccountRestriction::None),
+            ),
+            (
+                snap_destination(&f),
+                DeviceRegistrySnapshot {
+                    account_id: f.account,
+                    account_state: AccountState::Active,
+                    restriction: AccountRestriction::None,
+                    primary_device_id: f.destination,
+                },
+            ),
+            (
+                snap_destination(&f),
+                DeviceRegistrySnapshot {
+                    account_id: f.other_account,
+                    account_state: AccountState::Active,
+                    restriction: AccountRestriction::None,
+                    primary_device_id: f.source,
+                },
+            ),
+            (
+                snap_destination(&f),
+                registry_snapshot(
+                    &f,
+                    &registry,
+                    AccountRestriction::Locked {
+                        pending_email_change_initiator: None,
+                    },
+                ),
+            ),
+        ] {
+            let error = run_domain_composite(
+                &f,
+                &mut transfer,
+                &mut registry,
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+                &transfer_snapshot,
+                &registry_snapshot,
+                166,
+            )
+            .unwrap_err();
+            assert_eq!(error, EffectuatePromoteCompleteError::SnapshotMismatch);
+            assert_eq!((transfer.generation(), registry.generation()), generations);
+            assert_eq!(transfer.promote_effectuated_at(), None);
+        }
+    }
+
+    #[test]
+    fn composite_domain_abort_each_phase_no_heal() {
+        // Abort pha effectuate (trước hiệu lực): không mutate,
+        // cùng ba id qua được tại mốc hiệu lực trên bản staged
+        // chưa mutate này.
+        let (f, mut transfer, mut registry) = composite_ready();
+        let ids = (
+            VaultTransferOperationId::new(),
+            DeviceOperationId::new(),
+            VaultTransferOperationId::new(),
+        );
+        let registry_snap = registry_snapshot(&f, &registry, AccountRestriction::None);
+        let error = run_domain_composite(
+            &f,
+            &mut transfer,
+            &mut registry,
+            ids.0,
+            ids.1,
+            ids.2,
+            &snap_destination(&f),
+            &registry_snap,
+            165,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            EffectuatePromoteCompleteError::Effectuate(VaultTransferError::PromoteWindowNotElapsed)
+        );
+        assert_eq!(transfer.promote_effectuated_at(), None);
+        run_domain_composite(
+            &f,
+            &mut transfer,
+            &mut registry,
+            ids.0,
+            ids.1,
+            ids.2,
+            &snap_destination(&f),
+            &registry_snap,
+            166,
+        )
+        .unwrap();
+
+        // Abort pha promote (đích đã thu hồi trong registry):
+        // effectuate đã mutate bản staged, promote chối, gọi lại
+        // composite cùng id là EffectuateAlreadyApplied, id mới
+        // là InvalidPhase — không heal/ack, primary không đổi.
+        let (f, mut transfer, mut registry) = composite_ready();
+        revoke_in_registry(&f, &mut registry, f.destination, 100);
+        let registry_snap = registry_snapshot(&f, &registry, AccountRestriction::None);
+        let transfer_generation = transfer.generation();
+        let error = run_domain_composite(
+            &f,
+            &mut transfer,
+            &mut registry,
+            ids.0,
+            ids.1,
+            ids.2,
+            &snap_destination(&f),
+            &registry_snap,
+            166,
+        )
+        .unwrap_err();
+        assert!(matches!(error, EffectuatePromoteCompleteError::Promote(_)));
+        assert_eq!(transfer.generation(), transfer_generation + 1);
+        assert_eq!(transfer.promote_effectuated_at(), Some(at(166)));
+        assert_eq!(registry.primary_device_id(), f.source);
+        let error = run_domain_composite(
+            &f,
+            &mut transfer,
+            &mut registry,
+            ids.0,
+            ids.1,
+            ids.2,
+            &snap_destination(&f),
+            &registry_snap,
+            166,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            EffectuatePromoteCompleteError::EffectuateAlreadyApplied
+        );
+        let error = run_domain_composite(
+            &f,
+            &mut transfer,
+            &mut registry,
+            VaultTransferOperationId::new(),
+            DeviceOperationId::new(),
+            VaultTransferOperationId::new(),
+            &snap_destination(&f),
+            &registry_snap,
+            166,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            EffectuatePromoteCompleteError::Effectuate(VaultTransferError::InvalidPhase)
+        );
+        assert_eq!(registry.primary_device_id(), f.source);
+
+        // Abort pha complete (generation transfer tràn ở pha
+        // complete sau effectuate+promote trên bản staged):
+        // Err pha Complete, không heal khi gọi lại.
+        let (f, transfer, mut registry) = composite_ready();
+        let mut record = clone_record(&transfer.to_record());
+        record.generation = u64::MAX - 1;
+        let last = record.last_operation.as_mut().unwrap();
+        last.fingerprint.base_generation = u64::MAX - 2;
+        last.fingerprint.resulting_generation = u64::MAX - 1;
+        let expected = binding_of(&record);
+        let mut transfer =
+            VaultTransfer::rehydrate(record, &expected, VaultTransferPolicy::cto(), at(166))
+                .unwrap();
+        let registry_snap = registry_snapshot(&f, &registry, AccountRestriction::None);
+        let error = run_domain_composite(
+            &f,
+            &mut transfer,
+            &mut registry,
+            ids.0,
+            ids.1,
+            ids.2,
+            &snap_destination(&f),
+            &registry_snap,
+            166,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            EffectuatePromoteCompleteError::Complete(VaultTransferError::Overflow)
+        );
+        assert_eq!(transfer.phase(), VaultTransferPhase::PromotePending);
+        assert_eq!(registry.primary_device_id(), f.destination);
+        let error = run_domain_composite(
+            &f,
+            &mut transfer,
+            &mut registry,
+            VaultTransferOperationId::new(),
+            DeviceOperationId::new(),
+            VaultTransferOperationId::new(),
+            &snap_destination(&f),
+            &DeviceRegistrySnapshot {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                restriction: AccountRestriction::None,
+                primary_device_id: f.source,
+            },
+            166,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            EffectuatePromoteCompleteError::SnapshotMismatch
+                | EffectuatePromoteCompleteError::Effectuate(_)
+        ));
+    }
+
+    #[test]
+    fn composite_domain_partial_promoted_no_heal() {
+        // Partial thủ công đã effectuate + đã promote (qua
+        // singles nội bộ domain) nhưng chưa complete: composite
+        // chối Err, không heal thành Completed.
+        let (f, mut transfer, mut registry) = composite_ready();
+        let completion = effectuate_ok(&mut transfer, &f, 166).1;
+        promote_ok(&f, &mut registry, completion, 166);
+        let generations = (transfer.generation(), registry.generation());
+        let error = run_domain_composite(
+            &f,
+            &mut transfer,
+            &mut registry,
+            VaultTransferOperationId::new(),
+            DeviceOperationId::new(),
+            VaultTransferOperationId::new(),
+            &snap_destination(&f),
+            &DeviceRegistrySnapshot {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                restriction: AccountRestriction::None,
+                primary_device_id: f.source,
+            },
+            166,
+        )
+        .unwrap_err();
+        assert_eq!(error, EffectuatePromoteCompleteError::SnapshotMismatch);
+        assert_eq!(transfer.phase(), VaultTransferPhase::PromotePending);
+        assert_eq!((transfer.generation(), registry.generation()), generations);
     }
 
     fn clone_record(record: &VaultTransferRecord) -> VaultTransferRecord {
@@ -9676,11 +10406,11 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snapshot = registry_snapshot(&f, &registry, AccountRestriction::None);
         let outcome = registry
-            .promote_primary(
+            .promote_primary_internal(
                 operation,
                 f.destination,
                 &snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
+                InternalPromotionEvidence::CompletedDirectTransfer { completion },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -11089,11 +11819,11 @@ mod tests {
         // Promote đích thu hồi bị sổ chặn, con trỏ không dời.
         let snapshot = registry_snapshot(&f, &registry, AccountRestriction::None);
         assert_eq!(
-            registry.promote_primary(
+            registry.promote_primary_internal(
                 DeviceOperationId::new(),
                 f.destination,
                 &snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
+                InternalPromotionEvidence::CompletedDirectTransfer { completion },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -11966,11 +12696,11 @@ mod tests {
             },
         );
         assert_eq!(
-            registry.promote_primary(
+            registry.promote_primary_internal(
                 DeviceOperationId::new(),
                 f.destination,
                 &snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
+                InternalPromotionEvidence::CompletedDirectTransfer { completion },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -18589,11 +19319,11 @@ mod tests {
             100,
         );
         assert_eq!(
-            registry.promote_primary(
+            registry.promote_primary_internal(
                 DeviceOperationId::new(),
                 f.destination,
                 &snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
+                InternalPromotionEvidence::CompletedDirectTransfer { completion },
                 registry_policy,
                 at(150),
             ),
@@ -18609,11 +19339,11 @@ mod tests {
             100,
         );
         assert_eq!(
-            registry.promote_primary(
+            registry.promote_primary_internal(
                 DeviceOperationId::new(),
                 f.destination,
                 &snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
+                InternalPromotionEvidence::CompletedDirectTransfer { completion },
                 registry_policy,
                 at(150),
             ),
@@ -18628,11 +19358,11 @@ mod tests {
             100,
         );
         assert_eq!(
-            registry.promote_primary(
+            registry.promote_primary_internal(
                 DeviceOperationId::new(),
                 f.third,
                 &snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
+                InternalPromotionEvidence::CompletedDirectTransfer { completion },
                 registry_policy,
                 at(150),
             ),
@@ -18653,11 +19383,11 @@ mod tests {
             100,
         );
         assert_eq!(
-            registry.promote_primary(
+            registry.promote_primary_internal(
                 DeviceOperationId::new(),
                 f.third,
                 &snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
+                InternalPromotionEvidence::CompletedDirectTransfer { completion },
                 registry_policy,
                 at(150),
             ),
@@ -18750,11 +19480,11 @@ mod tests {
                 100,
             );
             assert_eq!(
-                registry.promote_primary(
+                registry.promote_primary_internal(
                     DeviceOperationId::new(),
                     f.destination,
                     &snapshot,
-                    PromotionEvidence::CompletedDirectTransfer { completion },
+                    InternalPromotionEvidence::CompletedDirectTransfer { completion },
                     promote_policy,
                     at(now),
                 ),
@@ -18782,11 +19512,11 @@ mod tests {
             ReauthenticationMethod::BiometricCurrentSet
         );
         let outcome = registry
-            .promote_primary(
+            .promote_primary_internal(
                 DeviceOperationId::new(),
                 f.destination,
                 &snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
+                InternalPromotionEvidence::CompletedDirectTransfer { completion },
                 registry_policy,
                 at(150),
             )
@@ -19059,11 +19789,11 @@ mod tests {
             800,
         );
         assert_eq!(
-            registry.promote_primary(
+            registry.promote_primary_internal(
                 promote_operation,
                 f.destination,
                 &snapshot,
-                PromotionEvidence::CompletedDirectTransfer { completion },
+                InternalPromotionEvidence::CompletedDirectTransfer { completion },
                 registry_policy,
                 at(850),
             ),
