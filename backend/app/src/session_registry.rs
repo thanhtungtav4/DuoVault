@@ -18,10 +18,14 @@
 //! # Hợp đồng
 //!
 //! - Thứ tự khóa toàn cục duy nhất: mutex của store đang thao tác
-//!   → sổ phiên → sổ grant. Ngoại lệ duy nhất giữ cả hai store
-//!   là facade genesis ([`crate::account_creation_endpoint`]):
-//!   bundle → dev inner, không chạm sổ phiên/grant, nên không
-//!   vòng khóa với mọi thao tác còn lại (tối đa một store).
+//!   → sổ phiên → sổ grant. Hai ngoại lệ giữ cả hai store, cùng
+//!   chiều bundle → dev inner: facade genesis
+//!   ([`crate::account_creation_endpoint`], không chạm sổ
+//!   phiên/grant) và `complete_join` của endpoint lời mời
+//!   ([`crate::invite_endpoint`], guard probe `bundles` giữ qua
+//!   composite kho dev: `bundles` → dev `inner` → sổ phiên).
+//!   Cùng chiều nên không vòng khóa với mọi thao tác còn lại
+//!   (tối đa một store); cấm đường ngược dev → bundle.
 //!   Guard sổ phiên ([`SessionLedgerGuard`], `pub(crate)`) được
 //!   giữ suốt critical section của mọi thao tác có kiểm phiên
 //!   (sáu thao tác bundle, `with_live_presenter_session`, mười

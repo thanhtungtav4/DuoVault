@@ -46,9 +46,13 @@
 //!   Cấm pre-check tồn tại/capacity trước plan (oracle + TOCTOU
 //!   cho khẳng định rác).
 //! - Thứ tự khóa toàn cục: bundle → dev inner, genesis không
-//!   chạm sổ phiên/sổ grant. Đây là đường duy nhất giữ cả hai
-//!   store; mọi thao tác khác giữ tối đa một store rồi tới sổ
-//!   phiên, nên không vòng khóa. Hai store phải dùng chung một
+//!   chạm sổ phiên/sổ grant. Đây là một trong hai đường giữ cả
+//!   hai store — đường còn lại là `complete_join` của endpoint
+//!   lời mời ([`crate::invite_endpoint`], guard probe `bundles`
+//!   giữ qua composite kho dev) — cùng chiều
+//!   `bundles` → dev `inner` → sổ phiên; mọi thao tác khác giữ
+//!   tối đa một store rồi tới sổ phiên, nên không vòng khóa,
+//!   cấm đường ngược dev → bundle. Hai store phải dùng chung một
 //!   sổ phiên inject lúc dựng (miswiring hai sổ riêng facade
 //!   không phát hiện được, residual).
 //! - `operation_ledger` là sealed wrapper

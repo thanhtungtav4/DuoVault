@@ -538,6 +538,26 @@
 //!   lại thay khỏi vị trí hiện tại thì không hoàn tất được nữa
 //!   (exact-id lệch generic). Không đòi phiên ứng viên: chỉ
 //!   phiên chủ presenter được kho kiểm.
+//! - Timing oracle probe `complete_join`, residual riêng: mọi
+//!   lỗi gộp một `invite.invalid` nhưng thời gian chối không
+//!   hằng. Scope stale/tương lai hoặc claim/assertion lệch chối
+//!   ngay trước khi chạm store nào (nhanh nhất); bundle vắng
+//!   chối ngay sau tra `bundles`, chưa derivation; bundle
+//!   corrupt/grandfather thoát khi derivation fail (sớm muộn
+//!   theo vị trí lỗi); máy secondary/`Revoked`/unknown chạy
+//!   derivation đầy đủ rồi mới chối ở `trust_state`; máy
+//!   primary qua probe rồi bị kho dev chối (phiên/slot/
+//!   exact-bind/eligibility...) là đường chối lâu nhất. Hàng
+//!   rào phạm vi: chỉ caller cầm scope tươi (`require_fresh`
+//!   qua) + assertion/khẳng định cấp khóa khớp mọi trục mới
+//!   tới được probe, nên kênh chỉ lộ trạng thái thiết bị chính
+//!   của chính tài khoản scope (primary hiện tại hay không,
+//!   bundle vắng/corrupt) cho chính chủ phiên đó, không quét
+//!   được tài khoản khác; ánh xạ lỗi generic không xóa kênh.
+//!   Khi nối HTTP thật phải đo/đánh giá (rate-limit
+//!   `complete_join`, sàn thời gian phản hồi) thay vì tuyên bố
+//!   đã kín — endpoint hiện chưa gác tần suất thao tác này
+//!   (residual rate-limit dưới).
 //! - Resolver tương lai (phần riêng, BLOCK trên): xác thực
 //!   mã/link mời bằng hash so sánh **constant-time** +
 //!   admission [`crate::invite_consume_rate_limiter`] đúng
@@ -591,7 +611,8 @@
 //! - Fake/in-memory một tiến trình: mất dữ liệu khi restart
 //!   (gồm bộ đếm limiter phát hành), không persistence/đa
 //!   instance/audit, timing quét phiên tuyến tính inherited
-//!   từ sổ phiên và timing chặn-limiter/quét toàn trục lúc
+//!   từ sổ phiên, timing oracle probe `complete_join` (trên)
+//!   và timing chặn-limiter/quét toàn trục lúc
 //!   đầy trần khóa (ánh xạ lỗi generic không xóa các kênh
 //!   timing này), trần toàn cục của kho dev vẫn là điểm DoS
 //!   nếu tạo tài khoản không rate-limit.
