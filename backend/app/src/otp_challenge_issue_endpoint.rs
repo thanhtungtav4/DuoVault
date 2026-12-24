@@ -36,9 +36,16 @@
 //!      `email_identity` và `expires_at > server_now` (đọc
 //!      `to_record()`): **không gọi limiter**, gọi domain
 //!      đúng một lần rồi map kết cục. Đây là đường retry
-//!      mạng duy nhất không đốt quota/gia hạn/gửi lại mã.
-//!      Khác `purpose`/danh tính, hoặc challenge đã hết hạn
-//!      (`expires_at <= server_now`), **không bypass** — đi
+//!      mạng duy nhất không đốt quota/gia hạn/gửi lại mã,
+//!      nhưng lần gọi domain vẫn quan sát thời gian: admission
+//!      stale của chính challenge đó (hay challenge khác)
+//!      có thể bị đốt ngay trong exact-retry, kèm hiệu ứng
+//!      đúng một lần. Tần suất exact-retry **không qua
+//!      limiter** này nên call-site/HTTP tương lai phải tự
+//!      chống lạm dụng tần suất retry, không dựa vào limiter
+//!      phát hành. Khác `purpose`/danh tính, hoặc challenge đã
+//!      hết hạn (`expires_at <= server_now`), **không
+//!      bypass** — đi
 //!      đường thường ở mục 3 và domain tự quyết xung đột/
 //!      quan sát hết hạn.
 //!   3. Còn lại (gồm unknown `None`): limiter admit đúng
@@ -91,7 +98,14 @@
 //!   caller ủy quyền `purpose` cho đúng tài khoản/danh tính
 //!   (endpoint tin bundle + `purpose` trình vào);
 //!   `challenge_id` CSPRNG tươi mỗi lần phát hành mới, chỉ
-//!   exact-retry mới trình lại ID gốc, và ID đã trình ở lần
+//!   exact-retry mới trình lại ID gốc, và ID gốc đó chỉ được
+//!   lấy từ bản ghi idempotency phía server của request phát
+//!   hành ban đầu: HTTP tương lai **không nhận
+//!   `challenge_id` từ client** cho retry phát hành, cũng
+//!   không trả ID đó trong ack generic cho kẻ khởi tạo OTP
+//!   trình lại — kẻ khởi tạo biết ID mà trình lại được sẽ có
+//!   đường bypass limiter để kích quan sát/đốt challenge
+//!   cùng oracle timing phân biệt nhánh. ID đã trình ở lần
 //!   `Rejected`/unknown là **cháy** — không tái dùng cho lần
 //!   phát hành sau (kể cả khi domain chưa từng thấy nó ở
 //!   nhánh limiter chặn/unknown/lệch bundle); ba khóa digest
@@ -110,8 +124,9 @@
 //! lookup email → tài khoản/danh tính và genesis lười duy
 //! nhất mỗi tài khoản (race genesis, timing lookup); sinh
 //! mã OTP CSPRNG + thẻ HMAC pepper ngoài CSDL + gửi mail
-//! (mã gắn exact challenge/`purpose`/danh tính, mã của lần
-//! `Rejected` cũng cháy); thuật toán/khóa suy digest ba trục
+//! (thẻ HMAC gắn exact `account_id` cùng challenge/
+//! `purpose`/danh tính email, mã của lần `Rejected` cũng
+//! cháy); thuật toán/khóa suy digest ba trục
 //! và xoay khóa; persistence/đa tiến trình của limiter
 //! (restart/mở rộng instance hiện reset/chia quota); timing
 //! phân biệt bypass/limiter/unknown/lookup ở HTTP tương lai
@@ -968,6 +983,175 @@ mod tests {
             defence.to_record().last_terminal_challenge_id,
             Some(challenge)
         );
+    }
+
+    #[test]
+    fn exact_retry_at_expiry_minus_one_burns_own_challenge_once_despite_full_limiter() {
+        let limiter = big_limiter();
+        let endpoint = OtpChallengeIssueEndpoint::new(&limiter);
+        let account = AccountId::new();
+        let identity = EmailIdentityId::new();
+        let mut defence = AccountOtpDefence::genesis(account, at(0));
+        let challenge = OtpChallengeId::new();
+        expect_issued(endpoint.issue_challenge(
+            Some(bundle(&mut defence, account, identity)),
+            challenge,
+            OtpPurpose::SignIn,
+            email_key(1),
+            device_key(100),
+            ip_key(200),
+            at(0),
+        ));
+        // Sai 4 lần + admission thứ 5 mở tại 569, stale đúng
+        // tại 599 (hạn admission 30 giây), tức expires - 1.
+        fail_attempts(&mut defence, challenge, OtpPurpose::SignIn, identity, 4, 1);
+        let fifth_attempt =
+            begin_attempt(&mut defence, challenge, OtpPurpose::SignIn, identity, 569);
+
+        // Lấp đầy trục email (1 gốc + 4 unknown) tại 569.
+        for i in 0..4_u32 {
+            expect_rejected_empty(unknown_issue(&endpoint, 1, 101 + i, 201 + i, 569));
+        }
+        let generation = defence.generation();
+        let snapshot = defence.to_record();
+        assert_eq!(snapshot.challenges[0].expires_at, at(600));
+        assert_eq!(snapshot.challenges[0].failed_attempts, 4);
+        assert_eq!(
+            snapshot.challenges[0].in_flight_attempt_id,
+            Some(fifth_attempt)
+        );
+
+        // Exact-retry tại expires - 1 còn bypass limiter đã
+        // đầy, nhưng quan sát của domain đốt chính challenge
+        // đó: Rejected generic, đúng một cặp audit -> thông
+        // báo, generation tăng đúng một.
+        let (error, effects) = expect_rejected(endpoint.issue_challenge(
+            Some(bundle(&mut defence, account, identity)),
+            challenge,
+            OtpPurpose::SignIn,
+            email_key(1),
+            device_key(110),
+            ip_key(210),
+            at(599),
+        ));
+        assert_generic(error);
+        assert_eq!(effects, burn_pair(fifth_attempt, OtpPurpose::SignIn));
+        assert_eq!(defence.generation(), generation + 1);
+        assert!(defence.to_record().challenges.is_empty());
+        assert_eq!(
+            defence.to_record().last_terminal_challenge_id,
+            Some(challenge)
+        );
+        let snapshot = defence.to_record();
+
+        // Retry lần hai cùng ID tại 599: challenge không còn
+        // hoạt động nên không bypass, limiter đầy chặn trước
+        // domain — hiệu ứng rỗng, không phát đôi cặp đốt,
+        // bản ghi/generation không đổi.
+        expect_rejected_empty(endpoint.issue_challenge(
+            Some(bundle(&mut defence, account, identity)),
+            challenge,
+            OtpPurpose::SignIn,
+            email_key(1),
+            device_key(111),
+            ip_key(211),
+            at(599),
+        ));
+        assert_eq!(defence.to_record(), snapshot);
+        assert_eq!(defence.generation(), generation + 1);
+    }
+
+    #[test]
+    fn exact_retry_cross_purpose_burn_already_issued_effects_once() {
+        let limiter = big_limiter();
+        let endpoint = OtpChallengeIssueEndpoint::new(&limiter);
+        let account = AccountId::new();
+        let identity = EmailIdentityId::new();
+        let mut defence = AccountOtpDefence::genesis(account, at(0));
+        let sign_in = OtpChallengeId::new();
+        expect_issued(endpoint.issue_challenge(
+            Some(bundle(&mut defence, account, identity)),
+            sign_in,
+            OtpPurpose::SignIn,
+            email_key(1),
+            device_key(100),
+            ip_key(200),
+            at(0),
+        ));
+        let other = OtpChallengeId::new();
+        expect_issued(endpoint.issue_challenge(
+            Some(bundle(&mut defence, account, identity)),
+            other,
+            OtpPurpose::AccountCreation,
+            email_key(1),
+            device_key(101),
+            ip_key(201),
+            at(0),
+        ));
+        // Challenge chéo purpose sai 4 lần + admission thứ 5
+        // mở tại 50, stale từ 80.
+        fail_attempts(
+            &mut defence,
+            other,
+            OtpPurpose::AccountCreation,
+            identity,
+            4,
+            1,
+        );
+        let fifth_attempt = begin_attempt(
+            &mut defence,
+            other,
+            OtpPurpose::AccountCreation,
+            identity,
+            50,
+        );
+
+        // Lấp đầy trục email (2 gốc + 3 unknown) tại 100.
+        for i in 0..3_u32 {
+            expect_rejected_empty(unknown_issue(&endpoint, 1, 110 + i, 210 + i, 100));
+        }
+        let generation = defence.generation();
+
+        // Exact-retry SignIn bypass limiter, quan sát đốt
+        // challenge AccountCreation: AlreadyIssued giữ hạn
+        // gốc, đúng một cặp audit -> thông báo của lần đốt
+        // chéo purpose, generation tăng đúng một.
+        let (challenge_id, expires_at, effects) = expect_already_issued(endpoint.issue_challenge(
+            Some(bundle(&mut defence, account, identity)),
+            sign_in,
+            OtpPurpose::SignIn,
+            email_key(1),
+            device_key(120),
+            ip_key(220),
+            at(100),
+        ));
+        assert_eq!(challenge_id, sign_in);
+        assert_eq!(expires_at, at(600));
+        assert_eq!(
+            effects,
+            burn_pair(fifth_attempt, OtpPurpose::AccountCreation)
+        );
+        assert_eq!(defence.generation(), generation + 1);
+        let record = defence.to_record();
+        assert_eq!(record.challenges.len(), 1);
+        assert_eq!(record.challenges[0].challenge_id, sign_in);
+        assert_eq!(record.last_terminal_challenge_id, Some(other));
+
+        // Exact-retry lại: AlreadyIssued hiệu ứng rỗng, cặp
+        // đốt không phát đôi, bản ghi/generation không đổi.
+        let (_, expires_at, effects) = expect_already_issued(endpoint.issue_challenge(
+            Some(bundle(&mut defence, account, identity)),
+            sign_in,
+            OtpPurpose::SignIn,
+            email_key(1),
+            device_key(121),
+            ip_key(221),
+            at(101),
+        ));
+        assert_eq!(expires_at, at(600));
+        assert!(effects.is_empty());
+        assert_eq!(defence.to_record(), record);
+        assert_eq!(defence.generation(), generation + 1);
     }
 
     #[test]
