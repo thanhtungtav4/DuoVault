@@ -1,4 +1,4 @@
-//! Endpoint lời mời fake, hẹp đúng năm thao tác:
+//! Endpoint lời mời fake, hẹp đúng sáu thao tác:
 //! [`InviteEndpoint::generation`] (đọc fence CAS của ô, phía
 //! chủ), [`InviteEndpoint::issue_invite`] (phát hành lời mời
 //! mới, lời mời cũ còn hiệu lực tự bị thay theo ngữ nghĩa
@@ -9,7 +9,12 @@
 //! **bind exact** một `invite_id`, phía chủ) và
 //! [`InviteEndpoint::reject_join`] (chủ từ chối **bind exact**
 //! lần thử đang chờ của một `invite_id`, đúng người
-//! nhận/attempt, kết cục hard-code `Rejected`). Dữ liệu giả/in-memory qua
+//! nhận/attempt, kết cục hard-code `Rejected`) và
+//! [`InviteEndpoint::complete_join`] (chủ hoàn tất tham gia
+//! **composite** bind exact space/lời mời/ứng viên/attempt:
+//! membership + ghi `Accepted` + vòng đời + mốc cấu hình + sổ
+//! ứng viên trong một critical section của kho, eligibility suy
+//! trong khóa). Dữ liệu giả/in-memory qua
 //! [`InMemoryDevStore`], chưa nối binary/router/`main`, không
 //! phải bằng chứng G1/production/AC nào, không tick gate/nâng
 //! AC/khóa crypto.
@@ -24,14 +29,16 @@
 //! `VerificationFailed`/người ghi hệ thống (`System`)/ghi lại
 //! `Pending`/record outcome tổng quát nhận tham số kết cục
 //! hay người ghi ở endpoint/store (chỉ `reject_join`
-//! hard-code `Rejected` bởi chủ trong kho), không tạo ô lời
-//! mời (insert) ở endpoint; không
+//! hard-code `Rejected` bởi chủ trong kho và `complete_join`
+//! composite hard-code `Accepted` bởi chủ kèm membership/vòng
+//! đời/sổ ứng viên trong cùng khóa — không đường `Accepted`
+//! trần tách rời), không tạo slot space (insert) ở endpoint; không
 //! HTTP/router/DTO, không mã/link mời thật, không băm (hash)
 //! mã mời. Rate-limit **thu hẹp đúng một thao tác**:
 //! chỉ `issue_invite` qua admission một trục account-chủ
 //! ([`crate::invite_issue_rate_limiter`], CTO-AUTH-01 bổ
 //! sung 24/12/2026); `generation`/`consume_invite`/
-//! `cancel_invite`/`reject_join` cố ý không gác ở endpoint
+//! `cancel_invite`/`reject_join`/`complete_join` cố ý không gác ở endpoint
 //! (bốn lý do ở doc limiter: đọc fence là bước CAS bắt buộc
 //! không hiệu ứng, hủy là thu hồi fail-safe cấm gác, đoán
 //! mã/link là rate-limit resolver trước mint assertion chứ
@@ -39,21 +46,24 @@
 //! đang chờ là quyết định của chủ cấm gác quota phát hành;
 //! component pre-resolver
 //! [`crate::invite_consume_rate_limiter`] hai trục thiết
-//! bị/IP đã xây nhưng **chưa nối dây**) — không gác chung năm thao
+//! bị/IP đã xây nhưng **chưa nối dây**) — không gác chung sáu thao
 //! tác, không trục space/invite/recipient/email/device/IP/
-//! session/toàn cục. Method ô lời mời của kho dev
-//! (`insert_invite_slot`, `invite_slot_generation`,
+//! session/toàn cục. Method slot space của kho dev
+//! (`insert_space_slot`, `invite_slot_generation`,
 //! `issue_invite`, `consume_invite_bound`,
-//! `cancel_invite_bound`, `reject_join_bound`) đều
+//! `cancel_invite_bound`, `reject_join_bound`,
+//! `complete_join_bound`) đều
 //! `pub(crate)`, riêng wrapper CAS
 //! `consume_invite` của kho chỉ còn `cfg(test)` cho test cũ
-//! trong crate: ngoài crate chỉ còn năm thao tác endpoint này,
+//! trong crate: ngoài crate chỉ còn sáu thao tác endpoint này,
 //! insert vẫn là đường nội bộ chưa có endpoint, và đường
 //! consume/cancel/reject production duy nhất của kho là bound
-//! exact invite qua endpoint này (không cancel/reject-current
+//! exact invite qua endpoint này, và đường ghi `Accepted` duy
+//! nhất là composite `complete_join_bound` qua endpoint này
+//! (không cancel/reject-current
 //! trần: hủy/từ chối không bind exact có thể giết/từ chối lời
 //! mời/lần thử mới vừa thay cái định hủy/từ chối). **BLOCK
-//! expose HTTP** năm thao tác
+//! expose HTTP** sáu thao tác
 //! này khi chưa có xác thực thật, DTO, mã/link mời thật kèm
 //! hash + resolver nối admission trình mã/link đứng trước
 //! vẫn nguyên: trần phát hành account-chủ chỉ chặn
@@ -83,7 +93,12 @@
 //!   space/lời mời exact/chủ phía hủy suy từ
 //!   [`ServerResolvedInviteCancelAssertion`], space/lời mời
 //!   exact/chủ/người nhận/attempt phía từ chối suy từ
-//!   [`ServerResolvedInviteRejectJoinAssertion`].
+//!   [`ServerResolvedInviteRejectJoinAssertion`], space/lời mời
+//!   exact/chủ/ứng viên/attempt/alias/trạng thái ứng viên/ảnh
+//!   chụp vòng đời/định danh thao tác vòng đời/fingerprint phía
+//!   hoàn tất suy từ [`ServerResolvedCompleteJoinAssertion`]
+//!   kèm khẳng định cấp khóa domain
+//!   `VerifiedMemberKeyProvisionAssertion` tươi.
 //! - [`ServerResolvedInviteSpace`] là bundle server-resolved:
 //!   trường private, `Debug` che, không
 //!   `Clone`/`Copy`/`Default`/`Serialize`, constructor
@@ -146,6 +161,30 @@
 //!   session/device** (phiên presenter vẫn do kho kiểm theo bộ
 //!   ba của scope; không đòi thiết bị chính, residual dưới);
 //!   `InviteId` là định danh nội bộ **không phải secret**.
+//! - [`ServerResolvedCompleteJoinAssertion`] là assertion
+//!   server-resolved bind exact lần thử đang chờ phía chủ cho
+//!   composite hoàn tất: trường private, `Debug` che, không
+//!   `Clone`/`Copy`/`Default`/`Serialize`, không getter,
+//!   constructor server-named duy nhất
+//!   [`ServerResolvedCompleteJoinAssertion::from_server_resolved_complete_join`]
+//!   chứa `space_id` + `invite_id` exact + tài khoản chủ +
+//!   tài khoản ứng viên + [`JoinAttemptId`] + alias watermark
+//!   mờ + trạng thái tài khoản ứng viên + ảnh chụp vòng đời +
+//!   định danh thao tác vòng đời + fingerprint sổ ứng viên,
+//!   tiêu hao theo giá trị trên **mọi** đường kể cả scope
+//!   stale/chủ lệch/store từ chối (thử lại phải resolve
+//!   assertion tươi cùng trục intent, ảnh chụp hàng rào hiện
+//!   tại). Không mang eligibility (kho suy trong khóa, dưới),
+//!   không mang `operation_id` riêng (suy từ khẳng định cấp
+//!   khóa đi kèm), không mang tham số kết cục/người ghi.
+//!   Resolver mint `operation_id`/alias/định danh thao tác vòng
+//!   đời/fingerprint **ổn định theo join intent** và trình lại
+//!   nguyên vẹn ở exact-retry; endpoint/store cấm mint chúng
+//!   mỗi lần gọi và cấm tự mint khẳng định cấp khóa (xác minh
+//!   khóa thật phía server là residual dưới). Assertion bind
+//!   chủ/ứng viên/attempt/alias, ảnh chụp bind actor/thiết bị
+//!   chủ; `invite_id`/alias là định danh nội bộ **không phải
+//!   secret**.
 //! - Một `server_now` duy nhất cho mỗi thao tác, chỉ từ đồng hồ
 //!   server, không bao giờ từ máy khách (fake không dựng clock
 //!   trait: kỷ luật call-site). Phát hành truyền
@@ -173,7 +212,7 @@
 //!   không bypass exact-retry — hợp đồng đầy đủ ở doc
 //!   [`crate::invite_issue_rate_limiter`]);
 //!   `generation`/`consume_invite`/`cancel_invite`/
-//!   `reject_join` không qua admission nào (từ chối không đốt/
+//!   `reject_join`/`complete_join` không qua admission nào (từ chối/hoàn tất không đốt/
 //!   hoàn quota phát hành, không dùng issue limiter); (4) đúng
 //!   **một** lần gọi store (kho tự kiểm
 //!   phiên presenter theo bộ ba tài khoản/`session_id`/thiết
@@ -289,17 +328,65 @@
 //!   `Recorded`/`AlreadyRejected`; caller bắt buộc match phân
 //!   loại, `Ok` không đồng nghĩa đã thông báo cho người nhận
 //!   (không audit/notification, residual dưới).
+//! - Hoàn tất tham gia composite không nhận
+//!   `expected_generation`/eligibility/tham số kết cục/người
+//!   ghi: hàng rào đồng thời là bộ bind exact
+//!   space/invite/ứng viên/attempt + trục intent ổn định +
+//!   sổ ứng viên. Cổng endpoint: `require_fresh` → chủ
+//!   assertion bằng scope, actor/thiết bị/space/expected-owner
+//!   của ảnh chụp khớp scope/assertion, mọi trục khẳng định
+//!   cấp khóa khớp assertion/thiết bị scope — lệch generic
+//!   **không chạm store** → đúng một lần gọi kho composite.
+//!   Kho trong một critical section (thứ tự/pre-validate/
+//!   poison/abort đầy đủ ở doc
+//!   [`crate::in_memory_dev_store`]): phiên chủ → slot
+//!   space/bundle bất biến chéo → claim đối chiếu vòng đời lưu
+//!   → lời mời exact-current đúng một trong hai hình
+//!   `Consumed Pending`/`Consumed Accepted` exact
+//!   ứng viên/attempt → sổ ứng viên lookup
+//!   `Membership`/`Join` (`Conflict` abort generic;
+//!   `ExactRetry` chỉ ack khi bundle đã joined exact, ngược
+//!   lại abort không ack; `Unseen` join mới) → pre-validate
+//!   đuôi infallible (fence space + sổ, sức chứa/generation sổ,
+//!   alias không trùng thành viên hiện tại/last-departure mọi
+//!   bundle trừ exact-retry này, deadline cấu hình) →
+//!   eligibility suy trong khóa đếm bundle ứng viên đang là
+//!   thành viên hiện tại theo trần free, caller không trình,
+//!   hiệu ứng suất không trả ra → domain membership (chính
+//!   sách CTO nội bộ) → ghi `Accepted` bởi chủ + vòng đời quan
+//!   sát tham gia (hiệu ứng audit/notify/hủy lời mời kiểm đúng
+//!   hình/thứ tự nhưng **không thực thi** ở fake, không trả
+//!   ra) → mốc tham gia cấu hình → ghi sổ ứng viên → fence
+//!   space +1, fence sổ +1. Fence chỉ tăng khi `Joined` thật;
+//!   exact-retry (assertion/khẳng định tươi, cùng trục intent,
+//!   ảnh chụp hàng rào hiện tại `policy_version` +1) trả
+//!   `AlreadyJoined` + fence hiện tại kể cả fence `u64::MAX`,
+//!   không đổi gì; join mới ở fence `MAX`/sổ đầy/alias trùng/
+//!   chạm trần suất là generic không partial, lời mời giữ
+//!   `Pending`. Đã joined mà sổ `Unseen` (ack không có bằng
+//!   chứng sổ) là poison slot generic không ack. Thành công
+//!   trả [`InviteCompleteJoinOutcome`]: trường private, getter
+//!   `#[must_use]`, không `Clone`/`Copy`/`Default`/`Serialize`,
+//!   `Debug` che, gồm fence + phân loại
+//!   `Joined`/`AlreadyJoined` của kho re-export; caller bắt
+//!   buộc match phân loại, `Ok` không đồng nghĩa đã thông báo
+//!   ứng viên (không audit/notification thực thi, residual
+//!   dưới).
 //! - Mọi nguyên nhân từ chối phía chủ gộp một
 //!   [`InviteEndpointError`] unit duy nhất, `public_code` đúng
 //!   hằng contracts `INVITE_INVALID` (`invite.invalid`): scope
-//!   stale/tương lai, bundle/assertion hủy/từ chối lệch chủ,
+//!   stale/tương lai, bundle/assertion hủy/từ chối/hoàn tất lệch chủ,
 //!   chạm
 //!   trần phát hành/đầy trần số khóa/poison limiter (chỉ
 //!   `issue_invite`, không mã/variant/`retry_after` riêng),
 //!   phiên presenter chưa
 //!   register/đã thu hồi/hết hạn/sai thiết bị/chưa genesis,
 //!   ô không tồn tại, CAS/exact-id/recipient/attempt lệch,
-//!   lần thử chưa tiêu hao/đã ghi kết cục khác `Rejected`, mọi
+//!   lần thử chưa tiêu hao/đã ghi kết cục khác `Rejected`,
+//!   claim/ảnh chụp/khẳng định cấp khóa lệch, ứng viên chạm
+//!   trần suất (không phân biệt trần cho chủ, không
+//!   `join_limit_reached` ở đường hoàn tất), sổ ứng viên
+//!   thiếu/hỏng/xung đột, alias trùng, mọi
 //!   lỗi domain (không phải chủ, space không mời được,
 //!   deadline đã qua, stale do
 //!   đồng hồ lùi, tràn mốc thời gian), poison. Cấm pass-through
@@ -335,8 +422,11 @@
 //!   chứng minh xác thực thật đã xảy ra, bundle resolve đúng
 //!   space/chủ/context/deadline, hay assertion resolve đúng
 //!   space/lời mời exact/người nhận/attempt/eligibility/
-//!   context (tiêu hao), space/lời mời exact/chủ (hủy) hoặc
-//!   space/lời mời exact/chủ/người nhận/attempt (từ chối) từ
+//!   context (tiêu hao), space/lời mời exact/chủ (hủy),
+//!   space/lời mời exact/chủ/người nhận/attempt (từ chối) hoặc
+//!   space/lời mời exact/chủ/ứng viên/attempt/alias/trạng thái
+//!   ứng viên/ảnh chụp/định danh vòng đời/fingerprint (hoàn
+//!   tất) từ
 //!   trạng thái server (tương lai: resolve trong
 //!   cùng giao dịch với kiểm chủ space khi phát hành; cấm nhận
 //!   các trường này từ máy khách). Hàng rào cứng còn lại:
@@ -378,6 +468,23 @@
 //!   Không đòi thiết bị chính: phiên presenter sống bất kỳ của
 //!   chủ (đúng bộ ba tài khoản/phiên/thiết bị của scope) từ
 //!   chối được, assertion không bind session/device.
+//! - Hoàn tất composite, residual riêng: khẳng định cấp khóa
+//!   và ảnh chụp vòng đời là kỷ luật mint phía server —
+//!   endpoint/store không tự chứng minh khóa thành viên thật đã
+//!   cấp, thiết bị chủ là thiết bị chính thật (sổ thiết bị
+//!   `Revoked`/primary không đối chiếu ở kho dev), trạng thái
+//!   tài khoản ứng viên/ảnh chụp suy từ sổ đăng ký thật, hay
+//!   gói phí/trần suất thật (eligibility suy từ đếm thành viên
+//!   hiện tại trong kho fake theo trần free, không sổ quota/
+//!   gói trả phí). Hiệu ứng audit/notify của vòng đời chỉ kiểm
+//!   đúng hình/thứ tự trong khóa, **không thực thi** audit/
+//!   thông báo/hủy lời mời thật và không trả hiệu ứng ra
+//!   caller. Bundle poison còn tồn tại chặn join mới
+//!   fail-closed (eligibility/alias không kiểm chứng được),
+//!   exact-retry vẫn ack được. Lần thử `Pending` bị phát hành
+//!   lại thay khỏi vị trí hiện tại thì không hoàn tất được nữa
+//!   (exact-id lệch generic). Không đòi phiên ứng viên: chỉ
+//!   phiên chủ presenter được kho kiểm.
 //! - Resolver tương lai (phần riêng, BLOCK trên): xác thực
 //!   mã/link mời bằng hash so sánh **constant-time** +
 //!   admission [`crate::invite_consume_rate_limiter`] đúng
@@ -399,7 +506,7 @@
 //!   nhưng endpoint/kho dev **không** đối chiếu thiết bị
 //!   `Revoked` trong sổ thiết bị: máy đã `Revoked` mà phiên
 //!   còn sống trên sổ dùng chung (miswiring hai sổ, thu hồi
-//!   thiết bị không kèm thu hồi phiên) vẫn qua được năm thao
+//!   thiết bị không kèm thu hồi phiên) vẫn qua được sáu thao
 //!   tác này. Login thật bắt buộc qua facade bundle (kiểm
 //!   `Revoked`, cùng một sổ phiên inject vào cả hai store);
 //!   residual ở doc [`crate::in_memory_dev_store`] và
@@ -412,7 +519,7 @@
 //!   resolver tương lai (component trình mã/link đã xây chưa
 //!   nối dây nên chưa gác gì đang chạy) và spam
 //!   `generation`/`consume_invite`/`cancel_invite`/
-//!   `reject_join` chưa gác tần suất; Sybil nhiều
+//!   `reject_join`/`complete_join` chưa gác tần suất; Sybil nhiều
 //!   tài khoản-chủ không bị trục account-chủ chặn; nhỏ giọt
 //!   10/giờ không trần ngày. Không tuyên bố đóng residual
 //!   rate-limit chung, BLOCK HTTP nguyên (trên).
@@ -430,8 +537,10 @@
 //! hiện tại, `issue_invite(AccountId, ..)` arity 4,
 //! `consume_invite` với `AccountId` trần / `SpaceId` trần
 //! arity 3, `cancel_invite`/`reject_join` với
-//! `AccountId`/`SpaceId`/`InviteId` trần arity 3 và
-//! `reject_join` với tham số kết cục/người ghi arity 3 trên
+//! `AccountId`/`SpaceId`/`InviteId` trần arity 3,
+//! `reject_join` với tham số kết cục/người ghi arity 3 và
+//! `complete_join` với `AccountId`/`SpaceId`/`InviteId` trần/
+//! tham số eligibility/kết cục/người ghi arity 4 trên
 //! endpoint, không tính
 //! `&self`, và `InviteEndpoint::new` với `Option` limiter
 //! arity 3). Disclaimer
@@ -447,7 +556,7 @@
 //! tức tripwire không pin chữ ký hiện tại. Doctest từ crate
 //! ngoài cũng không phân biệt vắng mặt/private/`pub(crate)`/
 //! `cfg(test)`: mọi dạng đều không gọi được từ ngoài nên xanh
-//! như nhau, không pin visibility nội bộ; "đúng năm op" dựa
+//! như nhau, không pin visibility nội bộ; "đúng sáu op" dựa
 //! vào visibility + review + grep inventory, không dựa riêng
 //! doctest. Chúng cũng **không** chứng minh call-site mint
 //! scope/bundle/assertion đúng, `server_now` là giờ server
@@ -791,17 +900,141 @@
 //! }
 //! ```
 
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedCompleteJoinAssertion;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<ServerResolvedCompleteJoinAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedCompleteJoinAssertion;
+//! let _assertion = ServerResolvedCompleteJoinAssertion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedCompleteJoinAssertion;
+//! fn serialize(assertion: &ServerResolvedCompleteJoinAssertion) {
+//!     let _ = serde_json::to_string(assertion);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedCompleteJoinAssertion;
+//! use duovault_domain::ids::{
+//!     AccountId, InviteId, JoinAttemptId, LifecycleOperationId, SpaceId, WatermarkAliasId,
+//! };
+//! use duovault_domain::lease::AccountState;
+//! use duovault_domain::operation_ledger::OperationIntentFingerprint;
+//! let _assertion = ServerResolvedCompleteJoinAssertion {
+//!     space_id: SpaceId::new(),
+//!     invite_id: InviteId::new(),
+//!     owner_account_id: AccountId::new(),
+//!     candidate_account_id: AccountId::new(),
+//!     attempt: JoinAttemptId::new(),
+//!     alias: WatermarkAliasId::new(),
+//!     candidate_account_state: AccountState::Active,
+//!     snapshot: todo!(),
+//!     lifecycle_operation_id: LifecycleOperationId::new(),
+//!     ledger_fingerprint: OperationIntentFingerprint::from_bytes([0; 32]),
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteCompleteJoinOutcome;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<InviteCompleteJoinOutcome>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteCompleteJoinOutcome;
+//! let _outcome = InviteCompleteJoinOutcome::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteCompleteJoinOutcome;
+//! fn serialize(outcome: &InviteCompleteJoinOutcome) {
+//!     let _ = serde_json::to_string(outcome);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::CompleteJoinOutcome;
+//! use duovault_app::invite_endpoint::InviteCompleteJoinOutcome;
+//! let _outcome = InviteCompleteJoinOutcome {
+//!     generation: 1,
+//!     outcome: CompleteJoinOutcome::Joined,
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! use duovault_domain::ids::AccountId;
+//! fn raw_account_complete(endpoint: &InviteEndpoint<'_>, account: AccountId) {
+//!     let _ = endpoint.complete_join(account, todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! use duovault_domain::ids::SpaceId;
+//! fn raw_space_complete(endpoint: &InviteEndpoint<'_>, space: SpaceId) {
+//!     let _ = endpoint.complete_join(todo!(), space, todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! use duovault_domain::ids::InviteId;
+//! fn raw_invite_complete(endpoint: &InviteEndpoint<'_>, invite: InviteId) {
+//!     let _ = endpoint.complete_join(todo!(), invite, todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! use duovault_domain::invite::JoinEligibility;
+//! fn eligibility_param_complete(endpoint: &InviteEndpoint<'_>) {
+//!     let _ = endpoint.complete_join(todo!(), JoinEligibility::Eligible, todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! use duovault_domain::invite::JoinOutcome;
+//! fn outcome_param_complete(endpoint: &InviteEndpoint<'_>) {
+//!     let _ = endpoint.complete_join(todo!(), JoinOutcome::Accepted, todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! use duovault_domain::invite::JoinOutcomeRecorder;
+//! fn recorder_param_complete(endpoint: &InviteEndpoint<'_>) {
+//!     let _ = endpoint.complete_join(todo!(), JoinOutcomeRecorder::System, todo!(), todo!());
+//! }
+//! ```
+
 use std::fmt;
 
-use duovault_domain::ids::{AccountId, InviteId, JoinAttemptId, SpaceId};
+use duovault_domain::ids::{
+    AccountId, InviteId, JoinAttemptId, LifecycleOperationId, SpaceId, WatermarkAliasId,
+};
 use duovault_domain::invite::{
     CancelOutcome, ConsumeOutcome, InviteDeadlineMode, InviteError, JoinEligibility,
     SpaceJoinContext, UnixSeconds,
 };
+use duovault_domain::lease::AccountState;
+use duovault_domain::lifecycle::LifecycleSnapshot;
+use duovault_domain::membership::VerifiedMemberKeyProvisionAssertion;
+use duovault_domain::operation_ledger::OperationIntentFingerprint;
 
 use crate::auth_scope::AuthenticatedScope;
 use crate::in_memory_dev_store::{InMemoryDevStore, StoreError};
 
+/// Phân loại kết cục hoàn tất tham gia của kho (ghi thật /
+/// exact-retry đã tham gia), re-export để caller match kết cục
+/// trong [`InviteCompleteJoinOutcome`] qua cùng module endpoint.
+pub use crate::in_memory_dev_store::CompleteJoinOutcome;
 /// Phân loại kết cục từ chối của kho (ghi thật / exact-retry
 /// đã từ chối), re-export để caller match kết cục trong
 /// [`InviteRejectJoinOutcome`] qua cùng module endpoint.
@@ -1097,6 +1330,85 @@ impl fmt::Debug for ServerResolvedInviteRejectJoinAssertion {
     }
 }
 
+/// Assertion server-resolved cho một lần hoàn tất tham gia
+/// composite: bind **exact** space/lời mời/chủ/ứng viên/attempt,
+/// kèm alias watermark mờ, trạng thái tài khoản ứng viên, ảnh
+/// chụp vòng đời hiện tại, định danh thao tác vòng đời và
+/// fingerprint sổ ứng viên do resolver phía server mint **ổn
+/// định theo join intent** (doc module). Trường private,
+/// `Debug` che, không `Clone`/`Copy`/`Default`/`Serialize`,
+/// không getter, tiêu hao theo giá trị trên **mọi** đường của
+/// [`InviteEndpoint::complete_join`] kể cả bị từ chối (thử lại
+/// phải resolve assertion tươi cùng trục intent). Không mang
+/// eligibility (kho suy trong khóa từ số suất hiện tại), không
+/// mang `operation_id` riêng (suy từ khẳng định cấp khóa đi
+/// kèm), không mang tham số kết cục/người ghi: kết cục ghi vào
+/// hard-code `Accepted` bởi chủ trong composite kho, không có
+/// đường ghi `Accepted` trần/`VerificationFailed`/hệ thống qua
+/// assertion này (BLOCK doc module). Kỷ luật mint call-site
+/// phía server (constructor `pub`, crate phụ thuộc cũng mint
+/// được; doc module); `invite_id`/alias là định danh nội bộ
+/// không phải secret/khóa/mã watermark thật.
+pub struct ServerResolvedCompleteJoinAssertion {
+    space_id: SpaceId,
+    invite_id: InviteId,
+    owner_account_id: AccountId,
+    candidate_account_id: AccountId,
+    attempt: JoinAttemptId,
+    alias: WatermarkAliasId,
+    candidate_account_state: AccountState,
+    snapshot: LifecycleSnapshot,
+    lifecycle_operation_id: LifecycleOperationId,
+    ledger_fingerprint: OperationIntentFingerprint,
+}
+
+impl ServerResolvedCompleteJoinAssertion {
+    /// Dựng từ kết quả server đã resolve lần thử đang chờ exact
+    /// này (space/lời mời/chủ/ứng viên/attempt) kèm alias,
+    /// trạng thái tài khoản ứng viên, ảnh chụp vòng đời hiện
+    /// tại, định danh thao tác vòng đời và fingerprint sổ ứng
+    /// viên ổn định theo join intent; kỷ luật call-site, không
+    /// phải bằng chứng mật mã hay khóa thật đã cấp (khẳng định
+    /// cấp khóa tươi đi kèm ở
+    /// [`InviteEndpoint::complete_join`] là bằng chứng đó, doc
+    /// module). Chỉ mint theo từng thao tác, không cache qua
+    /// request; thử lại exact mint assertion tươi cùng mọi trục
+    /// intent nhưng ảnh chụp hàng rào hiện tại.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn from_server_resolved_complete_join(
+        space_id: SpaceId,
+        invite_id: InviteId,
+        owner_account_id: AccountId,
+        candidate_account_id: AccountId,
+        attempt: JoinAttemptId,
+        alias: WatermarkAliasId,
+        candidate_account_state: AccountState,
+        snapshot: LifecycleSnapshot,
+        lifecycle_operation_id: LifecycleOperationId,
+        ledger_fingerprint: OperationIntentFingerprint,
+    ) -> Self {
+        Self {
+            space_id,
+            invite_id,
+            owner_account_id,
+            candidate_account_id,
+            attempt,
+            alias,
+            candidate_account_state,
+            snapshot,
+            lifecycle_operation_id,
+            ledger_fingerprint,
+        }
+    }
+}
+
+impl fmt::Debug for ServerResolvedCompleteJoinAssertion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServerResolvedCompleteJoinAssertion(..)")
+    }
+}
+
 /// Kết cục phát hành lời mời thành công, nội bộ phía server:
 /// ID lời mời mới, fence mới của ô và ID lời mời vừa bị
 /// supersede (nếu có). Trường private, `Debug` che, không
@@ -1264,9 +1576,46 @@ impl fmt::Debug for InviteRejectJoinOutcome {
     }
 }
 
-/// Endpoint lời mời fake năm thao tác: bốn phía chủ
+/// Kết cục hoàn tất tham gia composite thành công, nội bộ phía
+/// server: fence của slot space sau thao tác (tăng đúng 1 khi
+/// `Joined`, giữ nguyên khi exact-retry `AlreadyJoined`) và
+/// phân loại kết cục của kho. `Ok` chứa outcome này không tự nó
+/// là thông báo cho ứng viên và không mang hiệu ứng
+/// audit/notify/suất nào (fake không thực thi audit/notify,
+/// residual doc module): caller phải match phân loại, cấm
+/// serialize/log outcome. Trường private, `Debug` che, không
+/// `Clone`/`Copy`/`Default`/`Serialize`.
+#[must_use]
+pub struct InviteCompleteJoinOutcome {
+    generation: u64,
+    outcome: CompleteJoinOutcome,
+}
+
+impl InviteCompleteJoinOutcome {
+    /// Fence của slot space sau lần hoàn tất này.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Phân loại kết cục: `Joined` ghi thật lần này, hoặc
+    /// `AlreadyJoined` exact-retry của lần tham gia đã ghi
+    /// trước đó (doc struct).
+    #[must_use]
+    pub const fn outcome(&self) -> CompleteJoinOutcome {
+        self.outcome
+    }
+}
+
+impl fmt::Debug for InviteCompleteJoinOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InviteCompleteJoinOutcome(..)")
+    }
+}
+
+/// Endpoint lời mời fake sáu thao tác: năm phía chủ
 /// (`generation`/`issue_invite`/`cancel_invite`/
-/// `reject_join`) và tiêu hao
+/// `reject_join`/`complete_join`) và tiêu hao
 /// bind exact invite phía người nhận (`consume_invite`); hợp
 /// đồng ở doc module.
 /// Mượn kho dev + limiter phát hành (chỉ `issue_invite` qua
@@ -1556,22 +1905,124 @@ impl<'a> InviteEndpoint<'a> {
             outcome,
         })
     }
+    /// Chủ hoàn tất tham gia cho ứng viên của lần thử đang chờ
+    /// exact trong assertion, chủ là tài khoản của `scope`,
+    /// không `expected_generation` và không tham số
+    /// eligibility/kết cục/người ghi: composite kho thực thi
+    /// nguyên tử membership + ghi `Accepted` bởi chủ + quan sát
+    /// vòng đời + đồng bộ mốc tham gia của cấu hình + ghi sổ
+    /// ứng viên trong một critical section (thứ tự/pre-validate/
+    /// poison ở doc kho), eligibility suy trong khóa từ số
+    /// space ứng viên đang là thành viên hiện tại theo trần
+    /// free, chính sách membership CTO nội bộ. Thứ tự cổng cố
+    /// định: (1) scope tươi theo `server_now` duy nhất trước
+    /// mọi lần gọi store; (2) claim khớp nhau trước store —
+    /// chủ assertion bằng `scope.account_id()`, actor/thiết bị/
+    /// space của snapshot khớp scope/assertion, và mọi trục
+    /// khẳng định cấp khóa (space/chủ/thiết bị chủ/ứng viên/
+    /// lời mời/attempt/epoch/`policy_version`) khớp
+    /// assertion/snapshot/thiết bị scope — lệch là lỗi generic
+    /// **không chạm store**; (3) đúng **một** lần gọi store
+    /// composite (kho kiểm phiên chủ, bundle/bất biến chéo,
+    /// claim đối chiếu vòng đời lưu, exact invite, sổ ứng
+    /// viên, pre-validate đuôi, rồi domain — thứ tự ở doc
+    /// kho). Không qua admission rate-limit nào và không
+    /// đốt/hoàn quota phát hành. Assertion + khẳng định cấp
+    /// khóa tiêu hao theo giá trị trên mọi đường kể cả bị từ
+    /// chối; endpoint/store cấm mint
+    /// `operation_id`/alias/`lifecycle_operation_id`/
+    /// fingerprint mỗi lần gọi và cấm tự mint khẳng định cấp
+    /// khóa (resolver mint ổn định theo intent + xác minh khóa
+    /// thật phía server, residual doc module). Fence chỉ tăng
+    /// +1 khi `Joined` thật; exact-retry (assertion/khẳng định
+    /// tươi, cùng trục intent, snapshot hàng rào hiện tại
+    /// `policy_version` +1) trả `AlreadyJoined` kèm fence hiện
+    /// tại kể cả ở fence `u64::MAX`, còn tham gia mới ở fence
+    /// `MAX` là generic không partial. Mọi nguyên nhân từ chối
+    /// — kể cả ứng viên chạm trần suất — gộp một
+    /// [`InviteEndpointError`] `invite.invalid`, không phân
+    /// biệt trần cho chủ, không mã/variant/`retry_after` riêng.
+    ///
+    /// # Errors
+    /// [`InviteEndpointError`] generic duy nhất cho mọi nguyên
+    /// nhân (doc module).
+    pub fn complete_join(
+        &self,
+        scope: &AuthenticatedScope,
+        assertion: ServerResolvedCompleteJoinAssertion,
+        key_assertion: VerifiedMemberKeyProvisionAssertion,
+        server_now: UnixSeconds,
+    ) -> Result<InviteCompleteJoinOutcome, InviteEndpointError> {
+        scope
+            .require_fresh(server_now, self.max_scope_age_secs)
+            .map_err(|_| InviteEndpointError)?;
+        let snapshot = assertion.snapshot;
+        let claim_matches = assertion.owner_account_id == scope.account_id()
+            && snapshot.space_id == assertion.space_id
+            && snapshot.actor == scope.account_id()
+            && snapshot.device_id == scope.device_id()
+            && snapshot.expected_owner == assertion.owner_account_id
+            && key_assertion.space_id() == assertion.space_id
+            && key_assertion.owner() == assertion.owner_account_id
+            && key_assertion.owner_device_id() == scope.device_id()
+            && key_assertion.candidate() == assertion.candidate_account_id
+            && key_assertion.invite_id() == assertion.invite_id
+            && key_assertion.join_attempt_id() == assertion.attempt
+            && key_assertion.epoch() == snapshot.epoch
+            && key_assertion.policy_version() == snapshot.policy_version;
+        if !claim_matches {
+            return Err(InviteEndpointError);
+        }
+        let (generation, outcome) = self
+            .store
+            .complete_join_bound(
+                scope,
+                assertion.space_id,
+                assertion.invite_id,
+                assertion.candidate_account_id,
+                assertion.attempt,
+                assertion.alias,
+                assertion.candidate_account_state,
+                snapshot,
+                assertion.lifecycle_operation_id,
+                assertion.ledger_fingerprint,
+                key_assertion,
+                server_now,
+            )
+            .map_err(|_| InviteEndpointError)?;
+        Ok(InviteCompleteJoinOutcome {
+            generation,
+            outcome,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::auth_scope::{AuthSessionId, VerifiedSpaceOwnershipAssertion};
-    use crate::in_memory_dev_store::{DevStoreLimits, StoreError};
+    use crate::in_memory_dev_store::{DevStoreLimits, StoreError, fake_space_config_for_test};
     use crate::session_registry::SessionLedger;
-    use duovault_domain::ids::{DeviceId, JoinAttemptId};
+    use duovault_domain::ids::{
+        DeviceId, JoinAttemptId, LifecycleOperationId, MembershipOperationId, WatermarkAliasId,
+    };
     use duovault_domain::invite::{
-        ConsumeOutcome, INVITE_TTL_SECS, InviteError, JoinEligibility, JoinOutcome,
+        ConsumeOutcome, INVITE_TTL_SECS, InviteError, InviteState, JoinEligibility, JoinOutcome,
         JoinOutcomeRecorder, SpaceInviteSlot,
     };
+    use duovault_domain::lease::{AccountState, DeviceState, MembershipState, PolicyVersion};
+    use duovault_domain::lifecycle::DeleteMode;
+    use duovault_domain::lifecycle::LifecycleSnapshot;
+    use duovault_domain::membership::MembershipRecordedOutcome;
+    use duovault_domain::membership::VerifiedMemberKeyProvisionAssertion;
     use duovault_domain::operation_ledger::{
-        AccountOperationLedgerPolicy, OperationIntentFingerprint,
+        AccountOperationLedgerPolicy, MembershipOperationKind, OperationFamily,
+        OperationIntentFingerprint, OperationKind, OperationLookupOutcome,
+        OperationRecordedOutcome, OperationTarget,
     };
+    use duovault_domain::permission::{DeviceContext, MemberPermissions};
+    use duovault_domain::sensitive_action::AccountRestriction;
+    use duovault_domain::space::{Epoch, Role};
     use duovault_domain::status::SpaceStatus;
     use uuid::Uuid;
 
@@ -1635,12 +2086,22 @@ mod tests {
         device: DeviceId,
         session: AuthSessionId,
     ) {
+        ensure_presenter_with_policy(store, account, device, session, 10);
+    }
+
+    fn ensure_presenter_with_policy(
+        store: &InMemoryDevStore,
+        account: AccountId,
+        device: DeviceId,
+        session: AuthSessionId,
+        max_tracked_entries: u64,
+    ) {
         let scope = scope_with(account, device, session, 0);
         store
             .insert_account_operation_ledger_genesis(
                 &scope,
                 AccountOperationLedgerPolicy {
-                    max_tracked_entries: 10,
+                    max_tracked_entries,
                 },
                 Uuid::new_v4(),
                 OperationIntentFingerprint::from_bytes([0x11; 32]),
@@ -1655,10 +2116,12 @@ mod tests {
     fn insert_slot(store: &InMemoryDevStore, f: &Fx, space: SpaceId) {
         assert_eq!(
             store
-                .insert_invite_slot(
+                .insert_space_slot(
                     &scope_at(f, 0),
                     VerifiedSpaceOwnershipAssertion::from_server_verification(space, f.owner),
-                    at(0),
+                    fake_space_config_for_test(),
+                    DeleteMode::Recovery24h,
+                    at(0)
                 )
                 .unwrap(),
             0
@@ -1835,6 +2298,189 @@ mod tests {
         let recipient = fx();
         ensure_presenter(store, recipient.owner, recipient.device, recipient.session);
         recipient
+    }
+
+    /// Trục intent ổn định của một lần hoàn tất tham gia do
+    /// resolver fixture mint một lần và trình lại nguyên vẹn ở
+    /// exact-retry (endpoint/store cấm mint mỗi lần gọi).
+    #[derive(Clone, Copy)]
+    struct JoinIntent {
+        operation_id: MembershipOperationId,
+        lifecycle_operation_id: LifecycleOperationId,
+        alias: WatermarkAliasId,
+        fingerprint: OperationIntentFingerprint,
+    }
+
+    fn join_intent(fingerprint_byte: u8) -> JoinIntent {
+        JoinIntent {
+            operation_id: MembershipOperationId::new(),
+            lifecycle_operation_id: LifecycleOperationId::new(),
+            alias: WatermarkAliasId::new(),
+            fingerprint: OperationIntentFingerprint::from_bytes([fingerprint_byte; 32]),
+        }
+    }
+
+    /// Ảnh chụp vòng đời phía chủ trên thiết bị chính, hàng rào
+    /// tường minh; quyền thành viên khớp cấu hình giả của seed.
+    fn owner_snapshot(
+        f: &Fx,
+        space: SpaceId,
+        expected_member: Option<AccountId>,
+        epoch: u32,
+        policy_version: u64,
+    ) -> LifecycleSnapshot {
+        LifecycleSnapshot {
+            space_id: space,
+            actor: f.owner,
+            device_id: f.device,
+            account: AccountState::Active,
+            membership: MembershipState::Active(Role::Owner),
+            member_permissions: MemberPermissions {
+                can_view: true,
+                can_add: true,
+                can_delete_own_items: true,
+                can_delete_space: false,
+            },
+            device: DeviceState::Active(DeviceContext::Primary),
+            expected_owner: f.owner,
+            expected_member,
+            epoch: Epoch::from_raw(epoch).unwrap(),
+            policy_version: PolicyVersion::new(policy_version),
+            restriction: AccountRestriction::None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn complete_assertion(
+        space: SpaceId,
+        invite_id: InviteId,
+        owner: AccountId,
+        candidate: AccountId,
+        attempt: JoinAttemptId,
+        intent: JoinIntent,
+        snapshot: LifecycleSnapshot,
+    ) -> ServerResolvedCompleteJoinAssertion {
+        ServerResolvedCompleteJoinAssertion::from_server_resolved_complete_join(
+            space,
+            invite_id,
+            owner,
+            candidate,
+            attempt,
+            intent.alias,
+            AccountState::Active,
+            snapshot,
+            intent.lifecycle_operation_id,
+            intent.fingerprint,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn key_assertion(
+        space: SpaceId,
+        owner: &Fx,
+        candidate: AccountId,
+        invite_id: InviteId,
+        attempt: JoinAttemptId,
+        snapshot: LifecycleSnapshot,
+        operation_id: MembershipOperationId,
+        observed_offset: i64,
+        valid_offset: i64,
+    ) -> VerifiedMemberKeyProvisionAssertion {
+        VerifiedMemberKeyProvisionAssertion::from_server_verification(
+            space,
+            owner.owner,
+            owner.device,
+            candidate,
+            invite_id,
+            attempt,
+            snapshot.epoch,
+            snapshot.policy_version,
+            operation_id,
+            at(observed_offset),
+            at(valid_offset),
+        )
+    }
+
+    /// Gọi complete_join với assertion/khẳng định tươi khớp mọi
+    /// trục, cửa sổ khóa `[now-10, now+290)`.
+    #[allow(clippy::too_many_arguments)]
+    fn try_complete(
+        endpoint: &InviteEndpoint<'_>,
+        owner: &Fx,
+        space: SpaceId,
+        invite_id: InviteId,
+        candidate: AccountId,
+        attempt: JoinAttemptId,
+        intent: JoinIntent,
+        snapshot: LifecycleSnapshot,
+        now_offset: i64,
+    ) -> Result<InviteCompleteJoinOutcome, InviteEndpointError> {
+        endpoint.complete_join(
+            &scope_at(owner, 0),
+            complete_assertion(
+                space,
+                invite_id,
+                owner.owner,
+                candidate,
+                attempt,
+                intent,
+                snapshot,
+            ),
+            key_assertion(
+                space,
+                owner,
+                candidate,
+                invite_id,
+                attempt,
+                snapshot,
+                intent.operation_id,
+                now_offset - 10,
+                now_offset + 290,
+            ),
+            at(now_offset),
+        )
+    }
+
+    /// Seed slot + phát hành + tiêu hao Pending tại `space`
+    /// (chủ/người nhận đã ensure presenter trước).
+    fn pending_space(
+        store: &InMemoryDevStore,
+        endpoint: &InviteEndpoint<'_>,
+        owner: &Fx,
+        recipient_fx: &Fx,
+        space: SpaceId,
+    ) -> (InviteId, JoinAttemptId) {
+        insert_slot(store, owner, space);
+        pending_join(endpoint, owner, space, recipient_fx)
+    }
+
+    /// Hoàn tất một space Pending ở `at(300)` và assert Joined
+    /// fence 3; trả intent đã dùng cho exact-retry.
+    fn join_pending_space(
+        endpoint: &InviteEndpoint<'_>,
+        owner: &Fx,
+        recipient_fx: &Fx,
+        space: SpaceId,
+        invite_id: InviteId,
+        attempt: JoinAttemptId,
+        fingerprint_byte: u8,
+    ) -> JoinIntent {
+        let intent = join_intent(fingerprint_byte);
+        let outcome = try_complete(
+            endpoint,
+            owner,
+            space,
+            invite_id,
+            recipient_fx.owner,
+            attempt,
+            intent,
+            owner_snapshot(owner, space, None, 1, 1),
+            300,
+        )
+        .unwrap();
+        assert_eq!(outcome.generation(), 3);
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        intent
     }
 
     fn assert_consume_invalid(error: InviteConsumeEndpointError) {
@@ -5802,5 +6448,1799 @@ mod tests {
             .unwrap();
         assert_eq!(recorded_h.generation(), 3);
         assert_eq!(recorded_h.outcome(), RejectJoinOutcome::Recorded);
+    }
+    #[test]
+    fn complete_join_happy_e2e_bundle_ledger_and_five_ops_regression() {
+        // E2E seed -> issue -> consume Pending -> complete_join:
+        // invite Accepted, membership/lifecycle/joined_at đồng
+        // bộ, fence +1, sổ ứng viên đúng một mục mới, suất +1
+        // (đếm thành viên hiện tại), năm op cũ vẫn đúng.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let intent = join_intent(0x21);
+        let complete_assertion_value = complete_assertion(
+            f.space,
+            invite_id,
+            f.owner,
+            r.owner,
+            attempt,
+            intent,
+            owner_snapshot(&f, f.space, None, 1, 1),
+        );
+        assert_eq!(
+            format!("{complete_assertion_value:?}"),
+            "ServerResolvedCompleteJoinAssertion(..)"
+        );
+        assert_eq!(
+            format!("{complete_assertion_value:#?}"),
+            "ServerResolvedCompleteJoinAssertion(..)"
+        );
+        let outcome = endpoint
+            .complete_join(
+                &scope_at(&f, 0),
+                complete_assertion_value,
+                key_assertion(
+                    f.space,
+                    &f,
+                    r.owner,
+                    invite_id,
+                    attempt,
+                    owner_snapshot(&f, f.space, None, 1, 1),
+                    intent.operation_id,
+                    290,
+                    590,
+                ),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome.generation(), 3);
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        assert_eq!(format!("{outcome:?}"), "InviteCompleteJoinOutcome(..)");
+        assert_eq!(
+            store.inspect_space_bundle_for_test(f.space, at(300)),
+            Some((
+                3,
+                Some(r.owner),
+                Some(r.owner),
+                Some(intent.alias),
+                Some(at(300)),
+                Some(at(300)),
+                1,
+                2,
+                Some(InviteState::Consumed {
+                    by: r.owner,
+                    attempt,
+                    outcome: JoinOutcome::Accepted,
+                }),
+            ))
+        );
+        // Sổ ứng viên: fence genesis 1 -> 2, đúng một mục Join
+        // sequence 2 kết cục Joined resulting_generation 2.
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope_at(&r, 0), at(300))
+                .unwrap(),
+            2
+        );
+        let (ledger_fence, lookup) = store
+            .lookup_account_operation(
+                &scope_at(&r, 0),
+                intent.operation_id.as_uuid(),
+                OperationFamily::Membership,
+                OperationKind::Membership(MembershipOperationKind::Join),
+                OperationTarget::Membership {
+                    space_id: f.space,
+                    member: r.owner,
+                },
+                intent.fingerprint,
+                None,
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(ledger_fence, 2);
+        match lookup {
+            OperationLookupOutcome::ExactRetry(summary) => {
+                assert_eq!(summary.sequence(), 2);
+                assert_eq!(
+                    summary.outcome(),
+                    OperationRecordedOutcome::Membership(MembershipRecordedOutcome::Joined)
+                );
+                assert_eq!(summary.resulting_generation(), Some(2));
+            }
+            other => panic!("expected ExactRetry ledger summary, got {other:?}"),
+        }
+        // Năm op cũ sau join: generation fence 3, consume retry
+        // Accepted, cancel AlreadyConsumed, reject generic,
+        // issue ở space khác của cùng chủ vẫn chạy.
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(300))
+                .unwrap(),
+            3
+        );
+        let retry = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, invite_id, &r, attempt),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(retry.generation(), 3);
+        assert_eq!(
+            retry.outcome(),
+            ConsumeOutcome::Retry {
+                outcome: JoinOutcome::Accepted
+            }
+        );
+        let cancelled = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(f.space, invite_id, f.owner),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(cancelled.generation(), 3);
+        assert_eq!(cancelled.outcome(), CancelOutcome::AlreadyConsumed);
+        assert_generic(
+            endpoint
+                .reject_join(
+                    &scope_at(&f, 0),
+                    reject_assertion(f.space, invite_id, f.owner, r.owner, attempt),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        let other_space = SpaceId::new();
+        insert_slot(&store, &f, other_space);
+        let issued = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    other_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                0,
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(issued.generation(), 1);
+    }
+
+    #[test]
+    fn complete_join_exact_retry_and_axis_mismatch_matrix() {
+        // Exact-retry: assertion/key tươi, cùng trục intent,
+        // snapshot hàng rào hiện tại policy+1 -> AlreadyJoined
+        // không đổi gì. Lệch từng trục intent/snapshot cũ/cửa sổ
+        // key -> generic nguyên trạng, valid retry sau vẫn ack.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let intent = join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x22);
+        let retry_snapshot = owner_snapshot(&f, f.space, Some(r.owner), 1, 2);
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            invite_id,
+            r.owner,
+            attempt,
+            intent,
+            retry_snapshot,
+            400,
+        )
+        .unwrap();
+        assert_eq!(retry.generation(), 3);
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope_at(&r, 0), at(400))
+                .unwrap(),
+            2
+        );
+
+        // Lệch alias/fingerprint/lifecycle-op/operation-id.
+        let mut wrong_alias = intent;
+        wrong_alias.alias = WatermarkAliasId::new();
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                wrong_alias,
+                retry_snapshot,
+                400,
+            )
+            .unwrap_err(),
+        );
+        let mut wrong_fingerprint = intent;
+        wrong_fingerprint.fingerprint = OperationIntentFingerprint::from_bytes([0x23; 32]);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                wrong_fingerprint,
+                retry_snapshot,
+                400,
+            )
+            .unwrap_err(),
+        );
+        let mut wrong_lifecycle_op = intent;
+        wrong_lifecycle_op.lifecycle_operation_id = LifecycleOperationId::new();
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                wrong_lifecycle_op,
+                retry_snapshot,
+                400,
+            )
+            .unwrap_err(),
+        );
+        let mut wrong_operation = intent;
+        wrong_operation.operation_id = MembershipOperationId::new();
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                wrong_operation,
+                retry_snapshot,
+                400,
+            )
+            .unwrap_err(),
+        );
+        // Snapshot cũ tiền join (policy 1, chưa thành viên).
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                intent,
+                owner_snapshot(&f, f.space, None, 1, 1),
+                400,
+            )
+            .unwrap_err(),
+        );
+        // Snapshot trạng thái lệch: tài khoản/thiết bị/tư cách.
+        for mutate in [
+            |snapshot: &mut LifecycleSnapshot| snapshot.account = AccountState::Inactive,
+            |snapshot: &mut LifecycleSnapshot| {
+                snapshot.device = DeviceState::Active(DeviceContext::Secondary)
+            },
+            |snapshot: &mut LifecycleSnapshot| snapshot.membership = MembershipState::NotMember,
+            |snapshot: &mut LifecycleSnapshot| snapshot.expected_member = Some(AccountId::new()),
+        ] {
+            let mut snapshot = retry_snapshot;
+            mutate(&mut snapshot);
+            assert_generic(
+                try_complete(
+                    &endpoint, &f, f.space, invite_id, r.owner, attempt, intent, snapshot, 400,
+                )
+                .unwrap_err(),
+            );
+        }
+        // Cửa sổ key: hết hạn, chưa tới observed, quá dài, quan
+        // sát trước mốc tạo lời mời.
+        for (observed, valid) in [(100, 400), (500, 800), (100, 401), (50, 350)] {
+            assert_generic(
+                endpoint
+                    .complete_join(
+                        &scope_at(&f, 0),
+                        complete_assertion(
+                            f.space,
+                            invite_id,
+                            f.owner,
+                            r.owner,
+                            attempt,
+                            intent,
+                            retry_snapshot,
+                        ),
+                        key_assertion(
+                            f.space,
+                            &f,
+                            r.owner,
+                            invite_id,
+                            attempt,
+                            retry_snapshot,
+                            intent.operation_id,
+                            observed,
+                            valid,
+                        ),
+                        at(400),
+                    )
+                    .unwrap_err(),
+            );
+        }
+        // Nguyên trạng + valid retry vẫn ack, fence giữ nguyên.
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(f.space, at(400))
+                .unwrap()
+                .0,
+            3
+        );
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            invite_id,
+            r.owner,
+            attempt,
+            intent,
+            retry_snapshot,
+            500,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        assert_eq!(retry.generation(), 3);
+    }
+
+    #[test]
+    fn complete_join_gates_stale_owner_snapshot_key_and_session() {
+        // Cổng endpoint: stale scope, chủ assertion lệch,
+        // snapshot actor/device/space/expected_owner lệch, mọi
+        // trục key lệch -> generic không chạm store (pending
+        // nguyên, valid sau thành công). Phiên chủ chết/sai
+        // thiết bị -> generic nguyên trạng, phiên sống lại qua.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let intent = join_intent(0x24);
+        let snapshot = owner_snapshot(&f, f.space, None, 1, 1);
+        let valid_assertion = || {
+            complete_assertion(
+                f.space, invite_id, f.owner, r.owner, attempt, intent, snapshot,
+            )
+        };
+        let valid_key = || {
+            key_assertion(
+                f.space,
+                &f,
+                r.owner,
+                invite_id,
+                attempt,
+                snapshot,
+                intent.operation_id,
+                290,
+                590,
+            )
+        };
+        // Stale scope: verified at(0), now vượt MAX_AGE.
+        assert_generic(
+            endpoint
+                .complete_join(&scope_at(&f, 0), valid_assertion(), valid_key(), at(10_000))
+                .unwrap_err(),
+        );
+        // Chủ assertion lệch scope.
+        let mut assertion = valid_assertion();
+        assertion.owner_account_id = AccountId::new();
+        assert_generic(
+            endpoint
+                .complete_join(&scope_at(&f, 0), assertion, valid_key(), at(300))
+                .unwrap_err(),
+        );
+        // Snapshot lệch từng trục claim.
+        for mutate in [
+            |snapshot: &mut LifecycleSnapshot| snapshot.actor = AccountId::new(),
+            |snapshot: &mut LifecycleSnapshot| snapshot.device_id = DeviceId::new(),
+            |snapshot: &mut LifecycleSnapshot| snapshot.space_id = SpaceId::new(),
+            |snapshot: &mut LifecycleSnapshot| snapshot.expected_owner = AccountId::new(),
+        ] {
+            let mut snapshot = snapshot;
+            mutate(&mut snapshot);
+            assert_generic(
+                endpoint
+                    .complete_join(
+                        &scope_at(&f, 0),
+                        complete_assertion(
+                            f.space, invite_id, f.owner, r.owner, attempt, intent, snapshot,
+                        ),
+                        valid_key(),
+                        at(300),
+                    )
+                    .unwrap_err(),
+            );
+        }
+        // Key lệch từng trục: space/chủ/thiết bị/ứng viên/lời
+        // mời/attempt/epoch/policy.
+        let other = AccountId::new();
+        for key in [
+            VerifiedMemberKeyProvisionAssertion::from_server_verification(
+                SpaceId::new(),
+                f.owner,
+                f.device,
+                r.owner,
+                invite_id,
+                attempt,
+                snapshot.epoch,
+                snapshot.policy_version,
+                intent.operation_id,
+                at(290),
+                at(590),
+            ),
+            VerifiedMemberKeyProvisionAssertion::from_server_verification(
+                f.space,
+                other,
+                f.device,
+                r.owner,
+                invite_id,
+                attempt,
+                snapshot.epoch,
+                snapshot.policy_version,
+                intent.operation_id,
+                at(290),
+                at(590),
+            ),
+            VerifiedMemberKeyProvisionAssertion::from_server_verification(
+                f.space,
+                f.owner,
+                DeviceId::new(),
+                r.owner,
+                invite_id,
+                attempt,
+                snapshot.epoch,
+                snapshot.policy_version,
+                intent.operation_id,
+                at(290),
+                at(590),
+            ),
+            VerifiedMemberKeyProvisionAssertion::from_server_verification(
+                f.space,
+                f.owner,
+                f.device,
+                other,
+                invite_id,
+                attempt,
+                snapshot.epoch,
+                snapshot.policy_version,
+                intent.operation_id,
+                at(290),
+                at(590),
+            ),
+            VerifiedMemberKeyProvisionAssertion::from_server_verification(
+                f.space,
+                f.owner,
+                f.device,
+                r.owner,
+                InviteId::new(),
+                attempt,
+                snapshot.epoch,
+                snapshot.policy_version,
+                intent.operation_id,
+                at(290),
+                at(590),
+            ),
+            VerifiedMemberKeyProvisionAssertion::from_server_verification(
+                f.space,
+                f.owner,
+                f.device,
+                r.owner,
+                invite_id,
+                JoinAttemptId::new(),
+                snapshot.epoch,
+                snapshot.policy_version,
+                intent.operation_id,
+                at(290),
+                at(590),
+            ),
+            VerifiedMemberKeyProvisionAssertion::from_server_verification(
+                f.space,
+                f.owner,
+                f.device,
+                r.owner,
+                invite_id,
+                attempt,
+                Epoch::from_raw(2).unwrap(),
+                snapshot.policy_version,
+                intent.operation_id,
+                at(290),
+                at(590),
+            ),
+            VerifiedMemberKeyProvisionAssertion::from_server_verification(
+                f.space,
+                f.owner,
+                f.device,
+                r.owner,
+                invite_id,
+                attempt,
+                snapshot.epoch,
+                PolicyVersion::new(2),
+                intent.operation_id,
+                at(290),
+                at(590),
+            ),
+        ] {
+            assert_generic(
+                endpoint
+                    .complete_join(&scope_at(&f, 0), valid_assertion(), key, at(300))
+                    .unwrap_err(),
+            );
+        }
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(f.space, at(300))
+                .unwrap()
+                .0,
+            2
+        );
+        // Phiên chủ sai thiết bị (snapshot/key khớp scope sai
+        // thiết bị để qua cổng endpoint, kho chặn phiên).
+        let wrong_device = DeviceId::new();
+        let mut wrong_snapshot = snapshot;
+        wrong_snapshot.device_id = wrong_device;
+        assert_generic(
+            endpoint
+                .complete_join(
+                    &scope_with(f.owner, wrong_device, f.session, 0),
+                    complete_assertion(
+                        f.space,
+                        invite_id,
+                        f.owner,
+                        r.owner,
+                        attempt,
+                        intent,
+                        wrong_snapshot,
+                    ),
+                    VerifiedMemberKeyProvisionAssertion::from_server_verification(
+                        f.space,
+                        f.owner,
+                        wrong_device,
+                        r.owner,
+                        invite_id,
+                        attempt,
+                        snapshot.epoch,
+                        snapshot.policy_version,
+                        intent.operation_id,
+                        at(290),
+                        at(590),
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        // Phiên chủ bị thu hồi: generic, pending nguyên; register
+        // phiên mới thì valid qua.
+        store.revoke_session(f.owner, f.session).unwrap();
+        assert_generic(
+            endpoint
+                .complete_join(&scope_at(&f, 0), valid_assertion(), valid_key(), at(300))
+                .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(f.space, at(300))
+                .unwrap()
+                .0,
+            2
+        );
+        let new_session = new_session();
+        store
+            .register_session(f.owner, f.device, new_session, at(-1_000), at(1_000_000))
+            .unwrap();
+        let outcome = endpoint
+            .complete_join(
+                &scope_with(f.owner, f.device, new_session, 0),
+                valid_assertion(),
+                valid_key(),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+    }
+
+    #[test]
+    fn complete_join_invite_shapes_not_consumed_wrong_rejected_superseded_empty() {
+        // Hình lời mời: chưa consume, sai candidate/attempt,
+        // Rejected, superseded, ô rỗng, Accepted/VF fixture trần
+        // -> generic nguyên trạng không poison; đường đúng sau
+        // vẫn join được ở các space còn Pending.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let other = recipient(&store);
+
+        // Ô rỗng.
+        let empty_space = SpaceId::new();
+        insert_slot(&store, &f, empty_space);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                empty_space,
+                InviteId::new(),
+                r.owner,
+                JoinAttemptId::new(),
+                join_intent(0x25),
+                owner_snapshot(&f, empty_space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        // Chưa consume: phát hành rồi complete luôn.
+        let active_space = SpaceId::new();
+        insert_slot(&store, &f, active_space);
+        let issued = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    active_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                0,
+                at(100),
+            )
+            .unwrap();
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                active_space,
+                issued.invite_id(),
+                r.owner,
+                JoinAttemptId::new(),
+                join_intent(0x26),
+                owner_snapshot(&f, active_space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        // Sai candidate/attempt trên Pending thật, rồi valid.
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                other.owner,
+                attempt,
+                join_intent(0x27),
+                owner_snapshot(&f, f.space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                JoinAttemptId::new(),
+                join_intent(0x28),
+                owner_snapshot(&f, f.space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(f.space, at(300))
+                .unwrap()
+                .8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x29);
+
+        // Rejected: complete generic; phát hành mới + consume
+        // lại thì join được.
+        let rejected_space = SpaceId::new();
+        let (rejected_invite, rejected_attempt) =
+            pending_space(&store, &endpoint, &f, &r, rejected_space);
+        let _ = endpoint
+            .reject_join(
+                &scope_at(&f, 0),
+                reject_assertion(
+                    rejected_space,
+                    rejected_invite,
+                    f.owner,
+                    r.owner,
+                    rejected_attempt,
+                ),
+                at(250),
+            )
+            .unwrap();
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                rejected_space,
+                rejected_invite,
+                r.owner,
+                rejected_attempt,
+                join_intent(0x2a),
+                owner_snapshot(&f, rejected_space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        let reissued = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    rejected_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                3,
+                at(300),
+            )
+            .unwrap();
+        let new_attempt = JoinAttemptId::new();
+        let _ = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(rejected_space, reissued.invite_id(), &r, new_attempt),
+                at(350),
+            )
+            .unwrap();
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            rejected_space,
+            reissued.invite_id(),
+            r.owner,
+            new_attempt,
+            join_intent(0x2b),
+            owner_snapshot(&f, rejected_space, None, 1, 1),
+            400,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+
+        // Superseded: assertion lời mời cũ không ăn lời mời mới.
+        let superseded_space = SpaceId::new();
+        insert_slot(&store, &f, superseded_space);
+        let first = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    superseded_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                0,
+                at(100),
+            )
+            .unwrap();
+        let second = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    superseded_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                1,
+                at(150),
+            )
+            .unwrap();
+        let attempt2 = JoinAttemptId::new();
+        let _ = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(superseded_space, second.invite_id(), &r, attempt2),
+                at(200),
+            )
+            .unwrap();
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                superseded_space,
+                first.invite_id(),
+                r.owner,
+                attempt2,
+                join_intent(0x2c),
+                owner_snapshot(&f, superseded_space, None, 1, 1),
+                500,
+            )
+            .unwrap_err(),
+        );
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            superseded_space,
+            second.invite_id(),
+            r.owner,
+            attempt2,
+            join_intent(0x2d),
+            owner_snapshot(&f, superseded_space, None, 1, 1),
+            500,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+
+        // Accepted/VF trần fixture (membership chưa joined, sổ
+        // Unseen): generic không ack, không poison.
+        for (outcome_kind, recorder, byte) in [
+            (
+                JoinOutcome::Accepted,
+                JoinOutcomeRecorder::Owner(f.owner),
+                0x2e,
+            ),
+            (
+                JoinOutcome::VerificationFailed,
+                JoinOutcomeRecorder::System,
+                0x2f,
+            ),
+        ] {
+            let space = SpaceId::new();
+            let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &other, space);
+            let mut aggregate = SpaceInviteSlot::new(space, f.owner);
+            aggregate
+                .issue_new(
+                    f.owner,
+                    invite_id,
+                    at(100),
+                    InviteDeadlineMode::FromJoin,
+                    invitable(),
+                    at(100),
+                )
+                .unwrap();
+            aggregate
+                .consume_current(
+                    other.owner,
+                    attempt,
+                    JoinEligibility::Eligible,
+                    invitable(),
+                    at(200),
+                )
+                .unwrap();
+            aggregate
+                .record_current_join_outcome(recorder, outcome_kind)
+                .unwrap();
+            store.tamper_invite_slot_binding_with_for_test(space, |_, _| aggregate);
+            assert_generic(
+                try_complete(
+                    &endpoint,
+                    &f,
+                    space,
+                    invite_id,
+                    other.owner,
+                    attempt,
+                    join_intent(byte),
+                    owner_snapshot(&f, space, None, 1, 1),
+                    300,
+                )
+                .unwrap_err(),
+            );
+            let inspected = store.inspect_space_bundle_for_test(space, at(300)).unwrap();
+            assert_eq!(inspected.0, 2);
+            assert_eq!(inspected.2, None);
+        }
+    }
+    #[test]
+    fn complete_join_candidate_cap_generic_pending_then_eligible_and_race() {
+        // Trần free 3 space: space thứ tư generic một mã
+        // invite.invalid (không phân biệt trần cho chủ), invite
+        // giữ Pending, exact-retry space đã joined vẫn ack;
+        // rời một space (fixture) thì intent cũ join được. Đua
+        // hai complete_join ở count 2: đúng một Joined.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let mut joined = Vec::new();
+        for byte in [0x31, 0x32, 0x33] {
+            let space = SpaceId::new();
+            let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &r, space);
+            let intent = join_pending_space(&endpoint, &f, &r, space, invite_id, attempt, byte);
+            joined.push((space, invite_id, attempt, intent));
+        }
+        let fourth = SpaceId::new();
+        let (fourth_invite, fourth_attempt) = pending_space(&store, &endpoint, &f, &r, fourth);
+        let fourth_intent = join_intent(0x34);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                fourth,
+                fourth_invite,
+                r.owner,
+                fourth_attempt,
+                fourth_intent,
+                owner_snapshot(&f, fourth, None, 1, 1),
+                400,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(fourth, at(400))
+            .unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(inspected.2, None);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt: fourth_attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        // Exact-retry khi đang chạm trần vẫn ack AlreadyJoined.
+        let (space0, invite0, attempt0, intent0) = joined[0];
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            space0,
+            invite0,
+            r.owner,
+            attempt0,
+            intent0,
+            owner_snapshot(&f, space0, Some(r.owner), 1, 2),
+            400,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        // Rời một space giải phóng suất: intent thứ tư cũ qua.
+        store.simulate_member_departure_for_test(space0, r.device, at(450));
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            fourth,
+            fourth_invite,
+            r.owner,
+            fourth_attempt,
+            fourth_intent,
+            owner_snapshot(&f, fourth, None, 1, 1),
+            500,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        assert_eq!(outcome.generation(), 3);
+
+        // Đua trần: ứng viên mới joined 2, hai Pending song song.
+        let racer = recipient(&store);
+        for byte in [0x35, 0x36] {
+            let space = SpaceId::new();
+            let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &racer, space);
+            join_pending_space(&endpoint, &f, &racer, space, invite_id, attempt, byte);
+        }
+        let race_a = SpaceId::new();
+        let (invite_a, attempt_a) = pending_space(&store, &endpoint, &f, &racer, race_a);
+        let race_b = SpaceId::new();
+        let (invite_b, attempt_b) = pending_space(&store, &endpoint, &f, &racer, race_b);
+        let intent_a = join_intent(0x37);
+        let intent_b = join_intent(0x38);
+        let (result_a, result_b) = std::thread::scope(|scope| {
+            let handle_a = scope.spawn(|| {
+                try_complete(
+                    &endpoint,
+                    &f,
+                    race_a,
+                    invite_a,
+                    racer.owner,
+                    attempt_a,
+                    intent_a,
+                    owner_snapshot(&f, race_a, None, 1, 1),
+                    600,
+                )
+            });
+            let handle_b = scope.spawn(|| {
+                try_complete(
+                    &endpoint,
+                    &f,
+                    race_b,
+                    invite_b,
+                    racer.owner,
+                    attempt_b,
+                    intent_b,
+                    owner_snapshot(&f, race_b, None, 1, 1),
+                    600,
+                )
+            });
+            (handle_a.join().unwrap(), handle_b.join().unwrap())
+        });
+        let joined_count = [&result_a, &result_b]
+            .iter()
+            .filter(|result| {
+                matches!(result, Ok(outcome) if outcome.outcome() == CompleteJoinOutcome::Joined)
+            })
+            .count();
+        assert_eq!(joined_count, 1);
+        for result in [result_a, result_b] {
+            if let Err(error) = result {
+                assert_generic(error);
+            }
+        }
+        let member_count = [race_a, race_b]
+            .iter()
+            .filter(|space| {
+                store
+                    .inspect_space_bundle_for_test(**space, at(600))
+                    .unwrap()
+                    .2
+                    == Some(racer.owner)
+            })
+            .count();
+        assert_eq!(member_count, 1);
+    }
+
+    #[test]
+    fn complete_join_ledger_conflict_exact_retry_not_joined_and_unseen_poison() {
+        // A-B-A: cùng operation_id sang space khác là Conflict
+        // generic, B Pending nguyên, intent tươi B qua, retry A
+        // vẫn ack. ExactRetry sổ mà bundle chưa joined: abort
+        // không ack. Bundle đã joined mà sổ Unseen: poison.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let space_a = SpaceId::new();
+        let (invite_a, attempt_a) = pending_space(&store, &endpoint, &f, &r, space_a);
+        let intent_a = join_pending_space(&endpoint, &f, &r, space_a, invite_a, attempt_a, 0x41);
+        let space_b = SpaceId::new();
+        let (invite_b, attempt_b) = pending_space(&store, &endpoint, &f, &r, space_b);
+        // Cùng operation_id, fingerprint khác.
+        let mut conflict = join_intent(0x42);
+        conflict.operation_id = intent_a.operation_id;
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                space_b,
+                invite_b,
+                r.owner,
+                attempt_b,
+                conflict,
+                owner_snapshot(&f, space_b, None, 1, 1),
+                400,
+            )
+            .unwrap_err(),
+        );
+        // Cùng operation_id + fingerprint, target khác.
+        let mut conflict_same_fingerprint = join_intent(0x43);
+        conflict_same_fingerprint.operation_id = intent_a.operation_id;
+        conflict_same_fingerprint.fingerprint = intent_a.fingerprint;
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                space_b,
+                invite_b,
+                r.owner,
+                attempt_b,
+                conflict_same_fingerprint,
+                owner_snapshot(&f, space_b, None, 1, 1),
+                400,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(space_b, at(400))
+                .unwrap()
+                .8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt: attempt_b,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        join_pending_space(&endpoint, &f, &r, space_b, invite_b, attempt_b, 0x44);
+        // join_pending_space hoàn tất ở at(300) nhưng sổ đã ghi
+        // at(300) cho A nên mốc bằng nhau vẫn qua; retry A ở 500.
+        let retry_a = try_complete(
+            &endpoint,
+            &f,
+            space_a,
+            invite_a,
+            r.owner,
+            attempt_a,
+            intent_a,
+            owner_snapshot(&f, space_a, Some(r.owner), 1, 2),
+            500,
+        )
+        .unwrap();
+        assert_eq!(retry_a.outcome(), CompleteJoinOutcome::AlreadyJoined);
+
+        // ExactRetry sổ nhưng bundle Pending: ghi thẳng một mục
+        // Join vào sổ ứng viên trước, complete phải abort không
+        // ack, invite Pending nguyên, reject sau vẫn ghi được.
+        let other = recipient(&store);
+        let space_c = SpaceId::new();
+        let (invite_c, attempt_c) = pending_space(&store, &endpoint, &f, &other, space_c);
+        let intent_c = join_intent(0x45);
+        let (ledger_fence, recorded) = store
+            .record_account_operation(
+                &scope_at(&other, 0),
+                1,
+                duovault_domain::operation_ledger::VerifiedOperationRecordAssertion::from_server_verification(
+                    other.owner,
+                    intent_c.operation_id.as_uuid(),
+                    OperationFamily::Membership,
+                    OperationKind::Membership(MembershipOperationKind::Join),
+                    OperationTarget::Membership {
+                        space_id: space_c,
+                        member: other.owner,
+                    },
+                    None,
+                    intent_c.fingerprint,
+                    OperationRecordedOutcome::Membership(MembershipRecordedOutcome::Joined),
+                    Some(2),
+                ),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(ledger_fence, 2);
+        assert!(matches!(
+            recorded,
+            duovault_domain::operation_ledger::AccountOperationLedgerOutcome::Applied { .. }
+        ));
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                space_c,
+                invite_c,
+                other.owner,
+                attempt_c,
+                intent_c,
+                owner_snapshot(&f, space_c, None, 1, 1),
+                400,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(space_c, at(400))
+            .unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(inspected.2, None);
+        let rejected = endpoint
+            .reject_join(
+                &scope_at(&f, 0),
+                reject_assertion(space_c, invite_c, f.owner, other.owner, attempt_c),
+                at(450),
+            )
+            .unwrap();
+        assert_eq!(rejected.outcome(), RejectJoinOutcome::Recorded);
+
+        // Bundle đã joined (fixture) mà sổ Unseen: poison space,
+        // generic không ack, sổ ứng viên nguyên.
+        let third = recipient(&store);
+        let space_d = SpaceId::new();
+        let (invite_d, attempt_d) = pending_space(&store, &endpoint, &f, &third, space_d);
+        let intent_d = join_intent(0x46);
+        store.seed_already_joined_bundle_for_test(
+            space_d,
+            f.device,
+            third.owner,
+            invite_d,
+            attempt_d,
+            intent_d.alias,
+            intent_d.operation_id,
+            at(300),
+        );
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                space_d,
+                invite_d,
+                third.owner,
+                attempt_d,
+                intent_d,
+                owner_snapshot(&f, space_d, Some(third.owner), 1, 2),
+                400,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(store.inspect_space_bundle_for_test(space_d, at(400)), None);
+        assert_generic(
+            endpoint
+                .generation(
+                    &scope_at(&f, 0),
+                    bundle_for(space_d, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                    at(400),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope_at(&third, 0), at(400))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn complete_join_candidate_ledger_missing_and_corrupt() {
+        // Sổ ứng viên thiếu: generic Pending nguyên, genesis sổ
+        // rồi intent cũ qua. Sổ hỏng: poison sổ, bundle nguyên,
+        // ứng viên khác vẫn join space khác.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let candidate = recipient(&store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &candidate);
+        store.remove_ledger_for_test(candidate.owner);
+        let intent = join_intent(0x51);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                candidate.owner,
+                attempt,
+                intent,
+                owner_snapshot(&f, f.space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(f.space, at(300))
+                .unwrap()
+                .0,
+            2
+        );
+        store
+            .insert_account_operation_ledger_genesis(
+                &scope_at(&candidate, 0),
+                AccountOperationLedgerPolicy {
+                    max_tracked_entries: 10,
+                },
+                Uuid::new_v4(),
+                OperationIntentFingerprint::from_bytes([0x52; 32]),
+                at(0),
+            )
+            .unwrap();
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            invite_id,
+            candidate.owner,
+            attempt,
+            intent,
+            owner_snapshot(&f, f.space, None, 1, 1),
+            300,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+
+        let corrupt = recipient(&store);
+        let space = SpaceId::new();
+        let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &corrupt, space);
+        store.corrupt_ledger_record_for_test(corrupt.owner);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                space,
+                invite_id,
+                corrupt.owner,
+                attempt,
+                join_intent(0x53),
+                owner_snapshot(&f, space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store.inspect_space_bundle_for_test(space, at(300)).unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(inspected.2, None);
+        assert!(
+            store
+                .account_operation_ledger_generation(&scope_at(&corrupt, 0), at(300))
+                .is_err()
+        );
+        let healthy = recipient(&store);
+        let healthy_space = SpaceId::new();
+        let (healthy_invite, healthy_attempt) =
+            pending_space(&store, &endpoint, &f, &healthy, healthy_space);
+        join_pending_space(
+            &endpoint,
+            &f,
+            &healthy,
+            healthy_space,
+            healthy_invite,
+            healthy_attempt,
+            0x54,
+        );
+    }
+
+    #[test]
+    fn complete_join_fence_max_and_ledger_capacity_prevalidate() {
+        // Fence space MAX join mới: generic không partial/không
+        // poison (hạ fence intent cũ qua); exact-retry ở MAX:
+        // AlreadyJoined. Fence sổ MAX / sổ đầy: abort trước
+        // mutation; exact-retry khi sổ đầy vẫn ack.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let intent = join_intent(0x61);
+        store.set_invite_fence_for_test(f.space, u64::MAX);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                intent,
+                owner_snapshot(&f, f.space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(300))
+            .unwrap();
+        assert_eq!(inspected.0, u64::MAX);
+        assert_eq!(inspected.2, None);
+        store.set_invite_fence_for_test(f.space, 2);
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            invite_id,
+            r.owner,
+            attempt,
+            intent,
+            owner_snapshot(&f, f.space, None, 1, 1),
+            300,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        store.set_invite_fence_for_test(f.space, u64::MAX);
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            invite_id,
+            r.owner,
+            attempt,
+            intent,
+            owner_snapshot(&f, f.space, Some(r.owner), 1, 2),
+            400,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        assert_eq!(retry.generation(), u64::MAX);
+        store.set_invite_fence_for_test(f.space, 3);
+
+        // Fence sổ ứng viên MAX.
+        let other = recipient(&store);
+        let space = SpaceId::new();
+        let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &other, space);
+        let intent = join_intent(0x62);
+        store.set_ledger_fence_for_test(other.owner, u64::MAX);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                space,
+                invite_id,
+                other.owner,
+                attempt,
+                intent,
+                owner_snapshot(&f, space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(space, at(300))
+                .unwrap()
+                .2,
+            None
+        );
+        store.set_ledger_fence_for_test(other.owner, 1);
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            space,
+            invite_id,
+            other.owner,
+            attempt,
+            intent,
+            owner_snapshot(&f, space, None, 1, 1),
+            300,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+
+        // Sổ đầy ngay genesis (cap 1): abort trước mutation.
+        let full = fx();
+        ensure_presenter_with_policy(&store, full.owner, full.device, full.session, 1);
+        let full_space = SpaceId::new();
+        let (full_invite, full_attempt) = pending_space(&store, &endpoint, &f, &full, full_space);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                full_space,
+                full_invite,
+                full.owner,
+                full_attempt,
+                join_intent(0x63),
+                owner_snapshot(&f, full_space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(full_space, at(300))
+            .unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(inspected.2, None);
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope_at(&full, 0), at(300))
+                .unwrap(),
+            1
+        );
+
+        // Sổ đầy sau join (cap 2): exact-retry vẫn ack.
+        let capped = fx();
+        ensure_presenter_with_policy(&store, capped.owner, capped.device, capped.session, 2);
+        let capped_space = SpaceId::new();
+        let (capped_invite, capped_attempt) =
+            pending_space(&store, &endpoint, &f, &capped, capped_space);
+        let capped_intent = join_pending_space(
+            &endpoint,
+            &f,
+            &capped,
+            capped_space,
+            capped_invite,
+            capped_attempt,
+            0x64,
+        );
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            capped_space,
+            capped_invite,
+            capped.owner,
+            capped_attempt,
+            capped_intent,
+            owner_snapshot(&f, capped_space, Some(capped.owner), 1, 2),
+            400,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+    }
+
+    #[test]
+    fn complete_join_alias_duplicate_current_and_last_departure() {
+        // Alias trùng thành viên hiện tại ở bundle khác hoặc
+        // last-departure của chính bundle: generic Pending
+        // nguyên; alias tươi qua.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let space_a = SpaceId::new();
+        let (invite_a, attempt_a) = pending_space(&store, &endpoint, &f, &r, space_a);
+        let intent_a = join_pending_space(&endpoint, &f, &r, space_a, invite_a, attempt_a, 0x71);
+        let space_b = SpaceId::new();
+        let (invite_b, attempt_b) = pending_space(&store, &endpoint, &f, &r, space_b);
+        let mut duplicate = join_intent(0x72);
+        duplicate.alias = intent_a.alias;
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                space_b,
+                invite_b,
+                r.owner,
+                attempt_b,
+                duplicate,
+                owner_snapshot(&f, space_b, None, 1, 1),
+                400,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(space_b, at(400))
+                .unwrap()
+                .2,
+            None
+        );
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            space_b,
+            invite_b,
+            r.owner,
+            attempt_b,
+            join_intent(0x73),
+            owner_snapshot(&f, space_b, None, 1, 1),
+            400,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+
+        // Last-departure alias trong chính bundle đích.
+        let other = recipient(&store);
+        let space_c = SpaceId::new();
+        let (invite_c, attempt_c) = pending_space(&store, &endpoint, &f, &other, space_c);
+        let departed_alias = WatermarkAliasId::new();
+        store.seed_last_departure_alias_for_test(space_c, departed_alias, at(250));
+        let mut duplicate_departed = join_intent(0x74);
+        duplicate_departed.alias = departed_alias;
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                space_c,
+                invite_c,
+                other.owner,
+                attempt_c,
+                duplicate_departed,
+                owner_snapshot(&f, space_c, None, 2, 3),
+                300,
+            )
+            .unwrap_err(),
+        );
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            space_c,
+            invite_c,
+            other.owner,
+            attempt_c,
+            join_intent(0x75),
+            owner_snapshot(&f, space_c, None, 2, 3),
+            300,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        let inspected = store
+            .inspect_space_bundle_for_test(space_c, at(300))
+            .unwrap();
+        assert_eq!(inspected.6, 2);
+        assert_eq!(inspected.7, 4);
+    }
+
+    #[test]
+    fn complete_join_poison_tamper_each_aggregate() {
+        // Tamper từng aggregate/mốc chéo: lần take kế tiếp lệch
+        // bất biến chéo -> poison slot, generic, generation
+        // generic; bundle poison còn đó chặn join mới fail-closed
+        // vì eligibility/alias không kiểm chứng được.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let tampers: [fn(&InMemoryDevStore, SpaceId); 6] = [
+            InMemoryDevStore::tamper_lifecycle_owner_for_test,
+            InMemoryDevStore::tamper_membership_space_for_test,
+            InMemoryDevStore::tamper_config_owner_for_test,
+            InMemoryDevStore::tamper_config_member_joined_at_for_test,
+            InMemoryDevStore::tamper_lifecycle_member_for_test,
+            InMemoryDevStore::tamper_invite_slot_binding_for_test,
+        ];
+        for (index, tamper) in tampers.iter().enumerate() {
+            let candidate = recipient(&store);
+            let space = SpaceId::new();
+            let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &candidate, space);
+            tamper(&store, space);
+            assert_generic(
+                try_complete(
+                    &endpoint,
+                    &f,
+                    space,
+                    invite_id,
+                    candidate.owner,
+                    attempt,
+                    join_intent(0x80 + index as u8),
+                    owner_snapshot(&f, space, None, 1, 1),
+                    300,
+                )
+                .unwrap_err(),
+            );
+            assert_eq!(store.inspect_space_bundle_for_test(space, at(300)), None);
+            assert_generic(
+                endpoint
+                    .generation(
+                        &scope_at(&f, 0),
+                        bundle_for(space, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                        at(300),
+                    )
+                    .unwrap_err(),
+            );
+        }
+        // Bundle poison còn tồn tại khiến eligibility/alias
+        // không kiểm chứng được: join mới ở space lành cũng
+        // generic fail-closed, Pending nguyên không poison lây.
+        let healthy = recipient(&store);
+        let healthy_space = SpaceId::new();
+        let (healthy_invite, healthy_attempt) =
+            pending_space(&store, &endpoint, &f, &healthy, healthy_space);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                healthy_space,
+                healthy_invite,
+                healthy.owner,
+                healthy_attempt,
+                join_intent(0x90),
+                owner_snapshot(&f, healthy_space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(healthy_space, at(300))
+            .unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(inspected.2, None);
+    }
+    #[test]
+    fn complete_join_candidate_inactive_and_config_expiry_overflow() {
+        // Ứng viên không Active ở join mới: generic Pending
+        // nguyên, Active lại qua. Cấu hình expiry FromJoin tràn
+        // deadline tại mốc join: pre-validate abort generic
+        // không partial/không poison.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let intent = join_intent(0x91);
+        let snapshot = owner_snapshot(&f, f.space, None, 1, 1);
+        let mut inactive = complete_assertion(
+            f.space, invite_id, f.owner, r.owner, attempt, intent, snapshot,
+        );
+        inactive.candidate_account_state = AccountState::Inactive;
+        assert_generic(
+            endpoint
+                .complete_join(
+                    &scope_at(&f, 0),
+                    inactive,
+                    key_assertion(
+                        f.space,
+                        &f,
+                        r.owner,
+                        invite_id,
+                        attempt,
+                        snapshot,
+                        intent.operation_id,
+                        290,
+                        590,
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(f.space, at(300))
+                .unwrap()
+                .2,
+            None
+        );
+        join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x92);
+
+        let other = recipient(&store);
+        let space = SpaceId::new();
+        let config = duovault_domain::space_config::SpaceConfig::new(
+            MemberPermissions {
+                can_view: true,
+                can_add: true,
+                can_delete_own_items: true,
+                can_delete_space: false,
+            },
+            duovault_domain::lease::AccessMode::Free,
+            Some(
+                duovault_domain::space_config::SpaceExpiry::new(
+                    i64::MAX,
+                    duovault_domain::space_config::ExpiryStart::FromJoin,
+                    duovault_domain::lifecycle::ExpiryBehavior::CeaseAccess,
+                )
+                .unwrap(),
+            ),
+            true,
+            true,
+            duovault_domain::space_config::UnknownDevicePolicy::Block,
+        )
+        .unwrap();
+        assert_eq!(
+            store
+                .insert_space_slot(
+                    &scope_at(&f, 0),
+                    VerifiedSpaceOwnershipAssertion::from_server_verification(space, f.owner),
+                    config,
+                    DeleteMode::Recovery24h,
+                    at(0),
+                )
+                .unwrap(),
+            0
+        );
+        let (invite_id, attempt) = pending_join(&endpoint, &f, space, &other);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                space,
+                invite_id,
+                other.owner,
+                attempt,
+                join_intent(0x93),
+                owner_snapshot(&f, space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store.inspect_space_bundle_for_test(space, at(300)).unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(inspected.2, None);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: other.owner,
+                attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
     }
 }

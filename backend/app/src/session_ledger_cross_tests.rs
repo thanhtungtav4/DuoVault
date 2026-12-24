@@ -19,6 +19,7 @@ use duovault_domain::ids::{
     VaultBackupOperationId,
 };
 use duovault_domain::invite::UnixSeconds;
+use duovault_domain::lifecycle::DeleteMode;
 use duovault_domain::operation_ledger::{AccountOperationLedgerPolicy, OperationIntentFingerprint};
 use duovault_domain::quota_ledger::AccountQuotaLedgerPolicy;
 use duovault_domain::vault_backup::VaultBackupPolicy;
@@ -28,7 +29,9 @@ use crate::auth_scope::{AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershi
 use crate::device_registry_bundle::{
     DeviceRegistryBundleError, DeviceRegistryBundleStore, DeviceRegistryBundleStoreLimits,
 };
-use crate::in_memory_dev_store::{DevStoreLimits, InMemoryDevStore, StoreError};
+use crate::in_memory_dev_store::{
+    DevStoreLimits, InMemoryDevStore, StoreError, fake_space_config_for_test,
+};
 use crate::session_registry::{SessionLedger, SessionLedgerError};
 
 const T0: i64 = 1_700_000_000;
@@ -178,9 +181,11 @@ fn register_one_side_live_both_revoke_one_side_dead_both() {
     assert!(dev_live(&pair, account, primary, via_bundle));
     let space = SpaceId::new();
     pair.dev
-        .insert_invite_slot(
+        .insert_space_slot(
             &scope(account, primary, via_bundle),
             VerifiedSpaceOwnershipAssertion::from_server_verification(space, account),
+            fake_space_config_for_test(),
+            DeleteMode::Recovery24h,
             at(10),
         )
         .unwrap();
@@ -341,14 +346,13 @@ fn genesis_second_side_keeps_sessions_existence_gates_hold() {
         .unwrap();
     assert_eq!(
         pair.dev
-            .insert_invite_slot(
+            .insert_space_slot(
                 &scope(account2, primary2, session2),
                 VerifiedSpaceOwnershipAssertion::from_server_verification(
                     SpaceId::new(),
                     account2,
-                ),
-                at(10),
-            )
+                ), fake_space_config_for_test(), DeleteMode::Recovery24h,
+                at(10))
             .unwrap_err(),
         StoreError::ScopeSessionMismatch
     );
