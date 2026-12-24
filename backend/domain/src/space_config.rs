@@ -190,14 +190,16 @@
 //!   chụp/bằng chứng phải bằng đúng `resulting_policy_version` đã
 //!   ghi (cả `Applied` lẫn `NoChange`), tra cứu sổ khử trùng lặp
 //!   phải `ExactRetry` khớp kết cục +
-//!   `resulting_generation == generation` hiện tại + fingerprint
-//!   exact, và entry audit cùng UUID còn theo dõi phải exact (vắng
-//!   do purge được phép ở `Applied`; có entry ở `NoChange` là xung
-//!   đột); khác bất kỳ trục nào là xung đột fail-closed, cấm heal
-//!   đích còn thiếu. Cùng định danh khác tham số là xung đột. Định
-//!   danh cũ không còn là thao tác cuối nhưng đã có trong sổ khử
-//!   trùng lặp (A-B-A) là xung đột nguyên trạng — sổ là nơi khử
-//!   trùng lặp **vĩnh viễn**, chỉ tra cứu `Unseen` mới đi đường
+//!   `resulting_generation == generation` hiện tại +
+//!   `recorded_at` mục sổ bằng đúng `recorded_at` thao tác cuối cấu
+//!   hình + fingerprint exact, và entry audit cùng UUID còn theo
+//!   dõi phải exact (vắng do purge được phép ở `Applied`; có
+//!   entry ở `NoChange` là xung đột); khác bất kỳ trục nào là
+//!   xung đột fail-closed, cấm heal đích còn thiếu. Cùng định
+//!   danh khác tham số là xung đột. Định danh cũ không còn là
+//!   thao tác cuối nhưng đã có trong sổ khử trùng lặp (A-B-A) là
+//!   xung đột nguyên trạng — sổ là nơi khử trùng lặp **vĩnh
+//!   viễn**, chỉ tra cứu `Unseen` mới đi đường
 //!   tươi. Đồng hồ cấu hình không lùi: `now` trước mốc sự kiện cuối
 //!   cấu hình bị từ chối kể cả khi thử lại (đồng hồ đích thì không
 //!   chặn thử lại exact).
@@ -1508,6 +1510,34 @@ impl SpaceConfigChangePlan {
         matches!(self.kind, SpaceConfigChangePlanKind::Retry { .. })
     }
 
+    /// Kết cục + mốc ghi thao tác cuối của kế hoạch thử lại exact;
+    /// `None` ở kế hoạch tươi. Composite đối chiếu hai trục này với
+    /// tóm tắt mục sổ khử trùng lặp trước mọi commit: lệch loại kế
+    /// hoạch hay lệch `recorded_at` đều xung đột fail-closed nguyên
+    /// trạng, không map lặng kết cục commit không tới được.
+    pub(crate) const fn retry_outcome_and_recorded_at(
+        &self,
+    ) -> Option<(RecordedOutcome, UnixSeconds)> {
+        match self.kind {
+            SpaceConfigChangePlanKind::Retry {
+                outcome,
+                recorded_at,
+                ..
+            } => Some((outcome, recorded_at)),
+            SpaceConfigChangePlanKind::Applied { .. }
+            | SpaceConfigChangePlanKind::NoChange { .. } => None,
+        }
+    }
+
+    /// Kế hoạch có phải đổi thật tươi không (không phải thử lại
+    /// `Applied` đã ghi, không phải `NoChange` tươi): composite
+    /// kiểm exact loại này trước mọi commit ở nhánh `Applied` tươi,
+    /// lệch là xung đột fail-closed nguyên trạng thay vì map lặng
+    /// kết cục commit không tới được thành `Applied` rỗng hiệu ứng.
+    pub(crate) const fn is_fresh_applied(&self) -> bool {
+        matches!(self.kind, SpaceConfigChangePlanKind::Applied { .. })
+    }
+
     /// `generation` cấu hình sau commit (tươi: giá trị đã tăng
     /// checked; thử lại: `generation` hiện tại không đổi). Đây là
     /// `resulting_generation` của mục sổ khử trùng lặp.
@@ -2262,8 +2292,10 @@ impl SpaceConfiguration {
     /// chặn bởi đầy trần/đồng hồ/pha đích**. Tra cứu sổ phải là
     /// `ExactRetry` khớp kết cục đã ghi +
     /// `resulting_generation == generation` cấu hình hiện tại +
-    /// fingerprint exact; `Unseen`/lệch bất kỳ trục nào là xung đột
-    /// fail-closed, cấm heal bằng cách ghi bổ sung đích còn thiếu.
+    /// `recorded_at` mục sổ bằng đúng `recorded_at` thao tác cuối
+    /// cấu hình + fingerprint exact; `Unseen`/lệch bất kỳ trục nào
+    /// là xung đột fail-closed nguyên trạng, cấm heal bằng cách
+    /// ghi bổ sung đích còn thiếu.
     /// Entry audit cùng UUID còn theo dõi phải exact mọi trục suy
     /// được (nguồn/kind `ConfigurationChanged` tập trường không
     /// rỗng/actor/mốc ghi thao tác cuối, không item/deadline; kind
@@ -2375,13 +2407,22 @@ impl SpaceConfiguration {
         if plan.is_retry() {
             // Thử lại exact: sổ phải chứng minh đúng thao tác đã ghi
             // (kết cục + resulting_generation == generation hiện tại
-            // + fingerprint exact qua tra cứu); Unseen/lệch là xung
-            // đột, cấm heal. Không kế hoạch đích nào được lập nên
-            // đầy trần/đồng hồ/pha đích không chặn đường này.
+            // + recorded_at mục sổ bằng đúng recorded_at thao tác
+            // cuối cấu hình + fingerprint exact qua tra cứu);
+            // Unseen/lệch bất kỳ trục nào là xung đột nguyên trạng,
+            // cấm heal. Không kế hoạch đích nào được lập nên đầy
+            // trần/đồng hồ/pha đích không chặn đường này. Loại kế
+            // hoạch kiểm exact trước commit: không phải Retry là
+            // xung đột fail-closed, không map lặng kết cục commit
+            // không tới được (chẳng hạn Applied tươi) thành ack.
+            let Some((retry_outcome, retry_recorded_at)) = plan.retry_outcome_and_recorded_at()
+            else {
+                return Err(SpaceConfigError::OperationConflict);
+            };
             let SpaceOperationLookupOutcome::ExactRetry(summary) = lookup else {
                 return Err(SpaceConfigError::OperationConflict);
             };
-            let expected_outcome = match plan.recorded_outcome() {
+            let expected_outcome = match retry_outcome {
                 RecordedOutcome::Applied => SpaceOperationRecordedOutcome::SpaceConfig(
                     SpaceConfigurationRecordedOutcome::Applied,
                 ),
@@ -2391,25 +2432,29 @@ impl SpaceConfiguration {
             };
             if summary.outcome() != expected_outcome
                 || summary.resulting_generation() != self.generation
+                || summary.recorded_at() != retry_recorded_at
             {
                 return Err(SpaceConfigError::OperationConflict);
             }
             let ledger_sequence = summary.sequence();
             let audit_sequence = check_audit_identity(audit_log, operation_id, &plan)?;
             let outcome = self.commit_change_configuration(plan);
-            return Ok(match outcome {
-                SpaceConfigChangeOutcome::AlreadyApplied => {
-                    SpaceConfigAuditedChangeOutcome::AlreadyApplied {
+            return match (retry_outcome, outcome) {
+                (RecordedOutcome::Applied, SpaceConfigChangeOutcome::AlreadyApplied) => {
+                    Ok(SpaceConfigAuditedChangeOutcome::AlreadyApplied {
                         audit_sequence,
                         ledger_sequence,
-                    }
+                    })
                 }
-                // Kế hoạch thử lại NoChange commit trả NoChange;
-                // nhánh Applied tươi không tới được ở đường thử lại.
-                SpaceConfigChangeOutcome::NoChange | SpaceConfigChangeOutcome::Applied { .. } => {
-                    SpaceConfigAuditedChangeOutcome::NoChange { ledger_sequence }
+                (RecordedOutcome::NoChange, SpaceConfigChangeOutcome::NoChange) => {
+                    Ok(SpaceConfigAuditedChangeOutcome::NoChange { ledger_sequence })
                 }
-            });
+                // Không tới được sau kiểm exact loại kế hoạch ở
+                // trên (commit thử lại không mutate): lệch cặp kết
+                // cục là xung đột fail-closed nguyên trạng, cấm map
+                // lặng thành ack NoChange/AlreadyApplied.
+                _ => Err(SpaceConfigError::OperationConflict),
+            };
         }
         // Đường tươi: chỉ Unseen mới đi tiếp. ExactRetry ở đây là
         // UUID đã ghi sổ nhưng không còn là thao tác cuối cấu hình
@@ -2460,6 +2505,14 @@ impl SpaceConfiguration {
         };
         match plan.recorded_outcome() {
             RecordedOutcome::Applied => {
+                // Kiểm exact loại kế hoạch trước mọi commit: nhánh
+                // này chỉ cho đổi thật tươi, thử lại Applied đã trả
+                // ở trên; lệch loại là xung đột fail-closed nguyên
+                // trạng, không map lặng kết cục commit không tới
+                // được thành Applied rỗng hiệu ứng.
+                if !plan.is_fresh_applied() {
+                    return Err(SpaceConfigError::OperationConflict);
+                }
                 let (from, to) = plan
                     .policy_advance()
                     .ok_or(SpaceConfigError::SnapshotMismatch)?;
@@ -2504,25 +2557,27 @@ impl SpaceConfiguration {
                 // kiện, không append/record sau mutate nguồn theo
                 // nghĩa kiểm tra — mọi kiểm tra đã xong ở trên.
                 let outcome = self.commit_change_configuration(plan);
+                // Kết cục commit phải là Applied tươi đã kiểm exact
+                // loại kế hoạch trước commit; lệch cặp kết cục
+                // (không tới được) là xung đột fail-closed trước
+                // commit ba đích còn lại, cấm map lặng thành
+                // Applied rỗng hiệu ứng.
+                let SpaceConfigChangeOutcome::Applied { effects } = outcome else {
+                    return Err(SpaceConfigError::OperationConflict);
+                };
+                let effects = effects
+                    .into_iter()
+                    .filter(|effect| {
+                        !matches!(
+                            effect,
+                            SpaceConfigEffect::RecordAudit { .. }
+                                | SpaceConfigEffect::AdvanceSpacePolicyVersion { .. }
+                        )
+                    })
+                    .collect();
                 lifecycle.commit_configuration_policy_advance(advance);
                 audit_log.commit_append(audit_plan);
                 operation_ledger.commit_record(ledger_plan);
-                let effects = match outcome {
-                    SpaceConfigChangeOutcome::Applied { effects } => effects
-                        .into_iter()
-                        .filter(|effect| {
-                            !matches!(
-                                effect,
-                                SpaceConfigEffect::RecordAudit { .. }
-                                    | SpaceConfigEffect::AdvanceSpacePolicyVersion { .. }
-                            )
-                        })
-                        .collect(),
-                    // Kế hoạch Applied tươi commit luôn trả Applied;
-                    // nhánh còn lại không tới được.
-                    SpaceConfigChangeOutcome::AlreadyApplied
-                    | SpaceConfigChangeOutcome::NoChange => Vec::new(),
-                };
                 Ok(SpaceConfigAuditedChangeOutcome::Applied {
                     effects,
                     audit_sequence,
@@ -4290,6 +4345,104 @@ mod tests {
             }
         );
         assert_eq!(bundle_state(&b), before);
+    }
+
+    #[test]
+    fn audited_composite_retry_ledger_recorded_at_mismatch_conflicts_zero_mutation() {
+        let f = fx();
+        // Applied: mọi trục sổ/audit exact (kết cục, resulting_
+        // generation, fingerprint, entry audit occurred_at bằng
+        // mốc ghi thao tác cuối cấu hình at(20)) nhưng recorded_at
+        // mục sổ lệch ±1 giây là xung đột nguyên trạng; đúng at(20)
+        // mới ack AlreadyApplied — recorded_at là trục phân biệt
+        // duy nhất giữa ba trường hợp.
+        for ledger_recorded_offset in [19, 20, 21] {
+            let mut b = bundle(&f, true);
+            let operation_id = SpaceConfigOperationId::new();
+            change_with_lifecycle_id(
+                &f,
+                &mut b.aggregate,
+                &mut b.lifecycle,
+                operation_id,
+                changed_watermark(),
+                at(20),
+                true,
+            )
+            .unwrap();
+            assert_eq!(b.aggregate.last_operation().unwrap().recorded_at, at(20));
+            append_config_audit(&mut b, &f, operation_id, f.owner, at(20), at(20));
+            record_ledger_change(
+                &mut b,
+                &f,
+                operation_id,
+                SpaceConfigurationRecordedOutcome::Applied,
+                2,
+                fp(7),
+                at(ledger_recorded_offset),
+            );
+            let before = bundle_state(&b);
+            let retry = change_audited_id(
+                &f,
+                &mut b,
+                operation_id,
+                changed_watermark(),
+                at(30),
+                true,
+                fp(7),
+            );
+            if ledger_recorded_offset == 20 {
+                assert_eq!(
+                    retry.unwrap(),
+                    SpaceConfigAuditedChangeOutcome::AlreadyApplied {
+                        audit_sequence: Some(2),
+                        ledger_sequence: 3,
+                    }
+                );
+            } else {
+                assert_eq!(retry, Err(SpaceConfigError::OperationConflict));
+            }
+            assert_eq!(bundle_state(&b), before);
+        }
+        // NoChange: cùng pin hai phía lệch và control exact, không
+        // entry audit như thao tác NoChange thật.
+        for ledger_recorded_offset in [19, 20, 21] {
+            let mut b = bundle(&f, true);
+            let operation_id = SpaceConfigOperationId::new();
+            assert_eq!(
+                change_with_lifecycle_id(
+                    &f,
+                    &mut b.aggregate,
+                    &mut b.lifecycle,
+                    operation_id,
+                    base(),
+                    at(20),
+                    true,
+                )
+                .unwrap(),
+                SpaceConfigChangeOutcome::NoChange
+            );
+            assert_eq!(b.aggregate.last_operation().unwrap().recorded_at, at(20));
+            record_ledger_change(
+                &mut b,
+                &f,
+                operation_id,
+                SpaceConfigurationRecordedOutcome::NoChangeRecorded,
+                2,
+                fp(7),
+                at(ledger_recorded_offset),
+            );
+            let before = bundle_state(&b);
+            let retry = change_audited_id(&f, &mut b, operation_id, base(), at(30), true, fp(7));
+            if ledger_recorded_offset == 20 {
+                assert_eq!(
+                    retry.unwrap(),
+                    SpaceConfigAuditedChangeOutcome::NoChange { ledger_sequence: 3 }
+                );
+            } else {
+                assert_eq!(retry, Err(SpaceConfigError::OperationConflict));
+            }
+            assert_eq!(bundle_state(&b), before);
+        }
     }
 
     #[test]

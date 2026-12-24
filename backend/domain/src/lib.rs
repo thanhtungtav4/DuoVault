@@ -563,7 +563,8 @@
 //!   kết cục đã ghi sau kiểm quyền + cả hai bằng chứng tươi,
 //!   `policy_version` hiện tại bằng đúng kết cục đã ghi, tra cứu sổ
 //!   `ExactRetry` khớp kết cục/`resulting_generation == generation`
-//!   hiện tại và entry audit còn theo dõi exact (vắng do purge được
+//!   hiện tại/`recorded_at` mục sổ bằng `recorded_at` thao tác cuối
+//!   cấu hình và entry audit còn theo dõi exact (vắng do purge được
 //!   phép ở `Applied`), không append/record và không bị chặn bởi
 //!   đầy trần/đồng hồ đích; UUID cũ đã ghi sổ nhưng không còn là
 //!   thao tác cuối (A-B-A) hay đích còn thiếu (heal) đều xung đột
