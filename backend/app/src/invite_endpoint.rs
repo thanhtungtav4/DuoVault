@@ -20,7 +20,17 @@
 //! song song), không ghi kết cục tham gia (record outcome),
 //! không tạo ô lời mời (insert) ở endpoint; không
 //! HTTP/router/DTO, không mã/link mời thật, không băm (hash)
-//! mã mời, không rate-limit. Method ô lời mời của kho dev
+//! mã mời. Rate-limit **thu hẹp đúng một thao tác**:
+//! chỉ `issue_invite` qua admission một trục account-chủ
+//! ([`crate::invite_issue_rate_limiter`], CTO-AUTH-01 bổ
+//! sung 24/12/2026); `generation`/`consume_invite`/
+//! `cancel_invite` cố ý không gác ở endpoint (ba lý do ở doc
+//! limiter: đọc fence là bước CAS bắt buộc không hiệu ứng,
+//! hủy là thu hồi fail-safe cấm gác, đoán mã/link là
+//! rate-limit resolver trước mint assertion chứ không phải
+//! gác consume theo người nhận) — không gác chung bốn thao
+//! tác, không trục space/invite/recipient/email/device/IP/
+//! session/toàn cục. Method ô lời mời của kho dev
 //! (`insert_invite_slot`, `invite_slot_generation`,
 //! `issue_invite`, `consume_invite_bound`,
 //! `cancel_invite_bound`) đều `pub(crate)`, riêng wrapper CAS
@@ -32,17 +42,23 @@
 //! không bind exact có thể giết lời mời mới vừa phát hành
 //! thay lời mời định hủy). **BLOCK expose HTTP** bốn thao tác
 //! này khi chưa có xác thực thật, DTO, mã/link mời thật kèm
-//! hash + rate-limit thật đứng trước: phần fake này **không
-//! bịa rate-limit** nào, nên dò fence/phát hành spam
-//! (supersede liên tục làm chết lời mời đang hiệu lực)/dò tiêu
-//! hao/hủy spam chưa có hàng rào tần suất.
+//! hash + rate-limit resolver đứng trước vẫn nguyên: trần
+//! phát hành account-chủ chỉ chặn supersede spam của một
+//! chủ (10/giờ cửa sổ trượt, burst biên tối đa 20, không
+//! trần ngày), còn dò fence/đoán mã tiêu hao/hủy spam chưa
+//! có hàng rào tần suất và residual rate-limit chung **chưa
+//! đóng**.
 //!
 //! # Hợp đồng
 //!
-//! - [`InviteEndpoint`] mượn `&`[`InMemoryDevStore`] và
-//!   `max_scope_age_secs` tường minh lúc dựng (không `Default`,
-//!   không hằng chính sách bịa trong module; trần do cấu hình
-//!   server chốt). Chữ ký không có `AccountId`/`SpaceId` trần:
+//! - [`InviteEndpoint`] mượn `&`[`InMemoryDevStore`],
+//!   `&`[`InviteIssueRateLimiter`](crate::invite_issue_rate_limiter::InviteIssueRateLimiter)
+//!   (cấm `Default`/`Option` limiter: không đường
+//!   `issue_invite` không gác) và `max_scope_age_secs` tường
+//!   minh lúc dựng (không `Default`, không hằng chính sách
+//!   bịa trong module; trần tuổi scope/trần số khóa limiter
+//!   do cấu hình server chốt, trần phát hành/giờ là hằng CTO
+//!   ở limiter). Chữ ký không có `AccountId`/`SpaceId` trần:
 //!   tài khoản đích suy từ [`AuthenticatedScope`],
 //!   space/chủ/ngữ cảnh/deadline phía chủ suy từ
 //!   [`ServerResolvedInviteSpace`], space/lời mời
@@ -109,16 +125,29 @@
 //!   **trước** mọi lần gọi store; (2) chủ trong bundle/assertion
 //!   hủy (phía chủ) / người nhận trong assertion (phía tiêu
 //!   hao) phải bằng `scope.account_id()`, lệch là lỗi generic
-//!   **không chạm store**; (3) đúng **một** lần gọi store (kho tự kiểm
+//!   **không chạm store**; (3) chỉ `issue_invite`: admission
+//!   rate-limit đúng **một lần** trên trục account-chủ suy
+//!   trong endpoint từ `scope.account_id()` (caller không
+//!   trình khóa/digest; scope stale/bundle lệch ở (1)/(2)
+//!   không đốt quota, khóa limiter nhả trước khóa store,
+//!   tiêu hao không hoàn kể cả store từ chối ở (4), thành
+//!   công không reset, chối không ghi mốc/không kéo dài,
+//!   không bypass exact-retry — hợp đồng đầy đủ ở doc
+//!   [`crate::invite_issue_rate_limiter`]);
+//!   `generation`/`consume_invite`/`cancel_invite` không qua
+//!   admission nào; (4) đúng **một** lần gọi store (kho tự kiểm
 //!   phiên presenter theo bộ ba tài khoản/`session_id`/thiết
 //!   bị trong critical section của nó theo cùng `server_now`).
 //!   Cấm auto-retry, cấm tự refresh `expected_generation` khi
 //!   CAS lệch: `expected_generation` là token đồng thời do
 //!   caller trình (đọc từ [`InviteEndpoint::generation`] của
 //!   chính chủ), không phải authority, và thử lại là quyết
-//!   định tường minh của caller với bundle/scope tươi.
-//! - Endpoint tự mint `InviteId::new()` **sau** hai cổng trên,
-//!   ngay trước lần gọi store duy nhất khi phát hành;
+//!   định tường minh của caller với bundle/scope tươi; riêng
+//!   phát hành **cấm retry mù**: mỗi lần thử lại đếm thêm một
+//!   mốc quota và supersede lời mời của lần trước.
+//! - Endpoint tự mint `InviteId::new()` **sau** hai cổng và
+//!   admission trên, ngay trước lần gọi store duy nhất khi
+//!   phát hành;
 //!   caller/máy khách không trình ID lời mời mới. Store từ
 //!   chối thì ID đó cháy, không tái dùng, không outcome.
 //!   `InviteId` là định danh nội bộ, **không phải mã/link mời
@@ -189,7 +218,10 @@
 //! - Mọi nguyên nhân từ chối phía chủ gộp một
 //!   [`InviteEndpointError`] unit duy nhất, `public_code` đúng
 //!   hằng contracts `INVITE_INVALID` (`invite.invalid`): scope
-//!   stale/tương lai, bundle/assertion hủy lệch chủ, phiên presenter chưa
+//!   stale/tương lai, bundle/assertion hủy lệch chủ, chạm
+//!   trần phát hành/đầy trần số khóa/poison limiter (chỉ
+//!   `issue_invite`, không mã/variant/`retry_after` riêng),
+//!   phiên presenter chưa
 //!   register/đã thu hồi/hết hạn/sai thiết bị/chưa genesis,
 //!   ô không tồn tại, CAS/exact-id lệch, mọi lỗi domain (không
 //!   phải chủ, space không mời được, deadline đã qua, stale do
@@ -269,20 +301,33 @@
 //!   `Revoked`, cùng một sổ phiên inject vào cả hai store);
 //!   residual ở doc [`crate::in_memory_dev_store`] và
 //!   [`crate::auth_scope`].
-//! - Fake/in-memory một tiến trình: mất dữ liệu khi restart,
-//!   không persistence/đa instance/audit, timing quét phiên
-//!   tuyến tính inherited từ sổ phiên (ánh xạ lỗi generic
-//!   không xóa kênh timing này), trần toàn cục của kho dev vẫn
-//!   là điểm DoS nếu tạo tài khoản không rate-limit.
+//! - Rate-limit phát hành thu hẹp (doc
+//!   [`crate::invite_issue_rate_limiter`]): phiên chết/chưa
+//!   register đốt quota của chính tài khoản mình (admission
+//!   trước kiểm phiên trong store), phiên bị chiếm đốt quota
+//!   chủ tới hết cửa sổ (hủy vẫn mở); đoán mã/link ở resolver
+//!   tương lai và spam `generation`/`consume_invite`/
+//!   `cancel_invite` chưa gác tần suất; Sybil nhiều
+//!   tài khoản-chủ không bị trục account-chủ chặn; nhỏ giọt
+//!   10/giờ không trần ngày. Không tuyên bố đóng residual
+//!   rate-limit chung, BLOCK HTTP nguyên (trên).
+//! - Fake/in-memory một tiến trình: mất dữ liệu khi restart
+//!   (gồm bộ đếm limiter phát hành), không persistence/đa
+//!   instance/audit, timing quét phiên tuyến tính inherited
+//!   từ sổ phiên và timing chặn-limiter/quét toàn trục lúc
+//!   đầy trần khóa (ánh xạ lỗi generic không xóa các kênh
+//!   timing này), trần toàn cục của kho dev vẫn là điểm DoS
+//!   nếu tạo tài khoản không rate-limit.
 //!
 //! Tripwire `compile_fail` dưới đây chỉ gác đúng các hình
 //! dạng đã xét với crate ngoài (clone/default/serialize/dựng
 //! trực tiếp bundle/assertion/outcome theo đúng bộ trường
 //! hiện tại, `issue_invite(AccountId, ..)` arity 4,
 //! `consume_invite` với `AccountId` trần / `SpaceId` trần
-//! arity 3 và `cancel_invite` với `AccountId`/`SpaceId`/
+//! arity 3, `cancel_invite` với `AccountId`/`SpaceId`/
 //! `InviteId` trần arity 3 trên endpoint, không tính
-//! `&self`). Disclaimer
+//! `&self`, và `InviteEndpoint::new` với `Option` limiter
+//! arity 3). Disclaimer
 //! blindness, gồm **arity-blindness tường minh**: mỗi block
 //! chỉ đỏ khi đúng tên + arity + receiver + hình dạng đó tái
 //! xuất hiện gọi được từ ngoài crate; chúng không chặn
@@ -301,8 +346,9 @@
 //! thật, context/deadline/eligibility/attempt resolve đúng,
 //! mã/link mời đã được xác thực, hay mã server không remint
 //! bundle/assertion tương đương qua constructor server-named;
-//! cũng không chứng minh HTTP tương lai an toàn khi chưa
-//! rate-limit/xác thực thật/hash mã mời.
+//! cũng không chứng minh admission phát hành chạy đúng thứ
+//! tự/khóa trục suy từ scope, hay HTTP tương lai an toàn khi
+//! chưa rate-limit resolver/xác thực thật/hash mã mời.
 //!
 //! ```compile_fail
 //! use duovault_app::invite_endpoint::ServerResolvedInviteSpace;
@@ -438,6 +484,14 @@
 //! ```
 //!
 //! ```compile_fail
+//! use duovault_app::in_memory_dev_store::InMemoryDevStore;
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! fn optional_limiter(store: &InMemoryDevStore) {
+//!     let _endpoint = InviteEndpoint::new(store, None, 0);
+//! }
+//! ```
+//!
+//! ```compile_fail
 //! use duovault_app::invite_endpoint::InviteEndpoint;
 //! use duovault_domain::ids::AccountId;
 //! fn raw_account_consume(endpoint: &InviteEndpoint<'_>, account: AccountId) {
@@ -542,6 +596,7 @@ use duovault_domain::invite::{
 
 use crate::auth_scope::AuthenticatedScope;
 use crate::in_memory_dev_store::{InMemoryDevStore, StoreError};
+use crate::invite_issue_rate_limiter::InviteIssueRateLimiter;
 
 /// Lỗi endpoint lời mời duy nhất, generic không chi tiết: mọi
 /// nguyên nhân từ chối (doc module) đều là lỗi unit này.
@@ -901,9 +956,12 @@ impl fmt::Debug for InviteCancelOutcome {
 /// (`generation`/`issue_invite`/`cancel_invite`) và tiêu hao
 /// bind exact invite phía người nhận (`consume_invite`); hợp
 /// đồng ở doc module.
-/// Mượn kho dev, trần tuổi scope là cấu hình server.
+/// Mượn kho dev + limiter phát hành (chỉ `issue_invite` qua
+/// admission, doc module), trần tuổi scope là cấu hình
+/// server.
 pub struct InviteEndpoint<'a> {
     store: &'a InMemoryDevStore,
+    issue_limiter: &'a InviteIssueRateLimiter,
     max_scope_age_secs: u64,
 }
 
@@ -914,12 +972,20 @@ impl fmt::Debug for InviteEndpoint<'_> {
 }
 
 impl<'a> InviteEndpoint<'a> {
-    /// Dựng endpoint với trần tuổi scope (giây) do cấu hình
-    /// server chốt; không `Default`, không hằng trong module.
+    /// Dựng endpoint với limiter phát hành lời mời mượn tường
+    /// minh (cấm `Default`/`Option` limiter: không có đường
+    /// `issue_invite` không gác) và trần tuổi scope (giây) do
+    /// cấu hình server chốt; không `Default`, không hằng
+    /// trong module.
     #[must_use]
-    pub const fn new(store: &'a InMemoryDevStore, max_scope_age_secs: u64) -> Self {
+    pub const fn new(
+        store: &'a InMemoryDevStore,
+        issue_limiter: &'a InviteIssueRateLimiter,
+        max_scope_age_secs: u64,
+    ) -> Self {
         Self {
             store,
+            issue_limiter,
             max_scope_age_secs,
         }
     }
@@ -964,14 +1030,21 @@ impl<'a> InviteEndpoint<'a> {
 
     /// Phát hành lời mời mới trong ô của bundle bằng CAS trên
     /// `expected_generation`; lời mời cũ còn hiệu lực tự bị
-    /// supersede. `created_at = now = server_now` duy nhất,
-    /// `InviteId` do endpoint mint sau hai cổng, đúng một lần
-    /// gọi store, không auto-retry/refresh fence. Bundle tiêu
-    /// hao theo giá trị kể cả khi bị từ chối.
+    /// supersede. Thứ tự cố định: hai cổng (scope tươi → chủ
+    /// bundle bằng scope, lệch không đốt quota) → admission
+    /// rate-limit đúng một lần trên trục account-chủ suy từ
+    /// `scope.account_id()` (khóa limiter nhả trước khóa
+    /// store; tiêu hao không hoàn kể cả store từ chối, thành
+    /// công không reset, không bypass exact-retry — cấm retry
+    /// mù, doc [`crate::invite_issue_rate_limiter`]) →
+    /// `InviteId` do endpoint mint → đúng một lần gọi store.
+    /// `created_at = now = server_now` duy nhất, không
+    /// auto-retry/refresh fence. Bundle tiêu hao theo giá trị
+    /// kể cả khi bị từ chối.
     ///
     /// # Errors
     /// [`InviteEndpointError`] generic duy nhất cho mọi nguyên
-    /// nhân (doc module).
+    /// nhân, gồm chạm trần phát hành (doc module).
     pub fn issue_invite(
         &self,
         scope: &AuthenticatedScope,
@@ -980,6 +1053,8 @@ impl<'a> InviteEndpoint<'a> {
         server_now: UnixSeconds,
     ) -> Result<InviteIssueOutcome, InviteEndpointError> {
         self.gate(scope, &space, server_now)?;
+        self.issue_limiter
+            .admit_invite_issue(scope.account_id(), server_now)?;
         let invite_id = InviteId::new();
         let (generation, superseded_invite_id) = self
             .store
@@ -1237,8 +1312,15 @@ mod tests {
         ServerResolvedInviteSpace::from_server_resolved_space(space, owner, context, deadline_mode)
     }
 
-    fn endpoint(store: &InMemoryDevStore) -> InviteEndpoint<'_> {
-        InviteEndpoint::new(store, MAX_AGE)
+    fn limiter() -> InviteIssueRateLimiter {
+        limiter_with_keys(4096)
+    }
+
+    fn limiter_with_keys(max_account_keys: usize) -> InviteIssueRateLimiter {
+        InviteIssueRateLimiter::new(
+            crate::invite_issue_rate_limiter::InviteIssueRateLimiterLimits::new(max_account_keys)
+                .unwrap(),
+        )
     }
 
     fn assert_generic(error: InviteEndpointError) {
@@ -1374,7 +1456,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
 
         assert_eq!(
             endpoint
@@ -1430,7 +1513,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let first = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -1507,7 +1591,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let _outcome = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -1600,7 +1685,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let issued_at = 1_000_i64;
 
         // FromJoin: còn tiêu hao ở server_now + 72h - 1.
@@ -1690,7 +1776,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let first = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(1_000))
             .unwrap();
@@ -1729,7 +1816,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let _outcome = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -1827,7 +1915,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let _first = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -1882,7 +1971,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let _first = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -1956,7 +2046,8 @@ mod tests {
             .join()
             .is_err()
         );
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         assert_generic(
             endpoint
                 .generation(&scope_at(&f, 0), bundle(&f), at(100))
@@ -1974,7 +2065,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -2076,7 +2168,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let first = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -2123,7 +2216,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -2195,7 +2289,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -2243,7 +2338,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let r = recipient(&store);
         let issue_in = |space: SpaceId| {
             insert_slot(&store, &f, space);
@@ -2418,7 +2514,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -2497,7 +2594,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let r = recipient(&store);
         let issue_in = |space: SpaceId| {
             insert_slot(&store, &f, space);
@@ -2672,7 +2770,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let r = recipient(&store);
         let limit = JoinEligibility::JoinLimitReached;
         let issue_in = |space: SpaceId| {
@@ -2899,7 +2998,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -2981,7 +3081,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -3061,7 +3162,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -3120,7 +3222,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let first = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -3163,7 +3266,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -3259,7 +3363,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
@@ -3419,7 +3524,8 @@ mod tests {
         let store = store();
         let f = fx();
         setup(&store, &f);
-        let endpoint = endpoint(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(1_000))
             .unwrap();
@@ -3434,5 +3540,305 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.generation(), 2);
         assert_eq!(outcome.outcome(), CancelOutcome::Cancelled);
+    }
+
+    /// Phát hành `count` lần thành công tại `at(offset)` từ
+    /// fence `start_generation`, trả outcome lần cuối.
+    fn issue_n(
+        endpoint: &InviteEndpoint<'_>,
+        f: &Fx,
+        start_generation: u64,
+        count: u64,
+        offset: i64,
+    ) -> InviteIssueOutcome {
+        let mut last = None;
+        for i in 0..count {
+            last = Some(
+                endpoint
+                    .issue_invite(
+                        &scope_at(f, offset),
+                        bundle(f),
+                        start_generation + i,
+                        at(offset),
+                    )
+                    .unwrap(),
+            );
+        }
+        last.unwrap()
+    }
+
+    #[test]
+    fn issue_rate_cap_generic_generation_cancel_still_work_no_refund() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+
+        // 10 lần phát hành thành công chạm trần account-chủ:
+        // thành công không reset bộ đếm, lần 11 generic duy
+        // nhất (không mã/variant/retry_after riêng).
+        let last = issue_n(&endpoint, &f, 0, 10, 100);
+        assert_eq!(last.generation(), 10);
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 100), bundle(&f), 10, at(100))
+                .unwrap_err(),
+        );
+
+        // generation không gác: vẫn đọc fence ở trần.
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 100), bundle(&f), at(100))
+                .unwrap(),
+            10
+        );
+
+        // cancel không gác (fail-safe thu hồi): hủy thật ở
+        // trần, và hủy không hoàn quota phát hành.
+        let cancelled = endpoint
+            .cancel_invite(
+                &scope_at(&f, 100),
+                cancel_assertion(f.space, last.invite_id(), f.owner),
+                at(100),
+            )
+            .unwrap();
+        assert_eq!(cancelled.generation(), 11);
+        assert_eq!(cancelled.outcome(), CancelOutcome::Cancelled);
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 100), bundle(&f), 11, at(100))
+                .unwrap_err(),
+        );
+    }
+
+    #[test]
+    fn issue_rate_cap_consume_and_exact_retry_still_work() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let r = recipient(&store);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+
+        let last = issue_n(&endpoint, &f, 0, 10, 100);
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 100), bundle(&f), 10, at(100))
+                .unwrap_err(),
+        );
+
+        // consume ở endpoint không gác: tiêu hao lần đầu và
+        // exact-retry cùng attempt vẫn chạy khi chủ chạm trần
+        // phát hành.
+        let attempt = JoinAttemptId::new();
+        let consumed = endpoint
+            .consume_invite(
+                &scope_at(&r, 200),
+                assertion(f.space, last.invite_id(), &r, attempt),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(consumed.generation(), 11);
+        assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+        let retry = endpoint
+            .consume_invite(
+                &scope_at(&r, 200),
+                assertion(f.space, last.invite_id(), &r, attempt),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(retry.generation(), 11);
+        assert_eq!(
+            retry.outcome(),
+            ConsumeOutcome::Retry {
+                outcome: JoinOutcome::Pending
+            }
+        );
+    }
+
+    #[test]
+    fn issue_rate_boundary_oldest_plus_window_reject_does_not_extend() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+
+        let _ = issue_n(&endpoint, &f, 0, 10, 100);
+        // Chối không ghi mốc/không kéo dài cửa sổ: chối lặp
+        // trong cửa sổ vẫn qua đúng oldest + 3_600.
+        for offset in [1_000, 3_699] {
+            assert_generic(
+                endpoint
+                    .issue_invite(&scope_at(&f, offset), bundle(&f), 10, at(offset))
+                    .unwrap_err(),
+            );
+        }
+        let admitted = endpoint
+            .issue_invite(&scope_at(&f, 3_700), bundle(&f), 10, at(3_700))
+            .unwrap();
+        assert_eq!(admitted.generation(), 11);
+    }
+
+    #[test]
+    fn stale_and_bundle_mismatch_do_not_burn_quota() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+
+        // Bundle lệch chủ x10 và scope stale x10 đều bị chặn
+        // trước admission: không đốt quota nào.
+        for _ in 0..10 {
+            assert_generic(
+                endpoint
+                    .issue_invite(
+                        &scope_at(&f, 100),
+                        bundle_for(
+                            f.space,
+                            AccountId::new(),
+                            invitable(),
+                            InviteDeadlineMode::FromJoin,
+                        ),
+                        0,
+                        at(100),
+                    )
+                    .unwrap_err(),
+            );
+            assert_generic(
+                endpoint
+                    .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(MAX_AGE as i64 + 1))
+                    .unwrap_err(),
+            );
+        }
+
+        // Quota còn nguyên đủ 10 lần tại cùng mốc stale trên.
+        let last = issue_n(&endpoint, &f, 0, 10, MAX_AGE as i64 + 1);
+        assert_eq!(last.generation(), 10);
+        assert_generic(
+            endpoint
+                .issue_invite(
+                    &scope_at(&f, MAX_AGE as i64 + 1),
+                    bundle(&f),
+                    10,
+                    at(MAX_AGE as i64 + 1),
+                )
+                .unwrap_err(),
+        );
+    }
+
+    #[test]
+    fn store_rejection_cas_burns_quota_no_exact_retry_bypass() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+
+        // CAS lệch: admission cấp rồi store từ chối, tiêu hao
+        // không hoàn; thử lại đúng fence sau đó vẫn generic vì
+        // quota đã cháy (không bypass exact-retry).
+        for _ in 0..10 {
+            assert_generic(
+                endpoint
+                    .issue_invite(&scope_at(&f, 100), bundle(&f), 999, at(100))
+                    .unwrap_err(),
+            );
+        }
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 100), bundle(&f), 0, at(100))
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 100), bundle(&f), at(100))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn dead_session_burns_own_quota() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+
+        // Phiên presenter chưa register: admission đứng trước
+        // kiểm phiên trong store nên đốt quota của chính tài
+        // khoản mình (residual doc module).
+        let dead = scope_with(f.owner, f.device, new_session(), 100);
+        for _ in 0..10 {
+            assert_generic(
+                endpoint
+                    .issue_invite(&dead, bundle(&f), 0, at(100))
+                    .unwrap_err(),
+            );
+        }
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 100), bundle(&f), 0, at(100))
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 100), bundle(&f), at(100))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn other_account_issue_unaffected_by_owner_cap() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let g = fx();
+        setup(&store, &g);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+
+        let _ = issue_n(&endpoint, &f, 0, 10, 100);
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 100), bundle(&f), 10, at(100))
+                .unwrap_err(),
+        );
+        // Trục account-chủ: tài khoản khác không bị trần của
+        // chủ này chặn.
+        let issued = endpoint
+            .issue_invite(&scope_at(&g, 100), bundle(&g), 0, at(100))
+            .unwrap();
+        assert_eq!(issued.generation(), 1);
+    }
+
+    #[test]
+    fn key_capacity_full_generic_no_evict_existing_owner_still_issues() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let g = fx();
+        setup(&store, &g);
+        let limiter = limiter_with_keys(1);
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+
+        let _ = endpoint
+            .issue_invite(&scope_at(&f, 100), bundle(&f), 0, at(100))
+            .unwrap();
+        // Đầy trần số khóa: chủ mới chối generic, không evict
+        // khóa cũ — chủ cũ vẫn phát hành tiếp được.
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&g, 100), bundle(&g), 0, at(100))
+                .unwrap_err(),
+        );
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 100), bundle(&f), 1, at(100))
+            .unwrap();
+        assert_eq!(issued.generation(), 2);
     }
 }

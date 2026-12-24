@@ -35,11 +35,13 @@
 //!   consume/cancel production duy nhất của kho là bound exact
 //!   invite (không `expected_generation`). Constructor assertion
 //!   không xác thực mã/link mời thật: BLOCK HTTP/router/DTO/token
-//!   thật/hash mã mời/rate-limit/record outcome/replace/insert
-//!   endpoint
-//!   vẫn nguyên, kho/endpoint không bịa rate-limit (residual
-//!   resolver/attempt/eligibility-context transaction ở doc
-//!   [`crate::invite_endpoint`]). Danh tính đích của mọi thao tác suy từ
+//!   thật/hash mã mời/record outcome/replace/insert endpoint
+//!   vẫn nguyên; rate-limit thu hẹp chỉ `issue_invite` một
+//!   trục account-chủ ở endpoint
+//!   ([`crate::invite_issue_rate_limiter`]), kho không gác
+//!   tần suất và residual rate-limit chung chưa đóng
+//!   (residual resolver/attempt/eligibility-context
+//!   transaction ở doc [`crate::invite_endpoint`]). Danh tính đích của mọi thao tác suy từ
 //!   [`AuthenticatedScope`] (và khẳng định sở hữu space khi tạo ô lời
 //!   mời), không nhận ID trần tầng gọi tự khai, để tài khoản đã xác thực
 //!   không chiếm trước slot của tài khoản khác; giới hạn/residual của
