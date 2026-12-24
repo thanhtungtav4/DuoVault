@@ -1713,30 +1713,45 @@
 //!   `AccountRecoveryKeyAttempts::create`,
 //!   `AccountAccountLock::create`, `SpaceItemUpload::reserve`
 //!   (chỉ domain test gọi) — còn 21 hàm `pub` giữ nguyên theo bốn
-//!   lớp caller: K1 wiring production cross-crate (6):
+//!   lớp caller. Nhãn caller phân biệt mã app non-test (biên dịch
+//!   ở build thường của crate app fake/in-memory, chưa nối
+//!   binary/`main`/router/DB/xác thực thật — không phải wiring
+//!   production thật hay bằng chứng G1) với caller chỉ
+//!   test/spike: K1 caller app non-test cross-crate (6):
 //!   `AccountDeviceRegistryRecord::from_storage`,
 //!   `AccountDeviceRegistry::rehydrate`,
 //!   `AccountDeviceRegistry::rehydrate_with_legacy_provenance`,
 //!   `LegacyPendingProvenance::from_persistence_bundle` (caller
-//!   bundle app sổ thiết bị), `AccountOperationLedger::rehydrate`
-//!   (caller `in_memory_dev_store` app), `VaultTransfer::rehydrate`
-//!   (caller endpoint app); K2 đường tạo production cross-crate
-//!   (1): `VaultTransfer::create` (caller endpoint app); K3
-//!   grandfather tường minh (1):
+//!   bundle app sổ thiết bị fake/in-memory),
+//!   `AccountOperationLedger::rehydrate` (caller helper non-test
+//!   trong `in_memory_dev_store` app — kho dev-only dữ liệu giả,
+//!   chưa nối binary/`main`), `VaultTransfer::rehydrate` (caller
+//!   endpoint app fake); K2 đường tạo caller app non-test
+//!   cross-crate (1): `VaultTransfer::create` (caller endpoint
+//!   app fake); K3 grandfather tường minh (1):
 //!   `VaultTransferRecord::from_storage` giữ `pub` vì fixture app
 //!   dựng record, giữ cặp cùng mức với `VaultTransfer::rehydrate`,
 //!   không phải tiền lệ mở vì tiện fixture; K4 genesis
-//!   plan-nội-bộ có caller app-test/spike (13):
-//!   `AccountClosure::create`, `AccountEmailChange::create`,
+//!   plan-nội-bộ, caller ngoài crate chỉ app-test/`cfg(test)`
+//!   seed/spike (13): `AccountClosure::create`,
+//!   `AccountEmailChange::create`,
 //!   `AccountOperationLedger::create_genesis`,
 //!   `AccountAccessTickets::create`,
 //!   `AccountCloudConnection::create`, `SpaceMembership::create`,
 //!   `SpaceLifecycle::new`, `AccountOtpDefence::genesis`,
 //!   `AccountDeviceRegistry::create`, `Invite::issue`,
 //!   `Lease::issue`, `SpaceInviteSlot::new`,
-//!   `SpaceConfiguration::create` — nợ fixture/plan, không
-//!   blanket-seal, quyết lại khi wiring thật có caller production
-//!   hoặc fixture được viết lại trong phần riêng. Qualifier kề
+//!   `SpaceConfiguration::create` — trong đó 5 hàm
+//!   `AccountOperationLedger::create_genesis`,
+//!   `SpaceLifecycle::new`, `SpaceConfiguration::create`,
+//!   `SpaceMembership::create`, `SpaceInviteSlot::new` có
+//!   call-site ở `in_memory_dev_store.rs` ngoài `mod tests`
+//!   nhưng nằm trong hàm seed `#[cfg(test)]`
+//!   (`insert_account_operation_ledger_genesis`/
+//!   `insert_space_slot`), nên không phải caller runtime
+//!   non-test của kho dev. Nợ fixture/plan, không blanket-seal,
+//!   quyết lại khi wiring thật có caller production hoặc fixture
+//!   được viết lại trong phần riêng. Qualifier kề
 //!   claim: seal 4 hàm này **không** giảm bề mặt forge —
 //!   `from_server*` còn 19 hàm `pub`, field `Expected*Binding` còn
 //!   `pub`, 21 constructor còn lại vẫn dựng được genesis/trạng
