@@ -982,7 +982,11 @@ impl PendingEmailChangeRetryBinding {
 /// cấp quyền. UUID nil bị từ chối. Domain chỉ mang và đối chiếu
 /// exact. Hiện endpoint/store sổ thiết bị bắt buộc bind cho
 /// grant + assertion + token hoàn tất chuyển trực tiếp của sổ
-/// thiết bị; riêng domain [`crate::vault_transfer`] đã enforce
+/// thiết bị và aggregate [`crate::device_registry`] tự đối chiếu
+/// mọi component với `expected_session_binding` non-`Option`
+/// caller khai (không thẩm định phiên tồn tại/sống/thuộc
+/// presenter — kỷ luật bundle/endpoint suy binding từ scope);
+/// riêng domain [`crate::vault_transfer`] đã enforce
 /// grant `TransferVault` + khẳng định ghép cặp (presenter máy
 /// nguồn) bind exact phiên nguồn kỳ vọng ở
 /// `create`/`retry_create`, khẳng định lưu tạm relay
@@ -1017,6 +1021,22 @@ impl GrantSessionBinding {
     #[must_use]
     pub const fn from_server_session(id: Uuid) -> Option<Self> {
         if id.is_nil() { None } else { Some(Self(id)) }
+    }
+
+    /// Nhân bản nội bộ domain cho đối chiếu cặp component cùng một
+    /// phiên kỳ vọng (khẳng định + grant/biên nhận của sổ thiết
+    /// bị) và composite effectuate → promote (binding tiêu hao
+    /// vào token hoàn tất rồi vẫn phải truyền làm phiên kỳ vọng
+    /// cho promote): `is_bound_to_session` của bằng chứng sổ
+    /// thiết bị nhận binding theo giá trị và kiểu này cố ý không
+    /// `Clone`/`Copy` ở bề mặt `pub`. `pub(crate)` nên caller
+    /// ngoài crate domain không nhân bản/trích xuất được (UUID
+    /// vẫn riêng tư, không getter); trong crate đây chỉ là kỷ
+    /// luật call-site như mọi mint nội bộ, không mở đường forge
+    /// mới ra ngoài crate và không đổi visibility mint nào.
+    #[must_use]
+    pub(crate) const fn duplicate_for_internal_check(&self) -> Self {
+        Self(self.0)
     }
 }
 

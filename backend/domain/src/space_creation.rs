@@ -1506,6 +1506,16 @@ mod tests {
         }
     }
 
+    /// Binding phiên presenter fixture cho sổ thiết bị: bằng chứng
+    /// trình cho `AccountDeviceRegistry` bind exact binding này và
+    /// caller truyền nó làm `expected_session_binding`.
+    fn presenter_session_binding() -> crate::sensitive_action::GrantSessionBinding {
+        crate::sensitive_action::GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(
+            0x5052_4553_454e_5431,
+        ))
+        .unwrap()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn mint_grant(
         account: AccountId,
@@ -1516,6 +1526,32 @@ mod tests {
         restriction: AccountRestriction,
         now: UnixSeconds,
     ) -> SensitiveActionGrant {
+        mint_grant_in_session(
+            account,
+            device,
+            trust,
+            action,
+            operation_uuid,
+            restriction,
+            now,
+            None,
+        )
+    }
+
+    /// Như [`mint_grant`] nhưng bind exact phiên presenter (grant
+    /// trình cho sổ thiết bị); `None` chỉ còn cho fixture không
+    /// qua aggregate sổ thiết bị.
+    #[allow(clippy::too_many_arguments)]
+    fn mint_grant_in_session(
+        account: AccountId,
+        device: DeviceId,
+        trust: DeviceTrustState,
+        action: SensitiveAction,
+        operation_uuid: u128,
+        restriction: AccountRestriction,
+        now: UnixSeconds,
+        session_binding: Option<crate::sensitive_action::GrantSessionBinding>,
+    ) -> SensitiveActionGrant {
         let context = SensitiveActionContext {
             account_id: account,
             account_state: AccountState::Active,
@@ -1524,21 +1560,37 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction,
         };
-        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
-            account,
-            Some(device),
-            id(operation_uuid, SensitiveOperationId::from_uuid),
-            action,
-            ReauthenticationMethod::VaultPassword,
-            now,
-            UnixSeconds::new(now.get() + 300),
-            crate::sensitive_action::SensitiveGrantBinding {
-                param_digest: [1; 32],
-                fence_digest: [2; 32],
-                audience_digest: [3; 32],
-                digest_version: 1,
-            },
-        );
+        let binding = crate::sensitive_action::SensitiveGrantBinding {
+            param_digest: [1; 32],
+            fence_digest: [2; 32],
+            audience_digest: [3; 32],
+            digest_version: 1,
+        };
+        let evidence = match session_binding {
+            Some(session_binding) => {
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    account,
+                    Some(device),
+                    id(operation_uuid, SensitiveOperationId::from_uuid),
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                    now,
+                    UnixSeconds::new(now.get() + 300),
+                    binding,
+                    session_binding,
+                )
+            }
+            None => VerifiedReauthentication::from_server_verification_with_binding(
+                account,
+                Some(device),
+                id(operation_uuid, SensitiveOperationId::from_uuid),
+                action,
+                ReauthenticationMethod::VaultPassword,
+                now,
+                UnixSeconds::new(now.get() + 300),
+                binding,
+            ),
+        };
         authorize_sensitive_action(
             context,
             action,
@@ -1574,14 +1626,16 @@ mod tests {
         registry
             .begin_pending_device(
                 &snapshot,
-                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                     owner(),
                     pending_id,
                     secondary(),
                     pending_binding,
                     at(-900),
                     at(-600),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -1594,7 +1648,7 @@ mod tests {
                 secondary(),
                 &snapshot,
                 EnrollmentEvidence::PrimaryDeviceApproval {
-                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
+                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
                         owner(),
                         operation,
                         primary(),
@@ -1603,8 +1657,9 @@ mod tests {
                         pending_binding,
                         at(-900),
                         at(-600),
+                        presenter_session_binding(),
                     ),
-                    grant: mint_grant(
+                    grant: mint_grant_in_session(
                         owner(),
                         primary(),
                         DeviceTrustState::TrustedPrimary,
@@ -1614,8 +1669,10 @@ mod tests {
                         operation.as_uuid().as_u128(),
                         AccountRestriction::None,
                         at(-900),
+                        Some(presenter_session_binding()),
                     ),
                 },
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -1639,7 +1696,7 @@ mod tests {
                 operation,
                 target,
                 &snapshot,
-                mint_grant(
+                mint_grant_in_session(
                     owner(),
                     actor,
                     trust,
@@ -1649,7 +1706,9 @@ mod tests {
                     operation_uuid,
                     AccountRestriction::None,
                     at(-800),
+                    Some(presenter_session_binding()),
                 ),
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },

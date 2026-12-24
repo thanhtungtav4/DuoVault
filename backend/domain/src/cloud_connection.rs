@@ -2748,6 +2748,16 @@ mod tests {
         )
     }
 
+    /// Binding phiên presenter fixture cho sổ thiết bị: bằng chứng
+    /// trình cho `AccountDeviceRegistry` bind exact binding này và
+    /// caller truyền nó làm `expected_session_binding`.
+    fn presenter_session_binding() -> crate::sensitive_action::GrantSessionBinding {
+        crate::sensitive_action::GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(
+            0x5052_4553_454e_5431,
+        ))
+        .unwrap()
+    }
+
     fn grant_axes(
         operation_id: CloudConnectionOperationId,
         account_id: AccountId,
@@ -2757,6 +2767,32 @@ mod tests {
         observed_at: i64,
         valid_until: i64,
     ) -> SensitiveActionGrant {
+        grant_axes_in_session(
+            operation_id,
+            account_id,
+            device_id,
+            action,
+            method,
+            observed_at,
+            valid_until,
+            None,
+        )
+    }
+
+    /// Như [`grant_axes`] nhưng bind exact phiên presenter (grant
+    /// trình cho sổ thiết bị); `None` chỉ còn cho fixture không
+    /// qua aggregate sổ thiết bị.
+    #[allow(clippy::too_many_arguments)]
+    fn grant_axes_in_session(
+        operation_id: CloudConnectionOperationId,
+        account_id: AccountId,
+        device_id: DeviceId,
+        action: SensitiveAction,
+        method: ReauthenticationMethod,
+        observed_at: i64,
+        valid_until: i64,
+        session_binding: Option<crate::sensitive_action::GrantSessionBinding>,
+    ) -> SensitiveActionGrant {
         let context = SensitiveActionContext {
             account_id,
             account_state: AccountState::Active,
@@ -2765,24 +2801,43 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: AccountRestriction::None,
         };
-        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
-            account_id,
-            Some(device_id),
-            id(
-                operation_id.as_uuid().as_u128(),
-                SensitiveOperationId::from_uuid,
+        let binding = crate::sensitive_action::SensitiveGrantBinding {
+            param_digest: [1; 32],
+            fence_digest: [2; 32],
+            audience_digest: [3; 32],
+            digest_version: 1,
+        };
+        let evidence = match session_binding {
+            Some(session_binding) => {
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    account_id,
+                    Some(device_id),
+                    id(
+                        operation_id.as_uuid().as_u128(),
+                        SensitiveOperationId::from_uuid,
+                    ),
+                    action,
+                    method,
+                    at(observed_at),
+                    at(valid_until),
+                    binding,
+                    session_binding,
+                )
+            }
+            None => VerifiedReauthentication::from_server_verification_with_binding(
+                account_id,
+                Some(device_id),
+                id(
+                    operation_id.as_uuid().as_u128(),
+                    SensitiveOperationId::from_uuid,
+                ),
+                action,
+                method,
+                at(observed_at),
+                at(valid_until),
+                binding,
             ),
-            action,
-            method,
-            at(observed_at),
-            at(valid_until),
-            crate::sensitive_action::SensitiveGrantBinding {
-                param_digest: [1; 32],
-                fence_digest: [2; 32],
-                audience_digest: [3; 32],
-                digest_version: 1,
-            },
-        );
+        };
         authorize_sensitive_action(
             context,
             action,
@@ -5726,14 +5781,16 @@ mod tests {
         registry
             .begin_pending_device(
                 &registry_snapshot,
-                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                     owner(),
                     pending_id,
                     secondary(),
                     pending_binding,
                     at(950),
                     at(1050),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -5746,7 +5803,7 @@ mod tests {
                 secondary(),
                 &registry_snapshot,
                 EnrollmentEvidence::PrimaryDeviceApproval {
-                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
+                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
                         owner(),
                         id(301, DeviceOperationId::from_uuid),
                         primary(),
@@ -5755,8 +5812,9 @@ mod tests {
                         pending_binding,
                         at(950),
                         at(1050),
+                        presenter_session_binding(),
                     ),
-                    grant: grant_axes(
+                    grant: grant_axes_in_session(
                         id(301, CloudConnectionOperationId::from_uuid),
                         owner(),
                         primary(),
@@ -5766,8 +5824,10 @@ mod tests {
                         ReauthenticationMethod::VaultPassword,
                         950,
                         1050,
+                        Some(presenter_session_binding()),
                     ),
                 },
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -11094,14 +11154,16 @@ mod tests {
         registry
             .begin_pending_device(
                 &registry_snapshot,
-                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                     owner(),
                     pending_id,
                     secondary(),
                     pending_binding,
                     at(950),
                     at(1050),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -11114,7 +11176,7 @@ mod tests {
                 secondary(),
                 &registry_snapshot,
                 EnrollmentEvidence::PrimaryDeviceApproval {
-                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
+                    assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
                         owner(),
                         id(301, DeviceOperationId::from_uuid),
                         primary(),
@@ -11123,8 +11185,9 @@ mod tests {
                         pending_binding,
                         at(950),
                         at(1050),
+                        presenter_session_binding(),
                     ),
-                    grant: grant_axes(
+                    grant: grant_axes_in_session(
                         id(301, CloudConnectionOperationId::from_uuid),
                         owner(),
                         primary(),
@@ -11134,8 +11197,10 @@ mod tests {
                         ReauthenticationMethod::VaultPassword,
                         950,
                         1050,
+                        Some(presenter_session_binding()),
                     ),
                 },
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -11193,7 +11258,7 @@ mod tests {
                 id(302, DeviceOperationId::from_uuid),
                 secondary(),
                 &registry_snapshot,
-                grant_axes(
+                grant_axes_in_session(
                     op(202),
                     owner(),
                     primary(),
@@ -11203,7 +11268,9 @@ mod tests {
                     ReauthenticationMethod::VaultPassword,
                     960,
                     1060,
+                    Some(presenter_session_binding()),
                 ),
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },

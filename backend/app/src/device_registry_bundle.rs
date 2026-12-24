@@ -2153,7 +2153,13 @@ impl DeviceRegistryBundleStore {
         {
             return Err(DeviceRegistryBundleError::PendingIdAlreadyUsed);
         }
-        let outcome = aggregate.begin_pending_device(snapshot, assertion, policy, now)?;
+        let outcome = aggregate.begin_pending_device(
+            snapshot,
+            assertion,
+            scope_session_id.session_binding(),
+            policy,
+            now,
+        )?;
         if matches!(outcome, PendingDeviceOutcome::AlreadyPending) {
             return Ok(outcome);
         }
@@ -2284,7 +2290,13 @@ impl DeviceRegistryBundleStore {
         let candidate_device_id = aggregate
             .pending_device()
             .map(|slot| slot.candidate_device_id);
-        let outcome = aggregate.cancel_pending_device(snapshot, assertion, policy, now)?;
+        let outcome = aggregate.cancel_pending_device(
+            snapshot,
+            assertion,
+            scope_session_id.session_binding(),
+            policy,
+            now,
+        )?;
         if matches!(outcome, PendingDeviceOutcome::AlreadyApplied) {
             return Ok(outcome);
         }
@@ -2460,6 +2472,7 @@ impl DeviceRegistryBundleStore {
             candidate_device_id,
             snapshot,
             evidence,
+            scope_session_id.session_binding(),
             policy,
             now,
         )?;
@@ -2633,6 +2646,7 @@ impl DeviceRegistryBundleStore {
             target_device_id,
             snapshot,
             grant,
+            scope_session_id.session_binding(),
             policy,
             now,
         )?;
@@ -2850,6 +2864,7 @@ impl DeviceRegistryBundleStore {
             destination_device_id,
             snapshot,
             evidence,
+            scope_session_id.session_binding(),
             policy,
             now,
         )?;

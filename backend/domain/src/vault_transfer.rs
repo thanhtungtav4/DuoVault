@@ -3977,8 +3977,13 @@ impl VaultTransfer {
     /// binding dummy, `Option` bypass hay actor `None`.
     /// `presenter_session_binding` là binding phiên presenter
     /// máy đích do caller suy từ scope đã xác thực (domain
-    /// không thẩm định binding thuộc presenter nào — kỷ luật
-    /// call-site như trước). Tự enforce trước mọi mutation: ba
+    /// không thẩm định binding thuộc presenter nào/còn sống —
+    /// kỷ luật call-site/bundle như trước). Composite truyền
+    /// chính binding này làm `expected_session_binding` cho
+    /// promote nội bộ; token mint từ bản nhân nội bộ của nó nên
+    /// đối chiếu token ở aggregate sổ thiết bị là tautological
+    /// (pin hợp đồng hai pha cùng một phiên presenter, không
+    /// phải kiểm chứng độc lập). Tự enforce trước mọi mutation: ba
     /// operation id pairwise khác nhau kể cả chéo họ; actor của
     /// `transfer_snapshot` đúng `Some(destination)` (nguồn/
     /// `None`/thứ ba đều chối); tài khoản khớp giữa transfer,
@@ -4070,10 +4075,17 @@ impl VaultTransfer {
         {
             return Err(EffectuatePromoteCompleteError::SnapshotMismatch);
         }
+        // Token mint bind bản nhân nội bộ của cùng
+        // `presenter_session_binding`, bản gốc truyền làm phiên kỳ
+        // vọng cho promote ở dưới: đối chiếu token ở aggregate sổ
+        // thiết bị vì vậy tautological trong composite này (pin
+        // hợp đồng hai pha cùng một phiên presenter, không phải
+        // kiểm chứng độc lập phiên thuộc presenter/sống — kỷ luật
+        // bundle suy binding từ scope đích).
         let (effectuate_effects, completion) = match self.effectuate_promotion(
             effectuate_operation_id,
             transfer_snapshot,
-            presenter_session_binding,
+            presenter_session_binding.duplicate_for_internal_check(),
             VaultTransferPolicy::cto(),
             now,
         ) {
@@ -4092,6 +4104,7 @@ impl VaultTransfer {
             self.destination_device_id,
             registry_snapshot,
             InternalPromotionEvidence::CompletedDirectTransfer { completion },
+            presenter_session_binding,
             DeviceRegistryPolicy::cto(),
             now,
         ) {
@@ -6579,30 +6592,34 @@ mod tests {
         registry
             .begin_pending_device(
                 &snapshot,
-                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                crate::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                     f.account,
                     pending_id,
                     f.destination,
                     pending_binding,
                     at(10),
                     at(310),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
                 at(10),
             )
             .unwrap();
-        let approval = VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
-            f.account,
-            operation,
-            f.source,
-            f.destination,
-            pending_id,
-            pending_binding,
-            at(10),
-            at(310),
-        );
+        let approval =
+            VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
+                f.account,
+                operation,
+                f.source,
+                f.destination,
+                pending_id,
+                pending_binding,
+                at(10),
+                at(310),
+                presenter_session_binding(),
+            );
         registry
             .enroll_device(
                 operation,
@@ -6610,7 +6627,7 @@ mod tests {
                 &snapshot,
                 EnrollmentEvidence::PrimaryDeviceApproval {
                     assertion: approval,
-                    grant: mint_grant(
+                    grant: mint_grant_in_session(
                         f.account,
                         SensitiveAction::AddDevice {
                             new_device: f.destination,
@@ -6621,8 +6638,10 @@ mod tests {
                         at(10),
                         at(310),
                         at(10),
+                        presenter_session_binding(),
                     ),
                 },
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -6702,6 +6721,11 @@ mod tests {
                 target,
                 &snapshot,
                 grant,
+                if actor == f.destination {
+                    destination_session_binding()
+                } else {
+                    source_session_binding()
+                },
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -6724,6 +6748,7 @@ mod tests {
                 f.destination,
                 &snapshot,
                 InternalPromotionEvidence::CompletedDirectTransfer { completion },
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -10622,6 +10647,7 @@ mod tests {
                 f.destination,
                 &snapshot,
                 InternalPromotionEvidence::CompletedDirectTransfer { completion },
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -12035,6 +12061,7 @@ mod tests {
                 f.destination,
                 &snapshot,
                 InternalPromotionEvidence::CompletedDirectTransfer { completion },
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -12912,6 +12939,7 @@ mod tests {
                 f.destination,
                 &snapshot,
                 InternalPromotionEvidence::CompletedDirectTransfer { completion },
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -12941,7 +12969,7 @@ mod tests {
         let operation = promote_ok(&f, &mut registry, completion, 140);
         // Thử lại promote exact bằng biên nhận ExactRetry tươi.
         let snapshot = registry_snapshot(&f, &registry, AccountRestriction::None);
-        let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
             f.account,
             operation,
             PrimaryTransferPath::DirectTransfer,
@@ -12959,6 +12987,7 @@ mod tests {
             None,
             at(150),
             at(450),
+            presenter_session_binding(),
         );
         assert_eq!(
             registry.promote_primary(
@@ -12966,6 +12995,7 @@ mod tests {
                 f.destination,
                 &snapshot,
                 PromotionEvidence::ExactRetry { receipt },
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -19535,6 +19565,7 @@ mod tests {
                 f.destination,
                 &snapshot,
                 InternalPromotionEvidence::CompletedDirectTransfer { completion },
+                presenter_session_binding(),
                 registry_policy,
                 at(150),
             ),
@@ -19555,6 +19586,7 @@ mod tests {
                 f.destination,
                 &snapshot,
                 InternalPromotionEvidence::CompletedDirectTransfer { completion },
+                presenter_session_binding(),
                 registry_policy,
                 at(150),
             ),
@@ -19574,6 +19606,7 @@ mod tests {
                 f.third,
                 &snapshot,
                 InternalPromotionEvidence::CompletedDirectTransfer { completion },
+                presenter_session_binding(),
                 registry_policy,
                 at(150),
             ),
@@ -19599,6 +19632,7 @@ mod tests {
                 f.third,
                 &snapshot,
                 InternalPromotionEvidence::CompletedDirectTransfer { completion },
+                presenter_session_binding(),
                 registry_policy,
                 at(150),
             ),
@@ -19696,6 +19730,7 @@ mod tests {
                     f.destination,
                     &snapshot,
                     InternalPromotionEvidence::CompletedDirectTransfer { completion },
+                    presenter_session_binding(),
                     promote_policy,
                     at(now),
                 ),
@@ -19728,6 +19763,7 @@ mod tests {
                 f.destination,
                 &snapshot,
                 InternalPromotionEvidence::CompletedDirectTransfer { completion },
+                presenter_session_binding(),
                 registry_policy,
                 at(150),
             )
@@ -19789,7 +19825,7 @@ mod tests {
                        vault_snapshot: VaultSnapshotId,
                        observed: i64,
                        valid_until: i64| {
-            VerifiedVaultReceiptAssertion::from_server_verification(
+            VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                 account,
                 operation,
                 path,
@@ -19807,6 +19843,7 @@ mod tests {
                 None,
                 at(observed),
                 at(valid_until),
+                presenter_session_binding(),
             )
         };
         // Trục nhận diện lệch: xung đột.
@@ -19878,6 +19915,7 @@ mod tests {
                     destination,
                     &snapshot,
                     evidence,
+                    presenter_session_binding(),
                     registry_policy,
                     at(150),
                 ),
@@ -19917,6 +19955,7 @@ mod tests {
                     f.destination,
                     &snapshot,
                     evidence,
+                    presenter_session_binding(),
                     registry_policy,
                     at(150),
                 ),
@@ -19962,6 +20001,7 @@ mod tests {
                             valid_until,
                         ),
                     },
+                    presenter_session_binding(),
                     registry_policy,
                     at(now),
                 ),
@@ -19985,6 +20025,7 @@ mod tests {
                         150 + 300,
                     ),
                 },
+                presenter_session_binding(),
                 registry_policy,
                 at(150 + 300 - 1),
             ),
@@ -20005,6 +20046,7 @@ mod tests {
                 f.destination,
                 &snapshot,
                 InternalPromotionEvidence::CompletedDirectTransfer { completion },
+                presenter_session_binding(),
                 registry_policy,
                 at(850),
             ),
@@ -20029,6 +20071,7 @@ mod tests {
                         1160,
                     ),
                 },
+                presenter_session_binding(),
                 registry_policy,
                 at(860),
             ),
@@ -20059,6 +20102,7 @@ mod tests {
                         1170,
                     ),
                 },
+                presenter_session_binding(),
                 registry_policy,
                 at(870),
             ),

@@ -1639,8 +1639,16 @@
 //!   giá trị là forcing-function compile (cho 9 khẳng định này,
 //!   ngoài crate không còn đường mint không-bind, phải nêu phiên
 //!   tường minh) + registry inventory; aggregate
-//!   `AccountDeviceRegistry` `pub` không enforce trục phiên
-//!   (enforce ở endpoint/store tầng app);
+//!   `AccountDeviceRegistry` nay enforce trục phiên ở năm
+//!   method mutate `pub` (+ promote nội bộ) qua
+//!   `expected_session_binding` non-`Option` (mọi component
+//!   bind exact, không bind fail như lệch phiên, trước thử lại/
+//!   cửa sổ/ack/mutate) nhưng chỉ đối chiếu binding trình với
+//!   phiên kỳ vọng caller khai — không thẩm định phiên tồn tại/
+//!   còn sống/thuộc presenter, suy binding từ scope vẫn là kỷ
+//!   luật bundle/endpoint và enforce này không giảm bề mặt
+//!   forge (giá trị forcing-function + fail-closed, không claim
+//!   đóng mint/production wiring);
 //!   `VerifiedReauthentication::from_server_verification_with_binding_and_session`
 //!   kèm `GrantSessionBinding::from_server_session`; và 8 singleton
 //!   (`access_ticket` 2, `account_creation` 2,

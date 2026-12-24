@@ -99,9 +99,12 @@
 //!   trong cùng giao dịch effectuate -> promote -> complete,
 //!   gắn exact tài khoản/nguồn/đích/ảnh chụp két và exact
 //!   phiên presenter máy đích (bundle suy binding từ scope
-//!   đích, presenter đích `Active`; aggregate này không
-//!   enforce trục phiên, domain không thẩm định binding thuộc
-//!   presenter nào — mint đúng là kỷ luật call-site; actor
+//!   đích, presenter đích `Active`; aggregate đối chiếu token
+//!   với `expected_session_binding` composite truyền — trong
+//!   composite đối chiếu này tautological vì token mint từ
+//!   chính binding đó, chỉ pin hợp đồng hai pha cùng một phiên
+//!   presenter; domain không thẩm định binding thuộc presenter
+//!   nào/phiên còn sống — kỷ luật bundle/call-site; actor
 //!   `None`/presenter nguồn không được composite chấp nhận —
 //!   actor `None` đó của singles effectuate/complete chỉ còn
 //!   ở private/`pub(crate)` nội bộ domain; kiểu token vẫn pub
@@ -260,17 +263,34 @@
 //!
 //! 1. Đồng hồ không lùi (`now >= last_event_at`, ngược lại
 //!    `ClockRollback`).
-//! 2. Nhận diện thử lại/xung đột từ fingerprint mọi trục của bằng
+//! 2. Enforce phiên: mọi component bằng chứng (khẳng định
+//!    begin/hủy/phê duyệt/khóa khôi phục đăng ký/khóa tươi
+//!    promote, grant `AddDevice`/`RevokeDevice`, biên nhận khôi
+//!    phục/exact-retry, token chuyển trực tiếp) phải bind exact
+//!    `expected_session_binding` non-`Option` caller khai —
+//!    không bind (`None`) fail như lệch phiên, lỗi theo
+//!    component (`AssertionMismatch`/`GrantMismatch`/
+//!    `ReceiptMismatch`, khẳng định trước grant/biên nhận).
+//!    Đăng ký/thu hồi/chuyển máy chính kiểm ngay sau đồng hồ,
+//!    trước nhận diện thử lại/ảnh chụp/chính sách/cửa sổ/trạng
+//!    thái/mọi ack; begin/hủy kiểm ngay sau preamble (đồng hồ +
+//!    ảnh chụp + chính sách), trước gắn kết còn lại/cửa sổ/
+//!    slot/mọi ack `AlreadyPending`/`AlreadyApplied`. Aggregate
+//!    chỉ đối chiếu binding trình với phiên kỳ vọng caller khai,
+//!    không thẩm định phiên tồn tại/còn sống/thuộc presenter —
+//!    suy binding từ scope phiên sống là kỷ luật bundle/endpoint
+//!    (pre-check tầng app giữ nguyên).
+//! 3. Nhận diện thử lại/xung đột từ fingerprint mọi trục của bằng
 //!    chứng trình lại so với thao tác cuối đã ghi: cùng định danh +
 //!    fingerprint exact là thử lại, cùng định danh khác bất kỳ trục
 //!    nào là `OperationConflict`. Chuyển máy chính nhận diện mọi
 //!    trục gồm trục chuỗi khôi phục của biên nhận; thử lại chỉ nhận
 //!    bằng chứng `ExactRetry` (token nội bộ/khẳng định promote trình cho thử
 //!    lại là lỗi), và `ExactRetry` trình cho thao tác mới là lỗi.
-//! 3. Ảnh chụp khớp + tài khoản `Active` + hạn chế (trên).
-//! 4. Chính sách hợp lệ (`max_assertion_window_secs` thuộc
+//! 4. Ảnh chụp khớp + tài khoản `Active` + hạn chế (trên).
+//! 5. Chính sách hợp lệ (`max_assertion_window_secs` thuộc
 //!    `1..=300` trần CTO; không `Default`).
-//! 5. Gắn kết exact mọi bằng chứng (tài khoản, thao tác, ứng viên/
+//! 6. Gắn kết exact mọi bằng chứng (tài khoản, thao tác, ứng viên/
 //!    đích, thiết bị phê duyệt/trình grant, action, UUID, nghĩa vụ,
 //!    cờ thử lại, phương thức, digest pending hợp lệ ở begin/đăng
 //!    ký, tài khoản/nguồn/đích/ảnh chụp của token hoàn tất, chuỗi
@@ -278,17 +298,18 @@
 //!    khôi phục thu hồi chỉ đích máy chính), **trước** cửa sổ: lệch
 //!    gắn kết báo lỗi gắn kết
 //!    kể cả khi bằng chứng cũng đã quá hạn.
-//! 6. Cửa sổ bằng chứng có cửa sổ (phê duyệt/khóa khôi phục/khẳng
+//! 7. Cửa sổ bằng chứng có cửa sổ (phê duyệt/khóa khôi phục/khẳng
 //!    định khóa promote tươi trước, biên nhận sau, grant thu hồi;
 //!    token hoàn tất không cửa sổ vì mint +
 //!    tiêu hao cùng giao dịch): độ dài checked không vượt trần
 //!    chính sách, `observed_at >= last_event_at` và
 //!    `observed_at <= now < valid_until` (không dung sai đồng hồ).
-//! 7. Thử lại exact nhận `AlreadyApplied`: không hiệu ứng, không
-//!    tăng `generation`, chỉ sau ảnh chụp/chính sách/gắn kết/cửa sổ
-//!    biên nhận tươi ở trên; không kiểm lại trạng thái đích/máy
+//! 8. Thử lại exact nhận `AlreadyApplied`: không hiệu ứng, không
+//!    tăng `generation`, chỉ sau enforce phiên (bước 2) + ảnh chụp/
+//!    chính sách/gắn kết/cửa sổ biên nhận tươi ở trên; không kiểm
+//!    lại trạng thái đích/máy
 //!    chính hay hạn promote.
-//! 8. Điều kiện trạng thái của thao tác mới (ứng viên chưa từng có,
+//! 9. Điều kiện trạng thái của thao tác mới (ứng viên chưa từng có,
 //!    thiết bị phê duyệt đang tin cậy, đích thu hồi `Active` và khác
 //!    thiết bị trình, đích chuyển tồn tại `Active` không phải máy
 //!    chính, máy chính cũ đúng trạng thái đường chuyển đòi, rồi hạn
@@ -296,11 +317,12 @@
 //!    đăng ký, sau ứng
 //!    viên mới + phê duyệt máy chính `Active` là kiểm pending khớp
 //!    exact + còn hạn, rồi trần 10 `Active`, rồi tần suất cửa sổ
-//!    trượt (exact-retry ở bước 7 không bị kiểm lại pending/trần/
+//!    trượt (exact-retry ở bước 8 không bị kiểm lại pending/trần/
 //!    tần suất, không cảnh báo lại), rồi tăng `generation` checked
 //!    (tràn là `Overflow`, không đổi trạng thái). Begin/hủy pending
-//!    theo cùng khung 1/3/4/5/6 (đồng hồ, ảnh chụp + hạn chế,
-//!    chính sách, gắn kết khẳng định, cửa sổ) rồi kiểm slot/ứng
+//!    theo khung 1/4/5/2/6/7 (đồng hồ, ảnh chụp + hạn chế,
+//!    chính sách, enforce phiên, gắn kết khẳng định còn lại, cửa
+//!    sổ) rồi kiểm slot/ứng
 //!    viên/actor như đoạn pending; riêng begin, sau slot (thử lại
 //!    exact/xung đột/hết hạn/tiêu hao/hủy/`PendingAlreadyExists`)
 //!    và ứng viên chưa đăng ký là trần begin 5/giờ + 10/ngày, rồi
@@ -620,7 +642,7 @@
 //! use duovault_domain::device_registry::AccountDeviceRegistry;
 //! fn promote_token_internal(registry: &mut AccountDeviceRegistry) {
 //!     let _ = registry.promote_primary_internal(
-//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
 //!     );
 //! }
 //! ```
@@ -685,9 +707,24 @@
 //! giá trị là forcing-function compile (cho sáu khẳng định này,
 //! code ngoài crate không còn đường mint không-bind, phải nêu
 //! phiên tường minh) + registry inventory, không claim đóng
-//! mint/forge. Aggregate `AccountDeviceRegistry` `pub` không
-//! enforce trục phiên — enforce bind ở endpoint/store tầng app,
-//! mint đúng phiên là kỷ luật call-site.
+//! mint/forge. Aggregate `AccountDeviceRegistry` nay enforce
+//! trục phiên ở cả năm method mutate `pub` (+ promote nội bộ):
+//! caller phải khai `expected_session_binding` non-`Option` và
+//! mọi component phải bind exact phiên đó (không bind fail như
+//! lệch phiên, kiểm trước nhận diện thử lại/cửa sổ/trạng thái/
+//! mọi ack; begin/hủy ngay sau preamble). Residual trung thực:
+//! aggregate chỉ đối chiếu binding trình với phiên kỳ vọng
+//! caller khai, không thẩm định phiên tồn tại/còn sống/thuộc
+//! presenter — suy binding từ scope phiên sống và mint đúng
+//! phiên vẫn là kỷ luật bundle/endpoint/call-site (pre-check
+//! tầng app giữ nguyên). Enforce này **không** giảm bề mặt
+//! forge (`_with_session`/`from_server_session` còn `pub` chỉ
+//! chặn nil, caller ngoài crate vẫn mint bind phiên tùy ý và
+//! khai phiên kỳ vọng tùy ý được); giá trị là forcing-function
+//! compile + fail-closed tại aggregate (không còn đường gọi
+//! mutate không nêu phiên, bằng chứng không bind/lệch phiên
+//! không ack/mutate được kể cả exact-retry), không claim đóng
+//! mint/production wiring.
 //!
 //! ```compile_fail
 //! let _ = duovault_domain::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification;
@@ -1001,7 +1038,11 @@ impl VerifiedPendingDeviceRequestAssertion {
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
     /// sau verify thật trong chính phiên đó, sau khi phiên đã
-    /// register; domain aggregate không enforce trục phiên.
+    /// register; aggregate sổ thiết bị đối chiếu exact binding
+    /// này với `expected_session_binding` caller khai ở method
+    /// mutate (không bind/lệch phiên là lỗi component tương ứng
+    /// trước cửa sổ/ack/mutate; aggregate không thẩm định phiên
+    /// tồn tại/còn sống/thuộc presenter).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub const fn from_server_verification_with_session(
@@ -1135,7 +1176,11 @@ impl VerifiedPendingDeviceCancellationAssertion {
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
     /// sau verify thật trong chính phiên đó, sau khi phiên đã
-    /// register; domain aggregate không enforce trục phiên.
+    /// register; aggregate sổ thiết bị đối chiếu exact binding
+    /// này với `expected_session_binding` caller khai ở method
+    /// mutate (không bind/lệch phiên là lỗi component tương ứng
+    /// trước cửa sổ/ack/mutate; aggregate không thẩm định phiên
+    /// tồn tại/còn sống/thuộc presenter).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub const fn from_server_verification_with_session(
@@ -1281,7 +1326,11 @@ impl VerifiedPrimaryDeviceApprovalAssertion {
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
     /// sau verify thật trong chính phiên đó, sau khi phiên đã
-    /// register; domain aggregate không enforce trục phiên.
+    /// register; aggregate sổ thiết bị đối chiếu exact binding
+    /// này với `expected_session_binding` caller khai ở method
+    /// mutate (không bind/lệch phiên là lỗi component tương ứng
+    /// trước cửa sổ/ack/mutate; aggregate không thẩm định phiên
+    /// tồn tại/còn sống/thuộc presenter).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub const fn from_server_verification_with_session(
@@ -1440,7 +1489,11 @@ impl VerifiedRecoveryKeyEnrollmentAssertion {
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
     /// sau verify thật trong chính phiên đó, sau khi phiên đã
-    /// register; domain aggregate không enforce trục phiên.
+    /// register; aggregate sổ thiết bị đối chiếu exact binding
+    /// này với `expected_session_binding` caller khai ở method
+    /// mutate (không bind/lệch phiên là lỗi component tương ứng
+    /// trước cửa sổ/ack/mutate; aggregate không thẩm định phiên
+    /// tồn tại/còn sống/thuộc presenter).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub const fn from_server_verification_with_session(
@@ -1620,7 +1673,11 @@ impl VerifiedBackupRestorePromotionAssertion {
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
     /// sau verify thật trong chính phiên đó, sau khi phiên đã
-    /// register; domain aggregate không enforce trục phiên.
+    /// register; aggregate sổ thiết bị đối chiếu exact binding
+    /// này với `expected_session_binding` caller khai ở method
+    /// mutate (không bind/lệch phiên là lỗi component tương ứng
+    /// trước cửa sổ/ack/mutate; aggregate không thẩm định phiên
+    /// tồn tại/còn sống/thuộc presenter).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub const fn from_server_verification_with_session(
@@ -1873,7 +1930,11 @@ impl VerifiedVaultReceiptAssertion {
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
     /// sau verify thật trong chính phiên đó, sau khi phiên đã
-    /// register; domain aggregate không enforce trục phiên.
+    /// register; aggregate sổ thiết bị đối chiếu exact binding
+    /// này với `expected_session_binding` caller khai ở method
+    /// mutate (không bind/lệch phiên là lỗi component tương ứng
+    /// trước cửa sổ/ack/mutate; aggregate không thẩm định phiên
+    /// tồn tại/còn sống/thuộc presenter).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub const fn from_server_verification_with_session(
@@ -2145,11 +2206,16 @@ impl EnrollmentEvidence {
 /// [`GrantSessionBinding`] của presenter sẽ trình promote cùng
 /// transaction (không `Option`, không getter trích xuất;
 /// [`VaultTransferCompletion::is_bound_to_session`] chỉ đối
-/// chiếu exact, hiện không caller ngoài domain — endpoint/store
-/// không còn nhận token nên không enforce trục này, aggregate
-/// sổ thiết bị cũng không; binding thực chất do composite nhận
-/// từ scope đích ở tầng bundle rồi mint + tiêu hao token trong
-/// cùng một lần gọi, không có bước đối chiếu độc lập). Grant
+/// chiếu exact — aggregate sổ thiết bị enforce đối chiếu này
+/// với `expected_session_binding` ở promote nội bộ, lệch phiên
+/// là `ReceiptMismatch` trước nhận diện thử lại/ack/mutate.
+/// Trong composite, binding do composite nhận từ scope đích ở
+/// tầng bundle, token mint từ bản nhân nội bộ của chính binding
+/// đó và bản gốc truyền làm phiên kỳ vọng cho promote, nên đối
+/// chiếu token trong composite là tautological: nó pin hợp
+/// đồng effectuate → promote cùng một phiên presenter, không
+/// phải kiểm chứng độc lập phiên thuộc presenter/còn sống —
+/// kỷ luật bundle suy binding từ scope đích). Grant
 /// §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển két;
 /// token mang phương thức xác thực lại của grant đó cho
 /// fingerprint promote (binding phiên không vào
@@ -2198,13 +2264,12 @@ impl VaultTransferCompletion {
         }
     }
 
-    /// Token có bind exact phiên presenter đã mint nó hay không.
-    /// Chỉ đối chiếu, không trích xuất binding (chống transplant
-    /// sang token/bằng chứng khác). Hiện không caller ngoài
-    /// domain (chỉ test nội bộ domain): endpoint/store không còn
-    /// nhận token và aggregate sổ thiết bị không enforce trục
-    /// phiên này — xem doc kiểu token về mức enforce thực tế qua
-    /// composite mint + tiêu hao cùng một lần gọi.
+    /// Token có bind exact phiên kỳ vọng hay không. Chỉ đối
+    /// chiếu, không trích xuất binding (chống transplant sang
+    /// token/bằng chứng khác). Aggregate sổ thiết bị gọi đối
+    /// chiếu này ở promote nội bộ với `expected_session_binding`
+    /// composite truyền; trong composite đối chiếu tautological
+    /// (token mint từ chính binding đó) — xem doc kiểu token.
     #[must_use]
     pub fn is_bound_to_session(&self, expected: GrantSessionBinding) -> bool {
         self.session_binding == expected
@@ -2300,8 +2365,9 @@ pub(crate) enum InternalPromotionEvidence {
     /// `effectuate_promotion` nội bộ của
     /// [`crate::vault_transfer`], gắn exact tài khoản/nguồn/đích/
     /// ảnh chụp két và exact phiên presenter sẽ trình promote
-    /// (composite/bundle enforce bind phiên qua binding suy từ
-    /// scope đích). Không grant, không tiêu hao
+    /// (aggregate đối chiếu token với `expected_session_binding`
+    /// composite truyền; trong composite đối chiếu tautological,
+    /// bundle suy binding từ scope đích). Không grant, không tiêu hao
     /// `SensitiveOperationId` ở promote.
     CompletedDirectTransfer { completion: VaultTransferCompletion },
     /// Như [`PromotionEvidence::BackupRestore`].
@@ -3559,8 +3625,11 @@ impl AccountDeviceRegistry {
     /// `[now, now + PENDING_DEVICE_TTL_SECS)` 900 giây, gắn exact
     /// digest fingerprint/nền tảng của khẳng định yêu cầu server đã
     /// xác minh. Thứ tự kiểm: đồng hồ, ảnh chụp (loại đăng ký: hạn
-    /// chế chờ đổi email chặn), chính sách, gắn kết khẳng định (tài
-    /// khoản + digest hợp lệ), cửa sổ khẳng định, slot hiện tại,
+    /// chế chờ đổi email chặn), chính sách, enforce phiên khẳng
+    /// định exact `expected_session_binding` (không bind/lệch
+    /// phiên `AssertionMismatch`, trước mọi ack `AlreadyPending`),
+    /// gắn kết khẳng định còn lại (tài khoản + digest hợp lệ), cửa
+    /// sổ khẳng định, slot hiện tại,
     /// ứng viên mới, tràn `generation`/hạn. Slot `Pending` còn hạn
     /// không bị ghi đè: thử lại exact cùng định danh nhận
     /// `AlreadyPending` không gia hạn/không tăng `generation`, cùng
@@ -3602,10 +3671,17 @@ impl AccountDeviceRegistry {
         &mut self,
         snapshot: &DeviceRegistrySnapshot,
         assertion: VerifiedPendingDeviceRequestAssertion,
+        expected_session_binding: GrantSessionBinding,
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
     ) -> Result<PendingDeviceOutcome, DeviceRegistryError> {
         self.check_pending_preamble(snapshot, OperationKind::Enroll, policy, now)?;
+        // Enforce phiên ngay sau preamble, trước gắn kết còn lại/
+        // cửa sổ/slot/mọi ack `AlreadyPending`: không bind (`None`)
+        // fail như lệch phiên.
+        if !assertion.is_bound_to_session(expected_session_binding) {
+            return Err(DeviceRegistryError::AssertionMismatch);
+        }
         if assertion.account_id != self.account_id || !assertion.binding.is_valid() {
             return Err(DeviceRegistryError::AssertionMismatch);
         }
@@ -3695,8 +3771,11 @@ impl AccountDeviceRegistry {
     /// đổi email vẫn cho hủy (phòng thủ như thu hồi). Hủy không
     /// hạn mức/cooldown và không bị trần begin chặn, kể cả khi
     /// tài khoản đang chạm trần begin. Thứ tự kiểm:
-    /// đồng hồ, ảnh chụp (loại hủy pending), chính sách, gắn kết
-    /// khẳng định (tài khoản), cửa sổ, slot khớp định danh
+    /// đồng hồ, ảnh chụp (loại hủy pending), chính sách, enforce
+    /// phiên khẳng định exact `expected_session_binding` (không
+    /// bind/lệch phiên `AssertionMismatch`, trước ack
+    /// `AlreadyApplied`), gắn kết khẳng định còn lại (tài khoản),
+    /// cửa sổ, slot khớp định danh
     /// (`PendingNotFound` nếu trống/khác định danh), trạng thái
     /// slot, actor, tràn `generation`. Thử lại exact cùng actor sau
     /// hủy nhận `AlreadyApplied` không tăng `generation`; đã tiêu
@@ -3720,10 +3799,17 @@ impl AccountDeviceRegistry {
         &mut self,
         snapshot: &DeviceRegistrySnapshot,
         assertion: VerifiedPendingDeviceCancellationAssertion,
+        expected_session_binding: GrantSessionBinding,
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
     ) -> Result<PendingDeviceOutcome, DeviceRegistryError> {
         self.check_pending_preamble(snapshot, OperationKind::PendingCancel, policy, now)?;
+        // Enforce phiên ngay sau preamble, trước gắn kết còn lại/
+        // cửa sổ/slot/ack `AlreadyApplied`: không bind (`None`)
+        // fail như lệch phiên.
+        if !assertion.is_bound_to_session(expected_session_binding) {
+            return Err(DeviceRegistryError::AssertionMismatch);
+        }
         if assertion.account_id != self.account_id {
             return Err(DeviceRegistryError::AssertionMismatch);
         }
@@ -3794,7 +3880,12 @@ impl AccountDeviceRegistry {
     /// công tiêu hao pending nguyên tử cùng thiết bị phụ + thao tác
     /// đã ghi. Thử lại exact thao tác cuối nhận `AlreadyApplied`
     /// sau kiểm ảnh chụp + bằng chứng tươi cùng fingerprint (gồm
-    /// trục pending), không kiểm lại pending đã tiêu hao.
+    /// trục pending), không kiểm lại pending đã tiêu hao. Enforce
+    /// phiên ngay sau đồng hồ, trước nhận diện thử lại/mọi ack:
+    /// khẳng định phê duyệt **và** grant `AddDevice` (hoặc khẳng
+    /// định khóa khôi phục) phải bind exact
+    /// `expected_session_binding`, không bind fail như lệch
+    /// phiên, lỗi theo component (khẳng định trước grant).
     ///
     /// # Errors
     ///
@@ -3808,10 +3899,33 @@ impl AccountDeviceRegistry {
         candidate_device_id: DeviceId,
         snapshot: &DeviceRegistrySnapshot,
         evidence: EnrollmentEvidence,
+        expected_session_binding: GrantSessionBinding,
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
         self.check_clock(now)?;
+        // Enforce phiên ngay sau đồng hồ, trước nhận diện thử lại/
+        // ảnh chụp/chính sách/gắn kết còn lại/cửa sổ/trạng thái/mọi
+        // ack `AlreadyApplied`: mọi component phải bind exact
+        // `expected_session_binding`, không bind (`None`) fail như
+        // lệch phiên, lỗi theo component (khẳng định trước grant).
+        match &evidence {
+            EnrollmentEvidence::PrimaryDeviceApproval { assertion, grant } => {
+                if !assertion
+                    .is_bound_to_session(expected_session_binding.duplicate_for_internal_check())
+                {
+                    return Err(DeviceRegistryError::AssertionMismatch);
+                }
+                if !grant.is_bound_to_session(expected_session_binding) {
+                    return Err(DeviceRegistryError::GrantMismatch);
+                }
+            }
+            EnrollmentEvidence::RecoveryKey(assertion) => {
+                if !assertion.is_bound_to_session(expected_session_binding) {
+                    return Err(DeviceRegistryError::AssertionMismatch);
+                }
+            }
+        }
         let (pending_id, pending_binding) = evidence.pending_axes();
         let fingerprint = DeviceOperationFingerprint::Enroll {
             candidate_device_id,
@@ -4003,6 +4117,10 @@ impl AccountDeviceRegistry {
     /// exact nhận `AlreadyApplied` sau kiểm ảnh chụp + trục hạn chế
     /// + grant tươi cùng fingerprint, không tiêu hao lại grant.
     ///
+    /// Enforce phiên ngay sau đồng hồ, trước nhận diện thử lại/mọi
+    /// ack: grant phải bind exact `expected_session_binding`,
+    /// không bind fail như lệch phiên (`GrantMismatch`).
+    ///
     /// # Errors
     ///
     /// Như [`AccountDeviceRegistry::enroll_device`].
@@ -4013,10 +4131,18 @@ impl AccountDeviceRegistry {
         target_device_id: DeviceId,
         snapshot: &DeviceRegistrySnapshot,
         grant: SensitiveActionGrant,
+        expected_session_binding: GrantSessionBinding,
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
         self.check_clock(now)?;
+        // Enforce phiên ngay sau đồng hồ, trước nhận diện thử lại/
+        // ảnh chụp/hạn chế/chính sách/gắn kết còn lại/cửa sổ/trạng
+        // thái/mọi ack `AlreadyApplied`: grant không bind (`None`)
+        // fail như lệch phiên.
+        if !grant.is_bound_to_session(expected_session_binding) {
+            return Err(DeviceRegistryError::GrantMismatch);
+        }
         let was_primary = target_device_id == self.primary_device_id;
         let fingerprint = DeviceOperationFingerprint::Revoke {
             target_device_id,
@@ -4126,7 +4252,12 @@ impl AccountDeviceRegistry {
     /// [`crate::vault_transfer::VaultTransfer::effectuate_promote_complete`],
     /// caller ngoài crate domain không construct/obtain/nộp
     /// token được (kiểu token `pub` nameable, trường riêng tư,
-    /// mint `pub(crate)`). Aggregate không tiêu thụ grant
+    /// mint `pub(crate)`). Enforce phiên ngay sau đồng hồ, trước
+    /// nhận diện thử lại/mọi ack: khẳng định khóa tươi **và** biên
+    /// nhận khôi phục (hoặc biên nhận exact-retry) phải bind exact
+    /// `expected_session_binding`, không bind fail như lệch
+    /// phiên, lỗi theo component (khẳng định trước biên nhận).
+    /// Aggregate không tiêu thụ grant
     /// `RestoreBackup`/`PromoteBackup`. Hạn chế khóa phòng thủ
     /// thuần cho đường khôi phục qua nhưng chặn chuyển trực
     /// tiếp; trục chờ đổi email (thuần hoặc kèm khóa) chặn cả
@@ -4143,6 +4274,7 @@ impl AccountDeviceRegistry {
         destination_device_id: DeviceId,
         snapshot: &DeviceRegistrySnapshot,
         evidence: PromotionEvidence,
+        expected_session_binding: GrantSessionBinding,
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
@@ -4151,6 +4283,7 @@ impl AccountDeviceRegistry {
             destination_device_id,
             snapshot,
             evidence.into_internal(),
+            expected_session_binding,
             policy,
             now,
         )
@@ -4168,14 +4301,18 @@ impl AccountDeviceRegistry {
     /// `SensitiveOperationId`, fingerprint lấy phương thức từ
     /// token và mọi trục sao lưu `None`; token phải khớp tài
     /// khoản/nguồn/đích/ảnh chụp và bind exact phiên presenter
-    /// sẽ trình promote (composite/bundle enforce trục phiên
-    /// qua binding suy từ scope đích, aggregate này không
-    /// enforce), con trỏ hiện tại đúng máy nguồn (nguồn
+    /// sẽ trình promote (aggregate đối chiếu mọi component —
+    /// token, hoặc khẳng định + biên nhận khôi phục, hoặc biên
+    /// nhận exact-retry — với `expected_session_binding` ngay
+    /// sau đồng hồ, trước nhận diện thử lại/ack; trong composite
+    /// đối chiếu token tautological, bundle suy binding từ scope
+    /// đích), con trỏ hiện tại đúng máy nguồn (nguồn
     /// `Active` hay `Revoked` đều được: mất máy nguồn sau khi
     /// lưu tạm, AC-35), đích phụ `Active`. Khôi phục sao lưu
     /// và exact-retry như [`Self::promote_primary`]. Thứ tự
     /// kiểm/fingerprint/effects giữ nguyên cho cả ba đường:
-    /// đồng hồ → nhận diện thử lại mọi trục → ảnh chụp/hạn chế
+    /// đồng hồ → enforce phiên mọi component → nhận diện thử lại
+    /// mọi trục → ảnh chụp/hạn chế
     /// → chính sách → gắn kết exact → cửa sổ khẳng định rồi
     /// biên nhận → thử lại exact → trạng thái đích/máy chính cũ
     /// → hạn promote → ghi. Caller ngoài crate domain không
@@ -4184,16 +4321,48 @@ impl AccountDeviceRegistry {
     /// # Errors
     ///
     /// Như [`AccountDeviceRegistry::enroll_device`].
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn promote_primary_internal(
         &mut self,
         operation_id: DeviceOperationId,
         destination_device_id: DeviceId,
         snapshot: &DeviceRegistrySnapshot,
         evidence: InternalPromotionEvidence,
+        expected_session_binding: GrantSessionBinding,
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
         self.check_clock(now)?;
+        // Enforce phiên ngay sau đồng hồ, trước nhận diện thử lại/
+        // ảnh chụp/chính sách/gắn kết còn lại/cửa sổ/trạng thái/mọi
+        // ack `AlreadyApplied`: mọi component (khẳng định + biên
+        // nhận khôi phục, biên nhận exact-retry, token chuyển trực
+        // tiếp) phải bind exact `expected_session_binding`, không
+        // bind (`None`) fail như lệch phiên, lỗi theo component
+        // (khẳng định trước biên nhận; token là `ReceiptMismatch`
+        // như lệch gắn kết token còn lại).
+        match &evidence {
+            InternalPromotionEvidence::CompletedDirectTransfer { completion } => {
+                if !completion.is_bound_to_session(expected_session_binding) {
+                    return Err(DeviceRegistryError::ReceiptMismatch);
+                }
+            }
+            InternalPromotionEvidence::BackupRestore { assertion, receipt } => {
+                if !assertion
+                    .is_bound_to_session(expected_session_binding.duplicate_for_internal_check())
+                {
+                    return Err(DeviceRegistryError::AssertionMismatch);
+                }
+                if !receipt.is_bound_to_session(expected_session_binding) {
+                    return Err(DeviceRegistryError::ReceiptMismatch);
+                }
+            }
+            InternalPromotionEvidence::ExactRetry { receipt } => {
+                if !receipt.is_bound_to_session(expected_session_binding) {
+                    return Err(DeviceRegistryError::ReceiptMismatch);
+                }
+            }
+        }
         // Nhận diện thử lại/xung đột mọi trục bằng chứng trình lại
         // so với lần chuyển cuối đã ghi, trước mọi kiểm khác (CTO
         // D5): gồm trục chuỗi khôi phục của biên nhận.
@@ -6287,10 +6456,19 @@ mod tests {
         }
     }
 
-    /// Binding phiên presenter fixture cho effectuate trong helper
-    /// mint token hoàn tất (aggregate không enforce trục phiên).
+    /// Binding phiên presenter fixture: bằng chứng/token trình
+    /// cho aggregate bind exact binding này và mọi call site test
+    /// truyền nó làm `expected_session_binding`.
     fn presenter_session_binding() -> GrantSessionBinding {
         GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x5052_4553_454e_5431))
+            .unwrap()
+    }
+
+    /// Binding phiên khác hẳn presenter cho negative enforce
+    /// phiên (bằng chứng bind phiên này trình với kỳ vọng
+    /// presenter, hoặc ngược lại, đều phải bị chối).
+    fn other_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x5052_4553_454e_5432))
             .unwrap()
     }
 
@@ -6372,13 +6550,14 @@ mod tests {
         binding: PendingDeviceBinding,
         observed: UnixSeconds,
     ) -> VerifiedPendingDeviceRequestAssertion {
-        VerifiedPendingDeviceRequestAssertion::from_server_verification(
+        VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
             account,
             pending_id,
             candidate,
             binding,
             observed,
             UnixSeconds::new(observed.get() + 300),
+            presenter_session_binding(),
         )
     }
 
@@ -6401,6 +6580,7 @@ mod tests {
                     pending_binding(),
                     now,
                 ),
+                presenter_session_binding(),
                 policy(),
                 now,
             )
@@ -6427,6 +6607,7 @@ mod tests {
             .begin_pending_device(
                 &snap,
                 begin_assertion(f.account, pending_id, candidate, binding, now),
+                presenter_session_binding(),
                 policy(),
                 now,
             )
@@ -6447,6 +6628,7 @@ mod tests {
         aggregate.begin_pending_device(
             &snap,
             begin_assertion(f.account, pending_id, candidate, binding, now),
+            presenter_session_binding(),
             policy(),
             now,
         )
@@ -6464,6 +6646,7 @@ mod tests {
         aggregate.cancel_pending_device(
             &snap,
             cancel_assertion(f.account, pending_id, actor, now),
+            presenter_session_binding(),
             policy(),
             now,
         )
@@ -6498,12 +6681,13 @@ mod tests {
         actor: DeviceId,
         observed: UnixSeconds,
     ) -> VerifiedPendingDeviceCancellationAssertion {
-        VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+        VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
             account,
             pending_id,
             actor,
             observed,
             UnixSeconds::new(observed.get() + 300),
+            presenter_session_binding(),
         )
     }
 
@@ -6604,17 +6788,19 @@ mod tests {
         let grant_valid_until =
             UnixSeconds::new(valid_until.get().min(observed.get().saturating_add(300)));
         EnrollmentEvidence::PrimaryDeviceApproval {
-            assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
-                assertion_account,
-                operation,
-                approver,
-                candidate,
-                pending_id,
-                binding,
-                observed,
-                valid_until,
-            ),
-            grant: mint_grant(
+            assertion:
+                VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
+                    assertion_account,
+                    operation,
+                    approver,
+                    candidate,
+                    pending_id,
+                    binding,
+                    observed,
+                    valid_until,
+                    presenter_session_binding(),
+                ),
+            grant: mint_grant_in_session(
                 f.account,
                 AccountRestriction::None,
                 SensitiveAction::AddDevice {
@@ -6627,6 +6813,7 @@ mod tests {
                 observed,
                 grant_valid_until,
                 observed,
+                presenter_session_binding(),
             ),
         }
     }
@@ -6656,7 +6843,7 @@ mod tests {
         observed: UnixSeconds,
     ) -> EnrollmentEvidence {
         EnrollmentEvidence::RecoveryKey(
-            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 candidate,
@@ -6664,6 +6851,7 @@ mod tests {
                 binding,
                 observed,
                 UnixSeconds::new(observed.get() + 300),
+                presenter_session_binding(),
             ),
         )
     }
@@ -6686,7 +6874,7 @@ mod tests {
         observed: UnixSeconds,
     ) -> VerifiedVaultReceiptAssertion {
         let backup = path == PrimaryTransferPath::BackupRestore;
-        VerifiedVaultReceiptAssertion::from_server_verification(
+        VerifiedVaultReceiptAssertion::from_server_verification_with_session(
             f.account,
             operation,
             path,
@@ -6704,6 +6892,7 @@ mod tests {
             backup.then_some(true),
             observed,
             UnixSeconds::new(observed.get() + 300),
+            presenter_session_binding(),
         )
     }
 
@@ -6898,7 +7087,7 @@ mod tests {
         } else {
             DeviceTrustState::TrustedSecondary
         };
-        mint_grant(
+        mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::RevokeDevice {
@@ -6911,6 +7100,7 @@ mod tests {
             now,
             UnixSeconds::new(now.get() + 300),
             now,
+            presenter_session_binding(),
         )
     }
 
@@ -6921,7 +7111,7 @@ mod tests {
         destination: DeviceId,
         now: UnixSeconds,
     ) -> SensitiveActionGrant {
-        mint_grant(
+        mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::TransferVault {
@@ -6934,6 +7124,7 @@ mod tests {
             now,
             UnixSeconds::new(now.get() + 300),
             now,
+            presenter_session_binding(),
         )
     }
 
@@ -6955,6 +7146,7 @@ mod tests {
                 candidate,
                 &snap,
                 approval(f, operation, f.primary, candidate, now),
+                presenter_session_binding(),
                 policy(),
                 now,
             )
@@ -6985,6 +7177,7 @@ mod tests {
                 target,
                 &snap,
                 revoke_grant(f, operation, actor, target, now),
+                presenter_session_binding(),
                 policy(),
                 now,
             )
@@ -7059,6 +7252,7 @@ mod tests {
                     tenth.unwrap(),
                     at(tenth_at + 10)
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(tenth_at + 10),
             ),
@@ -7077,6 +7271,7 @@ mod tests {
                 eleventh,
                 &snap,
                 approval(&f, operation, f.primary, eleventh, at(tenth_at + 20)),
+                presenter_session_binding(),
                 policy(),
                 at(tenth_at + 20),
             ),
@@ -7193,6 +7388,7 @@ mod tests {
                     candidate,
                     &snap,
                     approval(&f, operation, f.primary, candidate, now),
+                    presenter_session_binding(),
                     policy(),
                     now,
                 ),
@@ -7212,6 +7408,7 @@ mod tests {
                     f.primary,
                     at(tenth_at + 30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(tenth_at + 30),
             )
@@ -7231,6 +7428,7 @@ mod tests {
                     recovery_candidate,
                     at(tenth_at + 32),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(tenth_at + 32),
             ),
@@ -7274,6 +7472,7 @@ mod tests {
                     at(reenroll_at + 300),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(reenroll_at),
             ),
@@ -7299,6 +7498,7 @@ mod tests {
                     at(reenroll_at + 301),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(reenroll_at + 1),
             ),
@@ -7323,6 +7523,7 @@ mod tests {
                     fresh,
                     &snap,
                     approval(&f, enroll_operation, f.primary, fresh, at(round_at + 1)),
+                    presenter_session_binding(),
                     policy(),
                     at(round_at + 1),
                 ),
@@ -7374,6 +7575,7 @@ mod tests {
                     at(now + 300),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(now),
             )
@@ -7414,6 +7616,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 approval(&f, third_operation, f.primary, f.fourth, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -7436,6 +7639,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 approval(&f, rejected_operation, f.primary, f.stranger, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -7458,6 +7662,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 approval(&f, third_operation, f.primary, f.fourth, at(50)),
+                presenter_session_binding(),
                 policy(),
                 at(50),
             ),
@@ -7472,6 +7677,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 approval(&f, rejected_operation, f.primary, f.stranger, at(70)),
+                presenter_session_binding(),
                 policy(),
                 at(70),
             ),
@@ -7508,6 +7714,7 @@ mod tests {
                     at(86_709),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(86_409),
             ),
@@ -7531,6 +7738,7 @@ mod tests {
                     at(86_710),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(86_410),
             ),
@@ -7549,6 +7757,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, recovery_operation, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -7572,6 +7781,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 recovery_enroll(&f, recovery_operation, f.stranger, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -7638,6 +7848,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, recovery_operation, f.third, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -7742,6 +7953,7 @@ mod tests {
                     at(now + 300),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(now),
             )
@@ -7967,7 +8179,7 @@ mod tests {
                     candidate,
                     &snap,
                     EnrollmentEvidence::RecoveryKey(
-                        VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                        VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                             f.account,
                             operation,
                             candidate,
@@ -7975,8 +8187,10 @@ mod tests {
                             pending_binding(),
                             UnixSeconds::new(now),
                             UnixSeconds::new(now + 300),
+                            presenter_session_binding(),
                         ),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     UnixSeconds::new(now),
                 )
@@ -8001,7 +8215,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 EnrollmentEvidence::RecoveryKey(
-                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                         f.account,
                         operation,
                         f.stranger,
@@ -8009,8 +8223,10 @@ mod tests {
                         pending_binding(),
                         UnixSeconds::new(i64::MAX - 300),
                         UnixSeconds::new(i64::MAX),
+                        presenter_session_binding(),
                     ),
                 ),
+                presenter_session_binding(),
                 policy(),
                 UnixSeconds::new(i64::MAX - 1),
             ),
@@ -8023,7 +8239,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 EnrollmentEvidence::RecoveryKey(
-                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                         f.account,
                         third_op,
                         f.fourth,
@@ -8031,8 +8247,10 @@ mod tests {
                         pending_binding(),
                         UnixSeconds::new(i64::MAX - 300),
                         UnixSeconds::new(i64::MAX),
+                        presenter_session_binding(),
                     ),
                 ),
+                presenter_session_binding(),
                 policy(),
                 UnixSeconds::new(i64::MAX - 1),
             ),
@@ -8066,7 +8284,15 @@ mod tests {
                            now: i64|
          -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
             let snap = snapshot(&f, aggregate);
-            aggregate.enroll_device(operation, candidate, &snap, evidence, policy(), at(now))
+            aggregate.enroll_device(
+                operation,
+                candidate,
+                &snap,
+                evidence,
+                presenter_session_binding(),
+                policy(),
+                at(now),
+            )
         };
         let op1 = DeviceOperationId::new();
         begin_ok(&f, &mut aggregate, f.secondary, at(10));
@@ -8181,6 +8407,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 recovery_enroll(&f, op5, f.stranger, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -8257,7 +8484,7 @@ mod tests {
                     candidate,
                     &snap,
                     EnrollmentEvidence::RecoveryKey(
-                        VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                        VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                             f.account,
                             operation,
                             candidate,
@@ -8265,8 +8492,10 @@ mod tests {
                             pending_binding(),
                             genesis_at,
                             UnixSeconds::new(i64::MIN + 300),
+                            presenter_session_binding(),
                         ),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     genesis_at,
                 )
@@ -8281,7 +8510,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 EnrollmentEvidence::RecoveryKey(
-                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                         f.account,
                         operation,
                         f.stranger,
@@ -8289,8 +8518,10 @@ mod tests {
                         pending_binding(),
                         genesis_at,
                         UnixSeconds::new(i64::MIN + 300),
+                        presenter_session_binding(),
                     ),
                 ),
+                presenter_session_binding(),
                 policy(),
                 genesis_at,
             ),
@@ -8336,6 +8567,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             )
@@ -8387,6 +8619,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, operation, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -8413,6 +8646,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 approval(&f, operation, f.secondary, f.fourth, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -8429,6 +8663,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 approval(&f, operation, f.primary, f.fourth, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -8459,6 +8694,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 approval(&f, operation, f.secondary, f.fourth, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -8474,6 +8710,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 approval(&f, operation, f.primary, f.fourth, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -8488,6 +8725,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 recovery_enroll(&f, operation, f.stranger, at(50)),
+                presenter_session_binding(),
                 policy(),
                 at(50),
             ),
@@ -8512,6 +8750,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     approval_with_method(&f, operation, f.primary, f.secondary, at(10), method),
+                    presenter_session_binding(),
                     policy(),
                     at(10),
                 )
@@ -8562,7 +8801,7 @@ mod tests {
         let generation = aggregate.generation();
         let snap = snapshot(&f, &aggregate);
         let assertion = |operation: DeviceOperationId| {
-            VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
+            VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 f.primary,
@@ -8571,11 +8810,12 @@ mod tests {
                 pending_binding(),
                 at(20),
                 at(320),
+                presenter_session_binding(),
             )
         };
         // Grant sai ứng viên.
         let operation = DeviceOperationId::new();
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::AddDevice {
@@ -8588,6 +8828,7 @@ mod tests {
             at(20),
             at(320),
             at(20),
+            presenter_session_binding(),
         );
         assert_eq!(
             aggregate.enroll_device(
@@ -8598,6 +8839,7 @@ mod tests {
                     assertion: assertion(operation),
                     grant,
                 },
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -8605,7 +8847,7 @@ mod tests {
         );
         // Grant sai action (thao tác nhạy cảm khác cùng UUID).
         let operation = DeviceOperationId::new();
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::DisableBackup,
@@ -8616,6 +8858,7 @@ mod tests {
             at(20),
             at(320),
             at(20),
+            presenter_session_binding(),
         );
         assert_eq!(
             aggregate.enroll_device(
@@ -8626,6 +8869,7 @@ mod tests {
                     assertion: assertion(operation),
                     grant,
                 },
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -8652,7 +8896,7 @@ mod tests {
             )
             .is_err()
         );
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::ChangeVaultPassword,
@@ -8663,6 +8907,7 @@ mod tests {
             at(20),
             at(320),
             at(20),
+            presenter_session_binding(),
         );
         assert_eq!(
             aggregate.enroll_device(
@@ -8673,6 +8918,7 @@ mod tests {
                     assertion: assertion(operation),
                     grant,
                 },
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -8680,7 +8926,7 @@ mod tests {
         );
         // Grant hết cửa sổ, khẳng định còn tươi: chặn trước retry.
         let operation = DeviceOperationId::new();
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::AddDevice {
@@ -8693,6 +8939,7 @@ mod tests {
             at(20),
             at(50),
             at(20),
+            presenter_session_binding(),
         );
         assert_eq!(
             aggregate.enroll_device(
@@ -8703,6 +8950,7 @@ mod tests {
                     assertion: assertion(operation),
                     grant,
                 },
+                presenter_session_binding(),
                 policy(),
                 at(60),
             ),
@@ -8710,7 +8958,7 @@ mod tests {
         );
         // Grant trình bởi thiết bị khác approver trong khẳng định.
         let operation = DeviceOperationId::new();
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::AddDevice {
@@ -8723,6 +8971,7 @@ mod tests {
             at(20),
             at(320),
             at(20),
+            presenter_session_binding(),
         );
         assert_eq!(
             aggregate.enroll_device(
@@ -8733,6 +8982,7 @@ mod tests {
                     assertion: assertion(operation),
                     grant,
                 },
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -8756,6 +9006,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.primary, f.third, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -8773,6 +9024,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, operation, f.third, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -8809,6 +9061,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             )
@@ -8822,6 +9075,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -8841,6 +9095,7 @@ mod tests {
                     at(20),
                     ReauthenticationMethod::BiometricCurrentSet,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -8853,6 +9108,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.secondary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -8897,6 +9153,7 @@ mod tests {
                     candidate,
                     &snap,
                     recovery_enroll(&f, operation, candidate, at(20)),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -8913,6 +9170,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 recovery_enroll(&f, operation, f.secondary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -8937,6 +9195,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.stranger, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -8951,6 +9210,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.third, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -8966,6 +9226,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.secondary, f.third, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -8997,6 +9258,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 other_account_evidence,
+                presenter_session_binding(),
                 policy(),
                 at(10),
             ),
@@ -9009,6 +9271,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, DeviceOperationId::new(), f.primary, f.secondary, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             ),
@@ -9021,6 +9284,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.third, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             ),
@@ -9033,6 +9297,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 recovery_enroll(&f, operation, f.third, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             ),
@@ -9068,14 +9333,16 @@ mod tests {
                 let snap = snapshot(&f, aggregate);
                 aggregate.begin_pending_device(
                     &snap,
-                    VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                    VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                         f.account,
                         pending_id_for(f.secondary),
                         f.secondary,
                         pending_binding(),
                         now,
                         UnixSeconds::new(now.get() + 100),
+                        presenter_session_binding(),
                     ),
+                    presenter_session_binding(),
                     policy_value,
                     now,
                 )?;
@@ -9091,7 +9358,15 @@ mod tests {
                 UnixSeconds::new(now.get() + 100),
                 ReauthenticationMethod::VaultPassword,
             );
-            aggregate.enroll_device(operation, f.secondary, &snap, evidence, policy_value, now)
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                evidence,
+                presenter_session_binding(),
+                policy_value,
+                now,
+            )
         };
         for cap in [299, 300] {
             let mut aggregate = agg(&f);
@@ -9161,6 +9436,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     evidence,
+                    presenter_session_binding(),
                     policy(),
                     at(9 + CAP)
                 )
@@ -9230,6 +9506,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(21)),
+                presenter_session_binding(),
                 over_cap,
                 at(21),
             ),
@@ -9243,6 +9520,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(21)),
+                presenter_session_binding(),
                 over_cap,
                 at(19),
             ),
@@ -9254,6 +9532,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(21)),
+                presenter_session_binding(),
                 policy(),
                 at(21),
             ),
@@ -9273,6 +9552,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -9295,6 +9575,7 @@ mod tests {
                         at(21),
                     ),
                 },
+                presenter_session_binding(),
                 policy_value,
                 at(21),
             )
@@ -9326,6 +9607,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     approval(&f, operation, f.primary, f.secondary, at(10)),
+                    presenter_session_binding(),
                     DeviceRegistryPolicy {
                         max_assertion_window_secs: cap,
                     },
@@ -9347,13 +9629,21 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
         );
         assert_eq!(
-            aggregate.enroll_device(operation, f.secondary, &snap, long, policy(), at(10)),
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                long,
+                presenter_session_binding(),
+                policy(),
+                at(10)
+            ),
             Err(DeviceRegistryError::AssertionWindowTooLong)
         );
         // Độ dài tràn miền i64 (checked) là quá dài, không panic/wrap.
         let operation = DeviceOperationId::new();
         let extreme = EnrollmentEvidence::RecoveryKey(
-            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 f.secondary,
@@ -9361,10 +9651,19 @@ mod tests {
                 pending_binding(),
                 UnixSeconds::new(i64::MIN),
                 UnixSeconds::new(i64::MAX),
+                presenter_session_binding(),
             ),
         );
         assert_eq!(
-            aggregate.enroll_device(operation, f.secondary, &snap, extreme, policy(), at(10)),
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                extreme,
+                presenter_session_binding(),
+                policy(),
+                at(10)
+            ),
             Err(DeviceRegistryError::AssertionWindowTooLong)
         );
         // Quan sát trong tương lai / đã hết hiệu lực / trước mốc sự
@@ -9386,7 +9685,15 @@ mod tests {
                 ReauthenticationMethod::VaultPassword,
             );
             assert_eq!(
-                aggregate.enroll_device(operation, f.secondary, &snap, evidence, policy(), now),
+                aggregate.enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    evidence,
+                    presenter_session_binding(),
+                    policy(),
+                    now
+                ),
                 Err(DeviceRegistryError::AssertionOutsideValidityWindow)
             );
         }
@@ -9406,7 +9713,15 @@ mod tests {
         );
         begin_ok(&f, &mut aggregate, f.secondary, T0);
         aggregate
-            .enroll_device(operation, f.secondary, &snap, evidence, policy(), T0)
+            .enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                evidence,
+                presenter_session_binding(),
+                policy(),
+                T0,
+            )
             .unwrap();
         assert_eq!(aggregate.generation(), 3);
     }
@@ -9423,6 +9738,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -9470,6 +9786,7 @@ mod tests {
                 f.primary,
                 &snap,
                 revoke_grant(&f, operation, f.secondary, f.primary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -9524,7 +9841,7 @@ mod tests {
         let snap = snapshot(&f, &aggregate);
         let operation = DeviceOperationId::new();
         // Tài khoản khác.
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.other_account,
             AccountRestriction::None,
             SensitiveAction::RevokeDevice {
@@ -9537,39 +9854,80 @@ mod tests {
             at(30),
             at(330),
             at(30),
+            presenter_session_binding(),
         );
         assert_eq!(
-            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                grant,
+                presenter_session_binding(),
+                policy(),
+                at(30)
+            ),
             Err(DeviceRegistryError::GrantMismatch)
         );
         // Đích khác trong action.
         let grant = revoke_grant(&f, operation, f.primary, f.third, at(30));
         assert_eq!(
-            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                grant,
+                presenter_session_binding(),
+                policy(),
+                at(30)
+            ),
             Err(DeviceRegistryError::GrantMismatch)
         );
         // UUID thao tác khác.
         let grant = revoke_grant(&f, DeviceOperationId::new(), f.primary, f.secondary, at(30));
         assert_eq!(
-            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                grant,
+                presenter_session_binding(),
+                policy(),
+                at(30)
+            ),
             Err(DeviceRegistryError::GrantMismatch)
         );
         // Action khác (chuyển két trình cho thu hồi).
         let grant = transfer_grant(&f, operation, f.primary, f.secondary, at(30));
         assert_eq!(
-            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                grant,
+                presenter_session_binding(),
+                policy(),
+                at(30)
+            ),
             Err(DeviceRegistryError::GrantMismatch)
         );
         // Thiết bị trình lạ (ngữ cảnh cổng khai khống tin cậy,
         // aggregate kiểm sổ) và thiết bị trình đã thu hồi.
         let grant = revoke_grant(&f, operation, f.stranger, f.secondary, at(30));
         assert_eq!(
-            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                grant,
+                presenter_session_binding(),
+                policy(),
+                at(30)
+            ),
             Err(DeviceRegistryError::ActorNotTrusted)
         );
         // Cửa sổ grant đã hết / quan sát trước mốc sự kiện cuối / dài
         // hơn trần chính sách sổ.
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::RevokeDevice {
@@ -9582,12 +9940,21 @@ mod tests {
             at(30),
             at(60),
             at(30),
+            presenter_session_binding(),
         );
         assert_eq!(
-            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(60)),
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                grant,
+                presenter_session_binding(),
+                policy(),
+                at(60)
+            ),
             Err(DeviceRegistryError::GrantOutsideValidityWindow)
         );
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::RevokeDevice {
@@ -9600,12 +9967,21 @@ mod tests {
             at(10),
             at(310),
             at(30),
+            presenter_session_binding(),
         );
         assert_eq!(
-            aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+            aggregate.revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                grant,
+                presenter_session_binding(),
+                policy(),
+                at(30)
+            ),
             Err(DeviceRegistryError::GrantOutsideValidityWindow)
         );
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::RevokeDevice {
@@ -9618,6 +9994,7 @@ mod tests {
             at(30),
             at(131),
             at(30),
+            presenter_session_binding(),
         );
         assert_eq!(
             aggregate.revoke_device(
@@ -9625,6 +10002,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 grant,
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 100,
                 },
@@ -9638,7 +10016,7 @@ mod tests {
         );
         // Sinh trắc học là phương thức hợp lệ; nghĩa vụ grant thu hồi
         // từ cổng thật luôn rỗng.
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::RevokeDevice {
@@ -9651,18 +10029,35 @@ mod tests {
             at(30),
             at(330),
             at(30),
+            presenter_session_binding(),
         );
         assert!(grant.obligations().is_empty());
         assert!(!grant.is_pending_email_change_retry());
         aggregate
-            .revoke_device(operation, f.secondary, &snap, grant, policy(), at(30))
+            .revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                grant,
+                presenter_session_binding(),
+                policy(),
+                at(30),
+            )
             .unwrap();
         // Thiết bị trình đã thu hồi không thu hồi tiếp được.
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         let grant = revoke_grant(&f, operation, f.secondary, f.third, at(40));
         assert_eq!(
-            aggregate.revoke_device(operation, f.third, &snap, grant, policy(), at(40)),
+            aggregate.revoke_device(
+                operation,
+                f.third,
+                &snap,
+                grant,
+                presenter_session_binding(),
+                policy(),
+                at(40)
+            ),
             Err(DeviceRegistryError::ActorNotTrusted)
         );
     }
@@ -9703,6 +10098,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.stranger, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -9718,6 +10114,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -9741,6 +10138,27 @@ mod tests {
         vault_snapshot: VaultSnapshotId,
         method: ReauthenticationMethod,
         now: UnixSeconds,
+    ) -> InternalPromotionEvidence {
+        completion_evidence_with_method_in_session(
+            account,
+            source,
+            destination,
+            vault_snapshot,
+            method,
+            now,
+            presenter_session_binding(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn completion_evidence_with_method_in_session(
+        account: AccountId,
+        source: DeviceId,
+        destination: DeviceId,
+        vault_snapshot: VaultSnapshotId,
+        method: ReauthenticationMethod,
+        now: UnixSeconds,
+        session_binding: GrantSessionBinding,
     ) -> InternalPromotionEvidence {
         let transfer_id = VaultTransferId::new();
         let create_operation = VaultTransferOperationId::new();
@@ -9898,7 +10316,7 @@ mod tests {
             .effectuate_promotion(
                 VaultTransferOperationId::new(),
                 &system_snapshot,
-                presenter_session_binding(),
+                session_binding,
                 transfer_policy,
                 UnixSeconds::new(now.get() + 60),
             )
@@ -9947,7 +10365,344 @@ mod tests {
         now: UnixSeconds,
     ) -> PromotionEvidence {
         PromotionEvidence::BackupRestore {
-            assertion: VerifiedBackupRestorePromotionAssertion::from_server_verification(
+            assertion:
+                VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                    f.account,
+                    operation,
+                    destination,
+                    vault_snapshot,
+                    1,
+                    ReauthenticationMethod::RecoveryKey,
+                    backup_begin_op(),
+                    backup_complete_op(),
+                    [7; 32],
+                    1,
+                    false,
+                    true,
+                    now,
+                    UnixSeconds::new(now.get() + 300),
+                    presenter_session_binding(),
+                ),
+            receipt: receipt(
+                f,
+                operation,
+                PrimaryTransferPath::BackupRestore,
+                source,
+                destination,
+                vault_snapshot,
+                now,
+            ),
+        }
+    }
+
+    /// Khẳng định begin với bind phiên tường minh; `None` là
+    /// plain mint không bind thật (chỉ negative enforce phiên).
+    fn begin_assertion_session(
+        f: &Fx,
+        pending_id: PendingDeviceEnrollmentId,
+        candidate: DeviceId,
+        observed: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> VerifiedPendingDeviceRequestAssertion {
+        match session_binding {
+            Some(binding) => {
+                VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
+                    f.account,
+                    pending_id,
+                    candidate,
+                    pending_binding(),
+                    observed,
+                    UnixSeconds::new(observed.get() + 300),
+                    binding,
+                )
+            }
+            None => VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                f.account,
+                pending_id,
+                candidate,
+                pending_binding(),
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+            ),
+        }
+    }
+
+    /// Khẳng định hủy pending với bind phiên tường minh; `None`
+    /// là plain mint không bind thật (chỉ negative).
+    fn cancel_assertion_session(
+        f: &Fx,
+        pending_id: PendingDeviceEnrollmentId,
+        actor: DeviceId,
+        observed: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> VerifiedPendingDeviceCancellationAssertion {
+        match session_binding {
+            Some(binding) => {
+                VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
+                    f.account,
+                    pending_id,
+                    actor,
+                    observed,
+                    UnixSeconds::new(observed.get() + 300),
+                    binding,
+                )
+            }
+            None => VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                f.account,
+                pending_id,
+                actor,
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+            ),
+        }
+    }
+
+    /// Bằng chứng phê duyệt máy chính với bind phiên từng
+    /// component tường minh; `None` ở vế nào là plain mint không
+    /// bind thật ở vế đó (chỉ negative enforce phiên từng vế).
+    #[allow(clippy::too_many_arguments)]
+    fn approval_with_sessions(
+        f: &Fx,
+        operation: DeviceOperationId,
+        approver: DeviceId,
+        candidate: DeviceId,
+        observed: UnixSeconds,
+        assertion_binding: Option<GrantSessionBinding>,
+        grant_binding: Option<GrantSessionBinding>,
+    ) -> EnrollmentEvidence {
+        let assertion = match assertion_binding {
+            Some(binding) => {
+                VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
+                    f.account,
+                    operation,
+                    approver,
+                    candidate,
+                    pending_id_for(candidate),
+                    pending_binding(),
+                    observed,
+                    UnixSeconds::new(observed.get() + 300),
+                    binding,
+                )
+            }
+            None => VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
+                f.account,
+                operation,
+                approver,
+                candidate,
+                pending_id_for(candidate),
+                pending_binding(),
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+            ),
+        };
+        let grant = match grant_binding {
+            Some(binding) => mint_grant_in_session(
+                f.account,
+                AccountRestriction::None,
+                SensitiveAction::AddDevice {
+                    new_device: candidate,
+                },
+                operation,
+                ReauthenticationMethod::VaultPassword,
+                DeviceTrustState::TrustedPrimary,
+                Some(approver),
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+                observed,
+                binding,
+            ),
+            None => mint_grant(
+                f.account,
+                AccountRestriction::None,
+                SensitiveAction::AddDevice {
+                    new_device: candidate,
+                },
+                operation,
+                ReauthenticationMethod::VaultPassword,
+                DeviceTrustState::TrustedPrimary,
+                Some(approver),
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+                observed,
+            ),
+        };
+        EnrollmentEvidence::PrimaryDeviceApproval { assertion, grant }
+    }
+
+    /// Bằng chứng khóa khôi phục đăng ký với bind phiên tường
+    /// minh; `None` là plain mint không bind thật (chỉ negative).
+    fn recovery_enroll_session(
+        f: &Fx,
+        operation: DeviceOperationId,
+        candidate: DeviceId,
+        observed: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> EnrollmentEvidence {
+        EnrollmentEvidence::RecoveryKey(match session_binding {
+            Some(binding) => {
+                VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
+                    f.account,
+                    operation,
+                    candidate,
+                    pending_id_for(candidate),
+                    pending_binding(),
+                    observed,
+                    UnixSeconds::new(observed.get() + 300),
+                    binding,
+                )
+            }
+            None => VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                f.account,
+                operation,
+                candidate,
+                pending_id_for(candidate),
+                pending_binding(),
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+            ),
+        })
+    }
+
+    /// Grant thu hồi với bind phiên tường minh; `None` là grant
+    /// không bind thật qua plain mint (chỉ negative).
+    fn revoke_grant_session(
+        f: &Fx,
+        operation: DeviceOperationId,
+        actor: DeviceId,
+        target: DeviceId,
+        now: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> SensitiveActionGrant {
+        let trust = if actor == f.primary {
+            DeviceTrustState::TrustedPrimary
+        } else {
+            DeviceTrustState::TrustedSecondary
+        };
+        match session_binding {
+            Some(binding) => mint_grant_in_session(
+                f.account,
+                AccountRestriction::None,
+                SensitiveAction::RevokeDevice {
+                    target_device: target,
+                },
+                operation,
+                ReauthenticationMethod::VaultPassword,
+                trust,
+                Some(actor),
+                now,
+                UnixSeconds::new(now.get() + 300),
+                now,
+                binding,
+            ),
+            None => mint_grant(
+                f.account,
+                AccountRestriction::None,
+                SensitiveAction::RevokeDevice {
+                    target_device: target,
+                },
+                operation,
+                ReauthenticationMethod::VaultPassword,
+                trust,
+                Some(actor),
+                now,
+                UnixSeconds::new(now.get() + 300),
+                now,
+            ),
+        }
+    }
+
+    /// Biên nhận với bind phiên tường minh; `None` là plain mint
+    /// không bind thật (chỉ negative enforce phiên).
+    #[allow(clippy::too_many_arguments)]
+    fn receipt_session(
+        f: &Fx,
+        operation: DeviceOperationId,
+        path: PrimaryTransferPath,
+        source: DeviceId,
+        destination: DeviceId,
+        vault_snapshot: VaultSnapshotId,
+        observed: UnixSeconds,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> VerifiedVaultReceiptAssertion {
+        let backup = path == PrimaryTransferPath::BackupRestore;
+        match session_binding {
+            Some(binding) => VerifiedVaultReceiptAssertion::from_server_verification_with_session(
+                f.account,
+                operation,
+                path,
+                source,
+                destination,
+                vault_snapshot,
+                backup.then_some(1),
+                backup.then_some(ReauthenticationMethod::RecoveryKey),
+                backup.then_some(backup_begin_op()),
+                backup.then_some(backup_complete_op()),
+                backup.then_some([7; 32]),
+                backup.then_some(observed),
+                backup.then_some(1),
+                backup.then_some(false),
+                backup.then_some(true),
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+                binding,
+            ),
+            None => VerifiedVaultReceiptAssertion::from_server_verification(
+                f.account,
+                operation,
+                path,
+                source,
+                destination,
+                vault_snapshot,
+                backup.then_some(1),
+                backup.then_some(ReauthenticationMethod::RecoveryKey),
+                backup.then_some(backup_begin_op()),
+                backup.then_some(backup_complete_op()),
+                backup.then_some([7; 32]),
+                backup.then_some(observed),
+                backup.then_some(1),
+                backup.then_some(false),
+                backup.then_some(true),
+                observed,
+                UnixSeconds::new(observed.get() + 300),
+            ),
+        }
+    }
+
+    /// Bằng chứng promote khôi phục với bind phiên từng
+    /// component tường minh; `None` ở vế nào là plain mint không
+    /// bind thật ở vế đó (chỉ negative enforce phiên từng vế).
+    #[allow(clippy::too_many_arguments)]
+    fn backup_promote_with_sessions(
+        f: &Fx,
+        operation: DeviceOperationId,
+        source: DeviceId,
+        destination: DeviceId,
+        vault_snapshot: VaultSnapshotId,
+        now: UnixSeconds,
+        assertion_binding: Option<GrantSessionBinding>,
+        receipt_binding: Option<GrantSessionBinding>,
+    ) -> PromotionEvidence {
+        let assertion = match assertion_binding {
+            Some(binding) => {
+                VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                    f.account,
+                    operation,
+                    destination,
+                    vault_snapshot,
+                    1,
+                    ReauthenticationMethod::RecoveryKey,
+                    backup_begin_op(),
+                    backup_complete_op(),
+                    [7; 32],
+                    1,
+                    false,
+                    true,
+                    now,
+                    UnixSeconds::new(now.get() + 300),
+                    binding,
+                )
+            }
+            None => VerifiedBackupRestorePromotionAssertion::from_server_verification(
                 f.account,
                 operation,
                 destination,
@@ -9963,7 +10718,10 @@ mod tests {
                 now,
                 UnixSeconds::new(now.get() + 300),
             ),
-            receipt: receipt(
+        };
+        PromotionEvidence::BackupRestore {
+            assertion,
+            receipt: receipt_session(
                 f,
                 operation,
                 PrimaryTransferPath::BackupRestore,
@@ -9971,8 +10729,784 @@ mod tests {
                 destination,
                 vault_snapshot,
                 now,
+                receipt_binding,
             ),
         }
+    }
+
+    /// Enforce phiên begin/hủy: khẳng định bind phiên khác,
+    /// không bind thật, hoặc kỳ vọng phiên khác đều
+    /// `AssertionMismatch` trước mọi ack/mutate; định danh
+    /// pending không cháy, trình lại đúng phiên cùng định danh
+    /// qua, exact-retry sai phiên không ack.
+    #[test]
+    fn session_enforce_begin_cancel_other_unbound_no_mutate_then_correct() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let pending_id = pending_id_for(f.secondary);
+        let generation = aggregate.generation();
+        for (binding, expected) in [
+            (Some(other_session_binding()), presenter_session_binding()),
+            (None, presenter_session_binding()),
+            (Some(presenter_session_binding()), other_session_binding()),
+        ] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.begin_pending_device(
+                    &snap,
+                    begin_assertion_session(&f, pending_id, f.secondary, at(10), binding),
+                    expected,
+                    policy(),
+                    at(10),
+                ),
+                Err(DeviceRegistryError::AssertionMismatch)
+            );
+            assert_eq!(aggregate.generation(), generation);
+            assert!(aggregate.pending_device().is_none());
+            assert!(aggregate.last_operation().is_none());
+        }
+        // Cùng pending_id đúng phiên vẫn qua: định danh không cháy.
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .begin_pending_device(
+                    &snap,
+                    begin_assertion_session(
+                        &f,
+                        pending_id,
+                        f.secondary,
+                        at(10),
+                        Some(presenter_session_binding()),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(10),
+                )
+                .unwrap(),
+            PendingDeviceOutcome::PendingCreated { .. }
+        ));
+        let generation = aggregate.generation();
+        // Exact-retry begin sai phiên/không bind không ack
+        // `AlreadyPending`, slot/generation nguyên vẹn.
+        for (binding, expected) in [
+            (Some(other_session_binding()), presenter_session_binding()),
+            (None, presenter_session_binding()),
+            (Some(presenter_session_binding()), other_session_binding()),
+        ] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.begin_pending_device(
+                    &snap,
+                    begin_assertion_session(&f, pending_id, f.secondary, at(11), binding),
+                    expected,
+                    policy(),
+                    at(11),
+                ),
+                Err(DeviceRegistryError::AssertionMismatch)
+            );
+            assert_eq!(aggregate.generation(), generation);
+            assert_eq!(
+                aggregate.pending_device().unwrap().status,
+                PendingDeviceStatus::Pending
+            );
+        }
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate
+                .begin_pending_device(
+                    &snap,
+                    begin_assertion_session(
+                        &f,
+                        pending_id,
+                        f.secondary,
+                        at(11),
+                        Some(presenter_session_binding()),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(11),
+                )
+                .unwrap(),
+            PendingDeviceOutcome::AlreadyPending
+        );
+        // Hủy sai phiên/không bind/kỳ vọng khác: không mutate.
+        for (binding, expected) in [
+            (Some(other_session_binding()), presenter_session_binding()),
+            (None, presenter_session_binding()),
+            (Some(presenter_session_binding()), other_session_binding()),
+        ] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.cancel_pending_device(
+                    &snap,
+                    cancel_assertion_session(&f, pending_id, f.primary, at(20), binding),
+                    expected,
+                    policy(),
+                    at(20),
+                ),
+                Err(DeviceRegistryError::AssertionMismatch)
+            );
+            assert_eq!(aggregate.generation(), generation);
+            assert_eq!(
+                aggregate.pending_device().unwrap().status,
+                PendingDeviceStatus::Pending
+            );
+        }
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .cancel_pending_device(
+                    &snap,
+                    cancel_assertion_session(
+                        &f,
+                        pending_id,
+                        f.primary,
+                        at(20),
+                        Some(presenter_session_binding()),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(20),
+                )
+                .unwrap(),
+            PendingDeviceOutcome::PendingCancelled { .. }
+        ));
+        let generation = aggregate.generation();
+        // Exact-retry hủy sai phiên/không bind không ack
+        // `AlreadyApplied`; đúng phiên vẫn ack.
+        for binding in [Some(other_session_binding()), None] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.cancel_pending_device(
+                    &snap,
+                    cancel_assertion_session(&f, pending_id, f.primary, at(21), binding),
+                    presenter_session_binding(),
+                    policy(),
+                    at(21),
+                ),
+                Err(DeviceRegistryError::AssertionMismatch)
+            );
+            assert_eq!(aggregate.generation(), generation);
+        }
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate
+                .cancel_pending_device(
+                    &snap,
+                    cancel_assertion_session(
+                        &f,
+                        pending_id,
+                        f.primary,
+                        at(21),
+                        Some(presenter_session_binding()),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(21),
+                )
+                .unwrap(),
+            PendingDeviceOutcome::AlreadyApplied
+        );
+    }
+
+    /// Enforce phiên đăng ký phê duyệt: sai từng vế khẳng định/
+    /// grant (phiên khác hoặc không bind thật) đều fail đúng lỗi
+    /// component, không mutate/tiêu hao pending/định danh; đúng
+    /// phiên cùng operation qua, exact-retry sai vế nào cũng
+    /// không ack.
+    #[test]
+    fn session_enforce_enroll_approval_pair_each_component_other_unbound() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        begin_ok(&f, &mut aggregate, f.secondary, at(10));
+        let operation = DeviceOperationId::new();
+        let generation = aggregate.generation();
+        let cases: [(
+            Option<GrantSessionBinding>,
+            Option<GrantSessionBinding>,
+            GrantSessionBinding,
+            DeviceRegistryError,
+        ); 5] = [
+            (
+                Some(other_session_binding()),
+                Some(presenter_session_binding()),
+                presenter_session_binding(),
+                DeviceRegistryError::AssertionMismatch,
+            ),
+            (
+                None,
+                Some(presenter_session_binding()),
+                presenter_session_binding(),
+                DeviceRegistryError::AssertionMismatch,
+            ),
+            (
+                Some(presenter_session_binding()),
+                Some(other_session_binding()),
+                presenter_session_binding(),
+                DeviceRegistryError::GrantMismatch,
+            ),
+            (
+                Some(presenter_session_binding()),
+                None,
+                presenter_session_binding(),
+                DeviceRegistryError::GrantMismatch,
+            ),
+            (
+                Some(presenter_session_binding()),
+                Some(presenter_session_binding()),
+                other_session_binding(),
+                DeviceRegistryError::AssertionMismatch,
+            ),
+        ];
+        for (assertion_binding, grant_binding, expected, error) in cases {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    approval_with_sessions(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        at(11),
+                        assertion_binding,
+                        grant_binding,
+                    ),
+                    expected,
+                    policy(),
+                    at(11),
+                ),
+                Err(error)
+            );
+            assert_eq!(aggregate.generation(), generation);
+            assert!(aggregate.device(f.secondary).is_none());
+            assert_eq!(
+                aggregate.pending_device().unwrap().status,
+                PendingDeviceStatus::Pending
+            );
+            assert!(aggregate.last_operation().is_none());
+        }
+        // Cùng operation đúng phiên cả hai vế vẫn qua.
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    approval_with_sessions(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        at(12),
+                        Some(presenter_session_binding()),
+                        Some(presenter_session_binding()),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(12),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::Enrolled { .. }
+        ));
+        let generation = aggregate.generation();
+        // Exact-retry sai từng vế không ack `AlreadyApplied`.
+        for (assertion_binding, grant_binding, error) in [
+            (
+                Some(other_session_binding()),
+                Some(presenter_session_binding()),
+                DeviceRegistryError::AssertionMismatch,
+            ),
+            (
+                None,
+                Some(presenter_session_binding()),
+                DeviceRegistryError::AssertionMismatch,
+            ),
+            (
+                Some(presenter_session_binding()),
+                Some(other_session_binding()),
+                DeviceRegistryError::GrantMismatch,
+            ),
+            (
+                Some(presenter_session_binding()),
+                None,
+                DeviceRegistryError::GrantMismatch,
+            ),
+        ] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    approval_with_sessions(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        at(13),
+                        assertion_binding,
+                        grant_binding,
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(13),
+                ),
+                Err(error)
+            );
+            assert_eq!(aggregate.generation(), generation);
+        }
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate
+                .enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    approval_with_sessions(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        at(13),
+                        Some(presenter_session_binding()),
+                        Some(presenter_session_binding()),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(13),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::AlreadyApplied
+        );
+    }
+
+    /// Enforce phiên đăng ký khóa khôi phục: phiên khác/không
+    /// bind/kỳ vọng khác đều `AssertionMismatch` không mutate,
+    /// đúng phiên cùng operation qua, exact-retry sai phiên
+    /// không ack.
+    #[test]
+    fn session_enforce_enroll_recovery_other_unbound_then_correct() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        begin_ok(&f, &mut aggregate, f.secondary, at(10));
+        let operation = DeviceOperationId::new();
+        let generation = aggregate.generation();
+        for (binding, expected) in [
+            (Some(other_session_binding()), presenter_session_binding()),
+            (None, presenter_session_binding()),
+            (Some(presenter_session_binding()), other_session_binding()),
+        ] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    recovery_enroll_session(&f, operation, f.secondary, at(11), binding),
+                    expected,
+                    policy(),
+                    at(11),
+                ),
+                Err(DeviceRegistryError::AssertionMismatch)
+            );
+            assert_eq!(aggregate.generation(), generation);
+            assert!(aggregate.device(f.secondary).is_none());
+            assert_eq!(
+                aggregate.pending_device().unwrap().status,
+                PendingDeviceStatus::Pending
+            );
+        }
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    recovery_enroll_session(
+                        &f,
+                        operation,
+                        f.secondary,
+                        at(12),
+                        Some(presenter_session_binding()),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(12),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::Enrolled { .. }
+        ));
+        let generation = aggregate.generation();
+        for binding in [Some(other_session_binding()), None] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    recovery_enroll_session(&f, operation, f.secondary, at(13), binding),
+                    presenter_session_binding(),
+                    policy(),
+                    at(13),
+                ),
+                Err(DeviceRegistryError::AssertionMismatch)
+            );
+            assert_eq!(aggregate.generation(), generation);
+        }
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate
+                .enroll_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    recovery_enroll_session(
+                        &f,
+                        operation,
+                        f.secondary,
+                        at(13),
+                        Some(presenter_session_binding()),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(13),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::AlreadyApplied
+        );
+    }
+
+    /// Enforce phiên thu hồi: grant phiên khác/không bind/kỳ
+    /// vọng khác đều `GrantMismatch` không mutate, đúng phiên
+    /// cùng operation qua, exact-retry sai phiên không ack.
+    #[test]
+    fn session_enforce_revoke_other_unbound_then_correct() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let generation = aggregate.generation();
+        for (binding, expected) in [
+            (Some(other_session_binding()), presenter_session_binding()),
+            (None, presenter_session_binding()),
+            (Some(presenter_session_binding()), other_session_binding()),
+        ] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.revoke_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    revoke_grant_session(&f, operation, f.primary, f.secondary, at(20), binding),
+                    expected,
+                    policy(),
+                    at(20),
+                ),
+                Err(DeviceRegistryError::GrantMismatch)
+            );
+            assert_eq!(aggregate.generation(), generation);
+            assert_eq!(
+                aggregate.device(f.secondary).unwrap().status,
+                DeviceStatus::Active
+            );
+        }
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .revoke_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    revoke_grant_session(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        at(21),
+                        Some(presenter_session_binding()),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(21),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::Revoked { .. }
+        ));
+        let generation = aggregate.generation();
+        for binding in [Some(other_session_binding()), None] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.revoke_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    revoke_grant_session(&f, operation, f.primary, f.secondary, at(22), binding),
+                    presenter_session_binding(),
+                    policy(),
+                    at(22),
+                ),
+                Err(DeviceRegistryError::GrantMismatch)
+            );
+            assert_eq!(aggregate.generation(), generation);
+        }
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate
+                .revoke_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    revoke_grant_session(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        at(22),
+                        Some(presenter_session_binding()),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(22),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::AlreadyApplied
+        );
+    }
+
+    /// Enforce phiên promote khôi phục: sai từng vế khẳng định/
+    /// biên nhận (phiên khác hoặc không bind thật) đều fail đúng
+    /// lỗi component, không mutate/đốt operation; đúng phiên
+    /// cùng operation qua, exact-retry biên nhận sai phiên
+    /// không ack.
+    #[test]
+    fn session_enforce_promote_backup_pair_each_component_other_unbound() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        revoke_ok(&f, &mut aggregate, f.secondary, f.primary, at(20));
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let generation = aggregate.generation();
+        let cases: [(
+            Option<GrantSessionBinding>,
+            Option<GrantSessionBinding>,
+            GrantSessionBinding,
+            DeviceRegistryError,
+        ); 5] = [
+            (
+                Some(other_session_binding()),
+                Some(presenter_session_binding()),
+                presenter_session_binding(),
+                DeviceRegistryError::AssertionMismatch,
+            ),
+            (
+                None,
+                Some(presenter_session_binding()),
+                presenter_session_binding(),
+                DeviceRegistryError::AssertionMismatch,
+            ),
+            (
+                Some(presenter_session_binding()),
+                Some(other_session_binding()),
+                presenter_session_binding(),
+                DeviceRegistryError::ReceiptMismatch,
+            ),
+            (
+                Some(presenter_session_binding()),
+                None,
+                presenter_session_binding(),
+                DeviceRegistryError::ReceiptMismatch,
+            ),
+            (
+                Some(presenter_session_binding()),
+                Some(presenter_session_binding()),
+                other_session_binding(),
+                DeviceRegistryError::AssertionMismatch,
+            ),
+        ];
+        for (assertion_binding, receipt_binding, expected, error) in cases {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    backup_promote_with_sessions(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        at(30),
+                        assertion_binding,
+                        receipt_binding,
+                    ),
+                    expected,
+                    policy(),
+                    at(30),
+                ),
+                Err(error)
+            );
+            assert_eq!(aggregate.generation(), generation);
+            assert_eq!(aggregate.primary_device_id(), f.primary);
+        }
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    backup_promote_with_sessions(
+                        &f,
+                        operation,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        at(31),
+                        Some(presenter_session_binding()),
+                        Some(presenter_session_binding()),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(31),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::Promoted { .. }
+        ));
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
+        let generation = aggregate.generation();
+        // Exact-retry biên nhận sai phiên/không bind/kỳ vọng khác
+        // (cùng mốc at(31) để trục restore_completed_at khớp
+        // fingerprint lần promote)
+        // không ack `AlreadyApplied`; đúng phiên vẫn ack.
+        for (binding, expected) in [
+            (Some(other_session_binding()), presenter_session_binding()),
+            (None, presenter_session_binding()),
+            (Some(presenter_session_binding()), other_session_binding()),
+        ] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::ExactRetry {
+                        receipt: receipt_session(
+                            &f,
+                            operation,
+                            PrimaryTransferPath::BackupRestore,
+                            f.primary,
+                            f.secondary,
+                            vault_snapshot,
+                            at(31),
+                            binding,
+                        ),
+                    },
+                    expected,
+                    policy(),
+                    at(31),
+                ),
+                Err(DeviceRegistryError::ReceiptMismatch)
+            );
+            assert_eq!(aggregate.generation(), generation);
+            assert_eq!(aggregate.primary_device_id(), f.secondary);
+        }
+        let snap = snapshot(&f, &aggregate);
+        assert_eq!(
+            aggregate
+                .promote_primary(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    PromotionEvidence::ExactRetry {
+                        receipt: receipt_session(
+                            &f,
+                            operation,
+                            PrimaryTransferPath::BackupRestore,
+                            f.primary,
+                            f.secondary,
+                            vault_snapshot,
+                            at(31),
+                            Some(presenter_session_binding()),
+                        ),
+                    },
+                    presenter_session_binding(),
+                    policy(),
+                    at(31),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::AlreadyApplied
+        );
+    }
+
+    /// Enforce phiên token chuyển trực tiếp ở promote nội bộ:
+    /// token bind phiên khác kỳ vọng (hoặc kỳ vọng khác phiên
+    /// token) bị `ReceiptMismatch` không mutate/đốt operation;
+    /// token đúng phiên cùng operation qua. Token không có
+    /// trạng thái không-bind (binding non-`Option` lúc mint).
+    #[test]
+    fn session_enforce_promote_token_other_session_rejected_then_correct() {
+        let f = fx();
+        let mut aggregate = with_secondary(&f);
+        let operation = DeviceOperationId::new();
+        let vault_snapshot = VaultSnapshotId::new();
+        let generation = aggregate.generation();
+        for (token_binding, expected) in [
+            (other_session_binding(), presenter_session_binding()),
+            (presenter_session_binding(), other_session_binding()),
+        ] {
+            let snap = snapshot(&f, &aggregate);
+            assert_eq!(
+                aggregate.promote_primary_internal(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    completion_evidence_with_method_in_session(
+                        f.account,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        ReauthenticationMethod::VaultPassword,
+                        at(20),
+                        token_binding,
+                    ),
+                    expected,
+                    policy(),
+                    at(20),
+                ),
+                Err(DeviceRegistryError::ReceiptMismatch)
+            );
+            assert_eq!(aggregate.generation(), generation);
+            assert_eq!(aggregate.primary_device_id(), f.primary);
+        }
+        let snap = snapshot(&f, &aggregate);
+        assert!(matches!(
+            aggregate
+                .promote_primary_internal(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    completion_evidence_with_method_in_session(
+                        f.account,
+                        f.primary,
+                        f.secondary,
+                        vault_snapshot,
+                        ReauthenticationMethod::VaultPassword,
+                        at(21),
+                        presenter_session_binding(),
+                    ),
+                    presenter_session_binding(),
+                    policy(),
+                    at(21),
+                )
+                .unwrap(),
+            DeviceRegistryOutcome::Promoted { .. }
+        ));
+        assert_eq!(aggregate.primary_device_id(), f.secondary);
     }
 
     #[test]
@@ -9988,6 +11522,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -10049,6 +11584,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -10097,6 +11633,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(20),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -10123,6 +11660,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -10167,6 +11705,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 direct_promote(&f, operation, f.stranger, VaultSnapshotId::new(), at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -10180,6 +11719,7 @@ mod tests {
                 f.third,
                 &snap,
                 direct_promote(&f, operation, f.third, VaultSnapshotId::new(), at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -10202,6 +11742,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(40),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -10231,6 +11772,7 @@ mod tests {
                     vault_snapshot,
                     at(30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -10243,6 +11785,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 completion_evidence(f.account, f.primary, f.third, vault_snapshot, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -10255,6 +11798,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 completion_evidence(f.account, f.third, f.secondary, vault_snapshot, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -10270,6 +11814,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -10281,6 +11826,7 @@ mod tests {
                 f.third,
                 &snap,
                 completion_evidence(f.account, f.primary, f.third, vault_snapshot, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -10312,6 +11858,7 @@ mod tests {
                     ReauthenticationMethod::BiometricCurrentSet,
                     at(20),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -10361,7 +11908,7 @@ mod tests {
         };
         // Khóa khôi phục tài khoản/thao tác/đích khác.
         for recovery in [
-            VerifiedBackupRestorePromotionAssertion::from_server_verification(
+            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
                 f.other_account,
                 operation,
                 f.secondary,
@@ -10376,8 +11923,9 @@ mod tests {
                 true,
                 at(40),
                 at(340),
+                presenter_session_binding(),
             ),
-            VerifiedBackupRestorePromotionAssertion::from_server_verification(
+            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
                 f.account,
                 DeviceOperationId::new(),
                 f.secondary,
@@ -10392,8 +11940,9 @@ mod tests {
                 true,
                 at(40),
                 at(340),
+                presenter_session_binding(),
             ),
-            VerifiedBackupRestorePromotionAssertion::from_server_verification(
+            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 f.third,
@@ -10408,6 +11957,7 @@ mod tests {
                 true,
                 at(40),
                 at(340),
+                presenter_session_binding(),
             ),
         ] {
             assert_eq!(
@@ -10419,6 +11969,7 @@ mod tests {
                         assertion: recovery,
                         receipt: good_receipt(operation),
                     },
+                    presenter_session_binding(),
                     policy(),
                     at(40),
                 ),
@@ -10428,7 +11979,7 @@ mod tests {
         // Biên nhận đường trực tiếp trong bằng chứng sao lưu; nguồn
         // không phải con trỏ máy chính.
         let recovery = || {
-            VerifiedBackupRestorePromotionAssertion::from_server_verification(
+            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 f.secondary,
@@ -10443,6 +11994,7 @@ mod tests {
                 true,
                 at(40),
                 at(340),
+                presenter_session_binding(),
             )
         };
         assert_eq!(
@@ -10462,6 +12014,7 @@ mod tests {
                         at(40),
                     ),
                 },
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -10484,6 +12037,7 @@ mod tests {
                         at(40),
                     ),
                 },
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -10510,6 +12064,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20 + CAP * 10),
             )
@@ -10532,7 +12087,7 @@ mod tests {
         let mut aggregate = with_secondary(&f);
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::RevokeDevice {
@@ -10545,6 +12100,7 @@ mod tests {
             at(20),
             at(320),
             at(20),
+            presenter_session_binding(),
         );
         let outcome = aggregate
             .revoke_device(
@@ -10552,6 +12108,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 grant,
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 300,
                 },
@@ -10579,12 +12136,13 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
             .unwrap();
         let snap = snapshot(&f, &aggregate);
-        let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
             f.account,
             operation,
             PrimaryTransferPath::DirectTransfer,
@@ -10602,6 +12160,7 @@ mod tests {
             None,
             at(20),
             at(20 + CAP),
+            presenter_session_binding(),
         );
         let outcome = aggregate
             .promote_primary(
@@ -10609,6 +12168,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 PromotionEvidence::ExactRetry { receipt },
+                presenter_session_binding(),
                 policy(),
                 at(20 + CAP - 1),
             )
@@ -10624,23 +12184,25 @@ mod tests {
         let operation = DeviceOperationId::new();
         let vault_snapshot = VaultSnapshotId::new();
         let snap = snapshot(&f, &aggregate);
-        let recovery = VerifiedBackupRestorePromotionAssertion::from_server_verification(
-            f.account,
-            operation,
-            f.secondary,
-            vault_snapshot,
-            1,
-            ReauthenticationMethod::RecoveryKey,
-            backup_begin_op(),
-            backup_complete_op(),
-            [7; 32],
-            1,
-            false,
-            true,
-            at(30),
-            at(30 + CAP),
-        );
-        let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+        let recovery =
+            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                f.account,
+                operation,
+                f.secondary,
+                vault_snapshot,
+                1,
+                ReauthenticationMethod::RecoveryKey,
+                backup_begin_op(),
+                backup_complete_op(),
+                [7; 32],
+                1,
+                false,
+                true,
+                at(30),
+                at(30 + CAP),
+                presenter_session_binding(),
+            );
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
             f.account,
             operation,
             PrimaryTransferPath::BackupRestore,
@@ -10658,6 +12220,7 @@ mod tests {
             Some(true),
             at(30 + CAP - 300),
             at(30 + CAP),
+            presenter_session_binding(),
         );
         let outcome = aggregate
             .promote_primary(
@@ -10668,6 +12231,7 @@ mod tests {
                     assertion: recovery,
                     receipt,
                 },
+                presenter_session_binding(),
                 policy(),
                 at(30 + CAP - 1),
             )
@@ -10687,7 +12251,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let vault_snapshot = VaultSnapshotId::new();
         let recovery = || {
-            VerifiedBackupRestorePromotionAssertion::from_server_verification(
+            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 f.secondary,
@@ -10702,11 +12266,12 @@ mod tests {
                 true,
                 at(40),
                 at(340),
+                presenter_session_binding(),
             )
         };
         // Biên nhận sao lưu lệch tài khoản / thao tác / đích.
         for bad in [
-            VerifiedVaultReceiptAssertion::from_server_verification(
+            VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                 f.other_account,
                 operation,
                 PrimaryTransferPath::BackupRestore,
@@ -10724,6 +12289,7 @@ mod tests {
                 Some(true),
                 at(40),
                 at(340),
+                presenter_session_binding(),
             ),
             receipt(
                 &f,
@@ -10753,6 +12319,7 @@ mod tests {
                         assertion: recovery(),
                         receipt: bad,
                     },
+                    presenter_session_binding(),
                     policy(),
                     at(40),
                 ),
@@ -10761,7 +12328,7 @@ mod tests {
         }
         // Cửa sổ biên nhận sao lưu quá dài / quan sát trước mốc sự
         // kiện cuối (thu hồi máy chính at(30)).
-        let bad = VerifiedVaultReceiptAssertion::from_server_verification(
+        let bad = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
             f.account,
             operation,
             PrimaryTransferPath::BackupRestore,
@@ -10779,6 +12346,7 @@ mod tests {
             Some(true),
             at(40),
             at(40 + CAP + 1),
+            presenter_session_binding(),
         );
         assert_eq!(
             aggregate.promote_primary(
@@ -10789,12 +12357,13 @@ mod tests {
                     assertion: recovery(),
                     receipt: bad,
                 },
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
             Err(DeviceRegistryError::AssertionWindowTooLong)
         );
-        let bad = VerifiedVaultReceiptAssertion::from_server_verification(
+        let bad = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
             f.account,
             operation,
             PrimaryTransferPath::BackupRestore,
@@ -10812,6 +12381,7 @@ mod tests {
             Some(true),
             at(25),
             at(325),
+            presenter_session_binding(),
         );
         assert_eq!(
             aggregate.promote_primary(
@@ -10822,6 +12392,7 @@ mod tests {
                     assertion: recovery(),
                     receipt: bad,
                 },
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -10844,6 +12415,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -10852,7 +12424,7 @@ mod tests {
         // Biên nhận ExactRetry đúng mọi trục fingerprint nhưng lệch
         // tài khoản / lệch thao tác gắn trong biên nhận.
         for bad in [
-            VerifiedVaultReceiptAssertion::from_server_verification(
+            VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                 f.other_account,
                 operation,
                 PrimaryTransferPath::DirectTransfer,
@@ -10870,6 +12442,7 @@ mod tests {
                 None,
                 at(30),
                 at(330),
+                presenter_session_binding(),
             ),
             receipt(
                 &f,
@@ -10887,6 +12460,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     PromotionEvidence::ExactRetry { receipt: bad },
+                    presenter_session_binding(),
                     policy(),
                     at(30),
                 ),
@@ -10911,6 +12485,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -10930,7 +12505,15 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
         );
         assert_eq!(
-            aggregate.enroll_device(operation, f.secondary, &snap, stale, policy(), at(20)),
+            aggregate.enroll_device(
+                operation,
+                f.secondary,
+                &snap,
+                stale,
+                presenter_session_binding(),
+                policy(),
+                at(20)
+            ),
             Err(DeviceRegistryError::AssertionOutsideValidityWindow)
         );
         // Ảnh chụp lệch chặn cả thử lại.
@@ -10944,6 +12527,7 @@ mod tests {
                 f.secondary,
                 &bad_snap,
                 approval(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -10959,6 +12543,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, revoke_operation, f.primary, f.secondary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -10985,6 +12570,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 recovery_enroll(&f, operation, f.secondary, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             )
@@ -10997,6 +12583,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 recovery_enroll(&f, operation, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11024,6 +12611,7 @@ mod tests {
                     ReauthenticationMethod::BiometricCurrentSet,
                     at(20),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -11044,6 +12632,7 @@ mod tests {
                     ReauthenticationMethod::BiometricCurrentSet,
                     at(30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -11072,6 +12661,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -11095,6 +12685,7 @@ mod tests {
                         at(30),
                     ),
                 },
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -11110,6 +12701,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -11132,13 +12724,14 @@ mod tests {
                     vault_snapshot,
                     at(30)
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
             Err(DeviceRegistryError::OperationConflict)
         );
         // Biên nhận thử lại cũ (quan sát trước mốc ghi) bị chặn.
-        let stale = VerifiedVaultReceiptAssertion::from_server_verification(
+        let stale = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
             f.account,
             operation,
             PrimaryTransferPath::DirectTransfer,
@@ -11156,6 +12749,7 @@ mod tests {
             None,
             at(15),
             at(315),
+            presenter_session_binding(),
         );
         assert_eq!(
             aggregate.promote_primary(
@@ -11163,6 +12757,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 PromotionEvidence::ExactRetry { receipt: stale },
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -11189,6 +12784,7 @@ mod tests {
                     vault_snapshot,
                     at(30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -11200,7 +12796,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 PromotionEvidence::ExactRetry {
-                    receipt: VerifiedVaultReceiptAssertion::from_server_verification(
+                    receipt: VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                         f.account,
                         operation,
                         PrimaryTransferPath::BackupRestore,
@@ -11218,8 +12814,10 @@ mod tests {
                         Some(true),
                         at(40),
                         at(340),
+                        presenter_session_binding(),
                     ),
                 },
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -11240,6 +12838,7 @@ mod tests {
                     vault_snapshot,
                     at(30)
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -11270,6 +12869,7 @@ mod tests {
                         at(20),
                     ),
                 },
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11333,6 +12933,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     approval(&f, operation, f.primary, f.secondary, at(20)),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -11352,7 +12953,7 @@ mod tests {
             // cho thu hồi); các cổng còn lại trình grant mint trước
             // khi trạng thái đổi, aggregate kiểm lại ảnh chụp.
             let grant = if restriction == pending {
-                mint_grant(
+                mint_grant_in_session(
                     f.account,
                     pending,
                     SensitiveAction::RevokeDevice {
@@ -11365,12 +12966,21 @@ mod tests {
                     at(30),
                     at(330),
                     at(30),
+                    presenter_session_binding(),
                 )
             } else {
                 revoke_grant(&f, operation, f.primary, f.secondary, at(30))
             };
             assert_eq!(
-                aggregate.revoke_device(operation, f.secondary, &snap, grant, policy(), at(30)),
+                aggregate.revoke_device(
+                    operation,
+                    f.secondary,
+                    &snap,
+                    grant,
+                    presenter_session_binding(),
+                    policy(),
+                    at(30)
+                ),
                 expected.map_or(Ok(DeviceRegistryOutcome::AlreadyApplied), Err)
             );
         }
@@ -11390,6 +13000,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -11412,6 +13023,7 @@ mod tests {
                             at(30),
                         ),
                     },
+                    presenter_session_binding(),
                     policy(),
                     at(30),
                 ),
@@ -11437,6 +13049,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, enroll_operation, f.primary, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11448,6 +13061,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 recovery_enroll(&f, enroll_operation, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11459,6 +13073,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, enroll_operation, f.secondary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11471,6 +13086,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, enroll_operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11488,6 +13104,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(20),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11504,6 +13121,7 @@ mod tests {
                 f.third,
                 &snap,
                 revoke_grant(&f, revoke_operation, f.primary, f.third, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -11515,12 +13133,13 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, revoke_operation, f.third, f.secondary, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
             Err(DeviceRegistryError::OperationConflict)
         );
-        let biometric = mint_grant(
+        let biometric = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::RevokeDevice {
@@ -11533,6 +13152,7 @@ mod tests {
             at(40),
             at(340),
             at(40),
+            presenter_session_binding(),
         );
         assert_eq!(
             aggregate.revoke_device(
@@ -11540,6 +13160,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 biometric,
+                presenter_session_binding(),
                 policy(),
                 at(40)
             ),
@@ -11560,6 +13181,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -11607,6 +13229,7 @@ mod tests {
                             at(40),
                         ),
                     },
+                    presenter_session_binding(),
                     policy(),
                     at(40),
                 ),
@@ -11629,6 +13252,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -11643,6 +13267,7 @@ mod tests {
                 f.primary,
                 &snap,
                 completion_evidence(f.account, f.primary, f.secondary, vault_snapshot, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -11676,6 +13301,7 @@ mod tests {
                     f.third,
                     &bad_snap,
                     approval(&f, operation, f.primary, f.third, at(20)),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -11688,6 +13314,7 @@ mod tests {
                     f.secondary,
                     &bad_snap,
                     revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -11700,6 +13327,7 @@ mod tests {
                     f.secondary,
                     &bad_snap,
                     direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -11740,6 +13368,7 @@ mod tests {
                     f.third,
                     &snap,
                     approval(&f, operation, f.primary, f.third, at(20)),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -11752,6 +13381,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -11764,6 +13394,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -11792,6 +13423,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.primary, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11804,6 +13436,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, operation, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11818,6 +13451,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11825,7 +13459,7 @@ mod tests {
         );
         // Thu hồi vẫn được; grant mint với hạn chế chờ thật qua cổng.
         let operation = DeviceOperationId::new();
-        let grant = mint_grant(
+        let grant = mint_grant_in_session(
             f.account,
             pending,
             SensitiveAction::RevokeDevice {
@@ -11838,9 +13472,18 @@ mod tests {
             at(20),
             at(320),
             at(20),
+            presenter_session_binding(),
         );
         aggregate
-            .revoke_device(operation, f.secondary, &snap, grant, policy(), at(20))
+            .revoke_device(
+                operation,
+                f.secondary,
+                &snap,
+                grant,
+                presenter_session_binding(),
+                policy(),
+                at(20),
+            )
             .unwrap();
         assert_eq!(
             aggregate.trust_state(Some(f.secondary)),
@@ -11874,6 +13517,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -11897,6 +13541,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(30)),
+                    presenter_session_binding(),
                     policy(),
                     at(30),
                 ),
@@ -11939,6 +13584,7 @@ mod tests {
                         VaultSnapshotId::new(),
                         at(30),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(30),
                 ),
@@ -11958,6 +13604,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.primary, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11970,6 +13617,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, operation, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -11990,6 +13638,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.primary, f.third, at(5)),
+                presenter_session_binding(),
                 policy(),
                 at(5),
             ),
@@ -12002,6 +13651,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(9),
             ),
@@ -12014,6 +13664,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(9),
             ),
@@ -12035,6 +13686,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.primary, f.third, at(5)),
+                presenter_session_binding(),
                 policy(),
                 at(5),
             ),
@@ -12051,6 +13703,7 @@ mod tests {
                 f.third,
                 &bad_snap,
                 approval(&f, operation, f.primary, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -12064,6 +13717,7 @@ mod tests {
                 f.third,
                 &bad_snap,
                 approval(&f, fresh, f.primary, f.third, at(20)),
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 0,
                 },
@@ -12078,6 +13732,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, DeviceOperationId::new(), f.primary, f.third, at(20)),
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 0,
                 },
@@ -12098,7 +13753,15 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
         );
         assert_eq!(
-            aggregate.enroll_device(fresh, f.third, &snap, stale_wrong_account, policy(), at(20)),
+            aggregate.enroll_device(
+                fresh,
+                f.third,
+                &snap,
+                stale_wrong_account,
+                presenter_session_binding(),
+                policy(),
+                at(20)
+            ),
             Err(DeviceRegistryError::AssertionMismatch)
         );
     }
@@ -12123,7 +13786,15 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
         );
         assert_eq!(
-            aggregate.enroll_device(operation, f.third, &snap, stale, policy(), at(20)),
+            aggregate.enroll_device(
+                operation,
+                f.third,
+                &snap,
+                stale,
+                presenter_session_binding(),
+                policy(),
+                at(20)
+            ),
             Err(DeviceRegistryError::AssertionOutsideValidityWindow)
         );
         begin_ok(&f, &mut aggregate, f.third, at(20));
@@ -12133,6 +13804,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.primary, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -12141,7 +13813,7 @@ mod tests {
         // định danh thành công.
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
-        let stale_grant = mint_grant(
+        let stale_grant = mint_grant_in_session(
             f.account,
             AccountRestriction::None,
             SensitiveAction::RevokeDevice {
@@ -12154,9 +13826,18 @@ mod tests {
             at(20),
             at(50),
             at(20),
+            presenter_session_binding(),
         );
         assert_eq!(
-            aggregate.revoke_device(operation, f.third, &snap, stale_grant, policy(), at(60)),
+            aggregate.revoke_device(
+                operation,
+                f.third,
+                &snap,
+                stale_grant,
+                presenter_session_binding(),
+                policy(),
+                at(60)
+            ),
             Err(DeviceRegistryError::GrantOutsideValidityWindow)
         );
         aggregate
@@ -12165,6 +13846,7 @@ mod tests {
                 f.third,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.third, at(60)),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             )
@@ -12196,6 +13878,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 evidence,
+                presenter_session_binding(),
                 policy(),
                 UnixSeconds::new(i64::MIN),
             )
@@ -12211,7 +13894,7 @@ mod tests {
         );
         let snap = snapshot(&f, &aggregate);
         let evidence = EnrollmentEvidence::RecoveryKey(
-            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 f.third,
@@ -12219,6 +13902,7 @@ mod tests {
                 pending_binding(),
                 UnixSeconds::new(i64::MAX - 300),
                 UnixSeconds::new(i64::MAX),
+                presenter_session_binding(),
             ),
         );
         aggregate
@@ -12227,6 +13911,7 @@ mod tests {
                 f.third,
                 &snap,
                 evidence,
+                presenter_session_binding(),
                 policy(),
                 UnixSeconds::new(i64::MAX - 1),
             )
@@ -12237,7 +13922,7 @@ mod tests {
         let operation = DeviceOperationId::new();
         let snap = snapshot(&f, &aggregate);
         let evidence = EnrollmentEvidence::RecoveryKey(
-            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+            VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 f.fourth,
@@ -12245,6 +13930,7 @@ mod tests {
                 pending_binding(),
                 UnixSeconds::new(i64::MAX),
                 UnixSeconds::new(i64::MAX),
+                presenter_session_binding(),
             ),
         );
         assert_eq!(
@@ -12253,6 +13939,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 evidence,
+                presenter_session_binding(),
                 policy(),
                 UnixSeconds::new(i64::MAX),
             ),
@@ -12287,6 +13974,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 approval(&f, operation, f.primary, f.fourth, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -12299,6 +13987,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -12311,6 +14000,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -12357,6 +14047,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.primary, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -12380,6 +14071,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -12404,6 +14096,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -12426,6 +14119,7 @@ mod tests {
                         at(30),
                     ),
                 },
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -12485,6 +14179,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -12513,6 +14208,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -12991,6 +14687,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -13273,6 +14970,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -13326,6 +15024,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -13451,6 +15150,7 @@ mod tests {
                     candidate,
                     &snap,
                     approval(&f, operation, approver, candidate, now),
+                    presenter_session_binding(),
                     policy(),
                     now,
                 )
@@ -13466,6 +15166,7 @@ mod tests {
                         destination,
                         &snap,
                         direct_promote(&f, operation, destination, VaultSnapshotId::new(), now),
+                        presenter_session_binding(),
                         policy(),
                         now,
                     )
@@ -13515,6 +15216,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, operation, f.third, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -13746,6 +15448,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -13775,6 +15478,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(50),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(50),
             )
@@ -13926,6 +15630,7 @@ mod tests {
             aggregate.begin_pending_device(
                 &snap,
                 begin_assertion(f.account, pending_id, f.secondary, binding, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             ),
@@ -13975,6 +15680,7 @@ mod tests {
                     at(320),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -13998,6 +15704,7 @@ mod tests {
             aggregate.begin_pending_device(
                 &snap,
                 begin_assertion(f.account, pending_id, f.secondary, binding, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -14007,6 +15714,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id, f.primary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -14030,6 +15738,7 @@ mod tests {
                     at(330),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -14053,6 +15762,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(909)),
+                presenter_session_binding(),
                 policy(),
                 at(909),
             )
@@ -14075,6 +15785,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(910)),
+                presenter_session_binding(),
                 policy(),
                 at(910),
             ),
@@ -14096,6 +15807,7 @@ mod tests {
                     pending_binding(),
                     at(910),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(910),
             ),
@@ -14136,6 +15848,7 @@ mod tests {
                     at(1220),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(920),
             )
@@ -14170,6 +15883,7 @@ mod tests {
                         pending_binding(),
                         at(20),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -14187,6 +15901,7 @@ mod tests {
                     pending_binding(),
                     at(20),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -14216,6 +15931,7 @@ mod tests {
                 aggregate.begin_pending_device(
                     &snap,
                     begin_assertion(f.account, pending_id, candidate, binding, at(20)),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -14282,6 +15998,7 @@ mod tests {
                         at(320),
                         ReauthenticationMethod::VaultPassword,
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -14299,6 +16016,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(30),),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -14316,6 +16034,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -14333,6 +16052,7 @@ mod tests {
                     pending_binding(),
                     at(40),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -14398,6 +16118,7 @@ mod tests {
                         at(310),
                         ReauthenticationMethod::VaultPassword,
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(10),
                 ),
@@ -14430,6 +16151,7 @@ mod tests {
                         at(20 + CAP + 1),
                         ReauthenticationMethod::VaultPassword,
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -14455,6 +16177,7 @@ mod tests {
                         binding,
                         at(20),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -14479,6 +16202,7 @@ mod tests {
                 aggregate.cancel_pending_device(
                     &snap,
                     cancel_assertion(f.account, pending_id_for(f.third), actor, at(30)),
+                    presenter_session_binding(),
                     policy(),
                     at(30),
                 ),
@@ -14490,6 +16214,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.third, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -14501,6 +16226,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.third, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -14510,6 +16236,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -14529,6 +16256,7 @@ mod tests {
                     f.primary,
                     at(10),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             ),
@@ -14545,6 +16273,7 @@ mod tests {
                     f.primary,
                     at(20),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -14554,6 +16283,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(910),),
+                presenter_session_binding(),
                 policy(),
                 at(910),
             ),
@@ -14585,6 +16315,7 @@ mod tests {
                     pending_binding(),
                     at(20),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -14599,6 +16330,7 @@ mod tests {
                     f.primary,
                     at(20),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -14608,6 +16340,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &restricted,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(20),),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -14623,6 +16356,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -14632,6 +16366,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.third, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -14654,6 +16389,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, operation, f.third, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -14680,6 +16416,7 @@ mod tests {
                     },
                     at(40),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -14696,6 +16433,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, operation, f.third, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -14718,6 +16456,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             ),
@@ -14736,7 +16475,13 @@ mod tests {
                      assertion: VerifiedPendingDeviceRequestAssertion,
                      policy_value: DeviceRegistryPolicy,
                      now: UnixSeconds| {
-            aggregate.begin_pending_device(snapshot, assertion, policy_value, now)
+            aggregate.begin_pending_device(
+                snapshot,
+                assertion,
+                presenter_session_binding(),
+                policy_value,
+                now,
+            )
         };
         let fresh = |candidate: DeviceId, observed: UnixSeconds| {
             begin_assertion(
@@ -14884,13 +16629,14 @@ mod tests {
             begin(
                 &mut aggregate,
                 &snap,
-                VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                     f.account,
                     PendingDeviceEnrollmentId::new(),
                     f.third,
                     pending_binding(),
                     at(20),
                     at(20 + CAP + 1),
+                    presenter_session_binding(),
                 ),
                 policy(),
                 at(20),
@@ -14957,6 +16703,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, second_operation, f.primary, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -14972,6 +16719,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, second_operation, f.primary, f.third, at(25)),
+                presenter_session_binding(),
                 policy(),
                 at(25),
             ),
@@ -14992,6 +16740,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 approval(&f, operation, f.primary, f.stranger, at(86_400)),
+                presenter_session_binding(),
                 policy(),
                 at(86_400),
             ),
@@ -15009,6 +16758,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 approval(&f, operation, f.primary, f.stranger, at(86_410)),
+                presenter_session_binding(),
                 policy(),
                 at(86_410),
             )
@@ -15044,6 +16794,7 @@ mod tests {
                 eleventh,
                 &snap,
                 approval(&f, operation, f.primary, eleventh, at(tenth_at + 86_400)),
+                presenter_session_binding(),
                 policy(),
                 at(tenth_at + 86_400),
             ),
@@ -15076,6 +16827,7 @@ mod tests {
                 eleventh,
                 &snap,
                 approval(&f, operation, f.primary, eleventh, at(tenth_at + 86_420)),
+                presenter_session_binding(),
                 policy(),
                 at(tenth_at + 86_420),
             )
@@ -15108,6 +16860,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(50)),
+                presenter_session_binding(),
                 policy(),
                 at(50),
             )
@@ -15122,6 +16875,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 approval(&f, operation, f.secondary, f.fourth, at(60)),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             )
@@ -15146,6 +16900,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -15187,6 +16942,7 @@ mod tests {
                         at(320),
                         ReauthenticationMethod::VaultPassword,
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -15219,6 +16975,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -15305,6 +17062,7 @@ mod tests {
                 .cancel_pending_device(
                     &snap,
                     cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(30)),
+                    presenter_session_binding(),
                     policy(),
                     at(30),
                 )
@@ -15440,6 +17198,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -15451,6 +17210,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.third, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -15473,6 +17233,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(920)),
+                presenter_session_binding(),
                 policy(),
                 at(920),
             )
@@ -15491,6 +17252,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             )
@@ -15520,6 +17282,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(50),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(50),
             )
@@ -15533,6 +17296,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 approval(&f, operation, f.secondary, f.fourth, at(60)),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             )
@@ -15600,6 +17364,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -15627,6 +17392,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -15648,6 +17414,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -15660,6 +17427,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -15687,6 +17455,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             )
@@ -15707,6 +17476,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(50),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(50),
             )
@@ -15742,6 +17512,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -15781,6 +17552,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -15832,6 +17604,7 @@ mod tests {
                             VaultSnapshotId::new(),
                             now,
                         ),
+                        presenter_session_binding(),
                         policy(),
                         now,
                     )
@@ -15850,6 +17623,7 @@ mod tests {
                     candidate,
                     &snap,
                     approval(&f, operation, approver, candidate, now),
+                    presenter_session_binding(),
                     policy(),
                     now,
                 )
@@ -15864,6 +17638,7 @@ mod tests {
                 .cancel_pending_device(
                     &snap,
                     cancel_assertion(f.account, pending_id_for(candidate), actor, now),
+                    presenter_session_binding(),
                     policy(),
                     now,
                 )
@@ -15956,6 +17731,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, operation, f.third, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             )
@@ -16221,6 +17997,7 @@ mod tests {
                             VaultSnapshotId::new(),
                             now,
                         ),
+                        presenter_session_binding(),
                         policy(),
                         now,
                     )
@@ -16239,6 +18016,7 @@ mod tests {
                     candidate,
                     &snap,
                     approval(&f, operation, approver, candidate, now),
+                    presenter_session_binding(),
                     policy(),
                     now,
                 )
@@ -16253,6 +18031,7 @@ mod tests {
                 .cancel_pending_device(
                     &snap,
                     cancel_assertion(f.account, pending_id_for(candidate), actor, now),
+                    presenter_session_binding(),
                     policy(),
                     now,
                 )
@@ -16376,6 +18155,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             )
@@ -16558,6 +18338,7 @@ mod tests {
                             VaultSnapshotId::new(),
                             now,
                         ),
+                        presenter_session_binding(),
                         policy(),
                         now,
                     )
@@ -16576,6 +18357,7 @@ mod tests {
                     candidate,
                     &snap,
                     approval(&f, operation, approver, candidate, now),
+                    presenter_session_binding(),
                     policy(),
                     now,
                 )
@@ -16590,6 +18372,7 @@ mod tests {
                 .cancel_pending_device(
                     &snap,
                     cancel_assertion(f.account, pending_id_for(candidate), actor, now),
+                    presenter_session_binding(),
                     policy(),
                     now,
                 )
@@ -16790,6 +18573,7 @@ mod tests {
                             VaultSnapshotId::new(),
                             now,
                         ),
+                        presenter_session_binding(),
                         policy(),
                         now,
                     )
@@ -16808,6 +18592,7 @@ mod tests {
                     candidate,
                     &snap,
                     approval(&f, operation, approver, candidate, now),
+                    presenter_session_binding(),
                     policy(),
                     now,
                 )
@@ -16826,6 +18611,7 @@ mod tests {
                     candidate,
                     &snap,
                     recovery_enroll(&f, operation, candidate, now),
+                    presenter_session_binding(),
                     policy(),
                     now,
                 )
@@ -16840,6 +18626,7 @@ mod tests {
                 .cancel_pending_device(
                     &snap,
                     cancel_assertion(f.account, pending_id_for(candidate), actor, now),
+                    presenter_session_binding(),
                     policy(),
                     now,
                 )
@@ -16981,6 +18768,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.secondary, f.third, at(900)),
+                presenter_session_binding(),
                 policy(),
                 at(900),
             )
@@ -17002,6 +18790,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.secondary, f.third, at(900)),
+                presenter_session_binding(),
                 policy(),
                 at(900),
             )
@@ -17382,6 +19171,7 @@ mod tests {
                     pending_binding(),
                     at(910),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(910),
             ),
@@ -17398,6 +19188,7 @@ mod tests {
                     pending_binding(),
                     at(910),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(910),
             ),
@@ -17407,6 +19198,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(910)),
+                presenter_session_binding(),
                 policy(),
                 at(910),
             ),
@@ -17429,6 +19221,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -17439,6 +19232,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -17448,6 +19242,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.secondary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -17463,6 +19258,7 @@ mod tests {
                     pending_binding(),
                     at(30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -17502,6 +19298,7 @@ mod tests {
                     pending_binding(),
                     at(20),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -17525,14 +19322,16 @@ mod tests {
         assert!(matches!(
             aggregate.begin_pending_device(
                 &snap,
-                VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                     f.account,
                     pending_id_for(f.secondary),
                     f.secondary,
                     pending_binding(),
                     at(10),
                     at(310),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(309),
             ),
@@ -17547,14 +19346,16 @@ mod tests {
         assert_eq!(
             aggregate.begin_pending_device(
                 &snap,
-                VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                     f.account,
                     pending_id_for(f.secondary),
                     f.secondary,
                     pending_binding(),
                     at(10),
                     at(310),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(310),
             ),
@@ -17564,14 +19365,16 @@ mod tests {
         assert!(matches!(
             aggregate.begin_pending_device(
                 &snap,
-                VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                     f.account,
                     pending_id_for(f.secondary),
                     f.secondary,
                     pending_binding(),
                     at(10),
                     at(11),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 1,
                 },
@@ -17593,6 +19396,7 @@ mod tests {
                         pending_binding(),
                         at(10),
                     ),
+                    presenter_session_binding(),
                     DeviceRegistryPolicy {
                         max_assertion_window_secs: bad_policy,
                     },
@@ -17613,13 +19417,15 @@ mod tests {
         assert_eq!(
             aggregate.cancel_pending_device(
                 &snap,
-                VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
                     f.account,
                     pending_id_for(f.secondary),
                     f.primary,
                     at(20),
                     at(321),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -17633,13 +19439,15 @@ mod tests {
         assert!(matches!(
             aggregate.cancel_pending_device(
                 &snap,
-                VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
                     f.account,
                     pending_id_for(f.secondary),
                     f.primary,
                     at(20),
                     at(320),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(319),
             ),
@@ -17663,7 +19471,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 EnrollmentEvidence::RecoveryKey(
-                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                         f.account,
                         operation,
                         f.secondary,
@@ -17671,8 +19479,10 @@ mod tests {
                         pending_binding(),
                         at(20),
                         at(321),
+                        presenter_session_binding(),
                     ),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -17689,7 +19499,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 EnrollmentEvidence::RecoveryKey(
-                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                         f.account,
                         operation,
                         f.secondary,
@@ -17697,8 +19507,10 @@ mod tests {
                         pending_binding(),
                         at(20),
                         at(320),
+                        presenter_session_binding(),
                     ),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(319),
             )
@@ -17718,17 +19530,19 @@ mod tests {
         let snap = snapshot(&f, &aggregate);
         let operation = DeviceOperationId::new();
         let evidence = |operation: DeviceOperationId| EnrollmentEvidence::PrimaryDeviceApproval {
-            assertion: VerifiedPrimaryDeviceApprovalAssertion::from_server_verification(
-                f.account,
-                operation,
-                f.primary,
-                f.secondary,
-                pending_id_for(f.secondary),
-                pending_binding(),
-                at(20),
-                at(120),
-            ),
-            grant: mint_grant(
+            assertion:
+                VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
+                    f.account,
+                    operation,
+                    f.primary,
+                    f.secondary,
+                    pending_id_for(f.secondary),
+                    pending_binding(),
+                    at(20),
+                    at(120),
+                    presenter_session_binding(),
+                ),
+            grant: mint_grant_in_session(
                 f.account,
                 AccountRestriction::None,
                 SensitiveAction::AddDevice {
@@ -17741,6 +19555,7 @@ mod tests {
                 at(20),
                 at(320),
                 at(20),
+                presenter_session_binding(),
             ),
         };
         assert_eq!(
@@ -17749,6 +19564,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 evidence(operation),
+                presenter_session_binding(),
                 DeviceRegistryPolicy {
                     max_assertion_window_secs: 299,
                 },
@@ -17766,6 +19582,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 evidence(operation),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -17785,14 +19602,16 @@ mod tests {
         assert!(matches!(
             aggregate.begin_pending_device(
                 &snap,
-                VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                     f.account,
                     pending_id_for(f.secondary),
                     f.secondary,
                     pending_binding(),
                     begin_at,
                     UnixSeconds::new(i64::MAX - 600),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 policy(),
                 begin_at,
             ),
@@ -17816,7 +19635,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 EnrollmentEvidence::RecoveryKey(
-                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                    VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                         f.account,
                         operation,
                         f.secondary,
@@ -17824,8 +19643,10 @@ mod tests {
                         pending_binding(),
                         enroll_at,
                         UnixSeconds::new(i64::MAX),
+                        presenter_session_binding(),
                     ),
                 ),
+                presenter_session_binding(),
                 policy(),
                 enroll_at,
             )
@@ -17852,14 +19673,16 @@ mod tests {
             assert_eq!(
                 aggregate.begin_pending_device(
                     &snap,
-                    VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                    VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                         f.account,
                         pending_id_for(f.secondary),
                         f.secondary,
                         pending_binding(),
                         begin_at,
                         UnixSeconds::new(begin_at.get() + 100),
+                        presenter_session_binding(),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     begin_at,
                 ),
@@ -17887,6 +19710,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -17897,6 +19721,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -17910,6 +19735,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(60)),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             ),
@@ -17929,6 +19755,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(60)),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             ),
@@ -17944,6 +19771,7 @@ mod tests {
                     pending_binding(),
                     at(60),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             ),
@@ -17956,6 +19784,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.fourth), f.fourth, at(60)),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             )
@@ -17964,6 +19793,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.fourth), f.fourth, at(70)),
+                presenter_session_binding(),
                 policy(),
                 at(70),
             ),
@@ -17975,6 +19805,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.fourth), f.fourth, at(80)),
+                presenter_session_binding(),
                 policy(),
                 at(80),
             ),
@@ -18013,6 +19844,7 @@ mod tests {
                     pending_binding(),
                     at(20),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -18023,6 +19855,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &restricted,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -18032,6 +19865,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &restricted,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -18047,6 +19881,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &unknown_restriction,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -18062,6 +19897,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &inactive,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -18077,6 +19913,7 @@ mod tests {
                     pending_binding(),
                     at(30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -18105,6 +19942,7 @@ mod tests {
                 f.third,
                 &restricted,
                 approval(&f, operation, f.primary, f.third, at(50)),
+                presenter_session_binding(),
                 policy(),
                 at(50),
             ),
@@ -18121,6 +19959,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.primary, f.third, at(50)),
+                presenter_session_binding(),
                 policy(),
                 at(50),
             )
@@ -18144,6 +19983,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -18155,6 +19995,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -18167,6 +20008,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.primary, f.third, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -18182,6 +20024,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.secondary, f.third, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -18194,6 +20037,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.fourth), f.secondary, at(60)),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             ),
@@ -18205,6 +20049,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.stranger), f.stranger, at(80)),
+                presenter_session_binding(),
                 policy(),
                 at(80),
             ),
@@ -18228,6 +20073,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -18238,6 +20084,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -18257,6 +20104,7 @@ mod tests {
             restored.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.fourth), f.primary, at(60)),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             ),
@@ -18271,6 +20119,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 recovery_enroll(&f, operation, f.stranger, at(80)),
+                presenter_session_binding(),
                 policy(),
                 at(80),
             )
@@ -18282,6 +20131,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 recovery_enroll(&f, operation, f.stranger, at(90)),
+                presenter_session_binding(),
                 policy(),
                 at(90),
             ),
@@ -18492,6 +20342,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.fourth, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -18546,6 +20397,7 @@ mod tests {
             f.secondary,
             &snap,
             direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+            presenter_session_binding(),
             policy(),
             at(20),
         )
@@ -18573,6 +20425,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -18614,6 +20467,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(60),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             )
@@ -18675,6 +20529,7 @@ mod tests {
                     VaultSnapshotId::new(),
                     at(cap_at + 10),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(cap_at + 10),
             )
@@ -18715,6 +20570,7 @@ mod tests {
                     pending_binding(),
                     at(10),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             )
@@ -18742,6 +20598,7 @@ mod tests {
                     pending_binding(),
                     at(20)
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -18762,6 +20619,7 @@ mod tests {
                     pending_binding(),
                     at(30),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -18776,6 +20634,7 @@ mod tests {
             aggregate.begin_pending_device(
                 &snap,
                 begin_assertion(f.account, replacement, f.third, pending_binding(), at(910)),
+                presenter_session_binding(),
                 policy(),
                 at(910),
             ),
@@ -18792,6 +20651,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, replacement, f.third, at(920)),
+                presenter_session_binding(),
                 policy(),
                 at(920),
             )
@@ -18808,6 +20668,7 @@ mod tests {
                     pending_binding(),
                     at(930)
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(930),
             ),
@@ -18832,6 +20693,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -18854,6 +20716,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.primary, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -18867,6 +20730,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.fourth), f.fourth, at(60)),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             ),
@@ -18887,6 +20751,7 @@ mod tests {
                 aggregate.cancel_pending_device(
                     &snap,
                     cancel_assertion(f.account, pending_id_for(f.stranger), actor, at(80)),
+                    presenter_session_binding(),
                     policy(),
                     at(80),
                 ),
@@ -18904,6 +20769,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.stranger), f.primary, at(970)),
+                presenter_session_binding(),
                 policy(),
                 at(970),
             ),
@@ -18919,6 +20785,7 @@ mod tests {
             consumed.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -18942,6 +20809,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             )
@@ -18976,6 +20844,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -18992,6 +20861,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, operation, f.third, at(10)),
+                presenter_session_binding(),
                 policy(),
                 at(10),
             )
@@ -19021,6 +20891,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, operation, f.third, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -19070,6 +20941,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 recovery_enroll(&f, operation, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -19128,6 +21000,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 approval(&f, operation, f.primary, f.stranger, at(cap_at)),
+                presenter_session_binding(),
                 policy(),
                 at(cap_at),
             ),
@@ -19148,6 +21021,7 @@ mod tests {
                         f.primary,
                         at(cap_at + 10)
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(cap_at + 10),
                 )
@@ -19180,6 +21054,7 @@ mod tests {
                 .cancel_pending_device(
                     &snap,
                     cancel_assertion(f.account, pending_id_for(f.third), f.third, at(30)),
+                    presenter_session_binding(),
                     policy(),
                     at(30),
                 )
@@ -19202,6 +21077,7 @@ mod tests {
                         pending_binding(),
                         at(40)
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(40),
                 )
@@ -19227,6 +21103,7 @@ mod tests {
                     at(340),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -19256,6 +21133,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, second_pending, f.primary, at(50)),
+                presenter_session_binding(),
                 policy(),
                 at(50),
             ),
@@ -19272,6 +21150,7 @@ mod tests {
                     pending_binding(),
                     at(60),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             ),
@@ -19293,6 +21172,7 @@ mod tests {
                     pending_binding(),
                     at(70),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(70),
             )
@@ -19321,6 +21201,7 @@ mod tests {
                     at(370),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(70),
             ),
@@ -19335,6 +21216,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, fourth_pending, f.primary, at(80)),
+                presenter_session_binding(),
                 policy(),
                 at(80),
             )
@@ -19358,6 +21240,7 @@ mod tests {
                     at(390),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(90),
             ),
@@ -19376,6 +21259,7 @@ mod tests {
                     pending_binding(),
                     at(100),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(100),
             )
@@ -19396,6 +21280,7 @@ mod tests {
                         pending_binding(),
                         at(100),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(100),
                 )
@@ -19431,6 +21316,7 @@ mod tests {
                     pending_binding(),
                     at(909),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(909),
             ),
@@ -19443,6 +21329,7 @@ mod tests {
                 .cancel_pending_device(
                     &snap,
                     cancel_assertion(f.account, pending_id_for(f.secondary), f.secondary, at(909)),
+                    presenter_session_binding(),
                     policy(),
                     at(909),
                 )
@@ -19460,6 +21347,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(910)),
+                presenter_session_binding(),
                 policy(),
                 at(910),
             ),
@@ -19476,6 +21364,7 @@ mod tests {
                     pending_binding(),
                     at(910),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(910),
             ),
@@ -19496,6 +21385,7 @@ mod tests {
                     f.third,
                     &snap,
                     approval(&f, operation, f.primary, f.third, at(1809)),
+                    presenter_session_binding(),
                     policy(),
                     at(1809),
                 )
@@ -19514,6 +21404,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(910)),
+                presenter_session_binding(),
                 policy(),
                 at(910),
             ),
@@ -19536,6 +21427,7 @@ mod tests {
                     pending_binding(),
                     at(910),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(910),
             )
@@ -19560,6 +21452,7 @@ mod tests {
                         at(1210),
                         ReauthenticationMethod::VaultPassword,
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(910),
                 )
@@ -19576,6 +21469,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -19586,6 +21480,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.secondary), f.primary, at(5000)),
+                presenter_session_binding(),
                 policy(),
                 at(5000),
             ),
@@ -19601,6 +21496,7 @@ mod tests {
                     f.secondary,
                     at(5000)
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(5000),
             ),
@@ -19617,6 +21513,7 @@ mod tests {
                     pending_binding(),
                     at(5000),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(5000),
             ),
@@ -19644,6 +21541,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, first_operation, f.primary, f.secondary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -19671,6 +21569,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, first_operation, f.primary, f.secondary, at(50)),
+                presenter_session_binding(),
                 policy(),
                 at(50),
             ),
@@ -19687,6 +21586,7 @@ mod tests {
             .cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.fourth), f.primary, at(70)),
+                presenter_session_binding(),
                 policy(),
                 at(70),
             )
@@ -19698,6 +21598,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.fourth), f.primary, at(90)),
+                presenter_session_binding(),
                 policy(),
                 at(90),
             ),
@@ -19732,6 +21633,7 @@ mod tests {
                 aggregate.cancel_pending_device(
                     &snap,
                     cancel_assertion(f.account, pending_id_for(f.third), actor, at(40)),
+                    presenter_session_binding(),
                     policy(),
                     at(40),
                 ),
@@ -19748,6 +21650,7 @@ mod tests {
             aggregate.cancel_pending_device(
                 &snap,
                 cancel_assertion(f.account, pending_id_for(f.third), f.third, at(40)),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -19777,6 +21680,7 @@ mod tests {
                     f.fourth,
                     &snap,
                     recovery_enroll(&f, operation, f.fourth, at(50)),
+                    presenter_session_binding(),
                     policy(),
                     at(50),
                 )
@@ -19796,6 +21700,7 @@ mod tests {
                 f.stranger,
                 &snap,
                 approval(&f, operation, f.primary, f.stranger, at(60)),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             ),
@@ -20074,6 +21979,7 @@ mod tests {
                     pending_binding(),
                     at(0)
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(0)
             ),
@@ -20098,14 +22004,16 @@ mod tests {
         assert_eq!(
             aggregate.begin_pending_device(
                 &snap,
-                VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                     f.account,
                     PendingDeviceEnrollmentId::new(),
                     f.secondary,
                     pending_binding(),
                     at(0),
                     at(1),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(1)
             ),
@@ -20348,6 +22256,7 @@ mod tests {
                         at(315),
                         ReauthenticationMethod::VaultPassword,
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(15),
                 )
@@ -20378,6 +22287,7 @@ mod tests {
                     candidate,
                     &snap,
                     direct_promote(&f, operation, candidate, VaultSnapshotId::new(), at(17)),
+                    presenter_session_binding(),
                     policy(),
                     at(17),
                 )
@@ -20780,6 +22690,7 @@ mod tests {
                         VaultSnapshotId::new(),
                         at(now),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(now),
                 )
@@ -20865,6 +22776,7 @@ mod tests {
                         VaultSnapshotId::new(),
                         at(now),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(now),
                 )
@@ -21055,6 +22967,7 @@ mod tests {
                         at(301),
                         ReauthenticationMethod::VaultPassword,
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(1),
                 )
@@ -21266,6 +23179,7 @@ mod tests {
                         at(3_905),
                         ReauthenticationMethod::VaultPassword,
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(3_605),
                 )
@@ -21292,6 +23206,7 @@ mod tests {
                     at(3_906),
                     ReauthenticationMethod::VaultPassword,
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(3_606),
             ),
@@ -21501,23 +23416,25 @@ mod tests {
         observed: UnixSeconds,
     ) -> PromotionEvidence {
         PromotionEvidence::BackupRestore {
-            assertion: VerifiedBackupRestorePromotionAssertion::from_server_verification(
-                account,
-                operation,
-                destination,
-                vault_snapshot,
-                sequence,
-                key_kind,
-                begin_operation,
-                complete_operation,
-                manifest_digest,
-                sequence,
-                false,
-                true,
-                observed,
-                UnixSeconds::new(observed.get() + 300),
-            ),
-            receipt: VerifiedVaultReceiptAssertion::from_server_verification(
+            assertion:
+                VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                    account,
+                    operation,
+                    destination,
+                    vault_snapshot,
+                    sequence,
+                    key_kind,
+                    begin_operation,
+                    complete_operation,
+                    manifest_digest,
+                    sequence,
+                    false,
+                    true,
+                    observed,
+                    UnixSeconds::new(observed.get() + 300),
+                    presenter_session_binding(),
+                ),
+            receipt: VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                 account,
                 operation,
                 PrimaryTransferPath::BackupRestore,
@@ -21535,6 +23452,7 @@ mod tests {
                 Some(true),
                 observed,
                 UnixSeconds::new(observed.get() + 300),
+                presenter_session_binding(),
             ),
         }
     }
@@ -21577,23 +23495,25 @@ mod tests {
         observed: UnixSeconds,
     ) -> PromotionEvidence {
         PromotionEvidence::BackupRestore {
-            assertion: VerifiedBackupRestorePromotionAssertion::from_server_verification(
-                f.account,
-                operation,
-                f.secondary,
-                vault_snapshot,
-                sequence,
-                ReauthenticationMethod::RecoveryKey,
-                backup_begin_op(),
-                backup_complete_op(),
-                [7; 32],
-                assertion_freshness.0,
-                assertion_freshness.1,
-                assertion_freshness.2,
-                observed,
-                UnixSeconds::new(observed.get() + 300),
-            ),
-            receipt: VerifiedVaultReceiptAssertion::from_server_verification(
+            assertion:
+                VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                    f.account,
+                    operation,
+                    f.secondary,
+                    vault_snapshot,
+                    sequence,
+                    ReauthenticationMethod::RecoveryKey,
+                    backup_begin_op(),
+                    backup_complete_op(),
+                    [7; 32],
+                    assertion_freshness.0,
+                    assertion_freshness.1,
+                    assertion_freshness.2,
+                    observed,
+                    UnixSeconds::new(observed.get() + 300),
+                    presenter_session_binding(),
+                ),
+            receipt: VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 PrimaryTransferPath::BackupRestore,
@@ -21611,6 +23531,7 @@ mod tests {
                 receipt_freshness.2,
                 observed,
                 UnixSeconds::new(observed.get() + 300),
+                presenter_session_binding(),
             ),
         }
     }
@@ -21673,6 +23594,7 @@ mod tests {
                         at(30),
                         at(40),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(40),
                 ),
@@ -21706,6 +23628,7 @@ mod tests {
                         at(30),
                         at(40),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(40),
                 ),
@@ -21730,6 +23653,7 @@ mod tests {
                     at(30),
                     at(40),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -21752,7 +23676,7 @@ mod tests {
         // xung đột.
         let snap = snapshot(&f, &aggregate);
         let retry_receipt = |freshness: (Option<u64>, Option<bool>, Option<bool>)| {
-            VerifiedVaultReceiptAssertion::from_server_verification(
+            VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 PrimaryTransferPath::BackupRestore,
@@ -21770,6 +23694,7 @@ mod tests {
                 freshness.2,
                 at(50),
                 at(350),
+                presenter_session_binding(),
             )
         };
         assert_eq!(
@@ -21780,6 +23705,7 @@ mod tests {
                 PromotionEvidence::ExactRetry {
                     receipt: retry_receipt((Some(3), Some(false), Some(true))),
                 },
+                presenter_session_binding(),
                 policy(),
                 at(50),
             ),
@@ -21801,6 +23727,7 @@ mod tests {
                     PromotionEvidence::ExactRetry {
                         receipt: retry_receipt(freshness),
                     },
+                    presenter_session_binding(),
                     policy(),
                     at(50),
                 ),
@@ -21849,12 +23776,13 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, vault_snapshot, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
             .unwrap();
         let snap = snapshot(&f, &aggregate);
-        let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
             f.account,
             operation,
             PrimaryTransferPath::DirectTransfer,
@@ -21872,6 +23800,7 @@ mod tests {
             Some(true),
             at(30),
             at(330),
+            presenter_session_binding(),
         );
         assert_eq!(
             aggregate.promote_primary(
@@ -21879,6 +23808,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 PromotionEvidence::ExactRetry { receipt },
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -22077,6 +24007,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 mint_promote(&backup, at(45)),
+                presenter_session_binding(),
                 policy(),
                 at(45),
             ),
@@ -22110,6 +24041,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 mint_promote(&backup, at(55)),
+                presenter_session_binding(),
                 policy(),
                 at(55),
             ),
@@ -22170,6 +24102,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 mint_promote(&backup, at(80)),
+                presenter_session_binding(),
                 policy(),
                 at(80),
             )
@@ -22299,6 +24232,7 @@ mod tests {
                         f.secondary,
                         &snap,
                         recovery_enroll(&f, operation, f.secondary, at(10)),
+                        presenter_session_binding(),
                         policy(),
                         at(10),
                     )
@@ -22316,7 +24250,7 @@ mod tests {
                     revoke_operation,
                     f.primary,
                     &snap,
-                    mint_grant(
+                    mint_grant_in_session(
                         f.account,
                         AccountRestriction::None,
                         SensitiveAction::RevokeDevice {
@@ -22329,7 +24263,9 @@ mod tests {
                         at(20),
                         at(320),
                         at(20),
+                        presenter_session_binding(),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 )
@@ -22340,7 +24276,7 @@ mod tests {
             // Grant RestoreBackup ở cổng: đúng máy đích tin cậy + loại
             // khóa; aggregate khôi phục không tiêu thụ grant này.
             let restore_grant_operation = DeviceOperationId::new();
-            let restore_grant = mint_grant(
+            let restore_grant = mint_grant_in_session(
                 f.account,
                 AccountRestriction::None,
                 SensitiveAction::RestoreBackup {
@@ -22354,6 +24290,7 @@ mod tests {
                 at(30),
                 at(330),
                 at(30),
+                presenter_session_binding(),
             );
             assert!(restore_grant.obligations().is_empty());
             let secondary_backup_snapshot = VaultBackupSnapshot::new(
@@ -22431,7 +24368,7 @@ mod tests {
             // Quarantine: chưa promote thì máy đích chưa thành chính.
             assert_eq!(registry.active_primary_device_id(), None);
             let promote_grant_operation = DeviceOperationId::new();
-            let promote_grant = mint_grant(
+            let promote_grant = mint_grant_in_session(
                 f.account,
                 AccountRestriction::None,
                 SensitiveAction::PromoteBackup {
@@ -22445,6 +24382,7 @@ mod tests {
                 at(50),
                 at(350),
                 at(50),
+                presenter_session_binding(),
             );
             assert!(promote_grant.obligations().is_empty());
             let promote_operation = DeviceOperationId::new();
@@ -22462,6 +24400,7 @@ mod tests {
                         at(40),
                         at(50),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(50),
                 )
@@ -22495,26 +24434,29 @@ mod tests {
                     f.secondary,
                     &snap,
                     PromotionEvidence::ExactRetry {
-                        receipt: VerifiedVaultReceiptAssertion::from_server_verification(
-                            f.account,
-                            promote_operation,
-                            PrimaryTransferPath::BackupRestore,
-                            f.primary,
-                            f.secondary,
-                            vault_snapshot,
-                            Some(2),
-                            Some(method),
-                            Some(backup_begin_op()),
-                            Some(backup_complete_op()),
-                            Some([7; 32]),
-                            Some(at(40)),
-                            Some(2),
-                            Some(false),
-                            Some(true),
-                            retry_at,
-                            UnixSeconds::new(retry_at.get() + 300),
-                        ),
+                        receipt:
+                            VerifiedVaultReceiptAssertion::from_server_verification_with_session(
+                                f.account,
+                                promote_operation,
+                                PrimaryTransferPath::BackupRestore,
+                                f.primary,
+                                f.secondary,
+                                vault_snapshot,
+                                Some(2),
+                                Some(method),
+                                Some(backup_begin_op()),
+                                Some(backup_complete_op()),
+                                Some([7; 32]),
+                                Some(at(40)),
+                                Some(2),
+                                Some(false),
+                                Some(true),
+                                retry_at,
+                                UnixSeconds::new(retry_at.get() + 300),
+                                presenter_session_binding(),
+                            ),
                     },
+                    presenter_session_binding(),
                     policy(),
                     retry_at,
                 ),
@@ -22527,26 +24469,29 @@ mod tests {
                     f.secondary,
                     &snap,
                     PromotionEvidence::ExactRetry {
-                        receipt: VerifiedVaultReceiptAssertion::from_server_verification(
-                            f.account,
-                            promote_operation,
-                            PrimaryTransferPath::BackupRestore,
-                            f.primary,
-                            f.secondary,
-                            vault_snapshot,
-                            Some(3),
-                            Some(method),
-                            Some(backup_begin_op()),
-                            Some(backup_complete_op()),
-                            Some([7; 32]),
-                            Some(at(40)),
-                            Some(3),
-                            Some(false),
-                            Some(true),
-                            retry_at,
-                            UnixSeconds::new(retry_at.get() + 300),
-                        ),
+                        receipt:
+                            VerifiedVaultReceiptAssertion::from_server_verification_with_session(
+                                f.account,
+                                promote_operation,
+                                PrimaryTransferPath::BackupRestore,
+                                f.primary,
+                                f.secondary,
+                                vault_snapshot,
+                                Some(3),
+                                Some(method),
+                                Some(backup_begin_op()),
+                                Some(backup_complete_op()),
+                                Some([7; 32]),
+                                Some(at(40)),
+                                Some(3),
+                                Some(false),
+                                Some(true),
+                                retry_at,
+                                UnixSeconds::new(retry_at.get() + 300),
+                                presenter_session_binding(),
+                            ),
                     },
+                    presenter_session_binding(),
                     policy(),
                     retry_at,
                 ),
@@ -22607,6 +24552,7 @@ mod tests {
                 f.fourth,
                 &snap,
                 approval(&f, operation, f.secondary, f.fourth, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -22632,6 +24578,7 @@ mod tests {
                         at(30),
                         at(30),
                     ),
+                    presenter_session_binding(),
                     policy(),
                     at(30),
                 ),
@@ -22648,7 +24595,7 @@ mod tests {
                 operation,
                 f.third,
                 &snap,
-                mint_grant(
+                mint_grant_in_session(
                     f.account,
                     AccountRestriction::None,
                     SensitiveAction::RevokeDevice {
@@ -22661,7 +24608,9 @@ mod tests {
                     at(40),
                     at(340),
                     at(40),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -22695,7 +24644,7 @@ mod tests {
                 operation,
                 f.primary,
                 &snap,
-                mint_grant(
+                mint_grant_in_session(
                     f.account,
                     AccountRestriction::None,
                     SensitiveAction::RevokeDevice {
@@ -22708,7 +24657,9 @@ mod tests {
                     at(40),
                     at(340),
                     at(40),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             ),
@@ -22724,7 +24675,7 @@ mod tests {
                 operation,
                 f.primary,
                 &snap,
-                mint_grant(
+                mint_grant_in_session(
                     f.account,
                     AccountRestriction::None,
                     SensitiveAction::RevokeDevice {
@@ -22737,7 +24688,9 @@ mod tests {
                     at(50),
                     at(350),
                     at(50),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(50),
             )
@@ -22749,7 +24702,7 @@ mod tests {
                 operation,
                 f.primary,
                 &snap,
-                mint_grant(
+                mint_grant_in_session(
                     f.account,
                     AccountRestriction::None,
                     SensitiveAction::RevokeDevice {
@@ -22762,7 +24715,9 @@ mod tests {
                     at(60),
                     at(360),
                     at(60),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             ),
@@ -22775,6 +24730,7 @@ mod tests {
                 f.primary,
                 &snap,
                 revoke_grant(&f, operation, f.secondary, f.primary, at(60)),
+                presenter_session_binding(),
                 policy(),
                 at(60),
             ),
@@ -22799,7 +24755,7 @@ mod tests {
         // sequence/loại khóa/begin/complete/digest lệch biên nhận.
         let operation = DeviceOperationId::new();
         let good_receipt = |operation| {
-            VerifiedVaultReceiptAssertion::from_server_verification(
+            VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 PrimaryTransferPath::BackupRestore,
@@ -22817,6 +24773,7 @@ mod tests {
                 Some(true),
                 at(40),
                 at(340),
+                presenter_session_binding(),
             )
         };
         type AssertionAxes = (
@@ -22967,22 +24924,24 @@ mod tests {
         for (account, op, destination, snapshot_id, sequence, key, begin, complete, digest) in
             assertion_axes
         {
-            let assertion = VerifiedBackupRestorePromotionAssertion::from_server_verification(
-                account,
-                op,
-                destination,
-                snapshot_id,
-                sequence,
-                key,
-                begin,
-                complete,
-                digest,
-                sequence,
-                false,
-                true,
-                at(40),
-                at(340),
-            );
+            let assertion =
+                VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                    account,
+                    op,
+                    destination,
+                    snapshot_id,
+                    sequence,
+                    key,
+                    begin,
+                    complete,
+                    digest,
+                    sequence,
+                    false,
+                    true,
+                    at(40),
+                    at(340),
+                    presenter_session_binding(),
+                );
             assert!(
                 registry
                     .promote_primary(
@@ -22993,6 +24952,7 @@ mod tests {
                             assertion,
                             receipt: good_receipt(operation),
                         },
+                        presenter_session_binding(),
                         policy(),
                         at(40),
                     )
@@ -23010,6 +24970,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     backup_evidence_at(&f, operation, vault_snapshot, key, at(30), at(40)),
+                    presenter_session_binding(),
                     policy(),
                     at(40),
                 ),
@@ -23018,7 +24979,7 @@ mod tests {
         }
         // Cấy ghép biên nhận từng trục so với khẳng định tốt.
         let good_assertion = || {
-            VerifiedBackupRestorePromotionAssertion::from_server_verification(
+            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
                 f.account,
                 operation,
                 f.secondary,
@@ -23033,6 +24994,7 @@ mod tests {
                 true,
                 at(40),
                 at(340),
+                presenter_session_binding(),
             )
         };
         type ReceiptAxes = (
@@ -23234,7 +25196,7 @@ mod tests {
             completed_at,
         ) in receipt_axes
         {
-            let receipt = VerifiedVaultReceiptAssertion::from_server_verification(
+            let receipt = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                 account,
                 op,
                 path,
@@ -23252,6 +25214,7 @@ mod tests {
                 Some(true),
                 at(40),
                 at(340),
+                presenter_session_binding(),
             );
             assert_eq!(
                 registry.promote_primary(
@@ -23262,6 +25225,7 @@ mod tests {
                         assertion: good_assertion(),
                         receipt,
                     },
+                    presenter_session_binding(),
                     policy(),
                     at(40),
                 ),
@@ -23296,6 +25260,7 @@ mod tests {
                     completed_at,
                     now,
                 ),
+                presenter_session_binding(),
                 policy(),
                 now,
             );
@@ -23332,7 +25297,7 @@ mod tests {
                 operation,
                 f.primary,
                 &snap,
-                mint_grant(
+                mint_grant_in_session(
                     f.account,
                     AccountRestriction::None,
                     SensitiveAction::RevokeDevice {
@@ -23345,7 +25310,9 @@ mod tests {
                     at(20),
                     at(320),
                     at(20),
+                    presenter_session_binding(),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -23388,6 +25355,7 @@ mod tests {
                     at(30),
                     at(40),
                 ),
+                presenter_session_binding(),
                 policy(),
                 at(40),
             )
@@ -23456,6 +25424,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 direct_promote(&f, operation, f.secondary, VaultSnapshotId::new(), at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             )
@@ -23521,6 +25490,7 @@ mod tests {
                     at(20),
                     now,
                 ),
+                presenter_session_binding(),
                 policy(),
                 now,
             );
@@ -23538,7 +25508,7 @@ mod tests {
             let retry_at = at(20 + max + 1000);
             let snap = snapshot(&f, &registry);
             let retry_receipt = |latest: u64| {
-                VerifiedVaultReceiptAssertion::from_server_verification(
+                VerifiedVaultReceiptAssertion::from_server_verification_with_session(
                     f.account,
                     operation,
                     PrimaryTransferPath::BackupRestore,
@@ -23556,6 +25526,7 @@ mod tests {
                     Some(true),
                     retry_at,
                     UnixSeconds::new(retry_at.get() + 300),
+                    presenter_session_binding(),
                 )
             };
             assert_eq!(
@@ -23566,6 +25537,7 @@ mod tests {
                     PromotionEvidence::ExactRetry {
                         receipt: retry_receipt(3),
                     },
+                    presenter_session_binding(),
                     policy(),
                     retry_at,
                 ),
@@ -23579,6 +25551,7 @@ mod tests {
                     PromotionEvidence::ExactRetry {
                         receipt: retry_receipt(2),
                     },
+                    presenter_session_binding(),
                     policy(),
                     retry_at,
                 ),
@@ -23646,6 +25619,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -23659,6 +25633,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -23682,6 +25657,7 @@ mod tests {
                         f.secondary,
                         &snap,
                         revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                        presenter_session_binding(),
                         policy(),
                         at(20),
                     ),
@@ -23713,6 +25689,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                    presenter_session_binding(),
                     policy(),
                     at(20),
                 ),
@@ -23739,6 +25716,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -23759,6 +25737,7 @@ mod tests {
                         f.secondary,
                         &snap,
                         revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                        presenter_session_binding(),
                         policy(),
                         at(20),
                     ),
@@ -23811,6 +25790,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                    presenter_session_binding(),
                     policy(),
                     at(30),
                 ),
@@ -23857,6 +25837,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -23871,6 +25852,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                presenter_session_binding(),
                 policy(),
                 at(30),
             ),
@@ -23891,6 +25873,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 revoke_grant(&f, operation, f.primary, f.secondary, at(20)),
+                presenter_session_binding(),
                 policy(),
                 at(20),
             ),
@@ -23922,6 +25905,7 @@ mod tests {
                     f.secondary,
                     &snap,
                     revoke_grant(&f, operation, f.primary, f.secondary, at(30)),
+                    presenter_session_binding(),
                     policy(),
                     at(30),
                 ),
@@ -24181,6 +26165,7 @@ mod tests {
                 f.third,
                 &snap,
                 recovery_enroll(&f, new_operation, f.third, at(100)),
+                presenter_session_binding(),
                 policy(),
                 at(100),
             ),
@@ -24202,6 +26187,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 approval(&f, operation, f.primary, f.secondary, at(100)),
+                presenter_session_binding(),
                 policy(),
                 at(100),
             )
@@ -24266,6 +26252,7 @@ mod tests {
                 f.third,
                 &snap,
                 approval(&f, operation, f.primary, f.third, at(101)),
+                presenter_session_binding(),
                 policy(),
                 at(101),
             )
@@ -24317,6 +26304,7 @@ mod tests {
                 f.secondary,
                 &snap,
                 completion_evidence(f.account, f.primary, f.secondary, vault_snapshot, at(200)),
+                presenter_session_binding(),
                 policy(),
                 at(200),
             )
