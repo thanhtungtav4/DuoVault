@@ -72,9 +72,9 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
   (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
-  `213f21a` gồm `f507ecc`+`66830c5`+`35f55c2`+`ab2be75`+`213f21a` (trước commit
-  đồng bộ docs plan 1.23 này, chưa tuyên bố Dot cross-review
-  `f507ecc`..`213f21a`), AC 25/24/20/0, gates 5/52 không tick thêm; PG17 thật
+  `0984a15` gồm `2b65695`+`499c308`+`b8008c3`+`0984a15` (trước commit đồng bộ
+  docs plan 1.24 này, chưa tuyên bố Dot cross-review `f507ecc`..`0984a15`), AC
+  25/24/20/0, gates 5/52 không tick thêm; PG17 thật
   Dot áp `0000–0024`, ledger 24 (PR #19 fixture merge `4c7c2a5`; [bằng
   chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032` đã
   push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy lại + cross-review,
@@ -117,10 +117,26 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `in_memory_dev_store` app), `VaultTransfer::rehydrate` (caller endpoint app)
   và `VaultTransferRecord::from_storage` (ngoại lệ grandfather tường minh duy
   nhất, giữ `pub` vì fixture app dựng record, không phải tiền lệ mở `pub` vì
-  tiện test/fixture); ngoài mẫu số 49 còn residual `pub` thứ 7
-  `SpaceInviteSlot::from_record` — code ngoài crate vẫn dựng được slot/lời mời
-  qua wrapper này qua validation + binding space/chủ tự khai; relay admission
-  (`ab2be75`+`213f21a`):
+  tiện test/fixture); residual `pub` thứ 7 ngoài mẫu số 49
+  `SpaceInviteSlot::from_record` ĐÃ ĐÓNG (`2b65695`: thu xuống `pub(crate)`
+  kèm tripwire `compile_fail` + disclaimer blindness như trên, mẫu số 43/49
+  không đổi, không cộng vào mẫu số) — kho dev phía app giữ trực tiếp aggregate
+  `SpaceInviteSlot` thay bản ghi lời mời nên không còn caller ngoài crate, và
+  kho dev không còn exercise record round-trip/corrupt-record poison của lời
+  mời; kèm ngay residual least-privilege còn lại, không claim đóng mọi đường
+  forge: đường phát hành tươi vẫn `pub`
+  (`SpaceInviteSlot::new`/`issue_new`/`replace`, `Invite::issue`),
+  `InviteRecord` field `pub` + `Invite::to_record` `pub`; wiring persistence
+  thật bắt buộc reintroduce rehydrate validation + poison và quyết lại
+  visibility trong phần riêng — BLOCK chỉ mở lại `pub` `from_record` để nối
+  DB; `issue_new` (`b8008c3`+`0984a15`) từ chối lời mời vừa dựng đã hết hiệu
+  lực tại `now` bằng `InviteNotActive` (biên `expires_at == now` cũng reject,
+  không giết lời mời hiện tại, fence kho dev không tăng; precedence:
+  `NotYetValid` khi `created_at > now` thắng `InviteNotActive`), residual:
+  `Invite::issue` vẫn dựng được object chết ngoài ô (không cài lại được vào ô
+  qua `replace` khi đã hết hiệu lực tại `now`), `now`/context vẫn
+  caller-supplied chờ endpoint cấp server-time/context suy từ server; relay
+  admission (`ab2be75`):
   `RelayAdmissionLedger::rehydrate`/`SessionByteMeter::rehydrate` đã thu
   `pub(crate)` kèm tripwire + disclaimer blindness, ngoài mẫu số 49 domain/app
   (không đổi 43/49, không cộng thành 45/51), nhưng field bản
@@ -134,8 +150,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   residual, gỡ/điều chỉnh tripwire tương ứng trong cùng thay đổi, giữ cặp
   record/aggregate cùng mức và review lại, không mở vì tiện test/fixture
   (grandfather trên là ngoại lệ duy nhất đã ghi); assertion constructor vẫn
-  `pub` forge được `Completed` record tự khai cùng 6 hàm `pub` + `from_record` ở
-  trên (G1 không nhận record/expected từ request), không claim đóng mọi đường
+  `pub` forge được `Completed` record tự khai cùng 6 hàm `pub` ở trên
+  (`from_record` đã thu `pub(crate)`, không còn trong danh sách forge ngoài
+  crate) (G1 không nhận record/expected từ request), không claim đóng mọi
+  đường
   forge/không còn đường `rehydrate` ngoài crate/inventory đầy đủ/an toàn chống
   code độc, kiểu token/`PromoteReady` `pub` nameable chỉ không
   construct/obtain/nộp được ngoài domain, `initiate_promotion` vẫn `pub`;
@@ -232,10 +250,11 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   call-site, caller gọi thẳng domain vẫn qua, fail cause là khai báo worker
   không phải bằng chứng độc lập, invalidate dựa snapshot server-asserted,
   CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm expose
-  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.220 test (đo lại tại
-  `213f21a` bằng `cargo test --workspace --locked`, cộng `passed` mọi suite gồm
-  664 doctest; +45 so mốc trước là tripwire doctest `compile_fail`, không phải
-  test hành vi). Composite thật G1 chưa có (PostgreSQL CAS hai
+  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.230 test (đo lại tại
+  `0984a15` bằng `cargo test --workspace --locked`, cộng `passed` mọi suite
+  gồm 2.565 test thường + 665 doctest; +10 so mốc trước gồm +1 tripwire
+  doctest `compile_fail` của `from_record`). Composite thật G1 chưa có
+  (PostgreSQL CAS hai
   hàng/audit/outbox/operation ledger/ack mất-response chưa có; fake chỉ là
   atomicity một tiến trình dưới Mutex); presenter nguồn + actor `None` composite
   chưa expose, còn BLOCK chờ quyết định riêng; thu hẹp visibility đã xong ở hai
@@ -243,9 +262,12 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   effectuate/complete/promote-token nội bộ), nhưng qualifier kề claim đầu vẫn
   nguyên: least-privilege/API discipline, không ranh giới chống code độc,
   composite domain `pub` caller aggregate+snapshot/binding tự khai vẫn promote,
-  6 hàm `rehydrate`/`from_storage` `pub` còn lại + residual thứ 7
-  `SpaceInviteSlot::from_record` + assertion constructor `pub` vẫn forge được
-  `Completed` record tự khai như residual rehydrate visibility ở trên, G1 không
+  6 hàm `rehydrate`/`from_storage` `pub` còn lại + assertion constructor `pub`
+  vẫn forge được `Completed` record tự khai như residual rehydrate visibility
+  ở trên (residual thứ 7 `SpaceInviteSlot::from_record` ngoài mẫu số đã đóng,
+  mẫu số 43/49 không đổi; residual least-privilege phát hành
+  tươi/`InviteRecord` field/`Invite::to_record` `pub` kèm ngay ở trên vẫn còn,
+  không claim đóng mọi đường forge), G1 không
   nhận record/expected từ request, token/`PromoteReady` `pub` nameable chỉ không
   construct/obtain/nộp ngoài domain, `initiate_promotion` vẫn `pub`;
   exact-retry: composite `AlreadyApplied` `Err` không ack/heal, outcome không
