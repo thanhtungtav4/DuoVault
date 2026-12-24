@@ -71,7 +71,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `f57d2c7` đã push (trước commit đồng bộ docs này), AC 25/24/20/0;
+  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `bd88e66` đã push (trước commit đồng bộ docs này), AC 25/24/20/0;
   PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19 fixture merge `4c7c2a5`;
   [bằng chứng](../docs/verification/pg17-disposable-apply.md)); schema
   `0025–0032` đã push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy lại +
@@ -121,10 +121,30 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   (≤20/≤60 mỗi giờ, không trục email/tài khoản tránh khóa-nạn-nhân/oracle
   liệt kê, không đếm OTP/khóa khôi phục, generic `auth.not_available`, không
   hoàn/không reset/không bypass) CHƯA nối dây — không consumer ngoài export
-  `lib.rs`, không nối facade login (`f57d2c7`; chạm trần không phải
+  `lib.rs`, không nối facade login (chạm trần không phải
   lockout), BLOCK expose HTTP genesis/login vẫn nguyên tới khi có xác thực
   thật + persistence/đa tiến trình/suy digest-proxy/chống lạm dụng tầng
-  HTTP, workspace 3.084 test. (3) Toàn bộ fake/in-memory một tiến trình/Mutex, mất khi
+  HTTP, grandfather fail-closed không API backfill (`fd2893c`/`8830056`:
+  exact-retry không ack, slot pending không chữa đầu sổ cũ; residual
+  grandfather CÒN MỞ tới G1, quần thể >0 là quyết định Smith + slice
+  provenance riêng, không tuyên bố quần thể thật = 0), preflight G1
+  grandfather (`875ad97`..`f67c27d`: `GRANDFATHER_PREFLIGHT_COUNT_SQL`
+  read-only một SELECT hai count + evaluator fail-closed chỉ (0,0) qua + hợp
+  đồng executor; CHƯA chạy PG17 thật/quần thể thật, chưa executor thật,
+  residual còn mở, preflight = 0 không chứng minh mọi đầu sổ load được),
+  endpoint hệ thống sessionless fake/in-memory bốn thao tác chuyển két
+  (`bb5126f`/`313ffce` confirm relay cleanup hai khẳng định tươi riêng;
+  `0f8f01c`/`bd88e66` observe/fail/invalidate assertion worker riêng không
+  hoán đổi compile-time; actor snapshot đúng `None`, cửa sổ 900s, sàn
+  `observed_at >= last_event_at`, generic `vault.transfer_not_available`,
+  exact-retry cần assertion tươi; không phải auth worker thật, không suy ra
+  HTTP/router) — BLOCK sub-scope worker chưa đóng (auth worker/scheduler
+  thật G1, xác minh xoá relay vật lý thật, effectuate sessionless), mint
+  assertion là kỷ luật call-site, caller gọi thẳng domain vẫn qua, fail
+  cause là khai báo worker không phải bằng chứng độc lập, invalidate dựa
+  snapshot server-asserted, CAS/audit/outbox là nghĩa vụ caller,
+  NoChange/AlreadyApplied nội bộ cấm expose HTTP, timing/rate-limit worker
+  chưa xử lý, workspace 3.126 test. (3) Toàn bộ fake/in-memory một tiến trình/Mutex, mất khi
   restart: app chưa nối DB, `dev.sh` smoke không tự áp schema, chưa
   HTTP/DTO/credential/token/cookie thật,
   executor production chưa có, crypto chưa khóa, G0 chưa ký, không tick
