@@ -71,7 +71,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `2254616` đã push (trước commit đồng bộ docs này), AC 25/24/20/0;
+  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `f57d2c7` đã push (trước commit đồng bộ docs này), AC 25/24/20/0;
   PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19 fixture merge `4c7c2a5`;
   [bằng chứng](../docs/verification/pg17-disposable-apply.md)); schema
   `0025–0032` đã push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy lại +
@@ -111,10 +111,20 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   genesis không ack transplant khác operation (`2254616`; nguyên tử chỉ ở
   hai store, caller drop outcome là genesis nửa vời, không duy nhất toàn
   cục email/thiết bị/operation, transplant cùng operation khác intent còn
-  residual, khẳng định ceremony/OTP/vault là kỷ luật call-site, BLOCK
-  expose HTTP genesis vẫn nguyên tới khi có xác thực thật + rate-limit
-  đứng trước facade), workspace
-  3.034 test. (3) Toàn bộ fake/in-memory một tiến trình/Mutex, mất khi
+  residual, khẳng định ceremony/OTP/vault là kỷ luật call-site), rate-limit
+  genesis fake hai trục thiết bị/IP (≤5/≤20 mỗi giờ, cửa sổ trượt nửa mở
+  `(now − 3_600, now]`, không trục email/toàn cục tránh khóa-nạn-nhân/tự
+  DoS) đứng trước facade, admission đầu tiên, tiêu hao không hoàn/không
+  reset khi thành công, exact-retry bypass limiter, generic
+  `account.creation_not_available` (`0ab6dc4`; chạm trần không phải
+  lockout), component rate-limit login attempt fake hai trục thiết bị/IP
+  (≤20/≤60 mỗi giờ, không trục email/tài khoản tránh khóa-nạn-nhân/oracle
+  liệt kê, không đếm OTP/khóa khôi phục, generic `auth.not_available`, không
+  hoàn/không reset/không bypass) CHƯA nối dây — không consumer ngoài export
+  `lib.rs`, không nối facade login (`f57d2c7`; chạm trần không phải
+  lockout), BLOCK expose HTTP genesis/login vẫn nguyên tới khi có xác thực
+  thật + persistence/đa tiến trình/suy digest-proxy/chống lạm dụng tầng
+  HTTP, workspace 3.084 test. (3) Toàn bộ fake/in-memory một tiến trình/Mutex, mất khi
   restart: app chưa nối DB, `dev.sh` smoke không tự áp schema, chưa
   HTTP/DTO/credential/token/cookie thật,
   executor production chưa có, crypto chưa khóa, G0 chưa ký, không tick
