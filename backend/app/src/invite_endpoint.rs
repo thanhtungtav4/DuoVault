@@ -433,7 +433,9 @@
 //!   `Unseen` join mới) → pre-validate
 //!   đuôi infallible (fence space + sổ, sức chứa/generation sổ,
 //!   alias không trùng thành viên hiện tại/last-departure mọi
-//!   bundle trừ exact-retry này, journal hiệu ứng tham gia fake
+//!   bundle trừ exact-retry này, `lifecycle_operation_id` không
+//!   trùng thao tác cuối vòng đời lẫn nhóm journal cũ nào,
+//!   journal hiệu ứng tham gia fake
 //!   còn chỗ cho nhóm bốn bản ghi trong trần 64, deadline cấu
 //!   hình) →
 //!   eligibility suy trong khóa đếm bundle ứng viên đang là
@@ -451,7 +453,7 @@
 //!   exact-retry (assertion/khẳng định tươi, cùng trục intent,
 //!   ảnh chụp hàng rào hiện tại `policy_version` +1) trả
 //!   `AlreadyJoined` + fence hiện tại kể cả fence `u64::MAX`,
-//!   không đổi gì, journal vẫn đúng bốn bản ghi cũ; join mới ở
+//!   không đổi gì, journal nguyên trạng; join mới ở
 //!   fence `MAX`/sổ đầy/alias trùng/chạm trần suất/journal đầy
 //!   trần fake 64 là generic không partial, lời mời giữ
 //!   `Pending`, journal nguyên trạng. Đã joined mà sổ `Unseen`
@@ -593,7 +595,9 @@
 //!   hủy lời mời chỉ là bản ghi journal thứ tư (lời mời hiện
 //!   tại giữ `Consumed Accepted` làm bằng chứng exact-retry,
 //!   không gọi hủy thật), persistence/outbox chưa có (journal
-//!   mất khi restart như mọi dữ liệu kho fake), trần 64 bản ghi
+//!   mất khi restart như mọi dữ liệu kho fake), journal không
+//!   phải audit đã xác thực và wiring thật không được dedup
+//!   theo journal này thay outbox/audit domain, trần 64 bản ghi
 //!   là trần fake fail-closed generic (đầy là abort nguyên
 //!   trạng `invite.invalid`, không mã/variant riêng, lời mời
 //!   giữ `Pending`), **BLOCK HTTP** vẫn nguyên. Thiết bị chủ
@@ -7520,7 +7524,7 @@ mod tests {
         // fake đúng thứ tự hiệu ứng vòng đời/trục/đích/mốc/op-id;
         // CancelInvites chỉ là bản ghi thứ tư, lời mời giữ
         // Consumed Accepted; exact-retry AlreadyJoined ack,
-        // journal vẫn đúng bốn bản ghi cũ, outcome không đổi.
+        // journal nguyên trạng, outcome không đổi.
         let (store, bundle_store, _sessions) = stores();
         let f = fx();
         setup(&store, &bundle_store, &f);
@@ -7845,6 +7849,124 @@ mod tests {
                 outcome: JoinOutcome::Accepted,
             })
         );
+    }
+
+    #[test]
+    fn complete_join_journal_reused_lifecycle_op_id_aborts_without_partial() {
+        // Nhóm journal cũ (lần join trước depart) qua seam
+        // cfg(test): complete_join trình lại đúng
+        // lifecycle_operation_id của nhóm cũ abort generic
+        // nguyên trạng (journal/lời mời Pending/fence giữ,
+        // không poison); op-id tươi sau đó vẫn Joined và
+        // journal thành hai nhóm op-id phân biệt. Debug của
+        // bản ghi/loại hiệu ứng che, không in trục nào.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+        let r = recipient(&store, &bundle_store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let intent = join_intent(0x37);
+        store.seed_join_effect_journal_group_for_test(
+            f.space,
+            r.owner,
+            intent.lifecycle_operation_id,
+            at(250),
+        );
+        let seeded = store.inspect_join_effect_journal_for_test(f.space).unwrap();
+        assert_eq!(seeded.len(), 4);
+        assert_eq!(format!("{:?}", seeded[0]), "JoinEffectRecord(..)");
+        assert_eq!(format!("{:?}", seeded[0].kind()), "JoinEffectKind(..)");
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                intent,
+                owner_snapshot(&f, f.space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(
+            store.inspect_join_effect_journal_for_test(f.space),
+            Some(seeded)
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(300))
+            .unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        // Op-id tươi (intent mới) vẫn Joined: abort trên không
+        // poison/partial, journal hai nhóm op-id phân biệt.
+        let fresh = join_intent(0x38);
+        let joined = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            invite_id,
+            r.owner,
+            attempt,
+            fresh,
+            owner_snapshot(&f, f.space, None, 1, 1),
+            300,
+        )
+        .unwrap();
+        assert_eq!(joined.outcome(), CompleteJoinOutcome::Joined);
+        let journal = store.inspect_join_effect_journal_for_test(f.space).unwrap();
+        assert_eq!(journal.len(), 8);
+        assert_eq!(
+            journal[0].lifecycle_operation_id(),
+            intent.lifecycle_operation_id
+        );
+        assert_eq!(
+            journal[4].lifecycle_operation_id(),
+            fresh.lifecycle_operation_id
+        );
+    }
+
+    #[test]
+    fn complete_join_journal_duplicate_group_op_id_poisons_next_take() {
+        // Nhân đôi nhóm journal qua seam cfg(test) tạo hai nhóm
+        // trùng lifecycle_operation_id: lần take kế
+        // (exact-retry) lệch bất biến op-id duy nhất giữa các
+        // nhóm, poison slot, generic không ack.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+        let r = recipient(&store, &bundle_store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let intent = join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x39);
+        store.duplicate_join_effect_journal_group_for_test(f.space);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                intent,
+                owner_snapshot(&f, f.space, Some(r.owner), 1, 2),
+                400,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(store.inspect_space_bundle_for_test(f.space, at(400)), None);
+        assert_eq!(store.inspect_join_effect_journal_for_test(f.space), None);
     }
 
     #[test]

@@ -61,7 +61,9 @@
 //!   là mất vĩnh viễn và lần join không append vào aggregate
 //!   đó), notification enqueue/dispatch + resolve người nhận
 //!   thật chưa nối, persistence/outbox chưa có (journal mất khi
-//!   restart như mọi dữ liệu kho), trần 64 bản ghi là trần fake
+//!   restart như mọi dữ liệu kho), journal không phải audit đã
+//!   xác thực và wiring thật không được dedup theo journal này
+//!   thay outbox/audit domain, trần 64 bản ghi là trần fake
 //!   fail-closed generic (đầy là abort nguyên trạng, không mã
 //!   lỗi riêng), **BLOCK HTTP** vẫn nguyên;
 //!   genesis space qua facade fake
@@ -338,7 +340,8 @@
 //! sổ record, lời mời đúng một trong hai hình `Consumed
 //! Pending`/`Consumed Accepted` exact, alias không trùng thành
 //! viên hiện tại/last-departure mọi bundle trừ exact-retry này,
-//! `lifecycle_operation_id` không trùng thao tác cuối vòng đời,
+//! `lifecycle_operation_id` không trùng thao tác cuối vòng đời
+//! lẫn bất kỳ nhóm journal cũ nào,
 //! journal còn chỗ cho nhóm bốn bản ghi trong trần fake 64,
 //! deadline cấu hình tại mốc join) → eligibility suy trong
 //! khóa đếm bundle ứng viên đang là thành viên hiện tại theo
@@ -1091,7 +1094,7 @@ const MAX_JOIN_EFFECT_RECORDS: usize = 64;
 /// audit thành viên tham gia, thông báo chủ, thông báo thành
 /// viên, hủy lời mời. Đây chỉ là nhãn journal nội bộ của kho
 /// fake, không phải mục audit domain hay thông báo thật.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum JoinEffectKind {
     /// Hiệu ứng audit `MemberJoined` của vòng đời.
     AuditMemberJoined,
@@ -1110,12 +1113,24 @@ pub(crate) enum JoinEffectKind {
 /// lần thử/sequence kiểu domain; ghi journal không append
 /// `SpaceAuditLog` domain, không enqueue/dispatch thông báo và
 /// không trả hiệu ứng ra caller (residual doc module).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct JoinEffectRecord {
     lifecycle_operation_id: LifecycleOperationId,
     kind: JoinEffectKind,
     target_account: Option<AccountId>,
     occurred_at: UnixSeconds,
+}
+
+impl fmt::Debug for JoinEffectKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JoinEffectKind(..)")
+    }
+}
+
+impl fmt::Debug for JoinEffectRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JoinEffectRecord(..)")
+    }
 }
 
 #[cfg(test)]
@@ -2594,7 +2609,10 @@ impl InMemoryDevStore {
     /// `lifecycle_operation_id` không trùng `id` của thao tác
     /// cuối vòng đời lưu (trùng thì quan sát tham gia sau
     /// mutation sẽ `OperationConflict`/`AlreadyApplied` và
-    /// poison slot — chặn trước mutation), journal hiệu ứng
+    /// poison slot — chặn trước mutation) lẫn không thuộc bất
+    /// kỳ nhóm journal cũ nào (dùng lại qua depart/rejoin sẽ
+    /// tạo hai nhóm trùng định danh — abort generic nguyên
+    /// trạng), journal hiệu ứng
     /// tham gia fake còn chỗ cho nhóm bốn bản ghi trong trần nội
     /// bộ 64 (đầy là abort generic nguyên trạng, lời mời giữ
     /// `Pending`, không partial; exact-retry không append), và
@@ -2825,6 +2843,19 @@ impl InMemoryDevStore {
                     .to_record()
                     .last_operation()
                     .is_some_and(|last| last.id == lifecycle_operation_id)
+                {
+                    return None;
+                }
+                // Dùng lại op-id của một nhóm journal cũ (vd
+                // depart rồi rejoin trình lại op-id lần join
+                // trước, thao tác cuối vòng đời đã là lần rời
+                // nên kiểm trên không bắt) sẽ tạo hai nhóm
+                // journal trùng định danh: abort generic nguyên
+                // trạng như mọi pre-validate khác.
+                if bundle
+                    .join_effect_journal
+                    .iter()
+                    .any(|record| record.lifecycle_operation_id == lifecycle_operation_id)
                 {
                     return None;
                 }
@@ -3326,8 +3357,11 @@ fn cas_next_fence<T>(
 /// thành viên hiện tại; journal hiệu ứng tham gia fake gồm các
 /// nhóm bốn bản ghi trọn vẹn trong trần nội bộ, từng nhóm đúng
 /// thứ tự/loại hiệu ứng, cùng thao tác vòng đời/mốc xảy ra trong
-/// nhóm, đích thông báo khớp chủ/thành viên của nhóm (audit/hủy
-/// lời mời không đích). Journal không buộc thành viên hiện tại
+/// nhóm, đích `NotifyOwner` khớp chủ, đích `NotifyMember` chỉ
+/// kiểm khác chủ (không đối chiếu thành viên của nhóm vì nhóm
+/// cũ không lưu trục đó; audit/hủy lời mời không đích), và
+/// `lifecycle_operation_id` duy nhất giữa các nhóm. Journal
+/// không buộc thành viên hiện tại
 /// phải có nhóm journal (seed/genesis rỗng, thành viên đã rời
 /// vẫn giữ nhóm cũ). Kiểm ở **mỗi lần take** của mọi thao tác
 /// chạm bundle; lệch là poison slot (không tự sửa/heal).
@@ -3340,6 +3374,11 @@ fn space_bundle_invariant_holds(
     let journal = &bundle.join_effect_journal;
     let journal_holds = journal.len().is_multiple_of(4)
         && journal.len() <= MAX_JOIN_EFFECT_RECORDS
+        && journal.chunks_exact(4).enumerate().all(|(index, group)| {
+            journal.chunks_exact(4).take(index).all(|previous| {
+                previous[0].lifecycle_operation_id != group[0].lifecycle_operation_id
+            })
+        })
         && journal.chunks_exact(4).all(|group| {
             let kinds = [
                 JoinEffectKind::AuditMemberJoined,
@@ -4001,6 +4040,75 @@ impl InMemoryDevStore {
         } else {
             panic!("expected active space bundle");
         }
+    }
+
+    /// Chỉ cho test: cài một nhóm bốn bản ghi journal hợp lệ
+    /// bất biến với `lifecycle_operation_id` cho trước (như nhóm
+    /// của lần join trước khi thành viên rời) để pin
+    /// pre-validate complete_join dùng lại op-id nhóm cũ abort
+    /// generic nguyên trạng. Journal phải đang rỗng.
+    pub(crate) fn seed_join_effect_journal_group_for_test(
+        &self,
+        space_id: SpaceId,
+        member: AccountId,
+        lifecycle_operation_id: LifecycleOperationId,
+        occurred_at: UnixSeconds,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get_mut(&space_id).unwrap();
+        let owner_id = slot.owner_id;
+        let SpaceSlotState::Active(Some(bundle)) = &mut slot.state else {
+            panic!("expected active space bundle");
+        };
+        assert!(
+            bundle.join_effect_journal.is_empty(),
+            "seed journal group fixture expects empty journal"
+        );
+        bundle.join_effect_journal.extend([
+            JoinEffectRecord {
+                lifecycle_operation_id,
+                kind: JoinEffectKind::AuditMemberJoined,
+                target_account: None,
+                occurred_at,
+            },
+            JoinEffectRecord {
+                lifecycle_operation_id,
+                kind: JoinEffectKind::NotifyOwner,
+                target_account: Some(owner_id),
+                occurred_at,
+            },
+            JoinEffectRecord {
+                lifecycle_operation_id,
+                kind: JoinEffectKind::NotifyMember,
+                target_account: Some(member),
+                occurred_at,
+            },
+            JoinEffectRecord {
+                lifecycle_operation_id,
+                kind: JoinEffectKind::CancelInvites,
+                target_account: None,
+                occurred_at,
+            },
+        ]);
+    }
+
+    /// Chỉ cho test: nhân đôi nhóm bốn bản ghi journal đầu tiên
+    /// thành nhóm thứ hai trùng `lifecycle_operation_id` để lần
+    /// take kế tiếp lệch bất biến op-id duy nhất giữa các nhóm
+    /// và poison slot. Journal phải đúng một nhóm.
+    pub(crate) fn duplicate_join_effect_journal_group_for_test(&self, space_id: SpaceId) {
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get_mut(&space_id).unwrap();
+        let SpaceSlotState::Active(Some(bundle)) = &mut slot.state else {
+            panic!("expected active space bundle");
+        };
+        assert_eq!(
+            bundle.join_effect_journal.len(),
+            4,
+            "duplicate journal group fixture expects exactly one group"
+        );
+        let group = bundle.join_effect_journal.clone();
+        bundle.join_effect_journal.extend(group);
     }
 
     /// Chỉ cho test: cài bundle đã joined exact (membership qua
