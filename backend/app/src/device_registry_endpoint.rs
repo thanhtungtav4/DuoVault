@@ -310,9 +310,9 @@
 //!   private/`pub(crate)` nội bộ domain, composite enforce
 //!   actor máy đích).
 //!   Fake/in-memory chưa HTTP/auth thật, composite G1 thật
-//!   chưa có. Docs-sync README/plan cho thu hẹp này để phần
-//!   sau (residual ghi tường minh ở đây, không tuyên bố đã
-//!   đồng bộ).
+//!   chưa có. Docs-sync README/plan cho thu hẹp này đã
+//!   đồng bộ plan 1.22 mốc `f1f166a` (residual ghi tường
+//!   minh ở đây).
 //! - `account_state`/`restriction`/`primary_device_id` trong
 //!   snapshot fake là server-asserted; G1 thật suy từ hàng tài
 //!   khoản trong cùng transaction/CAS. Timing side-channel,

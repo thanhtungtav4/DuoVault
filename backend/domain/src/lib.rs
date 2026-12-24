@@ -1031,7 +1031,8 @@
 //!   assertion constructor pub, kiểu token pub nameable chỉ
 //!   không construct/obtain ngoài domain), fake/in-memory
 //!   composite G1 thật chưa có, docs-sync
-//!   README/plan để phần sau. Grant
+//!   README/plan đã đồng bộ plan 1.22 mốc `f1f166a`.
+//!   Grant
 //!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
 //!   (`create`/`retry_create` exact phiên nguồn cho cả grant lẫn
 //!   khẳng định ghép cặp presenter máy nguồn, `mark_stored`

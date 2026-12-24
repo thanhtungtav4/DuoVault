@@ -54,8 +54,8 @@
 //! `from_storage`/assertion pub, token nameable, actor
 //! `None` của singles effectuate/complete chỉ còn ở
 //! private/`pub(crate)` nội bộ domain, composite enforce
-//! máy đích, docs-sync README/plan để
-//! phần sau),
+//! máy đích, docs-sync README/plan đã đồng bộ
+//! plan 1.22 mốc `f1f166a`),
 //! exact-retry
 //! không ack/partial không heal, presenter nguồn/actor
 //! `None`/sessionless BLOCK chờ quyết định riêng; phiên sống

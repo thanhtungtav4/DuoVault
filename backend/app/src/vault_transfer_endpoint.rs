@@ -383,9 +383,9 @@
 //!   composite giữ lock, một commit point infallible trong
 //!   tiến trình: composite thật G1 chưa có (PostgreSQL CAS
 //!   hai hàng + audit/outbox + ledger + ack mất-response +
-//!   snapshot hàng DB + auth thật là phần sau, không tuyên bố
-//!   đã đồng bộ docs/plan/gates/AC; docs-sync README/plan để
-//!   phần sau, ghi residual tường minh ở đây). Presenter máy
+//!   snapshot hàng DB + auth thật là phần sau; docs-sync
+//!   README/plan/gates/AC đã đồng bộ plan 1.22 mốc
+//!   `f1f166a`, residual tường minh ở đây). Presenter máy
 //!   nguồn/actor `None`/sessionless cho composite bị BLOCK
 //!   chờ quyết định riêng, không dummy binding/`Option`
 //!   bypass. Composite là đường token duy nhất ở bề mặt

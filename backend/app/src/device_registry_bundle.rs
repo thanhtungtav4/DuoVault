@@ -497,7 +497,8 @@
 //!   actor máy đích;
 //!   `rehydrate`/`from_storage`/assertion constructor pub),
 //!   fake/in-memory composite G1 thật chưa có, docs-sync
-//!   README/plan để phần sau. Effectuate
+//!   README/plan đã đồng bộ plan 1.22 mốc `f1f166a`.
+//!   Effectuate
 //!   presenter-transaction-only máy đích theo thiết kế, không
 //!   có đường scheduler sessionless cho effectuate
 //!   (scheduler chỉ observe/expire/fail/invalidate/cleanup).

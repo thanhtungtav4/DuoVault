@@ -306,7 +306,8 @@
 //! endpoint tầng app, còn gọi domain trực tiếp với ảnh chụp
 //! tự khai là residual tường minh);
 //! fake/in-memory, composite G1 thật chưa
-//! có, docs-sync README/plan để phần sau.
+//! có, docs-sync README/plan đã đồng bộ plan 1.22 mốc
+//! `f1f166a`.
 //! `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain:
 //! `create`/`retry_create` đối chiếu exact phiên nguồn kỳ vọng
 //! cho cả grant lẫn khẳng định ghép cặp (presenter máy nguồn),
