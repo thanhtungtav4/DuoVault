@@ -126,7 +126,13 @@
 //!   [`ACCOUNT_CREATION_WINDOW_SECS`] (CTO-AUTH-01 bổ sung
 //!   24/12/2026: hai trục thiết bị/IP gác thử genesis, tiêu
 //!   thụ ở limiter tầng app đứng trước facade genesis; domain
-//!   không sở hữu cơ chế, không trục email/toàn cục).
+//!   không sở hữu cơ chế, không trục email/toàn cục),
+//!   [`LOGIN_ATTEMPT_MAX_PER_DEVICE_PER_HOUR`],
+//!   [`LOGIN_ATTEMPT_MAX_PER_IP_PER_HOUR`],
+//!   [`LOGIN_ATTEMPT_WINDOW_SECS`] (CTO-AUTH-01 bổ sung
+//!   24/12/2026: hai trục thiết bị/IP gác thử đăng nhập
+//!   tiền-xác-thực, tiêu thụ ở limiter tầng app chưa nối dây;
+//!   domain không sở hữu cơ chế, không trục email/tài khoản).
 //!   Hằng `TICKET_*` không còn mồ côi: tiêu thụ bởi
 //!   [`crate::access_ticket::AccessTicketPolicy::cto`] +
 //!   `validate` của chính sách vé.
@@ -309,6 +315,27 @@ pub const ACCOUNT_CREATION_MAX_PER_IP_PER_HOUR: u32 = 20;
 /// 24/12/2026). Hằng riêng, không alias
 /// [`OTP_ISSUE_WINDOW_SECS`].
 pub const ACCOUNT_CREATION_WINDOW_SECS: i64 = SECS_PER_HOUR;
+/// Trần thử đăng nhập (trình credential tiền-xác-thực) cho
+/// một thiết bị trình diện trong cửa sổ trượt một giờ, ở tầng
+/// gọi trước lookup/kiểm credential (CTO-AUTH-01, CTO bổ
+/// sung 24/12/2026). Hằng riêng, không alias trần thiết bị
+/// OTP/genesis: login thường xuyên hơn genesis/phát hành OTP
+/// nên trần cao hơn; đây là chống lạm dụng theo nguồn, không
+/// phải ngân sách đoán theo đích (OTP/khóa khôi phục có ngân
+/// sách domain riêng, passkey mật mã). Không trục
+/// email/tài khoản: khóa-nạn-nhân + oracle liệt kê. Chạm
+/// trần không phải lockout tài khoản.
+pub const LOGIN_ATTEMPT_MAX_PER_DEVICE_PER_HOUR: u32 = 20;
+/// Trần thử đăng nhập từ một IP nguồn trong cửa sổ trượt một
+/// giờ, tiền-xác-thực ở tầng gọi (CTO-AUTH-01, CTO bổ sung
+/// 24/12/2026). Hằng riêng, không alias trần IP OTP/genesis;
+/// chạm trần không phải lockout tài khoản.
+pub const LOGIN_ATTEMPT_MAX_PER_IP_PER_HOUR: u32 = 60;
+/// Độ dài cửa sổ trượt trần thử đăng nhập: 3.600 giây nửa mở
+/// `(now - 3_600, now]` (CTO-AUTH-01, CTO bổ sung
+/// 24/12/2026). Hằng riêng, không alias
+/// [`OTP_ISSUE_WINDOW_SECS`]/[`ACCOUNT_CREATION_WINDOW_SECS`].
+pub const LOGIN_ATTEMPT_WINDOW_SECS: i64 = SECS_PER_HOUR;
 /// TTL admission một lần kiểm mã OTP đang bay: 30 giây nửa mở
 /// (CTO-AUTH-01, CTO bổ sung 22/12/2026). Hết TTL chưa ghi kết
 /// cục tính đúng một lần sai fail-closed.
