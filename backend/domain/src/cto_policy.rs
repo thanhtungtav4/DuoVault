@@ -115,7 +115,12 @@
 //!   [`DEVICE_DIRECTIVE_RECORD_MAX_BYTES`],
 //!   [`LEDGER_ACTOR_SUBCAP_TARGET_PERCENT`],
 //!   [`LEDGER_EVENT_TYPE_SUBCAP_TARGET_PERCENT`],
-//!   [`LEDGER_CHECKPOINT_WARN_TARGET_PERCENT`], [`PUSH_TTL_SECS`].
+//!   [`LEDGER_CHECKPOINT_WARN_TARGET_PERCENT`], [`PUSH_TTL_SECS`],
+//!   [`OTP_MAX_CHALLENGES_PER_EMAIL_PER_HOUR`],
+//!   [`OTP_MAX_CHALLENGES_PER_DEVICE_PER_HOUR`],
+//!   [`OTP_MAX_CHALLENGES_PER_IP_PER_HOUR`] (ba trục
+//!   tiền-xác-thực tầng gọi; domain chỉ sở hữu trục tài
+//!   khoản/cooldown/attempt).
 //!   Hằng `TICKET_*` không còn mồ côi: tiêu thụ bởi
 //!   [`crate::access_ticket::AccessTicketPolicy::cto`] +
 //!   `validate` của chính sách vé.
@@ -257,8 +262,25 @@ pub const OTP_RESEND_COOLDOWN_SECS: i64 = 60;
 /// Trần challenge OTP phát hành cho một tài khoản trong cửa sổ
 /// trượt một giờ, dùng chung mọi mục đích/danh tính
 /// (CTO-AUTH-01, trần toàn cục theo tài khoản). Trần theo email
-/// đích/thiết bị/IP là chiều độc lập ở tầng gọi (residual G1).
+/// đích/thiết bị/IP là chiều tiền-xác-thực độc lập ở tầng gọi
+/// ([`OTP_MAX_CHALLENGES_PER_EMAIL_PER_HOUR`],
+/// [`OTP_MAX_CHALLENGES_PER_DEVICE_PER_HOUR`],
+/// [`OTP_MAX_CHALLENGES_PER_IP_PER_HOUR`]); domain không sở hữu
+/// ba trục đó, nối endpoint/persistence là residual G1.
 pub const OTP_MAX_CHALLENGES_PER_ACCOUNT_PER_HOUR: u32 = 5;
+/// Trần challenge OTP phát hành tới một email đích trong cửa sổ
+/// trượt một giờ, tiền-xác-thực ở tầng gọi (CTO-AUTH-01). Hằng
+/// riêng, không alias trần tài khoản/thiết bị: trùng số hôm nay
+/// nhưng là quyết định độc lập; chạm trần không phải lockout
+/// tài khoản.
+pub const OTP_MAX_CHALLENGES_PER_EMAIL_PER_HOUR: u32 = 5;
+/// Trần challenge OTP phát hành cho một thiết bị trình diện
+/// trong cửa sổ trượt một giờ, tiền-xác-thực ở tầng gọi
+/// (CTO-AUTH-01). Hằng riêng, không alias trần tài khoản/email.
+pub const OTP_MAX_CHALLENGES_PER_DEVICE_PER_HOUR: u32 = 5;
+/// Trần challenge OTP phát hành từ một IP nguồn trong cửa sổ
+/// trượt một giờ, tiền-xác-thực ở tầng gọi (CTO-AUTH-01).
+pub const OTP_MAX_CHALLENGES_PER_IP_PER_HOUR: u32 = 20;
 /// Độ dài cửa sổ trượt trần phát hành OTP: 3.600 giây nửa mở
 /// `(now - 3_600, now]` (CTO-AUTH-01).
 pub const OTP_ISSUE_WINDOW_SECS: i64 = SECS_PER_HOUR;
@@ -1115,6 +1137,12 @@ mod tests {
         assert_eq!(REAUTHENTICATION_WINDOW_SECS, 300);
         assert_eq!(SENSITIVE_GRANT_WINDOW_SECS, 300);
         assert_eq!(OTP_ASSERTION_WINDOW_SECS, 600);
+        // CTO-AUTH-01: ba trục tiền-xác-thực tầng gọi, cửa sổ
+        // trượt một giờ dùng chung OTP_ISSUE_WINDOW_SECS.
+        assert_eq!(OTP_MAX_CHALLENGES_PER_EMAIL_PER_HOUR, 5);
+        assert_eq!(OTP_MAX_CHALLENGES_PER_DEVICE_PER_HOUR, 5);
+        assert_eq!(OTP_MAX_CHALLENGES_PER_IP_PER_HOUR, 20);
+        assert_eq!(OTP_ISSUE_WINDOW_SECS, 3_600);
         // CTO bổ sung 22/12/2026: cửa sổ nhân chứng đốt OTP
         // 24 giờ nửa mở, tối đa một cặp audit + thông báo đốt
         // mỗi tài khoản trong cửa sổ.
