@@ -193,10 +193,11 @@ use duovault_domain::invite::{
     SpaceInviteSlot, SpaceJoinContext, UnixSeconds,
 };
 use duovault_domain::operation_ledger::{
-    AccountOperationLedger, AccountOperationLedgerError, AccountOperationLedgerOutcome,
-    AccountOperationLedgerPolicy, AccountOperationLedgerRecord,
-    ExpectedAccountOperationLedgerBinding, OperationFamily, OperationIntentFingerprint,
-    OperationKind, OperationLookupOutcome, OperationTarget, VerifiedOperationRecordAssertion,
+    AccountCreationOperationKind, AccountCreationRecordedOutcome, AccountOperationLedger,
+    AccountOperationLedgerError, AccountOperationLedgerOutcome, AccountOperationLedgerPolicy,
+    AccountOperationLedgerRecord, ExpectedAccountOperationLedgerBinding, OperationFamily,
+    OperationIntentFingerprint, OperationKind, OperationLookupOutcome, OperationRecordedOutcome,
+    OperationTarget, RecordedOperationSummary, VerifiedOperationRecordAssertion,
 };
 use duovault_domain::sensitive_action::SensitiveAction;
 use uuid::Uuid;
@@ -572,6 +573,52 @@ impl InMemoryDevStore {
             inner,
             account_id,
             slot: Some(slot),
+        })
+    }
+
+    /// Probe exact-retry genesis phía kho dev (chỉ facade
+    /// genesis gọi, dưới guard bundle + kiểm ceremony xong):
+    /// trục family/kind/target/sensitive cố định tại đây,
+    /// caller chỉ trình account/operation/fingerprint ý định.
+    /// Không phiên/scope (retry genesis chưa login; mint scope
+    /// là login giả), không mutation ngoài poison fail-closed
+    /// khi bản ghi không dựng lại được. `Some` chỉ khi mục
+    /// sequence 1 exact mọi trục + outcome `Created`; slot
+    /// vắng/conflict/unseen đều `None` không phân biệt.
+    ///
+    /// # Errors
+    /// [`StoreError::Poisoned`] khi mutex/slot/bản ghi hỏng.
+    pub(crate) fn lookup_genesis_exact_retry(
+        &self,
+        account_id: AccountId,
+        operation_uuid: Uuid,
+        fingerprint: OperationIntentFingerprint,
+    ) -> Result<Option<RecordedOperationSummary>, StoreError> {
+        let mut inner = self.lock()?;
+        let Some(slot) = inner.ledgers.get_mut(&account_id) else {
+            return Ok(None);
+        };
+        let ledger = take_ledger(slot, account_id)?;
+        let outcome = ledger.lookup(
+            operation_uuid,
+            OperationFamily::AccountCreation,
+            OperationKind::AccountCreation(AccountCreationOperationKind::Create),
+            OperationTarget::Account(account_id),
+            fingerprint,
+            None,
+        );
+        restore_ledger(slot, &ledger, false)?;
+        Ok(match outcome {
+            OperationLookupOutcome::ExactRetry(summary)
+                if summary.sequence() == 1
+                    && summary.outcome()
+                        == OperationRecordedOutcome::AccountCreation(
+                            AccountCreationRecordedOutcome::Created,
+                        ) =>
+            {
+                Some(summary)
+            }
+            _ => None,
         })
     }
 

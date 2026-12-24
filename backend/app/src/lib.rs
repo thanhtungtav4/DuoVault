@@ -65,7 +65,8 @@ pub mod session_registry;
 pub mod vault_transfer_endpoint;
 
 pub use account_creation_endpoint::{
-    AccountCreationEndpoint, AccountCreationEndpointError, AccountCreationOutcome,
+    AccountCreationEndpoint, AccountCreationEndpointError, AccountCreationExactRetryReceipt,
+    AccountCreationOutcome, AccountCreationRetryRequest, VerifiedGenesisCeremonyAssertion,
 };
 pub use atomic_grant::{
     AtomicGrantError, AtomicGrantLedger, ConsumedGrantRecord, ExpectedAtomicGrantBinding,

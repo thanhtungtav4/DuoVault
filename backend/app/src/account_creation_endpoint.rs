@@ -111,6 +111,47 @@
 //! }
 //! ```
 //!
+//! - Exact-retry sau commit qua
+//!   [`AccountCreationEndpoint::lookup_account_creation_exact_retry`]:
+//!   response thất lạc sau khi caller đã persist, retry trong
+//!   cùng phiên nghi thức genesis đã xác thực
+//!   ([`VerifiedGenesisCeremonyAssertion`] bind
+//!   account/operation/device + cửa sổ, cháy theo giá trị,
+//!   kiểm trước mọi khóa/store) trình đúng
+//!   account/operation/intent fingerprint + `now`. Không
+//!   plan lại (availability/policy/cửa sổ khẳng định gốc đổi
+//!   hay hết hạn không chặn retry), không đòi OTP/vault tươi,
+//!   không mint phiên/scope, không mutation, không capacity
+//!   check. Ack [`AccountCreationExactRetryReceipt`] chỉ khi
+//!   **cả hai phía** cùng exact dưới hai khóa bundle → dev:
+//!   bundle tồn tại + entry thiết bị ceremony (bất kỳ trạng
+//!   thái) và mục sổ sequence 1 exact mọi trục + outcome
+//!   `Created`. Receipt chỉ account/operation/sequence 1/
+//!   `recorded_at` — không sáu aggregate (không lưu ở store
+//!   nào, không bịa lại), không generation/fence hiện tại.
+//!   Nửa vời mọi chiều vẫn generic, không chữa lành.
+//!
+//! ```compile_fail
+//! use duovault_app::account_creation_endpoint::AccountCreationExactRetryReceipt;
+//! fn forge_receipt() -> AccountCreationExactRetryReceipt {
+//!     AccountCreationExactRetryReceipt { todo!() }
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::account_creation_endpoint::VerifiedGenesisCeremonyAssertion;
+//! fn forge_ceremony() -> VerifiedGenesisCeremonyAssertion {
+//!     VerifiedGenesisCeremonyAssertion { todo!() }
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::account_creation_endpoint::AccountCreationEndpoint;
+//! fn retry_without_ceremony(endpoint: &AccountCreationEndpoint<'_>) {
+//!     let _ = endpoint.lookup_account_creation_exact_retry(todo!());
+//! }
+//! ```
+//!
 //! - Mọi lỗi ánh xạ vào một [`AccountCreationEndpointError`]
 //!   duy nhất, `public_code` generic
 //!   `account.creation_not_available` (khớp hằng contracts, 404
@@ -120,6 +161,9 @@
 //!   `AlreadyApplied`/exact-retry, không `source()` lộ lỗi
 //!   trong, `Debug`/`Display` một nhãn che. Oracle tồn
 //!   tại/trần/poison của genesis kho dev cũ đóng ở facade này.
+//!   Exact-retry conflict/nửa vời/chưa genesis cũng cùng một
+//!   lỗi generic đó, không mã riêng; ack thành công lộ tồn
+//!   tại là mục đích và đã gated bằng ceremony bind.
 //!
 //! # Giới hạn trung thực / residual G1
 //!
@@ -132,12 +176,15 @@
 //!   `operation_id` (hai store khóa theo `account_id`,
 //!   availability là snapshot caller đưa): cùng email, hai
 //!   `account_id` khác nhau vẫn genesis cả hai được.
-//! - Exact-retry sau commit không trong phạm vi: response thất
-//!   lạc rồi retry qua facade chỉ nhận generic, không đường
-//!   khôi phục — cần bind phiên nghi thức genesis + tra sổ
-//!   trước plan ở phần riêng. Nửa vời có sẵn từ trước facade
-//!   (chỉ một phía tồn tại) không được chữa lành, vẫn brick
-//!   generic.
+//! - Exact-retry chỉ là biên nhận đã commit: caller mất sáu
+//!   aggregate thì ack không chữa lành, tài khoản vẫn brick;
+//!   ack đủ cho trường hợp caller đã persist mà response thất
+//!   lạc. Email/backup/recovery chỉ ràng buộc qua intent
+//!   fingerprint mờ caller tính (facade không tính lại được,
+//!   không canonical hash trong domain); ceremony mint vẫn
+//!   kỷ luật call-site. Nửa vời có sẵn từ trước facade (chỉ
+//!   một phía tồn tại) không được chữa lành, vẫn brick
+//!   generic. G1 transaction PostgreSQL mới giải quyết gốc.
 //! - Panic/OOM giữa hai insert vẫn để lại nửa vời + poison
 //!   fail-closed; timing (thời gian plan, tranh khóa) không
 //!   constant-time dù mã generic; capacity toàn cục vẫn là
@@ -159,6 +206,9 @@ use duovault_domain::account_creation::{
 };
 use duovault_domain::device_directive::DeviceDirectiveLedger;
 use duovault_domain::email_change::AccountEmailChange;
+use duovault_domain::ids::{AccountCreationOperationId, AccountId, DeviceId};
+use duovault_domain::invite::UnixSeconds;
+use duovault_domain::operation_ledger::OperationIntentFingerprint;
 use duovault_domain::quota_ledger::AccountQuotaLedger;
 use duovault_domain::vault_backup::AccountVaultBackup;
 
@@ -246,6 +296,112 @@ impl AccountCreationOutcome {
     );
 }
 
+/// Khẳng định phiên nghi thức genesis đã xác thực phía
+/// server: bind account/operation/device + cửa sổ
+/// `observed_at <= now < valid_until`, cháy theo giá trị khi
+/// tra exact-retry. Server mint tươi mỗi lần retry từ trạng
+/// thái phiên nghi thức còn sống — không chạy lại OTP/két,
+/// không mint lại khẳng định đã cháy. Mint là kỷ luật
+/// call-site như mọi khẳng định hiện có. Trường private,
+/// không `Clone`/`Copy`/`Serialize`, `Debug` che.
+pub struct VerifiedGenesisCeremonyAssertion {
+    account_id: AccountId,
+    operation_id: AccountCreationOperationId,
+    device_id: DeviceId,
+    observed_at: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+
+impl VerifiedGenesisCeremonyAssertion {
+    /// Mint sau khi tầng gọi xác thực phiên nghi thức genesis
+    /// còn sống cho đúng account/operation/device đó.
+    #[must_use]
+    pub const fn from_server_verification(
+        account_id: AccountId,
+        operation_id: AccountCreationOperationId,
+        device_id: DeviceId,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            operation_id,
+            device_id,
+            observed_at,
+            valid_until,
+        }
+    }
+}
+
+impl fmt::Debug for VerifiedGenesisCeremonyAssertion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("VerifiedGenesisCeremonyAssertion(..)")
+    }
+}
+
+/// Trục trình lại khi tra exact-retry: chỉ
+/// account/operation/intent fingerprint/`now`. Không
+/// email/backup/recovery/availability/policy — các trục đó
+/// chỉ nằm trong intent fingerprint mờ caller giữ trong
+/// phiên nghi thức; trình thêm chỉ tạo bề mặt echo trục
+/// chưa kiểm chứng thành sự thật đã lưu.
+#[derive(Clone, Copy)]
+pub struct AccountCreationRetryRequest {
+    pub account_id: AccountId,
+    pub operation_id: AccountCreationOperationId,
+    pub operation_ledger_fingerprint: OperationIntentFingerprint,
+    pub now: UnixSeconds,
+}
+
+impl fmt::Debug for AccountCreationRetryRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccountCreationRetryRequest(..)")
+    }
+}
+
+/// Biên nhận exact-retry: genesis đã commit cả hai phía với
+/// đúng ý định trình lại. Chỉ account/operation/sequence 1/
+/// `recorded_at` từ mục sổ — không sáu aggregate (không lưu
+/// ở store nào), không generation/fence hiện tại, không
+/// phiên/scope. Trường private, chỉ facade dựng, không
+/// `Clone`/`Copy`/`Serialize`, `Debug` che.
+#[must_use]
+pub struct AccountCreationExactRetryReceipt {
+    account_id: AccountId,
+    operation_id: AccountCreationOperationId,
+    sequence: u64,
+    recorded_at: UnixSeconds,
+}
+
+impl fmt::Debug for AccountCreationExactRetryReceipt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccountCreationExactRetryReceipt(..)")
+    }
+}
+
+impl AccountCreationExactRetryReceipt {
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn operation_id(&self) -> AccountCreationOperationId {
+        self.operation_id
+    }
+
+    /// Sequence mục genesis trong sổ khử trùng lặp, luôn 1.
+    #[must_use]
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    #[must_use]
+    pub const fn recorded_at(&self) -> UnixSeconds {
+        self.recorded_at
+    }
+}
+
 /// Facade genesis fake qua hai store (hợp đồng ở doc module).
 /// Mượn cả hai store, không cấu hình riêng.
 pub struct AccountCreationEndpoint<'a> {
@@ -327,6 +483,55 @@ impl<'a> AccountCreationEndpoint<'a> {
             quota_ledger: parts.quota_ledger,
             device_directive_ledger: parts.device_directive_ledger,
             fingerprint: parts.fingerprint,
+        })
+    }
+
+    /// Tra exact-retry sau commit (hợp đồng ở doc module):
+    /// ceremony kiểm trước mọi khóa/store, rồi khóa bundle →
+    /// dev inner giữ cả hai guard suốt kiểm hai phía. Ack
+    /// chỉ khi bundle + entry thiết bị ceremony tồn tại và
+    /// mục sổ sequence 1 exact; mọi lệch/nửa vời/poison gộp
+    /// generic, không mutation, không chữa lành.
+    ///
+    /// # Errors
+    /// [`AccountCreationEndpointError`] generic duy nhất cho
+    /// mọi nguyên nhân (doc module).
+    pub fn lookup_account_creation_exact_retry(
+        &self,
+        presented: AccountCreationRetryRequest,
+        ceremony: VerifiedGenesisCeremonyAssertion,
+    ) -> Result<AccountCreationExactRetryReceipt, AccountCreationEndpointError> {
+        // Ceremony trước store: kết quả khẳng định rác không
+        // phụ thuộc trạng thái store (không oracle tồn tại).
+        if ceremony.account_id != presented.account_id
+            || ceremony.operation_id != presented.operation_id
+            || presented.now < ceremony.observed_at
+            || presented.now >= ceremony.valid_until
+        {
+            return Err(AccountCreationEndpointError);
+        }
+        let probe = self
+            .bundle_store
+            .probe_genesis_bundle(presented.account_id, ceremony.device_id)
+            .map_err(|_| AccountCreationEndpointError)?;
+        if !probe.present() {
+            return Err(AccountCreationEndpointError);
+        }
+        // Guard bundle còn giữ trong probe suốt tra phía dev.
+        let summary = self
+            .dev_store
+            .lookup_genesis_exact_retry(
+                presented.account_id,
+                presented.operation_id.as_uuid(),
+                presented.operation_ledger_fingerprint,
+            )
+            .map_err(|_| AccountCreationEndpointError)?
+            .ok_or(AccountCreationEndpointError)?;
+        Ok(AccountCreationExactRetryReceipt {
+            account_id: presented.account_id,
+            operation_id: presented.operation_id,
+            sequence: summary.sequence(),
+            recorded_at: summary.recorded_at(),
         })
     }
 }
@@ -668,6 +873,212 @@ mod tests {
             AuthSessionId::from_server_issued(uuid::Uuid::new_v4()).unwrap(),
             at(0),
         )
+    }
+
+    fn ceremony(f: &Fx) -> VerifiedGenesisCeremonyAssertion {
+        VerifiedGenesisCeremonyAssertion::from_server_verification(
+            f.account,
+            f.operation,
+            f.device,
+            at(0),
+            at(3600),
+        )
+    }
+
+    fn retry_request(f: &Fx) -> AccountCreationRetryRequest {
+        AccountCreationRetryRequest {
+            account_id: f.account,
+            operation_id: f.operation,
+            operation_ledger_fingerprint: OperationIntentFingerprint::from_bytes([0x5A; 32]),
+            now: at(600),
+        }
+    }
+
+    fn lookup_retry(
+        bundle: &DeviceRegistryBundleStore,
+        dev: &InMemoryDevStore,
+        f: &Fx,
+    ) -> Result<AccountCreationExactRetryReceipt, AccountCreationEndpointError> {
+        AccountCreationEndpoint::new(bundle, dev)
+            .lookup_account_creation_exact_retry(retry_request(f), ceremony(f))
+    }
+
+    #[test]
+    fn exact_retry_ack_after_commit_repeatable_at_full_capacity() {
+        // Trần 1/1: ack vẫn qua khi cả hai store đầy, không
+        // plan lại nên availability/cửa sổ khẳng định gốc hết
+        // hạn không chặn; tra lặp lại không mutation.
+        let (bundle, dev) = stores(1, 1);
+        let f = fx();
+        let _outcome = create(&bundle, &dev, &f).unwrap();
+        for _ in 0..2 {
+            let receipt = lookup_retry(&bundle, &dev, &f).unwrap();
+            assert_eq!(receipt.account_id(), f.account);
+            assert_eq!(receipt.operation_id(), f.operation);
+            assert_eq!(receipt.sequence(), 1);
+            assert_eq!(receipt.recorded_at(), at(0));
+        }
+        // Login + lookup genesis vẫn exact sau hai lần tra.
+        let scope = LoginSessionEndpoint::new(&bundle, 3600)
+            .unwrap()
+            .register_login_session(
+                VerifiedLoginAssertion::from_server_verification(
+                    f.account,
+                    f.device,
+                    AuthSessionId::from_server_issued(uuid::Uuid::new_v4()).unwrap(),
+                    at(700),
+                    at(1000),
+                ),
+                at(710),
+            )
+            .unwrap();
+        assert_eq!(
+            dev.account_operation_ledger_generation(&scope, at(710))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn exact_retry_mismatch_and_junk_ceremony_indistinguishable() {
+        let (bundle, dev) = stores(8, 8);
+        let f = fx();
+        let _outcome = create(&bundle, &dev, &f).unwrap();
+        let endpoint = AccountCreationEndpoint::new(&bundle, &dev);
+        // Fingerprint lệch, fingerprint 0, operation lệch.
+        let mut bad_fp = retry_request(&f);
+        bad_fp.operation_ledger_fingerprint = OperationIntentFingerprint::from_bytes([0x5B; 32]);
+        let e1 = endpoint
+            .lookup_account_creation_exact_retry(bad_fp, ceremony(&f))
+            .unwrap_err();
+        let mut zero_fp = retry_request(&f);
+        zero_fp.operation_ledger_fingerprint = OperationIntentFingerprint::from_bytes([0; 32]);
+        let e2 = endpoint
+            .lookup_account_creation_exact_retry(zero_fp, ceremony(&f))
+            .unwrap_err();
+        let other = fx();
+        let mut bad_op = retry_request(&f);
+        bad_op.operation_id = other.operation;
+        let e3 = endpoint
+            .lookup_account_creation_exact_retry(
+                bad_op,
+                VerifiedGenesisCeremonyAssertion::from_server_verification(
+                    f.account,
+                    other.operation,
+                    f.device,
+                    at(0),
+                    at(3600),
+                ),
+            )
+            .unwrap_err();
+        // Ceremony lệch account/device, hết hạn, chưa tới mốc.
+        let e4 = endpoint
+            .lookup_account_creation_exact_retry(retry_request(&f), ceremony(&other))
+            .unwrap_err();
+        let e5 = endpoint
+            .lookup_account_creation_exact_retry(
+                retry_request(&f),
+                VerifiedGenesisCeremonyAssertion::from_server_verification(
+                    f.account,
+                    f.operation,
+                    other.device,
+                    at(0),
+                    at(3600),
+                ),
+            )
+            .unwrap_err();
+        let mut expired = retry_request(&f);
+        expired.now = at(3600);
+        let e6 = endpoint
+            .lookup_account_creation_exact_retry(expired, ceremony(&f))
+            .unwrap_err();
+        let mut early = retry_request(&f);
+        early.now = at(-1);
+        let e7 = endpoint
+            .lookup_account_creation_exact_retry(early, ceremony(&f))
+            .unwrap_err();
+        // Chưa genesis cũng đúng lỗi đó.
+        let fresh = fx();
+        let e8 = lookup_retry(&bundle, &dev, &fresh).unwrap_err();
+        for e in [e2, e3, e4, e5, e6, e7, e8] {
+            assert_eq!(e, e1);
+            assert_eq!(format!("{e:?}"), format!("{e1:?}"));
+            assert_eq!(e.public_code(), "account.creation_not_available");
+        }
+    }
+
+    #[test]
+    fn exact_retry_half_genesis_never_acks_or_heals() {
+        // Bundle-only: generic, slot dev vẫn không được tạo.
+        let (bundle, dev) = stores(8, 8);
+        let f = fx();
+        let _seed = bundle
+            .create_genesis_registry(request(&f), otp(&f), vault(&f))
+            .unwrap();
+        assert!(lookup_retry(&bundle, &dev, &f).is_err());
+        assert_eq!(
+            dev.account_operation_ledger_generation(&scope_for(&f), at(10)),
+            Err(crate::StoreError::NotFound)
+        );
+        // Dev-only với đúng operation + fingerprint exact:
+        // vẫn generic, bundle vẫn không được tạo.
+        let (bundle, dev) = stores(8, 8);
+        let f = fx();
+        dev.insert_account_operation_ledger_genesis(
+            &scope_for(&f),
+            AccountOperationLedgerPolicy {
+                max_tracked_entries: 10,
+            },
+            f.operation.as_uuid(),
+            OperationIntentFingerprint::from_bytes([0x5A; 32]),
+            at(0),
+        )
+        .unwrap();
+        assert!(lookup_retry(&bundle, &dev, &f).is_err());
+        assert!(
+            LoginSessionEndpoint::new(&bundle, 3600)
+                .unwrap()
+                .register_login_session(
+                    VerifiedLoginAssertion::from_server_verification(
+                        f.account,
+                        f.device,
+                        AuthSessionId::from_server_issued(uuid::Uuid::new_v4()).unwrap(),
+                        at(0),
+                        at(300),
+                    ),
+                    at(10),
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn exact_retry_before_genesis_generic_then_create_succeeds() {
+        let (bundle, dev) = stores(1, 1);
+        let f = fx();
+        assert!(lookup_retry(&bundle, &dev, &f).is_err());
+        // Tra cứu không tiêu capacity/không ghi gì.
+        assert_eq!(create(&bundle, &dev, &f).unwrap().generation(), 1);
+        assert!(lookup_retry(&bundle, &dev, &f).is_ok());
+    }
+
+    #[test]
+    fn concurrent_exact_retry_all_ack_after_commit() {
+        let (bundle, dev) = stores(8, 8);
+        let f = fx();
+        let _outcome = create(&bundle, &dev, &f).unwrap();
+        let bundle = Arc::new(bundle);
+        let dev = Arc::new(dev);
+        let f = Arc::new(f);
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let bundle = Arc::clone(&bundle);
+                let dev = Arc::clone(&dev);
+                let f = Arc::clone(&f);
+                std::thread::spawn(move || lookup_retry(&bundle, &dev, &f).is_ok())
+            })
+            .collect();
+        assert!(handles.into_iter().all(|h| h.join().unwrap()));
     }
 
     #[test]

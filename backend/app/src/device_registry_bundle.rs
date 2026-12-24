@@ -1077,6 +1077,20 @@ impl PreparedGenesisRegistry<'_> {
     }
 }
 
+/// Probe exact-retry phía bundle: guard khóa còn giữ suốt
+/// lúc facade tra phía kho dev; chỉ cờ tồn tại bundle + entry
+/// thiết bị genesis, không generation/nội dung bundle.
+pub(crate) struct GenesisBundleProbe<'a> {
+    _bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
+    present: bool,
+}
+
+impl GenesisBundleProbe<'_> {
+    pub(crate) const fn present(&self) -> bool {
+        self.present
+    }
+}
+
 impl DeviceRegistryBundleStore {
     /// Dựng store với trần tường minh + sổ phiên dùng chung:
     /// `sessions` phải là clone của cùng handle inject vào kho
@@ -1334,6 +1348,37 @@ impl DeviceRegistryBundleStore {
                 fingerprint: parts.fingerprint,
             },
         ))
+    }
+
+    /// Probe exact-retry genesis phía bundle (chỉ facade
+    /// genesis gọi, sau kiểm ceremony, trước khóa kho dev):
+    /// giữ guard khóa bundle trong probe trả về để facade tra
+    /// phía kho dev dưới cả hai khóa (thứ tự bundle → dev
+    /// inner), tránh ack nửa vời khi đua `create_account`.
+    /// `present` đúng khi bundle của `account_id` tồn tại và
+    /// có entry `device_id` (bất kỳ trạng thái: primary/Active
+    /// có thể đã đổi do promote/revoke sau genesis). Không
+    /// mutation, không capacity check, không lộ generation.
+    ///
+    /// # Errors
+    /// `Poisoned` khi mutex poison.
+    pub(crate) fn probe_genesis_bundle(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+    ) -> Result<GenesisBundleProbe<'_>, DeviceRegistryBundleError> {
+        let bundles = self.lock()?;
+        let present = bundles.get(&account_id).is_some_and(|stored| {
+            stored
+                .bundle
+                .entries
+                .iter()
+                .any(|entry| entry.device_id == device_id)
+        });
+        Ok(GenesisBundleProbe {
+            _bundles: bundles,
+            present,
+        })
     }
 
     /// Seed genesis một phía cho fixture test trong crate: qua
