@@ -118,11 +118,19 @@
 //!   poison fail-closed generic. Đồng hồ server phải đơn
 //!   điệu/hợp lệ (kỷ luật call-site): bước nhảy NTP vượt
 //!   cửa sổ poison mọi khóa tới restart; sanity bound
-//!   residual G1. Ngoại lệ sweep: quét toàn trục lúc đầy
-//!   prune cả khóa không được chạm theo cutoff của lần
-//!   quét; đồng hồ quay lui sau sweep ở mốc tương lai có
-//!   thể cấp vượt trần danh nghĩa trong cửa sổ thật (đánh
-//!   đổi bounded, mirror login/genesis). Quét toàn trục
+//!   residual G1. Ngoại lệ prune (`prune_touched` +
+//!   sweep): hot path prune hai khóa được chạm trước quyết
+//!   định cấp/chối, nên call chạm khóa ở mốc tương lai rồi
+//!   bị chối ở bước kiểm sau prune vẫn đã xóa mốc cũ
+//!   `<= cutoff` của khóa được chạm; quét toàn trục lúc
+//!   đầy còn prune cả khóa không được chạm theo cutoff của
+//!   lần quét. Đồng hồ sau đó quay lui vào cửa sổ thật thì
+//!   mốc đã xóa không trở lại, quota được cấp lại và có thể
+//!   vượt trần danh nghĩa trong cửa sổ thật (đánh đổi
+//!   bounded, mirror login/genesis). Đây là lý do kỷ luật
+//!   đồng hồ đơn điệu/hợp lệ ở trên là bắt buộc: cutoff
+//!   không bao giờ lùi thì mốc bị prune đã thật sự hết cửa
+//!   sổ và không quota nào được cấp lại. Quét toàn trục
 //!   O(trần khóa × trần trục) dưới `Mutex`, tối đa khoảng
 //!   một lần/giây/trục khi đầy với giờ server thật.
 //!
@@ -829,10 +837,33 @@ mod tests {
                 .unwrap_err(),
         );
         // Không ghi mốc: quota khóa thật còn nguyên đủ trần.
+        // Chiều digest IP 0 chối: thiết bị 1 còn đủ trần.
         for i in 0..DEVICE_AXIS_CAP as u32 {
             admit(&limiter, 1, 100 + i, 0).unwrap();
         }
         assert!(admit(&limiter, 1, 200, 0).is_err());
+        // Chiều digest thiết bị 0 chối: IP 1 còn đủ trần.
+        for i in 0..IP_AXIS_CAP as u32 {
+            admit(&limiter, 500 + i, 1, 0).unwrap();
+        }
+        assert!(admit(&limiter, 600, 1, 0).is_err());
+    }
+
+    #[test]
+    fn exact_retry_same_device_ip_pair_counts_each_presentation() {
+        // Exact-retry cùng cặp thiết bị+IP không bypass:
+        // trình 11 lần cấp đúng trần thiết bị 10, lần 11
+        // chối generic như lần trình mới.
+        let limiter = big_limiter();
+        let mut admitted = 0;
+        for _ in 0..11 {
+            match admit(&limiter, 1, 7, 0) {
+                Ok(()) => admitted += 1,
+                Err(error) => assert_generic(error),
+            }
+        }
+        assert_eq!(admitted, DEVICE_AXIS_CAP);
+        assert_eq!(admitted, 10);
     }
 
     #[test]
