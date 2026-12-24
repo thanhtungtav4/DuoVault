@@ -1602,6 +1602,44 @@
 //!   fail-closed, `Debug` che, ra ngoài chỉ
 //!   `device.directive_not_available`, không tuyên bố AC đạt; điểm
 //!   chờ Smith trong doc của [`device_directive`].
+//! - **Mint visibility (đợt narrow 48 hàm)**: đúng 48 hàm đã thu
+//!   `pub(crate)` kèm một doctest `compile_fail` path-expression mỗi hàm
+//!   gom ở doc module tương ứng (Tier A 10: ba khẳng định audit/lookup
+//!   `from_server_verification` của
+//!   `account_audit_log`/`space_audit_log`/`space_operation_ledger`,
+//!   `Invite::record_join_outcome`, năm `create` genesis
+//!   `AccountAuditLog`/`AccountQuotaLedger`/`SpaceAuditLog`/`SpaceCloudStorage`/`AccountVaultBackup`,
+//!   `VaultBackupSnapshot::new`; Tier B 34: `from_server*` chỉ
+//!   domain-test/nội bộ gọi ở
+//!   `account_closure`/`account_lock`/`cloud_connection`/`device_directive`/`email_change`/`notification_delivery`/`otp_passkey_defence`/`quota_ledger`/`sensitive_action`
+//!   (`with_binding`)/`space_cloud_migration`/`space_operation_ledger`/`vault_backup`;
+//!   Tier C 4: `ConfigureAuthorizationEvidence::new`,
+//!   `ConfigurationReauthenticationEvidence::new`,
+//!   `ChangedFields::from_bits`, `SpaceCloudDestination::from_ids`).
+//!   Không blanket-seal, không feature/re-export mở lại, không đổi
+//!   semantics. Grep inventory domain: hàm `from_server*` còn `pub` 65 → 28.
+//!   Residual 28 còn `pub`, không claim đóng mọi đường mint/forge: 9
+//!   plain variant yếu hơn (không bind phiên — sáu ở `device_registry`:
+//!   pending-request, pending-cancellation, primary-approval,
+//!   recovery-key-enrollment, backup-restore-promotion, vault-receipt; ba
+//!   ở `vault_transfer`: pairing, relay-stored, receipt-integrity) còn
+//!   `pub` chỉ vì app test ngoài crate gọi, production app dùng biến thể
+//!   `_with_session` mạnh hơn; 9 biến thể `_with_session` tương ứng;
+//!   `VerifiedReauthentication::from_server_verification_with_binding_and_session`
+//!   kèm `GrantSessionBinding::from_server_session`; và 8 singleton
+//!   (`access_ticket` 2, `account_creation` 2,
+//!   `VerifiedCloudConnectAssertion`,
+//!   `VerifiedMemberKeyProvisionAssertion`,
+//!   `VerifiedOperationRecordAssertion`,
+//!   `VerifiedRelayCleanupAssertion`). Doctest external-crate bắt
+//!   visibility (mutation mở `pub` làm `compile_fail` đỏ) nhưng
+//!   blindness: không phân biệt vắng
+//!   mặt/private/`pub(crate)`/`cfg(test)`, không chặn rename/`From`/free
+//!   function/trait/wrapper/re-export — chi tiết disclaimer + re-widen
+//!   protocol ở doc từng module. Hợp đồng mint ở các bullet trên (chỉ
+//!   mint từ kết cục `Applied`/xác minh thật cùng giao dịch) là điều kiện
+//!   khi wiring thật re-widen có caller hợp lệ, không phải đường gọi
+//!   ngoài crate hiện tại cho 48 hàm đã thu.
 //! - **Điểm spec chưa chốt không tự đoán**: hạn mức gói trả phí (O12;
 //!   hạn mức free 5 GiB byte canonical và TTL đặt chỗ upload đã chốt ở
 //!   [`cto_policy`], CTO-QUOTA-01), trần cửa sổ bằng chứng của vòng

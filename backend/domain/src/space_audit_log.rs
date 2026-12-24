@@ -458,6 +458,35 @@
 //! use duovault_domain::space_audit_log::SpaceAuditLog;
 //! let _ = SpaceAuditLog::rehydrate(todo!(), todo!(), todo!());
 //! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier A)
+//!
+//! `VerifiedSpaceAuditAppendAssertion::from_server_verification`,
+//! `SpaceAuditLog::create` đã thu xuống `pub(crate)`: caller hợp lệ
+//! ngoài crate hiện không có; chỉ nội bộ domain (gồm domain test) gọi.
+//! Không blanket-seal, không feature/re-export mở lại. Mỗi block
+//! `compile_fail` dưới đây là một path-expression đúng tên hàm đó từ
+//! crate ngoài (doctest là external crate nên bắt visibility): nếu
+//! mutation mở lại `pub`, path resolve được và block biên dịch thành
+//! công, doctest `compile_fail` sẽ đỏ. Disclaimer blindness trung thực:
+//! doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_audit_log::VerifiedSpaceAuditAppendAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_audit_log::SpaceAuditLog::create;
+//! ```
 
 use std::collections::HashMap;
 use std::fmt;
@@ -647,7 +676,7 @@ impl VerifiedSpaceAuditAppendAssertion {
     /// và khử trùng lặp định danh nguồn thuộc tầng gọi (doc module).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    pub(crate) const fn from_server_verification(
         space_id: SpaceId,
         source: SpaceAuditSource,
         kind: SpaceAuditKind,
@@ -1183,7 +1212,7 @@ impl SpaceAuditLog {
     /// # Errors
     ///
     /// [`SpaceAuditLogError::InvalidPolicy`] khi trần không dương.
-    pub fn create(
+    pub(crate) fn create(
         space_id: SpaceId,
         policy: SpaceAuditLogPolicy,
         now: UnixSeconds,

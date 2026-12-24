@@ -18,7 +18,7 @@
 //! mời đã tiêu hao đang `Pending` đúng ứng viên/lần thử, kèm khẳng định
 //! cấp khóa đã xác minh phía server gắn exact lời mời/lần thử, và phát
 //! hiệu ứng ghi kết cục `Accepted` cho tầng gọi thực thi cùng giao dịch
-//! (ghi qua [`Invite::record_join_outcome`] với người ghi là chủ; lỗi ở
+//! (ghi qua `Invite::record_join_outcome` với người ghi là chủ; lỗi ở
 //! bất kỳ bước nào hủy toàn giao dịch). Domain **không** tự đặt TTL cho
 //! trạng thái chờ xác nhận sau tiêu hao: thời lượng chờ tối đa chưa chốt
 //! (chờ Smith), độ tươi của lần hoàn tất bị chặn bởi cửa sổ khẳng định
@@ -128,6 +128,35 @@
 //! use duovault_domain::invite::Invite;
 //! let invite: Invite = todo!();
 //! let _ = invite.to_record();
+//! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier A)
+//!
+//! `Invite::record_join_outcome` đã thu xuống `pub(crate)`: caller hợp
+//! lệ ngoài crate hiện không có; chỉ nội bộ domain (gồm domain test)
+//! gọi. Không blanket-seal, không feature/re-export mở lại. Mỗi block
+//! `compile_fail` dưới đây là một path-expression đúng tên hàm đó từ
+//! crate ngoài (doctest là external crate nên bắt visibility): nếu
+//! mutation mở lại `pub`, path resolve được và block biên dịch thành
+//! công, doctest `compile_fail` sẽ đỏ. Disclaimer blindness trung thực:
+//! doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! Residual: đường phát hành tươi
+//! (`SpaceInviteSlot::new`/`issue_new`/`replace`, `Invite::issue`) và
+//! wrapper `SpaceInviteSlot::record_current_join_outcome` vẫn `pub`;
+//! chỉ `Invite::record_join_outcome` trần đã thu.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::invite::Invite::record_join_outcome;
 //! ```
 
 use std::fmt;
@@ -638,7 +667,7 @@ impl Invite {
     /// của lời mời; [`InviteError::NotConsumed`] nếu lời mời chưa bị tiêu
     /// hao; [`InviteError::OutcomeAlreadyRecorded`] nếu kết cục đã ghi;
     /// [`InviteError::InvalidJoinOutcome`] nếu ghi lại `Pending`.
-    pub fn record_join_outcome(
+    pub(crate) fn record_join_outcome(
         &mut self,
         recorder: JoinOutcomeRecorder,
         outcome: JoinOutcome,
@@ -981,12 +1010,12 @@ impl SpaceInviteSlot {
     }
 
     /// Ghi kết cục tham gia cho lời mời hiện tại của ô; xem
-    /// [`Invite::record_join_outcome`].
+    /// `Invite::record_join_outcome`.
     ///
     /// # Errors
     ///
     /// [`InviteError::NoCurrentInvite`] nếu ô trống; còn lại như
-    /// [`Invite::record_join_outcome`].
+    /// `Invite::record_join_outcome`.
     pub fn record_current_join_outcome(
         &mut self,
         recorder: JoinOutcomeRecorder,

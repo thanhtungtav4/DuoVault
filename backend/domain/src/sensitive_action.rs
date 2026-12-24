@@ -501,6 +501,36 @@
 //! use duovault_domain::sensitive_action::SensitiveActionGrant;
 //! let _grant = SensitiveActionGrant::default();
 //! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier B)
+//!
+//! `VerifiedReauthentication::from_server_verification_with_binding` đã
+//! thu xuống `pub(crate)`: caller hợp lệ ngoài crate hiện không có; chỉ
+//! nội bộ domain (gồm domain test) gọi. Không blanket-seal, không
+//! feature/re-export mở lại. Mỗi block `compile_fail` dưới đây là một
+//! path-expression đúng tên hàm đó từ crate ngoài (doctest là external
+//! crate nên bắt visibility): nếu mutation mở lại `pub`, path resolve
+//! được và block biên dịch thành công, doctest `compile_fail` sẽ đỏ.
+//! Disclaimer blindness trung thực: doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! Residual: biến thể mạnh hơn
+//! `VerifiedReauthentication::from_server_verification_with_binding_and_session`
+//! và `GrantSessionBinding::from_server_session` vẫn `pub` (caller app
+//! ngoài crate); bản `with_binding` yếu hơn (không bind phiên) đã thu ở
+//! đợt này.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::sensitive_action::VerifiedReauthentication::from_server_verification_with_binding;
+//! ```
 
 use std::fmt;
 
@@ -957,8 +987,11 @@ impl GrantSessionBinding {
 /// `observed_at <= now < valid_until`.
 ///
 /// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che,
-/// và không có đường dựng từ bool phía máy khách: đường dựng duy nhất
-/// là [`VerifiedReauthentication::from_server_verification_with_binding`], khẳng
+/// và không có đường dựng từ bool phía máy khách: đường dựng là
+/// `VerifiedReauthentication::from_server_verification_with_binding`
+/// (`pub(crate)`, không bind phiên) và biến thể mạnh hơn
+/// `VerifiedReauthentication::from_server_verification_with_binding_and_session`
+/// vẫn `pub` cho caller app ngoài crate (residual ở doc module), khẳng
 /// định server đã xác minh khẳng định thiết bị/khóa khôi phục. Bằng
 /// chứng tiêu hao theo giá trị khi trình cho cổng, kể cả khi bị từ
 /// chối — không trình lại cho đích khác.
@@ -994,7 +1027,8 @@ impl VerifiedReauthentication {
     /// gắn kết, binding (phiên bản/digest khác 0) và cửa sổ.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub fn from_server_verification_with_binding(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn from_server_verification_with_binding(
         account_id: AccountId,
         device_id: Option<DeviceId>,
         operation_id: SensitiveOperationId,
@@ -1017,7 +1051,7 @@ impl VerifiedReauthentication {
         )
     }
 
-    /// Như [`Self::from_server_verification_with_binding`] kèm
+    /// Như `Self::from_server_verification_with_binding` kèm
     /// [`GrantSessionBinding`] của phiên đăng nhập đã xác thực lại:
     /// grant mint ra mang binding này để endpoint bắt buộc bind đối
     /// chiếu với phiên của scope trình grant. `None` là không bind;

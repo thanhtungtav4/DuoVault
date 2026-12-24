@@ -474,6 +474,40 @@
 //! use duovault_domain::email_change::AccountEmailChange;
 //! let _ = AccountEmailChange::rehydrate(todo!(), todo!(), todo!());
 //! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier B)
+//!
+//! `VerifiedEmailOtpAssertion::from_server_verification`,
+//! `VerifiedOldEmailCancellationAssertion::from_server_verification`,
+//! `VerifiedTrustedDeviceCancellationAssertion::from_server_verification`
+//! đã thu xuống `pub(crate)`: caller hợp lệ ngoài crate hiện không có;
+//! chỉ nội bộ domain (gồm domain test) gọi. Không blanket-seal, không
+//! feature/re-export mở lại. Mỗi block `compile_fail` dưới đây là một
+//! path-expression đúng tên hàm đó từ crate ngoài (doctest là external
+//! crate nên bắt visibility): nếu mutation mở lại `pub`, path resolve
+//! được và block biên dịch thành công, doctest `compile_fail` sẽ đỏ.
+//! Disclaimer blindness trung thực: doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::email_change::VerifiedEmailOtpAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::email_change::VerifiedOldEmailCancellationAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::email_change::VerifiedTrustedDeviceCancellationAssertion::from_server_verification;
+//! ```
 
 use std::fmt;
 
@@ -575,7 +609,7 @@ pub enum EmailOtpPurpose {
 ///
 /// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che,
 /// đường dựng duy nhất
-/// [`VerifiedEmailOtpAssertion::from_server_verification`]: chỉ gọi
+/// `VerifiedEmailOtpAssertion::from_server_verification`: chỉ gọi
 /// sau khi server xác minh mã OTP đúng hộp thư của danh tính đó và
 /// đúng mục đích, `observed_at` là giờ server xác minh. Bí mật OTP
 /// không chạm domain. Khẳng định tiêu hao theo giá trị khi trình,
@@ -595,7 +629,8 @@ impl VerifiedEmailOtpAssertion {
     /// cấm dựng từ cờ/bool máy khách hay OTP chưa xác minh. Aggregate
     /// vẫn kiểm gắn kết và cửa sổ.
     #[must_use]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         operation_id: EmailChangeOperationId,
         purpose: EmailOtpPurpose,
@@ -660,7 +695,7 @@ pub enum EmailChangeCancellationChannel {
 /// chặt tài khoản/thao tác hủy/`change_id`/danh tính email cũ trong
 /// cửa sổ quan sát. Trường riêng tư, không `Clone`, `Debug` đã che,
 /// đường dựng duy nhất
-/// [`VerifiedOldEmailCancellationAssertion::from_server_verification`]
+/// `VerifiedOldEmailCancellationAssertion::from_server_verification`
 /// sau xác minh OTP thật ở hộp thư cũ. OTP email mới gắn danh tính
 /// đích nên không trình được qua kiểu này cho lần chờ đó.
 pub struct VerifiedOldEmailCancellationAssertion {
@@ -676,7 +711,8 @@ impl VerifiedOldEmailCancellationAssertion {
     /// Dựng khẳng định từ kết quả **server đã xác minh** OTP email cũ
     /// cho đúng lần chờ `change_id`. Cấm dựng từ cờ máy khách.
     #[must_use]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         operation_id: EmailChangeOperationId,
         change_id: EmailChangeId,
@@ -734,7 +770,7 @@ impl VerifiedOldEmailCancellationAssertion {
 /// `Unknown` bị từ chối. Không đòi mật khẩu két/sinh trắc học (FR-02b:
 /// bất kỳ thiết bị tin cậy nào cũng hủy được). Trường riêng tư, không
 /// `Clone`, `Debug` đã che, đường dựng duy nhất
-/// [`VerifiedTrustedDeviceCancellationAssertion::from_server_verification`]
+/// `VerifiedTrustedDeviceCancellationAssertion::from_server_verification`
 /// sau khi server xác minh khẳng định thiết bị (cơ chế G2).
 pub struct VerifiedTrustedDeviceCancellationAssertion {
     account_id: AccountId,
@@ -754,7 +790,8 @@ impl VerifiedTrustedDeviceCancellationAssertion {
     /// trình bày thành thiết bị tin cậy.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         operation_id: EmailChangeOperationId,
         change_id: EmailChangeId,

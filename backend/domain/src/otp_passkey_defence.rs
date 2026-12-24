@@ -312,6 +312,30 @@
 //! use duovault_domain::otp_passkey_defence::AccountOtpDefence;
 //! let _ = AccountOtpDefence::rehydrate(todo!(), todo!());
 //! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier B)
+//!
+//! `VerifiedPasskeyAssertion::from_server_verification` đã thu xuống
+//! `pub(crate)`: caller hợp lệ ngoài crate hiện không có; chỉ nội bộ
+//! domain (gồm domain test) gọi. Không blanket-seal, không
+//! feature/re-export mở lại. Mỗi block `compile_fail` dưới đây là một
+//! path-expression đúng tên hàm đó từ crate ngoài (doctest là external
+//! crate nên bắt visibility): nếu mutation mở lại `pub`, path resolve
+//! được và block biên dịch thành công, doctest `compile_fail` sẽ đỏ.
+//! Disclaimer blindness trung thực: doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::otp_passkey_defence::VerifiedPasskeyAssertion::from_server_verification;
+//! ```
 
 use std::fmt;
 
@@ -548,7 +572,7 @@ impl VerifiedOtpAssertion {
 /// Khẳng định passkey server đã xác minh WebAuthn thật (parse
 /// CBOR/attestation/chữ ký/flags ở tầng gọi, thư viện chốt
 /// G2). Trường riêng tư, không `Clone`/`Copy`, đường dựng duy
-/// nhất [`VerifiedPasskeyAssertion::from_server_verification`]:
+/// nhất `VerifiedPasskeyAssertion::from_server_verification`:
 /// cấm dựng từ cờ máy khách hay ceremony chưa xác minh.
 pub struct VerifiedPasskeyAssertion {
     account_id: AccountId,
@@ -565,7 +589,8 @@ impl VerifiedPasskeyAssertion {
     /// và cửa sổ; `user_verified = false` không bao giờ đủ cho
     /// phòng thủ.
     #[must_use]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         passkey_id: PasskeyId,
         purpose: PasskeyProofPurpose,

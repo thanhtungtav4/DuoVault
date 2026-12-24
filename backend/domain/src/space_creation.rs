@@ -41,7 +41,7 @@
 //! cậy thiết bị chỉ suy qua
 //! [`AccountDeviceRegistry::trust_state`], trạng thái tài khoản chỉ
 //! qua [`AccountClosure::account_state`], sẵn sàng đích chỉ qua chính
-//! constructor genesis [`SpaceCloudStorage::create`] trên aggregate
+//! constructor genesis `SpaceCloudStorage::create` trên aggregate
 //! kết nối đích. Phiên chỉ-OTP không bao giờ ánh xạ thành thiết bị
 //! chính: yêu cầu mang `device_id` tường minh và thiết bị đó phải là
 //! máy chính tin cậy trong sổ.
@@ -95,7 +95,7 @@
 //!    `generation` theo constructor hiện hành; cấu hình
 //!    `generation = 1` với hiệu ứng `RecordAudit{SpaceCreated}`;
 //!    thành viên rỗng `generation = 1`; ô lời mời rỗng đúng
-//!    space/chủ; đích cloud qua [`SpaceCloudStorage::create`] (tự
+//!    space/chủ; đích cloud qua `SpaceCloudStorage::create` (tự
 //!    kiểm chủ/provider đóng/phục vụ, gồm cho phép `UsableDegraded`
 //!    như genesis hiện hành — ngưỡng suy giảm thuộc broker/S1–S2,
 //!    Smith xác nhận giữ hay siết chỉ `Usable`); sổ nhật ký genesis

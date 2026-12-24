@@ -508,6 +508,57 @@
 //!     todo!(), todo!(), todo!(), todo!(),
 //! );
 //! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier A/B)
+//!
+//! `AccountVaultBackup::create`, `VaultBackupSnapshot::new`,
+//! `VerifiedBackupCompletionAssertion::from_server_verification`,
+//! `BackupCleanupAssertion::from_server_verification`,
+//! `VerifiedRestoreKeyAssertion::from_server_verification`,
+//! `RestoreCompletionAssertion::from_server_verification` đã thu xuống
+//! `pub(crate)`: caller hợp lệ ngoài crate hiện không có; chỉ nội bộ
+//! domain (gồm domain test) gọi. Không blanket-seal, không
+//! feature/re-export mở lại. Mỗi block `compile_fail` dưới đây là một
+//! path-expression đúng tên hàm đó từ crate ngoài (doctest là external
+//! crate nên bắt visibility): nếu mutation mở lại `pub`, path resolve
+//! được và block biên dịch thành công, doctest `compile_fail` sẽ đỏ.
+//! Disclaimer blindness trung thực: doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! Residual: khẳng định sao lưu/chuyển két ở module khác vẫn theo
+//! inventory residual ở doc lib; đợt này chỉ thu các hàm liệt kê trên.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::vault_backup::AccountVaultBackup::create;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::vault_backup::VaultBackupSnapshot::new;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::vault_backup::VerifiedBackupCompletionAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::vault_backup::BackupCleanupAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::vault_backup::VerifiedRestoreKeyAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::vault_backup::RestoreCompletionAssertion::from_server_verification;
+//! ```
 
 use std::fmt;
 
@@ -887,7 +938,7 @@ pub struct VaultBackupSnapshot {
 
 impl VaultBackupSnapshot {
     #[must_use]
-    pub const fn new(
+    pub(crate) const fn new(
         account_id: AccountId,
         account_state: AccountState,
         device_id: Option<DeviceId>,
@@ -944,7 +995,7 @@ impl VaultBackupSnapshot {
 /// tác/`expected_generation` trong cửa sổ `observed_at <= now <
 /// valid_until`. Trường riêng tư, không `Clone`/`Copy`/`Serialize`,
 /// `Debug` đã che, đường dựng duy nhất
-/// [`VerifiedBackupCompletionAssertion::from_server_verification`].
+/// `VerifiedBackupCompletionAssertion::from_server_verification`.
 /// Không chứa token/đường dẫn/tên tệp/khóa/manifest. Tiêu hao theo
 /// giá trị khi trình, kể cả khi bị từ chối.
 pub struct VerifiedBackupCompletionAssertion {
@@ -971,7 +1022,8 @@ impl VerifiedBackupCompletionAssertion {
     /// sổ, pha và format không tụt.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         device_id: DeviceId,
         snapshot_id: VaultSnapshotId,
@@ -1056,7 +1108,8 @@ impl BackupCleanupAssertion {
     /// hoàn tất: aggregate chỉ kiểm gắn kết/cửa sổ/pha/thứ tự prune.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         snapshot_id: VaultSnapshotId,
         sequence: u64,
@@ -1143,7 +1196,8 @@ impl VerifiedRestoreKeyAssertion {
     /// khôi phục giả — aggregate chỉ kiểm gắn kết/cửa sổ/pha/pin.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         device_id: DeviceId,
         snapshot_id: VaultSnapshotId,
@@ -1253,7 +1307,8 @@ impl RestoreCompletionAssertion {
     /// gắn kết exact với pin/entry, cửa sổ, pha pin và kết luận.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         device_id: DeviceId,
         snapshot_id: VaultSnapshotId,
@@ -1727,7 +1782,7 @@ redacted_debug!(
 );
 
 /// Aggregate sao lưu két của một tài khoản. Không `Clone`, không
-/// `Default`: genesis qua [`AccountVaultBackup::create`], hoặc
+/// `Default`: genesis qua `AccountVaultBackup::create`, hoặc
 /// `AccountVaultBackup::rehydrate` từ bản ghi CSDL trong giao dịch
 /// của thao tác. Không chứa token/email/tên tài khoản/đường
 /// dẫn/khóa/mật khẩu/tên tệp/manifest. `Debug` chỉ tên kiểu +
@@ -1877,7 +1932,7 @@ impl AccountVaultBackup {
     ///
     /// [`VaultBackupError`] phân biệt lý do cho phía server theo thứ
     /// tự kiểm ở doc module; ra ngoài chỉ trả `public_code` generic.
-    pub fn create(
+    pub(crate) fn create(
         operation_id: VaultBackupOperationId,
         snapshot: &VaultBackupSnapshot,
         policy: VaultBackupPolicy,

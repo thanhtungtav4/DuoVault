@@ -60,7 +60,7 @@
 //! `DeletionTaskFinished`: sổ ở `Closed` tới khi purge rỗng; còn
 //! nghĩa vụ chờ thì purge làm rỗng bị chặn, xem mục Purge).
 //! Genesis nguyên tử trong bundle tạo tài khoản: sổ rỗng
-//! `generation = 1` qua [`AccountAuditLog::create`] (không tự cấp
+//! `generation = 1` qua `AccountAuditLog::create` (không tự cấp
 //! quyền tạo tài khoản), kế hoạch genesis append `AccountCreated`
 //! sequence 1 tại chỗ (khẳng định mint nội bộ sau khi mọi điều kiện
 //! genesis đã qua, actor thiết bị đầu tiên, chủ thể đúng thiết bị
@@ -597,6 +597,35 @@
 //! use duovault_domain::account_audit_log::AccountAuditLog;
 //! let _ = AccountAuditLog::rehydrate(todo!(), todo!(), todo!());
 //! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier A)
+//!
+//! `VerifiedAccountAuditAppendAssertion::from_server_verification`,
+//! `AccountAuditLog::create` đã thu xuống `pub(crate)`: caller hợp lệ
+//! ngoài crate hiện không có; chỉ nội bộ domain (gồm domain test) gọi.
+//! Không blanket-seal, không feature/re-export mở lại. Mỗi block
+//! `compile_fail` dưới đây là một path-expression đúng tên hàm đó từ
+//! crate ngoài (doctest là external crate nên bắt visibility): nếu
+//! mutation mở lại `pub`, path resolve được và block biên dịch thành
+//! công, doctest `compile_fail` sẽ đỏ. Disclaimer blindness trung thực:
+//! doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::account_audit_log::VerifiedAccountAuditAppendAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::account_audit_log::AccountAuditLog::create;
+//! ```
 
 use std::collections::HashSet;
 use std::fmt;
@@ -887,7 +916,7 @@ impl VerifiedAccountAuditAppendAssertion {
     /// đúng và khử trùng lặp định danh nguồn thuộc tầng gọi (doc
     /// module).
     #[must_use]
-    pub const fn from_server_verification(
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         source: AccountAuditSource,
         kind: AccountAuditKind,
@@ -1462,7 +1491,7 @@ impl AccountAuditLog {
     ///
     /// [`AccountAuditLogError::InvalidPolicy`] khi trần hoặc
     /// retention không dương.
-    pub fn create(
+    pub(crate) fn create(
         account_id: AccountId,
         policy: AccountAuditLogPolicy,
         now: UnixSeconds,

@@ -493,6 +493,35 @@
 //! use duovault_domain::space_operation_ledger::SpaceOperationLedger;
 //! let _ = SpaceOperationLedger::rehydrate(todo!(), todo!());
 //! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier A/B)
+//!
+//! `SpaceOperationLookupAssertion::from_server_verification`,
+//! `VerifiedSpaceOperationRecordAssertion::from_server_verification` đã
+//! thu xuống `pub(crate)`: caller hợp lệ ngoài crate hiện không có; chỉ
+//! nội bộ domain (gồm domain test) gọi. Không blanket-seal, không
+//! feature/re-export mở lại. Mỗi block `compile_fail` dưới đây là một
+//! path-expression đúng tên hàm đó từ crate ngoài (doctest là external
+//! crate nên bắt visibility): nếu mutation mở lại `pub`, path resolve
+//! được và block biên dịch thành công, doctest `compile_fail` sẽ đỏ.
+//! Disclaimer blindness trung thực: doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_operation_ledger::SpaceOperationLookupAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_operation_ledger::VerifiedSpaceOperationRecordAssertion::from_server_verification;
+//! ```
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -956,7 +985,7 @@ impl From<&SpaceOperationLedgerEntryRecord> for IntentAxes {
 /// phía server: mọi trục ý định trình lại. Trường riêng tư, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che; đường dựng
 /// duy nhất
-/// [`SpaceOperationLookupAssertion::from_server_verification`].
+/// `SpaceOperationLookupAssertion::from_server_verification`.
 /// Tra cứu không cấp quyền, không chứng minh người trình là chủ/
 /// thành viên; cấm mint trước xác thực/scope (oracle tồn tại thao
 /// tác, doc module).
@@ -971,7 +1000,7 @@ impl SpaceOperationLookupAssertion {
     /// space (doc module).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    pub(crate) const fn from_server_verification(
         space_id: SpaceId,
         operation_uuid: Uuid,
         family: SpaceOperationFamily,
@@ -995,7 +1024,7 @@ impl SpaceOperationLookupAssertion {
 /// riêng tư, không `Clone`/`Copy`/`Default`/`Serialize`, `Debug`
 /// che, tiêu hao theo giá trị kể cả khi bị từ chối; đường dựng duy
 /// nhất
-/// [`VerifiedSpaceOperationRecordAssertion::from_server_verification`].
+/// `VerifiedSpaceOperationRecordAssertion::from_server_verification`.
 /// Khẳng định tự thân không chứng minh kết cục nguồn thật tồn tại:
 /// cấm mint từ cờ/bool máy khách hay kết cục chưa commit, Security
 /// kiểm call-site khi nối thật.
@@ -1012,7 +1041,8 @@ impl VerifiedSpaceOperationRecordAssertion {
     /// aggregate nguồn trong cùng giao dịch (doc module).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         space_id: SpaceId,
         operation_uuid: Uuid,
         family: SpaceOperationFamily,

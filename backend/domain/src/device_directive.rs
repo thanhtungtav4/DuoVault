@@ -475,6 +475,45 @@
 //! use duovault_domain::device_directive::DeviceDirectiveLedger;
 //! let _ = DeviceDirectiveLedger::rehydrate(todo!(), todo!());
 //! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier B)
+//!
+//! `VerifiedDeviceDirectiveAssertion::from_server_verification`,
+//! `VerifiedDeviceConnectionAssertion::from_server_verification`,
+//! `VerifiedDirectiveAckAssertion::from_server_verification`,
+//! `VerifiedDirectivePurgeAssertion::from_server_verification` đã thu
+//! xuống `pub(crate)`: caller hợp lệ ngoài crate hiện không có; chỉ nội
+//! bộ domain (gồm domain test) gọi. Không blanket-seal, không
+//! feature/re-export mở lại. Mỗi block `compile_fail` dưới đây là một
+//! path-expression đúng tên hàm đó từ crate ngoài (doctest là external
+//! crate nên bắt visibility): nếu mutation mở lại `pub`, path resolve
+//! được và block biên dịch thành công, doctest `compile_fail` sẽ đỏ.
+//! Disclaimer blindness trung thực: doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::device_directive::VerifiedDeviceDirectiveAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::device_directive::VerifiedDeviceConnectionAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::device_directive::VerifiedDirectiveAckAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::device_directive::VerifiedDirectivePurgeAssertion::from_server_verification;
+//! ```
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -697,7 +736,7 @@ impl From<&DeviceDirectiveEntryRecord> for DirectiveAxes {
 /// mang chủ thể). Trường riêng tư, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che, tiêu hao
 /// theo giá trị kể cả khi bị từ chối; đường dựng duy nhất
-/// [`VerifiedDeviceDirectiveAssertion::from_server_verification`].
+/// `VerifiedDeviceDirectiveAssertion::from_server_verification`.
 /// Khẳng định tự thân không chứng minh hiệu ứng nguồn thật: cấm
 /// mint từ cờ/bool máy khách hay kết cục chưa commit, Security
 /// kiểm call-site khi nối thật.
@@ -713,7 +752,8 @@ impl VerifiedDeviceDirectiveAssertion {
     /// giao dịch (doc module).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         device_id: DeviceId,
         directive_id: DeviceDirectiveId,
@@ -743,7 +783,7 @@ impl VerifiedDeviceDirectiveAssertion {
 /// cửa sổ `observed_at <= now < valid_until`. Trường riêng tư,
 /// không `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che, tiêu
 /// hao theo giá trị kể cả khi bị từ chối; đường dựng duy nhất
-/// [`VerifiedDeviceConnectionAssertion::from_server_verification`].
+/// `VerifiedDeviceConnectionAssertion::from_server_verification`.
 /// Mint kể cả cho thiết bị đã thu hồi/tài khoản đã đóng — xác
 /// thực để giao chỉ thị, không cấp phiên/nội dung; cấm mint trước
 /// xác thực danh tính thiết bị (oracle tồn tại chỉ thị, doc
@@ -759,7 +799,8 @@ impl VerifiedDeviceConnectionAssertion {
     /// Mint khẳng định sau khi tầng gọi đã xác thực danh tính
     /// thiết bị phía server cho lần kết nối này (doc module).
     #[must_use]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         device_id: DeviceId,
         observed_at: UnixSeconds,
@@ -780,7 +821,7 @@ impl VerifiedDeviceConnectionAssertion {
 /// sổ `observed_at <= now < valid_until`. Trường riêng tư, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che, tiêu hao
 /// theo giá trị kể cả khi bị từ chối; đường dựng duy nhất
-/// [`VerifiedDirectiveAckAssertion::from_server_verification`].
+/// `VerifiedDirectiveAckAssertion::from_server_verification`.
 /// Cấm mint từ cờ/bool máy khách tự khai chưa xác minh; cơ chế ký
 /// ack thuộc G2, Security kiểm call-site khi nối thật.
 pub struct VerifiedDirectiveAckAssertion {
@@ -798,7 +839,8 @@ impl VerifiedDirectiveAckAssertion {
     /// bị phía server (doc module).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         device_id: DeviceId,
         directive_id: DeviceDirectiveId,
@@ -824,7 +866,7 @@ impl VerifiedDirectiveAckAssertion {
 /// Trường riêng tư, không `Clone`/`Copy`/`Default`/`Serialize`,
 /// `Debug` che, tiêu hao theo giá trị kể cả khi bị từ chối; đường
 /// dựng duy nhất
-/// [`VerifiedDirectivePurgeAssertion::from_server_verification`].
+/// `VerifiedDirectivePurgeAssertion::from_server_verification`.
 pub struct VerifiedDirectivePurgeAssertion {
     account_id: AccountId,
     observed_at: UnixSeconds,
@@ -834,7 +876,8 @@ pub struct VerifiedDirectivePurgeAssertion {
 impl VerifiedDirectivePurgeAssertion {
     /// Mint khẳng định từ tác vụ nền phía server (doc module).
     #[must_use]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,

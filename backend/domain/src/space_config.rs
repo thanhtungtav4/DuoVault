@@ -285,6 +285,43 @@
 //! use duovault_domain::space_config::SpaceConfiguration;
 //! let _ = SpaceConfiguration::rehydrate(todo!(), todo!(), todo!());
 //! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier C)
+//!
+//! `ConfigureAuthorizationEvidence::new`,
+//! `ConfigurationReauthenticationEvidence::new`,
+//! `ChangedFields::from_bits` đã thu xuống `pub(crate)`: caller hợp lệ
+//! ngoài crate hiện không có; chỉ nội bộ domain (gồm domain test) gọi.
+//! Không blanket-seal, không feature/re-export mở lại. Mỗi block
+//! `compile_fail` dưới đây là một path-expression đúng tên hàm đó từ
+//! crate ngoài (doctest là external crate nên bắt visibility): nếu
+//! mutation mở lại `pub`, path resolve được và block biên dịch thành
+//! công, doctest `compile_fail` sẽ đỏ. Disclaimer blindness trung thực:
+//! doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! Residual: các constructor giá trị cấu hình khác vẫn `pub`; chỉ hai
+//! evidence `new` và `ChangedFields::from_bits` đã thu.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_config::ConfigureAuthorizationEvidence::new;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_config::ConfigurationReauthenticationEvidence::new;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_config::ChangedFields::from_bits;
+//! ```
 
 use std::fmt;
 
@@ -607,7 +644,7 @@ impl SpaceConfig {
 
 /// Tập trường cấu hình đã đổi trong một lần đổi cấu hình, cho audit.
 /// Bitmask đóng: bit lạ khi dựng lại từ lưu trữ bị từ chối
-/// ([`ChangedFields::from_bits`]).
+/// (`ChangedFields::from_bits`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChangedFields(u16);
 
@@ -620,6 +657,7 @@ impl ChangedFields {
     pub const CACHE_ENABLED: Self = Self(1 << 4);
     pub const UNKNOWN_DEVICE_POLICY: Self = Self(1 << 5);
 
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
     const KNOWN_BITS: u16 = Self::MEMBER_PERMISSIONS.0
         | Self::ACCESS_MODE.0
         | Self::EXPIRY.0
@@ -630,7 +668,8 @@ impl ChangedFields {
     /// Dựng lại từ bitmask đã lưu; bit ngoài tập đóng bị từ chối
     /// (`None`) thay vì âm thầm bỏ qua.
     #[must_use]
-    pub const fn from_bits(bits: u16) -> Option<Self> {
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_bits(bits: u16) -> Option<Self> {
         if bits & !Self::KNOWN_BITS == 0 {
             Some(Self(bits))
         } else {
@@ -701,6 +740,7 @@ struct EvidenceBinding {
 }
 
 impl EvidenceBinding {
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
     const fn new(
         space_id: SpaceId,
         actor: AccountId,
@@ -798,7 +838,8 @@ impl ConfigureAuthorizationEvidence {
     /// đầu module).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn new(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn new(
         space_id: SpaceId,
         actor: AccountId,
         device_id: DeviceId,
@@ -858,7 +899,8 @@ impl ConfigurationReauthenticationEvidence {
     /// biến ở đầu module).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn new(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn new(
         space_id: SpaceId,
         actor: AccountId,
         device_id: DeviceId,

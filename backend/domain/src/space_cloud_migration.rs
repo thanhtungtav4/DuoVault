@@ -476,6 +476,84 @@
 //! use duovault_domain::space_cloud_migration::SpaceCloudStorage;
 //! let _ = SpaceCloudStorage::rehydrate(todo!(), todo!(), todo!());
 //! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier
+//! A/B/C)
+//!
+//! `SpaceCloudStorage::create`,
+//! `VerifiedMigrationReauthenticationAssertion::from_server_verification`,
+//! `VerifiedFallbackConsentAssertion::from_server_verification`,
+//! `VerifiedSourceInventoryAssertion::from_server_verification`,
+//! `VerifiedDestinationFreeSpaceAssertion::from_server_verification`,
+//! `VerifiedMigrationProgressAssertion::from_server_verification`,
+//! `VerifiedMigrationVerificationAssertion::from_server_verification`,
+//! `VerifiedMigrationCleanupAssertion::from_server_verification`,
+//! `VerifiedCopyExemptionExpiryAssertion::from_server_verification`,
+//! `VerifiedOwnershipTransferCommitAssertion::from_server_verification`,
+//! `SpaceCloudDestination::from_ids` đã thu xuống `pub(crate)`: caller
+//! hợp lệ ngoài crate hiện không có; chỉ nội bộ domain (gồm domain
+//! test) gọi. Không blanket-seal, không feature/re-export mở lại. Mỗi
+//! block `compile_fail` dưới đây là một path-expression đúng tên hàm đó
+//! từ crate ngoài (doctest là external crate nên bắt visibility): nếu
+//! mutation mở lại `pub`, path resolve được và block biên dịch thành
+//! công, doctest `compile_fail` sẽ đỏ. Disclaimer blindness trung thực:
+//! doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! Residual: `SpaceCloudDestination::of_connection` vẫn `pub`; chỉ
+//! `from_ids` trần (cặp id tự khai) đã thu.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::SpaceCloudStorage::create;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::VerifiedMigrationReauthenticationAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::VerifiedFallbackConsentAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::VerifiedSourceInventoryAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::VerifiedDestinationFreeSpaceAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::VerifiedMigrationProgressAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::VerifiedMigrationVerificationAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::VerifiedMigrationCleanupAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::VerifiedCopyExemptionExpiryAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::VerifiedOwnershipTransferCommitAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::SpaceCloudDestination::from_ids;
+//! ```
 
 use std::fmt;
 
@@ -559,7 +637,8 @@ impl SpaceCloudDestination {
     /// vọng). Tính nhất quán của cặp kiểm ở aggregate kết nối khi
     /// dùng, không ở đây.
     #[must_use]
-    pub const fn from_ids(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_ids(
         cloud_connection_id: CloudConnectionId,
         storage_connection_id: StorageConnectionId,
     ) -> Self {
@@ -1029,7 +1108,8 @@ impl VerifiedMigrationReauthenticationAssertion {
     /// chính, phương thức và cửa sổ.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         owner: AccountId,
         device_id: DeviceId,
         space_id: SpaceId,
@@ -1093,7 +1173,8 @@ impl VerifiedFallbackConsentAssertion {
     /// tự thẩm định được đồng ý đã lưu; mint sai là đồng ý giả.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         owner: AccountId,
         space_id: SpaceId,
         from: SpaceCloudDestination,
@@ -1172,7 +1253,8 @@ impl VerifiedSourceInventoryAssertion {
     /// chốt chặn còn lại ở domain.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         space_id: SpaceId,
         owner: AccountId,
         from: SpaceCloudDestination,
@@ -1233,7 +1315,8 @@ impl VerifiedDestinationFreeSpaceAssertion {
     /// lượng provider; chi phí/dung lượng thật thuộc broker/G1.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         space_id: SpaceId,
         owner: AccountId,
         to: SpaceCloudDestination,
@@ -1292,7 +1375,8 @@ impl VerifiedMigrationProgressAssertion {
     /// ở domain.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         migration_id: SpaceCloudMigrationId,
         space_id: SpaceId,
         owner: AccountId,
@@ -1360,7 +1444,8 @@ impl VerifiedMigrationVerificationAssertion {
     /// trục là chốt chặn ở domain.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         migration_id: SpaceCloudMigrationId,
         space_id: SpaceId,
         owner: AccountId,
@@ -1424,7 +1509,8 @@ impl VerifiedMigrationCleanupAssertion {
     /// kết nối/loại/hàng rào là chốt chặn ở domain.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         migration_id: SpaceCloudMigrationId,
         space_id: SpaceId,
         owner: AccountId,
@@ -1506,7 +1592,8 @@ impl VerifiedCopyExemptionExpiryAssertion {
     /// tươi là chốt chặn ở domain, mint đúng mục là bất biến tầng gọi.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         migration_id: SpaceCloudMigrationId,
         space_id: SpaceId,
         owner: AccountId,
@@ -1610,7 +1697,8 @@ impl VerifiedOwnershipTransferCommitAssertion {
     /// commit + đích thuộc chủ mới còn phục vụ là chốt chặn ở domain.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         space_id: SpaceId,
         old_owner: AccountId,
         new_owner: AccountId,
@@ -2098,7 +2186,7 @@ impl MigrationState {
 
 /// Aggregate lưu trữ cloud của một space: con trỏ đích hiện tại + tối
 /// đa một lần chuyển chưa terminal. Không `Clone`, không `Default`:
-/// genesis qua [`SpaceCloudStorage::create`] nguyên tử cùng tạo
+/// genesis qua `SpaceCloudStorage::create` nguyên tử cùng tạo
 /// space, hoặc `SpaceCloudStorage::rehydrate` từ bản ghi CSDL trong
 /// giao dịch của thao tác. Không chứa token/đường dẫn/tên tệp/
 /// manifest/hash/PII. `Debug` chỉ tên kiểu + `generation`.
@@ -2226,7 +2314,7 @@ impl SpaceCloudStorage {
     /// [`SpaceCloudMigrationError`] khi đích không thuộc chủ, provider
     /// không hỗ trợ hoặc đích không phục vụ; ra ngoài chỉ trả
     /// `public_code` generic.
-    pub fn create(
+    pub(crate) fn create(
         operation_id: SpaceCloudMigrationOperationId,
         space_id: SpaceId,
         owner: AccountId,

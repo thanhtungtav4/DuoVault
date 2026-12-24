@@ -814,6 +814,60 @@
 //! use duovault_domain::quota_ledger::AccountQuotaLedger;
 //! let _ = AccountQuotaLedger::rehydrate(todo!(), todo!(), todo!());
 //! ```
+//!
+//! # Tripwire visibility mint đã thu hẹp (đợt narrow 48 hàm, Tier A/B)
+//!
+//! `AccountQuotaLedger::create`,
+//! `VerifiedQuotaReserveAssertion::from_server_verification`,
+//! `VerifiedQuotaConvertAssertion::from_server_verification`,
+//! `VerifiedQuotaReleaseAssertion::from_server_verification`,
+//! `VerifiedQuotaMigrationHoldAssertion::from_server_verification`,
+//! `VerifiedQuotaTransferAssertion::from_server_verification`,
+//! `VerifiedQuotaCloseAssertion::from_server_verification` đã thu xuống
+//! `pub(crate)`: caller hợp lệ ngoài crate hiện không có; chỉ nội bộ
+//! domain (gồm domain test) gọi. Không blanket-seal, không
+//! feature/re-export mở lại. Mỗi block `compile_fail` dưới đây là một
+//! path-expression đúng tên hàm đó từ crate ngoài (doctest là external
+//! crate nên bắt visibility): nếu mutation mở lại `pub`, path resolve
+//! được và block biên dịch thành công, doctest `compile_fail` sẽ đỏ.
+//! Disclaimer blindness trung thực: doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::quota_ledger::AccountQuotaLedger::create;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::quota_ledger::VerifiedQuotaReserveAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::quota_ledger::VerifiedQuotaConvertAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::quota_ledger::VerifiedQuotaReleaseAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::quota_ledger::VerifiedQuotaMigrationHoldAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::quota_ledger::VerifiedQuotaTransferAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::quota_ledger::VerifiedQuotaCloseAssertion::from_server_verification;
+//! ```
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -1271,7 +1325,8 @@ impl VerifiedQuotaReserveAssertion {
     /// mint đúng và khử trùng lặp `item_id` thuộc tầng gọi (doc
     /// module).
     #[must_use]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         binding: ExpectedUploadBinding,
         limit: ByteCount,
         provider_available: Option<ByteCount>,
@@ -1310,7 +1365,8 @@ impl VerifiedQuotaConvertAssertion {
     /// commit upload + hiệu ứng convert quota đúng mục trong cùng
     /// giao dịch (doc module).
     #[must_use]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         owner: AccountId,
         item_id: ItemId,
         space_id: SpaceId,
@@ -1390,7 +1446,8 @@ impl VerifiedQuotaReleaseAssertion {
     /// aggregate nguồn + hiệu ứng giải phóng quota đúng nguyên nhân
     /// trong cùng giao dịch (doc module).
     #[must_use]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         owner: AccountId,
         cause: VerifiedQuotaReleaseCause,
         occurred_at: UnixSeconds,
@@ -1473,7 +1530,8 @@ impl VerifiedQuotaMigrationHoldAssertion {
     /// bắt đầu chuyển cloud trong cùng giao dịch (doc module).
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         owner: AccountId,
         migration_id: SpaceCloudMigrationId,
         space_id: SpaceId,
@@ -1515,7 +1573,8 @@ impl VerifiedQuotaTransferAssertion {
     /// commit chuyển chủ + hiệu ứng chuyển hạch toán quota đúng trục
     /// trong cùng giao dịch (doc module).
     #[must_use]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         space_id: SpaceId,
         from_owner: AccountId,
         to_owner: AccountId,
@@ -1546,7 +1605,11 @@ impl VerifiedQuotaCloseAssertion {
     /// Mint khẳng định sau khi tầng gọi đã kiểm kết cục `Applied` của
     /// xác nhận đóng tài khoản trong cùng giao dịch (doc module).
     #[must_use]
-    pub const fn from_server_verification(account_id: AccountId, occurred_at: UnixSeconds) -> Self {
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
+        account_id: AccountId,
+        occurred_at: UnixSeconds,
+    ) -> Self {
         Self {
             account_id,
             occurred_at,
@@ -2451,7 +2514,7 @@ impl AccountQuotaLedger {
     ///
     /// [`QuotaLedgerError::InvalidPolicy`] khi trần hoặc retention
     /// không dương.
-    pub fn create(
+    pub(crate) fn create(
         account_id: AccountId,
         policy: AccountQuotaLedgerPolicy,
         now: UnixSeconds,
