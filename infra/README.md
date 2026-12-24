@@ -634,9 +634,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   Sybil/nhỏ giọt không trần ngày, race cùng intent đốt 2 mốc, timing, restart/đa
   instance chia quota, limiter tươi mỗi request = không bảo vệ; BLOCK expose
   HTTP tạo space nguyên tới auth thật + DTO + meter probe tầng HTTP +
-  persistence limiter, BLOCK expose HTTP sáu thao tác lời mời nguyên như trên,
-  consume limiter lời mời vẫn CHƯA nối dây, cấm viết rate-limit lời mời/tạo
-  space đã đóng/đầy đủ, Composite thật G1 chưa có; relay admission (`ab2be75`):
+  persistence limiter, consume limiter lời mời đã nối composite fake trình
+  mã/link (direct `consume_invite` trong crate bypass admission), BLOCK
+  expose HTTP sáu thao tác lời mời nguyên như trên, cấm viết rate-limit
+  lời mời/tạo space đã đóng/đầy đủ, Composite thật G1 chưa có; relay admission (`ab2be75`):
   `RelayAdmissionLedger::rehydrate`/`SessionByteMeter::rehydrate` đã thu
   `pub(crate)` kèm tripwire + disclaimer blindness, ngoài mẫu số 49 domain/app
   (không đổi 43/49), nhưng field bản ghi/`Expected*Binding` cùng `new`/`admit`
