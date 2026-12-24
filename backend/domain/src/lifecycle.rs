@@ -21,7 +21,17 @@
 //! - Cấp quyền nội dung đi qua [`SpaceLifecycle::authorize_action`]:
 //!   [`crate::permission::authorize`] trần là điều kiện **cần, chưa đủ**
 //!   vì nó không biết pha chép chuyển chủ (đóng băng ghi), hết hạn chờ
-//!   gia hạn, hay chuyển chủ đã đang diễn ra.
+//!   gia hạn, hay chuyển chủ đã đang diễn ra. Đổi cấu hình mint biên
+//!   nhận ủy quyền qua [`SpaceLifecycle::authorize_configuration`]
+//!   (tự kiểm `RevokeOrConfigure`, cửa sổ trần
+//!   [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`], mốc tham gia
+//!   nhất quán thành viên) và advance `policy_version` của lần đổi
+//!   thật chỉ thực thi qua composite cấu hình
+//!   [`crate::space_config::SpaceConfiguration::change_configuration_with_lifecycle`]
+//!   (kế hoạch/commit advance là `pub(crate)`, tiền kiểm trước
+//!   mutation, không ghi đè thao tác cuối vòng đời); residual wiring
+//!   audit/ledger/directive/notify/grant-atomic/account-restriction/
+//!   rate-limit còn mở, HTTP/wiring app vẫn BLOCK.
 //! - Hiệu ứng thực thi đúng một lần cho lần thử lại **ngay sau** thao tác
 //!   cuối: cùng [`LifecycleOperationId`] + cùng loại + cùng chủ thể + cùng
 //!   tham số ngữ nghĩa ([`OperationParameters`]) nhận lại kết cục đã ghi
@@ -312,7 +322,9 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::ids::{AccountId, DeviceId, LifecycleOperationId, SpaceId, TransferId};
+use crate::ids::{
+    AccountId, DeviceId, LifecycleOperationId, SpaceConfigOperationId, SpaceId, TransferId,
+};
 use crate::invite::UnixSeconds;
 use crate::lease::{AccountState, DeviceState, MembershipState, PolicyVersion};
 use crate::permission::{Action, DeviceContext, MemberPermissions, authorize};
@@ -322,6 +334,7 @@ use crate::sensitive_action::{
     lifecycle_restriction_action,
 };
 use crate::space::{Epoch, Role};
+use crate::space_config::{ConfigureAuthorizationEvidence, SpaceConfig};
 use crate::status::{LockReason, SpaceStatus, effective_status};
 
 /// Thời gian khôi phục sau yêu cầu xóa ở chế độ giữ 24 giờ (FR-14, đã chốt).
@@ -1289,6 +1302,17 @@ struct Plan {
     generation: u64,
 }
 
+/// Kế hoạch tăng `policy_version` cho một lần đổi cấu hình đã qua
+/// tiền kiểm đầy đủ (xem
+/// `SpaceLifecycle::plan_configuration_policy_advance`): composite cấu
+/// hình giữ kế hoạch này trong lúc gọi đổi cấu hình rồi commit vô điều
+/// kiện khi kết cục là `Applied`, nên advance không thể thất bại sau
+/// khi cấu hình đã đổi (không partial). Chỉ nội bộ crate dựng/giữ.
+pub(crate) struct ConfigurationPolicyAdvance {
+    plan: Plan,
+    now: UnixSeconds,
+}
+
 /// Pha bình thường hoặc chuyển chủ tự nguyện đang chờ/đang chép. Đây chỉ
 /// là tên cho tập pha dùng chung; mỗi thao tác vẫn tự quyết định tập này
 /// có được phép hay không và kiểm các điều kiện còn lại theo thứ tự của
@@ -1546,6 +1570,68 @@ impl SpaceLifecycle {
         true
     }
 
+    /// Mint biên nhận ủy quyền đổi cấu hình
+    /// ([`ConfigureAuthorizationEvidence`]) cho đúng một thao tác cấu
+    /// hình, chỉ khi [`SpaceLifecycle::authorize_action`] với
+    /// [`Action::RevokeOrConfigure`] trả `true` trên ảnh chụp vòng đời
+    /// đầy đủ hiện tại (ảnh chụp lệch aggregate, thành viên/thiết bị
+    /// phụ, pha đóng hay đồng hồ lùi đều `None`). Epoch,
+    /// `policy_version` và thành viên kỳ vọng lấy từ aggregate đã khớp
+    /// ảnh chụp, chủ thể/thiết bị từ ảnh chụp; `operation_id`,
+    /// `proposed` và cửa sổ quan sát do tầng gọi trình tường minh cho
+    /// đúng thao tác này. `member_joined_at` phải có đúng khi có thành
+    /// viên hiện tại và không ở tương lai so với `now` (vòng đời không
+    /// biết mốc tạo space nên không kiểm được cận dưới; aggregate cấu
+    /// hình kiểm lại mốc tham gia so với mốc tạo khi tiêu thụ).
+    /// Cửa sổ phải dương, không vượt trần
+    /// [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`] và chứa `now`
+    /// (`observed_at <= now < valid_until`) ngay tại mint: không mint
+    /// biên nhận đã hết hạn hay quá dài. Constructor biên nhận vẫn
+    /// `pub(crate)`; đây là đường mint ngoài crate duy nhất và nó tự
+    /// kiểm ủy quyền thay vì tin tầng gọi. Biên nhận vẫn chỉ là gắn
+    /// kết cho thao tác/`proposed` đã trình: tầng gọi phải nộp đúng
+    /// thao tác đó trong cùng giao dịch, residual audit/ledger/notify/
+    /// rate-limit thuộc wiring tương lai, chưa có ở đây.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn authorize_configuration(
+        &self,
+        snapshot: &LifecycleSnapshot,
+        member_joined_at: Option<UnixSeconds>,
+        operation_id: SpaceConfigOperationId,
+        proposed: SpaceConfig,
+        observed_at: UnixSeconds,
+        valid_until: UnixSeconds,
+        now: UnixSeconds,
+    ) -> Option<ConfigureAuthorizationEvidence> {
+        if snapshot.expected_member != self.member
+            || member_joined_at.is_some() != self.member.is_some()
+            || member_joined_at.is_some_and(|joined_at| joined_at > now)
+            || crate::cto_policy::evidence_window_too_long(
+                observed_at,
+                valid_until,
+                crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS,
+            )
+            || !(observed_at <= now && now < valid_until)
+            || !self.authorize_action(snapshot, Action::RevokeOrConfigure, now)
+        {
+            return None;
+        }
+        Some(ConfigureAuthorizationEvidence::new(
+            self.space_id,
+            snapshot.actor,
+            snapshot.device_id,
+            self.epoch,
+            self.policy_version,
+            self.member,
+            member_joined_at,
+            operation_id,
+            proposed,
+            observed_at,
+            valid_until,
+        ))
+    }
+
     fn validate_snapshot(
         &self,
         snapshot: &LifecycleSnapshot,
@@ -1772,6 +1858,48 @@ impl SpaceLifecycle {
             now,
         );
         Ok(TransitionOutcome::NoChange)
+    }
+
+    /// Tiền kiểm + lập kế hoạch thực thi hiệu ứng tăng
+    /// `policy_version` `from -> to` của một lần đổi cấu hình thật,
+    /// **trước** mọi mutation cấu hình: `policy_version` hiện tại phải
+    /// đúng `from`, `to` phải đúng `from + 1` checked, đồng hồ không
+    /// lùi và `generation` tăng checked khả thi. Kế hoạch trả về commit
+    /// vô điều kiện qua
+    /// `SpaceLifecycle::commit_configuration_policy_advance`; composite
+    /// cấu hình giữ `&mut` vòng đời suốt khoảng giữa nên không mutation
+    /// nào chen vào làm kế hoạch stale. Chỉ nội bộ crate: tầng gọi
+    /// ngoài không tự thực thi advance được nữa, phải đi composite cấu
+    /// hình.
+    pub(crate) fn plan_configuration_policy_advance(
+        &self,
+        from: PolicyVersion,
+        to: PolicyVersion,
+        now: UnixSeconds,
+    ) -> Result<ConfigurationPolicyAdvance, LifecycleError> {
+        self.check_clock(now)?;
+        if self.policy_version != from {
+            return Err(LifecycleError::SnapshotMismatch);
+        }
+        if from.get().checked_add(1) != Some(to.get()) {
+            return Err(LifecycleError::Overflow);
+        }
+        let plan = self.plan(true, false)?;
+        debug_assert_eq!(plan.policy_version, to);
+        Ok(ConfigurationPolicyAdvance { plan, now })
+    }
+
+    /// Commit kế hoạch advance đã tiền kiểm: tăng `policy_version` +
+    /// `generation`, tiến mốc sự kiện, **không** ghi đè thao tác cuối
+    /// vòng đời (đổi cấu hình không phải thao tác vòng đời mang khóa
+    /// idempotency của aggregate này). Vô điều kiện vì mọi điều kiện
+    /// khả thi đã kiểm ở bước lập kế hoạch và composite giữ `&mut`
+    /// vòng đời suốt khoảng giữa.
+    pub(crate) fn commit_configuration_policy_advance(
+        &mut self,
+        advance: ConfigurationPolicyAdvance,
+    ) {
+        self.commit_system(advance.plan, advance.now);
     }
 
     /// Ghi nhận mutation hệ thống không mang khóa idempotency
@@ -7586,6 +7714,152 @@ mod tests {
         assert!(lc.authorize_action(&snap(&f, &lc, f.owner), Action::ViewAuditLog, at(20)));
         assert!(!lc.authorize_action(&snap(&f, &lc, f.owner), Action::View, at(20)));
         assert!(lc.authorize_action(&snap(&f, &lc, f.member), Action::Leave, at(20)));
+    }
+
+    #[test]
+    fn authorize_configuration_mints_only_for_authorized_owner_primary() {
+        use crate::lease::AccessMode;
+        use crate::space_config::UnknownDevicePolicy;
+
+        fn proposed() -> SpaceConfig {
+            SpaceConfig::new(
+                ALL,
+                AccessMode::Free,
+                None,
+                true,
+                true,
+                UnknownDevicePolicy::Block,
+            )
+            .unwrap()
+        }
+        fn mint(
+            lc: &SpaceLifecycle,
+            snapshot: &LifecycleSnapshot,
+            joined: Option<UnixSeconds>,
+            observed: UnixSeconds,
+            valid: UnixSeconds,
+            now: UnixSeconds,
+        ) -> bool {
+            lc.authorize_configuration(
+                snapshot,
+                joined,
+                SpaceConfigOperationId::new(),
+                proposed(),
+                observed,
+                valid,
+                now,
+            )
+            .is_some()
+        }
+
+        let f = fx();
+        let lc = agg(&f, DeleteMode::Recovery24h);
+        let owner = snap(&f, &lc, f.owner);
+        // Chủ + máy chính + cửa sổ đúng trần 300 giây chứa `now`.
+        assert!(mint(&lc, &owner, Some(at(5)), at(10), at(310), at(10)));
+        assert!(mint(&lc, &owner, Some(at(10)), at(0), at(300), at(10)));
+        // Cửa sổ quá dài / hết hạn tại `valid_until` / quan sát tương
+        // lai / không dương: không mint biên nhận chết.
+        assert!(!mint(&lc, &owner, Some(at(5)), at(10), at(311), at(10)));
+        assert!(!mint(&lc, &owner, Some(at(5)), at(0), at(10), at(10)));
+        assert!(!mint(&lc, &owner, Some(at(5)), at(11), at(100), at(10)));
+        assert!(!mint(&lc, &owner, Some(at(5)), at(10), at(10), at(10)));
+        assert!(!mint(&lc, &owner, Some(at(5)), at(20), at(10), at(10)));
+        // Thành viên và thiết bị phụ của chủ đều không cấu hình được.
+        assert!(!mint(
+            &lc,
+            &snap(&f, &lc, f.member),
+            Some(at(5)),
+            at(10),
+            at(310),
+            at(10)
+        ));
+        let mut secondary = owner;
+        secondary.device = DeviceState::Active(DeviceContext::Secondary);
+        assert!(!mint(&lc, &secondary, Some(at(5)), at(10), at(310), at(10)));
+        // Mốc tham gia phải có đúng khi có thành viên, không tương lai.
+        assert!(!mint(&lc, &owner, None, at(10), at(310), at(10)));
+        assert!(!mint(&lc, &owner, Some(at(11)), at(10), at(310), at(10)));
+        let solo = agg_solo(&f, DeleteMode::Recovery24h);
+        let solo_owner = snap(&f, &solo, f.owner);
+        assert!(mint(&solo, &solo_owner, None, at(10), at(310), at(10)));
+        assert!(!mint(
+            &solo,
+            &solo_owner,
+            Some(at(5)),
+            at(10),
+            at(310),
+            at(10)
+        ));
+        // Ảnh chụp lệch aggregate ở từng trường hàng rào: không mint.
+        for field in 0..6 {
+            let mut snapshot = owner;
+            match field {
+                0 => snapshot.expected_member = None,
+                1 => snapshot.expected_owner = f.member,
+                2 => snapshot.epoch = Epoch::from_raw(2).unwrap(),
+                3 => snapshot.policy_version = PolicyVersion::new(2),
+                4 => snapshot.account = AccountState::Unknown,
+                _ => snapshot.device = DeviceState::Unknown,
+            }
+            assert!(
+                !mint(&lc, &snapshot, Some(at(5)), at(10), at(310), at(10)),
+                "field {field}"
+            );
+        }
+        let mut wrong_space = owner;
+        wrong_space.space_id = SpaceId::new();
+        assert!(!mint(
+            &lc,
+            &wrong_space,
+            Some(at(5)),
+            at(10),
+            at(310),
+            at(10)
+        ));
+        // Pha đóng: RecoveryHold và chờ xóa provider đều không mint.
+        let hold = to_hold(&f);
+        assert!(!mint(
+            &hold,
+            &snap(&f, &hold, f.owner),
+            Some(at(5)),
+            at(200),
+            at(500),
+            at(200)
+        ));
+        let mut deleting = agg(&f, DeleteMode::Immediate);
+        let operation = op();
+        deleting
+            .request_delete(
+                &snap(&f, &deleting, f.owner),
+                operation,
+                &ev(
+                    &f,
+                    f.owner,
+                    operation,
+                    SensitiveOperationKind::DeleteSpace,
+                    at(10),
+                ),
+                at(10),
+            )
+            .unwrap();
+        assert!(!mint(
+            &deleting,
+            &snap(&f, &deleting, f.owner),
+            Some(at(5)),
+            at(20),
+            at(320),
+            at(20)
+        ));
+        // Đồng hồ lùi so với mốc sự kiện cuối vòng đời: không mint.
+        assert!(!mint(
+            &deleting,
+            &snap(&f, &deleting, f.owner),
+            Some(at(5)),
+            at(0),
+            at(300),
+            at(5)
+        ));
     }
 
     #[test]

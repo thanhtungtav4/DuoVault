@@ -238,7 +238,9 @@
 //! mức xác thực lại nào. Đường mint biên nhận cho thao tác chồng lấp
 //! là chuyển đổi đóng tiêu hao grant
 //! ([`SensitiveActionGrant::into_lifecycle_evidence`],
-//! [`SensitiveActionGrant::into_item_evidence`]) với ánh xạ tường minh:
+//! [`SensitiveActionGrant::into_item_evidence`],
+//! [`SensitiveActionGrant::into_configuration_evidence`]) với ánh xạ
+//! tường minh:
 //! `DeleteSpace` → `SensitiveOperationKind::DeleteSpace`;
 //! `TransferOwnership` → `TransferOwnership`/`BeginTransferCopy`/
 //! `CommitTransfer` (mỗi bước một grant riêng, tầng gọi chọn bước
@@ -249,7 +251,14 @@
 //! không mint biên nhận của vai kia);
 //! `DeleteAccount` → `CloseAccountDeleteSpace`/
 //! `AccountClosureTransfer` (mỗi space một grant riêng, space đích
-//! tường minh); `ChangeSpaceConfiguration` → `ChangeDeleteMode`;
+//! tường minh); `ChangeSpaceConfiguration` → `ChangeDeleteMode` ở
+//! vòng đời và, qua `into_configuration_evidence`, biên nhận xác thực
+//! lại cấu hình
+//! [`crate::space_config::ConfigurationReauthenticationEvidence`]
+//! đúng space (định danh thao tác cấu hình cùng UUID grant;
+//! fingerprint cấu hình đề xuất do tầng gọi trình tại chuyển đổi,
+//! gắn kết grant mờ không chứng minh nó — residual kỷ luật call-site,
+//! không tuyên bố đóng forge);
 //! `DeleteItem` → `ItemSensitiveKind::DeleteItem` (không
 //! `RestoreItem`/`WithdrawOwnItemsOnLeave`). Grant không mint hai lần:
 //! chuyển đổi tiêu hao grant kể cả khi bị từ chối. Các kind còn lại
@@ -578,13 +587,14 @@ use thiserror::Error;
 
 use crate::ids::{
     AccountId, AccountLockId, CloudConnectionId, DeviceId, EmailIdentityId, ItemId,
-    ItemOperationId, LifecycleOperationId, PasskeyId, SensitiveOperationId, SpaceId,
-    StorageConnectionId, VaultSnapshotId,
+    ItemOperationId, LifecycleOperationId, PasskeyId, SensitiveOperationId, SpaceConfigOperationId,
+    SpaceId, StorageConnectionId, VaultSnapshotId,
 };
 use crate::invite::UnixSeconds;
 use crate::item_deletion::{ItemSensitiveEvidence, ItemSensitiveKind};
 use crate::lease::AccountState;
 use crate::lifecycle::{SensitiveOperationEvidence, SensitiveOperationKind};
+use crate::space_config::{ConfigurationReauthenticationEvidence, SpaceConfig};
 
 const PUBLIC_CODE: &str = "sensitive_action.not_available";
 
@@ -2442,6 +2452,108 @@ impl SensitiveActionGrant {
             valid_until: self.valid_until,
         })
     }
+
+    /// Mint biên nhận xác thực lại đổi cấu hình
+    /// ([`ConfigurationReauthenticationEvidence`]) bằng cách tiêu hao
+    /// grant. Chỉ grant `ChangeSpaceConfiguration` đúng `space_id`
+    /// tường minh mới chuyển đổi được; sai action, sai space, grant
+    /// không thiết bị hay UUID thao tác nil đều bị từ chối và grant
+    /// vẫn bị tiêu hao mọi đường (không mint hai lần, không trình lại
+    /// cho đích khác). Định danh thao tác cấu hình trả kèm mang cùng
+    /// UUID với [`SensitiveOperationId`] của grant để sổ khử trùng lặp
+    /// của tầng gọi khớp cả hai phía; biên nhận gắn chủ thể/thiết bị/
+    /// cửa sổ quan sát của grant và fingerprint là `proposed` tầng gọi
+    /// trình tại chuyển đổi. `now` là giờ server tại chuyển đổi; grant
+    /// ngoài cửa sổ không mint được.
+    ///
+    /// Residual kỷ luật call-site, không tuyên bố đóng forge:
+    /// `proposed` do tầng gọi trình và gắn kết grant mờ
+    /// ([`SensitiveActionGrant::binding`]) không chứng minh cấu hình
+    /// đề xuất đó là cấu hình người dùng đã xác thực lại; tầng gọi
+    /// phải trình đúng cấu hình của thao tác đã qua cổng và đối chiếu
+    /// gắn kết mờ tại commit trong cùng giao dịch tiêu thụ grant
+    /// nguyên tử (sổ grant/audit/ledger là residual wiring, chưa có ở
+    /// đây). Constructor biên nhận vẫn `pub(crate)`, không mở thêm
+    /// đường mint ngoài crate.
+    ///
+    /// # Errors
+    ///
+    /// [`SensitiveActionDenial::GrantConversionNotAllowed`] khi action/
+    /// space/thiết bị/UUID không thuộc tập cho phép;
+    /// [`SensitiveActionDenial::EvidenceOutsideValidityWindow`] khi
+    /// `now` ngoài cửa sổ của grant. Ra ngoài chỉ trả `public_code`.
+    pub fn into_configuration_evidence(
+        self,
+        space_id: SpaceId,
+        proposed: SpaceConfig,
+        now: UnixSeconds,
+    ) -> Result<
+        (
+            SpaceConfigOperationId,
+            ConfigurationReauthenticationEvidence,
+        ),
+        SensitiveActionDenial,
+    > {
+        let allowed = match self.action {
+            SensitiveAction::ChangeSpaceConfiguration { space } => space == space_id,
+            SensitiveAction::DeleteAccount
+            | SensitiveAction::DeleteSpace { .. }
+            | SensitiveAction::DeleteItem { .. }
+            | SensitiveAction::RevokeMember { .. }
+            | SensitiveAction::RevokeDevice { .. }
+            | SensitiveAction::TransferOwnership { .. }
+            | SensitiveAction::DisconnectCloud { .. }
+            | SensitiveAction::TransferVault { .. }
+            | SensitiveAction::ChangeEmail { .. }
+            | SensitiveAction::DisableBackup
+            | SensitiveAction::AddDevice { .. }
+            | SensitiveAction::ConnectCloud { .. }
+            | SensitiveAction::ChangeBackupDestination { .. }
+            | SensitiveAction::ExportVault
+            | SensitiveAction::PromoteVaultTransfer { .. }
+            | SensitiveAction::CancelEmailChange
+            | SensitiveAction::LockAccount
+            | SensitiveAction::UnlockAccount { .. }
+            | SensitiveAction::ConfirmMember { .. }
+            | SensitiveAction::AddPasskey
+            | SensitiveAction::RemovePasskey { .. }
+            | SensitiveAction::ChangeVaultPassword
+            | SensitiveAction::ResetVaultPassword
+            | SensitiveAction::RotateRecoveryKey
+            | SensitiveAction::RestoreBackup { .. }
+            | SensitiveAction::PromoteBackup { .. }
+            | SensitiveAction::UnlockSuspectedExposure { .. }
+            | SensitiveAction::ConfirmAnchor { .. }
+            | SensitiveAction::SendFormerMemberNotice { .. } => false,
+        };
+        if !allowed {
+            return Err(SensitiveActionDenial::GrantConversionNotAllowed);
+        }
+        let Some(device_id) = self.device_id else {
+            // `ChangeSpaceConfiguration` đòi máy chính tin cậy nên grant
+            // hợp lệ luôn có thiết bị; đóng fail-closed.
+            return Err(SensitiveActionDenial::GrantConversionNotAllowed);
+        };
+        if !(self.observed_at.get() <= now.get() && now.get() < self.valid_until.get()) {
+            return Err(SensitiveActionDenial::EvidenceOutsideValidityWindow);
+        }
+        let Some(operation_id) = SpaceConfigOperationId::from_uuid(self.operation_id.as_uuid())
+        else {
+            return Err(SensitiveActionDenial::GrantConversionNotAllowed);
+        };
+        Ok((
+            operation_id,
+            ConfigurationReauthenticationEvidence::new(
+                space_id,
+                self.account_id,
+                device_id,
+                operation_id,
+                proposed,
+                self.observed_at,
+                self.valid_until,
+            ),
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -4188,6 +4300,124 @@ mod tests {
                     f.space,
                     UnixSeconds::new(VALID_UNTIL),
                 )
+                .err(),
+            Some(SensitiveActionDenial::GrantConversionNotAllowed)
+        );
+    }
+
+    #[test]
+    fn configuration_conversion_only_change_space_configuration_exact_space() {
+        use crate::lease::AccessMode;
+        use crate::permission::MemberPermissions;
+        use crate::space_config::UnknownDevicePolicy;
+
+        let f = fixture();
+        let proposed = SpaceConfig::new(
+            MemberPermissions {
+                can_view: true,
+                can_add: false,
+                can_delete_own_items: false,
+                can_delete_space: false,
+            },
+            AccessMode::Free,
+            None,
+            true,
+            true,
+            UnknownDevicePolicy::Block,
+        )
+        .unwrap();
+        // Đúng action + đúng space: mint được, định danh thao tác cấu
+        // hình mang cùng UUID với grant, biên nhận che Debug. Biên cửa
+        // sổ `observed_at` và `valid_until - 1` đều trong cửa sổ.
+        for now in [OBSERVED, NOW, VALID_UNTIL - 1] {
+            let grant = grant_for(
+                &f,
+                DeviceTrustState::TrustedPrimary,
+                SensitiveAction::ChangeSpaceConfiguration { space: f.space },
+                ReauthenticationMethod::VaultPassword,
+            );
+            let (operation_id, evidence) = grant
+                .into_configuration_evidence(f.space, proposed, UnixSeconds::new(now))
+                .unwrap();
+            assert_eq!(operation_id.as_uuid(), f.operation.as_uuid());
+            assert_eq!(
+                format!("{evidence:?}"),
+                "ConfigurationReauthenticationEvidence(..)"
+            );
+        }
+        // Mọi action còn lại (toàn bộ enum) và đúng action sai space
+        // đều bị từ chối; grant bị tiêu hao mọi đường theo giá trị.
+        for action in actions(&f) {
+            let grant = grant_for(
+                &f,
+                DeviceTrustState::TrustedPrimary,
+                action,
+                method_for(action),
+            );
+            let result =
+                grant.into_configuration_evidence(f.space, proposed, UnixSeconds::new(NOW));
+            if action == (SensitiveAction::ChangeSpaceConfiguration { space: f.space }) {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(
+                    result.err(),
+                    Some(SensitiveActionDenial::GrantConversionNotAllowed),
+                    "action {action:?}"
+                );
+            }
+        }
+        let grant = grant_for(
+            &f,
+            DeviceTrustState::TrustedPrimary,
+            SensitiveAction::ChangeSpaceConfiguration { space: f.space },
+            ReauthenticationMethod::VaultPassword,
+        );
+        assert_eq!(
+            grant
+                .into_configuration_evidence(f.other_space, proposed, UnixSeconds::new(NOW))
+                .err(),
+            Some(SensitiveActionDenial::GrantConversionNotAllowed)
+        );
+        // Ngoài cửa sổ grant (trước quan sát / tại `valid_until`) không
+        // mint được.
+        for now in [OBSERVED - 1, VALID_UNTIL] {
+            let grant = grant_for(
+                &f,
+                DeviceTrustState::TrustedPrimary,
+                SensitiveAction::ChangeSpaceConfiguration { space: f.space },
+                ReauthenticationMethod::VaultPassword,
+            );
+            assert_eq!(
+                grant
+                    .into_configuration_evidence(f.space, proposed, UnixSeconds::new(now))
+                    .err(),
+                Some(SensitiveActionDenial::EvidenceOutsideValidityWindow),
+                "now {now}"
+            );
+        }
+        // Grant không thiết bị không mint được qua cổng thật (action
+        // đòi máy chính); dựng trực tiếp nội bộ để pin fail-closed.
+        let grant = SensitiveActionGrant {
+            account_id: f.account,
+            device_id: None,
+            operation_id: f.operation,
+            action: SensitiveAction::ChangeSpaceConfiguration { space: f.space },
+            method: ReauthenticationMethod::VaultPassword,
+            observed_at: UnixSeconds::new(OBSERVED),
+            valid_until: UnixSeconds::new(VALID_UNTIL),
+            obligations: &[],
+            pending_email_change_retry: false,
+            binding: Box::new(SensitiveGrantBinding {
+                param_digest: [1; 32],
+                fence_digest: [2; 32],
+                audience_digest: [3; 32],
+                digest_version: 1,
+            }),
+            session_binding: None,
+        };
+        assert_eq!(
+            grant
+                .into_configuration_evidence(f.space, proposed, UnixSeconds::new(NOW))
                 .err(),
             Some(SensitiveActionDenial::GrantConversionNotAllowed)
         );

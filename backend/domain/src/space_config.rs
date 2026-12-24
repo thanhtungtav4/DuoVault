@@ -16,13 +16,18 @@
 //! cấu hình không lưu `policy_version`. Ảnh chụp và bằng chứng ủy quyền
 //! mang `policy_version` hiện tại đọc từ vòng đời/hàng space. Tạo mới:
 //! `policy_version` khởi đầu 1 do vòng đời/hàng space sở hữu,
-//! `generation` của bản ghi cấu hình là 1. Đổi cấu hình thật phát hiệu
-//! ứng [`SpaceConfigEffect::AdvanceSpacePolicyVersion`] với
+//! `generation` của bản ghi cấu hình là 1. Đổi cấu hình thật qua
+//! [`SpaceConfiguration::change_configuration`] trần phát hiệu ứng
+//! [`SpaceConfigEffect::AdvanceSpacePolicyVersion`] với
 //! `from` = `policy_version` hiện tại, `to` = `from + 1` (checked,
-//! không wrap): tầng gọi tăng `policy_version` của vòng đời/hàng space
-//! từ `from` lên `to` (hàng rào lease) trong **cùng giao dịch**/CAS
-//! `generation` của bản ghi cấu hình, chỉ khi `policy_version` hiện tại
-//! còn đúng `from`, lệch là rollback toàn bộ. Đề xuất bằng cấu hình
+//! không wrap); đường wiring tương lai phải dùng composite
+//! [`SpaceConfiguration::change_configuration_with_lifecycle`], tự
+//! thực thi advance đó trên vòng đời trong cùng lần gọi (tiền kiểm
+//! trước mutation, commit không thể thất bại sau `Applied`) và rút
+//! hiệu ứng Advance khỏi kết cục để không thực thi hai lần — không còn
+//! đường `pub` để tầng gọi tự advance vòng đời. Cả hai bản ghi vẫn
+//! phải ghi trong **cùng giao dịch**/CAS `generation` (hàng rào
+//! lease), lệch là rollback toàn bộ. Đề xuất bằng cấu hình
 //! hiện tại là `NoChange`: vẫn ghi thao tác cuối (kết cục
 //! `resulting_policy_version` = `policy_version` hiện tại) và tăng
 //! `generation` (mọi lần ghi bản ghi đều tăng `generation` cho CAS)
@@ -86,14 +91,16 @@
 //!   kết cục thao tác cuối đã ghi là ảnh chụp stale/rollback, cũng bị
 //!   từ chối (`policy_version` đơn điệu; tiến thêm ngoài cấu hình vẫn
 //!   hợp lệ).
-//!   [`ConfigureAuthorizationEvidence`] chỉ được mint **sau khi**
-//!   [`crate::lifecycle::SpaceLifecycle::authorize_action`] với
-//!   [`crate::permission::Action::RevokeOrConfigure`] trả `true` trên
-//!   ảnh chụp vòng đời đầy đủ hiện tại, trong cùng giao dịch, gắn đúng
-//!   [`SpaceConfigOperationId`] của thao tác này và fingerprint là
-//!   chính [`SpaceConfig`] đề xuất (so equality); cấm dựng bằng chứng
-//!   từ request hay mint trước rồi dùng cho space/thiết bị/
-//!   `policy_version`/thao tác/cấu hình đề xuất khác.
+//!   [`ConfigureAuthorizationEvidence`] chỉ được mint qua
+//!   [`crate::lifecycle::SpaceLifecycle::authorize_configuration`],
+//!   tự kiểm [`crate::lifecycle::SpaceLifecycle::authorize_action`]
+//!   với [`crate::permission::Action::RevokeOrConfigure`] trên ảnh
+//!   chụp vòng đời đầy đủ hiện tại rồi mới mint (constructor vẫn
+//!   `pub(crate)`, tripwire dưới giữ nguyên), trong cùng giao dịch,
+//!   gắn đúng [`SpaceConfigOperationId`] của thao tác này và
+//!   fingerprint là chính [`SpaceConfig`] đề xuất (so equality); cấm
+//!   mint trước rồi dùng cho space/thiết bị/`policy_version`/thao tác/
+//!   cấu hình đề xuất khác.
 //! - **Cổng xác thực lại §4.4**: mọi lần
 //!   [`SpaceConfiguration::change_configuration`] (kể cả `NoChange` và
 //!   thử lại) bắt buộc kèm [`ConfigurationReauthenticationEvidence`]
@@ -109,26 +116,37 @@
 //!   [`crate::cto_policy::REAUTHENTICATION_WINDOW_SECS`]; thứ tự kiểm
 //!   gắn kết lệch trước, rồi độ dài cửa sổ, rồi độ tươi, kể cả ở thử
 //!   lại exact. `create` không mang bằng chứng nên không đổi.
-//!   Chỉ mint sau khi cổng thao tác nhạy cảm
-//!   ([`crate::sensitive_action`]) với `ChangeSpaceConfiguration` thật
-//!   đã qua — máy chính + mật khẩu két/sinh trắc — trong cùng giao
-//!   dịch, và tầng gọi tiêu hao [`crate::ids::SensitiveOperationId`]
-//!   nguyên tử trong giao dịch đó. Tự thân cả hai bằng chứng chỉ là
-//!   biên nhận gắn kết, không chứng minh pha vòng đời hay mức xác thực
-//!   lại: nếu tầng gọi mint sai, domain này không tự phát hiện được —
-//!   đó là rủi ro tồn dư của thiết kế bằng chứng, được bù bằng việc
+//!   Chỉ mint qua chuyển đổi tiêu hao grant
+//!   [`crate::sensitive_action::SensitiveActionGrant::into_configuration_evidence`]
+//!   sau khi cổng thao tác nhạy cảm ([`crate::sensitive_action`]) với
+//!   `ChangeSpaceConfiguration` đúng space đã qua — máy chính + mật
+//!   khẩu két/sinh trắc — trong cùng giao dịch; định danh thao tác
+//!   cấu hình suy từ UUID grant và tầng gọi tiêu hao
+//!   [`crate::ids::SensitiveOperationId`] nguyên tử trong giao dịch
+//!   đó (sổ grant là residual wiring). Fingerprint `proposed` do tầng
+//!   gọi trình tại chuyển đổi và gắn kết grant mờ không chứng minh
+//!   cấu hình đề xuất đó — residual kỷ luật call-site, không tuyên bố
+//!   đóng forge. Tự thân cả hai bằng chứng chỉ là biên nhận gắn kết;
 //!   domain vẫn tự kiểm chủ hiện tại, thiết bị chính, mọi trạng thái
 //!   fail-closed trên ảnh chụp của chính nó và đối chiếu chéo mọi
 //!   trường gắn kết giữa ảnh chụp, hai bằng chứng và tham số thao tác.
 //! - **CAS hai hàng rào**: ghi bản ghi
 //!   ([`SpaceConfiguration::to_record`]) bằng CAS trên `generation` của
-//!   bản ghi cấu hình; audit, outbox thông báo, tăng `policy_version`
-//!   vòng đời/hàng space + hàng rào lease
-//!   ([`SpaceConfigEffect::AdvanceSpacePolicyVersion`]), hủy lời mời
-//!   đang chờ ([`SpaceConfigEffect::InvalidatePendingInvite`]) và đồng
-//!   bộ các bản sao cấu hình ở aggregate khác (chẳng hạn quyền/chế độ/
-//!   hạn trong ảnh chụp lease) phải cùng giao dịch đó, hiệu ứng thực
-//!   thi đúng một lần. Lệch một nơi là cấu hình hai nguồn sự thật.
+//!   bản ghi cấu hình và bản ghi vòng đời bằng CAS `generation` của
+//!   nó; audit, outbox thông báo, hàng rào lease sau advance
+//!   `policy_version` (composite
+//!   [`SpaceConfiguration::change_configuration_with_lifecycle`] đã
+//!   thực thi advance trong domain và rút hiệu ứng Advance khỏi kết
+//!   cục; `change_configuration` trần còn phát hiệu ứng đó cho
+//!   consumer cũ trong crate), hủy lời mời đang chờ
+//!   ([`SpaceConfigEffect::InvalidatePendingInvite`]) và đồng bộ các
+//!   bản sao cấu hình ở aggregate khác (chẳng hạn quyền/chế độ/hạn
+//!   trong ảnh chụp lease) phải cùng giao dịch đó, hiệu ứng còn lại
+//!   thực thi đúng một lần. Lệch một nơi là cấu hình hai nguồn sự
+//!   thật. Residual wiring còn lại: đích audit/space-ledger/
+//!   directive/notify, tiêu thụ grant nguyên tử, nguồn account/
+//!   restriction cho ảnh chụp, hằng rate-limit CTO — HTTP/wiring app
+//!   vẫn BLOCK, slice này chỉ là tiền điều kiện domain.
 //! - **Thông báo enqueue trước lần xem kế tiếp, người nhận chốt tại
 //!   thời điểm sự kiện**: hiệu ứng
 //!   [`SpaceConfigEffect::NotifyMemberBeforeNextView`] chỉ mang vai trò
@@ -330,7 +348,7 @@ use thiserror::Error;
 use crate::ids::{AccountId, DeviceId, SpaceConfigOperationId, SpaceId};
 use crate::invite::{InviteDeadlineMode, UnixSeconds};
 use crate::lease::{AccessMode, AccountState, DeviceState, MembershipState, PolicyVersion};
-use crate::lifecycle::{ExpiryBehavior, RecordedOutcome};
+use crate::lifecycle::{ExpiryBehavior, LifecycleError, RecordedOutcome, SpaceLifecycle};
 use crate::permission::{DeviceContext, MemberPermissions};
 use crate::space::{Epoch, Role};
 
@@ -740,7 +758,6 @@ struct EvidenceBinding {
 }
 
 impl EvidenceBinding {
-    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
     const fn new(
         space_id: SpaceId,
         actor: AccountId,
@@ -818,12 +835,13 @@ impl EvidenceBinding {
 /// đối chiếu chéo chúng với [`SpaceConfigurationSnapshot`] để hai
 /// nguồn của tầng gọi phải khớp nhau, lệch là từ chối.
 ///
-/// Chỉ mint sau ủy quyền vòng đời thật, trong cùng giao dịch với lần
-/// đổi cấu hình (xem bất biến ở đầu module); cấm dựng từ request. Không
-/// `Clone`: một bằng chứng dùng cho đúng một lần xét đổi cấu hình, thử
-/// lại phải mint bằng chứng tươi sau khi ủy quyền lại. Tự thân bằng
-/// chứng không chứng minh pha vòng đời — rủi ro tồn dư ghi ở đầu
-/// module. Trường riêng tư, không getter: tầng gọi chỉ mint rồi nộp.
+/// Chỉ mint qua
+/// [`crate::lifecycle::SpaceLifecycle::authorize_configuration`]
+/// (tự kiểm ủy quyền vòng đời thật), trong cùng giao dịch với lần đổi
+/// cấu hình (xem bất biến ở đầu module). Không `Clone`: một bằng
+/// chứng dùng cho đúng một lần xét đổi cấu hình, thử lại phải mint
+/// bằng chứng tươi sau khi ủy quyền lại. Trường riêng tư, không
+/// getter: tầng gọi chỉ mint rồi nộp.
 pub struct ConfigureAuthorizationEvidence {
     binding: EvidenceBinding,
     epoch: Epoch,
@@ -833,12 +851,11 @@ pub struct ConfigureAuthorizationEvidence {
 }
 
 impl ConfigureAuthorizationEvidence {
-    /// Mint biên nhận sau ủy quyền vòng đời thật. Hàm này không tự kiểm
-    /// được ủy quyền đó; nghĩa vụ mint đúng thuộc tầng gọi (bất biến ở
-    /// đầu module).
+    /// Mint biên nhận nội bộ crate; đường mint ngoài crate duy nhất là
+    /// [`crate::lifecycle::SpaceLifecycle::authorize_configuration`],
+    /// tự kiểm ủy quyền `RevokeOrConfigure` trước khi gọi hàm này.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
     pub(crate) const fn new(
         space_id: SpaceId,
         actor: AccountId,
@@ -877,29 +894,28 @@ impl ConfigureAuthorizationEvidence {
 /// `valid_until > observed_at` và `observed_at` không trước mốc sự
 /// kiện cuối đã ghi của aggregate.
 ///
-/// Chỉ mint **sau khi** cổng thao tác nhạy cảm
-/// ([`crate::sensitive_action`]) với `ChangeSpaceConfiguration` thật
-/// đã qua — máy chính + mật khẩu két/sinh trắc — trong cùng giao dịch
-/// với lần đổi cấu hình, và tầng gọi tiêu hao
-/// [`crate::ids::SensitiveOperationId`] nguyên tử trong giao dịch đó;
-/// cấm dựng từ request hay dùng lại cho thao tác/cấu hình đề xuất
-/// khác. Không `Clone`: một bằng chứng dùng cho đúng một lần xét, thử
-/// lại phải qua cổng §4.4 tươi. Tự thân bằng chứng không chứng minh
-/// mức xác thực lại — nếu tầng gọi mint sai, domain không tự phát hiện
-/// được; đó là rủi ro tồn dư của thiết kế bằng chứng (xem đầu module).
+/// Chỉ mint qua chuyển đổi tiêu hao grant
+/// [`crate::sensitive_action::SensitiveActionGrant::into_configuration_evidence`]
+/// sau khi cổng thao tác nhạy cảm ([`crate::sensitive_action`]) với
+/// `ChangeSpaceConfiguration` đúng space đã qua — máy chính + mật
+/// khẩu két/sinh trắc — trong cùng giao dịch với lần đổi cấu hình,
+/// và tầng gọi tiêu hao [`crate::ids::SensitiveOperationId`] nguyên
+/// tử trong giao dịch đó. Fingerprint đề xuất do tầng gọi trình tại
+/// chuyển đổi, gắn kết grant mờ không chứng minh nó — residual kỷ
+/// luật call-site (xem đầu module). Không `Clone`: một bằng chứng
+/// dùng cho đúng một lần xét, thử lại phải qua cổng §4.4 tươi.
 /// Trường riêng tư, không getter: tầng gọi chỉ mint rồi nộp.
 pub struct ConfigurationReauthenticationEvidence {
     binding: EvidenceBinding,
 }
 
 impl ConfigurationReauthenticationEvidence {
-    /// Mint biên nhận sau cổng §4.4 `ChangeSpaceConfiguration` thật.
-    /// Hàm này không tự kiểm được cổng đó; nghĩa vụ mint đúng và tiêu
-    /// hao [`crate::ids::SensitiveOperationId`] thuộc tầng gọi (bất
-    /// biến ở đầu module).
+    /// Mint biên nhận nội bộ crate; đường mint ngoài crate duy nhất là
+    /// chuyển đổi tiêu hao grant
+    /// [`crate::sensitive_action::SensitiveActionGrant::into_configuration_evidence`]
+    /// sau cổng §4.4 `ChangeSpaceConfiguration` thật.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
     pub(crate) const fn new(
         space_id: SpaceId,
         actor: AccountId,
@@ -942,12 +958,14 @@ pub enum SpaceConfigEffect {
     /// mốc thời gian vào bản ghi audit trong cùng giao dịch.
     RecordAudit { kind: SpaceConfigAuditKind },
     /// Tăng `policy_version` duy nhất của vòng đời/hàng space từ
-    /// `from` lên `to` (`to = from + 1` checked) trong cùng giao dịch:
-    /// đây là hàng rào lease (FR-08/FR-11 xét lại ở mỗi request, lease
-    /// mang `policy_version` cũ hơn `to` không còn dùng được) và tầng
-    /// gọi thu hồi/đánh dấu vô hiệu lease trong cùng giao dịch đó. Chỉ
-    /// thực thi khi `policy_version` hiện tại còn đúng `from`; lệch là
-    /// rollback toàn bộ giao dịch, không tăng mù.
+    /// `from` lên `to` (`to = from + 1` checked): đây là hàng rào
+    /// lease (FR-08/FR-11 xét lại ở mỗi request, lease mang
+    /// `policy_version` cũ hơn `to` không còn dùng được) và tầng gọi
+    /// thu hồi/đánh dấu vô hiệu lease trong cùng giao dịch ghi. Chỉ
+    /// `change_configuration` trần còn phát hiệu ứng này; composite
+    /// `change_configuration_with_lifecycle` tự thực thi advance trên
+    /// vòng đời và rút hiệu ứng khỏi kết cục, tầng gọi không thực thi
+    /// lại.
     AdvanceSpacePolicyVersion {
         from: PolicyVersion,
         to: PolicyVersion,
@@ -970,8 +988,9 @@ pub enum SpaceConfigEffect {
 #[derive(Clone, PartialEq, Eq)]
 pub enum SpaceConfigChangeOutcome {
     /// Cấu hình đổi thật: `generation` bản ghi cấu hình đã tăng, hiệu
-    /// ứng (gồm tăng `policy_version` vòng đời/hàng space) phải thực
-    /// thi đúng một lần cùng lần ghi.
+    /// ứng còn lại phải thực thi đúng một lần cùng lần ghi (qua
+    /// composite, advance `policy_version` vòng đời đã thực thi trong
+    /// domain và không còn trong danh sách này).
     Applied { effects: Vec<SpaceConfigEffect> },
     /// Thử lại đúng thao tác đã áp dụng: không hiệu ứng mới, không tăng
     /// phiên bản.
@@ -1496,6 +1515,141 @@ impl SpaceConfiguration {
         Ok(SpaceConfigChangeOutcome::Applied { effects })
     }
 
+    /// Đổi cấu hình nguyên tử cùng vòng đời sở hữu `policy_version`:
+    /// đường wiring tương lai **phải** dùng method này thay
+    /// [`SpaceConfiguration::change_configuration`] trần + tự thực thi
+    /// hiệu ứng tăng `policy_version` (không còn đường `pub` để tầng
+    /// gọi tự advance vòng đời). Tham số/kết cục như
+    /// `change_configuration`, cộng `lifecycle` của đúng space này.
+    ///
+    /// Trước mọi mutation, composite đối chiếu vòng đời ↔ ảnh chụp ↔
+    /// aggregate cấu hình (space/chủ/thành viên kỳ vọng/epoch/
+    /// `policy_version` phải khớp cả ba nguồn), lệch là
+    /// [`SpaceConfigError::SnapshotMismatch`] và cấu hình không đổi.
+    /// Khi lần đổi có thể là `Applied` thật (đề xuất khác cấu hình
+    /// hiện tại và không phải thử lại định danh thao tác cuối),
+    /// composite còn tiền kiểm advance khả thi trọn vẹn — đồng hồ vòng
+    /// đời không lùi, `policy_version + 1` và `generation` vòng đời
+    /// tăng checked — rồi giữ kế hoạch advance đã tiền kiểm trong lúc
+    /// gọi `change_configuration` đúng một lần. Kết cục `Applied` thì
+    /// commit kế hoạch đó vô điều kiện (`policy_version` +1,
+    /// `generation` vòng đời +1, mốc sự kiện tiến, thao tác cuối vòng
+    /// đời không bị ghi đè) và hiệu ứng
+    /// [`SpaceConfigEffect::AdvanceSpacePolicyVersion`] bị rút khỏi
+    /// kết cục trả caller để không ai thực thi lần hai; các hiệu ứng
+    /// còn lại (audit/thông báo/xóa cache/hủy lời mời) giữ nguyên cho
+    /// tầng gọi thực thi đúng một lần cùng giao dịch ghi cả hai bản
+    /// ghi. Advance sau tiền kiểm không thể thất bại: kế hoạch đã
+    /// chứa mọi giá trị checked và composite giữ `&mut` vòng đời suốt
+    /// khoảng giữa nên không mutation nào chen vào. `NoChange`/thử lại
+    /// exact không advance và không bị chặn bởi `policy_version`/
+    /// `generation` vòng đời ở trần hay đồng hồ vòng đời, vì không cần
+    /// advance; đối chiếu khớp ba nguồn vẫn áp dụng mọi đường. Mọi từ
+    /// chối không đổi cấu hình lẫn vòng đời.
+    ///
+    /// `change_configuration` trần giữ nguyên cho domain test/consumer
+    /// cũ trong crate; residual của nó là caller tự advance — đường
+    /// đó không còn `pub` phía vòng đời nên wiring ngoài crate chỉ còn
+    /// composite này. Residual wiring còn lại (audit/space-ledger/
+    /// directive/notify đích, tiêu thụ grant nguyên tử, nguồn account/
+    /// restriction, rate-limit) chưa có ở đây; HTTP/wiring app vẫn
+    /// BLOCK.
+    ///
+    /// # Errors
+    ///
+    /// Như [`SpaceConfiguration::change_configuration`], cộng
+    /// [`SpaceConfigError::SnapshotMismatch`] khi vòng đời lệch ảnh
+    /// chụp/aggregate, [`SpaceConfigError::ClockRollback`] khi đồng
+    /// hồ vòng đời lùi ở lần đổi thật và
+    /// [`SpaceConfigError::Overflow`] khi advance không khả thi ở trần
+    /// `policy_version`/`generation` vòng đời — mọi lỗi tiền kiểm đều
+    /// trước mutation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn change_configuration_with_lifecycle(
+        &mut self,
+        lifecycle: &mut SpaceLifecycle,
+        operation_id: SpaceConfigOperationId,
+        snapshot: &SpaceConfigurationSnapshot,
+        evidence: ConfigureAuthorizationEvidence,
+        reauthentication: ConfigurationReauthenticationEvidence,
+        proposed: SpaceConfig,
+        now: UnixSeconds,
+    ) -> Result<SpaceConfigChangeOutcome, SpaceConfigError> {
+        if lifecycle.space_id() != self.space_id
+            || lifecycle.space_id() != snapshot.space_id
+            || lifecycle.owner() != self.owner
+            || lifecycle.owner() != snapshot.expected_owner
+            || lifecycle.member() != snapshot.expected_member
+            || lifecycle.epoch() != snapshot.epoch
+            || lifecycle.policy_version() != snapshot.policy_version
+        {
+            return Err(SpaceConfigError::SnapshotMismatch);
+        }
+        // Advance chỉ có thể cần khi đề xuất khác cấu hình hiện tại và
+        // đây không phải thử lại định danh thao tác cuối (thử lại exact
+        // nhận kết cục đã ghi, thử lại khác tham số là xung đột — cả
+        // hai không advance). Ngoài tập đó không tiền kiểm trần/đồng
+        // hồ vòng đời để `NoChange`/thử lại không bị chặn oan.
+        let advance_may_be_needed = proposed != self.config
+            && self
+                .last_operation
+                .is_none_or(|last| last.id != operation_id);
+        let advance = if advance_may_be_needed {
+            let from = snapshot.policy_version;
+            let to = PolicyVersion::new(
+                from.get()
+                    .checked_add(1)
+                    .ok_or(SpaceConfigError::Overflow)?,
+            );
+            Some(
+                lifecycle
+                    .plan_configuration_policy_advance(from, to, now)
+                    .map_err(|error| match error {
+                        LifecycleError::ClockRollback => SpaceConfigError::ClockRollback,
+                        LifecycleError::Overflow => SpaceConfigError::Overflow,
+                        _ => SpaceConfigError::SnapshotMismatch,
+                    })?,
+            )
+        } else {
+            None
+        };
+        let outcome = self.change_configuration(
+            operation_id,
+            snapshot,
+            evidence,
+            reauthentication,
+            proposed,
+            now,
+        )?;
+        match outcome {
+            SpaceConfigChangeOutcome::Applied { effects } => {
+                // `Applied` chỉ xảy ra khi đề xuất khác cấu hình hiện
+                // tại và không phải thử lại, đúng tập đã tiền kiểm, nên
+                // kế hoạch luôn có; thiếu là poison logic nội bộ, không
+                // partial im lặng.
+                let advance = advance.expect("Applied phai co ke hoach advance da tien kiem");
+                lifecycle.commit_configuration_policy_advance(advance);
+                let mut remaining = Vec::with_capacity(effects.len());
+                let mut advance_effects = 0;
+                for effect in effects {
+                    if matches!(effect, SpaceConfigEffect::AdvanceSpacePolicyVersion { .. }) {
+                        advance_effects += 1;
+                    } else {
+                        remaining.push(effect);
+                    }
+                }
+                assert_eq!(
+                    advance_effects, 1,
+                    "Applied phai phat dung mot AdvanceSpacePolicyVersion"
+                );
+                Ok(SpaceConfigChangeOutcome::Applied { effects: remaining })
+            }
+            SpaceConfigChangeOutcome::AlreadyApplied | SpaceConfigChangeOutcome::NoChange => {
+                Ok(outcome)
+            }
+        }
+    }
+
     /// Cổng chuyển thời hạn fail-closed (điểm chờ Smith, doc module):
     /// đề xuất `TimeLimited` mà deadline tính được đã tới hạn bị từ
     /// chối kể cả khi phần thời hạn không đổi; không sửa thời hạn sau
@@ -1729,6 +1883,7 @@ impl SpaceConfiguration {
 mod tests {
     use super::*;
     use crate::lease::CoOnlineRequirement;
+    use crate::lifecycle::DeleteMode;
 
     const T0: UnixSeconds = UnixSeconds::new(1_700_000_000);
 
@@ -1908,6 +2063,71 @@ mod tests {
         )
     }
 
+    fn lifecycle_with(
+        space: SpaceId,
+        owner: AccountId,
+        member: Option<AccountId>,
+        epoch: Epoch,
+        policy_version: PolicyVersion,
+        now: UnixSeconds,
+    ) -> SpaceLifecycle {
+        SpaceLifecycle::new(
+            space,
+            owner,
+            member,
+            DeleteMode::Recovery24h,
+            epoch,
+            policy_version,
+            now,
+        )
+        .unwrap()
+    }
+
+    fn lifecycle(f: &Fx, with_member: bool) -> SpaceLifecycle {
+        lifecycle_with(
+            f.space,
+            f.owner,
+            with_member.then_some(f.member),
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            T0,
+        )
+    }
+
+    fn change_with_lifecycle_id(
+        f: &Fx,
+        aggregate: &mut SpaceConfiguration,
+        lifecycle: &mut SpaceLifecycle,
+        operation_id: SpaceConfigOperationId,
+        proposed: SpaceConfig,
+        now: UnixSeconds,
+        with_member: bool,
+    ) -> Result<SpaceConfigChangeOutcome, SpaceConfigError> {
+        let snap = snapshot(f, aggregate, with_member);
+        let ev = evidence(f, aggregate, operation_id, proposed, with_member, now);
+        let reauth = reauthentication(f, operation_id, proposed, now);
+        aggregate.change_configuration_with_lifecycle(
+            lifecycle,
+            operation_id,
+            &snap,
+            ev,
+            reauth,
+            proposed,
+            now,
+        )
+    }
+
+    fn changed_watermark() -> SpaceConfig {
+        cfg(
+            perms(true, false),
+            AccessMode::Free,
+            None,
+            false,
+            true,
+            UnknownDevicePolicy::Block,
+        )
+    }
+
     /// (policy_version vòng đời hiện tại suy từ kết cục cuối/khởi đầu,
     /// generation, cấu hình) để assert trạng thái không đổi khi từ chối.
     fn state(aggregate: &SpaceConfiguration) -> (u64, u64, SpaceConfig) {
@@ -2047,6 +2267,524 @@ mod tests {
         assert_eq!(aggregate.created_at(), T0);
         assert_eq!(aggregate.last_event_at(), T0);
         assert_eq!(aggregate.last_operation(), None);
+    }
+
+    #[test]
+    fn composite_applied_advances_lifecycle_once_and_strips_advance_effect() {
+        let f = fx();
+        // Có thành viên: audit + notify giữ lại, Advance bị rút vì
+        // composite đã thực thi; pv/generation hai aggregate cùng +1.
+        let mut aggregate = agg(&f);
+        let mut lc = lifecycle(&f, true);
+        let proposed = changed_watermark();
+        let effects = applied_effects(
+            change_with_lifecycle_id(
+                &f,
+                &mut aggregate,
+                &mut lc,
+                SpaceConfigOperationId::new(),
+                proposed,
+                at(20),
+                true,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            effects,
+            vec![
+                SpaceConfigEffect::RecordAudit {
+                    kind: SpaceConfigAuditKind::ConfigurationChanged {
+                        changed_fields: ChangedFields::WATERMARK
+                    }
+                },
+                SpaceConfigEffect::NotifyMemberBeforeNextView,
+            ]
+        );
+        assert_eq!(lc.policy_version(), PolicyVersion::new(2));
+        assert_eq!(lc.generation(), 1);
+        assert_eq!(lc.last_event_at(), at(20));
+        assert!(lc.to_record().last_operation().is_none());
+        assert_eq!(aggregate.generation(), 2);
+        assert_eq!(aggregate.config(), proposed);
+        // Chưa thành viên: audit + hủy lời mời giữ lại, Advance bị rút.
+        let mut aggregate = agg(&f);
+        let mut lc = lifecycle(&f, false);
+        let effects = applied_effects(
+            change_with_lifecycle_id(
+                &f,
+                &mut aggregate,
+                &mut lc,
+                SpaceConfigOperationId::new(),
+                proposed,
+                at(20),
+                false,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            effects,
+            vec![
+                SpaceConfigEffect::RecordAudit {
+                    kind: SpaceConfigAuditKind::ConfigurationChanged {
+                        changed_fields: ChangedFields::WATERMARK
+                    }
+                },
+                SpaceConfigEffect::InvalidatePendingInvite,
+            ]
+        );
+        assert_eq!(lc.policy_version(), PolicyVersion::new(2));
+        assert_eq!(lc.generation(), 1);
+    }
+
+    #[test]
+    fn composite_exact_retry_and_no_change_do_not_advance() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let mut lc = lifecycle(&f, true);
+        let operation_id = SpaceConfigOperationId::new();
+        let proposed = changed_watermark();
+        applied_effects(
+            change_with_lifecycle_id(
+                &f,
+                &mut aggregate,
+                &mut lc,
+                operation_id,
+                proposed,
+                at(20),
+                true,
+            )
+            .unwrap(),
+        );
+        // Thử lại exact sau advance (bằng chứng tươi, pv kết cục đã
+        // ghi): AlreadyApplied, không advance lần hai, generation hai
+        // phía nguyên trạng.
+        let outcome = change_with_lifecycle_id(
+            &f,
+            &mut aggregate,
+            &mut lc,
+            operation_id,
+            proposed,
+            at(30),
+            true,
+        )
+        .unwrap();
+        assert_eq!(outcome, SpaceConfigChangeOutcome::AlreadyApplied);
+        assert_eq!(lc.policy_version(), PolicyVersion::new(2));
+        assert_eq!(lc.generation(), 1);
+        assert_eq!(lc.last_event_at(), at(20));
+        assert_eq!(aggregate.generation(), 2);
+        // NoChange: ghi thao tác + generation cấu hình, vòng đời yên.
+        let no_change_id = SpaceConfigOperationId::new();
+        let outcome = change_with_lifecycle_id(
+            &f,
+            &mut aggregate,
+            &mut lc,
+            no_change_id,
+            proposed,
+            at(40),
+            true,
+        )
+        .unwrap();
+        assert_eq!(outcome, SpaceConfigChangeOutcome::NoChange);
+        assert_eq!(lc.policy_version(), PolicyVersion::new(2));
+        assert_eq!(lc.generation(), 1);
+        assert_eq!(aggregate.generation(), 3);
+        // Thử lại NoChange exact cũng không advance.
+        let outcome = change_with_lifecycle_id(
+            &f,
+            &mut aggregate,
+            &mut lc,
+            no_change_id,
+            proposed,
+            at(50),
+            true,
+        )
+        .unwrap();
+        assert_eq!(outcome, SpaceConfigChangeOutcome::NoChange);
+        assert_eq!(lc.policy_version(), PolicyVersion::new(2));
+        assert_eq!(lc.generation(), 1);
+        assert_eq!(aggregate.generation(), 3);
+    }
+
+    #[test]
+    fn composite_lifecycle_mismatch_aborts_before_mutation() {
+        let f = fx();
+        let proposed = changed_watermark();
+        // (vòng đời lệch, snapshot có thành viên) cho từng trường:
+        // pv/space/owner/member/epoch.
+        let cases: Vec<(SpaceLifecycle, bool)> = vec![
+            (
+                lifecycle_with(
+                    f.space,
+                    f.owner,
+                    Some(f.member),
+                    Epoch::INITIAL,
+                    PolicyVersion::new(2),
+                    T0,
+                ),
+                true,
+            ),
+            (
+                lifecycle_with(
+                    SpaceId::new(),
+                    f.owner,
+                    Some(f.member),
+                    Epoch::INITIAL,
+                    PolicyVersion::new(1),
+                    T0,
+                ),
+                true,
+            ),
+            (
+                lifecycle_with(
+                    f.space,
+                    f.member,
+                    None,
+                    Epoch::INITIAL,
+                    PolicyVersion::new(1),
+                    T0,
+                ),
+                false,
+            ),
+            (lifecycle(&f, true), false),
+            (lifecycle(&f, false), true),
+            (
+                lifecycle_with(
+                    f.space,
+                    f.owner,
+                    Some(f.member),
+                    Epoch::from_raw(2).unwrap(),
+                    PolicyVersion::new(1),
+                    T0,
+                ),
+                true,
+            ),
+        ];
+        for (index, (mut lc, with_member)) in cases.into_iter().enumerate() {
+            let mut aggregate = agg(&f);
+            let before = state(&aggregate);
+            let lc_before = (lc.policy_version(), lc.generation(), lc.last_event_at());
+            assert_eq!(
+                change_with_lifecycle_id(
+                    &f,
+                    &mut aggregate,
+                    &mut lc,
+                    SpaceConfigOperationId::new(),
+                    proposed,
+                    at(20),
+                    with_member,
+                ),
+                Err(SpaceConfigError::SnapshotMismatch),
+                "case {index}"
+            );
+            assert_eq!(state(&aggregate), before, "case {index}");
+            assert_eq!(aggregate.last_operation(), None, "case {index}");
+            assert_eq!(
+                (lc.policy_version(), lc.generation(), lc.last_event_at()),
+                lc_before,
+                "case {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn composite_policy_version_max_applied_aborts_no_change_still_works() {
+        let f = fx();
+        let max = PolicyVersion::new(u64::MAX);
+        let mut aggregate = agg(&f);
+        let mut lc = lifecycle_with(f.space, f.owner, Some(f.member), Epoch::INITIAL, max, T0);
+        let proposed = changed_watermark();
+        let operation_id = SpaceConfigOperationId::new();
+        let mut snap = snapshot(&f, &aggregate, true);
+        snap.policy_version = max;
+        let ev = ConfigureAuthorizationEvidence::new(
+            f.space,
+            f.owner,
+            f.device,
+            Epoch::INITIAL,
+            max,
+            Some(f.member),
+            Some(at(10)),
+            operation_id,
+            proposed,
+            at(20),
+            at(320),
+        );
+        let reauth = reauthentication(&f, operation_id, proposed, at(20));
+        assert_eq!(
+            aggregate.change_configuration_with_lifecycle(
+                &mut lc,
+                operation_id,
+                &snap,
+                ev,
+                reauth,
+                proposed,
+                at(20),
+            ),
+            Err(SpaceConfigError::Overflow)
+        );
+        assert_eq!(aggregate.config(), base());
+        assert_eq!(aggregate.generation(), 1);
+        assert_eq!(aggregate.last_operation(), None);
+        assert_eq!(lc.policy_version(), max);
+        assert_eq!(lc.generation(), 0);
+        // NoChange ở pv trần không cần advance nên không bị chặn.
+        let operation_id = SpaceConfigOperationId::new();
+        let ev = ConfigureAuthorizationEvidence::new(
+            f.space,
+            f.owner,
+            f.device,
+            Epoch::INITIAL,
+            max,
+            Some(f.member),
+            Some(at(10)),
+            operation_id,
+            base(),
+            at(20),
+            at(320),
+        );
+        let reauth = reauthentication(&f, operation_id, base(), at(20));
+        assert_eq!(
+            aggregate.change_configuration_with_lifecycle(
+                &mut lc,
+                operation_id,
+                &snap,
+                ev,
+                reauth,
+                base(),
+                at(20),
+            ),
+            Ok(SpaceConfigChangeOutcome::NoChange)
+        );
+        assert_eq!(lc.policy_version(), max);
+        assert_eq!(lc.generation(), 0);
+        assert_eq!(aggregate.generation(), 2);
+    }
+
+    #[test]
+    fn composite_lifecycle_generation_max_applied_aborts_no_change_still_works() {
+        use crate::lifecycle::{ExpectedLifecycleBinding, LifecyclePhase, SpaceLifecycleRecord};
+
+        let f = fx();
+        let record = SpaceLifecycleRecord::from_storage(
+            f.space,
+            f.owner,
+            Some(f.member),
+            DeleteMode::Recovery24h,
+            LifecyclePhase::Open,
+            false,
+            false,
+            None,
+            false,
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            u64::MAX,
+            T0,
+            None,
+            None,
+            None,
+            Vec::new(),
+            None,
+        );
+        let expected = ExpectedLifecycleBinding {
+            space_id: f.space,
+            owner: f.owner,
+            member: Some(f.member),
+            epoch: Epoch::INITIAL,
+            policy_version: PolicyVersion::new(1),
+        };
+        let mut lc = SpaceLifecycle::rehydrate(record, &expected, at(20)).unwrap();
+        assert_eq!(lc.generation(), u64::MAX);
+        let mut aggregate = agg(&f);
+        // Đổi thật cần generation vòng đời +1: tiền kiểm chặn trước
+        // mutation, cấu hình nguyên trạng (không partial).
+        assert_eq!(
+            change_with_lifecycle_id(
+                &f,
+                &mut aggregate,
+                &mut lc,
+                SpaceConfigOperationId::new(),
+                changed_watermark(),
+                at(20),
+                true,
+            ),
+            Err(SpaceConfigError::Overflow)
+        );
+        assert_eq!(aggregate.config(), base());
+        assert_eq!(aggregate.generation(), 1);
+        assert_eq!(aggregate.last_operation(), None);
+        assert_eq!(lc.policy_version(), PolicyVersion::new(1));
+        assert_eq!(lc.generation(), u64::MAX);
+        // NoChange không cần advance nên vẫn qua ở generation trần.
+        assert_eq!(
+            change_with_lifecycle_id(
+                &f,
+                &mut aggregate,
+                &mut lc,
+                SpaceConfigOperationId::new(),
+                base(),
+                at(20),
+                true,
+            ),
+            Ok(SpaceConfigChangeOutcome::NoChange)
+        );
+        assert_eq!(lc.generation(), u64::MAX);
+        assert_eq!(aggregate.generation(), 2);
+    }
+
+    #[test]
+    fn composite_lifecycle_clock_rollback_blocks_applied_not_no_change() {
+        let f = fx();
+        let mut aggregate = agg(&f);
+        // Vòng đời đã quan sát tới at(100); đổi thật tại at(20) cần
+        // advance nên đồng hồ lùi bị chặn trước mutation.
+        let mut lc = lifecycle_with(
+            f.space,
+            f.owner,
+            Some(f.member),
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            at(100),
+        );
+        assert_eq!(
+            change_with_lifecycle_id(
+                &f,
+                &mut aggregate,
+                &mut lc,
+                SpaceConfigOperationId::new(),
+                changed_watermark(),
+                at(20),
+                true,
+            ),
+            Err(SpaceConfigError::ClockRollback)
+        );
+        assert_eq!(aggregate.config(), base());
+        assert_eq!(aggregate.generation(), 1);
+        assert_eq!(lc.generation(), 0);
+        // NoChange không chạm vòng đời nên không bị đồng hồ vòng đời
+        // chặn (đồng hồ cấu hình vẫn đơn điệu riêng).
+        assert_eq!(
+            change_with_lifecycle_id(
+                &f,
+                &mut aggregate,
+                &mut lc,
+                SpaceConfigOperationId::new(),
+                base(),
+                at(20),
+                true,
+            ),
+            Ok(SpaceConfigChangeOutcome::NoChange)
+        );
+        assert_eq!(lc.last_event_at(), at(100));
+        assert_eq!(lc.generation(), 0);
+    }
+
+    #[test]
+    fn composite_end_to_end_grant_and_lifecycle_minted_evidence() {
+        use crate::ids::SensitiveOperationId;
+        use crate::lifecycle::LifecycleSnapshot;
+        use crate::sensitive_action::{
+            AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
+            SensitiveActionContext, SensitiveActionPolicy, SensitiveGrantBinding,
+            SessionAuthentication, VerifiedReauthentication, authorize_sensitive_action,
+        };
+
+        let f = fx();
+        let mut aggregate = agg(&f);
+        let mut lc = lifecycle(&f, true);
+        let proposed = changed_watermark();
+        // Cổng §4.4 thật mint grant ChangeSpaceConfiguration, chuyển
+        // đổi tiêu hao grant thành biên nhận xác thực lại + định danh
+        // thao tác cùng UUID.
+        let action = SensitiveAction::ChangeSpaceConfiguration { space: f.space };
+        let sensitive_operation = SensitiveOperationId::new();
+        let grant = authorize_sensitive_action(
+            SensitiveActionContext {
+                account_id: f.owner,
+                account_state: AccountState::Active,
+                device_id: Some(f.device),
+                device_trust: DeviceTrustState::TrustedPrimary,
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction: AccountRestriction::None,
+            },
+            action,
+            Some(
+                VerifiedReauthentication::from_server_verification_with_binding(
+                    f.owner,
+                    Some(f.device),
+                    sensitive_operation,
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                    at(20),
+                    at(320),
+                    SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                ),
+            ),
+            SensitiveActionPolicy {
+                max_reauthentication_window_secs: 300,
+            },
+            at(20),
+        )
+        .unwrap();
+        let (operation_id, reauth) = grant
+            .into_configuration_evidence(f.space, proposed, at(20))
+            .unwrap();
+        assert_eq!(operation_id.as_uuid(), sensitive_operation.as_uuid());
+        // Vòng đời tự kiểm RevokeOrConfigure rồi mint biên nhận ủy
+        // quyền cho đúng thao tác/cấu hình đề xuất đó.
+        let lifecycle_snapshot = LifecycleSnapshot {
+            space_id: f.space,
+            actor: f.owner,
+            device_id: f.device,
+            account: AccountState::Active,
+            membership: MembershipState::Active(Role::Owner),
+            member_permissions: perms(true, false),
+            device: DeviceState::Active(DeviceContext::Primary),
+            expected_owner: f.owner,
+            expected_member: Some(f.member),
+            epoch: Epoch::INITIAL,
+            policy_version: PolicyVersion::new(1),
+            restriction: AccountRestriction::None,
+        };
+        let evidence = lc
+            .authorize_configuration(
+                &lifecycle_snapshot,
+                Some(at(10)),
+                operation_id,
+                proposed,
+                at(20),
+                at(320),
+                at(20),
+            )
+            .unwrap();
+        let snap = snapshot(&f, &aggregate, true);
+        let effects = applied_effects(
+            aggregate
+                .change_configuration_with_lifecycle(
+                    &mut lc,
+                    operation_id,
+                    &snap,
+                    evidence,
+                    reauth,
+                    proposed,
+                    at(20),
+                )
+                .unwrap(),
+        );
+        assert!(
+            !effects.iter().any(|effect| matches!(
+                effect,
+                SpaceConfigEffect::AdvanceSpacePolicyVersion { .. }
+            ))
+        );
+        assert_eq!(lc.policy_version(), PolicyVersion::new(2));
+        assert_eq!(lc.generation(), 1);
+        assert_eq!(aggregate.config(), proposed);
     }
 
     #[test]
