@@ -259,18 +259,23 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `SpaceSlotState::Poisoned(SpacePoisonFacts)` `Known` gồm `members`/`aliases` hoặc `Unknown` trong fake store, members là hợp bảo thủ
   membership∪lifecycle, aliases gồm alias hiện tại và alias `last_departure`,
   một helper poison duy nhất giữ tombstone đầu tiên không hạ cấp, không
-  `Default`/facts rỗng; scan dùng tombstone nên space poison không liên quan
+  `Default`/constructor facts rỗng (`Known` cả hai tập rỗng chỉ khi trích
+  thật từ bundle không thành viên/lần rời); scan dùng tombstone nên space poison không liên quan
   không chặn join mới ở space lành, candidate là member trong tombstone vẫn
   đếm suất `FREE_MAX_JOINED_SPACES`, alias trùng vẫn chặn, exact-retry
-  `AlreadyJoined` vẫn ack, mọi chặn generic `invite.invalid`; scan bundle
+  `AlreadyJoined` vẫn ack (ack hẹp: policy tiến/đổi trạng thái device chủ
+  mất ack kể cả `AlreadyJoined` khi máy chủ không còn `TrustedPrimary`),
+  mọi chặn generic `invite.invalid`; scan bundle
   `Active` đếm hợp bảo thủ membership∪lifecycle như tombstone (`8dc82db`) —
   qualifier kề claim poison: poison `Unknown`-facts và mutex poison vẫn chặn
   toàn cục/toàn kho vĩnh viễn không recovery, không
   heal/unpoison/delete/quarantine, tombstone là fact chưa kiểm chứng và
   alias không nguồn dự phòng (membership bị thay thì alias gốc mất), đếm bảo
   thủ có thể chặn oan vĩnh viễn, scan O(N) dưới khóa
-  `bundles`→`inner`→sessions nên contention + timing oracle giữ nguyên và
-  `complete_join` chưa rate-limit, fake-store không phải
+  `bundles`→`inner`→sessions nên contention + timing oracle giữ nguyên, kết cục thành
+  công/lỗi generic tự nó vẫn là outcome oracle cho điều kiện chặn (generic
+  chỉ gộp mã lỗi, không xoá phân biệt hai kết cục) và `complete_join` chưa
+  rate-limit, fake-store không phải
   persistence/audit/index, BLOCK expose HTTP lời mời nguyên; expiry:
   pre-validate join mới trong khóa trước mutation, deadline<=now abort
   generic `invite.invalid` restore nguyên trạng (không
