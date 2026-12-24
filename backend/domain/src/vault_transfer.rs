@@ -180,7 +180,9 @@
 //! được (`pub(crate)`), tầng gọi không dựng/transplant được.
 //! Binding không vào fingerprint/bản ghi/rehydrate/CSDL; domain
 //! không thẩm định binding thuộc presenter nào (mint đúng là kỷ
-//! luật call-site, actor đích + presenter nguồn không bị chặn).
+//! luật call-site; ở domain-direct actor đích + presenter nguồn
+//! không bị chặn, endpoint presenter tầng app chặn presenter
+//! nguồn cho effectuate — binding suy từ scope máy đích).
 //! `complete_promotion` chỉ
 //! `PromotePending` đã effectuated -> `Completed` khi ảnh chụp
 //! con trỏ đã là máy đích (promote đã xảy ra cùng giao dịch, xem
@@ -3560,7 +3562,9 @@ impl VaultTransfer {
     /// audit `PromoteEffectuated`. Binding không vào
     /// fingerprint/bản ghi/rehydrate/CSDL và domain không thẩm
     /// định binding thuộc presenter nào (mint đúng là kỷ luật
-    /// call-site; actor đích + presenter nguồn không bị chặn).
+    /// call-site; ở domain-direct actor đích + presenter nguồn
+    /// không bị chặn, endpoint presenter tầng app chặn presenter
+    /// nguồn cho effectuate — binding suy từ scope máy đích).
     /// Thử lại exact nhận `AlreadyApplied` **không token** bất kể
     /// binding lượt thử lại.
     ///

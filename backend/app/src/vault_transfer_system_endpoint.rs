@@ -276,10 +276,43 @@
 //! }
 //! ```
 //!
+//! Tripwire hẹp cho effectuate sessionless: bốn doctest
+//! `compile_fail` dưới đây chỉ đỏ khi thêm inherent method
+//! đúng tên `effectuate_promotion` trên endpoint này với
+//! 3/4/5/6 tham số (không tính `&self`) — gồm hình dạng
+//! 5 tham số mang binding mà domain cần. Chúng không chặn
+//! tên khác, arity ngoài 3–6, hay đường không phải inherent
+//! method trên endpoint này (free function/trait method/
+//! `pub(crate)`); vắng mặt đường sessionless dựa vào thiết
+//! kế + review, không dựa riêng tripwire.
+//!
 //! ```compile_fail
 //! use duovault_app::vault_transfer_system_endpoint::VaultTransferSystemEndpoint;
-//! fn effectuate_sessionless(endpoint: &VaultTransferSystemEndpoint) {
+//! fn effectuate_sessionless_3(endpoint: &VaultTransferSystemEndpoint) {
+//!     let _ = endpoint.effectuate_promotion(todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VaultTransferSystemEndpoint;
+//! fn effectuate_sessionless_4(endpoint: &VaultTransferSystemEndpoint) {
 //!     let _ = endpoint.effectuate_promotion(todo!(), todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VaultTransferSystemEndpoint;
+//! fn effectuate_sessionless_5(endpoint: &VaultTransferSystemEndpoint) {
+//!     let _ = endpoint.effectuate_promotion(todo!(), todo!(), todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VaultTransferSystemEndpoint;
+//! fn effectuate_sessionless_6(endpoint: &VaultTransferSystemEndpoint) {
+//!     let _ = endpoint.effectuate_promotion(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     );
 //! }
 //! ```
 //!
@@ -311,8 +344,11 @@
 //!   effectuate presenter-transaction-only theo thiết kế
 //!   (presenter máy đích, token bind exact phiên presenter,
 //!   chỉ tiêu hao cùng transaction promote/complete, cấm dummy
-//!   UUID/`Option` bypass, tripwire `compile_fail` ở trên chặn
-//!   thêm method effectuate sessionless vào endpoint này) —
+//!   UUID/`Option` bypass; tripwire `compile_fail` ở trên chỉ
+//!   đỏ khi thêm inherent method đúng tên
+//!   `effectuate_promotion` với 3/4/5/6 tham số trên endpoint
+//!   này, không chặn tên khác/arity khác/đường ngoài inherent
+//!   method — giới hạn ghi ở tripwire) —
 //!   observe/fail/invalidate/cleanup có endpoint hệ thống fake
 //!   không suy ra effectuate hay xác thực worker thật. Không
 //!   tick gate/nâng AC/khóa crypto, không phải bằng chứng

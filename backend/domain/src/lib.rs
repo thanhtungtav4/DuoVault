@@ -984,11 +984,14 @@
 //!   chậm nhất 24 giờ trước `received_deadline`), effectuate sau
 //!   cửa sổ mới mint token hoàn tất bind exact phiên presenter sẽ
 //!   trình promote (actor hệ thống `None`/máy đích đều nhận
-//!   binding presenter; binding không vào
-//!   fingerprint/bản ghi/rehydrate/CSDL) không
-//!   `Clone`/transplant chỉ aggregate này mint được; nguồn thu
-//!   hồi vẫn
-//!   nhận/confirm/initiate/effectuate/complete trong hạn (AC-35),
+//!   binding presenter; domain không thẩm định binding thuộc
+//!   presenter nào — ở domain-direct actor đích + presenter
+//!   nguồn không bị chặn, endpoint presenter tầng app chặn
+//!   presenter nguồn cho effectuate, binding suy từ scope máy
+//!   đích; binding không vào fingerprint/bản ghi/rehydrate/CSDL)
+//!   không `Clone`/transplant chỉ aggregate này mint được; nguồn
+//!   thu hồi vẫn nhận/confirm/initiate/effectuate/complete trong
+//!   hạn (AC-35),
 //!   đích thu hồi vô hiệu mọi pha chưa terminal kèm cờ xóa két bền
 //!   vững ở `ReceivedVerified`/`PromotePending` (chỉ xóa sau ack
 //!   G2), hủy hai pha đó kèm wipe (nguồn/đích/máy thứ ba

@@ -112,6 +112,45 @@
 //! ```
 //!
 //! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! use duovault_domain::sensitive_action::GrantSessionBinding;
+//! fn raw_binding_6_at_4(endpoint: &VaultTransferEndpoint<'_>, binding: GrantSessionBinding) {
+//!     let _ = endpoint.effectuate_promotion(
+//!         todo!(), todo!(), todo!(), binding, todo!(), todo!(),
+//!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! use duovault_domain::sensitive_action::GrantSessionBinding;
+//! fn raw_binding_6_at_5(endpoint: &VaultTransferEndpoint<'_>, binding: GrantSessionBinding) {
+//!     let _ = endpoint.effectuate_promotion(
+//!         todo!(), todo!(), todo!(), todo!(), binding, todo!(),
+//!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
+//! use duovault_domain::sensitive_action::GrantSessionBinding;
+//! fn raw_binding_6_at_6(endpoint: &VaultTransferEndpoint<'_>, binding: GrantSessionBinding) {
+//!     let _ = endpoint.effectuate_promotion(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), binding,
+//!     );
+//! }
+//! ```
+//!
+//! Tripwire raw-binding ở trên là hẹp: chỉ đỏ khi chữ ký
+//! `effectuate_promotion` của endpoint này nhận
+//! `GrantSessionBinding` trần ở vị trí 4 của 5 tham số, hoặc
+//! vị trí 4/5/6 của 6 tham số (không tính `&self`). Nó không
+//! chặn tên khác, arity khác, binding ở vị trí khác, hay
+//! đường ngoài inherent method trên endpoint này; binding
+//! suy từ scope là thiết kế + review, không dựa riêng
+//! tripwire.
+//!
+//! ```compile_fail
 //! use duovault_app::AuthenticatedScope;
 //! use duovault_app::vault_transfer_endpoint::VaultTransferEndpoint;
 //! fn option_scope(endpoint: &VaultTransferEndpoint<'_>, scope: Option<&AuthenticatedScope>) {
