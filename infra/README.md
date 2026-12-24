@@ -246,10 +246,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   lần (khóa suy trong endpoint từ scope, caller không trình khóa/digest) trước
   probe presenter nên mọi probe-fail sau admission (không chỉ presenter
   `Revoked`) đốt đúng một quota (residual quota-burn ghi tại claim này) → probe presenter `Active` → mint `InviteId` →
-  đúng một lần gọi kho; stale/lệch scope-bundle không đốt quota nhưng mọi
-  probe-fail sau admission (không chỉ presenter `Revoked`) đốt đúng một quota
-  ở admission trước probe, tiêu hao không hoàn kể
-  cả probe/store từ chối, thành công không reset, chối không ghi
+  đúng một lần gọi kho; stale/lệch scope-bundle không đốt quota, tiêu hao
+  không hoàn kể cả probe/store từ chối, thành công không reset, chối không ghi
   mốc/không kéo dài, không bypass exact-retry, cấm retry mù, lỗi chạm trần gộp
   generic `invite.invalid` duy nhất không mã/variant/`retry_after` riêng;
   `generation`/`cancel_invite`/`consume_invite`/`reject_join`/`complete_join` ở
