@@ -296,11 +296,9 @@
 //!   trong crate/test nộp token qua store, presenter nguồn
 //!   hoặc đích `Active` ở tầng đó); composite là đường wiring
 //!   token duy nhất ở bề mặt endpoint. Fake/in-memory chưa
-//!   HTTP/auth thật. Wording README/plan/gates "endpoint
-//!   đơn/token ... chưa bị type chặn" chưa đồng bộ với thu
-//!   hẹp này (chỉ còn đúng ở domain-direct) — residual
-//!   docs-sync tường minh, không tuyên bố đã đồng bộ
-//!   docs/plan/gates/AC.
+//!   HTTP/auth thật. Wording README/plan/gates/AC/infra đã
+//!   đồng bộ với thu hẹp này ở plan 1.21 (residual
+//!   domain-direct + bundle ghi tường minh ở đó).
 //! - `account_state`/`restriction`/`primary_device_id` trong
 //!   snapshot fake là server-asserted; G1 thật suy từ hàng tài
 //!   khoản trong cùng transaction/CAS. Timing side-channel,
