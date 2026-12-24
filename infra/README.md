@@ -72,13 +72,14 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
     (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
-  `47156b3` gồm `eb3f1f9`+`9285a9c`+`2ac9fc7`+`47156b3` trên nền docs 1.33
-  `14049a7` (trước commit đồng bộ docs plan 1.34 này, chưa tuyên bố Dot
+  `fe9b444` gồm `4838122`+`a794cc0`+`edf6b59`+`fe9b444` trên nền docs 1.34
+  `ca01e98` (trước commit đồng bộ docs plan 1.35 này, chưa tuyên bố Dot
   cross-review các range cũ (`f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`,
   `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`,
   `ad62a0d`..`836cd29`), `a8eabac`..`20eca45`, `eeef797`..`87f0c18`,
-  `886023e`..`6b7c80b`, `dda7117`..`3d6714f` và `14049a7`..`47156b3`; không
-  tuyên bố CI xanh không bằng chứng), spec giữ 1.21, AC 25/24/20/0, gates 5/52
+  `886023e`..`6b7c80b`, `dda7117`..`3d6714f`, `14049a7`..`47156b3` và
+  `ca01e98`..`fe9b444`; không ghi push/CI xanh không bằng chứng), spec giữ
+  1.21, AC 25/24/20/0, gates 5/52
   không tick thêm; PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19
   fixture merge `4c7c2a5`; [bằng
   chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032` đã
@@ -234,12 +235,15 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   đúng 4 record
   `AuditMemberJoined`/`NotifyOwner`/`NotifyMember`/`CancelInvites` đúng thứ tự
   vào `join_effect_journal` fake app-owned trong cùng critical section với
-  composite, record tối thiểu (`lifecycle_operation_id`/kind/target đã
-  resolve/`occurred_at`), `Debug` che, không trả journal ra outcome; trần
+  composite, record tối thiểu (`lifecycle_operation_id`/kind/`target_account`
+  đã resolve (chủ/ứng viên; audit/hủy lời mời không đích)/`occurred_at`),
+  `Debug` che, không trả journal ra outcome; trần
   `MAX_JOIN_EFFECT_RECORDS=64` fail-closed — đầy thì abort generic
   `CasConflict` không partial (invite/fence nguyên); exact-retry không
-  append/không heal, đối chiếu nhóm journal cuối exact mọi trục, thiếu/lệch
-  abort/poison; `lifecycle_operation_id` duy nhất giữa các nhóm, chặn reuse
+  append/không heal, đối chiếu nhóm journal cuối exact mọi trục — thiếu/lệch
+  nhóm cuối thì exact-retry abort không ack (không poison, không append bù),
+  tách riêng poison: bất biến chéo/invariant sau mutation lệch thì poison slot
+  generic; `lifecycle_operation_id` duy nhất giữa các nhóm, chặn reuse
   nhóm cũ; qualifier kề claim: KHÔNG dispatch, KHÔNG append `SpaceAuditLog`,
   KHÔNG enqueue notification, `CancelInvites` chỉ là record không gọi
   `cancel_current` (record này không hủy lời mời nào), audit domain chưa nối,
@@ -272,9 +276,13 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `INVITE_GENERATION_MAX_PER_ACCOUNT_PER_HOUR=60` (CTO-AUTH-01 bổ sung
   25/12/2026), cửa sổ trượt nửa mở `(now−3_600, now]`, không trần ngày, bucket
   riêng không alias hằng issue 10/giờ, bounded/prune/watermark fail-closed
-  không evict, poison generic, `Limits` chối 0, cấm `Default`, admission
-  `pub(crate)`; chỉ nối `generation`, `InviteEndpoint::new` arity 5 inject
-  `&InviteGenerationRateLimiter` bắt buộc không `Option`/`Default`; thứ tự
+  không evict, poison generic, `InviteGenerationRateLimiterLimits` chối 0, cấm
+  `Default`, admission
+  `pub(crate)`; chỉ nối `generation`, `InviteEndpoint::new` arity 5 inject đủ
+  `&InMemoryDevStore` + `&DeviceRegistryBundleStore` +
+  `&InviteIssueRateLimiter` + `&InviteGenerationRateLimiter` +
+  `max_scope_age_secs` tường minh, các tham chiếu bắt buộc không
+  `Option`/`Default`; thứ tự
   `gate()` (stale/lệch scope-bundle không đốt, không probe) → admission đúng
   một lần khóa suy từ `scope.account_id()` → probe presenter `Active` → đúng
   một lần `invite_slot_generation`; tiêu hao không hoàn kể cả probe/store
@@ -282,36 +290,51 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   exact-retry, lỗi chạm trần gộp generic `invite.invalid` duy nhất không
   mã/variant/`retry_after` riêng, 60/giờ là trần đọc fence chống spam/polling
   không phải ngân sách đoán mã; `cancel_invite` BLOCK gác mọi hình thức quota
-  (quota cạn không được khóa đường thu hồi khẩn của chủ) và
-  `consume_invite`/`reject_join`/`complete_join` không chạm limiter nào
-  (consume/reject/complete bind exact assertion đã mint; gác consume theo
-  người nhận không chặn đoán mã/link mà chỉ khóa exact-retry hợp lệ), bucket
-  generation tách issue hai chiều (cạn generation vẫn issue khi đã biết fence
-  + cancel/`AlreadyCancelled` qua; cạn issue vẫn đọc generation đủ 60; poison
-  không lan sang cancel) — nên cấm viết rate-limit lời mời đã đóng/đầy đủ và
-  cấm viết cancel đã gác; component
-  pre-resolver `invite_consume_rate_limiter` (`7429ad1`+`d64bf0a`) CHƯA nối dây
-  — qualifier chưa-nối-dây này đứng ngay tại claim: chưa consumer
-  resolver/endpoint/HTTP nào gọi nó, chỉ là component fake/in-memory một tiến
-  trình chờ resolver tương lai gác trình mã/link trước lookup/hash-compare/mint
-  assertion; hai trục digest mờ thiết bị ≤10/giờ + IP ≤30/giờ, cửa sổ trượt nửa
-  mở `(now−3_600, now]`, hằng riêng
-  `INVITE_CONSUME_MAX_PER_DEVICE_PER_HOUR`/`INVITE_CONSUME_MAX_PER_IP_PER_HOUR`/`INVITE_CONSUME_WINDOW_SECS`
-  không alias, không trần ngày; outcome-blind (known/unknown/đã consumed/hết
-  hạn/`JoinLimitReached` tiêu như nhau), exact-retry đếm mỗi lần trình, thành
-  công không reset, chối không ghi mốc/không kéo dài, lỗi generic
-  `invite.invalid` ≠ `invite.join_limit_reached` (chỉ phân biệt sau admission +
-  mã đúng + bind exact); đây là trần nguồn chống lạm dụng, không phải ngân sách
-  đoán theo lời mời — mã ngắn entropy thấp phải chốt lại entropy/ngân sách đoán
-  theo đích trước nối dây/mở HTTP; residual rate-limit còn nguyên: spam
-  `cancel_invite`/`consume_invite`/`reject_join`/`complete_join` +
-  contention/starvation khóa `bundles` chưa đóng (cancel cố ý không gác, cần
+  (quota cạn không được khóa đường thu hồi khẩn của chủ); trình mã/link qua
+  composite fake dưới đây đã gác, nhưng gọi thẳng `consume_invite` trong crate
+  bypass admission và `cancel_invite`/`reject_join`/`complete_join` chưa gác
+  limiter nào (reject/complete bind exact assertion đã mint; gác consume ở
+  endpoint theo người nhận không chặn đoán mã/link mà chỉ khóa exact-retry hợp
+  lệ), bucket generation tách issue hai chiều (cạn generation vẫn issue khi đã
+  biết fence + cancel/`AlreadyCancelled` qua; cạn issue vẫn đọc generation đủ
+  60; poison không lan sang cancel) — nên cấm viết rate-limit lời mời đã
+  đóng/đầy đủ và cấm viết cancel đã gác; rate-limit trình mã/link mời fake đã
+  nối composite (`edf6b59`+`fe9b444`): composite fake
+  `InvitePresentationEndpoint` mượn bắt buộc `&InviteConsumeRateLimiter` +
+  `&InviteEndpoint` + `max_scope_age_secs` tường minh (cấm
+  `Option`/`Default`/limiter tươi mỗi request), thứ tự `require_fresh` (stale
+  không đốt quota) → admission đúng một lần hai trục digest mờ thiết bị
+  ≤10/giờ + IP ≤30/giờ (hằng `INVITE_CONSUME_*` riêng không alias, cửa sổ
+  trượt nửa mở `(now−3_600, now]`, không trần ngày) → closure resolve đúng một
+  lần khi khóa limiter đã nhả → `consume_invite` nguyên trạng đúng một lần;
+  exact-retry không bypass, mỗi lần trình đếm một mốc, cạn quota generic
+  `invite.invalid` che cả `Retry` lẫn `JoinLimitReached`; quota outcome-blind
+  không hoàn/reset ở mọi kết cục sau admission gồm resolve `None`, recipient
+  lệch, `Revoked`, store từ chối, thành công và closure panic, chối không ghi
+  mốc/không kéo dài; `JoinLimitReached` chỉ pass-through sau admission +
+  resolve + bind exact + eligibility; limiter trình mã không gác
+  `cancel_invite`/`reject_join`/`complete_join`, `cancel_invite` BLOCK gác mọi
+  quota; qualifier kề claim: seam closure fake không chứng minh caller không
+  resolve eager/mint assertion sẵn/batch nhiều ứng viên (một admission = một
+  ứng viên là kỷ luật wiring), closure chỉ resolve cấm side-effect/đệ quy,
+  attempt ổn định theo join intent cho `Retry`, timing các nhánh đã qua
+  admission chưa xử lý, gọi thẳng `consume_invite` trong crate bypass
+  admission, khóa thiết bị không đối chiếu `scope.device_id` (đốt quota thiết
+  bị nạn nhân, xoay định danh còn trục IP), `max_scope_age_secs` nhận riêng có
+  thể lệch cấu hình endpoint, chưa resolver thật/hash/format mã/router/HTTP,
+  đây là trần nguồn chống lạm dụng không phải ngân sách đoán theo lời mời — mã
+  ngắn entropy thấp phải chốt lại entropy/ngân sách đoán theo đích trước nối
+  dây thật/mở HTTP, BLOCK expose HTTP lời mời vẫn nguyên; residual rate-limit
+  còn nguyên: spam `cancel_invite`/`reject_join`/`complete_join` + direct
+  `consume_invite` bypass admission + contention/starvation khóa `bundles`
+  chưa đóng (cancel cố ý không gác, cần
   meter tầng HTTP/fairness trước expose HTTP), tiêu hao qua assertion đã mint,
   đốt quota generation (phiên bị chiếm/`Revoked`) chặn issue mới khi chưa biết
   fence tới hết cửa sổ, Sybil nhiều account/xoay IP-thiết bị nhân trần,
   NAT/CGNAT dùng chung trần IP, phiên chết/bị chiếm đốt quota account-chủ của
-  chính mình, nhỏ giọt bền vững 60/giờ không trần ngày, timing oracle, cấm
-  polling fence >60/giờ (chủ hợp lệ nhiều space/UI polling bị chối generic),
+  chính mình, nhỏ giọt bền vững 60/giờ không trần ngày, timing/sweep oracle,
+  trần số khóa bounded fail-closed không evict, cấm polling fence >60/giờ (chủ
+  hợp lệ nhiều space/UI polling bị chối generic),
   cancel-retry đọc fence vòng qua trần generation (đòi assertion exact +
   presenter `Active`); cả ba limiter fake/in-memory một tiến trình, restart
   mất đếm, đa instance chia quota, persistence/sizing là việc G1, không phải
@@ -329,11 +352,13 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   meter probe tầng HTTP + persistence limiter (chi tiết đoạn genesis/rate-limit
   tạo space fake trong khối này); rate-limit lời mời mới gác một phần ở tầng
   fake (phát hành một trục account-chủ 10/giờ + đọc fence `generation` một
-  trục account-chủ 60/giờ bucket riêng + component trình mã/link chưa nối dây,
-  chi tiết đoạn rate-limit lời mời trong khối này) nên không tuyên bố
-  rate-limit lời mời đã đóng/đầy đủ — hủy spam (`cancel_invite`, cố ý không
-  gác)/tiêu hao qua assertion đã mint/`reject_join`/`complete_join` +
-  contention khóa `bundles` vẫn chưa hàng rào tần suất, BLOCK expose HTTP sáu
+  trục account-chủ 60/giờ bucket riêng + trình mã/link qua composite fake hai
+  trục thiết bị 10/giờ + IP 30/giờ nhưng direct `consume_invite` bypass
+  admission, chi tiết đoạn rate-limit lời mời trong khối này) nên không tuyên
+  bố rate-limit lời mời đã đóng/đầy đủ — hủy spam (`cancel_invite`, cố ý không
+  gác)/tiêu hao qua assertion đã mint/direct `consume_invite`
+  bypass/`reject_join`/`complete_join` + contention khóa `bundles` vẫn chưa
+  hàng rào tần suất, BLOCK expose HTTP sáu
   thao tác nguyên tới auth
   thật + DTO + mã/link/token thật + hash + resolver nối consume limiter trước
     lookup/hash-compare/mint assertion; mint scope/bundle/assertion trong crate
@@ -345,9 +370,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `generation`, assertion consume mint sai trong crate tiêu hao được lời mời
   người khác, cancel (khi scope
   trung thực) không residual tương tự vì domain từ chối actor không phải chủ ô;
-  resolver tương lai bắt buộc nối component rate-limit trình mã/link (chưa nối
-    dây, chi tiết đoạn rate-limit lời mời trong khối này) trước
-  lookup/hash-compare/mint assertion trong crate và so hash constant-time,
+  resolver thật tương lai bắt buộc đi qua composite trình mã/link fake đã nối
+  (chi tiết đoạn rate-limit lời mời trong khối này) trước
+  lookup/hash-compare/mint assertion trong crate, gọi thẳng `consume_invite`
+  bypass admission và so hash constant-time,
   eligibility/context snapshot có thể stale nên phải đọc + tiêu hao cùng giao
   dịch thật, `attempt` ổn định theo join intent và resolve được cả lời mời đã
   consumed cho exact-retry; thiết bị `Revoked` mà phiên còn sống không còn qua
@@ -528,8 +554,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `AccountDeviceRegistry::create` vẫn bypass assertion/quota/bundle của
   `plan_account_creation`), không claim sealed/đóng forge, mẫu số 43/49 và 19
   không đổi không cộng gộp; invite device cross-check complete_join
-  (`a796f93`+`485a4e1`+`d79da9f`): `InviteEndpoint::new` arity 5 inject
-  `&DeviceRegistryBundleStore` + `&InviteGenerationRateLimiter` bắt buộc không
+  (`a796f93`+`485a4e1`+`d79da9f`): `InviteEndpoint::new` arity 5 inject đủ
+  `&InMemoryDevStore` + `&DeviceRegistryBundleStore` +
+  `&InviteIssueRateLimiter` + `&InviteGenerationRateLimiter` +
+  `max_scope_age_secs` tường minh, các tham chiếu bắt buộc không
   `Option`/`Default`,
   `probe_owner_primary_device` `pub(crate)` đòi chủ `TrustedPrimary` (Active +
   đúng primary; Secondary/`Revoked`/unknown/vắng/corrupt/grandfather
@@ -567,8 +595,9 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   fence 60/giờ bucket riêng (chi tiết đoạn rate-limit lời mời trong khối này;
   cấm polling fence >60/giờ, đốt quota generation chặn
   issue-khi-chưa-biết-fence, cancel-retry đọc fence vòng qua trần),
-  `consume_invite`/`cancel_invite`/`reject_join`/`complete_join` chưa
-  rate-limit (cancel BLOCK gác mọi quota) + contention khóa `bundles`,
+  trình mã qua composite fake đã gác nhưng direct `consume_invite` bypass
+  admission, `cancel_invite`/`reject_join`/`complete_join` chưa rate-limit
+  (cancel BLOCK gác mọi quota) + contention khóa `bundles`,
   guard-lifetime chỉ pin trực tiếp cancel/complete_join,
   miswiring + mint discipline nguyên, BLOCK HTTP/auth thật nguyên; domain
   `lookup`/`record`/`rehydrate` vẫn `pub` trên aggregate caller tự giữ, không
@@ -694,13 +723,28 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   3_600, now]`, không trục email/toàn cục tránh khóa-nạn-nhân/tự DoS) đứng trước
   facade, admission đầu tiên, tiêu hao không hoàn/không reset khi thành công,
   exact-retry bypass limiter, generic `account.creation_not_available`
-  (`0ab6dc4`; chạm trần không phải lockout), component rate-limit login attempt
-  fake hai trục thiết bị/IP (≤20/≤60 mỗi giờ, không trục email/tài khoản tránh
-  khóa-nạn-nhân/oracle liệt kê, không đếm OTP/khóa khôi phục, generic
-  `auth.not_available`, không hoàn/không reset/không bypass) CHƯA nối dây —
-  không consumer ngoài export `lib.rs`, không nối facade login (chạm trần không
-  phải lockout), BLOCK expose HTTP genesis/login vẫn nguyên tới khi có xác thực
-  thật + persistence/đa tiến trình/suy digest-proxy/chống lạm dụng tầng HTTP,
+  (`0ab6dc4`; chạm trần không phải lockout), rate-limit login attempt fake đã
+  nối composite tiền-xác-thực (`4838122`+`a794cc0`): composite fake
+  `LoginAttemptEndpoint` mượn bắt buộc `&LoginAttemptRateLimiter` (cấm
+  `Option`/`Default`/limiter tươi mỗi request), `attempt_login` admission hai
+  trục thiết bị ≤20/giờ + IP ≤60/giờ đúng một lần, việc đầu tiên trước seam
+  verify; limiter chối không gọi verify/không chạm store; quota outcome-blind
+  không hoàn/reset/bypass ở mọi kết cục gồm panic của seam verify; một
+  admission = đúng một lần kiểm credential, cấm batch/vòng lặp nhiều ứng viên
+  trong một closure; seam trả `None` generic không register, `Some` register
+  đúng một lần cùng `server_now`; mọi lỗi generic `auth.not_available`, không
+  trục email/tài khoản (tránh khóa-nạn-nhân/oracle liệt kê), không đếm
+  OTP/khóa khôi phục, chạm trần không phải lockout; qualifier kề claim: seam
+  closure fake không chứng minh caller không verify eager/mint assertion sẵn
+  rồi capture, khóa digest không đối chiếu `device_id` trong assertion (khóa
+  lệch tự chọn trục quota/đốt quota thiết bị nạn nhân), gọi thẳng
+  `register_login_session` trong crate bypass admission và register
+  hậu-xác-thực không tự gác, chưa router/HTTP/credential thật/HMAC/suy
+  digest/proxy/định danh tiền-xác-thực/persistence/đa instance, trần nguồn
+  không phải ngân sách đoán theo đích (thêm mật khẩu phía server phải chốt lại
+  ngân sách theo đích), BLOCK expose HTTP genesis/login vẫn nguyên tới khi có
+  xác thực thật + persistence/đa tiến trình/suy digest-proxy/chống lạm dụng
+  tầng HTTP,
   grandfather fail-closed không API backfill (`fd2893c`/`8830056`: exact-retry
   không ack, slot pending không chữa đầu sổ cũ; residual grandfather CÒN MỞ tới
   G1, quần thể >0 là quyết định Smith + slice provenance riêng, không tuyên bố
@@ -721,11 +765,12 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   khai báo worker
   không phải bằng chứng độc lập, invalidate dựa snapshot server-asserted,
   CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm expose
-  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.627 test (đo lại tại
-  `47156b3` bằng `cargo test --workspace --locked`, cộng `passed` mọi suite
-  gồm 2.768 test thường + 859 doctest; +34 so 3.593 ở plan 1.33 gồm +6 test
-  journal hiệu ứng tham gia fake và +28 test rate-limit đọc fence
-  `generation`, 0 failed). Composite thật G1 chưa
+  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.662 test (đo lại tại
+  `fe9b444` bằng `cargo test --workspace --locked`, cộng `passed` mọi suite
+  gồm 2.795 test thường + 867 doctest; +35 so 3.627 ở plan 1.34 gồm +16 test
+  nối rate-limit login attempt vào composite fake (12 test thường + 4 doctest)
+  và +19 test nối rate-limit trình mã/link mời vào composite fake (15 test
+  thường + 4 doctest), 0 failed). Composite thật G1 chưa
   có (PostgreSQL CAS hai
   hàng/audit/outbox/operation ledger/ack
   mất-response chưa có; fake chỉ là atomicity một tiến trình dưới Mutex);
