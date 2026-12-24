@@ -1250,16 +1250,65 @@ impl InMemoryDevStore {
         }
     }
 
-    /// Chỉ cho test: thay aggregate lời mời bằng aggregate sai cả
-    /// space lẫn chủ để lần take kế tiếp lệch binding và poison ô.
-    fn tamper_invite_slot_binding_for_test(&self, space_id: SpaceId) {
+    /// Chỉ cho test: thay aggregate lời mời bằng aggregate do
+    /// `make` dựng từ khóa `space_id` + chủ kỳ vọng giữ tách trong
+    /// slot, để test tamper từng trục binding độc lập (sai một trục,
+    /// đúng trục còn lại) thay vì sai cả hai cùng lúc.
+    fn tamper_invite_slot_binding_with_for_test(
+        &self,
+        space_id: SpaceId,
+        make: impl FnOnce(SpaceId, AccountId) -> SpaceInviteSlot,
+    ) {
         let mut inner = self.inner.lock().unwrap();
         let slot = inner.invites.get_mut(&space_id).unwrap();
         if matches!(slot.state, InviteSlotState::Active(Some(_))) {
-            slot.state = InviteSlotState::Active(Some(SpaceInviteSlot::new(
-                SpaceId::new(),
-                AccountId::new(),
-            )));
+            let aggregate = make(space_id, slot.owner_id);
+            slot.state = InviteSlotState::Active(Some(aggregate));
+        } else {
+            panic!("expected active invite aggregate");
+        }
+    }
+
+    /// Chỉ cho test: thay aggregate lời mời bằng aggregate sai cả
+    /// space lẫn chủ để lần take kế tiếp lệch binding và poison ô.
+    fn tamper_invite_slot_binding_for_test(&self, space_id: SpaceId) {
+        self.tamper_invite_slot_binding_with_for_test(space_id, |_, _| {
+            SpaceInviteSlot::new(SpaceId::new(), AccountId::new())
+        });
+    }
+
+    /// Chỉ cho test: aggregate sai space nhưng đúng chủ kỳ vọng, để
+    /// chứng minh riêng trục space của kiểm binding ở take.
+    fn tamper_invite_slot_space_binding_for_test(&self, space_id: SpaceId) {
+        self.tamper_invite_slot_binding_with_for_test(space_id, |space_id, owner_id| {
+            let mut wrong_space_id = SpaceId::new();
+            while wrong_space_id == space_id {
+                wrong_space_id = SpaceId::new();
+            }
+            SpaceInviteSlot::new(wrong_space_id, owner_id)
+        });
+    }
+
+    /// Chỉ cho test: aggregate đúng space nhưng sai chủ kỳ vọng, để
+    /// chứng minh riêng trục chủ của kiểm binding ở take.
+    fn tamper_invite_slot_owner_binding_for_test(&self, space_id: SpaceId) {
+        self.tamper_invite_slot_binding_with_for_test(space_id, |space_id, owner_id| {
+            let mut wrong_owner_id = AccountId::new();
+            while wrong_owner_id == owner_id {
+                wrong_owner_id = AccountId::new();
+            }
+            SpaceInviteSlot::new(space_id, wrong_owner_id)
+        });
+    }
+
+    /// Chỉ cho test: đưa ô lời mời về `Active(None)` ngoài critical
+    /// section (vi phạm bất biến take/put-back) để lần take kế tiếp
+    /// poison ô.
+    fn set_invite_slot_active_none_for_test(&self, space_id: SpaceId) {
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.invites.get_mut(&space_id).unwrap();
+        if matches!(slot.state, InviteSlotState::Active(Some(_))) {
+            slot.state = InviteSlotState::Active(None);
         } else {
             panic!("expected active invite aggregate");
         }
@@ -2370,6 +2419,107 @@ mod tests {
                 StoreError::Ledger(AccountOperationLedgerError::LedgerFull)
             ),
             "StoreError::Ledger(..)"
+        );
+    }
+
+    // Tamper từng trục binding độc lập: sai một trục, đúng trục còn
+    // lại, nên kiểm binding bỏ sót một trục nào cũng lộ (consume sẽ
+    // chạm domain trên aggregate rỗng thay vì Poisoned ở take).
+    #[test]
+    fn invite_slot_wrong_space_correct_owner_poisons_on_consume() {
+        let store = store();
+        let space_id = SpaceId::new();
+        let owner_id = AccountId::new();
+        let invite_fence = issued_invite(&store, space_id, owner_id);
+        let recipient = AccountId::new();
+        ensure_presenter(&store, recipient);
+
+        store.tamper_invite_slot_space_binding_for_test(space_id);
+        assert_eq!(
+            store
+                .consume_invite(
+                    &scope(recipient),
+                    space_id,
+                    invite_fence,
+                    JoinAttemptId::new(),
+                    JoinEligibility::Eligible,
+                    invitable(),
+                    at(1),
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(owner_id), space_id, T0)
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+    }
+
+    #[test]
+    fn invite_slot_correct_space_wrong_owner_poisons_on_consume() {
+        let store = store();
+        let space_id = SpaceId::new();
+        let owner_id = AccountId::new();
+        let invite_fence = issued_invite(&store, space_id, owner_id);
+        let recipient = AccountId::new();
+        ensure_presenter(&store, recipient);
+
+        store.tamper_invite_slot_owner_binding_for_test(space_id);
+        assert_eq!(
+            store
+                .consume_invite(
+                    &scope(recipient),
+                    space_id,
+                    invite_fence,
+                    JoinAttemptId::new(),
+                    JoinEligibility::Eligible,
+                    invitable(),
+                    at(1),
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(owner_id), space_id, T0)
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+    }
+
+    #[test]
+    fn invite_slot_active_none_poisons_on_consume() {
+        let store = store();
+        let space_id = SpaceId::new();
+        let owner_id = AccountId::new();
+        let invite_fence = issued_invite(&store, space_id, owner_id);
+        let recipient = AccountId::new();
+        ensure_presenter(&store, recipient);
+
+        // Active(None) quan sát ở đầu thao tác là vi phạm bất biến:
+        // fence khớp nên qua CAS, take poison ô thay vì gọi domain.
+        store.set_invite_slot_active_none_for_test(space_id);
+        assert_eq!(
+            store
+                .consume_invite(
+                    &scope(recipient),
+                    space_id,
+                    invite_fence,
+                    JoinAttemptId::new(),
+                    JoinEligibility::Eligible,
+                    invitable(),
+                    at(1),
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(owner_id), space_id, T0)
+                .unwrap_err(),
+            StoreError::Poisoned
         );
     }
 
