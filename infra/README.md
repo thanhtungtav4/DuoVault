@@ -393,7 +393,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `VerifiedRecoveryKeyEnrollmentAssertion`,
   `VerifiedBackupRestorePromotionAssertion`, `VerifiedVaultReceiptAssertion`) +
   3 `vault_transfer` (`VerifiedVaultPairingAssertion`,
-  `VerifiedRelayStoredAssertion`, `VerifiedReceiptIntegrityAssertion`), không
+  `VerifiedRelayStoredAssertion`, `VerifiedVaultReceiptIntegrityAssertion`), không
   đổi chữ ký/body, `Option<GrantSessionBinding>` giữ nguyên; 13 app-test
   negative chuyển sang `_with_session` bind phiên khác scope, assertion không
   đổi, coverage `None` thật giữ ở domain test trong crate; seal plain KHÔNG giảm
