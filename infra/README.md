@@ -72,12 +72,12 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
   (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
-  `fbe072a` gồm
-  `9128bab`+`6d0777d`+`4fafb32`+`634f33d`+`b652fe4`+`bc6ad5c`+`fbe072a` trên nền
-  docs 1.27 `7b89faa` (code nền `3c61281`; trước commit đồng bộ docs plan 1.28
-  này, chưa tuyên bố Dot cross-review `f507ecc`..`0984a15`,
-  `ccda72e`..`f0d6fe0`, `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281` và mở rộng
-  `9128bab`..`fbe072a`; không tuyên bố CI xanh không bằng chứng), AC 25/24/20/0,
+  `836cd29` gồm `ad62a0d`+`53942b4`+`9ec0b5a`+`836cd29` trên nền docs 1.28
+  `f6caac7` (code nền `fbe072a`; trước commit đồng bộ docs plan 1.29 này, chưa
+  tuyên bố Dot cross-review các range cũ (`f507ecc`..`0984a15`,
+  `ccda72e`..`f0d6fe0`, `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281`,
+  `9128bab`..`fbe072a`) và `ad62a0d`..`836cd29`; không tuyên bố CI xanh không
+  bằng chứng), AC 25/24/20/0,
   gates 5/52 không tick thêm; PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19
   fixture merge `4c7c2a5`; [bằng
   chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032` đã
@@ -164,13 +164,17 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `expected_generation` là token CAS caller trình không phải authority, cấm
   auto-retry/tự refresh khi CAS lệch, lời mời cũ còn hiệu lực tự supersede,
   không khóa idempotency (mất phản hồi thử lại mint ID mới, supersede lời mời
-  lần trước, fence +1); kho dev build không-test (ngoài cfg(test)) đúng 8
-  method slot-space `pub(crate)` (6 lời mời
+  lần trước, fence +1); kho dev build không-test (ngoài cfg(test)) đúng 8 method
+  slot-space `pub(crate)` (6 lời mời
   `invite_slot_generation`/`issue_invite`/`consume_invite_bound`/`cancel_invite_bound`/`reject_join_bound`/`complete_join_bound`
   + `create_space_genesis_bound` + `probe_space_creation_exact_retry`, chi tiết
   đoạn genesis tạo space fake trong khối này), wrapper CAS `consume_invite` của
   kho chỉ còn `cfg(test)`, `insert_space_slot` chỉ còn `#[cfg(test)] pub(crate)`
-  seed test trong store, phân biệt rõ, chưa có endpoint insert (facade genesis
+  seed test trong store, ba hàm sổ
+  `lookup_account_operation`/`record_account_operation`/`account_operation_ledger_generation`
+  chỉ `#[cfg(test)] pub(crate)` không caller production (BLOCK
+  `pub`/`pub(crate)` trần; qualifier/tripwire arity 8/4/2/re-widen protocol ở
+  đoạn cổng family dưới), phân biệt rõ, chưa có endpoint insert (facade genesis
   fake không phải insert endpoint), consume/cancel/reject/complete production
   duy nhất là bound exact invite qua endpoint, không cancel-current trần;
   consume dùng assertion server-resolved bind space/lời mời exact/người
@@ -309,16 +313,37 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   tử/persistence; residual genesis: TOCTOU authority snapshot với store khác,
   `ledger_fingerprint`/retry lệch policy-fingerprint là kỷ luật resolver,
   `space_id` chiếm trước, timing; cổng chặn family tại câu lệnh đầu
-  `record_account_operation`: family `SpaceCreation` → `InvalidMatrix`/generic
-  `operation.ledger_not_available` trước mutex, thắng NotFound/phiên
-  chết/CAS/fence MAX/corrupt/poison, không mutation/fence/poison, operation
-  không cháy, domain chỉ thêm `family()`, genesis mint + `ledger.record` trực
-  tiếp cùng critical section, exact-retry mục thật không ack qua record trần,
-  ack duy nhất facade `AlreadyCreated`, cấm lookup-trước-chặn (probe trong kho,
-  summary lookup không phải ack); residual cổng family:
-  `lookup_account_operation` `pub` read-only summary ≠ ack, domain
-  `record`/`rehydrate` `pub` trên ledger caller tự giữ, family khác là kỷ luật
-  mint; rate-limit tạo space fake (fake/in-memory một tiến trình/Mutex, mất khi
+  `record_account_operation` (nay chỉ `#[cfg(test)] pub(crate)`, không caller
+  production; qualifier operation visibility ngay dưới): family `SpaceCreation`
+  → `InvalidMatrix`/generic `operation.ledger_not_available` trước mutex, thắng
+  NotFound/phiên chết/CAS/fence MAX/corrupt/poison, không mutation/fence/poison,
+  operation không cháy, domain chỉ thêm `family()`, genesis mint +
+  `ledger.record` trực tiếp cùng critical section, exact-retry mục thật không
+  ack qua record trần, ack duy nhất facade `AlreadyCreated`, cấm
+  lookup-trước-chặn (probe trong kho, summary lookup không phải ack); residual
+  cổng family/operation visibility (`ad62a0d`+`53942b4`+`9ec0b5a`+`836cd29`): ba
+  hàm sổ kho dev
+  `lookup_account_operation`/`record_account_operation`/`account_operation_ledger_generation`
+  đều chỉ `#[cfg(test)] pub(crate)`, không caller production, BLOCK giữ/mở lại
+  `pub`/`pub(crate)` trần — re-widen protocol: chỉ mở lại khi wiring thật có
+  caller hợp lệ, ghi rõ caller/lý do ở residual, gỡ/điều chỉnh tripwire tương
+  ứng trong cùng thay đổi và cross-review lại, không mở vì tiện test/fixture;
+  tripwire `compile_fail` arity 8/4/2 tương ứng chỉ pin đúng tên/arity đã xét
+  gọi được từ ngoài crate, disclaimer: không pin `cfg(test)`/visibility nội bộ
+  (vắng mặt/private/`pub(crate)`/`#[cfg(test)] pub(crate)` xanh như nhau), không
+  chặn rename/arity khác/wrapper/free function/trait khác; residual mint
+  scope/assertion `pub` là kỷ luật call-site (crate phụ thuộc cũng mint được,
+  cấm mint scope trước xác thực phiên thật), domain
+  `lookup`/`record`/`rehydrate` vẫn `pub` trên aggregate/ledger caller tự giữ
+  không sink vào store, không claim đóng forge (caller gọi thẳng domain trên
+  aggregate tự giữ vẫn qua); summary lookup ≠ ack, ack duy nhất là facade
+  `AlreadyCreated`; toàn bộ fake/in-memory một tiến trình/Mutex, mất khi
+  restart, BLOCK expose HTTP nguyên (tạo space/lời mời/genesis/login tới auth
+  thật + DTO + meter probe tầng HTTP + persistence limiter như các đoạn dưới),
+  PG17 `0025–0032` chưa proven chờ Dot chạy lại + cross-review, Docker PASS chỉ
+  mức báo cáo chưa đóng D9, G0 chưa ký, crypto chưa khóa, family khác là kỷ luật
+  mint;
+  rate-limit tạo space fake (fake/in-memory một tiến trình/Mutex, mất khi
   restart, chưa binary/router/HTTP/DTO/auth thật, không bằng chứng
   G1/production/AC) đúng một trục account-chủ ≤10/giờ, cửa sổ trượt nửa mở
   3.600s, hằng
@@ -452,9 +477,9 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   call-site, caller gọi thẳng domain vẫn qua, fail cause là khai báo worker
   không phải bằng chứng độc lập, invalidate dựa snapshot server-asserted,
   CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm expose
-  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.457 test (đo lại tại
-  `fbe072a` bằng `cargo test --workspace --locked`, cộng `passed` mọi suite gồm
-  2.711 test thường + 746 doctest; +51 so mốc 3.406 trước, 0 failed). Composite
+  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.460 test (đo lại tại
+  `836cd29` bằng `cargo test --workspace --locked`, cộng `passed` mọi suite gồm
+  2.711 test thường + 749 doctest; +3 so mốc 3.457 trước, 0 failed). Composite
   thật G1 chưa có (PostgreSQL CAS hai hàng/audit/outbox/operation ledger/ack
   mất-response chưa có; fake chỉ là atomicity một tiến trình dưới Mutex);
   presenter nguồn + actor `None` composite chưa expose, còn BLOCK chờ quyết định
