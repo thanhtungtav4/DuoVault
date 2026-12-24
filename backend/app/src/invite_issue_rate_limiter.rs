@@ -74,16 +74,20 @@
 //!   nên **cấm gác complete**, hoàn tất không đốt/hoàn quota.
 //! - Thứ tự cố định trong `issue_invite`: `require_fresh` →
 //!   chủ bundle bằng scope → admission đúng **một lần** →
-//!   endpoint mint `InviteId` → đúng một lần gọi store. Scope
-//!   stale/bundle lệch chủ bị chặn trước admission nên
-//!   **không đốt quota**; khóa limiter nhả trước khóa store
-//!   (admission trả về rồi mới gọi store, không closure/gọi
-//!   ngoài trong khóa limiter).
-//! - Tiêu hao ngay khi cấp, **không hoàn** kể cả store từ
-//!   chối phía sau (CAS lệch, phiên presenter chết/chưa
-//!   register, domain từ chối, poison ô): admission đứng
-//!   trước kiểm phiên trong store nên phiên chết đốt quota
-//!   của chính tài khoản mình (residual dưới). Thành công
+//!   probe presenter `Active` phía bundle → endpoint mint
+//!   `InviteId` → đúng một lần gọi store trong lúc giữ guard
+//!   probe. Scope stale/bundle lệch chủ bị chặn trước
+//!   admission nên **không đốt quota, không probe**; khóa
+//!   limiter nhả trước khóa bundle/store (admission trả về
+//!   rồi mới probe/gọi store, không closure/gọi ngoài trong
+//!   khóa limiter).
+//! - Tiêu hao ngay khi cấp, **không hoàn** kể cả probe/store
+//!   từ chối phía sau (presenter `Revoked`/bundle
+//!   vắng-corrupt-grandfather, CAS lệch, phiên presenter
+//!   chết/chưa register, domain từ chối, poison ô): admission
+//!   đứng trước probe + kiểm phiên trong store nên phiên
+//!   chết/máy `Revoked` đốt đúng một mốc quota của chính tài
+//!   khoản mình, không mint/supersede (residual dưới). Thành công
 //!   **không reset** bộ đếm. Chối không ghi mốc/không kéo dài
 //!   cửa sổ. **Không bypass exact-retry**: phát hành không
 //!   idempotent, thử lại là một lần phát hành mới supersede
@@ -121,18 +125,20 @@
 //!
 //! # Giới hạn trung thực / residual
 //!
-//! - Phiên chết/chưa register đốt quota của chính tài khoản
-//!   mình (admission trước kiểm phiên trong store, trên);
-//!   phiên bị chiếm cũng đốt quota chủ tới hết cửa sổ —
-//!   đường hủy/từ chối/hoàn tất vẫn mở (không gác
-//!   cancel/reject/complete) nhưng
+//! - Phiên chết/chưa register và presenter `Revoked`/bundle
+//!   hỏng đốt quota của chính tài khoản mình (admission trước
+//!   probe + kiểm phiên trong store, trên); phiên bị chiếm
+//!   (kể cả trên máy `Revoked`) cũng đốt quota chủ tới hết
+//!   cửa sổ — đường hủy/từ chối/hoàn tất bằng máy `Active`
+//!   vẫn mở (không gác cancel/reject/complete) nhưng
 //!   phát hành mới
 //!   phải chờ mốc hết cửa sổ.
 //! - Đoán mã/link mời ở resolver tương lai (component trình
 //!   mã/link đã xây chưa nối dây nên chưa gác gì đang chạy),
 //!   spam `generation`/`consume_invite`/`cancel_invite`/
 //!   `reject_join`/`complete_join` **chưa gác** tần suất (năm
-//!   lý do trên); **BLOCK expose HTTP** sáu thao tác lời mời
+//!   lý do trên; mỗi lần gọi nay thêm derivation probe đầy
+//!   đủ, chi phí khuếch đại khi spam); **BLOCK expose HTTP** sáu thao tác lời mời
 //!   vẫn nguyên tới khi có xác
 //!   thực thật, DTO, mã/link mời thật kèm hash + resolver
 //!   nối admission trình mã/link đứng trước. Slice này không

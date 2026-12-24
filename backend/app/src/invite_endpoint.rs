@@ -83,7 +83,7 @@
 //!   `&`[`DeviceRegistryBundleStore`](crate::device_registry_bundle::DeviceRegistryBundleStore),
 //!   `&`[`InviteIssueRateLimiter`](crate::invite_issue_rate_limiter::InviteIssueRateLimiter)
 //!   (cấm `Default`/`Option` bundle store/limiter: không đường
-//!   `complete_join` không đối chiếu thiết bị chính, không
+//!   sáu thao tác không đối chiếu thiết bị presenter, không
 //!   đường `issue_invite` không gác) và `max_scope_age_secs` tường
 //!   minh lúc dựng (không `Default`, không hằng chính sách
 //!   bịa trong module; trần tuổi scope/trần số khóa limiter
@@ -103,10 +103,21 @@
 //!   hoàn tất suy từ [`ServerResolvedCompleteJoinAssertion`]
 //!   kèm khẳng định cấp khóa domain
 //!   `VerifiedMemberKeyProvisionAssertion` tươi. Bundle store
-//!   inject **chỉ** dùng cho `complete_join` (probe thiết bị
-//!   chính của chủ, dưới): năm thao tác còn lại không chạm
-//!   bundle, residual máy `Revoked` phiên còn sống ở năm thao
-//!   tác đó còn nguyên (residual dưới). Bundle store và kho
+//!   inject dùng cho **cả sáu thao tác**: năm thao tác
+//!   `generation`/`issue_invite`/`consume_invite`/
+//!   `cancel_invite`/`reject_join` probe thiết bị presenter
+//!   scope (account_id + device_id của scope) đòi trust ∈
+//!   {`TrustedPrimary`, `TrustedSecondary`} (máy `Active`,
+//!   **không** đòi primary), riêng `complete_join` probe đòi
+//!   `TrustedPrimary` hiện tại của chủ (dưới). Máy
+//!   `Revoked`/`Unknown`/`Untrusted`, bundle vắng/corrupt/
+//!   grandfather/poison đều fail-closed generic ở cả sáu —
+//!   residual máy `Revoked` phiên còn sống ở năm thao tác
+//!   ngoài `complete_join` đã đóng tại endpoint này (residual
+//!   ack-loss/bundle hỏng/quota/timing dưới còn nguyên).
+//!   `consume_invite` kiểm máy người nhận/presenter, **không**
+//!   kiểm máy chủ; `complete_join` không kiểm máy ứng viên.
+//!   Bundle store và kho
 //!   dev phải dùng chung một sổ phiên duy nhất (inject clone
 //!   cùng handle lúc dựng hai store); inject hai sổ riêng là
 //!   miswiring quay lại hai sổ.
@@ -170,7 +181,8 @@
 //!   `Rejected` bởi chủ trong kho, BLOCK trên). Assertion bind
 //!   tài khoản chủ/người nhận/attempt, **không bind
 //!   session/device** (phiên presenter vẫn do kho kiểm theo bộ
-//!   ba của scope; không đòi thiết bị chính, residual dưới);
+//!   ba của scope; endpoint probe máy presenter `Active`,
+//!   không đòi primary, residual dưới);
 //!   `InviteId` là định danh nội bộ **không phải secret**.
 //! - [`ServerResolvedCompleteJoinAssertion`] là assertion
 //!   server-resolved bind exact lần thử đang chờ phía chủ cho
@@ -210,33 +222,48 @@
 //! - Thứ tự cổng cố định mọi thao tác: (1)
 //!   `scope.require_fresh(server_now, max_scope_age_secs)`
 //!   **trước** mọi lần gọi store; (2) chủ trong bundle/assertion
-//!   hủy/assertion từ chối (phía chủ) / người nhận trong
-//!   assertion (phía tiêu hao) phải bằng `scope.account_id()`,
-//!   lệch là lỗi generic
-//!   **không chạm store**; (3) chỉ `issue_invite`: admission
-//!   rate-limit đúng **một lần** trên trục account-chủ suy
-//!   trong endpoint từ `scope.account_id()` (caller không
-//!   trình khóa/digest; scope stale/bundle lệch ở (1)/(2)
-//!   không đốt quota, khóa limiter nhả trước khóa store,
-//!   tiêu hao không hoàn kể cả store từ chối ở (4), thành
-//!   công không reset, chối không ghi mốc/không kéo dài,
-//!   không bypass exact-retry — hợp đồng đầy đủ ở doc
+//!   hủy/assertion từ chối/assertion hoàn tất (phía chủ) /
+//!   người nhận trong assertion (phía tiêu hao) phải bằng
+//!   `scope.account_id()` (hoàn tất thêm claim ảnh chụp/khẳng
+//!   định cấp khóa khớp mọi trục), lệch là lỗi generic
+//!   **không chạm bundle lẫn kho dev**, không đốt quota; (3)
+//!   chỉ `issue_invite`: admission rate-limit đúng **một lần**
+//!   trên trục account-chủ suy trong endpoint từ
+//!   `scope.account_id()` (caller không trình khóa/digest;
+//!   scope stale/bundle lệch ở (1)/(2) không đốt quota, khóa
+//!   limiter nhả trước khóa bundle/store, tiêu hao không hoàn
+//!   kể cả probe/store từ chối ở (4)/(5) — presenter
+//!   `Revoked`/bundle hỏng đốt đúng một mốc quota, residual
+//!   dưới — thành công không reset, chối không ghi mốc/không
+//!   kéo dài, không bypass exact-retry — hợp đồng đầy đủ ở doc
 //!   [`crate::invite_issue_rate_limiter`]);
 //!   `generation`/`consume_invite`/`cancel_invite`/
-//!   `reject_join`/`complete_join` không qua admission nào (từ chối/hoàn tất không đốt/
-//!   hoàn quota phát hành, không dùng issue limiter); (4) riêng
-//!   `complete_join`: probe thiết bị chính phía bundle
-//!   (`probe_owner_primary_device` trên scope
-//!   account/device, cùng `server_now`) sau claim khớp, trước
-//!   kho dev — lệch claim ở (2) không chạm bundle lẫn kho dev,
-//!   probe chối là generic và kho dev không bị chạm; (5) đúng
-//!   **một** lần gọi kho dev (kho tự kiểm
-//!   phiên presenter theo bộ ba tài khoản/`session_id`/thiết
-//!   bị trong critical section của nó theo cùng `server_now`;
-//!   riêng `complete_join` gọi trong lúc giữ guard probe,
-//!   bind tên cấm `let _ =`, drop sau outcome — thứ tự khóa
-//!   `bundles` → dev `inner` → sổ phiên, contention residual
-//!   dưới).
+//!   `reject_join`/`complete_join` không qua admission nào
+//!   (không đốt/hoàn quota phát hành, không dùng issue
+//!   limiter); (4) probe thiết bị presenter phía bundle trên
+//!   scope account/device, cùng `server_now`, sau claim khớp
+//!   (và sau admission ở `issue_invite`), trước kho dev: năm
+//!   thao tác ngoài `complete_join` qua
+//!   `probe_active_presenter_device` đòi trust ∈
+//!   {`TrustedPrimary`, `TrustedSecondary`}, riêng
+//!   `complete_join` qua `probe_owner_primary_device` đòi
+//!   `TrustedPrimary` (derivation đầy đủ từ đầu sổ đã lưu,
+//!   binding kỳ vọng suy từ head, cấm đọc head/entries thô);
+//!   probe chối là generic (`invite.invalid`, phía tiêu hao
+//!   `Invalid` không bao giờ `JoinLimitReached`), kho dev
+//!   không bị chạm (trừ quota issue đã đốt ở (3)), trạng thái
+//!   lời mời/fence nguyên, retry bằng máy `Active` (primary
+//!   với `complete_join`) được; (5) đúng **một** lần gọi kho
+//!   dev trong lúc giữ guard probe (bind tên cấm `let _ =`,
+//!   drop sau outcome; kho tự kiểm phiên presenter theo bộ ba
+//!   tài khoản/`session_id`/thiết bị trong critical section
+//!   của nó theo cùng `server_now` — probe không kiểm phiên;
+//!   thứ tự khóa `bundles` → dev `inner` → sổ phiên,
+//!   contention residual dưới). Probe đứng trước phân loại
+//!   exact-retry của kho ở mọi thao tác: ack exact-retry
+//!   (`Retry`/`AlreadyCancelled`/`AlreadyRejected`/
+//!   `AlreadyJoined`) chỉ trả khi presenter hiện tại vẫn đạt
+//!   probe của thao tác đó — residual mất ack dưới.
 //!   Cấm auto-retry, cấm tự refresh `expected_generation` khi
 //!   CAS lệch: `expected_generation` là token đồng thời do
 //!   caller trình (đọc từ [`InviteEndpoint::generation`] của
@@ -244,9 +271,10 @@
 //!   định tường minh của caller với bundle/scope tươi; riêng
 //!   phát hành **cấm retry mù**: mỗi lần thử lại đếm thêm một
 //!   mốc quota và supersede lời mời của lần trước.
-//! - Endpoint tự mint `InviteId::new()` **sau** hai cổng và
-//!   admission trên, ngay trước lần gọi store duy nhất khi
-//!   phát hành;
+//! - Endpoint tự mint `InviteId::new()` **sau** cổng tươi/claim,
+//!   admission và probe presenter `Active` trên, ngay trước
+//!   lần gọi store duy nhất khi phát hành (probe chối không
+//!   mint, không supersede);
 //!   caller/máy khách không trình ID lời mời mới. Store từ
 //!   chối thì ID đó cháy, không tái dùng, không outcome.
 //!   `InviteId` là định danh nội bộ, **không phải mã/link mời
@@ -265,7 +293,11 @@
 //!   coi mỗi lần gọi thành công là một lời mời mới thay lời
 //!   mời cũ, không phải exact-retry.
 //! - Tiêu hao không nhận `expected_generation`: hàng rào đồng
-//!   thời là chính `invite_id` exact đã bind. Kho kiểm phiên
+//!   thời là chính `invite_id` exact đã bind. Endpoint probe
+//!   máy người nhận/presenter `Active` trước kho (không kiểm
+//!   máy chủ: chủ `Revoked` không chặn người nhận `Active`
+//!   tiêu hao; probe chối `Invalid` kể cả khi chạm trần join,
+//!   lời mời không bị ăn, retry máy `Active` qua). Kho kiểm phiên
 //!   người nhận → ô tồn tại → poison → take/đối chiếu binding
 //!   aggregate → lời mời hiện tại đúng exact-id (ô rỗng cũng
 //!   lệch) → `checked_add` fence → domain; lệch exact-id
@@ -280,7 +312,10 @@
 //!   này; `Ok`/`Retry` không đồng nghĩa thành viên), fence giữ
 //!   nguyên, kể cả khi retry đến sau
 //!   hạn/context đầy/chạm trần eligibility (domain xét retry
-//!   trước các kiểm đó); khác attempt sau khi đã tiêu hao là
+//!   trước các kiểm đó) — nhưng chỉ khi presenter hiện tại
+//!   vẫn `Active`: probe trước phân loại nên máy đã
+//!   `Revoked`/bundle hỏng mất ack `Retry` (residual dưới);
+//!   khác attempt sau khi đã tiêu hao là
 //!   generic `Invalid`. Ngoại lệ biên fence: exact-id khớp ở
 //!   fence `u64::MAX` thì kho `checked_add` trước domain nên ô
 //!   poison và kết quả là generic `Invalid` — không `Retry`,
@@ -292,7 +327,12 @@
 //!   `Debug` che, gồm fence sau thao tác + kết cục domain.
 //! - Hủy không nhận `expected_generation`: hàng rào đồng thời
 //!   là chính `invite_id` exact đã bind (CAS trên fence sẽ
-//!   giết idempotent-retry sau khi fence đã tăng). Kho kiểm
+//!   giết idempotent-retry sau khi fence đã tăng). Endpoint
+//!   probe presenter `Active` fail-closed trước kho, kể cả
+//!   bundle hỏng (cấm fail-open cho hủy: bundle
+//!   corrupt/grandfather/vắng chặn hủy tới khi sửa, residual
+//!   dưới; probe chối lời mời nguyên trạng, retry máy
+//!   `Active` qua). Kho kiểm
 //!   phiên chủ → ô tồn tại → poison → take/đối chiếu binding
 //!   aggregate → lời mời hiện tại đúng exact-id (ô rỗng cũng
 //!   lệch) → `checked_add` fence → domain; lệch exact-id
@@ -300,7 +340,9 @@
 //!   gọi domain, không đổi fence, không poison, và **không hủy
 //!   lời mời mới**. Fence chỉ tăng khi domain `Cancelled`;
 //!   thử lại exact sau khi mất phản hồi (assertion tươi, cùng
-//!   lời mời) trả `AlreadyCancelled` + fence hiện tại, còn
+//!   lời mời) trả `AlreadyCancelled` + fence hiện tại chỉ khi
+//!   presenter hiện tại vẫn `Active` (probe trước phân loại,
+//!   máy `Revoked`/bundle hỏng mất ack — residual dưới), còn
 //!   `AlreadyConsumed`/`AlreadyExpired` (đúng biên
 //!   `expires_at`) cũng giữ nguyên fence. `AlreadySuperseded`
 //!   và `NoCurrentInvite` không tới được qua đường bound này.
@@ -321,7 +363,11 @@
 //!   `expected_generation` và không nhận tham số kết cục/người
 //!   ghi: hàng rào đồng thời là bộ bind exact
 //!   space/invite/người nhận/attempt, kết cục hard-code
-//!   `Rejected` bởi chủ (`Owner(scope)`) trong kho. Kho kiểm
+//!   `Rejected` bởi chủ (`Owner(scope)`) trong kho. Endpoint
+//!   probe presenter `Active` fail-closed trước kho, kể cả
+//!   bundle hỏng (cấm fail-open cho từ chối, residual dưới;
+//!   probe chối lần thử nguyên trạng, retry máy `Active`
+//!   qua). Kho kiểm
 //!   phiên chủ → ô tồn tại → poison → take/đối chiếu binding
 //!   aggregate → lời mời hiện tại đúng exact-id (ô rỗng cũng
 //!   lệch) → scope đúng chủ ô → phân loại trạng thái
@@ -331,7 +377,9 @@
 //!   Fence chỉ tăng +1 khi ghi thật `Pending` → `Rejected`
 //!   (`Recorded`); exact-retry đã `Rejected` (assertion tươi,
 //!   cùng lời mời/người nhận/attempt) trả `AlreadyRejected` +
-//!   fence hiện tại, kho phân loại trước không gọi domain,
+//!   fence hiện tại chỉ khi presenter hiện tại vẫn `Active`
+//!   (probe trước phân loại, mất ack sau revoke/bundle hỏng —
+//!   residual dưới), kho phân loại trước không gọi domain,
 //!   fence giữ nguyên. Đã `Accepted`/`VerificationFailed`,
 //!   chưa tiêu hao (`Active`/`Cancelled`/hết hạn), lệch người
 //!   nhận/attempt/exact-id đều generic, fence giữ nguyên,
@@ -415,9 +463,11 @@
 //!   ô không tồn tại, CAS/exact-id/recipient/attempt lệch,
 //!   lần thử chưa tiêu hao/đã ghi kết cục khác `Rejected`,
 //!   claim/ảnh chụp/khẳng định cấp khóa lệch, mọi lỗi bundle
-//!   khi probe primary hoàn tất (vắng/corrupt/grandfather/
-//!   secondary/`Revoked`/unknown/poison — gộp, cấm
-//!   pass-through mã bundle), ứng viên chạm
+//!   khi probe presenter ở cả sáu thao tác
+//!   (vắng/corrupt/grandfather/`Revoked`/`Unknown`/
+//!   `Untrusted`/poison, thêm secondary ở probe primary hoàn
+//!   tất — gộp, cấm pass-through mã bundle, không mã mới/
+//!   `retry_after`), ứng viên chạm
 //!   trần suất (không phân biệt trần cho chủ, không
 //!   `join_limit_reached` ở đường hoàn tất), sổ ứng viên
 //!   thiếu/hỏng/xung đột, alias trùng, mọi
@@ -435,8 +485,10 @@
 //!   `JoinLimitReached` (`INVITE_JOIN_LIMIT_REACHED`) là
 //!   nguyên nhân **duy nhất** được phân biệt — chỉ khi domain
 //!   thật sự chạm kiểm eligibility. Chạm trần kèm hết
-//!   hạn/context đầy/chủ tự join/phiên chết/recipient lệch
-//!   đều bị chặn trước kiểm eligibility nên vẫn `Invalid`;
+//!   hạn/context đầy/chủ tự join/phiên chết/recipient lệch/
+//!   presenter `Revoked`/bundle vắng-corrupt-grandfather đều
+//!   bị chặn trước kiểm eligibility nên vẫn `Invalid` (probe
+//!   chối không bao giờ thành `JoinLimitReached`);
 //!   chạm trần (hay exact-retry) với exact-id khớp ở fence
 //!   `u64::MAX` cũng vậy: `checked_add` của kho chạy trước
 //!   domain, ô poison, generic `Invalid`:
@@ -503,9 +555,11 @@
 //!   này: từ chối không ghi audit kind, không thông báo người
 //!   nhận (họ chỉ thấy `Retry` mang `Rejected` khi exact-retry
 //!   tiêu hao cùng attempt), không đốt/hoàn quota phát hành.
-//!   Không đòi thiết bị chính: phiên presenter sống bất kỳ của
-//!   chủ (đúng bộ ba tài khoản/phiên/thiết bị của scope) từ
-//!   chối được, assertion không bind session/device.
+//!   Không đòi primary: presenter `Active` bất kỳ của chủ
+//!   (primary/secondary, đúng bộ ba tài khoản/phiên/thiết bị
+//!   của scope, probe bundle qua) từ chối được, assertion
+//!   không bind session/device; máy `Revoked`/bundle hỏng
+//!   fail-closed (residual dưới).
 //! - Hoàn tất composite, residual riêng: khẳng định cấp khóa
 //!   và ảnh chụp vòng đời là kỷ luật mint phía server —
 //!   endpoint/store không tự chứng minh khóa thành viên thật đã
@@ -538,26 +592,30 @@
 //!   lại thay khỏi vị trí hiện tại thì không hoàn tất được nữa
 //!   (exact-id lệch generic). Không đòi phiên ứng viên: chỉ
 //!   phiên chủ presenter được kho kiểm.
-//! - Timing oracle probe `complete_join`, residual riêng: mọi
-//!   lỗi gộp một `invite.invalid` nhưng thời gian chối không
-//!   hằng. Scope stale/tương lai hoặc claim/assertion lệch chối
-//!   ngay trước khi chạm store nào (nhanh nhất); bundle vắng
-//!   chối ngay sau tra `bundles`, chưa derivation; bundle
-//!   corrupt/grandfather thoát khi derivation fail (sớm muộn
-//!   theo vị trí lỗi); máy secondary/`Revoked`/unknown chạy
-//!   derivation đầy đủ rồi mới chối ở `trust_state`; máy
-//!   primary qua probe rồi bị kho dev chối (phiên/slot/
-//!   exact-bind/eligibility...) là đường chối lâu nhất. Hàng
-//!   rào phạm vi: chỉ caller cầm scope tươi (`require_fresh`
-//!   qua) + assertion/khẳng định cấp khóa khớp mọi trục mới
-//!   tới được probe, nên kênh chỉ lộ trạng thái thiết bị chính
-//!   của chính tài khoản scope (primary hiện tại hay không,
-//!   bundle vắng/corrupt) cho chính chủ phiên đó, không quét
-//!   được tài khoản khác; ánh xạ lỗi generic không xóa kênh.
-//!   Khi nối HTTP thật phải đo/đánh giá (rate-limit
-//!   `complete_join`, sàn thời gian phản hồi) thay vì tuyên bố
-//!   đã kín — endpoint hiện chưa gác tần suất thao tác này
-//!   (residual rate-limit dưới).
+//! - Timing oracle probe, residual riêng cho **cả sáu thao
+//!   tác**: mọi lỗi gộp một `invite.invalid`/`Invalid` nhưng
+//!   thời gian chối không hằng. Scope stale/tương lai hoặc
+//!   claim/assertion lệch chối ngay trước khi chạm store nào
+//!   (nhanh nhất; riêng `issue_invite` chạm trần limiter chối
+//!   sau admission, trước probe); bundle vắng chối ngay sau
+//!   tra `bundles`, chưa derivation; bundle corrupt/
+//!   grandfather thoát khi derivation fail (sớm muộn theo vị
+//!   trí lỗi); máy `Revoked`/`Unknown`/`Untrusted` (thêm
+//!   secondary ở `complete_join`) chạy derivation đầy đủ rồi
+//!   mới chối ở `trust_state`; máy đạt probe rồi bị kho dev
+//!   chối (phiên/slot/exact-bind/eligibility...) là đường
+//!   chối lâu nhất. Hàng rào phạm vi: chỉ caller cầm scope
+//!   tươi (`require_fresh` qua) + claim/assertion khớp mới
+//!   tới được probe (hoàn tất thêm khẳng định cấp khóa khớp
+//!   mọi trục), nên kênh chỉ lộ trạng thái thiết bị presenter
+//!   của chính tài khoản scope (`Active`/primary hiện tại hay
+//!   không, bundle vắng/corrupt) cho chính chủ phiên đó,
+//!   không quét được tài khoản khác; ánh xạ lỗi generic không
+//!   xóa kênh. Khi nối HTTP thật phải đo/đánh giá (rate-limit
+//!   cả sáu thao tác, sàn thời gian phản hồi) thay vì tuyên
+//!   bố đã kín — `generation`/`consume_invite`/
+//!   `cancel_invite`/`reject_join`/`complete_join` hiện chưa
+//!   gác tần suất ở endpoint (residual rate-limit dưới).
 //! - Resolver tương lai (phần riêng, BLOCK trên): xác thực
 //!   mã/link mời bằng hash so sánh **constant-time** +
 //!   admission [`crate::invite_consume_rate_limiter`] đúng
@@ -575,43 +633,65 @@
 //!   `Retry`, intent mới mint attempt mới), và resolver tương
 //!   lai phải resolve được cả lời mời **đã consumed** cho
 //!   exact-retry cùng attempt, không chỉ lời mời còn hiệu lực.
-//! - Phiên presenter được kho kiểm trên sổ phiên dùng chung,
-//!   nhưng **năm thao tác** `generation`/`issue_invite`/
-//!   `consume_invite`/`cancel_invite`/`reject_join` **không**
-//!   đối chiếu thiết bị `Revoked`/primary trong sổ thiết bị:
-//!   máy đã `Revoked` (hay secondary) mà phiên còn sống trên
-//!   sổ dùng chung (miswiring hai sổ, thu hồi thiết bị không
-//!   kèm thu hồi phiên) vẫn qua được năm thao tác đó —
-//!   `reject_join` cố ý không đòi thiết bị chính (trên).
-//!   Riêng `complete_join` đã đối chiếu: probe bundle chặn
-//!   máy không phải `TrustedPrimary` hiện tại dù phiên sống.
-//!   Login thật bắt buộc qua facade bundle (kiểm
-//!   `Revoked`, cùng một sổ phiên inject vào cả hai store);
-//!   residual năm thao tác ở doc
-//!   [`crate::in_memory_dev_store`] và [`crate::auth_scope`].
-//!   Contention: guard `bundles` giữ suốt composite
-//!   `complete_join` (thứ tự khóa `bundles` → dev `inner` →
-//!   sổ phiên) nên thao tác bundle/phiên khác chờ complete
-//!   xong và ngược lại — serialize toàn store fake, residual
-//!   tới transaction thật G1; cấm đường ngược dev → bundle
+//! - Phiên presenter được kho kiểm trên sổ phiên dùng chung
+//!   và **cả sáu thao tác** nay đối chiếu thiết bị presenter
+//!   scope trong sổ thiết bị: năm thao tác ngoài
+//!   `complete_join` đòi máy `Active` (primary/secondary),
+//!   `complete_join` đòi `TrustedPrimary` hiện tại. Máy đã
+//!   `Revoked` mà phiên còn sống trên sổ dùng chung
+//!   (miswiring hai sổ, thu hồi thiết bị không kèm thu hồi
+//!   phiên) bị probe chặn generic ở cả sáu, kho dev không
+//!   chạm; residual máy `Revoked` phiên còn sống ở năm thao
+//!   tác đó **đã đóng** tại endpoint này. Residual còn lại:
+//!   (a) mất ack exact-retry — probe trước phân loại nên
+//!   `Retry`/`AlreadyCancelled`/`AlreadyRejected`/
+//!   `AlreadyJoined` chỉ ack khi presenter hiện tại vẫn đạt
+//!   probe; máy bị revoke/bundle hỏng sau khi thao tác đã ghi
+//!   thì exact-retry generic, caller không phân biệt được qua
+//!   endpoint này là đã ghi rồi mất phản hồi hay chưa ghi,
+//!   phải đối chiếu trạng thái qua đường đọc khác/máy
+//!   `Active` trước khi quyết định lại, cấm nới probe cho
+//!   exact-retry; (b) cancel/reject fail-closed khi bundle
+//!   hỏng — bundle corrupt/grandfather/vắng/poison chặn cả
+//!   đường thu hồi/từ chối fail-safe tới khi sửa bundle hoặc
+//!   dùng máy `Active` của bundle lành, cấm fail-open (máy
+//!   bị chiếm/`Revoked` không hủy được, nhưng chủ mất đường
+//!   hủy khẩn qua endpoint này khi sổ thiết bị hỏng);
+//!   (c) `issue_invite` presenter `Revoked`/bundle hỏng đốt
+//!   đúng một mốc quota admission (admission trước probe,
+//!   không mint/supersede) nên phiên máy `Revoked` bị chiếm
+//!   vẫn đốt quota chủ tới hết cửa sổ; (d) bundle store
+//!   inject sai (store khác sổ thiết bị thật) vẫn là kỷ luật
+//!   wiring call-site, kho dev tự thân vẫn không kiểm sổ
+//!   thiết bị (doc [`crate::in_memory_dev_store`] và
+//!   [`crate::auth_scope`]). Login thật bắt buộc qua facade
+//!   bundle (kiểm `Revoked`, cùng một sổ phiên inject vào cả
+//!   hai store). Contention mở rộng cả sáu thao tác: guard
+//!   `bundles` giữ suốt lần gọi kho dev của từng thao tác
+//!   (thứ tự khóa `bundles` → dev `inner` → sổ phiên) nên
+//!   thao tác bundle/phiên khác chờ thao tác lời mời xong và
+//!   ngược lại — serialize toàn store fake, residual tới
+//!   transaction thật G1; cấm đường ngược dev → bundle
 //!   (deadlock).
 //! - Rate-limit phát hành thu hẹp (doc
 //!   [`crate::invite_issue_rate_limiter`]): phiên chết/chưa
-//!   register đốt quota của chính tài khoản mình (admission
-//!   trước kiểm phiên trong store), phiên bị chiếm đốt quota
-//!   chủ tới hết cửa sổ (hủy/từ chối/hoàn tất vẫn mở); đoán
-//!   mã/link ở
-//!   resolver tương lai (component trình mã/link đã xây chưa
-//!   nối dây nên chưa gác gì đang chạy) và spam
-//!   `generation`/`consume_invite`/`cancel_invite`/
-//!   `reject_join`/`complete_join` chưa gác tần suất; Sybil nhiều
-//!   tài khoản-chủ không bị trục account-chủ chặn; nhỏ giọt
-//!   10/giờ không trần ngày. Không tuyên bố đóng residual
-//!   rate-limit chung, BLOCK HTTP nguyên (trên).
+//!   register và presenter `Revoked`/bundle hỏng đốt quota
+//!   của chính tài khoản mình (admission trước probe + kiểm
+//!   phiên trong store), phiên bị chiếm đốt quota chủ tới
+//!   hết cửa sổ (hủy/từ chối/hoàn tất bằng máy `Active` vẫn
+//!   mở); đoán mã/link ở resolver tương lai (component trình
+//!   mã/link đã xây chưa nối dây nên chưa gác gì đang chạy)
+//!   và spam `generation`/`consume_invite`/`cancel_invite`/
+//!   `reject_join`/`complete_join` chưa gác tần suất ở
+//!   endpoint (probe derivation đầy đủ mỗi lần gọi là chi phí
+//!   khuếch đại khi spam năm thao tác không gác này); Sybil
+//!   nhiều tài khoản-chủ không bị trục account-chủ chặn; nhỏ
+//!   giọt 10/giờ không trần ngày. Không tuyên bố đóng
+//!   residual rate-limit chung, BLOCK HTTP nguyên (trên).
 //! - Fake/in-memory một tiến trình: mất dữ liệu khi restart
 //!   (gồm bộ đếm limiter phát hành), không persistence/đa
 //!   instance/audit, timing quét phiên tuyến tính inherited
-//!   từ sổ phiên, timing oracle probe `complete_join` (trên)
+//!   từ sổ phiên, timing oracle probe cả sáu thao tác (trên)
 //!   và timing chặn-limiter/quét toàn trục lúc
 //!   đầy trần khóa (ánh xạ lỗi generic không xóa các kênh
 //!   timing này), trần toàn cục của kho dev vẫn là điểm DoS
@@ -1174,7 +1254,7 @@ use duovault_domain::membership::VerifiedMemberKeyProvisionAssertion;
 use duovault_domain::operation_ledger::OperationIntentFingerprint;
 
 use crate::auth_scope::AuthenticatedScope;
-use crate::device_registry_bundle::DeviceRegistryBundleStore;
+use crate::device_registry_bundle::{DeviceRegistryBundleStore, PresenterDeviceProbe};
 use crate::in_memory_dev_store::{InMemoryDevStore, StoreError};
 
 /// Phân loại kết cục hoàn tất tham gia của kho (ghi thật /
@@ -1453,7 +1533,8 @@ impl fmt::Debug for ServerResolvedInviteCancelAssertion {
 /// bộ không phải secret, cấm trả/log nó như mã mời. Assertion
 /// bind tài khoản chủ/người nhận/attempt, không bind
 /// session/device (phiên presenter vẫn do kho kiểm theo
-/// scope; không đòi thiết bị chính, residual doc module).
+/// scope; endpoint probe máy presenter `Active`, không đòi
+/// primary, residual doc module).
 pub struct ServerResolvedInviteRejectJoinAssertion {
     space_id: SpaceId,
     invite_id: InviteId,
@@ -1789,9 +1870,10 @@ impl fmt::Debug for InviteCompleteJoinOutcome {
 /// `reject_join`/`complete_join`) và tiêu hao
 /// bind exact invite phía người nhận (`consume_invite`); hợp
 /// đồng ở doc module.
-/// Mượn kho dev + bundle thiết bị (chỉ `complete_join` probe
-/// thiết bị chính của chủ; năm thao tác còn lại không chạm
-/// bundle, residual `Revoked` ở đó nguyên vẹn) + limiter phát
+/// Mượn kho dev + bundle thiết bị (cả sáu thao tác probe
+/// thiết bị presenter scope: năm thao tác ngoài
+/// `complete_join` đòi máy `Active`, `complete_join` đòi
+/// thiết bị chính của chủ) + limiter phát
 /// hành (chỉ `issue_invite` qua admission, doc module), trần
 /// tuổi scope là cấu hình server.
 pub struct InviteEndpoint<'a> {
@@ -1810,11 +1892,11 @@ impl fmt::Debug for InviteEndpoint<'_> {
 impl<'a> InviteEndpoint<'a> {
     /// Dựng endpoint với bundle thiết bị + limiter phát hành
     /// lời mời mượn tường minh (cấm `Default`/`Option` bundle
-    /// store/limiter: không có đường `complete_join` không đối
-    /// chiếu thiết bị chính của chủ, không đường `issue_invite`
+    /// store/limiter: không có đường sáu thao tác không đối
+    /// chiếu thiết bị presenter, không đường `issue_invite`
     /// không gác) và trần tuổi scope (giây) do cấu hình server
-    /// chốt; không `Default`, không hằng trong module. Bundle
-    /// chỉ dùng cho `complete_join`; `bundle_store` và `store`
+    /// chốt; không `Default`, không hằng trong module.
+    /// `bundle_store` và `store`
     /// phải dùng chung một sổ phiên duy nhất (doc module).
     #[must_use]
     pub const fn new(
@@ -1831,9 +1913,10 @@ impl<'a> InviteEndpoint<'a> {
         }
     }
 
-    /// Hai cổng trước store, thứ tự cố định: scope tươi theo
-    /// `server_now`, rồi chủ bundle bằng tài khoản scope. Mọi
-    /// lệch là lỗi generic duy nhất và store không bị chạm.
+    /// Hai cổng trước admission/probe/store, thứ tự cố định:
+    /// scope tươi theo `server_now`, rồi chủ bundle bằng tài
+    /// khoản scope. Mọi lệch là lỗi generic duy nhất, không
+    /// chạm bundle/kho dev, không đốt quota.
     fn gate(
         &self,
         scope: &AuthenticatedScope,
@@ -1849,10 +1932,33 @@ impl<'a> InviteEndpoint<'a> {
         Ok(())
     }
 
+    /// Probe thiết bị presenter scope là máy `Active` hiện
+    /// tại (trust ∈ {`TrustedPrimary`, `TrustedSecondary`},
+    /// không đòi primary) phía bundle cho năm thao tác ngoài
+    /// `complete_join`: derivation đầy đủ, mọi lỗi bundle
+    /// (vắng/corrupt/grandfather/`Revoked`/`Unknown`/
+    /// `Untrusted`/poison) trả `Err(())` để caller gộp
+    /// generic của thao tác đó, cấm pass-through mã bundle.
+    /// Caller bắt buộc bind tên guard và giữ qua đúng một lần
+    /// gọi kho dev rồi mới drop (cấm `let _ =`); thứ tự khóa
+    /// `bundles` → dev `inner` → sổ phiên (doc module).
+    fn probe_active_presenter(
+        &self,
+        scope: &AuthenticatedScope,
+        server_now: UnixSeconds,
+    ) -> Result<PresenterDeviceProbe<'_>, ()> {
+        self.bundle_store
+            .probe_active_presenter_device(scope.account_id(), scope.device_id(), server_now)
+            .map_err(|_| ())
+    }
+
     /// Fence hiện tại của ô lời mời trong bundle, cho giao
-    /// thức CAS phát hành của chính chủ. Bundle tiêu hao theo
-    /// giá trị kể cả khi bị từ chối; đúng một lần gọi store
-    /// sau hai cổng, không tự refresh/retry.
+    /// thức CAS phát hành của chính chủ. Thứ tự: scope tươi →
+    /// chủ bundle bằng scope → probe presenter `Active`
+    /// (không đòi primary; chối generic, kho dev không chạm)
+    /// → đúng một lần gọi store trong lúc giữ guard probe.
+    /// Bundle tiêu hao theo giá trị kể cả khi bị từ chối;
+    /// không tự refresh/retry, không gác rate-limit.
     ///
     /// # Errors
     /// [`InviteEndpointError`] generic duy nhất cho mọi nguyên
@@ -1864,21 +1970,32 @@ impl<'a> InviteEndpoint<'a> {
         server_now: UnixSeconds,
     ) -> Result<u64, InviteEndpointError> {
         self.gate(scope, &space, server_now)?;
-        self.store
+        let presenter_probe = self
+            .probe_active_presenter(scope, server_now)
+            .map_err(|()| InviteEndpointError)?;
+        let generation = self
+            .store
             .invite_slot_generation(scope, space.space_id, server_now)
-            .map_err(|_| InviteEndpointError)
+            .map_err(|_| InviteEndpointError)?;
+        drop(presenter_probe);
+        Ok(generation)
     }
 
     /// Phát hành lời mời mới trong ô của bundle bằng CAS trên
     /// `expected_generation`; lời mời cũ còn hiệu lực tự bị
-    /// supersede. Thứ tự cố định: hai cổng (scope tươi → chủ
-    /// bundle bằng scope, lệch không đốt quota) → admission
-    /// rate-limit đúng một lần trên trục account-chủ suy từ
-    /// `scope.account_id()` (khóa limiter nhả trước khóa
-    /// store; tiêu hao không hoàn kể cả store từ chối, thành
-    /// công không reset, không bypass exact-retry — cấm retry
-    /// mù, doc [`crate::invite_issue_rate_limiter`]) →
-    /// `InviteId` do endpoint mint → đúng một lần gọi store.
+    /// supersede. Thứ tự cố định: scope tươi → chủ bundle
+    /// bằng scope (lệch không đốt quota/không probe) →
+    /// admission rate-limit đúng một lần trên trục account-chủ
+    /// suy từ `scope.account_id()` (khóa limiter nhả trước
+    /// khóa bundle/store; tiêu hao không hoàn kể cả probe/
+    /// store từ chối — presenter `Revoked`/bundle hỏng đốt
+    /// đúng một mốc, residual doc module — thành công không
+    /// reset, không bypass exact-retry, cấm retry mù, doc
+    /// [`crate::invite_issue_rate_limiter`]) → probe presenter
+    /// `Active` (không đòi primary; chối generic, không
+    /// mint/supersede, kho dev không chạm) → `InviteId` do
+    /// endpoint mint → đúng một lần gọi store trong lúc giữ
+    /// guard probe.
     /// `created_at = now = server_now` duy nhất, không
     /// auto-retry/refresh fence. Bundle tiêu hao theo giá trị
     /// kể cả khi bị từ chối.
@@ -1896,6 +2013,13 @@ impl<'a> InviteEndpoint<'a> {
         self.gate(scope, &space, server_now)?;
         self.issue_limiter
             .admit_invite_issue(scope.account_id(), server_now)?;
+        // Probe presenter Active sau admission, trước mint:
+        // probe chối generic, kho dev không chạm, không
+        // supersede/mint, quota admission đã đốt (residual
+        // doc module). Guard giữ qua lần gọi kho duy nhất.
+        let presenter_probe = self
+            .probe_active_presenter(scope, server_now)
+            .map_err(|()| InviteEndpointError)?;
         let invite_id = InviteId::new();
         let (generation, superseded_invite_id) = self
             .store
@@ -1910,6 +2034,7 @@ impl<'a> InviteEndpoint<'a> {
                 server_now,
             )
             .map_err(|_| InviteEndpointError)?;
+        drop(presenter_probe);
         Ok(InviteIssueOutcome {
             invite_id,
             generation,
@@ -1925,15 +2050,23 @@ impl<'a> InviteEndpoint<'a> {
     /// trước mọi lần gọi store; (2) người nhận trong assertion
     /// bằng `scope.account_id()`, lệch là
     /// [`InviteConsumeEndpointError::Invalid`] **không chạm
-    /// store**; (3) đúng **một** lần gọi store bound (kho kiểm
-    /// phiên presenter, ô, poison, binding aggregate, exact-id,
-    /// rồi domain — thứ tự ở doc kho). Assertion tiêu hao theo
+    /// bundle lẫn kho dev**; (3) probe máy người
+    /// nhận/presenter `Active` (không đòi primary, không kiểm
+    /// máy chủ; chối là `Invalid` không bao giờ
+    /// `JoinLimitReached`, kho dev không chạm, lời mời không
+    /// bị ăn); (4) đúng **một** lần gọi store bound trong lúc
+    /// giữ guard probe (kho kiểm phiên presenter, ô, poison,
+    /// binding aggregate, exact-id, rồi domain — thứ tự ở doc
+    /// kho). Assertion tiêu hao theo
     /// giá trị trên mọi đường kể cả bị từ chối; cấm auto-retry.
     /// Chỉ lỗi domain `JoinLimitReached` được phân biệt thành
     /// [`InviteConsumeEndpointError::JoinLimitReached`], mọi
     /// nguyên nhân còn lại (kể cả chạm trần kèm hết hạn/context
-    /// đầy/chủ tự join/phiên chết/recipient lệch, vốn bị chặn
-    /// trước kiểm eligibility) đều là `Invalid` generic. Ở
+    /// đầy/chủ tự join/phiên chết/recipient lệch/presenter
+    /// `Revoked`/bundle hỏng, vốn bị chặn trước kiểm
+    /// eligibility) đều là `Invalid` generic. Exact-retry
+    /// `Retry` chỉ ack khi presenter hiện tại vẫn `Active`
+    /// (residual mất ack doc module). Ở
     /// fence `u64::MAX` với exact-id khớp, kho `checked_add`
     /// trước domain nên cả chạm trần lẫn exact-retry đều
     /// poison ô + `Invalid`, không `Retry`/phân biệt chạm trần;
@@ -1957,7 +2090,14 @@ impl<'a> InviteEndpoint<'a> {
         if assertion.recipient_account_id != scope.account_id() {
             return Err(InviteConsumeEndpointError::Invalid);
         }
-        match self.store.consume_invite_bound(
+        // Probe máy người nhận/presenter Active (không kiểm
+        // máy chủ): probe chối là `Invalid`, không bao giờ
+        // `JoinLimitReached`, kho dev không chạm, lời mời
+        // không bị ăn. Guard giữ qua lần gọi bound duy nhất.
+        let presenter_probe = self
+            .probe_active_presenter(scope, server_now)
+            .map_err(|()| InviteConsumeEndpointError::Invalid)?;
+        let result = match self.store.consume_invite_bound(
             scope,
             assertion.space_id,
             assertion.invite_id,
@@ -1974,20 +2114,27 @@ impl<'a> InviteEndpoint<'a> {
                 Err(InviteConsumeEndpointError::JoinLimitReached)
             }
             Err(_) => Err(InviteConsumeEndpointError::Invalid),
-        }
+        };
+        drop(presenter_probe);
+        result
     }
 
     /// Hủy lời mời exact trong assertion, chủ là tài khoản của
     /// `scope`, không `expected_generation`: hàng rào đồng thời
     /// là chính `invite_id` đã bind, nên assertion của lời mời
     /// đã bị supersede không hủy được lời mời mới và
-    /// idempotent-retry exact trả `AlreadyCancelled`. Thứ tự
-    /// cổng cố định: (1) scope tươi theo `server_now` trước mọi
-    /// lần gọi store; (2) chủ trong assertion bằng
+    /// idempotent-retry exact trả `AlreadyCancelled` chỉ khi
+    /// presenter hiện tại vẫn `Active`. Thứ tự cổng cố định:
+    /// (1) scope tươi theo `server_now` trước mọi lần gọi
+    /// store; (2) chủ trong assertion bằng
     /// `scope.account_id()`, lệch là lỗi generic **không chạm
-    /// store**; (3) đúng **một** lần gọi store bound (kho kiểm
-    /// phiên presenter, ô, poison, binding aggregate, exact-id,
-    /// rồi domain — thứ tự ở doc kho). Assertion tiêu hao theo
+    /// bundle lẫn kho dev**; (3) probe presenter `Active`
+    /// fail-closed kể cả bundle hỏng (cấm fail-open; chối
+    /// generic, kho dev không chạm, lời mời nguyên trạng);
+    /// (4) đúng **một** lần gọi store bound trong lúc giữ
+    /// guard probe (kho kiểm phiên presenter, ô, poison,
+    /// binding aggregate, exact-id, rồi domain — thứ tự ở doc
+    /// kho). Assertion tiêu hao theo
     /// giá trị trên mọi đường kể cả bị từ chối; cấm auto-retry.
     /// Fence chỉ tăng khi `Cancelled`; ở fence `u64::MAX` với
     /// exact-id khớp, kho `checked_add` trước domain nên ô
@@ -2011,10 +2158,18 @@ impl<'a> InviteEndpoint<'a> {
         if assertion.owner_account_id != scope.account_id() {
             return Err(InviteEndpointError);
         }
+        // Probe presenter Active fail-closed kể cả bundle
+        // hỏng (cấm fail-open cho hủy): probe chối generic,
+        // kho dev không chạm, lời mời nguyên trạng. Guard giữ
+        // qua lần gọi bound duy nhất.
+        let presenter_probe = self
+            .probe_active_presenter(scope, server_now)
+            .map_err(|()| InviteEndpointError)?;
         let (generation, outcome) = self
             .store
             .cancel_invite_bound(scope, assertion.space_id, assertion.invite_id, server_now)
             .map_err(|_| InviteEndpointError)?;
+        drop(presenter_probe);
         Ok(InviteCancelOutcome {
             generation,
             outcome,
@@ -2034,18 +2189,23 @@ impl<'a> InviteEndpoint<'a> {
     /// cổng cố định: (1) scope tươi theo `server_now` duy nhất
     /// trước mọi lần gọi store; (2) chủ trong assertion bằng
     /// `scope.account_id()`, lệch là lỗi generic **không chạm
-    /// store**; (3) đúng **một** lần gọi store bound (kho kiểm
-    /// phiên presenter, ô, poison, binding aggregate,
-    /// exact-id, chủ ô, phân loại trạng thái, rồi domain chỉ
-    /// ở nhánh `Pending` exact — thứ tự ở doc kho). Không qua
-    /// admission rate-limit nào và không đốt/hoàn quota phát
-    /// hành; không đòi thiết bị chính (phiên presenter sống
-    /// bất kỳ của chủ qua được, residual doc module).
+    /// bundle lẫn kho dev**; (3) probe presenter `Active`
+    /// fail-closed kể cả bundle hỏng (cấm fail-open; chối
+    /// generic, kho dev không chạm, lần thử nguyên trạng);
+    /// (4) đúng **một** lần gọi store bound trong lúc giữ
+    /// guard probe (kho kiểm phiên presenter, ô, poison,
+    /// binding aggregate, exact-id, chủ ô, phân loại trạng
+    /// thái, rồi domain chỉ ở nhánh `Pending` exact — thứ tự
+    /// ở doc kho). Không qua admission rate-limit nào và
+    /// không đốt/hoàn quota phát hành; không đòi primary
+    /// (presenter `Active` bất kỳ của chủ qua được, residual
+    /// doc module).
     /// Assertion tiêu hao theo giá trị trên mọi đường kể cả bị
     /// từ chối; cấm auto-retry. Fence chỉ tăng khi ghi thật
     /// `Recorded`; exact-retry đã `Rejected` (assertion tươi,
     /// cùng lời mời/người nhận/attempt) trả `AlreadyRejected`
-    /// kèm fence hiện tại kể cả ở fence `u64::MAX` (kho phân
+    /// kèm fence hiện tại chỉ khi presenter hiện tại vẫn
+    /// `Active`, kể cả ở fence `u64::MAX` (kho phân
     /// loại trước `checked_add`, không poison), còn `Pending`
     /// exact ở fence `MAX` thì poison ô + generic, domain
     /// không được gọi. Từ chối chạy được sau hạn lời mời khi
@@ -2068,6 +2228,13 @@ impl<'a> InviteEndpoint<'a> {
         if assertion.owner_account_id != scope.account_id() {
             return Err(InviteEndpointError);
         }
+        // Probe presenter Active fail-closed kể cả bundle
+        // hỏng (cấm fail-open cho từ chối): probe chối
+        // generic, kho dev không chạm, lần thử nguyên trạng.
+        // Guard giữ qua lần gọi bound duy nhất.
+        let presenter_probe = self
+            .probe_active_presenter(scope, server_now)
+            .map_err(|()| InviteEndpointError)?;
         let (generation, outcome) = self
             .store
             .reject_join_bound(
@@ -2079,6 +2246,7 @@ impl<'a> InviteEndpoint<'a> {
                 server_now,
             )
             .map_err(|_| InviteEndpointError)?;
+        drop(presenter_probe);
         Ok(InviteRejectJoinOutcome {
             generation,
             outcome,
@@ -2202,7 +2370,10 @@ mod tests {
     use super::*;
     use crate::auth_scope::{AuthSessionId, VerifiedSpaceOwnershipAssertion};
     use crate::device_registry_bundle::{
-        DeviceRegistryBundleStore, DeviceRegistryBundleStoreLimits,
+        DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleStore,
+        DeviceRegistryBundleStoreLimits, DeviceRegistryHeadRow, DeviceStatusRow,
+        EnrollmentMethodRow, LastOperationKindRow, LastOperationRow, PendingBeginRefRow,
+        PendingSlotRow, PendingStatusRow, ReauthMethodRow,
     };
     use crate::in_memory_dev_store::{DevStoreLimits, StoreError, fake_space_config_for_test};
     use crate::session_registry::SessionLedger;
@@ -2217,7 +2388,8 @@ mod tests {
         AccountCreationOperationId, EmailIdentityId, VaultBackupOperationId,
     };
     use duovault_domain::ids::{
-        DeviceId, JoinAttemptId, LifecycleOperationId, MembershipOperationId, WatermarkAliasId,
+        DeviceId, DeviceOperationId, JoinAttemptId, LifecycleOperationId, MembershipOperationId,
+        PendingDeviceEnrollmentId, WatermarkAliasId,
     };
     use duovault_domain::invite::{
         ConsumeOutcome, INVITE_TTL_SECS, InviteError, InviteState, JoinEligibility, JoinOutcome,
@@ -2361,6 +2533,179 @@ mod tests {
                 .generation(),
             1
         );
+    }
+
+    fn device_entry(
+        account: AccountId,
+        device: DeviceId,
+        enrolled_offset: i64,
+        revoked_offset: Option<i64>,
+    ) -> DeviceEntryRow {
+        DeviceEntryRow {
+            account_id: account,
+            device_id: device,
+            status: if revoked_offset.is_some() {
+                DeviceStatusRow::Revoked
+            } else {
+                DeviceStatusRow::Active
+            },
+            enrolled_at: at(enrolled_offset),
+            revoked_at: revoked_offset.map(at),
+        }
+    }
+
+    fn sorted_device_entries(mut entries: Vec<DeviceEntryRow>) -> Vec<DeviceEntryRow> {
+        entries.sort_by_key(|entry| entry.device_id);
+        entries
+    }
+
+    fn consumed_pending_slot(candidate: DeviceId) -> PendingSlotRow {
+        PendingSlotRow {
+            pending_id: Some(PendingDeviceEnrollmentId::new()),
+            candidate_device_id: Some(candidate),
+            fingerprint_digest: Some([7; 32]),
+            platform_digest: Some([9; 32]),
+            digest_version: Some(1),
+            status: Some(PendingStatusRow::Consumed),
+            created_at: Some(at(100)),
+            expires_at: Some(at(1_000)),
+            terminal_at: Some(at(200)),
+            cancelled_by_device_id: None,
+        }
+    }
+
+    fn begin_ref(account: AccountId, pending_id: PendingDeviceEnrollmentId) -> PendingBeginRefRow {
+        PendingBeginRefRow {
+            account_id: account,
+            pending_id,
+            begun_at: at(100),
+            resulting_generation: 2,
+        }
+    }
+
+    /// Bundle hai máy `Active`: `primary` chính, `secondary`
+    /// phụ enroll ở at(100), generation 2 (hình legacy hai máy
+    /// của fixture bundle).
+    fn two_active_bundle(
+        account: AccountId,
+        primary: DeviceId,
+        secondary: DeviceId,
+    ) -> DeviceRegistryBundle {
+        DeviceRegistryBundle {
+            head: DeviceRegistryHeadRow {
+                account_id: account,
+                primary_device_id: primary,
+                generation: 2,
+                created_at: at(0),
+                last_event_at: at(100),
+                last_operation: LastOperationRow {
+                    id: Some(DeviceOperationId::new()),
+                    kind: Some(LastOperationKindRow::Enroll),
+                    recorded_at: Some(at(100)),
+                    resulting_primary_device_id: Some(primary),
+                    target_device_id: Some(secondary),
+                    actor_device_id: Some(primary),
+                    enrollment_method: Some(EnrollmentMethodRow::TrustedDeviceApproval),
+                    ..LastOperationRow::empty()
+                },
+                pending_slot: PendingSlotRow::empty(),
+            },
+            entries: sorted_device_entries(vec![
+                device_entry(account, primary, 0, None),
+                device_entry(account, secondary, 100, None),
+            ]),
+            refs: Vec::new(),
+        }
+    }
+
+    /// Bundle generation 4: begin at(100), enroll `secondary`
+    /// at(200), revoke `revoked` at(300) bởi máy còn lại;
+    /// `primary` vẫn là head kể cả khi chính nó bị revoke.
+    fn revoked_device_bundle(
+        account: AccountId,
+        primary: DeviceId,
+        secondary: DeviceId,
+        revoked: DeviceId,
+    ) -> DeviceRegistryBundle {
+        let slot = consumed_pending_slot(secondary);
+        let pending_id = slot.pending_id.unwrap();
+        let actor = if revoked == primary {
+            secondary
+        } else {
+            primary
+        };
+        DeviceRegistryBundle {
+            head: DeviceRegistryHeadRow {
+                account_id: account,
+                primary_device_id: primary,
+                generation: 4,
+                created_at: at(0),
+                last_event_at: at(300),
+                last_operation: LastOperationRow {
+                    id: Some(DeviceOperationId::new()),
+                    kind: Some(LastOperationKindRow::Revoke),
+                    recorded_at: Some(at(300)),
+                    resulting_primary_device_id: Some(primary),
+                    target_device_id: Some(revoked),
+                    actor_device_id: Some(actor),
+                    reauth_method: Some(ReauthMethodRow::VaultPassword),
+                    was_primary: Some(revoked == primary),
+                    ..LastOperationRow::empty()
+                },
+                pending_slot: slot,
+            },
+            entries: sorted_device_entries(vec![
+                device_entry(account, primary, 0, (revoked == primary).then_some(300)),
+                device_entry(
+                    account,
+                    secondary,
+                    200,
+                    (revoked == secondary).then_some(300),
+                ),
+            ]),
+            refs: vec![begin_ref(account, pending_id)],
+        }
+    }
+
+    /// Bundle grandfather enroll: slot consumed + begin ref
+    /// nhưng last-op enroll thiếu trục pending (hình fixture
+    /// bundle): derivation fail-closed unsupported.
+    fn grandfather_bundle(
+        account: AccountId,
+        primary: DeviceId,
+        secondary: DeviceId,
+    ) -> DeviceRegistryBundle {
+        let slot = consumed_pending_slot(secondary);
+        let pending_id = slot.pending_id.unwrap();
+        DeviceRegistryBundle {
+            head: DeviceRegistryHeadRow {
+                account_id: account,
+                primary_device_id: primary,
+                generation: 3,
+                created_at: at(0),
+                last_event_at: at(200),
+                last_operation: LastOperationRow {
+                    id: Some(DeviceOperationId::new()),
+                    kind: Some(LastOperationKindRow::Enroll),
+                    recorded_at: Some(at(200)),
+                    resulting_primary_device_id: Some(primary),
+                    target_device_id: Some(secondary),
+                    actor_device_id: Some(primary),
+                    enrollment_method: Some(EnrollmentMethodRow::TrustedDeviceApproval),
+                    ..LastOperationRow::empty()
+                },
+                pending_slot: slot,
+            },
+            entries: sorted_device_entries(vec![
+                device_entry(account, primary, 0, None),
+                device_entry(account, secondary, 200, None),
+            ]),
+            refs: vec![begin_ref(account, pending_id)],
+        }
+    }
+
+    fn seed_bundle(bundle_store: &DeviceRegistryBundleStore, bundle: DeviceRegistryBundle) {
+        bundle_store.seed_bundle_for_test(bundle).unwrap();
     }
 
     fn scope_at(f: &Fx, verified_offset: i64) -> AuthenticatedScope {
@@ -2598,8 +2943,9 @@ mod tests {
         (issued.invite_id(), attempt)
     }
 
-    fn recipient(store: &InMemoryDevStore) -> Fx {
+    fn recipient(store: &InMemoryDevStore, bundle_store: &DeviceRegistryBundleStore) -> Fx {
         let recipient = fx();
+        genesis_bundle(bundle_store, recipient.owner, recipient.device);
         ensure_presenter(store, recipient.owner, recipient.device, recipient.session);
         recipient
     }
@@ -3292,6 +3638,7 @@ mod tests {
             .unwrap();
 
         let other = fx();
+        genesis_bundle(&bundle_store, other.owner, other.device);
         ensure_presenter(&store, other.owner, other.device, other.session);
         let mis_minted = |endpoint_space: SpaceId| {
             bundle_for(
@@ -3441,7 +3788,7 @@ mod tests {
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let attempt = JoinAttemptId::new();
 
         let pending = assertion(f.space, issued.invite_id(), &r, attempt);
@@ -3495,7 +3842,7 @@ mod tests {
                 )
                 .unwrap_err(),
         );
-        let other = recipient(&store);
+        let other = recipient(&store, &bundle_store);
         assert_consume_invalid(
             endpoint
                 .consume_invite(
@@ -3548,7 +3895,7 @@ mod tests {
             .issue_invite(&scope_at(&f, 0), bundle(&f), 1, at(200))
             .unwrap();
         assert_eq!(second.superseded_invite_id(), Some(first.invite_id()));
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let attempt = JoinAttemptId::new();
 
         // Assertion bind lời mời đã supersede: generic, không
@@ -3592,7 +3939,7 @@ mod tests {
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let attempt = JoinAttemptId::new();
 
         // Recipient trong assertion lệch scope: generic, không
@@ -3624,7 +3971,7 @@ mod tests {
                 .unwrap_err(),
         );
         // Phiên presenter đã thu hồi: generic từ kho.
-        let dead = recipient(&store);
+        let dead = recipient(&store, &bundle_store);
         store.revoke_session(dead.owner, dead.session).unwrap();
         assert_consume_invalid(
             endpoint
@@ -3665,7 +4012,7 @@ mod tests {
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let attempt = JoinAttemptId::new();
 
         assert_join_limit(
@@ -3711,7 +4058,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let issue_in = |space: SpaceId| {
             insert_slot(&store, &f, space);
             endpoint
@@ -3809,7 +4156,7 @@ mod tests {
         // tiêu hao được.
         let space_d = SpaceId::new();
         let issued_d = issue_in(space_d);
-        let dead = recipient(&store);
+        let dead = recipient(&store, &bundle_store);
         store.revoke_session(dead.owner, dead.session).unwrap();
         assert_consume_invalid(
             endpoint
@@ -3890,7 +4237,7 @@ mod tests {
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let attempt = JoinAttemptId::new();
         let outcome = endpoint
             .consume_invite(
@@ -3967,7 +4314,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let issue_in = |space: SpaceId| {
             insert_slot(&store, &f, space);
             endpoint
@@ -4143,7 +4490,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let limit = JoinEligibility::JoinLimitReached;
         let issue_in = |space: SpaceId| {
             insert_slot(&store, &f, space);
@@ -4389,7 +4736,7 @@ mod tests {
                 at(100),
             )
             .unwrap();
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
 
         // Poison ô chính trước (Active(None) + issue đúng CAS),
         // để consume chạm nhánh ô-đã-poison của đường bound.
@@ -4487,7 +4834,7 @@ mod tests {
         );
 
         // Lời mời đã hủy không tiêu hao được nữa.
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         assert_consume_invalid(
             endpoint
                 .consume_invite(
@@ -4538,7 +4885,7 @@ mod tests {
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
             .unwrap();
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let consumed = endpoint
             .consume_invite(
                 &scope_at(&r, 0),
@@ -4620,7 +4967,7 @@ mod tests {
                 .unwrap(),
             2
         );
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let consumed = endpoint
             .consume_invite(
                 &scope_at(&r, 0),
@@ -4694,7 +5041,7 @@ mod tests {
         // Mint sai: kẻ khác khai chủ là chính mình, exact-id đúng
         // của nạn nhân — domain từ chối không phải chủ ô, generic,
         // lời mời nguyên vẹn.
-        let attacker = recipient(&store);
+        let attacker = recipient(&store, &bundle_store);
         assert_generic(
             endpoint
                 .cancel_invite(
@@ -4718,7 +5065,7 @@ mod tests {
 
         // Lời mời gốc vẫn tiêu hao được: mọi lần bị chặn trên
         // không hủy nó.
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let consumed = endpoint
             .consume_invite(
                 &scope_at(&r, 0),
@@ -4786,7 +5133,7 @@ mod tests {
 
         // Mint sai exact khớp ở fence MAX: generic, không poison
         // ô nạn nhân; hạ fence rồi chính chủ hủy thành công.
-        let attacker = recipient(&store);
+        let attacker = recipient(&store, &bundle_store);
         let victim_space = SpaceId::new();
         insert_slot(&store, &f, victim_space);
         let issued_victim = endpoint
@@ -4988,7 +5335,7 @@ mod tests {
         let (store, bundle_store, _sessions) = stores();
         let f = fx();
         setup(&store, &bundle_store, &f);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
 
@@ -5365,7 +5712,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
 
         // Ghi thật Pending -> Rejected: fence tăng đúng 1.
@@ -5465,7 +5812,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
 
         // Hai reject exact đồng thời: đúng một Recorded, một
@@ -5520,7 +5867,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let recorded = endpoint
             .reject_join(
@@ -5535,7 +5882,7 @@ mod tests {
         // exact invite/recipient/attempt và tự khai chủ là mình
         // (qua cổng endpoint, chạm kiểm chủ ở kho), đều generic
         // — AlreadyRejected không rò cho người không phải chủ ô.
-        let attacker = recipient(&store);
+        let attacker = recipient(&store, &bundle_store);
         for actor in [&attacker, &r] {
             assert_generic(
                 endpoint
@@ -5567,7 +5914,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
 
         // Reject exact (fence 2, Pending) đua issue CAS fence 2:
@@ -5640,7 +5987,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
 
         // Lần thử đã tiêu hao đang chờ: qua hạn lời mời vẫn từ
@@ -5678,7 +6025,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let generation = |space: SpaceId| {
             endpoint
@@ -5807,7 +6154,7 @@ mod tests {
         // Mint sai ô người khác: kẻ khác khai chủ là chính mình,
         // exact invite/recipient/attempt đúng của nạn nhân —
         // generic, lần thử nguyên vẹn.
-        let attacker = recipient(&store);
+        let attacker = recipient(&store, &bundle_store);
         assert_generic(
             endpoint
                 .reject_join(
@@ -5909,7 +6256,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let generation = |space: SpaceId, verified: i64, now: i64| {
             endpoint
                 .generation(
@@ -6145,7 +6492,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
 
         for (outcome, recorder) in [
             (JoinOutcome::Accepted, JoinOutcomeRecorder::Owner(f.owner)),
@@ -6219,7 +6566,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let generation = |space: SpaceId| {
             endpoint.generation(
                 &scope_at(&f, 0),
@@ -6344,7 +6691,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let generation = |space: SpaceId, verified: i64, now: i64| {
             endpoint
                 .generation(
@@ -6361,7 +6708,7 @@ mod tests {
         // MAX vẫn generic, không poison ô nạn nhân (kiểm chủ
         // trước phân loại/checked_add); hạ fence rồi chính chủ
         // từ chối thành công.
-        let attacker = recipient(&store);
+        let attacker = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         store.set_invite_fence_for_test(f.space, u64::MAX);
         assert_generic(
@@ -6673,7 +7020,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let recorded = endpoint
             .reject_join(
@@ -6766,7 +7113,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let intent = join_intent(0x21);
         let complete_assertion_value = complete_assertion(
@@ -6930,7 +7277,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let intent = join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x22);
         let retry_snapshot = owner_snapshot(&f, f.space, Some(r.owner), 1, 2);
@@ -7121,7 +7468,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let intent = join_intent(0x24);
         let snapshot = owner_snapshot(&f, f.space, None, 1, 1);
@@ -7377,8 +7724,8 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
-        let other = recipient(&store);
+        let r = recipient(&store, &bundle_store);
+        let other = recipient(&store, &bundle_store);
 
         // Ô rỗng.
         let empty_space = SpaceId::new();
@@ -7673,7 +8020,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let mut joined = Vec::new();
         for byte in [0x31, 0x32, 0x33] {
             let space = SpaceId::new();
@@ -7744,7 +8091,7 @@ mod tests {
         assert_eq!(outcome.generation(), 3);
 
         // Đua trần: ứng viên mới joined 2, hai Pending song song.
-        let racer = recipient(&store);
+        let racer = recipient(&store, &bundle_store);
         for byte in [0x35, 0x36] {
             let space = SpaceId::new();
             let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &racer, space);
@@ -7821,7 +8168,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let space_a = SpaceId::new();
         let (invite_a, attempt_a) = pending_space(&store, &endpoint, &f, &r, space_a);
         let intent_a = join_pending_space(&endpoint, &f, &r, space_a, invite_a, attempt_a, 0x41);
@@ -7893,7 +8240,7 @@ mod tests {
         // ExactRetry sổ nhưng bundle Pending: ghi thẳng một mục
         // Join vào sổ ứng viên trước, complete phải abort không
         // ack, invite Pending nguyên, reject sau vẫn ghi được.
-        let other = recipient(&store);
+        let other = recipient(&store, &bundle_store);
         let space_c = SpaceId::new();
         let (invite_c, attempt_c) = pending_space(&store, &endpoint, &f, &other, space_c);
         let intent_c = join_intent(0x45);
@@ -7953,7 +8300,7 @@ mod tests {
 
         // Bundle đã joined (fixture) mà sổ Unseen: poison space,
         // generic không ack, sổ ứng viên nguyên.
-        let third = recipient(&store);
+        let third = recipient(&store, &bundle_store);
         let space_d = SpaceId::new();
         let (invite_d, attempt_d) = pending_space(&store, &endpoint, &f, &third, space_d);
         let intent_d = join_intent(0x46);
@@ -8009,7 +8356,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let candidate = recipient(&store);
+        let candidate = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &candidate);
         store.remove_ledger_for_test(candidate.owner);
         let intent = join_intent(0x51);
@@ -8059,7 +8406,7 @@ mod tests {
         .unwrap();
         assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
 
-        let corrupt = recipient(&store);
+        let corrupt = recipient(&store, &bundle_store);
         let space = SpaceId::new();
         let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &corrupt, space);
         store.corrupt_ledger_record_for_test(corrupt.owner);
@@ -8085,7 +8432,7 @@ mod tests {
                 .account_operation_ledger_generation(&scope_at(&corrupt, 0), at(300))
                 .is_err()
         );
-        let healthy = recipient(&store);
+        let healthy = recipient(&store, &bundle_store);
         let healthy_space = SpaceId::new();
         let (healthy_invite, healthy_attempt) =
             pending_space(&store, &endpoint, &f, &healthy, healthy_space);
@@ -8111,7 +8458,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let intent = join_intent(0x61);
         store.set_invite_fence_for_test(f.space, u64::MAX);
@@ -8166,7 +8513,7 @@ mod tests {
         store.set_invite_fence_for_test(f.space, 3);
 
         // Fence sổ ứng viên MAX.
-        let other = recipient(&store);
+        let other = recipient(&store, &bundle_store);
         let space = SpaceId::new();
         let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &other, space);
         let intent = join_intent(0x62);
@@ -8209,6 +8556,7 @@ mod tests {
 
         // Sổ đầy ngay genesis (cap 1): abort trước mutation.
         let full = fx();
+        genesis_bundle(&bundle_store, full.owner, full.device);
         ensure_presenter_with_policy(&store, full.owner, full.device, full.session, 1);
         let full_space = SpaceId::new();
         let (full_invite, full_attempt) = pending_space(&store, &endpoint, &f, &full, full_space);
@@ -8240,6 +8588,7 @@ mod tests {
 
         // Sổ đầy sau join (cap 2): exact-retry vẫn ack.
         let capped = fx();
+        genesis_bundle(&bundle_store, capped.owner, capped.device);
         ensure_presenter_with_policy(&store, capped.owner, capped.device, capped.session, 2);
         let capped_space = SpaceId::new();
         let (capped_invite, capped_attempt) =
@@ -8278,7 +8627,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let space_a = SpaceId::new();
         let (invite_a, attempt_a) = pending_space(&store, &endpoint, &f, &r, space_a);
         let intent_a = join_pending_space(&endpoint, &f, &r, space_a, invite_a, attempt_a, 0x71);
@@ -8322,7 +8671,7 @@ mod tests {
         assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
 
         // Last-departure alias trong chính bundle đích.
-        let other = recipient(&store);
+        let other = recipient(&store, &bundle_store);
         let space_c = SpaceId::new();
         let (invite_c, attempt_c) = pending_space(&store, &endpoint, &f, &other, space_c);
         let departed_alias = WatermarkAliasId::new();
@@ -8375,14 +8724,14 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x76);
         let departure_operation_id =
             store.simulate_member_departure_for_test(f.space, r.device, at(450));
         // Lời mời mới cho ứng viên khác: fence 3 -> phát hành 4
         // -> tiêu hao Pending 5; vòng đời epoch 2/policy 3.
-        let candidate = recipient(&store);
+        let candidate = recipient(&store, &bundle_store);
         let issued = endpoint
             .issue_invite(
                 &scope_at(&f, 0),
@@ -8487,7 +8836,7 @@ mod tests {
             InMemoryDevStore::tamper_invite_slot_binding_for_test,
         ];
         for (index, tamper) in tampers.iter().enumerate() {
-            let candidate = recipient(&store);
+            let candidate = recipient(&store, &bundle_store);
             let space = SpaceId::new();
             let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &candidate, space);
             tamper(&store, space);
@@ -8519,7 +8868,7 @@ mod tests {
         // Bundle poison còn tồn tại khiến eligibility/alias
         // không kiểm chứng được: join mới ở space lành cũng
         // generic fail-closed, Pending nguyên không poison lây.
-        let healthy = recipient(&store);
+        let healthy = recipient(&store, &bundle_store);
         let healthy_space = SpaceId::new();
         let (healthy_invite, healthy_attempt) =
             pending_space(&store, &endpoint, &f, &healthy, healthy_space);
@@ -8554,7 +8903,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let intent = join_intent(0x91);
         let snapshot = owner_snapshot(&f, f.space, None, 1, 1);
@@ -8591,7 +8940,7 @@ mod tests {
         );
         join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x92);
 
-        let other = recipient(&store);
+        let other = recipient(&store, &bundle_store);
         let space = SpaceId::new();
         let config = duovault_domain::space_config::SpaceConfig::new(
             MemberPermissions {
@@ -8665,7 +9014,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let intent = join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0xA1);
         let retry = try_complete(
@@ -8687,30 +9036,73 @@ mod tests {
     #[test]
     fn complete_join_bundle_primary_mismatch_or_absent_generic_pending_then_fixed_joined() {
         // Snapshot khai Active(Primary) + phiên dev sống,
-        // nhưng bundle vắng hoặc primary là máy khác: generic
-        // invite.invalid, fence/Pending nguyên, không poison;
-        // sửa bundle rồi retry cùng intent Joined.
-        for primary_is_other in [false, true] {
+        // nhưng bundle vắng hoặc presenter chỉ là secondary
+        // Active (năm op còn lại qua, riêng complete_join đòi
+        // primary): generic invite.invalid, fence/Pending
+        // nguyên, không poison; sửa bundle rồi retry cùng
+        // intent Joined.
+        for presenter_is_secondary in [false, true] {
             let (store, bundle_store, sessions) = stores();
             let f = fx();
             // Không setup(): genesis bundle vắng, hoặc primary
-            // là máy khác f.device.
-            if primary_is_other {
-                genesis_bundle(&bundle_store, f.owner, DeviceId::new());
+            // là máy khác và f.device là secondary Active.
+            if presenter_is_secondary {
+                seed_bundle(
+                    &bundle_store,
+                    two_active_bundle(f.owner, DeviceId::new(), f.device),
+                );
             }
             ensure_presenter(&store, f.owner, f.device, f.session);
             insert_slot(&store, &f, f.space);
             let limiter = limiter();
             let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-            let r = recipient(&store);
-            let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
-            // Phiên dev presenter sống thật (generation qua).
-            assert_eq!(
-                endpoint
-                    .generation(&scope_at(&f, 0), bundle(&f), at(250))
-                    .unwrap(),
-                2
-            );
+            let r = recipient(&store, &bundle_store);
+            let (invite_id, attempt) = if presenter_is_secondary {
+                pending_join(&endpoint, &f, f.space, &r)
+            } else {
+                // Bundle vắng: năm op endpoint fail-closed nên
+                // dựng Pending thẳng qua kho dev (fixture), chỉ
+                // consume phía người nhận qua endpoint.
+                let invite_id = InviteId::new();
+                store
+                    .issue_invite(
+                        &scope_at(&f, 0),
+                        f.space,
+                        0,
+                        invite_id,
+                        at(100),
+                        InviteDeadlineMode::FromJoin,
+                        invitable(),
+                        at(100),
+                    )
+                    .unwrap();
+                let attempt = JoinAttemptId::new();
+                let consumed = endpoint
+                    .consume_invite(
+                        &scope_at(&r, 0),
+                        assertion(f.space, invite_id, &r, attempt),
+                        at(200),
+                    )
+                    .unwrap();
+                assert_eq!(consumed.generation(), 2);
+                (invite_id, attempt)
+            };
+            // Secondary Active đọc fence qua; bundle vắng
+            // generation cũng generic (probe Active fail-closed).
+            if presenter_is_secondary {
+                assert_eq!(
+                    endpoint
+                        .generation(&scope_at(&f, 0), bundle(&f), at(250))
+                        .unwrap(),
+                    2
+                );
+            } else {
+                assert_generic(
+                    endpoint
+                        .generation(&scope_at(&f, 0), bundle(&f), at(250))
+                        .unwrap_err(),
+                );
+            }
             let intent = join_intent(0xA2);
             assert_generic(
                 try_complete(
@@ -8739,10 +9131,10 @@ mod tests {
                 })
             );
             // Sửa bundle: vắng thì genesis bổ sung đúng
-            // f.device; primary máy khác thì wiring lại bundle
-            // store đúng (cùng ledger) — retry cùng intent.
+            // f.device; secondary thì wiring lại bundle store
+            // đúng primary (cùng ledger) — retry cùng intent.
             let fixed_bundle_store;
-            let fixed_endpoint = if primary_is_other {
+            let fixed_endpoint = if presenter_is_secondary {
                 fixed_bundle_store = new_bundle_store(sessions.clone());
                 genesis_bundle(&fixed_bundle_store, f.owner, f.device);
                 InviteEndpoint::new(&store, &fixed_bundle_store, &limiter, MAX_AGE)
@@ -8779,7 +9171,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let intent = join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0xA3);
         let retry_snapshot = owner_snapshot(&f, f.space, Some(r.owner), 1, 2);
@@ -8845,7 +9237,7 @@ mod tests {
         setup(&store, &bundle_store, &f);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
 
         let store = std::sync::Arc::new(store);
@@ -8944,18 +9336,21 @@ mod tests {
     }
 
     #[test]
-    fn reject_join_secondary_presenter_still_passes_without_bundle_primary() {
-        // Năm op còn lại không chạm bundle: presenter không
-        // phải primary trong sổ thiết bị (primary máy khác)
-        // mà phiên dev sống vẫn reject_join Recorded.
+    fn reject_join_secondary_active_presenter_passes() {
+        // Presenter secondary Active (primary máy khác) qua
+        // probe Active: reject_join Recorded, không đòi
+        // primary như complete_join.
         let (store, bundle_store, _sessions) = stores();
         let f = fx();
-        genesis_bundle(&bundle_store, f.owner, DeviceId::new());
+        seed_bundle(
+            &bundle_store,
+            two_active_bundle(f.owner, DeviceId::new(), f.device),
+        );
         ensure_presenter(&store, f.owner, f.device, f.session);
         insert_slot(&store, &f, f.space);
         let limiter = limiter();
         let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
-        let r = recipient(&store);
+        let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let outcome = endpoint
             .reject_join(
@@ -8969,14 +9364,15 @@ mod tests {
     }
 
     #[test]
-    fn cancel_invite_secondary_presenter_still_passes_without_bundle_primary() {
-        // Pin residual như reject_join: cancel_invite không chạm
-        // bundle — presenter không phải primary trong sổ thiết
-        // bị (primary máy khác) mà phiên dev sống vẫn hủy được;
-        // chỉ complete_join đối chiếu primary/Revoked.
+    fn cancel_invite_secondary_active_presenter_passes() {
+        // Như reject_join: cancel_invite qua với presenter
+        // secondary Active, không đòi primary.
         let (store, bundle_store, _sessions) = stores();
         let f = fx();
-        genesis_bundle(&bundle_store, f.owner, DeviceId::new());
+        seed_bundle(
+            &bundle_store,
+            two_active_bundle(f.owner, DeviceId::new(), f.device),
+        );
         ensure_presenter(&store, f.owner, f.device, f.session);
         insert_slot(&store, &f, f.space);
         let limiter = limiter();
@@ -8993,5 +9389,922 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.generation(), 2);
         assert_eq!(outcome.outcome(), CancelOutcome::Cancelled);
+    }
+
+    /// Scope tươi cho một thiết bị khác cùng tài khoản, phiên
+    /// register thẳng phía kho dev (mô phỏng phiên còn sống
+    /// dù bundle đã đổi trạng thái thiết bị).
+    fn scope_for_device(
+        store: &InMemoryDevStore,
+        account: AccountId,
+        device: DeviceId,
+    ) -> AuthenticatedScope {
+        let session = new_session();
+        store
+            .register_session(account, device, session, at(-1_000), at(1_000_000))
+            .unwrap();
+        scope_with(account, device, session, 0)
+    }
+
+    /// Chủ `f` với presenter `f.device` đã `Revoked` trong
+    /// bundle (primary máy khác còn `Active`), phiên presenter
+    /// vẫn sống phía kho dev; trả thiết bị primary `Active`
+    /// để retry. Slot space đã insert.
+    fn revoked_owner_setup(
+        store: &InMemoryDevStore,
+        bundle_store: &DeviceRegistryBundleStore,
+        f: &Fx,
+    ) -> DeviceId {
+        let primary = DeviceId::new();
+        seed_bundle(
+            bundle_store,
+            revoked_device_bundle(f.owner, primary, f.device, f.device),
+        );
+        ensure_presenter(store, f.owner, f.device, f.session);
+        insert_slot(store, f, f.space);
+        primary
+    }
+
+    #[test]
+    fn five_ops_secondary_active_presenter_pass_each_op() {
+        // Cả năm op qua với presenter secondary Active (chủ
+        // lẫn người nhận), không đòi primary.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        seed_bundle(
+            &bundle_store,
+            two_active_bundle(f.owner, DeviceId::new(), f.device),
+        );
+        ensure_presenter(&store, f.owner, f.device, f.session);
+        insert_slot(&store, &f, f.space);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(250))
+                .unwrap(),
+            0
+        );
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(300))
+            .unwrap();
+        assert_eq!(issued.generation(), 1);
+
+        let r = fx();
+        seed_bundle(
+            &bundle_store,
+            two_active_bundle(r.owner, DeviceId::new(), r.device),
+        );
+        ensure_presenter(&store, r.owner, r.device, r.session);
+        let attempt = JoinAttemptId::new();
+        let consumed = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued.invite_id(), &r, attempt),
+                at(400),
+            )
+            .unwrap();
+        assert_eq!(consumed.generation(), 2);
+        assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+
+        let rejected = endpoint
+            .reject_join(
+                &scope_at(&f, 0),
+                reject_assertion(f.space, issued.invite_id(), f.owner, r.owner, attempt),
+                at(500),
+            )
+            .unwrap();
+        assert_eq!(rejected.generation(), 3);
+        assert_eq!(rejected.outcome(), RejectJoinOutcome::Recorded);
+
+        let space_b = SpaceId::new();
+        insert_slot(&store, &f, space_b);
+        let issued_b = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(space_b, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                0,
+                at(600),
+            )
+            .unwrap();
+        let cancelled = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(space_b, issued_b.invite_id(), f.owner),
+                at(700),
+            )
+            .unwrap();
+        assert_eq!(cancelled.generation(), 2);
+        assert_eq!(cancelled.outcome(), CancelOutcome::Cancelled);
+    }
+
+    #[test]
+    fn five_ops_revoked_presenter_generic_no_touch_then_active_retry() {
+        // Presenter Revoked phiên còn sống: cả năm op generic,
+        // kho dev không chạm (fence/trạng thái nguyên), retry
+        // bằng máy Active cùng tài khoản qua từng op.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        let primary = revoked_owner_setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+        let active = scope_for_device(&store, f.owner, primary);
+        let r = recipient(&store, &bundle_store);
+
+        // generation + issue: lời mời đầu do máy Active phát.
+        assert_generic(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(450))
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint.generation(&active, bundle(&f), at(450)).unwrap(),
+            0
+        );
+        let first = endpoint
+            .issue_invite(&active, bundle(&f), 0, at(500))
+            .unwrap();
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 0), bundle(&f), 1, at(510))
+                .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(510))
+            .unwrap();
+        assert_eq!(inspected.0, 1);
+        assert_eq!(inspected.8, Some(InviteState::Active));
+        let second = endpoint
+            .issue_invite(&active, bundle(&f), 1, at(520))
+            .unwrap();
+        assert_eq!(second.superseded_invite_id(), Some(first.invite_id()));
+
+        // cancel: Revoked chối nguyên trạng, Active hủy thật.
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&f, 0),
+                    cancel_assertion(f.space, second.invite_id(), f.owner),
+                    at(530),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(f.space, at(530))
+                .unwrap()
+                .0,
+            2
+        );
+        let cancelled = endpoint
+            .cancel_invite(
+                &active,
+                cancel_assertion(f.space, second.invite_id(), f.owner),
+                at(540),
+            )
+            .unwrap();
+        assert_eq!(cancelled.outcome(), CancelOutcome::Cancelled);
+        assert_eq!(cancelled.generation(), 3);
+
+        // reject: Pending do người nhận Active tiêu hao; chủ
+        // Revoked từ chối generic, chủ Active Recorded.
+        let third = endpoint
+            .issue_invite(&active, bundle(&f), 3, at(600))
+            .unwrap();
+        let attempt = JoinAttemptId::new();
+        let consumed = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, third.invite_id(), &r, attempt),
+                at(610),
+            )
+            .unwrap();
+        assert_eq!(consumed.generation(), 5);
+        assert_generic(
+            endpoint
+                .reject_join(
+                    &scope_at(&f, 0),
+                    reject_assertion(f.space, third.invite_id(), f.owner, r.owner, attempt),
+                    at(620),
+                )
+                .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(620))
+            .unwrap();
+        assert_eq!(inspected.0, 5);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        let rejected = endpoint
+            .reject_join(
+                &active,
+                reject_assertion(f.space, third.invite_id(), f.owner, r.owner, attempt),
+                at(630),
+            )
+            .unwrap();
+        assert_eq!(rejected.outcome(), RejectJoinOutcome::Recorded);
+        assert_eq!(rejected.generation(), 6);
+
+        // consume: người nhận Revoked Invalid không ăn lời
+        // mời, máy Active của người nhận tiêu hao qua;
+        // exact-retry ack chỉ khi còn Active.
+        let fourth = endpoint
+            .issue_invite(&active, bundle(&f), 6, at(700))
+            .unwrap();
+        let revoked_recipient = fx();
+        let recipient_primary = DeviceId::new();
+        seed_bundle(
+            &bundle_store,
+            revoked_device_bundle(
+                revoked_recipient.owner,
+                recipient_primary,
+                revoked_recipient.device,
+                revoked_recipient.device,
+            ),
+        );
+        ensure_presenter(
+            &store,
+            revoked_recipient.owner,
+            revoked_recipient.device,
+            revoked_recipient.session,
+        );
+        let attempt_b = JoinAttemptId::new();
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&revoked_recipient, 0),
+                    assertion(f.space, fourth.invite_id(), &revoked_recipient, attempt_b),
+                    at(710),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(f.space, at(710))
+                .unwrap()
+                .0,
+            7
+        );
+        let recipient_active = scope_for_device(&store, revoked_recipient.owner, recipient_primary);
+        let consumed = endpoint
+            .consume_invite(
+                &recipient_active,
+                assertion(f.space, fourth.invite_id(), &revoked_recipient, attempt_b),
+                at(720),
+            )
+            .unwrap();
+        assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+        let retry = endpoint
+            .consume_invite(
+                &recipient_active,
+                assertion(f.space, fourth.invite_id(), &revoked_recipient, attempt_b),
+                at(730),
+            )
+            .unwrap();
+        assert_eq!(
+            retry.outcome(),
+            ConsumeOutcome::Retry {
+                outcome: JoinOutcome::Pending,
+            }
+        );
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&revoked_recipient, 0),
+                    assertion(f.space, fourth.invite_id(), &revoked_recipient, attempt_b),
+                    at(740),
+                )
+                .unwrap_err(),
+        );
+    }
+
+    #[test]
+    fn owner_ops_absent_unknown_corrupt_grandfather_bundle_fail_closed() {
+        // Bundle vắng/presenter unknown/corrupt/grandfather:
+        // generation/issue/cancel/reject đều generic, fence +
+        // trạng thái nguyên (cancel/reject cấm fail-open khi
+        // bundle hỏng).
+        for variant in 0..4 {
+            let (store, bundle_store, _sessions) = stores();
+            let f = fx();
+            match variant {
+                0 => {}
+                1 => genesis_bundle(&bundle_store, f.owner, DeviceId::new()),
+                2 => {
+                    let mut bundle = two_active_bundle(f.owner, DeviceId::new(), f.device);
+                    bundle
+                        .entries
+                        .push(device_entry(f.owner, f.device, 100, None));
+                    bundle.entries = sorted_device_entries(bundle.entries);
+                    seed_bundle(&bundle_store, bundle);
+                }
+                _ => seed_bundle(
+                    &bundle_store,
+                    grandfather_bundle(f.owner, DeviceId::new(), f.device),
+                ),
+            }
+            ensure_presenter(&store, f.owner, f.device, f.session);
+            insert_slot(&store, &f, f.space);
+            let space_b = SpaceId::new();
+            insert_slot(&store, &f, space_b);
+            let limiter = limiter();
+            let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+            // Dựng Pending + lời mời Active thẳng qua kho dev
+            // (endpoint fail-closed với bundle này).
+            let pending_invite = InviteId::new();
+            store
+                .issue_invite(
+                    &scope_at(&f, 0),
+                    f.space,
+                    0,
+                    pending_invite,
+                    at(100),
+                    InviteDeadlineMode::FromJoin,
+                    invitable(),
+                    at(100),
+                )
+                .unwrap();
+            let active_invite = InviteId::new();
+            store
+                .issue_invite(
+                    &scope_at(&f, 0),
+                    space_b,
+                    0,
+                    active_invite,
+                    at(100),
+                    InviteDeadlineMode::FromJoin,
+                    invitable(),
+                    at(100),
+                )
+                .unwrap();
+            let r = recipient(&store, &bundle_store);
+            let attempt = JoinAttemptId::new();
+            let consumed = endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion(f.space, pending_invite, &r, attempt),
+                    at(200),
+                )
+                .unwrap();
+            assert_eq!(consumed.generation(), 2);
+
+            assert_generic(
+                endpoint
+                    .generation(&scope_at(&f, 0), bundle(&f), at(300))
+                    .unwrap_err(),
+            );
+            assert_generic(
+                endpoint
+                    .issue_invite(&scope_at(&f, 0), bundle(&f), 2, at(300))
+                    .unwrap_err(),
+            );
+            assert_generic(
+                endpoint
+                    .cancel_invite(
+                        &scope_at(&f, 0),
+                        cancel_assertion(space_b, active_invite, f.owner),
+                        at(300),
+                    )
+                    .unwrap_err(),
+            );
+            assert_generic(
+                endpoint
+                    .reject_join(
+                        &scope_at(&f, 0),
+                        reject_assertion(f.space, pending_invite, f.owner, r.owner, attempt),
+                        at(300),
+                    )
+                    .unwrap_err(),
+            );
+            let inspected = store
+                .inspect_space_bundle_for_test(f.space, at(300))
+                .unwrap();
+            assert_eq!(inspected.0, 2);
+            assert_eq!(
+                inspected.8,
+                Some(InviteState::Consumed {
+                    by: r.owner,
+                    attempt,
+                    outcome: JoinOutcome::Pending,
+                })
+            );
+            let inspected_b = store
+                .inspect_space_bundle_for_test(space_b, at(300))
+                .unwrap();
+            assert_eq!(inspected_b.0, 1);
+            assert_eq!(inspected_b.8, Some(InviteState::Active));
+        }
+    }
+
+    #[test]
+    fn consume_absent_unknown_corrupt_grandfather_recipient_bundle_invalid() {
+        // Bundle người nhận vắng/unknown/corrupt/grandfather:
+        // consume Invalid, lời mời không bị ăn; wiring bundle
+        // đúng rồi retry cùng attempt qua.
+        for variant in 0..4 {
+            let (store, bundle_store, sessions) = stores();
+            let f = fx();
+            setup(&store, &bundle_store, &f);
+            let limiter = limiter();
+            let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+            let issued = endpoint
+                .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+                .unwrap();
+            let r = fx();
+            match variant {
+                0 => {}
+                1 => genesis_bundle(&bundle_store, r.owner, DeviceId::new()),
+                2 => {
+                    let mut bundle = two_active_bundle(r.owner, DeviceId::new(), r.device);
+                    bundle
+                        .entries
+                        .push(device_entry(r.owner, r.device, 100, None));
+                    bundle.entries = sorted_device_entries(bundle.entries);
+                    seed_bundle(&bundle_store, bundle);
+                }
+                _ => seed_bundle(
+                    &bundle_store,
+                    grandfather_bundle(r.owner, DeviceId::new(), r.device),
+                ),
+            }
+            ensure_presenter(&store, r.owner, r.device, r.session);
+            let attempt = JoinAttemptId::new();
+            assert_consume_invalid(
+                endpoint
+                    .consume_invite(
+                        &scope_at(&r, 0),
+                        assertion(f.space, issued.invite_id(), &r, attempt),
+                        at(200),
+                    )
+                    .unwrap_err(),
+            );
+            let inspected = store
+                .inspect_space_bundle_for_test(f.space, at(200))
+                .unwrap();
+            assert_eq!(inspected.0, 1);
+            assert_eq!(inspected.8, Some(InviteState::Active));
+
+            let fixed_bundle_store;
+            let fixed_endpoint = if variant == 0 {
+                genesis_bundle(&bundle_store, r.owner, r.device);
+                InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE)
+            } else {
+                fixed_bundle_store = new_bundle_store(sessions.clone());
+                genesis_bundle(&fixed_bundle_store, f.owner, f.device);
+                genesis_bundle(&fixed_bundle_store, r.owner, r.device);
+                InviteEndpoint::new(&store, &fixed_bundle_store, &limiter, MAX_AGE)
+            };
+            let consumed = fixed_endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion(f.space, issued.invite_id(), &r, attempt),
+                    at(300),
+                )
+                .unwrap();
+            assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+            assert_eq!(consumed.generation(), 2);
+        }
+    }
+
+    #[test]
+    fn issue_revoked_presenter_burns_exactly_one_quota_no_supersede() {
+        // Admission trước probe: presenter Revoked đốt đúng
+        // một mốc quota, không mint/supersede, kho không chạm.
+        // 9 phát hành Active + 1 lần Revoked = chạm trần 10;
+        // mốc cũ nhất hết cửa sổ thì phát hành lại qua đúng
+        // khi chỉ đốt một (đốt >= 2 vẫn chạm trần).
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        let primary = revoked_owner_setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+        let active = scope_for_device(&store, f.owner, primary);
+
+        let mut last_invite = None;
+        for i in 0..9_i64 {
+            let issued = endpoint
+                .issue_invite(&active, bundle(&f), u64::try_from(i).unwrap(), at(400 + i))
+                .unwrap();
+            last_invite = Some(issued.invite_id());
+        }
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 0), bundle(&f), 9, at(500))
+                .unwrap_err(),
+        );
+        // Không supersede/mint: fence + lời mời hiện tại nguyên.
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(500))
+            .unwrap();
+        assert_eq!(inspected.0, 9);
+        assert_eq!(inspected.8, Some(InviteState::Active));
+        // Trần đã chạm đúng 10 mốc (9 Active + 1 Revoked).
+        assert_generic(
+            endpoint
+                .issue_invite(&active, bundle(&f), 9, at(501))
+                .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(f.space, at(501))
+                .unwrap()
+                .0,
+            9
+        );
+        // Đúng oldest + 3_600: mốc at(400) hết đếm, còn 9 mốc
+        // trong cửa sổ nên phát hành qua và supersede lời mời
+        // thứ chín — chứng minh lần Revoked đốt đúng một.
+        let fresh_active = scope_with(
+            f.owner,
+            primary,
+            {
+                let session = new_session();
+                store
+                    .register_session(f.owner, primary, session, at(0), at(1_000_000))
+                    .unwrap();
+                session
+            },
+            1_000,
+        );
+        let issued = endpoint
+            .issue_invite(&fresh_active, bundle(&f), 9, at(4_000))
+            .unwrap();
+        assert_eq!(issued.generation(), 10);
+        assert_eq!(issued.superseded_invite_id(), last_invite);
+    }
+
+    #[test]
+    fn issue_stale_and_claim_mismatch_burn_no_quota_and_skip_probe() {
+        // Stale/claim lệch chối trước admission + probe: không
+        // đốt quota (9 mốc + 2 lần lệch + 1 Active = đúng trần)
+        // và không chạm bundle (hoàn tất ngay cả khi guard
+        // probe đang giữ khóa bundles ở thread chính).
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        let primary = revoked_owner_setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+        let active = scope_for_device(&store, f.owner, primary);
+        for i in 0..9_i64 {
+            let issued = endpoint
+                .issue_invite(&active, bundle(&f), u64::try_from(i).unwrap(), at(400 + i))
+                .unwrap();
+            assert_eq!(issued.generation(), u64::try_from(i + 1).unwrap());
+        }
+
+        // Giữ khóa bundles qua guard probe: issue stale và
+        // claim lệch ở thread khác vẫn xong ngay (không probe),
+        // trong khi issue khớp claim sẽ chặn ở probe.
+        let store = std::sync::Arc::new(store);
+        let bundle_store = std::sync::Arc::new(bundle_store);
+        let limiter = std::sync::Arc::new(limiter);
+        let guard = bundle_store
+            .probe_active_presenter_device(f.owner, primary, at(500))
+            .unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let thread_store = std::sync::Arc::clone(&store);
+        let thread_bundle = std::sync::Arc::clone(&bundle_store);
+        let thread_limiter = std::sync::Arc::clone(&limiter);
+        let owner = Fx {
+            owner: f.owner,
+            device: f.device,
+            session: f.session,
+            space: f.space,
+        };
+        let thread = std::thread::spawn(move || {
+            let endpoint =
+                InviteEndpoint::new(&thread_store, &thread_bundle, &thread_limiter, MAX_AGE);
+            // Scope stale: verified at(0), now vượt trần tuổi.
+            let stale = endpoint.issue_invite(
+                &scope_at(&owner, 0),
+                bundle(&owner),
+                9,
+                at(MAX_AGE as i64 + 1),
+            );
+            // Claim lệch: bundle khai chủ khác scope.
+            let mismatch = endpoint.issue_invite(
+                &scope_at(&owner, 0),
+                bundle_for(
+                    owner.space,
+                    AccountId::new(),
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                9,
+                at(500),
+            );
+            done_tx.send((stale.is_err(), mismatch.is_err())).unwrap();
+        });
+        assert_eq!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            (true, true),
+            "stale/claim lệch chặn ở bundle: probe chạy trước cổng tươi/claim"
+        );
+        thread.join().unwrap();
+        drop(guard);
+
+        // Không đốt quota: phát hành Active thứ mười vẫn qua,
+        // thứ mười một chạm trần.
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+        let issued = endpoint
+            .issue_invite(&active, bundle(&f), 9, at(600))
+            .unwrap();
+        assert_eq!(issued.generation(), 10);
+        assert_generic(
+            endpoint
+                .issue_invite(&active, bundle(&f), 10, at(601))
+                .unwrap_err(),
+        );
+    }
+
+    #[test]
+    fn consume_revoked_recipient_invalid_even_at_join_limit_owner_revoked_ok() {
+        // Probe người nhận đứng trước eligibility: Revoked +
+        // chạm trần join vẫn Invalid, không bao giờ
+        // JoinLimitReached, lời mời không bị ăn; Active chạm
+        // trần mới phân biệt JoinLimitReached. Chủ Revoked
+        // không chặn consume của người nhận Active (không
+        // kiểm máy chủ).
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        let primary = revoked_owner_setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+        let active = scope_for_device(&store, f.owner, primary);
+        let issued = endpoint
+            .issue_invite(&active, bundle(&f), 0, at(400))
+            .unwrap();
+
+        let r = fx();
+        let recipient_primary = DeviceId::new();
+        seed_bundle(
+            &bundle_store,
+            revoked_device_bundle(r.owner, recipient_primary, r.device, r.device),
+        );
+        ensure_presenter(&store, r.owner, r.device, r.session);
+        let attempt = JoinAttemptId::new();
+        let at_limit = |recipient: &Fx| {
+            assertion_for(
+                f.space,
+                issued.invite_id(),
+                recipient.owner,
+                attempt,
+                JoinEligibility::JoinLimitReached,
+                invitable(),
+            )
+        };
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(&scope_at(&r, 0), at_limit(&r), at(500))
+                .unwrap_err(),
+        );
+        let recipient_active = scope_for_device(&store, r.owner, recipient_primary);
+        assert_join_limit(
+            endpoint
+                .consume_invite(&recipient_active, at_limit(&r), at(501))
+                .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(501))
+            .unwrap();
+        assert_eq!(inspected.0, 1);
+        assert_eq!(inspected.8, Some(InviteState::Active));
+        // Eligible lại cùng attempt: tiêu hao qua dù chủ
+        // presenter Revoked (consume không kiểm máy chủ).
+        let consumed = endpoint
+            .consume_invite(
+                &recipient_active,
+                assertion(f.space, issued.invite_id(), &r, attempt),
+                at(502),
+            )
+            .unwrap();
+        assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+        assert_eq!(consumed.generation(), 2);
+    }
+
+    #[test]
+    fn cancel_reject_ack_blocked_after_presenter_revoked() {
+        // Exact-retry ack AlreadyCancelled/AlreadyRejected chỉ
+        // khi presenter còn Active: máy đã Revoked (phiên còn
+        // sống) generic mất ack, fence nguyên; máy Active ack
+        // lại được.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        let revoked_device = DeviceId::new();
+        seed_bundle(
+            &bundle_store,
+            revoked_device_bundle(f.owner, f.device, revoked_device, revoked_device),
+        );
+        ensure_presenter(&store, f.owner, f.device, f.session);
+        insert_slot(&store, &f, f.space);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+        let revoked = scope_for_device(&store, f.owner, revoked_device);
+        let r = recipient(&store, &bundle_store);
+
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(400))
+            .unwrap();
+        let cancelled = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(f.space, issued.invite_id(), f.owner),
+                at(410),
+            )
+            .unwrap();
+        assert_eq!(cancelled.outcome(), CancelOutcome::Cancelled);
+        let ack = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(f.space, issued.invite_id(), f.owner),
+                at(420),
+            )
+            .unwrap();
+        assert_eq!(ack.outcome(), CancelOutcome::AlreadyCancelled);
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &revoked,
+                    cancel_assertion(f.space, issued.invite_id(), f.owner),
+                    at(430),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(f.space, at(430))
+                .unwrap()
+                .0,
+            2
+        );
+
+        let issued_b = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 2, at(500))
+            .unwrap();
+        let attempt = JoinAttemptId::new();
+        let consumed = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued_b.invite_id(), &r, attempt),
+                at(510),
+            )
+            .unwrap();
+        assert_eq!(consumed.generation(), 4);
+        let rejected = endpoint
+            .reject_join(
+                &scope_at(&f, 0),
+                reject_assertion(f.space, issued_b.invite_id(), f.owner, r.owner, attempt),
+                at(520),
+            )
+            .unwrap();
+        assert_eq!(rejected.outcome(), RejectJoinOutcome::Recorded);
+        let ack = endpoint
+            .reject_join(
+                &scope_at(&f, 0),
+                reject_assertion(f.space, issued_b.invite_id(), f.owner, r.owner, attempt),
+                at(530),
+            )
+            .unwrap();
+        assert_eq!(ack.outcome(), RejectJoinOutcome::AlreadyRejected);
+        assert_generic(
+            endpoint
+                .reject_join(
+                    &revoked,
+                    reject_assertion(f.space, issued_b.invite_id(), f.owner, r.owner, attempt),
+                    at(540),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            store
+                .inspect_space_bundle_for_test(f.space, at(540))
+                .unwrap()
+                .0,
+            5
+        );
+        // Máy Active ack lại được sau lần Revoked bị chặn.
+        let ack = endpoint
+            .reject_join(
+                &scope_at(&f, 0),
+                reject_assertion(f.space, issued_b.invite_id(), f.owner, r.owner, attempt),
+                at(550),
+            )
+            .unwrap();
+        assert_eq!(ack.outcome(), RejectJoinOutcome::AlreadyRejected);
+    }
+
+    #[test]
+    fn cancel_invite_holds_presenter_probe_guard_through_bound() {
+        // Pin guard probe Active giữ qua `cancel_invite_bound`:
+        // thread chính giữ khóa sổ phiên, `cancel_invite` ở
+        // thread khác qua probe rồi chặn trong bound khi kiểm
+        // phiên presenter (thứ tự bundles -> dev inner ->
+        // sessions). Probe Active ở thread thứ ba không xong
+        // tới khi nhả sổ phiên; mutation nhả guard probe trước
+        // bound làm probe thread xong ngay trong lúc cancel còn
+        // chặn ở sổ phiên -> đỏ. Đồng bộ như test complete_join:
+        // lặp spawn probe tới khi một probe chặn, deadline chỉ
+        // là hàng rào fail-safe.
+        let (store, bundle_store, sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        let invite_id = issued.invite_id();
+
+        let store = std::sync::Arc::new(store);
+        let bundle_store = std::sync::Arc::new(bundle_store);
+        let limiter = std::sync::Arc::new(limiter);
+        let owner = Fx {
+            owner: f.owner,
+            device: f.device,
+            session: f.session,
+            space: f.space,
+        };
+
+        let sessions_guard = sessions.lock().unwrap();
+        let (cancel_tx, cancel_rx) = std::sync::mpsc::channel();
+        let cancel_store = std::sync::Arc::clone(&store);
+        let cancel_bundle = std::sync::Arc::clone(&bundle_store);
+        let cancel_limiter = std::sync::Arc::clone(&limiter);
+        let cancel_thread = std::thread::spawn(move || {
+            let endpoint =
+                InviteEndpoint::new(&cancel_store, &cancel_bundle, &cancel_limiter, MAX_AGE);
+            let result = endpoint.cancel_invite(
+                &scope_at(&owner, 0),
+                cancel_assertion(owner.space, invite_id, owner.owner),
+                at(200),
+            );
+            cancel_tx
+                .send(result.map(|outcome| (outcome.generation(), outcome.outcome())))
+                .unwrap();
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (probe_thread, probe_rx) = loop {
+            let (probe_tx, probe_rx) = std::sync::mpsc::channel();
+            let probe_store = std::sync::Arc::clone(&bundle_store);
+            let (account, device) = (f.owner, f.device);
+            let probe_thread = std::thread::spawn(move || {
+                let result = probe_store.probe_active_presenter_device(account, device, at(200));
+                probe_tx.send(result.is_ok()).unwrap();
+            });
+            match probe_rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(true) => {
+                    probe_thread.join().unwrap();
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "probe bundle không chặn: guard cancel không giữ qua bound"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Ok(false) => panic!("probe Active lỗi trong lúc chờ guard"),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    break (probe_thread, probe_rx);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("probe thread chết trong lúc chờ guard")
+                }
+            }
+        };
+
+        assert!(
+            probe_rx
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "thao tác bundle xong trong lúc cancel còn chặn trong bound"
+        );
+        assert!(
+            cancel_rx.try_recv().is_err(),
+            "cancel xong trong lúc sổ phiên còn giữ"
+        );
+        drop(sessions_guard);
+        assert_eq!(
+            cancel_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap(),
+            (2, CancelOutcome::Cancelled)
+        );
+        assert!(
+            probe_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            "probe Active lỗi sau khi nhả sổ phiên"
+        );
+        cancel_thread.join().unwrap();
+        probe_thread.join().unwrap();
     }
 }

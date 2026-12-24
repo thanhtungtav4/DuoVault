@@ -164,12 +164,16 @@
 //!   mời đòi presenter có slot sổ trước khi khóa sổ). Bất đối
 //!   xứng còn lại: register ở đây không kiểm thiết bị `Revoked`
 //!   trong sổ thiết bị (chỉ facade bundle kiểm) — login thật
-//!   sau này bắt buộc qua facade bundle; năm thao tác lời mời
-//!   ngoài `complete_join` cũng không đối chiếu
-//!   `Revoked`/primary (riêng `complete_join` endpoint probe
-//!   bundle đòi `TrustedPrimary` hiện tại của chủ trước khi
-//!   gọi `complete_join_bound`, kho này tự thân vẫn không kiểm
-//!   sổ thiết bị). Caller inject hai sổ
+//!   sau này bắt buộc qua facade bundle. Cả sáu thao tác lời
+//!   mời được endpoint đối chiếu thiết bị presenter scope
+//!   phía bundle trước khi gọi kho này (năm thao tác ngoài
+//!   `complete_join` đòi máy `Active` primary/secondary,
+//!   `complete_join` đòi `TrustedPrimary` hiện tại của chủ;
+//!   guard probe giữ qua lần gọi bound, thứ tự khóa
+//!   `bundles` → `inner` → sổ phiên) — kho này tự thân vẫn
+//!   không kiểm sổ thiết bị, residual ack-loss/cancel-reject
+//!   bundle hỏng/quota/timing/contention ở doc
+//!   [`crate::invite_endpoint`]. Caller inject hai sổ
 //!   riêng cho hai store là miswiring quay lại hai sổ. Residual
 //!   timing: kiểm phiên
 //!   quét tuyến tính và dừng sớm ở bản ghi trùng, nên thời gian phản

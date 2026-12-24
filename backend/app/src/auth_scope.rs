@@ -27,13 +27,16 @@
 //!   `pub` chỉ để nối wiring.
 //! - `device_id` được đối chiếu với device registry tại endpoint sổ
 //!   thiết bị ([`crate::device_registry_endpoint`]: trình diện đúng
-//!   actor/approver/chủ thể, máy `Revoked` bị chối) và riêng
-//!   `complete_join` lời mời (probe bundle đòi `TrustedPrimary`
-//!   hiện tại của chủ, guard giữ qua composite kho dev); kho dev
-//!   tự thân chỉ bind `device_id` với bản ghi phiên của nó, chưa
-//!   đối chiếu device registry — năm thao tác lời mời còn lại
-//!   máy `Revoked`/secondary phiên còn sống vẫn qua (residual
-//!   dưới).
+//!   actor/approver/chủ thể, máy `Revoked` bị chối) và cả sáu
+//!   thao tác lời mời (năm thao tác ngoài `complete_join` probe
+//!   bundle đòi máy presenter `Active` primary/secondary,
+//!   `complete_join` đòi `TrustedPrimary` hiện tại của chủ,
+//!   guard giữ qua lần gọi kho dev); kho dev tự thân chỉ bind
+//!   `device_id` với bản ghi phiên của nó, chưa đối chiếu
+//!   device registry — máy `Revoked` phiên còn sống bị probe
+//!   endpoint chặn ở cả sáu thao tác (residual ack-loss/
+//!   bundle hỏng/quota/timing ở doc
+//!   [`crate::invite_endpoint`]).
 //!   `session_id` được đối chiếu với sổ phiên fake **ở sáu thao tác sổ thiết
 //!   bị, chín thao tác đơn pub + một composite chuyển két**
 //!   ([`crate::vault_transfer_endpoint`]) **và các thao tác kho dev scope-bound
@@ -63,19 +66,25 @@
 //!   két/kho dev và chủ space trong khẳng định sở hữu. Riêng lời mời,
 //!   bề mặt ngoài crate chỉ còn endpoint fake hẹp sáu thao tác
 //!   ([`crate::invite_endpoint`]: `generation`/`issue_invite` phía
-//!   chủ, cổng tươi → bundle chủ bằng scope → một lần gọi kho, lỗi
-//!   gộp `invite.invalid`; `consume_invite` phía người nhận bind
+//!   chủ, cổng tươi → bundle chủ bằng scope → (chỉ issue:
+//!   admission rate-limit) → probe presenter `Active` → một
+//!   lần gọi kho trong lúc giữ guard probe, lỗi gộp
+//!   `invite.invalid`; `consume_invite` phía người nhận bind
 //!   exact invite qua assertion server-resolved, cổng tươi →
-//!   recipient bằng scope → một lần gọi kho bound, chỉ
-//!   `JoinLimitReached` của domain được phân biệt; `cancel_invite`
-//!   phía chủ bind exact invite qua assertion server-resolved,
-//!   cổng tươi → chủ bằng scope → một lần gọi kho bound, lỗi gộp
+//!   recipient bằng scope → probe máy người nhận `Active`
+//!   (không kiểm máy chủ) → một lần gọi kho bound, chỉ
+//!   `JoinLimitReached` của domain được phân biệt, probe chối
+//!   `Invalid`; `cancel_invite` phía chủ bind exact invite
+//!   qua assertion server-resolved, cổng tươi → chủ bằng
+//!   scope → probe presenter `Active` fail-closed kể cả
+//!   bundle hỏng → một lần gọi kho bound, lỗi gộp
 //!   `invite.invalid`, kết cục domain chỉ lộ sau kiểm chủ;
 //!   `reject_join` phía chủ từ chối lần thử đang chờ bind exact
 //!   invite/người nhận/attempt qua assertion server-resolved,
-//!   cổng tươi → chủ bằng scope → một lần gọi kho bound, kết
-//!   cục hard-code `Rejected` bởi chủ trong kho, lỗi gộp
-//!   `invite.invalid`; `complete_join` phía chủ hoàn tất tham
+//!   cổng tươi → chủ bằng scope → probe presenter `Active`
+//!   fail-closed → một lần gọi kho bound, kết cục hard-code
+//!   `Rejected` bởi chủ trong kho, lỗi gộp `invite.invalid`;
+//!   `complete_join` phía chủ hoàn tất tham
 //!   gia composite bind exact space/invite/ứng viên/attempt qua
 //!   assertion server-resolved kèm khẳng định cấp khóa tươi,
 //!   cổng tươi → chủ/claim bằng scope → probe bundle primary
@@ -204,9 +213,14 @@
 //!   xạ **mọi** nguyên nhân (kể cả `StoreError` có `public_code`;
 //!   có mã công khai không phải giấy phép trả thẳng) thành một
 //!   `invite.invalid` duy nhất và chặn bundle chủ lệch scope trước
-//!   kho; `consume_invite` chặn recipient lệch scope trước kho,
+//!   kho; cả năm thao tác ngoài `complete_join` probe bundle
+//!   đòi presenter scope là máy `Active` (primary/secondary;
+//!   `Revoked`/unknown/bundle vắng-corrupt-grandfather generic,
+//!   kho dev không chạm, riêng quota issue đã đốt);
+//!   `consume_invite` chặn recipient lệch scope trước kho,
 //!   bind exact-id và ánh xạ mọi nguyên nhân thành
-//!   `invite.invalid` trừ `JoinLimitReached` của domain;
+//!   `invite.invalid` trừ `JoinLimitReached` của domain
+//!   (probe chối không bao giờ mã trần);
 //!   `cancel_invite` chặn chủ lệch scope trước kho, bind
 //!   exact-id, ánh xạ mọi nguyên nhân thành `invite.invalid`
 //!   và assertion mint sai không hủy được lời mời người khác
@@ -230,10 +244,12 @@
 //!   `generation` (kho không đối chiếu chủ ô khi đọc fence) /
 //!   tiêu hao được lời mời đó — chỉ kỷ luật mint trong crate
 //!   chặn (ngoài crate constructor `pub(crate)` chặn trực
-//!   tiếp), máy `Revoked`/secondary chưa đối chiếu ở năm thao
-//!   tác lời mời còn lại (riêng `complete_join` đã probe
-//!   primary; exact-retry hoàn tất bị chặn khi thiết bị đổi
-//!   trạng thái sau join, residual mất ack ở doc
+//!   tiếp), cả sáu thao tác lời mời đã probe thiết bị
+//!   presenter scope (năm thao tác đòi máy `Active`,
+//!   `complete_join` đòi primary; exact-retry mọi thao tác bị
+//!   chặn khi presenter không còn đạt probe, residual mất ack,
+//!   cancel/reject bundle hỏng fail-closed, presenter
+//!   `Revoked` đốt quota issue ở doc
 //!   [`crate::invite_endpoint`]) và timing quét phiên
 //!   inherited vẫn còn. Chưa mã/link thật + hash + rate-limit
 //!   thật (không bịa) nên **BLOCK HTTP** sáu thao tác này tới khi

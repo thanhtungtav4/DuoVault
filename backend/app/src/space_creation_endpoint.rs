@@ -546,7 +546,9 @@ mod tests {
     use super::*;
     use crate::auth_scope::AuthSessionId;
     use crate::device_registry_bundle::{
-        DeviceRegistryBundleStore, DeviceRegistryBundleStoreLimits,
+        DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleStore,
+        DeviceRegistryBundleStoreLimits, DeviceRegistryHeadRow, DeviceStatusRow, LastOperationRow,
+        PendingSlotRow,
     };
     use crate::in_memory_dev_store::{DevStoreLimits, StoreError, fake_space_config_for_test};
     use crate::invite_endpoint::{InviteEndpoint, ServerResolvedInviteSpace};
@@ -647,10 +649,9 @@ mod tests {
     }
 
     /// Kho dev + bundle thiết bị dùng chung một sổ phiên duy
-    /// nhất cho hai test chạm endpoint lời mời (bundle chỉ
-    /// `complete_join` dùng; hai test này chỉ
-    /// generation/issue nên bundle rỗng không bị chạm, nhưng
-    /// wiring vẫn đúng một sổ).
+    /// nhất cho hai test chạm endpoint lời mời (generation/
+    /// issue probe presenter `Active` phía bundle nên fixture
+    /// seed bundle genesis cho chủ, wiring đúng một sổ).
     fn stores() -> (InMemoryDevStore, DeviceRegistryBundleStore) {
         let sessions = SessionLedger::new(16).unwrap();
         let bundle_store = DeviceRegistryBundleStore::new(
@@ -666,6 +667,32 @@ mod tests {
         .unwrap();
         let store = InMemoryDevStore::new(DevStoreLimits::new(32, 32, 32).unwrap(), sessions);
         (store, bundle_store)
+    }
+
+    /// Seed bundle genesis một máy `Active` cho chủ fixture:
+    /// probe presenter của endpoint lời mời qua.
+    fn seed_owner_bundle(bundle_store: &DeviceRegistryBundleStore, f: &Fx) {
+        bundle_store
+            .seed_bundle_for_test(DeviceRegistryBundle {
+                head: DeviceRegistryHeadRow {
+                    account_id: f.owner,
+                    primary_device_id: f.device,
+                    generation: 1,
+                    created_at: at(-1_000),
+                    last_event_at: at(-1_000),
+                    last_operation: LastOperationRow::empty(),
+                    pending_slot: PendingSlotRow::empty(),
+                },
+                entries: vec![DeviceEntryRow {
+                    account_id: f.owner,
+                    device_id: f.device,
+                    status: DeviceStatusRow::Active,
+                    enrolled_at: at(-1_000),
+                    revoked_at: None,
+                }],
+                refs: Vec::new(),
+            })
+            .unwrap();
     }
 
     fn scope(f: &Fx) -> AuthenticatedScope {
@@ -789,6 +816,7 @@ mod tests {
     fn create_success_bundle_usable_and_second_hits_owned_limit() {
         let (store, bundle_store) = stores();
         let f = fx();
+        seed_owner_bundle(&bundle_store, &f);
         ensure_presenter(&store, &f);
         let limiter = space_limiter();
         let ep = endpoint(&store, &limiter);
@@ -1207,6 +1235,7 @@ mod tests {
     fn exact_retry_returns_current_fence_after_mutation() {
         let (store, bundle_store) = stores();
         let f = fx();
+        seed_owner_bundle(&bundle_store, &f);
         ensure_presenter(&store, &f);
         let limiter = space_limiter();
         let ep = endpoint(&store, &limiter);
