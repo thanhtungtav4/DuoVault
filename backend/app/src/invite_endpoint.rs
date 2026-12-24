@@ -8805,6 +8805,124 @@ mod tests {
     }
 
     #[test]
+    fn complete_join_holds_primary_probe_guard_through_bound() {
+        // Pin guard probe giữ qua `complete_join_bound`: thread
+        // chính giữ khóa sổ phiên, `complete_join` ở thread khác
+        // qua probe primary rồi chặn trong bound khi kiểm phiên
+        // presenter (thứ tự bundles -> dev inner -> sessions).
+        // Probe primary ở thread thứ ba (thao tác bundle không
+        // cần sổ phiên) không xong tới khi nhả sổ phiên; mutation
+        // nhả guard probe trước bound làm probe thread xong ngay
+        // trong lúc `complete_join` còn chặn ở sổ phiên -> đỏ.
+        // Đồng bộ không đoán bằng sleep: lặp spawn probe tới khi
+        // một probe chặn — lúc đó chỉ `complete_join` có thể đang
+        // giữ bundles (probe trước đã join, thread chính không
+        // giữ bundles) và nó không thể đã xong vì sổ phiên còn
+        // giữ; deadline chỉ là hàng rào fail-safe.
+        let (store, bundle_store, sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+
+        let store = std::sync::Arc::new(store);
+        let bundle_store = std::sync::Arc::new(bundle_store);
+        let limiter = std::sync::Arc::new(limiter);
+        let intent = join_intent(0xA4);
+        let snapshot = owner_snapshot(&f, f.space, None, 1, 1);
+        let owner = Fx {
+            owner: f.owner,
+            device: f.device,
+            session: f.session,
+            space: f.space,
+        };
+        let candidate = r.owner;
+
+        let sessions_guard = sessions.lock().unwrap();
+        let (join_tx, join_rx) = std::sync::mpsc::channel();
+        let join_store = std::sync::Arc::clone(&store);
+        let join_bundle_store = std::sync::Arc::clone(&bundle_store);
+        let join_limiter = std::sync::Arc::clone(&limiter);
+        let join_thread = std::thread::spawn(move || {
+            let endpoint =
+                InviteEndpoint::new(&join_store, &join_bundle_store, &join_limiter, MAX_AGE);
+            let result = try_complete(
+                &endpoint,
+                &owner,
+                owner.space,
+                invite_id,
+                candidate,
+                attempt,
+                intent,
+                snapshot,
+                300,
+            );
+            join_tx
+                .send(result.map(|outcome| (outcome.generation(), outcome.outcome())))
+                .unwrap();
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (probe_thread, probe_rx) = loop {
+            let (probe_tx, probe_rx) = std::sync::mpsc::channel();
+            let probe_store = std::sync::Arc::clone(&bundle_store);
+            let (account, device) = (f.owner, f.device);
+            let probe_thread = std::thread::spawn(move || {
+                let result = probe_store.probe_owner_primary_device(account, device, at(300));
+                probe_tx.send(result.is_ok()).unwrap();
+            });
+            match probe_rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(true) => {
+                    probe_thread.join().unwrap();
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "probe bundle không chặn: guard complete_join không giữ qua bound"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Ok(false) => panic!("probe primary lỗi trong lúc chờ guard"),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    break (probe_thread, probe_rx);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("probe thread chết trong lúc chờ guard")
+                }
+            }
+        };
+
+        // `complete_join` đang chặn trong bound (sổ phiên còn
+        // giữ) mà probe bundle vẫn không xong: guard còn giữ.
+        assert!(
+            probe_rx
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "thao tác bundle xong trong lúc complete_join còn chặn trong bound"
+        );
+        assert!(
+            join_rx.try_recv().is_err(),
+            "complete_join xong trong lúc sổ phiên còn giữ"
+        );
+        drop(sessions_guard);
+        assert_eq!(
+            join_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap(),
+            (3, CompleteJoinOutcome::Joined)
+        );
+        assert!(
+            probe_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            "probe primary lỗi sau khi nhả sổ phiên"
+        );
+        join_thread.join().unwrap();
+        probe_thread.join().unwrap();
+    }
+
+    #[test]
     fn reject_join_secondary_presenter_still_passes_without_bundle_primary() {
         // Năm op còn lại không chạm bundle: presenter không
         // phải primary trong sổ thiết bị (primary máy khác)
@@ -8827,5 +8945,32 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.generation(), 3);
         assert_eq!(outcome.outcome(), RejectJoinOutcome::Recorded);
+    }
+
+    #[test]
+    fn cancel_invite_secondary_presenter_still_passes_without_bundle_primary() {
+        // Pin residual như reject_join: cancel_invite không chạm
+        // bundle — presenter không phải primary trong sổ thiết
+        // bị (primary máy khác) mà phiên dev sống vẫn hủy được;
+        // chỉ complete_join đối chiếu primary/Revoked.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        genesis_bundle(&bundle_store, f.owner, DeviceId::new());
+        ensure_presenter(&store, f.owner, f.device, f.session);
+        insert_slot(&store, &f, f.space);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        let outcome = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(f.space, issued.invite_id(), f.owner),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(outcome.generation(), 2);
+        assert_eq!(outcome.outcome(), CancelOutcome::Cancelled);
     }
 }
