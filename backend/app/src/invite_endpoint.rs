@@ -3841,4 +3841,149 @@ mod tests {
             .unwrap();
         assert_eq!(issued.generation(), 2);
     }
+
+    #[test]
+    fn same_owner_two_spaces_share_account_quota() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let other_space = SpaceId::new();
+        insert_slot(&store, &f, other_space);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+
+        // Cùng một chủ, hai space: quota trục account-chủ dùng
+        // chung, không phải 10/space — xoay space không lách
+        // trần. 6 lần ở space đầu + 4 lần ở space thứ hai.
+        for i in 0..6 {
+            let issued = endpoint
+                .issue_invite(&scope_at(&f, 100), bundle(&f), i, at(100))
+                .unwrap();
+            assert_eq!(issued.generation(), i + 1);
+        }
+        for i in 0..4 {
+            let issued = endpoint
+                .issue_invite(
+                    &scope_at(&f, 100),
+                    bundle_for(
+                        other_space,
+                        f.owner,
+                        invitable(),
+                        InviteDeadlineMode::FromJoin,
+                    ),
+                    i,
+                    at(100),
+                )
+                .unwrap();
+            assert_eq!(issued.generation(), i + 1);
+        }
+
+        // 6 + 4 = 10 chạm trần account-chủ: lần 11 ở cả hai
+        // space đều generic duy nhất, fence hai ô giữ nguyên.
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 100), bundle(&f), 6, at(100))
+                .unwrap_err(),
+        );
+        assert_generic(
+            endpoint
+                .issue_invite(
+                    &scope_at(&f, 100),
+                    bundle_for(
+                        other_space,
+                        f.owner,
+                        invitable(),
+                        InviteDeadlineMode::FromJoin,
+                    ),
+                    4,
+                    at(100),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 100), bundle(&f), at(100))
+                .unwrap(),
+            6
+        );
+        assert_eq!(
+            endpoint
+                .generation(
+                    &scope_at(&f, 100),
+                    bundle_for(
+                        other_space,
+                        f.owner,
+                        invitable(),
+                        InviteDeadlineMode::FromJoin,
+                    ),
+                    at(100),
+                )
+                .unwrap(),
+            4
+        );
+    }
+
+    #[test]
+    fn poisoned_issue_limiter_generic_fence_intact_generation_cancel_still_work() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = std::sync::Arc::new(limiter());
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 100), bundle(&f), 0, at(100))
+            .unwrap();
+        assert_eq!(issued.generation(), 1);
+
+        // Poison mutex limiter (thread panic khi giữ khóa).
+        let poisoner = std::sync::Arc::clone(&limiter);
+        assert!(
+            std::thread::spawn(move || poisoner.poison_mutex_for_test())
+                .join()
+                .is_err()
+        );
+
+        // Phát hành qua endpoint khi limiter poison: generic
+        // duy nhất fail-closed, không chạm store.
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 100), bundle(&f), 1, at(100))
+                .unwrap_err(),
+        );
+
+        // generation không gác: fence nguyên sau lần chối trên.
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 100), bundle(&f), at(100))
+                .unwrap(),
+            1
+        );
+
+        // cancel fail-safe không gác: hủy thật dù limiter
+        // poison, fence tăng đúng một.
+        let cancelled = endpoint
+            .cancel_invite(
+                &scope_at(&f, 100),
+                cancel_assertion(f.space, issued.invite_id(), f.owner),
+                at(100),
+            )
+            .unwrap();
+        assert_eq!(cancelled.generation(), 2);
+        assert_eq!(cancelled.outcome(), CancelOutcome::Cancelled);
+
+        // Poison vĩnh viễn, hủy không hồi limiter: phát hành
+        // lại vẫn generic, fence sau hủy giữ nguyên.
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 100), bundle(&f), 2, at(100))
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 100), bundle(&f), at(100))
+                .unwrap(),
+            2
+        );
+    }
 }

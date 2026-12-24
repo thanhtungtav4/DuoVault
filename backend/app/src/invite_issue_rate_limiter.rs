@@ -377,6 +377,19 @@ impl InviteIssueRateLimiter {
 }
 
 #[cfg(test)]
+impl InviteIssueRateLimiter {
+    /// Chỉ cho test: panic khi đang giữ mutex để poison
+    /// limiter, cho test endpoint pin poison qua `issue_invite`
+    /// generic + fence nguyên + `generation`/`cancel_invite`
+    /// không gác vẫn chạy. `pub(crate)` trong `cfg(test)`:
+    /// không vào binary/release, không phải bề mặt ngoài crate.
+    pub(crate) fn poison_mutex_for_test(&self) {
+        let _guard = self.inner.lock().unwrap();
+        panic!("poison invite issue limiter for test");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
