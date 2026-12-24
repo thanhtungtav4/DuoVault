@@ -155,7 +155,9 @@
 //!   [`INVITE_CONSUME_WINDOW_SECS`] (CTO-AUTH-01 bổ sung
 //!   24/12/2026: hai trục thiết bị/IP gác trình mã/link mời
 //!   tại resolver tương lai trước lookup/hash-compare/mint
-//!   assertion, tiêu thụ ở limiter tầng app chưa nối dây;
+//!   assertion, tiêu thụ ở limiter tầng app đã nối
+//!   composite trình mã/link fake, chưa resolver thật/
+//!   router/HTTP;
 //!   domain không sở hữu cơ chế, không trục
 //!   recipient/space/invite/code-hash/owner/email/session/
 //!   toàn cục, không gác `consume_invite` ở endpoint),

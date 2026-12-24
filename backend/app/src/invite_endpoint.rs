@@ -53,7 +53,9 @@
 //! quyết định của chủ cấm gác quota phát hành/đọc;
 //! component pre-resolver
 //! [`crate::invite_consume_rate_limiter`] hai trục thiết
-//! bị/IP đã xây nhưng **chưa nối dây**) — không gác chung sáu thao
+//! bị/IP đã nối composite fake
+//! [`crate::invite_presentation_endpoint`] trước seam
+//! resolve, chưa resolver thật) — không gác chung sáu thao
 //! tác, không trục space/invite/recipient/email/device/IP/
 //! session/toàn cục. Method slot space của kho dev
 //! (`invite_slot_generation`, `issue_invite`,
@@ -79,7 +81,8 @@
 //! biên tối đa 20, không trần ngày), trần đọc fence chặn
 //! polling fence của một chủ (60/giờ cửa sổ trượt, burst
 //! biên tối đa 120, không trần ngày) và component trình
-//! mã/link chưa nối dây nên chưa chặn gì, còn đoán mã tiêu
+//! mã/link mới nối composite fake chưa resolver thật nên
+//! chưa chặn đoán mã ngoài fake, còn đoán mã tiêu
 //! hao/hủy/từ chối/hoàn tất spam chưa có hàng rào tần suất
 //! đang chạy, contention guard bundles chưa đóng và
 //! residual rate-limit chung **chưa đóng** (component đọc
@@ -668,9 +671,11 @@
 //!   mã/link mời bằng hash so sánh **constant-time** +
 //!   admission [`crate::invite_consume_rate_limiter`] đúng
 //!   một lần **trước lookup**/hash-compare/mint assertion
-//!   (component đã xây chưa nối dây; hợp đồng nối dây +
-//!   outcome-blind + mã ngắn entropy thấp chốt lại trước nối
-//!   dây ở doc component), và
+//!   (component đã nối composite fake
+//!   [`crate::invite_presentation_endpoint`] trước seam
+//!   resolve; hợp đồng nối dây thật + outcome-blind + mã
+//!   ngắn entropy thấp chốt lại trước nối dây thật ở doc
+//!   component/composite), và
 //!   eligibility/context phải được đọc + tiêu hao trong
 //!   **cùng một giao dịch thật** với consume; ở fake này
 //!   eligibility/context là ảnh chụp (snapshot) trong
@@ -750,8 +755,10 @@
 //!   mọi hình thức quota; cạn quota đọc chặn phát hành mới
 //!   cần fence tới hết cửa sổ, phát hành bằng fence đã biết
 //!   vẫn qua); đoán mã/link ở resolver tương lai (component
-//!   trình mã/link đã xây chưa nối dây nên chưa gác gì đang
-//!   chạy) và spam `consume_invite`/`cancel_invite`/
+//!   trình mã/link đã nối composite fake trước seam
+//!   resolve nhưng gọi thẳng `consume_invite` trong crate
+//!   bypass admission — residual kỷ luật call-site, chưa
+//!   resolver thật) và spam `cancel_invite`/
 //!   `reject_join`/`complete_join` chưa gác tần suất ở
 //!   endpoint (probe derivation đầy đủ mỗi lần gọi là chi phí
 //!   khuếch đại khi spam bốn thao tác không gác này),

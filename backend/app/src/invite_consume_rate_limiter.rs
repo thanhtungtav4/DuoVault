@@ -1,12 +1,17 @@
 //! Rate-limit trình mã/link mời fake, tiền-resolver,
-//! **chưa nối dây**: component độc lập cho resolver lời mời
-//! tương lai gọi đúng một lần khi trình mã/link, trước mọi
-//! lookup/hash-compare/mint assertion. **Không gác
+//! **đã nối composite fake**
+//! [`crate::invite_presentation_endpoint`]: composite gọi
+//! đúng một lần khi trình mã/link, sau cổng scope tươi,
+//! trước seam resolve và `consume_invite` bind exact.
+//! Resolver thật tương lai vẫn phải gọi đúng một lần trước
+//! mọi lookup/hash-compare/mint assertion bên trong bước
+//! sau admission (closure seam fake không chứng minh caller
+//! không resolve eager — residual doc composite). **Không gác
 //! `consume_invite` ở endpoint** (endpoint nhận assertion đã
 //! bind exact invite; gác theo người nhận tại đó không chặn
 //! đoán mã/link mà chỉ khóa exact-retry hợp lệ — doc
 //! [`crate::invite_issue_rate_limiter`]). Chưa nối
-//! resolver/endpoint/router/`main`/HTTP/DTO; chưa có
+//! resolver thật/router/`main`/HTTP/DTO; chưa có
 //! mã/link/hash/resolver thật; domain không gọi component
 //! này. Dữ liệu giả/in-memory một tiến trình, không phải
 //! bằng chứng G1/production/AC nào, không tick gate/nâng
@@ -394,9 +399,11 @@ struct Inner {
 }
 
 /// Rate-limiter trình mã/link mời fake hai trục, một `Mutex`
-/// nguyên tử (hợp đồng ở doc module). Chưa nối dây vào
-/// resolver/endpoint/router/`main`/HTTP nào; không gác
-/// `consume_invite` ở endpoint.
+/// nguyên tử (hợp đồng ở doc module). Đã nối composite fake
+/// [`crate::invite_presentation_endpoint`]; vẫn chưa
+/// resolver thật/router/`main`/HTTP và không gác trực tiếp
+/// `consume_invite` ở endpoint (direct trong crate bypass
+/// composite — residual doc composite).
 pub struct InviteConsumeRateLimiter {
     limits: InviteConsumeRateLimiterLimits,
     inner: Mutex<Inner>,
