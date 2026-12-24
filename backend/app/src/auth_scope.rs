@@ -21,9 +21,9 @@
 //!   registry (máy `Revoked` ở sổ thiết bị không tự chặn kho dev).
 //!   `session_id` được đối chiếu với sổ phiên fake **ở sáu thao tác
 //!   sổ thiết bị, chín thao tác đơn pub + một composite chuyển két**
-//!   ([`crate::vault_transfer_endpoint`]) **và bảy thao tác kho dev**
-//!   (sổ/generation/tra cứu/ghi, tạo ô/đọc fence/phát hành/tiêu hao
-//!   lời mời; genesis kho dev là bootstrap miễn kiểm, seed sổ phiên
+//!   ([`crate::vault_transfer_endpoint`]) **và tám thao tác kho dev**
+//!   (sổ/generation/tra cứu/ghi, tạo ô/đọc fence/phát hành/tiêu hao/
+//!   hủy lời mời; genesis kho dev là bootstrap miễn kiểm, seed sổ phiên
 //!   rỗng) theo bộ ba tài khoản/`session_id`/thiết bị, cửa sổ hiệu
 //!   lực theo bản ghi, thu hồi từng phiên. Bundle thiết bị và kho
 //!   dev dùng chung **một sổ phiên duy nhất**
@@ -33,13 +33,17 @@
 //!   tài khoản của scope (slot sổ, actor phát hành, người nhận tiêu
 //!   hao), trình diện thiết bị/phiên ở endpoint sổ thiết bị/chuyển
 //!   két/kho dev và chủ space trong khẳng định sở hữu. Riêng lời mời,
-//!   bề mặt ngoài crate chỉ còn endpoint fake hẹp ba thao tác
+//!   bề mặt ngoài crate chỉ còn endpoint fake hẹp bốn thao tác
 //!   ([`crate::invite_endpoint`]: `generation`/`issue_invite` phía
 //!   chủ, cổng tươi → bundle chủ bằng scope → một lần gọi kho, lỗi
 //!   gộp `invite.invalid`; `consume_invite` phía người nhận bind
 //!   exact invite qua assertion server-resolved, cổng tươi →
 //!   recipient bằng scope → một lần gọi kho bound, chỉ
-//!   `JoinLimitReached` của domain được phân biệt); bốn method ô
+//!   `JoinLimitReached` của domain được phân biệt; `cancel_invite`
+//!   phía chủ bind exact invite qua assertion server-resolved,
+//!   cổng tươi → chủ bằng scope → một lần gọi kho bound, lỗi gộp
+//!   `invite.invalid`, kết cục domain chỉ lộ sau kiểm chủ); năm
+//!   method ô
 //!   lời mời production của kho dev là `pub(crate)`, wrapper
 //!   consume CAS chỉ `cfg(test)`, insert chưa có endpoint.
 //! - [`AuthSessionId`] là định danh bản ghi phiên đăng nhập phía server,
@@ -63,7 +67,7 @@
 //!   trần tới `expires_at` + retention theo `revoked_at` hoãn
 //!   tường minh); đối chiếu
 //!   `session_id`/`device_id` trong cùng transaction thật (fake đã
-//!   có ở sáu thao tác sổ thiết bị + chín thao tác đơn pub + một composite chuyển két + bảy
+//!   có ở sáu thao tác sổ thiết bị + chín thao tác đơn pub + một composite chuyển két + tám
 //!   thao tác kho dev, trên một sổ phiên duy nhất dùng chung).
 //!   Genesis bootstrap miễn kiểm phiên chỉ expose qua facade
 //!   fake [`crate::account_creation_endpoint`] (lỗi generic,
@@ -74,7 +78,7 @@
 //!   **trước lần gọi kho đầu tiên** của request, với trần tuổi do chính
 //!   sách endpoint truyền vào (module này không đặt hằng chính sách
 //!   nào; endpoint lời mời fake đã làm đúng thứ tự này trước cổng
-//!   bundle chủ/recipient và lần gọi kho duy nhất). Ngoại lệ duy nhất: logout
+//!   bundle chủ/assertion hủy chủ/recipient và lần gọi kho duy nhất). Ngoại lệ duy nhất: logout
 //!   presenter fake không freshness
 //!   (chỉ hủy chính phiên presenter, scope stale vẫn giết được).
 //! - Tiêu hao fake đã bind exact invite: endpoint
@@ -88,7 +92,7 @@
 //!   server (constructor `pub`, crate phụ thuộc cũng mint
 //!   được), `InviteId` không phải secret (cấm trả/log như mã
 //!   mời). **BLOCK HTTP/router/DTO/token thật/hash mã
-//!   mời/rate-limit/record outcome/cancel/replace/insert
+//!   mời/rate-limit/record outcome/replace/insert
 //!   endpoint** vẫn nguyên: **không expose tiêu hao theo
 //!   `space_id` trần**, nếu không bất kỳ presenter có phiên sống
 //!   nào cũng dò/tiêu hao được ô của space người khác. Resolver
@@ -104,8 +108,8 @@
 //!   (chạm trần kèm hết hạn/context đầy/chủ tự join/phiên
 //!   chết/recipient lệch vẫn `invite.invalid`), không trả thẳng
 //!   `StoreError::public_code` ra API; endpoint phát hành/đọc
-//!   fence vẫn chỉ một `invite.invalid` generic.
-//! - Dò (probing) qua phát hành/tiêu hao và đọc fence theo `SpaceId`:
+//!   fence/hủy vẫn chỉ một `invite.invalid` generic.
+//! - Dò (probing) qua phát hành/tiêu hao/hủy và đọc fence theo `SpaceId`:
 //!   oracle đã **thu hẹp** xuống presenter có phiên sống (phiên
 //!   chết/chưa có slot sổ là `ScopeSessionMismatch` gộp, kiểm trước
 //!   tồn tại/CAS/domain) nhưng **chưa hết**: câu gộp đó chỉ đúng
@@ -125,14 +129,18 @@
 //!   `invite.invalid` duy nhất và chặn bundle chủ lệch scope trước
 //!   kho; `consume_invite` chặn recipient lệch scope trước kho,
 //!   bind exact-id và ánh xạ mọi nguyên nhân thành
-//!   `invite.invalid` trừ `JoinLimitReached` của domain. Nhưng
+//!   `invite.invalid` trừ `JoinLimitReached` của domain;
+//!   `cancel_invite` chặn chủ lệch scope trước kho, bind
+//!   exact-id, ánh xạ mọi nguyên nhân thành `invite.invalid`
+//!   và assertion mint sai không hủy được lời mời người khác
+//!   (domain từ chối không phải chủ ô). Nhưng
 //!   bundle/assertion mint sai (khai chủ/người nhận là scope,
 //!   `space_id`/exact-id của người khác) vẫn đọc được fence qua
 //!   `generation` (kho không đối chiếu chủ ô khi đọc fence) /
 //!   tiêu hao được lời mời đó — chỉ kỷ luật mint phía server
 //!   chặn, máy `Revoked` chưa đối chiếu và timing quét phiên
 //!   inherited vẫn còn. Chưa mã/link thật + hash + rate-limit
-//!   thật (không bịa) nên **BLOCK HTTP** ba thao tác này tới khi
+//!   thật (không bịa) nên **BLOCK HTTP** bốn thao tác này tới khi
 //!   xác thực thật + hash + rate-limit đứng trước.
 //! - `SpaceJoinContext` (trạng thái space, số người tham gia), mốc
 //!   `now` và mọi policy (chính sách sổ, trần tươi của scope, deadline

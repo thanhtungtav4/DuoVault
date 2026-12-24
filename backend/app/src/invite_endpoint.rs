@@ -1,33 +1,41 @@
-//! Endpoint lời mời fake, hẹp đúng ba thao tác:
+//! Endpoint lời mời fake, hẹp đúng bốn thao tác:
 //! [`InviteEndpoint::generation`] (đọc fence CAS của ô, phía
 //! chủ), [`InviteEndpoint::issue_invite`] (phát hành lời mời
 //! mới, lời mời cũ còn hiệu lực tự bị thay theo ngữ nghĩa
-//! `issue_new` của domain, phía chủ) và
+//! `issue_new` của domain, phía chủ),
 //! [`InviteEndpoint::consume_invite`] (tiêu hao **bind exact**
 //! một `invite_id` cho đúng một tài khoản người nhận, phía
-//! người nhận). Dữ liệu giả/in-memory qua
+//! người nhận) và [`InviteEndpoint::cancel_invite`] (hủy
+//! **bind exact** một `invite_id`, phía chủ). Dữ liệu giả/in-memory qua
 //! [`InMemoryDevStore`], chưa nối binary/router/`main`, không
 //! phải bằng chứng G1/production/AC nào, không tick gate/nâng
 //! AC/khóa crypto.
 //!
 //! # BLOCK tường minh (không thuộc phần này)
 //!
-//! Không `replace`, không hủy (cancel), không ghi kết cục tham
-//! gia (record outcome), không tạo ô lời mời (insert) ở
-//! endpoint; không HTTP/router/DTO, không mã/link mời thật,
-//! không băm (hash) mã mời, không rate-limit. Method ô lời mời
-//! của kho dev (`insert_invite_slot`, `invite_slot_generation`,
-//! `issue_invite`, `consume_invite_bound`) đều `pub(crate)`,
-//! riêng wrapper CAS `consume_invite` của kho chỉ còn
-//! `cfg(test)` cho test cũ trong crate: ngoài crate chỉ còn ba
-//! thao tác endpoint này, insert vẫn là đường nội bộ chưa có
-//! endpoint, và đường consume production duy nhất của kho là
-//! bound exact invite qua endpoint này. **BLOCK expose HTTP**
-//! ba thao tác này khi chưa có xác thực thật, DTO, mã/link mời
-//! thật kèm hash + rate-limit thật đứng trước: phần fake này
-//! **không bịa rate-limit** nào, nên dò fence/phát hành spam
+//! Không `replace` (phát hành qua `issue_invite` đã tự
+//! supersede lời mời cũ còn hiệu lực — đó là replace đúng
+//! nghĩa sản phẩm; endpoint nhận `Invite` dựng sẵn của domain
+//! `replace` là biến thể yếu bị BLOCK, không có đường mint
+//! song song), không ghi kết cục tham gia (record outcome),
+//! không tạo ô lời mời (insert) ở endpoint; không
+//! HTTP/router/DTO, không mã/link mời thật, không băm (hash)
+//! mã mời, không rate-limit. Method ô lời mời của kho dev
+//! (`insert_invite_slot`, `invite_slot_generation`,
+//! `issue_invite`, `consume_invite_bound`,
+//! `cancel_invite_bound`) đều `pub(crate)`, riêng wrapper CAS
+//! `consume_invite` của kho chỉ còn `cfg(test)` cho test cũ
+//! trong crate: ngoài crate chỉ còn bốn thao tác endpoint này,
+//! insert vẫn là đường nội bộ chưa có endpoint, và đường
+//! consume/cancel production duy nhất của kho là bound exact
+//! invite qua endpoint này (không cancel-current trần: hủy
+//! không bind exact có thể giết lời mời mới vừa phát hành
+//! thay lời mời định hủy). **BLOCK expose HTTP** bốn thao tác
+//! này khi chưa có xác thực thật, DTO, mã/link mời thật kèm
+//! hash + rate-limit thật đứng trước: phần fake này **không
+//! bịa rate-limit** nào, nên dò fence/phát hành spam
 //! (supersede liên tục làm chết lời mời đang hiệu lực)/dò tiêu
-//! hao chưa có hàng rào tần suất.
+//! hao/hủy spam chưa có hàng rào tần suất.
 //!
 //! # Hợp đồng
 //!
@@ -39,7 +47,9 @@
 //!   space/chủ/ngữ cảnh/deadline phía chủ suy từ
 //!   [`ServerResolvedInviteSpace`], space/lời mời
 //!   exact/người nhận/attempt/eligibility/context phía tiêu
-//!   hao suy từ [`ServerResolvedInviteConsumeAssertion`].
+//!   hao suy từ [`ServerResolvedInviteConsumeAssertion`],
+//!   space/lời mời exact/chủ phía hủy suy từ
+//!   [`ServerResolvedInviteCancelAssertion`].
 //! - [`ServerResolvedInviteSpace`] là bundle server-resolved:
 //!   trường private, `Debug` che, không
 //!   `Clone`/`Copy`/`Default`/`Serialize`, constructor
@@ -66,6 +76,23 @@
 //!   secret**: cấm trả/log nó ra client như mã mời. Assertion
 //!   bind tài khoản người nhận, **không bind session/device**
 //!   (phiên presenter vẫn do kho kiểm theo bộ ba của scope).
+//! - [`ServerResolvedInviteCancelAssertion`] là assertion
+//!   server-resolved bind exact invite phía chủ: trường
+//!   private, `Debug` che, không
+//!   `Clone`/`Copy`/`Default`/`Serialize`, không getter,
+//!   constructor server-named duy nhất
+//!   [`ServerResolvedInviteCancelAssertion::from_server_resolved_invite_cancel`]
+//!   chứa `space_id` + `invite_id` exact + tài khoản chủ, tiêu
+//!   hao theo giá trị trên **mọi** đường kể cả scope stale/chủ
+//!   lệch/store từ chối (thử lại phải resolve assertion tươi).
+//!   Không tái dùng bundle phía chủ (context/deadline vô nghĩa
+//!   cho hủy: hủy phải chạy được khi space đầy/không còn mời
+//!   được, domain hủy không xét context) và không tái dùng
+//!   assertion tiêu hao (người nhận/attempt/eligibility vô
+//!   nghĩa). Assertion bind tài khoản chủ, **không bind
+//!   session/device** (phiên presenter vẫn do kho kiểm theo bộ
+//!   ba của scope); `InviteId` là định danh nội bộ **không
+//!   phải secret**.
 //! - Một `server_now` duy nhất cho mỗi thao tác, chỉ từ đồng hồ
 //!   server, không bao giờ từ máy khách (fake không dựng clock
 //!   trait: kỷ luật call-site). Phát hành truyền
@@ -79,10 +106,10 @@
 //!   NTP là residual vận hành phía server.
 //! - Thứ tự cổng cố định mọi thao tác: (1)
 //!   `scope.require_fresh(server_now, max_scope_age_secs)`
-//!   **trước** mọi lần gọi store; (2) chủ trong bundle (phía
-//!   chủ) / người nhận trong assertion (phía tiêu hao) phải
-//!   bằng `scope.account_id()`, lệch là lỗi generic **không
-//!   chạm store**; (3) đúng **một** lần gọi store (kho tự kiểm
+//!   **trước** mọi lần gọi store; (2) chủ trong bundle/assertion
+//!   hủy (phía chủ) / người nhận trong assertion (phía tiêu
+//!   hao) phải bằng `scope.account_id()`, lệch là lỗi generic
+//!   **không chạm store**; (3) đúng **một** lần gọi store (kho tự kiểm
 //!   phiên presenter theo bộ ba tài khoản/`session_id`/thiết
 //!   bị trong critical section của nó theo cùng `server_now`).
 //!   Cấm auto-retry, cấm tự refresh `expected_generation` khi
@@ -132,14 +159,41 @@
 //!   [`InviteConsumeOutcome`]: trường private, getter
 //!   `#[must_use]`, không `Clone`/`Copy`/`Default`/`Serialize`,
 //!   `Debug` che, gồm fence sau thao tác + kết cục domain.
+//! - Hủy không nhận `expected_generation`: hàng rào đồng thời
+//!   là chính `invite_id` exact đã bind (CAS trên fence sẽ
+//!   giết idempotent-retry sau khi fence đã tăng). Kho kiểm
+//!   phiên chủ → ô tồn tại → poison → take/đối chiếu binding
+//!   aggregate → lời mời hiện tại đúng exact-id (ô rỗng cũng
+//!   lệch) → `checked_add` fence → domain; lệch exact-id
+//!   (assertion của lời mời đã bị supersede) là generic, không
+//!   gọi domain, không đổi fence, không poison, và **không hủy
+//!   lời mời mới**. Fence chỉ tăng khi domain `Cancelled`;
+//!   thử lại exact sau khi mất phản hồi (assertion tươi, cùng
+//!   lời mời) trả `AlreadyCancelled` + fence hiện tại, còn
+//!   `AlreadyConsumed`/`AlreadyExpired` (đúng biên
+//!   `expires_at`) cũng giữ nguyên fence. `AlreadySuperseded`
+//!   và `NoCurrentInvite` không tới được qua đường bound này.
+//!   Đồng hồ server lùi trước `created_at` của lời mời thì hủy
+//!   vẫn thành công (hướng fail-safe, domain không xét
+//!   `NotYetValid` khi hủy). Ngoại lệ biên fence như tiêu hao:
+//!   exact-id khớp ở fence `u64::MAX` thì kho `checked_add`
+//!   trước domain nên ô poison và kết quả generic kể cả kết
+//!   cục lẽ ra `Already*`; exact-id lệch ở fence `MAX` vẫn
+//!   generic không poison. Thành công trả
+//!   [`InviteCancelOutcome`]: trường private, getter
+//!   `#[must_use]`, không `Clone`/`Copy`/`Default`/`Serialize`,
+//!   `Debug` che, gồm fence sau thao tác + kết cục domain.
+//!   `Ok` **không** đồng nghĩa đã hủy: caller bắt buộc match
+//!   kết cục — `AlreadyConsumed` nghĩa là đã có người tiêu
+//!   hao, không được coi là hủy thành công.
 //! - Mọi nguyên nhân từ chối phía chủ gộp một
 //!   [`InviteEndpointError`] unit duy nhất, `public_code` đúng
 //!   hằng contracts `INVITE_INVALID` (`invite.invalid`): scope
-//!   stale/tương lai, bundle lệch chủ, phiên presenter chưa
+//!   stale/tương lai, bundle/assertion hủy lệch chủ, phiên presenter chưa
 //!   register/đã thu hồi/hết hạn/sai thiết bị/chưa genesis,
-//!   ô không tồn tại, CAS lệch, mọi lỗi domain (không phải
-//!   chủ, space không mời được, deadline đã qua, stale do đồng
-//!   hồ lùi, tràn mốc thời gian), poison. Cấm pass-through
+//!   ô không tồn tại, CAS/exact-id lệch, mọi lỗi domain (không
+//!   phải chủ, space không mời được, deadline đã qua, stale do
+//!   đồng hồ lùi, tràn mốc thời gian), poison. Cấm pass-through
 //!   `StoreError::public_code`/biến thể nào, không mã lỗi mới,
 //!   không `source()`/ID/mốc trong lỗi, `Debug`/`Display` một
 //!   nhãn che.
@@ -172,13 +226,14 @@
 //!   chứng minh xác thực thật đã xảy ra, bundle resolve đúng
 //!   space/chủ/context/deadline, hay assertion resolve đúng
 //!   space/lời mời exact/người nhận/attempt/eligibility/
-//!   context từ trạng thái server (tương lai: resolve trong
+//!   context (tiêu hao) hoặc space/lời mời exact/chủ (hủy) từ
+//!   trạng thái server (tương lai: resolve trong
 //!   cùng giao dịch với kiểm chủ space khi phát hành; cấm nhận
 //!   các trường này từ máy khách). Hàng rào cứng còn lại:
-//!   bundle lệch chủ / assertion lệch recipient so với scope
-//!   bị chặn trước store, domain từ chối actor không phải chủ
-//!   ô khi phát hành, và kho bind exact `invite_id` khi tiêu
-//!   hao. Riêng `generation`: kho không đối chiếu chủ ô với
+//!   bundle/assertion hủy lệch chủ / assertion lệch recipient
+//!   so với scope bị chặn trước store, domain từ chối actor
+//!   không phải chủ ô khi phát hành/hủy, và kho bind exact
+//!   `invite_id` khi tiêu hao/hủy. Riêng `generation`: kho không đối chiếu chủ ô với
 //!   bundle, nên bundle mint sai (khai chủ là scope nhưng
 //!   `space_id` của người khác) vẫn đọc được fence ô đó — chỉ
 //!   kỷ luật mint phía server chặn, lỗi generic không xóa
@@ -186,7 +241,12 @@
 //!   mint sai
 //!   (khai người nhận là scope nhưng exact-id của lời mời
 //!   người khác trình được) vẫn tiêu hao được lời mời đó —
-//!   chỉ kỷ luật mint phía server của resolver chặn.
+//!   chỉ kỷ luật mint phía server của resolver chặn. Riêng
+//!   hủy không có residual tương tự: assertion mint sai khai
+//!   chủ là scope nhưng space/lời mời của người khác vẫn bị
+//!   domain từ chối không phải chủ ô thành generic, lời mời
+//!   nguyên vẹn; khai chủ là nạn nhân thì bị chặn ở cổng chủ
+//!   bằng scope trước store.
 //! - Resolver tương lai (phần riêng, BLOCK trên): xác thực
 //!   mã/link mời bằng hash so sánh **constant-time** +
 //!   rate-limit **trước khi mint** assertion, và
@@ -204,7 +264,7 @@
 //!   nhưng endpoint/kho dev **không** đối chiếu thiết bị
 //!   `Revoked` trong sổ thiết bị: máy đã `Revoked` mà phiên
 //!   còn sống trên sổ dùng chung (miswiring hai sổ, thu hồi
-//!   thiết bị không kèm thu hồi phiên) vẫn qua được ba thao
+//!   thiết bị không kèm thu hồi phiên) vẫn qua được bốn thao
 //!   tác này. Login thật bắt buộc qua facade bundle (kiểm
 //!   `Revoked`, cùng một sổ phiên inject vào cả hai store);
 //!   residual ở doc [`crate::in_memory_dev_store`] và
@@ -218,21 +278,23 @@
 //! Tripwire `compile_fail` dưới đây chỉ gác đúng các hình
 //! dạng đã xét với crate ngoài (clone/default/serialize/dựng
 //! trực tiếp bundle/assertion/outcome theo đúng bộ trường
-//! hiện tại, `issue_invite(AccountId, ..)` arity 4 và
+//! hiện tại, `issue_invite(AccountId, ..)` arity 4,
 //! `consume_invite` với `AccountId` trần / `SpaceId` trần
-//! arity 3 trên endpoint, không tính `&self`). Disclaimer
+//! arity 3 và `cancel_invite` với `AccountId`/`SpaceId`/
+//! `InviteId` trần arity 3 trên endpoint, không tính
+//! `&self`). Disclaimer
 //! blindness, gồm **arity-blindness tường minh**: mỗi block
 //! chỉ đỏ khi đúng tên + arity + receiver + hình dạng đó tái
 //! xuất hiện gọi được từ ngoài crate; chúng không chặn
 //! rename/tên khác (kể cả thao tác thêm dưới tên khác như
-//! replace/cancel/insert/record outcome), arity khác, vị
+//! replace/insert/record outcome), arity khác, vị
 //! trí/kiểu tham số khác, free function, trait method/impl,
 //! `From` hay wrapper ở nơi khác — chữ ký đổi arity thì lời
 //! gọi trong block vẫn không biên dịch nên block vẫn xanh,
 //! tức tripwire không pin chữ ký hiện tại. Doctest từ crate
 //! ngoài cũng không phân biệt vắng mặt/private/`pub(crate)`/
 //! `cfg(test)`: mọi dạng đều không gọi được từ ngoài nên xanh
-//! như nhau, không pin visibility nội bộ; "đúng ba op" dựa
+//! như nhau, không pin visibility nội bộ; "đúng bốn op" dựa
 //! vào visibility + review + grep inventory, không dựa riêng
 //! doctest. Chúng cũng **không** chứng minh call-site mint
 //! scope/bundle/assertion đúng, `server_now` là giờ server
@@ -390,12 +452,92 @@
 //!     let _ = endpoint.consume_invite(todo!(), space, todo!());
 //! }
 //! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteCancelAssertion;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<ServerResolvedInviteCancelAssertion>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteCancelAssertion;
+//! let _assertion = ServerResolvedInviteCancelAssertion::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteCancelAssertion;
+//! fn serialize(assertion: &ServerResolvedInviteCancelAssertion) {
+//!     let _ = serde_json::to_string(assertion);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteCancelAssertion;
+//! use duovault_domain::ids::{AccountId, InviteId, SpaceId};
+//! let _assertion = ServerResolvedInviteCancelAssertion {
+//!     space_id: SpaceId::new(),
+//!     invite_id: InviteId::new(),
+//!     owner_account_id: AccountId::new(),
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteCancelOutcome;
+//! fn needs_clone<T: Clone>() {}
+//! needs_clone::<InviteCancelOutcome>();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteCancelOutcome;
+//! let _outcome = InviteCancelOutcome::default();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteCancelOutcome;
+//! fn serialize(outcome: &InviteCancelOutcome) {
+//!     let _ = serde_json::to_string(outcome);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteCancelOutcome;
+//! use duovault_domain::invite::CancelOutcome;
+//! let _outcome = InviteCancelOutcome {
+//!     generation: 1,
+//!     outcome: CancelOutcome::Cancelled,
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! use duovault_domain::ids::AccountId;
+//! fn raw_account_cancel(endpoint: &InviteEndpoint<'_>, account: AccountId) {
+//!     let _ = endpoint.cancel_invite(account, todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! use duovault_domain::ids::SpaceId;
+//! fn raw_space_cancel(endpoint: &InviteEndpoint<'_>, space: SpaceId) {
+//!     let _ = endpoint.cancel_invite(todo!(), space, todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::InviteEndpoint;
+//! use duovault_domain::ids::InviteId;
+//! fn raw_invite_cancel(endpoint: &InviteEndpoint<'_>, invite: InviteId) {
+//!     let _ = endpoint.cancel_invite(todo!(), invite, todo!());
+//! }
+//! ```
 
 use std::fmt;
 
 use duovault_domain::ids::{AccountId, InviteId, JoinAttemptId, SpaceId};
 use duovault_domain::invite::{
-    ConsumeOutcome, InviteDeadlineMode, InviteError, JoinEligibility, SpaceJoinContext, UnixSeconds,
+    CancelOutcome, ConsumeOutcome, InviteDeadlineMode, InviteError, JoinEligibility,
+    SpaceJoinContext, UnixSeconds,
 };
 
 use crate::auth_scope::AuthenticatedScope;
@@ -409,7 +551,7 @@ pub struct InviteEndpointError;
 impl InviteEndpointError {
     /// Mã công khai generic duy nhất, đúng hằng contracts
     /// `INVITE_INVALID`; không pass-through mã kho/domain,
-    /// không `join_limit_reached` ở đường phát hành/đọc fence.
+    /// không `join_limit_reached` ở đường phát hành/đọc fence/hủy.
     #[must_use]
     pub const fn public_code(self) -> &'static str {
         duovault_contracts::INVITE_INVALID
@@ -586,6 +728,50 @@ impl fmt::Debug for ServerResolvedInviteConsumeAssertion {
     }
 }
 
+/// Assertion server-resolved cho một lần hủy lời mời: bind
+/// **exact** một `invite_id` trong một space cho đúng tài khoản
+/// chủ của nó. Trường private, `Debug` che, không
+/// `Clone`/`Copy`/`Default`/`Serialize`, không getter, tiêu
+/// hao theo giá trị trên **mọi** đường của
+/// [`InviteEndpoint::cancel_invite`] kể cả bị từ chối (thử lại
+/// phải resolve assertion tươi). Kỷ luật mint call-site phía
+/// server (constructor `pub`, crate phụ thuộc cũng mint được;
+/// doc module); `invite_id` là định danh nội bộ không phải
+/// secret, cấm trả/log nó như mã mời. Assertion bind tài
+/// khoản chủ, không bind session/device (phiên presenter vẫn
+/// do kho kiểm theo scope), và không mang context/deadline:
+/// hủy phải chạy được khi space không còn mời được.
+pub struct ServerResolvedInviteCancelAssertion {
+    space_id: SpaceId,
+    invite_id: InviteId,
+    owner_account_id: AccountId,
+}
+
+impl ServerResolvedInviteCancelAssertion {
+    /// Dựng từ kết quả server đã resolve lời mời exact này
+    /// thuộc đúng chủ này; kỷ luật call-site, không phải bằng
+    /// chứng mật mã (doc module). Chỉ mint theo từng thao tác,
+    /// không cache qua request.
+    #[must_use]
+    pub const fn from_server_resolved_invite_cancel(
+        space_id: SpaceId,
+        invite_id: InviteId,
+        owner_account_id: AccountId,
+    ) -> Self {
+        Self {
+            space_id,
+            invite_id,
+            owner_account_id,
+        }
+    }
+}
+
+impl fmt::Debug for ServerResolvedInviteCancelAssertion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServerResolvedInviteCancelAssertion(..)")
+    }
+}
+
 /// Kết cục phát hành lời mời thành công, nội bộ phía server:
 /// ID lời mời mới, fence mới của ô và ID lời mời vừa bị
 /// supersede (nếu có). Trường private, `Debug` che, không
@@ -671,9 +857,50 @@ impl fmt::Debug for InviteConsumeOutcome {
     }
 }
 
-/// Endpoint lời mời fake ba thao tác: hai phía chủ
-/// (`generation`/`issue_invite`) và tiêu hao bind exact invite
-/// phía người nhận (`consume_invite`); hợp đồng ở doc module.
+/// Kết cục hủy lời mời thành công, nội bộ phía server: fence
+/// của ô sau thao tác (chỉ tăng khi `Cancelled`, giữ nguyên
+/// khi kết cục `Already*`) và kết cục domain. `Ok` chứa
+/// outcome này **không** đồng nghĩa đã hủy: caller bắt buộc
+/// match [`InviteCancelOutcome::outcome`] — `AlreadyConsumed`
+/// nghĩa là đã có người tiêu hao lời mời, không được coi là
+/// hủy thành công; `AlreadyCancelled` là idempotent-retry
+/// exact. Trường private, `Debug` che, không
+/// `Clone`/`Copy`/`Default`/`Serialize`; cấm serialize/log
+/// outcome (doc module).
+#[must_use]
+pub struct InviteCancelOutcome {
+    generation: u64,
+    outcome: CancelOutcome,
+}
+
+impl InviteCancelOutcome {
+    /// Fence của ô sau lần hủy này.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Kết cục domain: `Cancelled` lần đầu hoặc `Already*`
+    /// (`AlreadyCancelled`/`AlreadyConsumed`/`AlreadyExpired`
+    /// qua đường bound này; `AlreadySuperseded` không tới được
+    /// vì lời mời bị supersede không còn là current). Chỉ
+    /// `Cancelled` là hủy thật lần này (doc struct).
+    #[must_use]
+    pub const fn outcome(&self) -> CancelOutcome {
+        self.outcome
+    }
+}
+
+impl fmt::Debug for InviteCancelOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InviteCancelOutcome(..)")
+    }
+}
+
+/// Endpoint lời mời fake bốn thao tác: ba phía chủ
+/// (`generation`/`issue_invite`/`cancel_invite`) và tiêu hao
+/// bind exact invite phía người nhận (`consume_invite`); hợp
+/// đồng ở doc module.
 /// Mượn kho dev, trần tuổi scope là cấu hình server.
 pub struct InviteEndpoint<'a> {
     store: &'a InMemoryDevStore,
@@ -832,6 +1059,50 @@ impl<'a> InviteEndpoint<'a> {
             }
             Err(_) => Err(InviteConsumeEndpointError::Invalid),
         }
+    }
+
+    /// Hủy lời mời exact trong assertion, chủ là tài khoản của
+    /// `scope`, không `expected_generation`: hàng rào đồng thời
+    /// là chính `invite_id` đã bind, nên assertion của lời mời
+    /// đã bị supersede không hủy được lời mời mới và
+    /// idempotent-retry exact trả `AlreadyCancelled`. Thứ tự
+    /// cổng cố định: (1) scope tươi theo `server_now` trước mọi
+    /// lần gọi store; (2) chủ trong assertion bằng
+    /// `scope.account_id()`, lệch là lỗi generic **không chạm
+    /// store**; (3) đúng **một** lần gọi store bound (kho kiểm
+    /// phiên presenter, ô, poison, binding aggregate, exact-id,
+    /// rồi domain — thứ tự ở doc kho). Assertion tiêu hao theo
+    /// giá trị trên mọi đường kể cả bị từ chối; cấm auto-retry.
+    /// Fence chỉ tăng khi `Cancelled`; ở fence `u64::MAX` với
+    /// exact-id khớp, kho `checked_add` trước domain nên ô
+    /// poison + generic kể cả kết cục lẽ ra `Already*`,
+    /// exact-id lệch ở fence `MAX` là generic không poison.
+    /// `Ok` không đồng nghĩa đã hủy: caller phải match kết cục
+    /// domain (doc [`InviteCancelOutcome`]).
+    ///
+    /// # Errors
+    /// [`InviteEndpointError`] generic duy nhất cho mọi nguyên
+    /// nhân (doc module).
+    pub fn cancel_invite(
+        &self,
+        scope: &AuthenticatedScope,
+        assertion: ServerResolvedInviteCancelAssertion,
+        server_now: UnixSeconds,
+    ) -> Result<InviteCancelOutcome, InviteEndpointError> {
+        scope
+            .require_fresh(server_now, self.max_scope_age_secs)
+            .map_err(|_| InviteEndpointError)?;
+        if assertion.owner_account_id != scope.account_id() {
+            return Err(InviteEndpointError);
+        }
+        let (generation, outcome) = self
+            .store
+            .cancel_invite_bound(scope, assertion.space_id, assertion.invite_id, server_now)
+            .map_err(|_| InviteEndpointError)?;
+        Ok(InviteCancelOutcome {
+            generation,
+            outcome,
+        })
     }
 }
 
@@ -1045,6 +1316,16 @@ mod tests {
             attempt,
             JoinEligibility::Eligible,
             invitable(),
+        )
+    }
+
+    fn cancel_assertion(
+        space: SpaceId,
+        invite_id: InviteId,
+        owner: AccountId,
+    ) -> ServerResolvedInviteCancelAssertion {
+        ServerResolvedInviteCancelAssertion::from_server_resolved_invite_cancel(
+            space, invite_id, owner,
         )
     }
 
@@ -2694,5 +2975,464 @@ mod tests {
             .unwrap();
         assert_eq!(outcome_other.generation(), 2);
         assert_eq!(outcome_other.outcome(), ConsumeOutcome::Consumed);
+    }
+    #[test]
+    fn cancel_happy_retry_fence_and_consume_after_generic() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+
+        let cancelled = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(f.space, issued.invite_id(), f.owner),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(cancelled.generation(), 2);
+        assert_eq!(cancelled.outcome(), CancelOutcome::Cancelled);
+
+        // Idempotent-retry exact (assertion tươi): AlreadyCancelled,
+        // fence không tăng thêm.
+        let retry = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(f.space, issued.invite_id(), f.owner),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(retry.generation(), 2);
+        assert_eq!(retry.outcome(), CancelOutcome::AlreadyCancelled);
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(300))
+                .unwrap(),
+            2
+        );
+
+        // Lời mời đã hủy không tiêu hao được nữa.
+        let r = recipient(&store);
+        assert_consume_invalid(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0),
+                    assertion(f.space, issued.invite_id(), &r, JoinAttemptId::new()),
+                    at(400),
+                )
+                .unwrap_err(),
+        );
+
+        // Debug che: assertion/outcome không lộ ID.
+        for rendered in [
+            format!(
+                "{:?}",
+                cancel_assertion(f.space, issued.invite_id(), f.owner)
+            ),
+            format!("{cancelled:?}"),
+            format!("{retry:#?}"),
+        ] {
+            for identifier in [
+                f.space.to_string(),
+                f.owner.to_string(),
+                issued.invite_id().to_string(),
+            ] {
+                assert!(
+                    !rendered.contains(&identifier),
+                    "{rendered} lộ {identifier}"
+                );
+            }
+        }
+        assert_eq!(
+            format!(
+                "{:?}",
+                cancel_assertion(f.space, issued.invite_id(), f.owner)
+            ),
+            "ServerResolvedInviteCancelAssertion(..)"
+        );
+        assert_eq!(format!("{cancelled:?}"), "InviteCancelOutcome(..)");
+    }
+
+    #[test]
+    fn cancel_already_consumed_and_already_expired_boundary() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        let r = recipient(&store);
+        let consumed = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued.invite_id(), &r, JoinAttemptId::new()),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(consumed.generation(), 2);
+
+        // Đã tiêu hao: Ok nhưng AlreadyConsumed, fence giữ nguyên —
+        // không phải hủy thành công.
+        let outcome = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(f.space, issued.invite_id(), f.owner),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome.generation(), 2);
+        assert_eq!(outcome.outcome(), CancelOutcome::AlreadyConsumed);
+
+        // Hết hạn đúng biên expires_at: AlreadyExpired, fence giữ.
+        let other_space = SpaceId::new();
+        insert_slot(&store, &f, other_space);
+        let issued_other = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    other_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                0,
+                at(100),
+            )
+            .unwrap();
+        let expiry_offset = 100 + INVITE_TTL_SECS;
+        let outcome = endpoint
+            .cancel_invite(
+                &scope_at(&f, expiry_offset - 10),
+                cancel_assertion(other_space, issued_other.invite_id(), f.owner),
+                at(expiry_offset),
+            )
+            .unwrap();
+        assert_eq!(outcome.generation(), 1);
+        assert_eq!(outcome.outcome(), CancelOutcome::AlreadyExpired);
+    }
+
+    #[test]
+    fn cancel_superseded_old_generic_new_invite_untouched() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let first = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        let second = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 1, at(200))
+            .unwrap();
+        assert_eq!(second.superseded_invite_id(), Some(first.invite_id()));
+
+        // Hủy lời mời cũ đã supersede: generic exact-lệch, lời mời
+        // mới không bị đụng (không cancel-current trần).
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&f, 0),
+                    cancel_assertion(f.space, first.invite_id(), f.owner),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(300))
+                .unwrap(),
+            2
+        );
+        let r = recipient(&store);
+        let consumed = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, second.invite_id(), &r, JoinAttemptId::new()),
+                at(400),
+            )
+            .unwrap();
+        assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+        assert_eq!(consumed.generation(), 3);
+    }
+
+    #[test]
+    fn cancel_gates_no_touch_and_mint_wrong_owner_generic() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+
+        // Scope stale: generic trước store.
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&f, 0),
+                    cancel_assertion(f.space, issued.invite_id(), f.owner),
+                    at(MAX_AGE as i64 + 1),
+                )
+                .unwrap_err(),
+        );
+        // Chủ trong assertion lệch scope: generic không chạm store.
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&f, 0),
+                    cancel_assertion(f.space, issued.invite_id(), AccountId::new()),
+                    at(200),
+                )
+                .unwrap_err(),
+        );
+        // Ô không tồn tại và ô rỗng: generic.
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&f, 0),
+                    cancel_assertion(SpaceId::new(), issued.invite_id(), f.owner),
+                    at(200),
+                )
+                .unwrap_err(),
+        );
+        let empty_space = SpaceId::new();
+        insert_slot(&store, &f, empty_space);
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&f, 0),
+                    cancel_assertion(empty_space, InviteId::new(), f.owner),
+                    at(200),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(200))
+                .unwrap(),
+            1
+        );
+
+        // Mint sai: kẻ khác khai chủ là chính mình, exact-id đúng
+        // của nạn nhân — domain từ chối không phải chủ ô, generic,
+        // lời mời nguyên vẹn.
+        let attacker = recipient(&store);
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&attacker, 0),
+                    cancel_assertion(f.space, issued.invite_id(), attacker.owner),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        // Phiên chết (chưa register) thắng mọi lỗi sau: generic.
+        let ghost = fx();
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&ghost, 0),
+                    cancel_assertion(f.space, issued.invite_id(), ghost.owner),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+
+        // Lời mời gốc vẫn tiêu hao được: mọi lần bị chặn trên
+        // không hủy nó.
+        let r = recipient(&store);
+        let consumed = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued.invite_id(), &r, JoinAttemptId::new()),
+                at(400),
+            )
+            .unwrap();
+        assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+    }
+
+    #[test]
+    fn cancel_fence_max_exact_match_poisons_mismatch_does_not() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        store.set_invite_fence_for_test(f.space, u64::MAX);
+
+        // Exact lệch ở fence MAX: generic, không poison.
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&f, 0),
+                    cancel_assertion(f.space, InviteId::new(), f.owner),
+                    at(200),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(200))
+                .unwrap(),
+            u64::MAX
+        );
+
+        // Exact khớp ở fence MAX: checked_add trước domain, poison
+        // ô, generic — kể cả retry sau đó cũng generic.
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&f, 0),
+                    cancel_assertion(f.space, issued.invite_id(), f.owner),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        assert_generic(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(300))
+                .unwrap_err(),
+        );
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&f, 0),
+                    cancel_assertion(f.space, issued.invite_id(), f.owner),
+                    at(400),
+                )
+                .unwrap_err(),
+        );
+
+        // Mint sai exact khớp ở fence MAX: generic, không poison
+        // ô nạn nhân; hạ fence rồi chính chủ hủy thành công.
+        let attacker = recipient(&store);
+        let victim_space = SpaceId::new();
+        insert_slot(&store, &f, victim_space);
+        let issued_victim = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    victim_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                0,
+                at(100),
+            )
+            .unwrap();
+        store.set_invite_fence_for_test(victim_space, u64::MAX);
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&attacker, 0),
+                    cancel_assertion(victim_space, issued_victim.invite_id(), attacker.owner),
+                    at(200),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(
+                    &scope_at(&f, 0),
+                    bundle_for(
+                        victim_space,
+                        f.owner,
+                        invitable(),
+                        InviteDeadlineMode::FromJoin
+                    ),
+                    at(200),
+                )
+                .unwrap(),
+            u64::MAX
+        );
+        store.set_invite_fence_for_test(victim_space, 1);
+        let cancelled_victim = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(victim_space, issued_victim.invite_id(), f.owner),
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(cancelled_victim.generation(), 2);
+        assert_eq!(cancelled_victim.outcome(), CancelOutcome::Cancelled);
+
+        // Kết cục lẽ ra AlreadyCancelled ở fence MAX cũng poison:
+        // checked_add chạy trước domain nên retry exact không
+        // nhận AlreadyCancelled mà generic, ô poison vĩnh viễn.
+        let other_space = SpaceId::new();
+        insert_slot(&store, &f, other_space);
+        let issued_other = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    other_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                0,
+                at(100),
+            )
+            .unwrap();
+        let cancelled_other = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(other_space, issued_other.invite_id(), f.owner),
+                at(200),
+            )
+            .unwrap();
+        assert_eq!(cancelled_other.outcome(), CancelOutcome::Cancelled);
+        store.set_invite_fence_for_test(other_space, u64::MAX);
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&f, 0),
+                    cancel_assertion(other_space, issued_other.invite_id(), f.owner),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+        assert_generic(
+            endpoint
+                .generation(
+                    &scope_at(&f, 0),
+                    bundle_for(
+                        other_space,
+                        f.owner,
+                        invitable(),
+                        InviteDeadlineMode::FromJoin,
+                    ),
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+    }
+
+    #[test]
+    fn cancel_clock_before_created_at_still_cancels() {
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let issued = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(1_000))
+            .unwrap();
+        // Đồng hồ server lùi trước created_at: hủy vẫn thành công
+        // (fail-safe), fence tăng 1.
+        let outcome = endpoint
+            .cancel_invite(
+                &scope_at(&f, 0),
+                cancel_assertion(f.space, issued.invite_id(), f.owner),
+                at(500),
+            )
+            .unwrap();
+        assert_eq!(outcome.generation(), 2);
+        assert_eq!(outcome.outcome(), CancelOutcome::Cancelled);
     }
 }
