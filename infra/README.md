@@ -324,10 +324,15 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `RecordAudit`/`AdvanceSpacePolicyVersion` khỏi outcome để không thực thi hai
   lần, outcome mang `audit_sequence`+`ledger_sequence`; `NoChange` tươi chỉ
   ghi đúng 1 mục ledger `Change`/`NoChangeRecorded` + tăng `generation` cấu
-  hình, không audit/advance/effect khác; exact-retry (kể cả retry `NoChange`)
-  không append/record/advance/effect mới, không bị chặn bởi đầy trần/đồng
-  hồ/pha đích, nhưng vẫn qua thẩm quyền + evidence tươi, outcome trả sequence
-  đã ghi và phải khớp outcome đã ghi + `resulting_generation` == `generation`
+  hình, không audit/advance/effect khác; mọi đường tươi kể cả `NoChange` bị
+  chặn `DestinationUnavailable` khi audit log không `Open`; exact-retry (kể
+  cả retry `NoChange`) không append/record/advance/effect mới, không bị chặn
+  bởi đầy trần/đồng hồ/pha ĐÍCH, nhưng đồng hồ cấu hình vẫn gác
+  (`ClockRollback` nếu `now` < `last_event_at`), cửa sổ evidence vẫn gác, và
+  vẫn qua thẩm quyền + evidence tươi, outcome trả `ledger_sequence` đã ghi,
+  riêng retry `Applied` kèm `audit_sequence` nếu còn theo dõi (`None` khi
+  entry đã purge), và phải khớp outcome đã ghi + `resulting_generation` ==
+  `generation`
   hiện tại + `recorded_at` mục ledger bằng đúng `recorded_at` thao tác cuối
   cấu hình + fingerprint exact + danh tính audit (entry cùng UUID còn theo dõi
   phải exact mọi trục suy được, vắng do purge được phép ở `Applied`, có entry
