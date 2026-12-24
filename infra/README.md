@@ -72,13 +72,13 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
     (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
-  `87f0c18` gồm `2655fd4`+`11c5cf7`+`3087ba0`+`87f0c18` trên nền docs 1.30
-  `eeef797` (trước commit đồng bộ docs plan 1.31 này, chưa tuyên bố Dot
+  `6b7c80b` gồm `35327b9`+`6ec6a64`+`f415773`+`6b7c80b` trên nền docs 1.31
+  `886023e` (trước commit đồng bộ docs plan 1.32 này, chưa tuyên bố Dot
   cross-review các range cũ (`f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`,
   `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`,
-  `ad62a0d`..`836cd29`), `a8eabac`..`20eca45` và `eeef797`..`87f0c18`; không
-  tuyên bố CI xanh không bằng chứng), AC 25/24/20/0, gates 5/52 không tick
-  thêm; PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19
+  `ad62a0d`..`836cd29`), `a8eabac`..`20eca45`, `eeef797`..`87f0c18` và
+  `886023e`..`6b7c80b`; không tuyên bố CI xanh không bằng chứng), AC 25/24/20/0,
+  gates 5/52 không tick thêm; PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19
   fixture merge `4c7c2a5`; [bằng
   chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032` đã
   push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy lại + cross-review,
@@ -393,32 +393,60 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `VerifiedRecoveryKeyEnrollmentAssertion`,
   `VerifiedBackupRestorePromotionAssertion`, `VerifiedVaultReceiptAssertion`) +
   3 `vault_transfer` (`VerifiedVaultPairingAssertion`,
-  `VerifiedRelayStoredAssertion`, `VerifiedVaultReceiptIntegrityAssertion`), không
-  đổi chữ ký/body, `Option<GrantSessionBinding>` giữ nguyên; 13 app-test
-  negative chuyển sang `_with_session` bind phiên khác scope, assertion không
-  đổi, coverage `None` thật giữ ở domain test trong crate; seal plain KHÔNG giảm
-  forge ngay tại claim: 9 `_with_session` còn `pub` +
-  `GrantSessionBinding::from_server_session` chỉ chặn nil nên caller ngoài crate
-  mint bind phiên tùy ý được (PoC forge thành công), giá trị là forcing-function
-  compile (wiring tương lai không chọn nhầm biến thể yếu) + registry, và claim
-  không còn đường mint không-bind chỉ đúng cho 9 khẳng định plain này, cấm mở
-  rộng thành đóng forge/sealed/toàn hệ thống; registry `from_server*` còn `pub`
-  65→28→19 = 9 `_with_session` (chỉ app test dùng, production app chưa wiring —
-  cấm claim production dùng biến thể mạnh) +
+  `VerifiedRelayStoredAssertion`, `VerifiedVaultReceiptIntegrityAssertion`),
+  không đổi chữ ký/body, `Option<GrantSessionBinding>` ở 9 `_with_session` này
+  vẫn giữ nguyên; 13 app-test negative chuyển sang `_with_session` bind phiên
+  khác scope, assertion không đổi, coverage `None` thật giữ ở domain test trong
+  crate; seal plain KHÔNG giảm forge ngay tại claim: 9 `_with_session` còn `pub`
+  + `GrantSessionBinding::from_server_session` chỉ chặn nil nên caller ngoài
+  crate mint bind phiên tùy ý được (PoC forge thành công), giá trị là
+  forcing-function compile (wiring tương lai không chọn nhầm biến thể yếu) +
+  registry, và claim không còn đường mint không-bind chỉ đúng cho 9 khẳng định
+  plain này, cấm mở rộng thành đóng forge/sealed/toàn hệ thống; registry
+  `from_server*` còn `pub` 65→28→19 = 9 `_with_session` (chỉ app test dùng,
+  production app chưa wiring — cấm claim production dùng biến thể mạnh) +
   `VerifiedReauthentication::from_server_verification_with_binding_and_session`/`GrantSessionBinding::from_server_session`
   + 8 singleton (`access_ticket` 2, `account_creation` 2,
   `VerifiedCloudConnectAssertion`, `VerifiedMemberKeyProvisionAssertion`,
   `VerifiedOperationRecordAssertion`, `VerifiedRelayCleanupAssertion`), unseal
   từng fn là phần riêng nêu guard xác minh thật + caller + gỡ tripwire +
   cross-review, BLOCK unseal vì tiện test/feature `test-util`/shim/wrapper/`pub
-  use`; seal `with_binding` cũng không giảm forge vì
-  `with_binding_and_session(None)` tương đương; aggregate
-  `AccountDeviceRegistry` `pub` không enforce phiên (enforce ở endpoint/store
-  app); residual caller-trusted Low còn nguyên: `ChangedFields` const singleton,
-  `SpaceCloudDestination::of_connection`/getter `Copy`,
-  `Invite::issue`/`consume`/`cancel` + field `pub` của `SpaceJoinContext`, mint
-  trong crate vẫn kỷ luật call-site, end-state bind phiên bắt buộc chưa làm;
-  tripwire 57 doctest `compile_fail` path-expression (48+9) chỉ pin
+  use`; seal `with_binding` cũng không giảm forge — lý do hiện hành: mint
+  `_and_session` còn `pub` và `GrantSessionBinding::from_server_session` chỉ
+  chặn nil nên forge bind phiên tùy ý được; session binding/enforce
+  (`35327b9`+`6ec6a64`+`f415773`+`6b7c80b`):
+  `VerifiedReauthentication::from_server_verification_with_binding_and_session`
+  (`pub`) tham số `GrantSessionBinding` non-`Option` bắt buộc, field nội bộ giữ
+  `Option`, plain `pub(crate)` vẫn mint unbound trong crate, ngoài crate không
+  mint không-bind qua đường này, doctest fn-pointer ghim chữ ký — qualifier kề
+  claim: không giảm forge (mint còn `pub`,
+  `GrantSessionBinding::from_server_session` chỉ chặn nil, forge bind phiên tùy
+  ý được, PoC), giá trị là forcing-function + fail-closed lệch phiên ở endpoint
+  bắt buộc bind, endpoint không bắt buộc bind vẫn nhận grant bind bất kỳ, caller
+  toàn test chưa production wiring, coverage unbound thật chỉ domain test nội
+  bộ; `AccountDeviceRegistry` thêm `expected_session_binding` non-`Option` vào
+  đúng 5 method mutate `pub` (begin/cancel/enroll/revoke/promote_primary) +
+  `promote_primary_internal`, không biến thể `*_with_session`, strict-check mọi
+  component (`None` fail như lệch phiên) sau preamble trước retry/ack
+  `AlreadyPending`/`AlreadyApplied`/mutate, lỗi enum sẵn có; caller production 6
+  chỗ (bundle `scope_session_id.session_binding()` ×5, composite
+  `vault_transfer` `presenter_session_binding`), pre-check giữ nguyên —
+  qualifier kề claim: aggregate chỉ đối chiếu binding với `expected` caller
+  khai, không thẩm định phiên sống/thuộc presenter, check token composite
+  tautological, enforce không giảm forge, fake/in-memory, không claim đóng
+  mint/production/HTTP-auth;
+  `GrantSessionBinding::duplicate_for_internal_check()` `pub(crate)` chỉ sao
+  chép binding đang cầm, không getter UUID, không `Clone`/`Copy` `pub`, ngoài
+  crate compile-fail; registry `from_server*` `pub` 19 không đổi (9
+  `_with_session` chỉ app test); 6 test `session_enforce_*`, mutation 10/10,
+  residual coverage: token chưa case exact-retry chéo phiên riêng, exact-retry
+  cancel thiếu expected-other; residual caller-trusted Low còn nguyên:
+  `ChangedFields` const singleton, `SpaceCloudDestination::of_connection`/getter
+  `Copy`, `Invite::issue`/`consume`/`cancel` + field `pub` của
+  `SpaceJoinContext`, mint trong crate vẫn kỷ luật call-site, end-state bind bắt
+  buộc mới xong đúng 1 mint + aggregate sổ thiết bị, 9 `_with_session` vẫn
+  `Option<GrantSessionBinding>`, không claim toàn hệ thống; tripwire 57 doctest
+  `compile_fail` path-expression (48+9) chỉ pin
   tên/arity/truy cập ngoài crate đúng fn đã liệt kê và bắt partial re-widen đúng
   fn đó, blindness kề claim: không pin nội bộ/`cfg(test)`, không chặn
   rename/wrapper/`From`/free fn/trait/API `pub` mới/re-export; domain
@@ -572,10 +600,11 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   khai báo worker
   không phải bằng chứng độc lập, invalidate dựa snapshot server-asserted,
   CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm expose
-    HTTP, timing/rate-limit worker chưa xử lý, workspace 3.562 test (đo lại tại
-  `87f0c18` bằng `cargo test --workspace --locked`, cộng `passed` mọi suite gồm
-  2.711 test thường + 851 doctest; +57 so mốc trước gồm 48+9 doctest tripwire
-  domain, 0 failed). Composite thật G1 chưa có (PostgreSQL CAS hai
+    HTTP, timing/rate-limit worker chưa xử lý, workspace 3.569 test (đo lại tại
+  `6b7c80b` bằng `cargo test --workspace --locked`, cộng `passed` mọi suite gồm
+  2.717 test thường + 852 doctest; +7 so mốc trước gồm 1 doctest ghim chữ ký
+  bind bắt buộc + 6 test `session_enforce_*`, 0 failed). Composite thật G1 chưa
+  có (PostgreSQL CAS hai
   hàng/audit/outbox/operation ledger/ack
   mất-response chưa có; fake chỉ là atomicity một tiến trình dưới Mutex);
   presenter nguồn + actor `None` composite chưa expose, còn BLOCK chờ quyết định
