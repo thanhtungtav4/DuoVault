@@ -2380,6 +2380,14 @@ mod tests {
             ),
             Err(InviteError::NotOwner)
         );
+        // created_at ở tương lai so với now, đồng thời mốc hết hạn
+        // at(180) đã tới tại now: NotYetValid thắng InviteNotActive
+        // (mốc space này cũng <= created_at, nên thắng cả
+        // SpaceAlreadyExpired).
+        assert_eq!(
+            slot.issue_new(owner, InviteId::new(), at(240), dead, draft(), at(180)),
+            Err(InviteError::NotYetValid)
+        );
         assert_eq!(
             slot.issue_new(owner, current_id, at(120), dead, draft(), at(180)),
             Err(InviteError::DuplicateInviteId)
