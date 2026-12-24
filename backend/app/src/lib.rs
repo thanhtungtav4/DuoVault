@@ -14,7 +14,11 @@
 //! `cancel_invite_bound`, `reject_join_bound`, `complete_join_bound`;
 //! `cfg(test)`: `account_operation_ledger_generation`,
 //! `lookup_account_operation`, `record_account_operation`, `insert_space_slot`,
-//! `consume_invite`; ngoại lệ không kiểm presenter: genesis tài khoản,
+//! `consume_invite`; ngoại lệ không kiểm presenter: genesis tài khoản
+//! (production `pub(crate)` `prepare_account_operation_ledger_genesis` +
+//! `PreparedLedgerGenesis::commit` không nhận scope;
+//! `#[cfg(test)] pub(crate)` `insert_account_operation_ledger_genesis`
+//! nhận `&AuthenticatedScope` chỉ lấy `account_id`),
 //! `lookup_genesis_exact_retry`, register/revoke phiên) trên
 //! [`session_registry::SessionLedger`] duy nhất dùng chung với bundle thiết
 //! bị),
@@ -39,7 +43,7 @@
 //! bind tài khoản + thiết bị/phiên trình diện theo
 //! [`AuthenticatedScope`] đối chiếu sổ thiết bị + sổ phiên fake
 //! trong store (session kiểm ở sáu thao tác sổ thiết bị, chín thao
-//! tác đơn + một composite chuyển két và các thao tác kho dev scope-bound liệt kê tường minh (production `pub(crate)`: `probe_space_creation_exact_retry`, `create_space_genesis_bound`, `invite_slot_generation`, `issue_invite`, `consume_invite_bound`, `cancel_invite_bound`, `reject_join_bound`, `complete_join_bound`; `cfg(test)`: `account_operation_ledger_generation`, `lookup_account_operation`, `record_account_operation`, `insert_space_slot`, `consume_invite`; ngoại lệ không kiểm presenter: genesis tài khoản, `lookup_genesis_exact_retry`, register/revoke phiên) trên một sổ phiên duy
+//! tác đơn + một composite chuyển két và các thao tác kho dev scope-bound liệt kê tường minh (production `pub(crate)`: `probe_space_creation_exact_retry`, `create_space_genesis_bound`, `invite_slot_generation`, `issue_invite`, `consume_invite_bound`, `cancel_invite_bound`, `reject_join_bound`, `complete_join_bound`; `cfg(test)`: `account_operation_ledger_generation`, `lookup_account_operation`, `record_account_operation`, `insert_space_slot`, `consume_invite`; ngoại lệ không kiểm presenter: genesis tài khoản (production `pub(crate)` `prepare_account_operation_ledger_genesis` + `PreparedLedgerGenesis::commit` không nhận scope; `#[cfg(test)] pub(crate)` `insert_account_operation_ledger_genesis` nhận `&AuthenticatedScope` chỉ lấy `account_id`), `lookup_genesis_exact_retry`, register/revoke phiên) trên một sổ phiên duy
 //! nhất dùng chung; chưa xác thực thật/call-site register
 //! thật; promote chỉ khôi phục sao lưu/exact-retry presenter
 //! đích, token direct chỉ composite nội bộ qua bundle), một

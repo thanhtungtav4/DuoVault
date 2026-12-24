@@ -29,8 +29,14 @@
 //!   `cfg(test)`: `account_operation_ledger_generation`,
 //!   `lookup_account_operation`, `record_account_operation`,
 //!   `insert_space_slot`, `consume_invite`; ngoại lệ không kiểm presenter:
-//!   genesis tài khoản là bootstrap miễn kiểm, `lookup_genesis_exact_retry`,
-//!   register/revoke phiên; seed sổ phiên rỗng) theo bộ ba tài
+//!   genesis tài khoản là bootstrap miễn kiểm (production `pub(crate)`
+//!   `prepare_account_operation_ledger_genesis` +
+//!   `PreparedLedgerGenesis::commit` không nhận scope;
+//!   `#[cfg(test)] pub(crate)`
+//!   `insert_account_operation_ledger_genesis` nhận
+//!   `&AuthenticatedScope` chỉ lấy `account_id`),
+//!   `lookup_genesis_exact_retry`, register/revoke phiên; seed sổ
+//!   phiên rỗng) theo bộ ba tài
 //!   khoản/`session_id`/thiết bị, cửa sổ hiệu
 //!   lực theo bản ghi, thu hồi từng phiên. Bundle thiết bị và kho
 //!   dev dùng chung **một sổ phiên duy nhất**
@@ -99,7 +105,13 @@
 //!   `complete_join_bound`; `cfg(test)`: `account_operation_ledger_generation`,
 //!   `lookup_account_operation`, `record_account_operation`,
 //!   `insert_space_slot`, `consume_invite`; ngoại lệ không kiểm presenter:
-//!   genesis tài khoản, `lookup_genesis_exact_retry`, register/revoke phiên),
+//!   genesis tài khoản (production `pub(crate)`
+//!   `prepare_account_operation_ledger_genesis` +
+//!   `PreparedLedgerGenesis::commit` không nhận scope;
+//!   `#[cfg(test)] pub(crate)`
+//!   `insert_account_operation_ledger_genesis` nhận
+//!   `&AuthenticatedScope` chỉ lấy `account_id`),
+//!   `lookup_genesis_exact_retry`, register/revoke phiên),
 //!   trên một sổ phiên duy nhất dùng chung).
 //!   Genesis bootstrap miễn kiểm phiên chỉ expose qua facade
 //!   fake [`crate::account_creation_endpoint`] (lỗi generic,

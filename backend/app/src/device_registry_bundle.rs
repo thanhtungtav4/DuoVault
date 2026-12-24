@@ -539,7 +539,13 @@
 //!   `cfg(test)`: `account_operation_ledger_generation`,
 //!   `lookup_account_operation`, `record_account_operation`,
 //!   `insert_space_slot`, `consume_invite`; ngoại lệ không kiểm presenter:
-//!   genesis tài khoản, `lookup_genesis_exact_retry`, register/revoke phiên)
+//!   genesis tài khoản (production `pub(crate)`
+//!   `prepare_account_operation_ledger_genesis` +
+//!   `PreparedLedgerGenesis::commit` không nhận scope;
+//!   `#[cfg(test)] pub(crate)`
+//!   `insert_account_operation_ledger_genesis` nhận
+//!   `&AuthenticatedScope` chỉ lấy `account_id`),
+//!   `lookup_genesis_exact_retry`, register/revoke phiên)
 //!   trên cùng một sổ phiên duy nhất dùng chung (BLOCK hai sổ phiên đã gỡ, các
 //!   BLOCK nối endpoint
 //!   thật còn lại nguyên vẹn), đã có logout presenter fake bind bộ ba, chưa nối
