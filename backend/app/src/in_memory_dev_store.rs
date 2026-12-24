@@ -825,7 +825,7 @@ impl fmt::Debug for SpaceCreationGenesisRemainder {
 pub(crate) enum SpaceCreationGenesisOutcome {
     Created {
         fence: u64,
-        remainder: SpaceCreationGenesisRemainder,
+        remainder: Box<SpaceCreationGenesisRemainder>,
     },
     AlreadyCreated {
         fence: u64,
@@ -1457,12 +1457,12 @@ impl InMemoryDevStore {
     /// `insert_space_slot` chỉ còn `cfg(test)`. Thứ tự kiểm cố
     /// định: phiên presenter (đòi slot sổ + bộ ba đúng cửa sổ,
     /// trước mọi oracle tồn tại/hạn mức, phiên chết không poison)
-    /// → take sổ tài khoản → lookup khử trùng lặp trục hard-code
+    /// rồi take sổ tài khoản → lookup khử trùng lặp trục hard-code
     /// (`SpaceCreation`/`Create`/đích space, trước plan: conflict
     /// generic không plan, exact-retry chỉ ack khi summary exact
-    /// + slot tồn tại đúng chủ + bất biến chéo đạt, không xét lại
+    /// kèm slot tồn tại đúng chủ + bất biến chéo đạt, không xét lại
     /// thẩm quyền/hạn mức/trần/đồng hồ, không heal slot vắng)
-    /// → đếm space sở hữu trong khóa (mọi slot của chủ, mọi trạng
+    /// rồi đếm space sở hữu trong khóa (mọi slot của chủ, mọi trạng
     /// thái kể cả poison/mọi pha; định nghĩa fake fail-closed,
     /// định nghĩa theo trạng thái chờ Smith) → `plan_space_creation`
     /// trong khóa (chủ/thiết bị từ scope, `now = server_now`; chỉ
@@ -1472,7 +1472,7 @@ impl InMemoryDevStore {
     /// tại/trần slot sau plan (trước plan là oracle hạn mức) →
     /// pre-validate đuôi sổ (fence/generation/sequence
     /// `checked_add`, làn thường reserve 5%, đồng hồ không lùi)
-    /// → mint khẳng định ghi sổ chỉ tại điểm commit trong kho,
+    /// rồi mint khẳng định ghi sổ chỉ tại điểm commit trong kho,
     /// trục hard-code, `record` phải `Applied` đúng sequence kế
     /// (khác là poison sổ, chưa insert space) → restore sổ +
     /// fence sổ +1 → insert slot fence 0 cuối cùng infallible.
@@ -1732,9 +1732,9 @@ impl InMemoryDevStore {
             && ledger.generation().checked_add(1).is_some()
             && ledger.last_sequence().checked_add(1).is_some()
             && ledger.entry_count() < cap - reserve
-            && !ledger
+            && ledger
                 .last_recorded_at()
-                .is_some_and(|last| server_now < last);
+                .is_none_or(|last| server_now >= last);
         if !tail_ok {
             restore_ledger(
                 inner
@@ -1799,12 +1799,12 @@ impl InMemoryDevStore {
         );
         Ok(SpaceCreationGenesisOutcome::Created {
             fence: 0,
-            remainder: SpaceCreationGenesisRemainder {
+            remainder: Box::new(SpaceCreationGenesisRemainder {
                 cloud_storage: parts.cloud_storage,
                 audit_log: parts.audit_log,
                 space_operation_ledger: parts.space_operation_ledger,
                 fingerprint: parts.fingerprint,
-            },
+            }),
         })
     }
 
@@ -1964,7 +1964,7 @@ impl InMemoryDevStore {
     /// phiên chủ theo `now` → ô tồn tại → ô đã poison → take +
     /// đối chiếu binding `space_id`/chủ của aggregate → lời mời
     /// hiện tại đúng `expected_invite_id` (ô rỗng cũng là lệch)
-    /// → actor đúng chủ ô (mint sai exact khớp vẫn không poison
+    ///   rồi actor đúng chủ ô (mint sai exact khớp vẫn không poison
     /// ô nạn nhân ở fence tràn) → `checked_add` fence kế →
     /// domain. Lệch exact-id: restore
     /// aggregate, [`StoreError::CasConflict`], domain không được

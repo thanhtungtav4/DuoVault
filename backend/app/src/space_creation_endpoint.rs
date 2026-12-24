@@ -107,8 +107,12 @@
 //!   trước khi ack client. `record_account_operation`/
 //!   `lookup_account_operation` của kho vẫn `pub`: mã server
 //!   vẫn ghi được mục `SpaceCreation` không kèm bundle (đốt
-//!   `operation_id`, exact-retry sau đó generic vì vắng slot,
-//!   không heal) — "duy nhất" chỉ đúng cho insert slot.
+//!   `operation_id`; exact-retry sau đó generic khi vắng slot,
+//!   nhưng ack `AlreadyCreated` nếu slot đúng chủ đã tồn tại từ
+//!   lần tạo khác — không mutation/remainder, vẫn là phá kỷ
+//!   luật mint) — "duy nhất" chỉ đúng cho insert slot. Chặn
+//!   family `SpaceCreation` ở đường ghi sổ trần trước wiring
+//!   thật.
 //! - Spam/Sybil lấp trần slot toàn cục, timing quét phiên/sổ/
 //!   đếm slot/plan chỉ chạy ở lần tạo mới, `space_id` chiếm
 //!   trước chặn genesis nạn nhân vĩnh viễn (server-mint CSPRNG
@@ -282,10 +286,10 @@ pub enum SpaceCreationOutcome {
     Created {
         space_id: SpaceId,
         fence: u64,
-        cloud_storage: SpaceCloudStorage,
-        audit_log: SpaceAuditLog,
+        cloud_storage: Box<SpaceCloudStorage>,
+        audit_log: Box<SpaceAuditLog>,
         space_operation_ledger: SpaceOperationLedger,
-        fingerprint: SpaceCreationFingerprint,
+        fingerprint: Box<SpaceCreationFingerprint>,
     },
     /// Intent exact này đã tạo trước đó; không mutation.
     AlreadyCreated { space_id: SpaceId, fence: u64 },
@@ -394,10 +398,10 @@ impl<'a> SpaceCreationEndpoint<'a> {
                 Ok(SpaceCreationOutcome::Created {
                     space_id,
                     fence,
-                    cloud_storage: remainder.cloud_storage,
-                    audit_log: remainder.audit_log,
+                    cloud_storage: Box::new(remainder.cloud_storage),
+                    audit_log: Box::new(remainder.audit_log),
                     space_operation_ledger: remainder.space_operation_ledger,
-                    fingerprint: remainder.fingerprint,
+                    fingerprint: Box::new(remainder.fingerprint),
                 })
             }
             Ok(SpaceCreationGenesisOutcome::AlreadyCreated { fence }) => {
