@@ -184,7 +184,14 @@
 //! `SessionByteMeter::new`/`to_record`/`account` cùng free
 //! function `session_byte_budget` vẫn `pub` — code ngoài
 //! crate vẫn tự dựng binding/record và admit phiên mới
-//! được. Phần này chỉ đóng đường gọi trực tiếp
+//! được. Nặng hơn: caller tự ý bỏ sổ cũ, dựng sổ rỗng mới
+//! bằng `new` rồi admit lại cùng `transfer_id` sẽ mint
+//! `Admission` mới, meter `used = 0` — reset ngân sách
+//! byte lẫn trần phiên/slot lưu tạm đã tính ở sổ cũ. Đây
+//! là kỷ luật tầng gọi đã ghi ở hợp đồng trên (sổ phải bền
+//! hóa/đồng bộ nhất quán, `new` chỉ là genesis lần đầu),
+//! module thuần không tự chặn được; residual này không
+//! claim ngược lại. Phần này chỉ đóng đường gọi trực tiếp
 //! rehydrate-từ-record từ ngoài crate.
 //!
 //! ```compile_fail
