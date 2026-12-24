@@ -1721,6 +1721,52 @@ mod tests {
     }
 
     #[test]
+    fn cross_ledger_identity_precedes_full_and_poison() {
+        // Refactor pin Low Reviewer: identity thắng cả sổ nhận
+        // đầy lẫn mutex poison (check trước lock).
+        let a = AtomicGrantLedger::new(10).unwrap();
+        let full = AtomicGrantLedger::new(1).unwrap();
+        full.consume(grant(9), expected(), now()).unwrap();
+        let prepared = a.prepare(&grant(1), expected(), now()).unwrap();
+        assert_eq!(
+            full.commit_applied(prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        let poisoned = AtomicGrantLedger::new(10).unwrap();
+        let inner = poisoned.inner.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = inner.lock().unwrap();
+            panic!("poison fake");
+        })
+        .join();
+        let prepared = a.prepare(&grant(2), expected(), now()).unwrap();
+        assert_eq!(
+            poisoned.commit_applied(prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        assert_eq!(a.len().unwrap(), 0);
+    }
+
+    #[test]
+    fn cross_ledger_burn_does_not_burn_grant_on_source() {
+        // Burn chéo sổ bị chối không ghi sổ nguồn: prepare tươi
+        // trên sổ đúng vẫn commit cháy đúng một bản ghi.
+        let a = AtomicGrantLedger::new(10).unwrap();
+        let b = AtomicGrantLedger::new(10).unwrap();
+        let mut wrong = expected();
+        wrong.session_id = other_session();
+        let prepared = a.prepare(&grant(1), wrong, now()).unwrap();
+        assert_eq!(
+            b.commit_burn(prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        let prepared = a.prepare(&grant(1), wrong, now()).unwrap();
+        a.commit_burn(prepared).unwrap();
+        assert_eq!(a.len().unwrap(), 1);
+        assert_eq!(b.len().unwrap(), 0);
+    }
+
+    #[test]
     fn public_code_is_generic_and_debug_redacted() {
         for error in [
             AtomicGrantError::AlreadyConsumed,
