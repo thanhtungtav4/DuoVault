@@ -999,6 +999,16 @@ impl VerifiedOperationRecordAssertion {
             resulting_generation,
         }
     }
+
+    /// Họ thao tác của khẳng định — trục duy nhất lộ ra, để kho
+    /// chặn family genesis space ở đường ghi sổ trần trước mutex
+    /// (mục `SpaceCreation` chỉ ghi qua genesis bound kèm bundle
+    /// trong cùng critical section); không getter trục khác,
+    /// khẳng định vẫn tiêu hao theo giá trị kể cả khi bị chặn.
+    #[must_use]
+    pub const fn family(&self) -> OperationFamily {
+        self.family
+    }
 }
 
 /// Tóm tắt mục đã ghi trả ở thử lại exact: mọi trục đã ghi để tầng

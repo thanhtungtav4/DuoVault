@@ -53,7 +53,11 @@
 //!   genesis space qua facade fake
 //!   [`crate::space_creation_endpoint`] bind `plan_space_creation`
 //!   trong một critical section (seed insert chỉ `cfg(test)`,
-//!   không tuyên bố tạo space thật/persistence), đường
+//!   không tuyên bố tạo space thật/persistence; ghi sổ trần
+//!   `record_account_operation` chặn family `SpaceCreation` trước
+//!   mutex nên không ghi được mục genesis không kèm bundle, tra
+//!   cứu `lookup_account_operation` vẫn `pub` read-only và tóm tắt
+//!   của nó không phải ack tạo space), đường
 //!   consume/cancel/reject/complete production
 //!   duy nhất của kho là bound exact invite (không
 //!   `expected_generation`, không eligibility caller trình,
@@ -218,7 +222,10 @@
 //! `invite_slot_generation` nội bộ qua
 //! [`crate::invite_endpoint::InviteEndpoint::generation`]) rồi trình
 //! lại tường minh (endpoint không auto-retry/refresh fence); với sổ,
-//! thử lại exact ở fence mới trả `AlreadyApplied`.
+//! thử lại exact ở fence mới trả `AlreadyApplied` (trừ family
+//! `SpaceCreation`: ghi sổ trần chặn family này trước mutex kể cả
+//! exact-retry mục genesis thật, ack duy nhất là `AlreadyCreated`
+//! của facade genesis space).
 //!
 //! Thứ tự kiểm cố định chống oracle/poison-DoS: seed ô lời mời
 //! `cfg(test)` kiểm `ScopeMismatch` trước mutex, rồi khóa → phiên
@@ -226,8 +233,14 @@
 //! → phiên presenter → lookup khử trùng lặp → đếm owned → plan →
 //! tồn tại/trần → pre-validate đuôi sổ → ghi sổ → insert fence 0
 //! (chi tiết doc `create_space_genesis_bound`); `AlreadyCreated`
-//! exact-retry không tăng fence nào. Thao tác sổ: khóa → slot sổ `NotFound` →
-//! phiên → fence/CAS/dựng lại/domain. Đọc fence/phát hành: khóa
+//! exact-retry không tăng fence nào. Ghi sổ trần: cổng family
+//! `SpaceCreation` trước mutex (chặn vô điều kiện
+//! `Ledger(InvalidMatrix)`, thắng `NotFound`/phiên/CAS/fence
+//! tràn/poison, không mutation/đốt `operation_id`; mục genesis
+//! space chỉ genesis bound ghi trực tiếp kèm bundle) → khóa → slot
+//! sổ `NotFound` → phiên → fence/CAS/dựng lại/domain. Tra cứu sổ
+//! vẫn `pub` read-only kể cả trục `SpaceCreation`, nhưng tóm tắt
+//! `ExactRetry` của mục đó không phải ack tạo space. Đọc fence/phát hành: khóa
 //! → phiên presenter → ô `NotFound` → CAS → take/đối chiếu binding
 //! aggregate/domain. Tiêu hao/hủy/từ chối bound: khóa →
 //! phiên người nhận/chủ → ô `NotFound` → poison → take/đối
@@ -285,10 +298,12 @@
 //! Kho không băm fingerprint: tầng gọi trình
 //! [`OperationIntentFingerprint`] đã tính sẵn. Khẳng định ghi sổ
 //! tầng gọi trình ở thao tác ghi sổ trần (tiêu hao theo giá trị kể
-//! cả khi CAS lệch hay domain từ chối; thử lại mint khẳng định mới
-//! ở tầng gọi), riêng composite hoàn tất tham gia + genesis space
-//! kho tự mint khẳng định trục hard-code chỉ tại điểm commit sau
-//! khi kết cục nguồn đã áp dụng trong cùng critical section.
+//! cả khi bị cổng family `SpaceCreation` chặn, CAS lệch hay domain
+//! từ chối; thử lại mint khẳng định mới ở tầng gọi), riêng
+//! composite hoàn tất tham gia + genesis space kho tự mint khẳng
+//! định trục hard-code chỉ tại điểm commit sau khi kết cục nguồn
+//! đã áp dụng trong cùng critical section (genesis space gọi
+//! `ledger.record` trực tiếp trong khóa, không qua ghi sổ trần).
 //!
 //! # Poison fail-closed
 //!
@@ -1252,12 +1267,20 @@ impl InMemoryDevStore {
 
     /// Tra cứu thuần một thao tác trong sổ của tài khoản `scope` (ủy
     /// quyền [`AccountOperationLedger::lookup`]): không CAS, không tăng
-    /// fence. Trả kèm fence hiện tại để tầng gọi ghi tiếp bằng CAS nếu
-    /// `Unseen`. Phiên presenter kiểm theo `now` sau
-    /// [`StoreError::NotFound`] của slot sổ và trước dựng lại bản ghi
-    /// (phiên chết không poison slot). Chỉ gọi sau xác thực thật +
-    /// `require_fresh` phía tầng gọi như doc domain/module yêu cầu;
-    /// kho không tự kiểm `require_fresh`.
+    /// fence, read-only và vẫn `pub` kể cả với trục `SpaceCreation`.
+    /// Trả kèm fence hiện tại để tầng gọi ghi tiếp bằng CAS nếu
+    /// `Unseen` (family `SpaceCreation` không ghi tiếp qua
+    /// [`Self::record_account_operation`]: đường đó chặn family này
+    /// trước mutex). Tóm tắt `ExactRetry` của một mục
+    /// `SpaceCreation` **không phải ack tạo space**: ack duy nhất là
+    /// `AlreadyCreated` của facade genesis
+    /// ([`crate::space_creation_endpoint`], kiểm thêm slot đúng chủ +
+    /// bất biến chéo); cấm dùng summary lookup thay ack đó. Phiên
+    /// presenter kiểm theo `now` sau [`StoreError::NotFound`] của
+    /// slot sổ và trước dựng lại bản ghi (phiên chết không poison
+    /// slot). Chỉ gọi sau xác thực thật + `require_fresh` phía tầng
+    /// gọi như doc domain/module yêu cầu; kho không tự kiểm
+    /// `require_fresh`.
     ///
     /// # Errors
     ///
@@ -1298,20 +1321,37 @@ impl InMemoryDevStore {
 
     /// Ghi một thao tác vào sổ của tài khoản `scope` bằng CAS trên fence
     /// (ủy quyền [`AccountOperationLedger::record`], khử trùng lặp do
-    /// domain quyết). Khẳng định mint cho tài khoản khác bị domain từ
-    /// chối như cũ (kho không pre-check thêm). Fence chỉ tăng khi
+    /// domain quyết). **Family `SpaceCreation` bị chặn vô điều kiện ở
+    /// câu lệnh đầu tiên, trước mutex**: mục genesis space chỉ ghi
+    /// qua `create_space_genesis_bound` (facade
+    /// [`crate::space_creation_endpoint`]) kèm bundle trong cùng
+    /// critical section, không ghi trần qua đường này — kể cả
+    /// exact-retry của mục genesis thật (ack duy nhất là
+    /// `AlreadyCreated` của facade, không `AlreadyApplied` ở đây,
+    /// cấm lookup-trước-chặn). Cổng chỉ soi
+    /// [`VerifiedOperationRecordAssertion::family`]: family
+    /// `SpaceCreation` với kind lệch vẫn chặn, family khác với kind
+    /// `SpaceCreation` qua cổng rồi chết `InvalidMatrix` ở ma trận
+    /// domain. Chặn thắng mọi trạng thái kho
+    /// (`NotFound`/phiên/CAS/fence tràn/poison/lỗi domain), không
+    /// mutation/fence/generation/poison, `operation_id` không cháy
+    /// (tra cứu sau vẫn `Unseen` nếu chưa ghi), lỗi tái dùng
+    /// `Ledger(InvalidMatrix)` với `public_code` generic giữ nguyên.
+    /// Ngoài cổng đó, khẳng định mint cho tài khoản khác bị domain
+    /// từ chối như cũ (kho không pre-check thêm). Fence chỉ tăng khi
     /// `Applied`; `AlreadyApplied` và lỗi domain giữ nguyên fence.
-    /// Khẳng định bị tiêu hao kể cả khi CAS lệch. Phiên presenter kiểm
-    /// theo `now` sau [`StoreError::NotFound`] của slot sổ và trước
-    /// CAS/dựng lại/domain (phiên chết thắng `CasConflict`/poison,
-    /// exact-retry bằng phiên chết không nhận ack). Trả `(fence sau
-    /// thao tác, kết cục domain)`.
+    /// Khẳng định bị tiêu hao kể cả khi bị chặn/CAS lệch. Phiên
+    /// presenter kiểm theo `now` sau [`StoreError::NotFound`] của
+    /// slot sổ và trước CAS/dựng lại/domain (phiên chết thắng
+    /// `CasConflict`/poison, exact-retry bằng phiên chết không nhận
+    /// ack). Trả `(fence sau thao tác, kết cục domain)`.
     ///
     /// # Errors
     ///
+    /// [`StoreError::Ledger`] (`InvalidMatrix` khi family
+    /// `SpaceCreation`, trước mọi lỗi khác),
     /// [`StoreError::NotFound`], [`StoreError::ScopeSessionMismatch`],
-    /// [`StoreError::CasConflict`], [`StoreError::Ledger`],
-    /// [`StoreError::Poisoned`].
+    /// [`StoreError::CasConflict`], [`StoreError::Poisoned`].
     pub fn record_account_operation(
         &self,
         scope: &AuthenticatedScope,
@@ -1319,6 +1359,14 @@ impl InMemoryDevStore {
         assertion: VerifiedOperationRecordAssertion,
         now: UnixSeconds,
     ) -> Result<(u64, AccountOperationLedgerOutcome), StoreError> {
+        // Cổng family genesis space trước mutex: mục SpaceCreation
+        // chỉ ghi qua genesis bound kèm bundle; chặn vô điều kiện,
+        // không chạm kho nên không mutation/poison/đốt operation_id.
+        if assertion.family() == OperationFamily::SpaceCreation {
+            return Err(StoreError::Ledger(
+                AccountOperationLedgerError::InvalidMatrix,
+            ));
+        }
         let account_id = scope.account_id();
         let mut inner = self.lock()?;
         let slot = inner
@@ -3801,6 +3849,7 @@ mod tests {
     use duovault_domain::invite::JoinOutcome;
     use duovault_domain::operation_ledger::{
         AccountOperationLedgerEffect, OperationLookupOutcome, OperationRecordedOutcome,
+        SensitiveOperationKind, SensitiveOperationTarget, SensitiveRecordedOutcome,
         SpaceCreationOperationKind, SpaceCreationRecordedOutcome,
     };
     use duovault_domain::status::SpaceStatus;
@@ -3963,8 +4012,57 @@ mod tests {
         (fence, genesis_uuid)
     }
 
-    /// Khẳng định ghi một thao tác tạo space (fixture giả phía tầng gọi
-    /// test; kho không tự mint khẳng định/băm fingerprint).
+    /// Khẳng định ghi filler family thường (fixture giả phía tầng
+    /// gọi test; kho không tự mint khẳng định/băm fingerprint):
+    /// `Sensitive`/`ChangeSpaceConfiguration` không genesis,
+    /// `resulting_generation` `None`, giữ tham số `space_id` làm
+    /// đích nhạy cảm. Family `SpaceCreation` không dùng làm filler
+    /// nữa vì ghi sổ trần chặn family đó trước mutex.
+    fn sensitive_config_assertion(
+        account_id: AccountId,
+        operation_uuid: Uuid,
+        space_id: SpaceId,
+        fingerprint_byte: u8,
+    ) -> VerifiedOperationRecordAssertion {
+        VerifiedOperationRecordAssertion::from_server_verification(
+            account_id,
+            operation_uuid,
+            OperationFamily::Sensitive,
+            OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration),
+            OperationTarget::Sensitive(SensitiveOperationTarget::Space(space_id)),
+            Some(SensitiveAction::ChangeSpaceConfiguration { space: space_id }),
+            fingerprint(fingerprint_byte),
+            OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::Applied),
+            None,
+        )
+    }
+
+    /// Tra cứu soi gương trục filler của
+    /// [`sensitive_config_assertion`].
+    fn lookup_sensitive_config(
+        store: &InMemoryDevStore,
+        account_id: AccountId,
+        operation_uuid: Uuid,
+        space_id: SpaceId,
+        fingerprint_byte: u8,
+    ) -> (u64, OperationLookupOutcome) {
+        store
+            .lookup_account_operation(
+                &scope(account_id),
+                operation_uuid,
+                OperationFamily::Sensitive,
+                OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration),
+                OperationTarget::Sensitive(SensitiveOperationTarget::Space(space_id)),
+                fingerprint(fingerprint_byte),
+                Some(SensitiveAction::ChangeSpaceConfiguration { space: space_id }),
+                T0,
+            )
+            .unwrap()
+    }
+
+    /// Khẳng định family `SpaceCreation` thật, **chỉ** cho test pin
+    /// cổng chặn ở ghi sổ trần: mục genesis thật seed qua genesis
+    /// bound/facade, cấm dùng helper này làm filler ghi thường.
     fn space_creation_assertion(
         account_id: AccountId,
         operation_uuid: Uuid,
@@ -3984,6 +4082,8 @@ mod tests {
         )
     }
 
+    /// Tra cứu trục `SpaceCreation` thật (read-only, vẫn `pub`):
+    /// chứng minh `operation_id` bị chặn không cháy (`Unseen`).
     fn lookup_space_creation(
         store: &InMemoryDevStore,
         account_id: AccountId,
@@ -4152,7 +4252,7 @@ mod tests {
 
         // Chưa ghi: Unseen, fence không đổi vì tra cứu.
         let (lookup_fence, outcome) =
-            lookup_space_creation(&store, account_id, operation_uuid, space_id, 7);
+            lookup_sensitive_config(&store, account_id, operation_uuid, space_id, 7);
         assert_eq!(lookup_fence, fence);
         assert_eq!(outcome, OperationLookupOutcome::Unseen);
 
@@ -4160,7 +4260,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(1),
             )
             .unwrap();
@@ -4169,7 +4269,7 @@ mod tests {
 
         // Đã ghi exact: ExactRetry kèm tóm tắt, fence vẫn 2.
         let (lookup_fence, outcome) =
-            lookup_space_creation(&store, account_id, operation_uuid, space_id, 7);
+            lookup_sensitive_config(&store, account_id, operation_uuid, space_id, 7);
         assert_eq!(lookup_fence, 2);
         match outcome {
             OperationLookupOutcome::ExactRetry(summary) => {
@@ -4199,7 +4299,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(1),
             )
             .unwrap();
@@ -4209,7 +4309,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(2),
             )
             .unwrap();
@@ -4221,6 +4321,301 @@ mod tests {
                 .unwrap(),
             fence
         );
+    }
+
+    // Cổng family SpaceCreation ở ghi sổ trần, ca cơ bản: genesis +
+    // phiên sống + fence đúng vẫn chặn Ledger(InvalidMatrix),
+    // fence/generation nguyên, operation_id không cháy.
+    #[test]
+    fn record_space_creation_family_blocked_basic_no_mutation() {
+        let store = store();
+        let account_id = AccountId::new();
+        let (fence, _) = genesis(&store, account_id, 10);
+        let operation_uuid = Uuid::new_v4();
+        let space_id = SpaceId::new();
+
+        let blocked = store
+            .record_account_operation(
+                &scope(account_id),
+                fence,
+                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                at(1),
+            )
+            .unwrap_err();
+        assert_eq!(
+            blocked,
+            StoreError::Ledger(AccountOperationLedgerError::InvalidMatrix)
+        );
+        assert_eq!(
+            blocked.public_code(),
+            Some("operation.ledger_not_available")
+        );
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope(account_id), T0)
+                .unwrap(),
+            fence
+        );
+        let (lookup_fence, outcome) =
+            lookup_space_creation(&store, account_id, operation_uuid, space_id, 7);
+        assert_eq!(lookup_fence, fence);
+        assert_eq!(outcome, OperationLookupOutcome::Unseen);
+
+        // Ghi family khác cùng UUID sau đó Applied ở sequence kế
+        // genesis: chặn không append mục/đốt operation_id.
+        let (fence, outcome) = store
+            .record_account_operation(
+                &scope(account_id),
+                fence,
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
+                at(1),
+            )
+            .unwrap();
+        assert_eq!(fence, 2);
+        assert_eq!(applied_sequence(&outcome), 2);
+    }
+
+    // Cổng family SpaceCreation thắng mọi trạng thái kho: chưa slot,
+    // phiên chết, CAS lệch, slot corrupt, fence tràn — đều
+    // InvalidMatrix, không chạm slot/không poison.
+    #[test]
+    fn record_space_creation_family_block_precedes_store_states() {
+        let blocked_error = StoreError::Ledger(AccountOperationLedgerError::InvalidMatrix);
+        let store = store();
+
+        // Chưa slot: chặn thắng NotFound.
+        let missing_account = AccountId::new();
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &scope(missing_account),
+                    0,
+                    space_creation_assertion(missing_account, Uuid::new_v4(), SpaceId::new(), 7,),
+                    at(1),
+                )
+                .unwrap_err(),
+            blocked_error
+        );
+
+        // Phiên chết và CAS lệch: chặn thắng ScopeSessionMismatch/
+        // CasConflict, fence nguyên, ghi thường sau vẫn Applied.
+        let account_id = AccountId::new();
+        let (fence, _) = genesis(&store, account_id, 10);
+        let dead_scope = scope_with(account_id, presenter_device(account_id), fresh_session_id());
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &dead_scope,
+                    fence,
+                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    at(1),
+                )
+                .unwrap_err(),
+            blocked_error
+        );
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &scope(account_id),
+                    fence + 99,
+                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    at(1),
+                )
+                .unwrap_err(),
+            blocked_error
+        );
+        let (fence, outcome) = store
+            .record_account_operation(
+                &scope(account_id),
+                fence,
+                sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                at(1),
+            )
+            .unwrap();
+        assert_eq!(fence, 2);
+        assert_eq!(applied_sequence(&outcome), 2);
+
+        // Slot corrupt: chặn không chạm slot (chưa poison), ghi
+        // family khác sau mới Poisoned khi dựng lại bản ghi hỏng.
+        let corrupt_account = AccountId::new();
+        let (corrupt_fence, _) = genesis(&store, corrupt_account, 10);
+        store.corrupt_ledger_record_for_test(corrupt_account);
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &scope(corrupt_account),
+                    corrupt_fence,
+                    space_creation_assertion(corrupt_account, Uuid::new_v4(), SpaceId::new(), 7),
+                    at(1),
+                )
+                .unwrap_err(),
+            blocked_error
+        );
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &scope(corrupt_account),
+                    corrupt_fence,
+                    sensitive_config_assertion(corrupt_account, Uuid::new_v4(), SpaceId::new(), 7),
+                    at(1),
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+
+        // Fence tràn u64::MAX: chặn không poison slot.
+        let max_account = AccountId::new();
+        genesis(&store, max_account, 10);
+        store.set_ledger_fence_for_test(max_account, u64::MAX);
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &scope(max_account),
+                    u64::MAX,
+                    space_creation_assertion(max_account, Uuid::new_v4(), SpaceId::new(), 7),
+                    at(1),
+                )
+                .unwrap_err(),
+            blocked_error
+        );
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope(max_account), T0)
+                .unwrap(),
+            u64::MAX,
+            "chặn ở fence tràn không poison slot"
+        );
+    }
+
+    // Cổng family SpaceCreation trước cả mutex poison; family khác
+    // vẫn chạm mutex và Poisoned như cũ.
+    #[test]
+    fn record_space_creation_family_block_precedes_mutex_poison() {
+        let store = Arc::new(store());
+        let account_id = AccountId::new();
+        let (fence, _) = genesis(&store, account_id, 10);
+        let poisoner = {
+            let store = Arc::clone(&store);
+            std::thread::spawn(move || store.poison_mutex_for_test())
+        };
+        assert!(poisoner.join().is_err());
+
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &scope(account_id),
+                    fence,
+                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    at(1),
+                )
+                .unwrap_err(),
+            StoreError::Ledger(AccountOperationLedgerError::InvalidMatrix)
+        );
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &scope(account_id),
+                    fence,
+                    sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    at(1),
+                )
+                .unwrap_err(),
+            StoreError::Poisoned
+        );
+    }
+
+    // Cổng chỉ soi assertion.family(): family SpaceCreation + kind
+    // lệch vẫn chặn trước mutex; family khác + kind SpaceCreation
+    // qua cổng rồi chết InvalidMatrix ở ma trận domain; assertion
+    // tài khoản khác family SpaceCreation cũng chặn trước mutex.
+    #[test]
+    fn record_space_creation_gate_checks_family_only() {
+        let blocked_error = StoreError::Ledger(AccountOperationLedgerError::InvalidMatrix);
+        let store = store();
+        let space_id = SpaceId::new();
+
+        // Family SpaceCreation, kind Sensitive lệch: scope chưa slot
+        // vẫn InvalidMatrix (chặn trước NotFound), không phải ma
+        // trận domain.
+        let missing_account = AccountId::new();
+        let family_space_kind_sensitive =
+            VerifiedOperationRecordAssertion::from_server_verification(
+                missing_account,
+                Uuid::new_v4(),
+                OperationFamily::SpaceCreation,
+                OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration),
+                OperationTarget::Sensitive(SensitiveOperationTarget::Space(space_id)),
+                Some(SensitiveAction::ChangeSpaceConfiguration { space: space_id }),
+                fingerprint(7),
+                OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::Applied),
+                None,
+            );
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &scope(missing_account),
+                    0,
+                    family_space_kind_sensitive,
+                    at(1)
+                )
+                .unwrap_err(),
+            blocked_error
+        );
+
+        // Assertion tài khoản khác family SpaceCreation: chặn trước
+        // mutex/NotFound của scope trình diện.
+        let other_account = AccountId::new();
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &scope(missing_account),
+                    0,
+                    space_creation_assertion(other_account, Uuid::new_v4(), space_id, 7),
+                    at(1),
+                )
+                .unwrap_err(),
+            blocked_error
+        );
+
+        // Family Sensitive, kind SpaceCreation: qua cổng, chết
+        // InvalidMatrix ở ma trận domain; fence nguyên và UUID
+        // không cháy (ghi filler cùng UUID sau Applied).
+        let account_id = AccountId::new();
+        let (fence, _) = genesis(&store, account_id, 10);
+        let operation_uuid = Uuid::new_v4();
+        let family_sensitive_kind_space =
+            VerifiedOperationRecordAssertion::from_server_verification(
+                account_id,
+                operation_uuid,
+                OperationFamily::Sensitive,
+                OperationKind::SpaceCreation(SpaceCreationOperationKind::Create),
+                OperationTarget::Space(space_id),
+                None,
+                fingerprint(7),
+                OperationRecordedOutcome::SpaceCreation(SpaceCreationRecordedOutcome::Created),
+                None,
+            );
+        assert_eq!(
+            store
+                .record_account_operation(
+                    &scope(account_id),
+                    fence,
+                    family_sensitive_kind_space,
+                    at(1)
+                )
+                .unwrap_err(),
+            blocked_error
+        );
+        let (fence, outcome) = store
+            .record_account_operation(
+                &scope(account_id),
+                fence,
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
+                at(1),
+            )
+            .unwrap();
+        assert_eq!(fence, 2);
+        assert_eq!(applied_sequence(&outcome), 2);
     }
 
     // Nhóm 4: A-B-A xung đột (UUID cũ trình lại cho đích khác).
@@ -4235,7 +4630,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, uuid_a, space_a, 7),
+                sensitive_config_assertion(account_id, uuid_a, space_a, 7),
                 at(1),
             )
             .unwrap();
@@ -4243,7 +4638,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 8),
+                sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 8),
                 at(2),
             )
             .unwrap();
@@ -4252,7 +4647,7 @@ mod tests {
         let conflict = store.record_account_operation(
             &scope(account_id),
             fence,
-            space_creation_assertion(account_id, uuid_a, SpaceId::new(), 9),
+            sensitive_config_assertion(account_id, uuid_a, SpaceId::new(), 9),
             at(3),
         );
         assert_eq!(
@@ -4265,10 +4660,10 @@ mod tests {
                 .unwrap(),
             fence
         );
-        let (_, outcome) = lookup_space_creation(&store, account_id, uuid_a, SpaceId::new(), 9);
+        let (_, outcome) = lookup_sensitive_config(&store, account_id, uuid_a, SpaceId::new(), 9);
         assert_eq!(outcome, OperationLookupOutcome::Conflict);
         // Exact A vẫn ExactRetry: xung đột không phá mục đã ghi.
-        let (_, outcome) = lookup_space_creation(&store, account_id, uuid_a, space_a, 7);
+        let (_, outcome) = lookup_sensitive_config(&store, account_id, uuid_a, space_a, 7);
         assert!(matches!(outcome, OperationLookupOutcome::ExactRetry(_)));
     }
 
@@ -4284,7 +4679,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(1),
             )
             .unwrap();
@@ -4294,7 +4689,7 @@ mod tests {
         let stale = store.record_account_operation(
             &scope(account_id),
             1,
-            space_creation_assertion(account_id, operation_uuid, space_id, 7),
+            sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
             at(2),
         );
         assert_eq!(stale.unwrap_err(), StoreError::CasConflict);
@@ -4302,7 +4697,7 @@ mod tests {
         let future = store.record_account_operation(
             &scope(account_id),
             99,
-            space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 8),
+            sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 8),
             at(2),
         );
         assert_eq!(future.unwrap_err(), StoreError::CasConflict);
@@ -4315,7 +4710,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 current,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(2),
             )
             .unwrap();
@@ -4336,7 +4731,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(1),
             )
             .unwrap();
@@ -4344,7 +4739,7 @@ mod tests {
         let full = store.record_account_operation(
             &scope(account_id),
             fence,
-            space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 8),
+            sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 8),
             at(2),
         );
         assert_eq!(
@@ -4363,7 +4758,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(2),
             )
             .unwrap();
@@ -4390,7 +4785,7 @@ mod tests {
                     store.record_account_operation(
                         &scope(account_id),
                         fence,
-                        space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                        sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                         at(1),
                     )
                 })
@@ -4417,7 +4812,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 current,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(1),
             )
             .unwrap();
@@ -4448,7 +4843,7 @@ mod tests {
                         store.record_account_operation(
                             &scope(account_id),
                             fence,
-                            space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                            sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                             at(1),
                         ),
                     )
@@ -4479,7 +4874,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     current,
-                    space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                    sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                     at(1),
                 )
                 .unwrap();
@@ -4498,7 +4893,7 @@ mod tests {
         // Mọi UUID tra cứu exact đều thấy mục của mình.
         for (operation_uuid, space_id) in operations {
             let (_, outcome) =
-                lookup_space_creation(&store, account_id, operation_uuid, space_id, 7);
+                lookup_sensitive_config(&store, account_id, operation_uuid, space_id, 7);
             assert!(matches!(outcome, OperationLookupOutcome::ExactRetry(_)));
         }
     }
@@ -4820,7 +5215,7 @@ mod tests {
         let poisoned = store.record_account_operation(
             &scope(account_id),
             fence,
-            space_creation_assertion(account_id, operation_uuid, SpaceId::new(), 7),
+            sensitive_config_assertion(account_id, operation_uuid, SpaceId::new(), 7),
             at(1),
         );
         assert_eq!(poisoned.unwrap_err(), StoreError::Poisoned);
@@ -5050,7 +5445,7 @@ mod tests {
         let result = store.record_account_operation(
             &scope(account_id),
             u64::MAX,
-            space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+            sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
             at(1),
         );
         assert_eq!(result.unwrap_err(), StoreError::Poisoned);
@@ -5079,7 +5474,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     fence,
-                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                     at(1),
                 )
                 .unwrap_err(),
@@ -5508,7 +5903,7 @@ mod tests {
                         match store.record_account_operation(
                             &scope(account_id),
                             current,
-                            space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                            sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                             at(1),
                         ) {
                             Ok((_, outcome)) => return outcome,
@@ -5541,7 +5936,7 @@ mod tests {
                 .unwrap(),
             fence + 1
         );
-        let (_, outcome) = lookup_space_creation(&store, account_id, operation_uuid, space_id, 7);
+        let (_, outcome) = lookup_sensitive_config(&store, account_id, operation_uuid, space_id, 7);
         match outcome {
             OperationLookupOutcome::ExactRetry(summary) => assert_eq!(summary.sequence(), 2),
             other => panic!("expected ExactRetry, got {other:?}"),
@@ -5643,7 +6038,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                 at(1),
             )
             .unwrap();
@@ -5651,7 +6046,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 8),
+                sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 8),
                 at(2),
             )
             .unwrap();
@@ -5662,7 +6057,7 @@ mod tests {
                     .record_account_operation(
                         &scope(account_id),
                         stale,
-                        space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 9),
+                        sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 9),
                         at(3),
                     )
                     .unwrap_err(),
@@ -5766,7 +6161,7 @@ mod tests {
         let cross = store.record_account_operation(
             &scope(account_a),
             fence_a,
-            space_creation_assertion(account_b, operation_uuid, space_id, 7),
+            sensitive_config_assertion(account_b, operation_uuid, space_id, 7),
             at(1),
         );
         let error = cross.unwrap_err();
@@ -5778,16 +6173,16 @@ mod tests {
                 .unwrap(),
             fence_a
         );
-        let (_, outcome) = lookup_space_creation(&store, account_a, operation_uuid, space_id, 7);
+        let (_, outcome) = lookup_sensitive_config(&store, account_a, operation_uuid, space_id, 7);
         assert_eq!(outcome, OperationLookupOutcome::Unseen);
-        let (_, outcome) = lookup_space_creation(&store, account_b, operation_uuid, space_id, 7);
+        let (_, outcome) = lookup_sensitive_config(&store, account_b, operation_uuid, space_id, 7);
         assert_eq!(outcome, OperationLookupOutcome::Unseen);
 
         // UUID nil / fingerprint 0 trong khẳng định tự mint cũng bị
         // từ chối, fence nguyên.
         for assertion in [
-            space_creation_assertion(account_a, Uuid::nil(), SpaceId::new(), 7),
-            space_creation_assertion(account_a, Uuid::new_v4(), SpaceId::new(), 0),
+            sensitive_config_assertion(account_a, Uuid::nil(), SpaceId::new(), 7),
+            sensitive_config_assertion(account_a, Uuid::new_v4(), SpaceId::new(), 0),
         ] {
             let rejected =
                 store.record_account_operation(&scope(account_a), fence_a, assertion, at(1));
@@ -5807,12 +6202,12 @@ mod tests {
             .record_account_operation(
                 &scope(account_b),
                 fence_b,
-                space_creation_assertion(account_b, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_b, operation_uuid, space_id, 7),
                 at(1),
             )
             .unwrap();
         assert_eq!(applied_sequence(&outcome), 2);
-        let (_, outcome) = lookup_space_creation(&store, account_a, operation_uuid, space_id, 7);
+        let (_, outcome) = lookup_sensitive_config(&store, account_a, operation_uuid, space_id, 7);
         assert_eq!(
             outcome,
             OperationLookupOutcome::Unseen,
@@ -5882,7 +6277,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     fence,
-                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                     at(1),
                 )
                 .unwrap_err(),
@@ -6009,7 +6404,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     u64::MAX,
-                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                     at(1),
                 )
                 .unwrap_err(),
@@ -6287,7 +6682,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 u64::MAX - 1,
-                space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                 at(1),
             )
             .unwrap();
@@ -6315,7 +6710,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     u64::MAX,
-                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 8),
+                    sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 8),
                     at(2),
                 )
                 .unwrap_err(),
@@ -6382,7 +6777,7 @@ mod tests {
                     .record_account_operation(
                         &scope(missing_account),
                         fence,
-                        space_creation_assertion(
+                        sensitive_config_assertion(
                             missing_account,
                             Uuid::new_v4(),
                             SpaceId::new(),
@@ -6479,7 +6874,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     ledger_fence + 1,
-                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                     at(1),
                 )
                 .unwrap_err(),
@@ -6490,7 +6885,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     ledger_fence,
-                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                     at(1),
                 )
                 .unwrap_err(),
@@ -6501,7 +6896,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     ledger_fence + 1,
-                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                     at(1),
                 )
                 .unwrap_err(),
@@ -6567,7 +6962,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(10),
             )
             .unwrap();
@@ -6576,15 +6971,20 @@ mod tests {
         // Lệch đúng một trục (fingerprint hoặc đích) đã là xung đột ở
         // cả tra cứu lẫn ghi; fence không đổi, mục exact còn nguyên.
         for (target, fingerprint_byte) in [(space_id, 8), (SpaceId::new(), 7)] {
-            let (_, outcome) =
-                lookup_space_creation(&store, account_id, operation_uuid, target, fingerprint_byte);
+            let (_, outcome) = lookup_sensitive_config(
+                &store,
+                account_id,
+                operation_uuid,
+                target,
+                fingerprint_byte,
+            );
             assert_eq!(outcome, OperationLookupOutcome::Conflict);
             assert_eq!(
                 store
                     .record_account_operation(
                         &scope(account_id),
                         fence,
-                        space_creation_assertion(
+                        sensitive_config_assertion(
                             account_id,
                             operation_uuid,
                             target,
@@ -6610,7 +7010,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     fence,
-                    space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                    sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                     at(9),
                 )
                 .unwrap_err(),
@@ -6620,7 +7020,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(10),
             )
             .unwrap();
@@ -6636,19 +7036,19 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     fence,
-                    space_creation_assertion(account_id, fresh_uuid, fresh_space, 9),
+                    sensitive_config_assertion(account_id, fresh_uuid, fresh_space, 9),
                     at(9),
                 )
                 .unwrap_err(),
             StoreError::Ledger(AccountOperationLedgerError::ClockRollback)
         );
-        let (_, outcome) = lookup_space_creation(&store, account_id, fresh_uuid, fresh_space, 9);
+        let (_, outcome) = lookup_sensitive_config(&store, account_id, fresh_uuid, fresh_space, 9);
         assert_eq!(outcome, OperationLookupOutcome::Unseen);
         let (fence, outcome) = store
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, fresh_uuid, fresh_space, 9),
+                sensitive_config_assertion(account_id, fresh_uuid, fresh_space, 9),
                 at(10),
             )
             .unwrap();
@@ -6902,7 +7302,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     ledger_fence,
-                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                     at(1),
                 )
                 .unwrap_err(),
@@ -7486,7 +7886,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(1),
             )
             .unwrap();
@@ -7522,7 +7922,7 @@ mod tests {
                 .record_account_operation(
                     &reminted,
                     fence,
-                    space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                    sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                     at(2),
                 )
                 .unwrap_err(),
@@ -7539,7 +7939,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(2),
             )
             .unwrap();
@@ -7637,7 +8037,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                 at(1),
             )
             .unwrap();
@@ -8298,7 +8698,7 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(1),
             )
             .unwrap();
@@ -8310,7 +8710,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     fence,
-                    space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                    sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                     at(2),
                 )
                 .unwrap_err(),
@@ -8330,7 +8730,7 @@ mod tests {
             .record_account_operation(
                 &scope_with(account_id, presenter_device(account_id), new_session),
                 fence,
-                space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                 at(2),
             )
             .unwrap();
@@ -8605,7 +9005,7 @@ mod tests {
                         .record_account_operation(
                             &dead,
                             fence,
-                            space_creation_assertion(account_id, operation_uuid, space_id, 7,),
+                            sensitive_config_assertion(account_id, operation_uuid, space_id, 7,),
                             now,
                         )
                         .unwrap_err(),
@@ -8614,7 +9014,7 @@ mod tests {
                 );
                 // State nguyên: mục chưa ghi, fence nguyên.
                 let (_, outcome) =
-                    lookup_space_creation(&store, account_id, operation_uuid, space_id, 7);
+                    lookup_sensitive_config(&store, account_id, operation_uuid, space_id, 7);
                 assert_eq!(
                     outcome,
                     OperationLookupOutcome::Unseen,
@@ -8624,7 +9024,7 @@ mod tests {
                     .record_account_operation(
                         &scope(account_id),
                         fence,
-                        space_creation_assertion(account_id, operation_uuid, space_id, 7),
+                        sensitive_config_assertion(account_id, operation_uuid, space_id, 7),
                         now,
                     )
                     .unwrap();
@@ -8827,7 +9227,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     1,
-                    space_creation_assertion(account_id, operation_uuid, target_space, 7),
+                    sensitive_config_assertion(account_id, operation_uuid, target_space, 7),
                     at(1),
                 )
                 .unwrap_err(),
@@ -8898,13 +9298,13 @@ mod tests {
             .record_account_operation(
                 &scope(account_id),
                 1,
-                space_creation_assertion(account_id, operation_uuid, target_space, 7),
+                sensitive_config_assertion(account_id, operation_uuid, target_space, 7),
                 at(1),
             )
             .unwrap();
         assert_eq!(applied_sequence(&outcome), 2);
         let (_, outcome) =
-            lookup_space_creation(&store, account_id, operation_uuid, target_space, 7);
+            lookup_sensitive_config(&store, account_id, operation_uuid, target_space, 7);
         assert!(matches!(outcome, OperationLookupOutcome::ExactRetry(_)));
         assert_eq!(fence, 2);
         assert_eq!(
@@ -9214,7 +9614,7 @@ mod tests {
                 .record_account_operation(
                     &dead,
                     u64::MAX,
-                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                     now,
                 )
                 .unwrap_err(),
@@ -9232,7 +9632,7 @@ mod tests {
                 .record_account_operation(
                     &scope(account_id),
                     u64::MAX,
-                    space_creation_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
+                    sensitive_config_assertion(account_id, Uuid::new_v4(), SpaceId::new(), 7),
                     at(1),
                 )
                 .unwrap_err(),

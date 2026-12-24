@@ -104,15 +104,17 @@
 //!   mất vĩnh viễn, exact-retry không khôi phục, mất phản hồi
 //!   sau commit cũng vậy. Không tuyên bố genesis bảy aggregate
 //!   nguyên tử/persistence; wiring tương lai persist remainder
-//!   trước khi ack client. `record_account_operation`/
-//!   `lookup_account_operation` của kho vẫn `pub`: mã server
-//!   vẫn ghi được mục `SpaceCreation` không kèm bundle (đốt
-//!   `operation_id`; exact-retry sau đó generic khi vắng slot,
-//!   nhưng ack `AlreadyCreated` nếu slot đúng chủ đã tồn tại từ
-//!   lần tạo khác — không mutation/remainder, vẫn là phá kỷ
-//!   luật mint) — "duy nhất" chỉ đúng cho insert slot. Chặn
-//!   family `SpaceCreation` ở đường ghi sổ trần trước wiring
-//!   thật.
+//!   trước khi ack client. `record_account_operation` của kho
+//!   vẫn `pub` nhưng đã chặn family `SpaceCreation` vô điều
+//!   kiện trước mutex (`Ledger(InvalidMatrix)`, không
+//!   mutation/đốt `operation_id`, kể cả exact-retry mục genesis
+//!   thật — ack duy nhất là `AlreadyCreated` của facade này),
+//!   nên mã server không còn ghi được mục `SpaceCreation`
+//!   không kèm bundle qua đường ghi sổ trần.
+//!   `lookup_account_operation` vẫn `pub` read-only kể cả trục
+//!   `SpaceCreation`: tóm tắt `ExactRetry` của mục đó không
+//!   phải ack tạo space (facade còn kiểm slot đúng chủ + bất
+//!   biến chéo), cấm dùng summary lookup thay `AlreadyCreated`.
 //! - Spam/Sybil lấp trần slot toàn cục, timing quét phiên/sổ/
 //!   đếm slot/plan chỉ chạy ở lần tạo mới, `space_id` chiếm
 //!   trước chặn genesis nạn nhân vĩnh viễn (server-mint CSPRNG
@@ -421,7 +423,7 @@ impl<'a> SpaceCreationEndpoint<'a> {
 mod tests {
     use super::*;
     use crate::auth_scope::AuthSessionId;
-    use crate::in_memory_dev_store::{DevStoreLimits, fake_space_config_for_test};
+    use crate::in_memory_dev_store::{DevStoreLimits, StoreError, fake_space_config_for_test};
     use crate::invite_endpoint::{InviteEndpoint, ServerResolvedInviteSpace};
     use crate::invite_issue_rate_limiter::{InviteIssueRateLimiter, InviteIssueRateLimiterLimits};
     use crate::session_registry::SessionLedger;
@@ -436,7 +438,9 @@ mod tests {
     use duovault_domain::invite::{InviteDeadlineMode, SpaceJoinContext};
     use duovault_domain::lease::AccountState;
     use duovault_domain::operation_ledger::{
-        AccountOperationLedgerPolicy, OperationIntentFingerprint,
+        AccountOperationLedgerError, AccountOperationLedgerPolicy, OperationFamily,
+        OperationIntentFingerprint, OperationKind, OperationRecordedOutcome, OperationTarget,
+        SpaceCreationOperationKind, SpaceCreationRecordedOutcome, VerifiedOperationRecordAssertion,
     };
     use duovault_domain::sensitive_action::AccountRestriction;
     use duovault_domain::sensitive_action::DeviceTrustState;
@@ -696,6 +700,63 @@ mod tests {
         // vẫn ack, fence nguyên, không remainder.
         let retry = ep
             .create_space(&scope_at(&f, -100), assertion(&f, &intent, 1), at(-50))
+            .unwrap();
+        assert!(retry.is_already_created());
+        assert_eq!(retry.fence(), 0);
+        assert_eq!(retry.space_id(), intent.space_id);
+    }
+
+    #[test]
+    fn exact_retry_via_record_account_operation_blocked_facade_still_acks() {
+        // Mục genesis thật qua facade: ghi lại exact qua ghi sổ trần
+        // không ack AlreadyApplied mà bị cổng family chặn
+        // InvalidMatrix, fence sổ nguyên; ack duy nhất vẫn là
+        // AlreadyCreated của facade.
+        let store = store();
+        let f = fx();
+        ensure_presenter(&store, &f);
+        let ep = endpoint(&store);
+        let intent = intent();
+        let created = ep
+            .create_space(&scope(&f), assertion(&f, &intent, 1), at(0))
+            .unwrap();
+        assert!(!created.is_already_created());
+        let ledger_fence = store
+            .account_operation_ledger_generation(&scope(&f), at(10))
+            .unwrap();
+        assert_eq!(ledger_fence, 2);
+
+        let exact_assertion = VerifiedOperationRecordAssertion::from_server_verification(
+            f.owner,
+            intent.operation_id.as_uuid(),
+            OperationFamily::SpaceCreation,
+            OperationKind::SpaceCreation(SpaceCreationOperationKind::Create),
+            OperationTarget::Space(intent.space_id),
+            None,
+            intent.ledger_fingerprint,
+            OperationRecordedOutcome::SpaceCreation(SpaceCreationRecordedOutcome::Created),
+            None,
+        );
+        let blocked = store
+            .record_account_operation(&scope(&f), ledger_fence, exact_assertion, at(10))
+            .unwrap_err();
+        assert_eq!(
+            blocked,
+            StoreError::Ledger(AccountOperationLedgerError::InvalidMatrix)
+        );
+        assert_eq!(
+            blocked.public_code(),
+            Some("operation.ledger_not_available")
+        );
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope(&f), at(10))
+                .unwrap(),
+            ledger_fence
+        );
+
+        let retry = ep
+            .create_space(&scope(&f), assertion(&f, &intent, 1), at(20))
             .unwrap();
         assert!(retry.is_already_created());
         assert_eq!(retry.fence(), 0);
