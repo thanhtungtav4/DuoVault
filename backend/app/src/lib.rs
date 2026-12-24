@@ -30,17 +30,18 @@
 //! [`device_registry_endpoint`] — endpoint layer fake sổ thiết bị
 //! bind tài khoản + thiết bị/phiên trình diện theo
 //! [`AuthenticatedScope`] đối chiếu sổ thiết bị + sổ phiên fake
-//! trong store (session kiểm ở sáu thao tác sổ thiết bị, mười thao
+//! trong store (session kiểm ở sáu thao tác sổ thiết bị, mười một thao
 //! tác chuyển két và bảy thao tác kho dev trên một sổ phiên duy
 //! nhất dùng chung; chưa xác thực thật/call-site register
 //! thật), một
 //! `public_code` generic duy nhất, không
 //! HTTP/DTO/credential thật, [`login_session_endpoint`] — facade login fake register phiên qua bundle (kiểm máy `Revoked`) vào một sổ phiên duy nhất rồi mới mint scope, khẳng định server-asserted, chưa xác thực thật, một `public_code` generic `auth.not_available`, [`login_attempt_rate_limiter`] — component rate-limit login attempt fake tiền-xác-thực chưa nối dây (hai trục thiết bị/IP, không trục email/tài khoản, một admission nguyên tử, generic `auth.not_available`, không reset/hoàn; BLOCK expose HTTP login vẫn nguyên), [`logout_session_endpoint`] — endpoint logout fake thu hồi đúng phiên presenter bind bộ ba trên một sổ duy nhất, idempotent `Ok` generic (chỉ poison lỗi), không freshness/assertion, [`otp_challenge_issue_endpoint`] — endpoint phát hành challenge OTP fake nối rate-limit vào issuance domain (bundle server-resolved, unknown `None` không dummy qua limiter tiêu quota như known, lệch bundle không chạm limiter/domain, exact-retry còn hạn bypass limiter, admission tiêu hao không hoàn kể cả domain từ chối, một `public_code` generic `otp.not_available`, caller CAS + hiệu ứng đúng một lần mọi nhánh gọi domain, chỉ `Issued` gửi mail tương lai; chưa HTTP/router/`main`/mail/mã/HMAC/lookup/genesis), [`otp_challenge_rate_limiter`] — component rate-limit phát hành challenge OTP fake tiền-xác-thực đã nối vào endpoint phát hành OTP fake trên, vẫn chưa router/`main`/HTTP (ba trục email đích/thiết bị/IP, khóa digest mờ không hoán đổi chéo, một admission nguyên tử một `Mutex`, cửa sổ trượt nửa mở một giờ, bounded trần khóa fail-closed không evict, lỗi generic duy nhất `auth.not_available`; không gác passkey/thiết bị tin cậy/facade/phiên, chạm trần không phải lockout, không idempotent), [`vault_transfer_endpoint`] —
 //! endpoint layer fake chuyển két enforce bind phiên presenter
-//! (mười thao tác presenter người dùng: khởi tạo/thử lại/begin/
-//! progress (một op, trục gửi)/lưu tạm máy nguồn,
+//! (mười một thao tác presenter người dùng: khởi tạo/thử lại/
+//! begin/progress (một op, trục gửi)/lưu tạm máy nguồn,
 //! begin-receipt/progress (trục nhận)/confirm/
-//! initiate/complete promote máy đích, cancel presenter bất kỳ
+//! initiate/effectuate/complete promote máy đích, cancel
+//! presenter bất kỳ
 //! vai domain cho phép; phiên sống + presenter đúng vai trong
 //! critical section
 //! store, expected binding suy từ scope, aggregate do caller
@@ -53,8 +54,11 @@
 //! worker tươi riêng, fail mang `cause`, invalidate mang máy
 //! đích; bind exact tài khoản/chuyển/thao tác/kênh, snapshot
 //! actor `None`, policy CTO cố định, cùng một `public_code`
-//! generic; chưa xác thực worker thật/xác minh relay thật,
-//! effectuate sessionless vẫn BLOCK sub-scope riêng). Chưa có DTO,
+//! generic; chưa xác thực worker thật/xác minh relay thật;
+//! không có đường scheduler sessionless cho effectuate theo
+//! thiết kế — effectuate presenter-transaction-only máy đích,
+//! scheduler chỉ observe/expire/fail/invalidate/cleanup).
+//! Chưa có DTO,
 //! xác thực thật hay persistence DB thật; các module trên
 //! chưa được nối vào
 //! binary/`main`/router/proxy và không phải bằng chứng

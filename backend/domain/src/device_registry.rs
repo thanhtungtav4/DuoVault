@@ -97,7 +97,9 @@
 //!   `Active`; aggregate này không enforce trục phiên, domain
 //!   không thẩm định binding thuộc presenter nào — mint đúng là
 //!   kỷ luật call-site, actor đích + presenter nguồn không bị
-//!   chặn), con trỏ hiện tại đúng máy nguồn (nguồn `Active` hay
+//!   chặn ở domain-direct, endpoint presenter chuyển két chặn
+//!   presenter nguồn cho effectuate), con trỏ hiện tại đúng máy
+//!   nguồn (nguồn `Active` hay
 //!   `Revoked` đều được, AC-35) —
 //!   grant §4.4 `TransferVault` đã tiêu thụ lúc khởi tạo chuyển
 //!   két và grant `PromoteVaultTransfer` lúc khởi tạo promote,
@@ -2029,8 +2031,11 @@ impl EnrollmentEvidence {
 /// fingerprint/bản ghi/rehydrate/CSDL). Token tiêu hao theo giá
 /// trị khi trình cho promote, kể cả khi bị từ chối, và chỉ dùng
 /// trong giao dịch effectuate -> promote -> complete đã mint nó;
-/// cấm re-mint token, scheduler không phiên là BLOCK sub-scope
-/// riêng (cấm dummy UUID/`Option` bypass).
+/// cấm re-mint token, không có đường scheduler sessionless cho
+/// effectuate theo thiết kế — effectuate
+/// presenter-transaction-only máy đích ở tầng app, scheduler chỉ
+/// observe/expire/fail/invalidate/cleanup (cấm dummy
+/// UUID/`Option` bypass).
 #[derive(PartialEq, Eq)]
 pub struct VaultTransferCompletion {
     account_id: AccountId,

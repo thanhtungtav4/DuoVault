@@ -11,7 +11,14 @@
 //! worker/scheduler hệ thống, cố ý **không** bind phiên người
 //! dùng: bind phiên user sẽ brick dọn dẹp/hết hạn/vô hiệu khi
 //! phiên đã chết, và khẳng định dọn relay của domain cũng cố ý
-//! không bind phiên.
+//! không bind phiên. Effectuate cố ý **không** thuộc endpoint
+//! này theo thiết kế: effectuate là presenter-transaction-only
+//! (presenter máy đích qua
+//! [`crate::vault_transfer_endpoint::VaultTransferEndpoint`],
+//! token mint bind exact phiên presenter và chỉ tiêu hao trong
+//! cùng transaction promote/complete), không có đường
+//! scheduler sessionless cho effectuate — scheduler chỉ
+//! observe/expire/fail/invalidate/cleanup ở đây.
 //!
 //! # Hợp đồng
 //!
@@ -269,6 +276,13 @@
 //! }
 //! ```
 //!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VaultTransferSystemEndpoint;
+//! fn effectuate_sessionless(endpoint: &VaultTransferSystemEndpoint) {
+//!     let _ = endpoint.effectuate_promotion(todo!(), todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
 //! # Giới hạn trung thực / residual G1
 //!
 //! - Fake: mint mọi khẳng định worker (và khẳng định dọn relay)
@@ -292,12 +306,17 @@
 //!   không làm; `NoChange`/`AlreadyApplied` chỉ nội bộ, cấm phơi
 //!   HTTP; timing side-channel/rate-limit chưa xử lý.
 //! - BLOCK sub-scope chưa đóng: xác thực nội bộ worker/scheduler
-//!   sessionless thật (G1), xác minh xóa relay thật, và
-//!   effectuate sessionless vẫn là BLOCK riêng (cấm dummy
-//!   UUID/`Option` bypass) — observe/fail/invalidate/cleanup có
-//!   endpoint hệ thống fake không suy ra effectuate hay xác thực
-//!   worker thật. Không tick gate/nâng AC/khóa crypto, không
-//!   phải bằng chứng G1/production.
+//!   sessionless thật (G1) và xác minh xóa relay thật.
+//!   Effectuate không còn là BLOCK chờ đường sessionless:
+//!   effectuate presenter-transaction-only theo thiết kế
+//!   (presenter máy đích, token bind exact phiên presenter,
+//!   chỉ tiêu hao cùng transaction promote/complete, cấm dummy
+//!   UUID/`Option` bypass, tripwire `compile_fail` ở trên chặn
+//!   thêm method effectuate sessionless vào endpoint này) —
+//!   observe/fail/invalidate/cleanup có endpoint hệ thống fake
+//!   không suy ra effectuate hay xác thực worker thật. Không
+//!   tick gate/nâng AC/khóa crypto, không phải bằng chứng
+//!   G1/production.
 
 use std::fmt;
 

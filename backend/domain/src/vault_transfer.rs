@@ -274,9 +274,13 @@
 //! request/giao dịch/phiên khác; promote bằng token của chuyển
 //! khác (transplant tài khoản/nguồn/đích/ảnh chụp) bị sổ thiết
 //! bị từ chối, token bind phiên khác bị endpoint/store từ chối
-//! generic/`ScopeSessionMismatch`. Scheduler không phiên
-//! (sessionless) là BLOCK sub-scope riêng, cấm dummy
-//! UUID/`Option` bypass. Grant
+//! generic/`ScopeSessionMismatch`. Không có đường scheduler
+//! sessionless cho effectuate theo thiết kế: effectuate
+//! presenter-transaction-only (presenter máy đích ở tầng app,
+//! binding suy từ scope đó; actor `None` + binding nguồn của
+//! domain là đường orchestrator domain-direct/G1 chưa expose),
+//! cấm dummy UUID/`Option` bypass, scheduler chỉ
+//! observe/expire/fail/invalidate/cleanup. Grant
 //! `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain:
 //! `create`/`retry_create` đối chiếu exact phiên nguồn kỳ vọng
 //! cho cả grant lẫn khẳng định ghép cặp (presenter máy nguồn),
@@ -299,9 +303,9 @@
 //! brick thử lại `mark_stored` sau đăng nhập lại.
 //! Endpoint chuyển két fake ở tầng app đã suy expected từ
 //! scope, kiểm phiên sống + presenter đúng vai và từ chối
-//! generic cho mười thao tác presenter người dùng (ba thao
+//! generic cho mười một thao tác presenter người dùng (ba thao
 //! tác grant + confirm + lưu tạm relay + begin/progress/
-//! begin-receipt/complete/cancel; khởi tạo/thử lại/lưu tạm/confirm qua đó
+//! begin-receipt/effectuate/complete/cancel; khởi tạo/thử lại/lưu tạm/confirm qua đó
 //! enforce luôn bind phiên của khẳng định ghép cặp/lưu tạm/
 //! toàn vẹn). Khẳng định dọn relay
 //! (`VerifiedRelayCleanupAssertion`) cố ý **không** bind
@@ -505,9 +509,12 @@
 //! Quyết định Tech Lead chờ CTO ratify (residual #17): nguồn
 //! `Revoked` vẫn initiate/effectuate được; hủy
 //! `ReceivedVerified`/`PromotePending` kèm wipe gồm máy thứ ba
-//! `TrustedSecondary`; effectuation là đường hệ thống (actor
-//! `None` hoặc máy đích, audit actor hệ thống, token bind exact
-//! phiên presenter sẽ trình promote cùng transaction); biên
+//! `TrustedSecondary`; effectuation ở tầng app là
+//! presenter-transaction-only máy đích (domain còn nhận actor
+//! `None`/máy đích cho orchestrator domain-direct/G1, presenter
+//! nguồn chưa expose, token bind exact phiên presenter sẽ trình
+//! promote cùng transaction, không đường scheduler sessionless
+//! theo thiết kế); biên
 //! `promote_effective_at == received_deadline` hợp lệ (initiate
 //! tại `deadline - window`, effectuate tại deadline, observe
 //! `PromotePending` tại deadline `NoChange`). Điểm chờ Smith/G1/
@@ -520,9 +527,9 @@
 //! attestation sessionless, residual xác thực nội bộ
 //! worker/scheduler + xác minh xóa relay là BLOCK sub-scope
 //! riêng; endpoint chuyển két fake mới enforce trục phiên cho
-//! mười thao tác presenter người dùng (ba grant + confirm +
-//! lưu tạm relay + begin/progress/begin-receipt/complete/
-//! cancel, gồm khẳng định ghép cặp/lưu tạm/toàn vẹn) — domain chỉ
+//! mười một thao tác presenter người dùng (ba grant + confirm +
+//! lưu tạm relay + begin/progress/begin-receipt/effectuate/
+//! complete/cancel, gồm khẳng định ghép cặp/lưu tạm/toàn vẹn) — domain chỉ
 //! đối chiếu exact binding được trình, không thẩm định
 //! presenter/phiên sống),
 //! người nhận thông báo/email, cơ chế ack wipe G2 và
@@ -3533,11 +3540,15 @@ impl VaultTransfer {
     /// hai mốc biên được chấp nhận; trước mốc hiệu lực là
     /// `PromoteWindowNotElapsed`, sau hạn nhận là
     /// `SessionExpired` — quan sát đồng hồ sẽ hết hạn kèm xóa bản
-    /// đích). Đường hệ thống: actor không có hoặc chính máy
-    /// đích — cả hai đều nhận `presenter_session_binding` của
-    /// presenter sẽ trình promote cùng transaction (orchestrator
-    /// suy binding từ cùng scope promote; scheduler không phiên
-    /// là BLOCK sub-scope riêng, cấm dummy UUID/`Option` bypass)
+    /// đích). Actor không có hoặc chính máy đích — cả hai đều
+    /// nhận `presenter_session_binding` của presenter sẽ trình
+    /// promote cùng transaction (orchestrator suy binding từ
+    /// cùng scope promote; tầng app chỉ expose presenter máy
+    /// đích, actor `None` + binding nguồn là đường orchestrator
+    /// domain-direct/G1 chưa expose, không có đường scheduler
+    /// sessionless cho effectuate theo thiết kế, cấm dummy
+    /// UUID/`Option` bypass, scheduler chỉ
+    /// observe/expire/fail/invalidate/cleanup)
     /// — đích `TrustedSecondary`, nguồn
     /// `TrustedPrimary`|`Revoked`, con trỏ vẫn máy nguồn, chờ
     /// đổi email chặn. Đặt `promote_effectuated_at = now`, mint

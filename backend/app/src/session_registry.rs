@@ -107,7 +107,7 @@
 //!   facade login fake qua bundle + logout presenter fake
 //!   bind bộ ba, vẫn chưa auth/login/logout thật), chưa
 //!   persistence; mất khi restart. Session được kiểm ở sáu
-//!   thao tác sổ thiết bị, mười thao tác chuyển két và bảy thao
+//!   thao tác sổ thiết bị, mười một thao tác chuyển két và bảy thao
 //!   tác kho dev (genesis bootstrap miễn kiểm qua facade fake
 //!   [`crate::account_creation_endpoint`], BLOCK expose HTTP
 //!   genesis khi chưa có luồng xác thực thật + rate-limit) —

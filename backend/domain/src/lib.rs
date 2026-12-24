@@ -1005,8 +1005,11 @@
 //!   `Active`, con trỏ đúng nguồn `Active`/`Revoked`) ->
 //!   complete -> CAS cả hai aggregate + audit/outbox đúng một lần,
 //!   promote reject rollback effectuate, cấm re-mint token, lỗi
-//!   hủy toàn bộ; scheduler không phiên là BLOCK sub-scope riêng
-//!   (cấm dummy UUID/`Option` bypass). Grant
+//!   hủy toàn bộ; không có đường scheduler sessionless cho
+//!   effectuate theo thiết kế (effectuate
+//!   presenter-transaction-only máy đích, scheduler chỉ
+//!   observe/expire/fail/invalidate/cleanup, cấm dummy
+//!   UUID/`Option` bypass). Grant
 //!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
 //!   (`create`/`retry_create` exact phiên nguồn cho cả grant lẫn
 //!   khẳng định ghép cặp presenter máy nguồn, `mark_stored`
@@ -1019,9 +1022,9 @@
 //!   bind/bind phiên cũ không ack): residual domain không thẩm
 //!   định binding thuộc presenter/phiên sống; endpoint chuyển
 //!   két fake ở tầng app suy expected từ scope + enforce phiên
-//!   sống/presenter đúng vai cho mười thao tác presenter
+//!   sống/presenter đúng vai cho mười một thao tác presenter
 //!   người dùng (ba grant + confirm + lưu tạm relay + begin/
-//!   progress/begin-receipt/complete/cancel; aggregate caller
+//!   progress/begin-receipt/effectuate/complete/cancel; aggregate caller
 //!   giữ, thao tác hệ thống còn lại chưa endpoint phiên người dùng; điều kiện wiring G1: khẳng định
 //!   lưu tạm re-mint được từ xác minh relay tươi trong phiên
 //!   retry), khẳng định dọn relay cố ý không bind phiên người

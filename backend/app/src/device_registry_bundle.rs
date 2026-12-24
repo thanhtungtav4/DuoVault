@@ -433,7 +433,10 @@
 //!   cháy trên từ chối adapter nên G1 phải CAS-check trước
 //!   effectuate, effectuate -> promote -> complete cùng
 //!   transaction và promote reject thì rollback effectuate, cấm
-//!   re-mint token.
+//!   re-mint token; effectuate presenter-transaction-only máy
+//!   đích theo thiết kế, không có đường scheduler sessionless
+//!   cho effectuate (scheduler chỉ observe/expire/fail/
+//!   invalidate/cleanup).
 //! - Genesis fake không atomic toàn tài khoản: sổ thiết bị đã
 //!   insert trong store này trước khi caller persist remainder;
 //!   caller drop/lỗi giữa chừng là genesis nửa vời. API không
@@ -451,8 +454,8 @@
 //!   genesis là `pub(crate)`), chưa xác thực thật/rate-limit; dữ
 //!   liệu mất khi restart, không nối binary/router, không phải
 //!   bằng chứng G1/production/AC, không khóa crypto. Session
-//!   được kiểm ở sáu thao tác sổ thiết bị trên và mười thao tác
-//!   chuyển két (endpoint chuyển két giữ khóa store suốt
+//!   được kiểm ở sáu thao tác sổ thiết bị trên và mười một thao
+//!   tác chuyển két (endpoint chuyển két giữ khóa store suốt
 //!   thao tác domain qua `with_live_presenter_session`): chưa
 //!   xác thực thật (đã có facade login fake qua bundle cấp
 //!   phiên, vẫn chưa auth/login thật), kho dev đã kiểm session ở bảy thao tác trên

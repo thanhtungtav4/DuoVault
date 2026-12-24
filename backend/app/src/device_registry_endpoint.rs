@@ -93,13 +93,17 @@
 //!   không ack `AlreadyPending`/`AlreadyApplied`. Token hoàn tất
 //!   chuyển trực tiếp bind exact phiên presenter sẽ trình
 //!   promote: orchestrator suy binding từ cùng scope promote,
-//!   effectuate (actor hệ thống `None` hay máy đích đều nhận
-//!   binding presenter đó) → promote → complete trong cùng
+//!   effectuate presenter máy đích qua endpoint chuyển két
+//!   (binding suy từ scope đó; actor `None` + binding nguồn
+//!   của domain là đường orchestrator domain-direct/G1 chưa
+//!   expose ở tầng app) → promote → complete trong cùng
 //!   transaction, CAS-check trước effectuate, promote reject thì
 //!   rollback effectuate, cấm re-mint token và cấm giữ token qua
 //!   request/phiên; presenter vẫn bị kiểm phiên sống + thiết bị
-//!   `Active` nguồn/đích. Scheduler không phiên (sessionless) là
-//!   BLOCK sub-scope riêng, cấm dummy UUID/`Option` bypass. Grant
+//!   `Active` nguồn/đích. Không có đường scheduler sessionless
+//!   cho effectuate theo thiết kế, cấm dummy UUID/`Option`
+//!   bypass; scheduler chỉ observe/expire/fail/invalidate/
+//!   cleanup. Grant
 //!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
 //!   chuyển két (`create`/`retry_create` đối chiếu exact phiên
 //!   nguồn kỳ vọng cho grant + khẳng định ghép cặp,
@@ -109,10 +113,12 @@
 //!   đích kỳ vọng, bằng chứng không bind tự fail); endpoint này
 //!   không có thao tác chuyển két, endpoint chuyển két fake
 //!   ([`crate::vault_transfer_endpoint`]) enforce phiên sống +
-//!   presenter đúng vai và suy expected từ scope cho mười thao
-//!   tác presenter người dùng đó — residual: aggregate do caller giữ/gọi thẳng
-//!   domain được, thao tác hệ thống chuyển két (effectuate/
-//!   fail/invalidate/observe/cleanup) chưa endpoint phiên người dùng,
+//!   presenter đúng vai và suy expected từ scope cho mười một
+//!   thao tác presenter người dùng đó (gồm effectuate presenter
+//!   máy đích, token chỉ cùng transaction promote/complete) —
+//!   residual: aggregate do caller giữ/gọi thẳng domain được,
+//!   thao tác hệ thống chuyển két (fail/invalidate/observe/
+//!   cleanup) chưa endpoint phiên người dùng,
 //!   khẳng định dọn relay cố ý không bind phiên người dùng
 //!   (system attestation sessionless, BLOCK sub-scope riêng),
 //!   sổ grant nguyên tử đã nối revoke/enroll phê duyệt ở store
@@ -130,7 +136,9 @@
 //!   xảy ra trong phiên đó hay binding thuộc presenter nào
 //!   (residual: domain không thẩm định binding thuộc presenter
 //!   nào, mint đúng là kỷ luật call-site; actor đích + presenter
-//!   nguồn không bị chặn). Store enforce lại cùng kiểm này sau
+//!   nguồn không bị chặn ở domain-direct, endpoint presenter
+//!   chuyển két chặn presenter nguồn cho effectuate). Store
+//!   enforce lại cùng kiểm này sau
 //!   đối chiếu phiên trình diện (phòng thủ chiều sâu cho caller
 //!   trong crate gọi thẳng store `pub(crate)`), cùng lỗi generic
 //!   qua endpoint. Lệch binding không được tính là lần thử khóa
@@ -196,7 +204,7 @@
 //!   `&` dùng lại nhiều call trong tiến trình không bị kiểu ngăn;
 //!   remint scope trong tiến trình qua getter công khai vẫn được.
 //! - `session_id` được kiểm ở sáu thao tác sổ thiết bị
-//!   này (và mười thao tác chuyển két ở endpoint riêng), đối
+//!   này (và mười một thao tác chuyển két ở endpoint riêng), đối
 //!   chiếu sổ phiên fake trong store (bind
 //!   account+device, `issued_at`/`expires_at` theo bản ghi, thu
 //!   hồi từng phiên/theo thiết bị/tất cả ở tầng store). Residual:
