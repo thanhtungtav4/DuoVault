@@ -10,10 +10,20 @@
 //! - **Không phải bằng chứng** G1/production/AC nào, và **chưa nối vào
 //!   binary/`main`**: `build_router` vẫn rỗng route nghiệp vụ, kho này
 //!   chưa được khởi tạo ở đường chạy thật.
-//! - Không endpoint/DTO/xác thực thật/generic trait: API là method cụ thể
+//! - Không DTO/xác thực thật/generic trait/HTTP: API là method cụ thể
 //!   theo từng slot, lỗi trả [`StoreError`] nội bộ, không ánh xạ sang
-//!   `ApiError`/HTTP ở đây (tầng gọi tương lai tự ánh xạ qua
-//!   [`StoreError::public_code`]). Danh tính đích của mọi thao tác suy từ
+//!   `ApiError`/HTTP ở đây. Bốn method ô lời mời
+//!   (`insert_invite_slot`, `invite_slot_generation`, `issue_invite`,
+//!   `consume_invite`) là `pub(crate)`: ngoài crate chỉ còn endpoint
+//!   fake hẹp hai thao tác phía chủ
+//!   ([`crate::invite_endpoint::InviteEndpoint::generation`] /
+//!   [`crate::invite_endpoint::InviteEndpoint::issue_invite`], cổng
+//!   tươi + bundle chủ trước đúng một lần gọi kho, mọi lỗi gộp một
+//!   `invite.invalid`, cấm pass-through
+//!   [`StoreError::public_code`]); insert/consume **chưa có endpoint**
+//!   (BLOCK consume tới khi bind token/mã mời + eligibility thật,
+//!   BLOCK HTTP tới khi xác thực thật + rate-limit thật, kho/endpoint
+//!   không bịa rate-limit). Danh tính đích của mọi thao tác suy từ
 //!   [`AuthenticatedScope`] (và khẳng định sở hữu space khi tạo ô lời
 //!   mời), không nhận ID trần tầng gọi tự khai, để tài khoản đã xác thực
 //!   không chiếm trước slot của tài khoản khác; giới hạn/residual của
@@ -78,12 +88,16 @@
 //!   hồi lộ vị trí/tồn tại của bản ghi trong sổ (chặn bởi trần phiên
 //!   mỗi tài khoản, không phải constant-time); ánh xạ lỗi generic ở
 //!   endpoint không xóa kênh timing này.
-//! - Đọc fence lời mời: oracle tồn tại/fence của space **thu hẹp**
-//!   xuống presenter có phiên sống (chưa register/không slot sổ là
-//!   `ScopeSessionMismatch` giống hệt nhau), nhưng **chưa hết**: mọi
-//!   tài khoản có phiên sống vẫn dò được tồn tại/fence/`CasConflict`/
-//!   `NotOwner` của space người khác ở tầng kho; endpoint phải ánh xạ
-//!   generic + rate-limit (doc [`crate::auth_scope`]).
+//! - Đọc fence lời mời: ở tầng kho oracle tồn tại/fence của space
+//!   **thu hẹp** xuống presenter có phiên sống (chưa register/không
+//!   slot sổ là `ScopeSessionMismatch` giống hệt nhau) nhưng chưa
+//!   hết, và kho không đối chiếu chủ ô khi đọc fence. Endpoint
+//!   `generation`/`issue_invite` chặn bundle chủ lệch scope trước
+//!   kho và gộp mọi lỗi một `invite.invalid`, nhưng bundle mint sai
+//!   (khai chủ là scope, `space_id` của người khác) vẫn đọc được
+//!   fence ô đó qua `generation` — chỉ kỷ luật mint bundle chặn;
+//!   chưa rate-limit nên **BLOCK HTTP** (doc
+//!   [`crate::invite_endpoint`], [`crate::auth_scope`]).
 //! - Retention phiên: register prune bản ghi `expires_at <=
 //!   issued_at` trước kiểm trùng/trần (thứ tự ở
 //!   [`crate::session_registry`]) nên brick vĩnh viễn do bản ghi
@@ -124,7 +138,9 @@
 //! cứu và mọi lỗi đều không tăng fence. Giao thức thử lại exact sau
 //! xung đột CAS: đọc lại fence
 //! ([`InMemoryDevStore::account_operation_ledger_generation`] /
-//! [`InMemoryDevStore::invite_slot_generation`]) rồi trình lại; với sổ,
+//! `invite_slot_generation` nội bộ qua
+//! [`crate::invite_endpoint::InviteEndpoint::generation`]) rồi trình
+//! lại tường minh (endpoint không auto-retry/refresh fence); với sổ,
 //! thử lại exact ở fence mới trả `AlreadyApplied`.
 //!
 //! Thứ tự kiểm cố định chống oracle/poison-DoS: tạo ô lời mời kiểm
@@ -193,6 +209,45 @@
 //! use duovault_app::InMemoryDevStore;
 //! fn revoke(store: &InMemoryDevStore) {
 //!     let _ = store.revoke_all_sessions(todo!());
+//! }
+//! ```
+//!
+//! Bốn method ô lời mời là `pub(crate)`: crate ngoài không gọi
+//! thẳng được, chỉ endpoint fake hai thao tác phía chủ
+//! ([`crate::invite_endpoint`]) là bề mặt ngoài. Disclaimer
+//! blindness: tripwire chỉ khóa visibility hiện tại, không
+//! chứng minh call-site mint scope/bundle đúng hay HTTP tương
+//! lai an toàn khi chưa xác thực thật + rate-limit.
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
+//! fn insert(store: &InMemoryDevStore) {
+//!     let _ = store.insert_invite_slot(todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
+//! fn generation(store: &InMemoryDevStore) {
+//!     let _ = store.invite_slot_generation(todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
+//! fn issue(store: &InMemoryDevStore) {
+//!     let _ = store.issue_invite(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
+//! fn consume(store: &InMemoryDevStore) {
+//!     let _ = store.consume_invite(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     );
 //! }
 //! ```
 
@@ -928,7 +983,8 @@ impl InMemoryDevStore {
     /// [`StoreError::ScopeSessionMismatch`],
     /// [`StoreError::AlreadyExists`], [`StoreError::CapacityFull`],
     /// [`StoreError::Poisoned`] khi ô đã poison hoặc mutex poison.
-    pub fn insert_invite_slot(
+    #[allow(dead_code)] // BLOCK endpoint insert: chỉ fixture/test trong crate gọi, xem doc module
+    pub(crate) fn insert_invite_slot(
         &self,
         scope: &AuthenticatedScope,
         assertion: VerifiedSpaceOwnershipAssertion,
@@ -971,16 +1027,19 @@ impl InMemoryDevStore {
 
     /// Đọc fence hiện tại của ô lời mời của `space_id` cho presenter
     /// có phiên sống theo `now`. Không take aggregate, không kiểm
-    /// chủ: oracle tồn tại/fence thu hẹp xuống presenter có phiên
-    /// sống nhưng chưa hết (mọi tài khoản có phiên sống vẫn đọc được;
-    /// residual doc module/[`crate::auth_scope`], endpoint ánh xạ
-    /// generic + rate-limit). Phiên kiểm trước tồn tại của ô.
+    /// chủ ô: oracle tồn tại/fence thu hẹp xuống presenter có phiên
+    /// sống nhưng chưa hết ở tầng kho; bề mặt ngoài duy nhất là
+    /// [`crate::invite_endpoint::InviteEndpoint::generation`] (cổng
+    /// tươi + bundle chủ bằng scope trước kho, lỗi generic duy
+    /// nhất; bundle mint sai vẫn là residual, chưa rate-limit nên
+    /// BLOCK HTTP — doc module/[`crate::auth_scope`]). Phiên kiểm
+    /// trước tồn tại của ô.
     ///
     /// # Errors
     ///
     /// [`StoreError::ScopeSessionMismatch`], [`StoreError::NotFound`],
     /// [`StoreError::Poisoned`].
-    pub fn invite_slot_generation(
+    pub(crate) fn invite_slot_generation(
         &self,
         scope: &AuthenticatedScope,
         space_id: SpaceId,
@@ -1000,6 +1059,10 @@ impl InMemoryDevStore {
     /// Phiên actor kiểm theo `now` (không theo `created_at`) trước
     /// tồn tại của ô/CAS/domain: phiên chết thắng
     /// `NotFound`/`CasConflict`/`NotOwner`/poison và không poison ô.
+    /// Bề mặt ngoài duy nhất là
+    /// [`crate::invite_endpoint::InviteEndpoint::issue_invite`]
+    /// (`created_at = now = server_now` duy nhất, ID endpoint mint
+    /// sau cổng tươi/bundle, mọi lỗi gộp `invite.invalid`).
     ///
     /// # Errors
     ///
@@ -1007,7 +1070,7 @@ impl InMemoryDevStore {
     /// [`StoreError::CasConflict`], [`StoreError::Invite`],
     /// [`StoreError::Poisoned`].
     #[allow(clippy::too_many_arguments)]
-    pub fn issue_invite(
+    pub(crate) fn issue_invite(
         &self,
         scope: &AuthenticatedScope,
         space_id: SpaceId,
@@ -1061,8 +1124,9 @@ impl InMemoryDevStore {
     /// [`StoreError::ScopeSessionMismatch`], [`StoreError::NotFound`],
     /// [`StoreError::CasConflict`], [`StoreError::Invite`],
     /// [`StoreError::Poisoned`].
+    #[allow(dead_code)] // BLOCK endpoint consume: chỉ test trong crate gọi, xem doc module
     #[allow(clippy::too_many_arguments)]
-    pub fn consume_invite(
+    pub(crate) fn consume_invite(
         &self,
         scope: &AuthenticatedScope,
         space_id: SpaceId,

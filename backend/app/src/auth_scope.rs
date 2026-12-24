@@ -32,13 +32,18 @@
 //!   thật hôm nay là
 //!   tài khoản của scope (slot sổ, actor phát hành, người nhận tiêu
 //!   hao), trình diện thiết bị/phiên ở endpoint sổ thiết bị/chuyển
-//!   két/kho dev và chủ space trong khẳng định sở hữu.
+//!   két/kho dev và chủ space trong khẳng định sở hữu. Riêng lời mời,
+//!   bề mặt ngoài crate chỉ còn endpoint fake hẹp hai thao tác phía
+//!   chủ ([`crate::invite_endpoint`]: `generation`/`issue_invite`,
+//!   cổng tươi → bundle chủ bằng scope → một lần gọi kho, lỗi gộp
+//!   `invite.invalid`); bốn method ô lời mời của kho dev là
+//!   `pub(crate)`, insert/consume chưa có endpoint.
 //! - [`AuthSessionId`] là định danh bản ghi phiên đăng nhập phía server,
 //!   **không phải token** và tự nó không cấp quyền gì. Cấm tái dùng
 //!   `SessionId` của domain (phiên xem lease, FR-08/FR-09) cho phiên đăng
 //!   nhập: hai vòng đời khác nhau.
-//! - Chưa nối vào binary/router/endpoint nào; không phải bằng chứng
-//!   G1/production/AC.
+//! - Chưa nối vào binary/router/HTTP thật (chỉ endpoint fake trong
+//!   crate); không phải bằng chứng G1/production/AC.
 //!
 //! # Residual khi nối endpoint thật
 //!
@@ -64,17 +69,21 @@
 //! - Endpoint đặc quyền phải gọi [`AuthenticatedScope::require_fresh`]
 //!   **trước lần gọi kho đầu tiên** của request, với trần tuổi do chính
 //!   sách endpoint truyền vào (module này không đặt hằng chính sách
-//!   nào). Ngoại lệ duy nhất: logout presenter fake không freshness
+//!   nào; endpoint lời mời fake đã làm đúng thứ tự này trước cổng
+//!   bundle chủ và lần gọi kho duy nhất). Ngoại lệ duy nhất: logout
+//!   presenter fake không freshness
 //!   (chỉ hủy chính phiên presenter, scope stale vẫn giết được).
 //! - Bind token lời mời đã xác thực + eligibility thật trước khi tiêu hao
-//!   (kho chỉ biết người nhận là tài khoản của scope). **Không expose
-//!   tiêu hao theo `space_id` khi chưa bind token**: nếu không, bất kỳ
-//!   presenter có phiên sống nào cũng dò/tiêu hao được ô của space
-//!   người khác.
-//!   Mã công khai `JoinLimitReached` (qua `StoreError::public_code`)
-//!   cũng là oracle trong trạng thái chưa bind token đó (lộ space tồn
-//!   tại, lời mời còn hiệu lực và người gọi chạm trần join), nên
-//!   không được trả thẳng ra API (ánh xạ generic như dưới).
+//!   (kho chỉ biết người nhận là tài khoản của scope). **BLOCK endpoint
+//!   consume** hiện tại (consume của kho là `pub(crate)`, chỉ test
+//!   trong crate gọi): **không expose tiêu hao theo `space_id` khi
+//!   chưa bind token**, nếu không bất kỳ presenter có phiên sống nào
+//!   cũng dò/tiêu hao được ô của space người khác. Mã công khai
+//!   `JoinLimitReached` (qua `StoreError::public_code`) cũng là
+//!   oracle trong trạng thái chưa bind token đó (lộ space tồn tại,
+//!   lời mời còn hiệu lực và người gọi chạm trần join), nên không
+//!   được trả thẳng ra API; endpoint phát hành/đọc fence hiện tại
+//!   không trả mã đó, chỉ một `invite.invalid` generic.
 //! - Dò (probing) qua phát hành/tiêu hao và đọc fence theo `SpaceId`:
 //!   oracle đã **thu hẹp** xuống presenter có phiên sống (phiên
 //!   chết/chưa có slot sổ là `ScopeSessionMismatch` gộp, kiểm trước
@@ -88,14 +97,16 @@
 //!   chéo tài khoản/space; endpoint vẫn ánh xạ generic như dưới.
 //!   Với presenter sống, ở tầng kho `NotFound` (space không có ô),
 //!   `CasConflict` (ô có tồn tại nhưng fence lệch) và lỗi domain
-//!   `NotOwner` (ô tồn tại, actor
-//!   không phải chủ) vẫn phân biệt được, và đọc fence lộ tồn
-//!   tại/fence của space cho mọi tài khoản có phiên sống. Endpoint
-//!   phải ánh xạ **mọi** `StoreError` (kể cả biến thể có
-//!   `public_code`; có mã công khai không phải giấy phép trả thẳng)
-//!   thành một lỗi generic duy nhất và rate-limit, không trả thẳng
-//!   biến thể/mã nào ra API để các trường hợp trên không phân biệt
-//!   được từ ngoài.
+//!   `NotOwner` (ô tồn tại, actor không phải chủ) vẫn phân biệt
+//!   được nội bộ. Endpoint `generation`/`issue_invite` đã ánh xạ
+//!   **mọi** nguyên nhân (kể cả `StoreError` có `public_code`; có
+//!   mã công khai không phải giấy phép trả thẳng) thành một
+//!   `invite.invalid` duy nhất và chặn bundle chủ lệch scope trước
+//!   kho, nhưng bundle mint sai (khai chủ là scope, `space_id` của
+//!   người khác) vẫn đọc được fence qua `generation` vì kho không
+//!   đối chiếu chủ ô khi đọc fence — chỉ kỷ luật mint bundle chặn.
+//!   Chưa rate-limit thật (không bịa) nên **BLOCK HTTP** hai thao
+//!   tác này tới khi xác thực thật + rate-limit đứng trước.
 //! - `SpaceJoinContext` (trạng thái space, số người tham gia), mốc
 //!   `now` và mọi policy (chính sách sổ, trần tươi của scope, deadline
 //!   mode của lời mời) do **server tự cấp** từ trạng thái/đồng hồ/chính
