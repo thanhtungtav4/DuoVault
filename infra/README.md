@@ -164,8 +164,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `expected_generation` là token CAS caller trình không phải authority, cấm
   auto-retry/tự refresh khi CAS lệch, lời mời cũ còn hiệu lực tự supersede,
   không khóa idempotency (mất phản hồi thử lại mint ID mới, supersede lời mời
-  lần trước, fence +1); kho dev production đúng 8 method slot-space `pub(crate)`
-  (6 lời mời
+  lần trước, fence +1); kho dev build không-test (ngoài cfg(test)) đúng 8
+  method slot-space `pub(crate)` (6 lời mời
   `invite_slot_generation`/`issue_invite`/`consume_invite_bound`/`cancel_invite_bound`/`reject_join_bound`/`complete_join_bound`
   + `create_space_genesis_bound` + `probe_space_creation_exact_retry`, chi tiết
   đoạn genesis tạo space fake trong khối này), wrapper CAS `consume_invite` của
@@ -493,10 +493,11 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   rename/tên/arity/variant/constructor/`From`/`TryFrom`/free
   function/trait/impl/receiver/type/wrapper khác, không phân biệt method vắng
   mặt/private/`pub(crate)`/`cfg(test)`, visibility nội bộ dựa review, tripwire
-  không chứng minh không còn đường token khác; không suy ra HTTP/router/DB thật.
-  Toàn bộ fake/in-memory một tiến trình/Mutex, mất khi restart: app chưa nối DB,
-  chưa HTTP/DTO/credential/token/cookie thật, executor production chưa có,
-  crypto chưa khóa, G0 chưa ký, không tick gate. PR #17 đã merge (`6f96c50`; chỉ
+  không chứng minh không còn đường token khác; không suy ra HTTP/router/DB
+  thật. (3) Toàn bộ fake/in-memory một tiến trình/Mutex, mất khi restart: app
+  chưa nối DB, `dev.sh` smoke không tự áp schema, chưa
+  HTTP/DTO/credential/token/cookie thật, executor production chưa có, crypto
+  chưa khóa, G0 chưa ký, không tick gate. PR #17 đã merge (`6f96c50`; chỉ
   ghi nhận đã merge, không suy ra CI xanh/kết quả thiết bị); Dependabot #8 đang
   HOLD và #18 (Gradle) chưa có verdict; fix P0 Docker/P1
   `dev.sh`/planner/closure-audit purge/CI PG17 đã vào main, chờ Dot
