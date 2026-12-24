@@ -2682,6 +2682,9 @@ impl DeviceRegistryBundleStore {
                         }
                     ) =>
                 {
+                    // F1: ack theo token phải verify token thuộc
+                    // sổ grant của store này, không chỉ kind.
+                    self.grant_ledger.verify_prepared(token)?;
                     Ok(outcome)
                 }
                 Some(_) => Err(AtomicGrantError::AlreadyConsumed.into()),
@@ -2850,6 +2853,9 @@ impl DeviceRegistryBundleStore {
                     ack_candidate: true
                 }
             ) {
+                // F1: ack theo token phải verify token thuộc sổ
+                // grant của store này, không chỉ kind.
+                self.grant_ledger.verify_prepared(&prepared)?;
                 Ok(outcome)
             } else {
                 Err(AtomicGrantError::AlreadyConsumed.into())

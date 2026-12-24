@@ -94,7 +94,12 @@
 //!   lẫn sổ nhận, token tiêu hao theo move, grant không cháy
 //!   (prepare tươi trên sổ đúng vẫn áp dụng được). Đây là lỗi
 //!   lắp ráp nội bộ: caller phải fail-closed, không swap hiệu
-//!   ứng/ack/auto-retry che lỗi. F1 đóng **không** tự mở wiring
+//!   ứng/ack/auto-retry che lỗi. Đường ack `AlreadyApplied`
+//!   không commit nên caller phải gọi `verify_prepared` trên
+//!   sổ của mình trước khi ack theo token ack-candidate —
+//!   token là bearer-proof phân loại của sổ đã prepare, ack
+//!   trong ngữ cảnh sổ khác bị `LedgerMismatch` fail-closed.
+//!   F1 đóng **không** tự mở wiring
 //!   consumer mới (`change_configuration` còn BLOCK
 //!   endpoint/limiter/journal/domain plan-commit/nguồn
 //!   snapshot) và không chặn split-brain inject hai ledger
@@ -810,6 +815,21 @@ impl AtomicGrantLedger {
             generation,
             ..receipt
         })
+    }
+
+    /// F1 đường ack: token ack-candidate không đi qua commit,
+    /// nên caller ack `AlreadyApplied` phải verify token thuộc
+    /// sổ của mình trước khi ack (xem doc module). Không ghi
+    /// sổ, không tiêu hao token.
+    ///
+    /// # Errors
+    /// [`AtomicGrantError::LedgerMismatch`] nếu token prepare
+    /// từ sổ khác instance.
+    pub(crate) fn verify_prepared(
+        &self,
+        prepared: &PreparedGrantConsumption,
+    ) -> Result<(), AtomicGrantError> {
+        self.check_ledger_identity(prepared)
     }
 
     /// F1: token phải thuộc exact allocation của sổ này (clone
@@ -1672,6 +1692,32 @@ mod tests {
         );
         assert_eq!(a.len().unwrap(), 1);
         assert_eq!(restored.len().unwrap(), 1);
+    }
+
+    #[test]
+    fn cross_ledger_ack_candidate_verify_fails_closed() {
+        // Đường ack không commit: verify_prepared là cổng
+        // identity cho token ack-candidate của sổ A khi ack
+        // trong ngữ cảnh sổ B.
+        let a = AtomicGrantLedger::new(10).unwrap();
+        let b = AtomicGrantLedger::new(10).unwrap();
+        a.consume(grant(1), expected(), now()).unwrap();
+        let prepared = a.prepare(&grant(1), expected(), now()).unwrap();
+        assert_eq!(
+            prepared.kind(),
+            PreparedGrantKind::AlreadyConsumed {
+                ack_candidate: true
+            }
+        );
+        assert_eq!(
+            b.verify_prepared(&prepared).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
+        // Cùng sổ và clone cùng handle verify qua, không ghi sổ.
+        a.verify_prepared(&prepared).unwrap();
+        a.clone().verify_prepared(&prepared).unwrap();
+        assert_eq!(a.len().unwrap(), 1);
+        assert_eq!(b.len().unwrap(), 0);
     }
 
     #[test]
