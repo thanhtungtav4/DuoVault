@@ -13,7 +13,8 @@
 //!   mint/remint **trực tiếp** được nữa. Nhưng mã **trong crate này** vẫn
 //!   gọi được chúng, và đường vòng qua facade login fake vẫn mở theo
 //!   thiết kế fake (khẳng định login, `AuthSessionId::from_server_issued`
-//!   và register phiên đều `pub`, xem residual dưới). Chỉ mint **sau xác
+//!   và facade `register_login_session` đều `pub`; register phía
+//!   bundle/kho dev vẫn `pub(crate)`, xem residual dưới). Chỉ mint **sau xác
 //!   thực thật ở endpoint**, theo từng request, không cache scope qua
 //!   request, không mint từ ID máy khách tự khai; Security kiểm call-site
 //!   mint khi nối endpoint thật. Đường mint scope production duy nhất
