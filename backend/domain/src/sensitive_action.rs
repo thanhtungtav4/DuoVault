@@ -1755,7 +1755,9 @@ pub(crate) fn item_restriction_action(
 /// [`crate::lifecycle`] qua `check_sensitive` với ánh xạ
 /// [`lifecycle_restriction_action`] cộng khôi phục loại thành viên
 /// tự dựng `RevokeMember`, xóa tệp thường
-/// [`crate::item_deletion`] qua [`item_restriction_action`]): grant/
+/// [`crate::item_deletion`] qua [`item_restriction_action`], đổi cấu
+/// hình space [`crate::space_config`] tự dựng
+/// `ChangeSpaceConfiguration` cho space của chính aggregate): grant/
 /// bằng chứng mint trước khi hạn chế xuất hiện (hạn chế `None` lúc
 /// mint) không được lách trục khởi tạo/khóa khi trình tiêu thụ, kể
 /// cả thử lại exact còn là thao tác cuối. Aggregate truyền hạn chế
@@ -1766,11 +1768,13 @@ pub(crate) fn item_restriction_action(
 /// `DisableBackup`; thu hồi thành viên: đích trích từ biến thể grant;
 /// vòng đời/tệp: ánh xạ kind ở trên, riêng khôi phục loại thành
 /// viên là `RevokeMember` với thành viên sắp bị loại — hoặc đã ghi
-/// trong fingerprint ở thử lại exact) — không lấy action exact từ
+/// trong fingerprint ở thử lại exact; cấu hình space: space của
+/// chính aggregate cấu hình) — không lấy action exact từ
 /// grant, gắn kết grant/bằng chứng với action đó kiểm riêng ở bước
 /// gắn kết của aggregate — và thiết bị trình: `grant.device_id()`
 /// cho aggregate tiêu thụ grant, `Some(snapshot.device_id)` cho
-/// vòng đời/tệp (biên nhận bằng chứng gắn đúng thiết bị ảnh chụp).
+/// vòng đời/tệp/cấu hình space (biên nhận bằng chứng gắn đúng thiết
+/// bị ảnh chụp).
 /// Hàm này chỉ bọc [`check_restriction`] — cùng bảng phân loại,
 /// không nới bất kỳ lớp nào: `RevokeMember` giữ lớp phòng thủ (qua
 /// khi khóa thuần `Locked(None)`, chặn từ phía khởi tạo chờ đổi

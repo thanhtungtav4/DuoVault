@@ -7388,6 +7388,7 @@ mod tests {
             member_joined_at,
             epoch: epoch(6),
             policy_version: PolicyVersion::new(8),
+            restriction: AccountRestriction::None,
         };
         let change = |configuration: &mut SpaceConfiguration,
                       operation: u128,
@@ -11965,6 +11966,7 @@ mod tests {
                 member_joined_at,
                 epoch: epoch(5),
                 policy_version: PolicyVersion::new(8),
+                restriction: AccountRestriction::None,
             };
             let evidence = ConfigureAuthorizationEvidence::new(
                 space(),

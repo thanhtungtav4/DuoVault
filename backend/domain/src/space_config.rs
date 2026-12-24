@@ -96,8 +96,19 @@
 //! - **Ảnh chụp và bằng chứng suy từ CSDL/server, không từ request**:
 //!   [`SpaceConfigurationSnapshot`] (chủ/thành viên kỳ vọng, trạng thái
 //!   tài khoản/tư cách/thiết bị, epoch, `policy_version`, mốc thành viên
-//!   tham gia) đọc trong cùng giao dịch/CAS với lần ghi. Epoch, thành
-//!   viên kỳ vọng và mốc thành viên tham gia neo ở ảnh chụp vòng đời;
+//!   tham gia, hạn chế tài khoản của chủ) đọc trong cùng giao dịch/CAS
+//!   với lần ghi. Hạn chế đó domain tự xét lại tại điểm tiêu thụ theo
+//!   bảng phân loại `ChangeSpaceConfiguration` (lớp
+//!   `InitiatorBlocked`: chờ đổi email mất email cũ chỉ chặn phía khởi
+//!   tạo, presenter là thiết bị ảnh chụp; khóa phòng thủ và hạn chế
+//!   `Unknown` chặn mọi presenter), phủ đường tươi, `NoChange` và thử
+//!   lại exact qua cùng một điểm kiểm thẩm quyền, deny nguyên trạng
+//!   mọi aggregate/audit/hai sổ và gộp vào lỗi sẵn có cùng
+//!   `public_code` generic. Giá trị hạn chế vẫn là khẳng định
+//!   server-asserted của tầng gọi: nguồn suy phía app vẫn là residual
+//!   wiring, ảnh chụp không sealed, không tuyên bố đóng forge. Epoch,
+//!   thành viên kỳ vọng và mốc thành viên tham gia neo ở ảnh chụp vòng
+//!   đời;
 //!   bằng chứng ủy quyền mang cùng epoch/thành viên kỳ vọng/mốc tham
 //!   gia đó và domain đối chiếu chéo ảnh chụp ↔ bằng chứng (kèm
 //!   space/chủ thể/thiết bị/`policy_version`/định danh thao tác/cấu
@@ -159,7 +170,9 @@
 //!   trong ảnh chụp lease) phải cùng giao dịch đó, hiệu ứng còn lại
 //!   thực thi đúng một lần. Lệch một nơi là cấu hình hai nguồn sự
 //!   thật. Residual wiring còn lại: đích directive/notify, tiêu thụ
-//!   grant nguyên tử, nguồn account/restriction cho ảnh chụp, hằng
+//!   grant nguyên tử, nguồn suy account/restriction cho ảnh chụp
+//!   (domain đã tự xét bảng phân loại hạn chế tại consume trên giá
+//!   trị được trình; suy giá trị thật phía app chưa có), hằng
 //!   rate-limit CTO — HTTP/wiring app vẫn BLOCK, slice này chỉ là
 //!   tiền điều kiện domain.
 //! - **Thông báo enqueue trước lần xem kế tiếp, người nhận chốt tại
@@ -459,7 +472,7 @@ use crate::operation_ledger::{
     VerifiedOperationRecordAssertion,
 };
 use crate::permission::{DeviceContext, MemberPermissions};
-use crate::sensitive_action::SensitiveAction;
+use crate::sensitive_action::{AccountRestriction, SensitiveAction, check_restriction_at_consume};
 use crate::space::{Epoch, Role};
 use crate::space_audit_log::{
     SpaceAuditActor, SpaceAuditKind, SpaceAuditLog, SpaceAuditLogError, SpaceAuditLogPhase,
@@ -844,7 +857,14 @@ impl ChangedFields {
 /// ở ảnh chụp vòng đời/hàng space (nguồn sự thật duy nhất của
 /// `policy_version`, cấu hình không lưu nó) và được đối chiếu chéo với
 /// bằng chứng ủy quyền; mốc tham gia gắn vào bằng chứng vì nó quyết
-/// định deadline đếm từ lúc tham gia.
+/// định deadline đếm từ lúc tham gia. `restriction` là hạn chế tài
+/// khoản của chủ tại thời điểm tiêu thụ, server suy trong cùng giao
+/// dịch (cấm chép request, cấm mặc định `None` khi đang hạn chế
+/// thật): domain tự xét lại nó theo bảng phân loại
+/// `ChangeSpaceConfiguration` lúc tiêu thụ (kể cả `NoChange` và thử
+/// lại exact), nhưng giá trị vẫn là khẳng định của tầng gọi — nguồn
+/// suy phía app là residual wiring, ảnh chụp không sealed và không
+/// tuyên bố đóng forge.
 /// Quyền thành viên hiện tại không nằm ở đây: aggregate giữ cấu hình
 /// hiện tại, và ủy quyền vòng đời đã xét trên quyền đó.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -860,6 +880,7 @@ pub struct SpaceConfigurationSnapshot {
     pub member_joined_at: Option<UnixSeconds>,
     pub epoch: Epoch,
     pub policy_version: PolicyVersion,
+    pub restriction: AccountRestriction,
 }
 
 /// Phần gắn kết chung của cả hai bằng chứng đổi cấu hình: đúng
@@ -1768,7 +1789,20 @@ impl SpaceConfiguration {
     /// tham số thao tác, hai nguồn epoch/thành viên kỳ vọng/
     /// `policy_version` của tầng gọi phải khớp nhau, chủ thể là chủ
     /// hiện tại trên thiết bị chính, mọi trạng thái `Unknown`/không
-    /// hoạt động đều fail-closed.
+    /// hoạt động đều fail-closed. Cuối cùng, sau gắn kết + cửa sổ cả
+    /// hai bằng chứng (thứ tự tiền lệ lỗi bằng chứng giữ nguyên;
+    /// đồng hồ lùi của aggregate đã xét trước ở
+    /// `plan_change_configuration`), hạn chế tài khoản trên ảnh chụp
+    /// được xét lại lúc tiêu thụ theo bảng phân loại
+    /// `ChangeSpaceConfiguration` (lớp `InitiatorBlocked`: chờ đổi
+    /// email mất email cũ chỉ chặn phía khởi tạo — presenter là
+    /// `snapshot.device_id` đã gắn exact với cả hai bằng chứng;
+    /// khóa phòng thủ và hạn chế `Unknown` chặn mọi presenter) —
+    /// một điểm kiểm này phủ đường tươi, `NoChange` và thử lại
+    /// exact vì cả ba đều qua đây trước mọi mutate/kết cục đã ghi.
+    /// Deny gộp vào [`SpaceConfigError::NotAuthorized`] sẵn có,
+    /// không thêm variant lỗi lộ ra ngoài, `public_code` generic
+    /// không đổi.
     #[allow(clippy::too_many_arguments)]
     fn validate_authorization(
         &self,
@@ -1838,7 +1872,21 @@ impl SpaceConfiguration {
             self.last_event_at,
             crate::cto_policy::REAUTHENTICATION_WINDOW_SECS,
             now,
+        )?;
+        // Kiểm lại hạn chế lúc tiêu thụ: bằng chứng mint trước khi
+        // hạn chế xuất hiện không lách được trục khởi tạo/khóa khi
+        // trình tiêu thụ, kể cả thử lại exact còn là thao tác cuối.
+        // Action do chính aggregate dựng cho space của nó, presenter
+        // là thiết bị ảnh chụp đã gắn exact ở trên. Deny là nguyên
+        // trạng: điểm này nằm trong plan, trước mọi commit.
+        check_restriction_at_consume(
+            snapshot.restriction,
+            SensitiveAction::ChangeSpaceConfiguration {
+                space: self.space_id,
+            },
+            Some(snapshot.device_id),
         )
+        .map_err(|_denial| SpaceConfigError::NotAuthorized)
     }
 
     /// Ghi kết cục một thao tác đã qua mọi cổng: tăng `generation` đã
@@ -2163,22 +2211,25 @@ impl SpaceConfiguration {
     /// residual của chúng là caller nội bộ tự advance/ghi đích, còn
     /// wiring ngoài crate chỉ gọi composite năm aggregate.
     ///
-    /// Residual phase/restriction tại điểm tiêu thụ: composite đối
-    /// chiếu space/chủ/thành viên kỳ vọng/epoch/`policy_version` ba
-    /// nguồn nhưng **không** tự re-check pha vòng đời
-    /// (`authorize_action` với `RevokeOrConfigure`) hay account
-    /// restriction khi tiêu thụ bằng chứng. Hàng rào
-    /// `policy_version`/epoch đóng các chuyển pha nào đã tăng
-    /// `policy_version`/epoch (bằng chứng/ảnh chụp cũ lệch và bị
-    /// chặn), nhưng pha đổi mà không tăng hai hàng rào đó (chẳng hạn
-    /// hết hạn theo thời gian) không tự bị composite phát hiện. Vì
-    /// vậy bằng chứng ủy quyền phải mint tươi qua
+    /// Residual pha tại điểm tiêu thụ: composite đối chiếu
+    /// space/chủ/thành viên kỳ vọng/epoch/`policy_version` ba nguồn
+    /// nhưng **không** tự re-check pha vòng đời
+    /// (`authorize_action` với `RevokeOrConfigure`) khi tiêu thụ
+    /// bằng chứng. Hàng rào `policy_version`/epoch đóng các chuyển
+    /// pha nào đã tăng `policy_version`/epoch (bằng chứng/ảnh chụp
+    /// cũ lệch và bị chặn), nhưng pha đổi mà không tăng hai hàng rào
+    /// đó (chẳng hạn hết hạn theo thời gian) không tự bị composite
+    /// phát hiện. Vì vậy bằng chứng ủy quyền phải mint tươi qua
     /// [`crate::lifecycle::SpaceLifecycle::authorize_configuration`]
     /// trong **cùng giao dịch** với lần gọi composite này (pha được
-    /// kiểm tại mint), và tầng wiring phải tự kiểm account
-    /// restriction tại consume — kể cả đường thử lại exact, không
-    /// miễn vì kết cục đã ghi. Residual wiring còn lại
-    /// (directive/notify đích, tiêu thụ grant nguyên tử, nguồn
+    /// kiểm tại mint). Account restriction thì domain **đã** tự xét
+    /// lại tại consume trong kiểm thẩm quyền của kế hoạch cấu hình
+    /// theo bảng phân loại `ChangeSpaceConfiguration` — kể cả đường
+    /// thử lại exact, không miễn vì kết cục đã ghi — trên giá trị
+    /// `restriction` của ảnh chụp; giá trị đó vẫn server-asserted,
+    /// nguồn suy phía app là residual wiring (ảnh chụp không
+    /// sealed, không tuyên bố đóng forge). Residual wiring còn lại
+    /// (directive/notify đích, tiêu thụ grant nguyên tử, nguồn suy
     /// account/restriction, rate-limit) chưa có ở đây; HTTP/wiring
     /// app vẫn BLOCK.
     ///
@@ -2395,14 +2446,18 @@ impl SpaceConfiguration {
     ///   lưu), nên đối chiếu exact ở thử lại phủ mọi trục còn lại +
     ///   kind `ConfigurationChanged` không rỗng (+ khớp kind với
     ///   fingerprint thao tác cuối sổ audit khi còn cả hai).
-    /// - Pha vòng đời/account restriction không re-check tại
-    ///   consume (như composite hai aggregate): bằng chứng ủy
-    ///   quyền mint tươi cùng giao dịch qua
-    ///   [`crate::lifecycle::SpaceLifecycle::authorize_configuration`],
-    ///   tầng wiring tự kiểm restriction kể cả thử lại exact.
+    /// - Pha vòng đời không re-check tại consume (như composite hai
+    ///   aggregate): bằng chứng ủy quyền mint tươi cùng giao dịch
+    ///   qua
+    ///   [`crate::lifecycle::SpaceLifecycle::authorize_configuration`].
+    ///   Account restriction domain tự xét lại tại consume theo
+    ///   bảng phân loại `ChangeSpaceConfiguration` trên giá trị ảnh
+    ///   chụp, kể cả thử lại exact; giá trị vẫn server-asserted,
+    ///   nguồn suy phía app là residual wiring, ảnh chụp không
+    ///   sealed và không tuyên bố đóng forge.
     /// - Tiêu hao grant §4.4 nguyên tử, đích directive/notify
     ///   (thông báo/xóa cache/hủy lời mời vẫn là hiệu ứng tầng gọi
-    ///   thực thi đúng một lần), nguồn account/restriction,
+    ///   thực thi đúng một lần), nguồn suy account/restriction,
     ///   rate-limit và HTTP/wiring app vẫn ngoài slice này (BLOCK
     ///   wiring); composite này là tiền điều kiện domain, không
     ///   tick gate/nâng AC/khóa crypto.
@@ -2998,6 +3053,7 @@ mod tests {
     use crate::lease::CoOnlineRequirement;
     use crate::lifecycle::{DeleteMode, LifecycleEventKind};
     use crate::operation_ledger::AccountOperationLedgerPolicy;
+    use crate::sensitive_action::RestrictionInitiator;
     use crate::space_audit_log::{SpaceAuditLogPhase, SpaceAuditLogPolicy};
     use crate::space_operation_ledger::SpaceOperationLedgerPolicy;
 
@@ -3088,6 +3144,9 @@ mod tests {
             .map_or(PolicyVersion::new(1), |last| last.resulting_policy_version)
     }
 
+    /// Ảnh chụp fixture nền: tài khoản chủ thật sự không hạn chế
+    /// (`restriction: None`); ca hạn chế đặt giá trị thật tường minh
+    /// trên bản sao ảnh chụp này.
     fn snapshot(
         f: &Fx,
         aggregate: &SpaceConfiguration,
@@ -3105,6 +3164,7 @@ mod tests {
             member_joined_at: with_member.then_some(at(10)),
             epoch: Epoch::INITIAL,
             policy_version: current_policy_version(aggregate),
+            restriction: AccountRestriction::None,
         }
     }
 
@@ -3367,6 +3427,40 @@ mod tests {
     ) -> Result<SpaceConfigAuditedChangeOutcome, SpaceConfigError> {
         let snap = snapshot(f, &b.aggregate, with_member);
         let ev = evidence(f, &b.aggregate, operation_id, proposed, with_member, now);
+        let reauth = reauthentication(f, operation_id, proposed, now);
+        b.aggregate
+            .change_configuration_with_lifecycle_audit_and_ledgers(
+                &mut b.lifecycle,
+                &mut b.audit,
+                &mut b.ledger,
+                &mut b.account_ledger,
+                operation_id,
+                &snap,
+                ev,
+                reauth,
+                proposed,
+                fingerprint,
+                now,
+            )
+    }
+
+    /// Như `change_audited_id` nhưng ảnh chụp mang `restriction`
+    /// tường minh (giá trị thật của ca xét, không mặc định lén):
+    /// bằng chứng vẫn tươi/đúng gắn kết như lần mint trước khi hạn
+    /// chế xuất hiện.
+    #[allow(clippy::too_many_arguments)]
+    fn change_audited_restriction(
+        f: &Fx,
+        b: &mut Bundle,
+        operation_id: SpaceConfigOperationId,
+        proposed: SpaceConfig,
+        now: UnixSeconds,
+        restriction: AccountRestriction,
+        fingerprint: OperationIntentFingerprint,
+    ) -> Result<SpaceConfigAuditedChangeOutcome, SpaceConfigError> {
+        let mut snap = snapshot(f, &b.aggregate, true);
+        snap.restriction = restriction;
+        let ev = evidence(f, &b.aggregate, operation_id, proposed, true, now);
         let reauth = reauthentication(f, operation_id, proposed, now);
         b.aggregate
             .change_configuration_with_lifecycle_audit_and_ledgers(
@@ -4073,6 +4167,301 @@ mod tests {
         );
         assert_eq!(lc.last_event_at(), at(100));
         assert_eq!(lc.generation(), 0);
+    }
+
+    /// Ma trận hạn chế tại consume cho `ChangeSpaceConfiguration`
+    /// (lớp `InitiatorBlocked` trong bảng phân loại thật): `None`
+    /// qua; chờ đổi email mất email cũ chỉ chặn presenter là phía
+    /// khởi tạo (`Known(Some(presenter))` và initiator `Unknown`
+    /// chặn, thiết bị khác/`Known(None)` qua vì presenter là thiết
+    /// bị đăng ký); khóa phòng thủ chặn mọi presenter kể cả khi
+    /// trục chờ kèm theo tự nó sẽ cho qua; hạn chế `Unknown`
+    /// fail-closed. Phủ cả bốn đường qua cùng điểm kiểm thẩm quyền
+    /// trên composite năm aggregate: đổi thật tươi, `NoChange`
+    /// tươi, thử lại exact của `Applied` và của `NoChange`. Deny
+    /// gộp `NotAuthorized` sẵn có, `public_code` generic không đổi,
+    /// cả năm aggregate/audit/hai sổ nguyên trạng; allow ở thử lại
+    /// nhận đúng kết cục đã ghi mà không ghi lại.
+    #[test]
+    fn restriction_recheck_at_consume_matrix_fresh_no_change_and_exact_retry() {
+        let f = fx();
+        let pending = |initiator: RestrictionInitiator| {
+            AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator }
+        };
+        let locked = |pending_email_change_initiator: Option<RestrictionInitiator>| {
+            AccountRestriction::Locked {
+                pending_email_change_initiator,
+            }
+        };
+        let cases: Vec<(AccountRestriction, bool)> = vec![
+            (AccountRestriction::None, true),
+            (pending(RestrictionInitiator::Known(Some(f.device))), false),
+            (
+                pending(RestrictionInitiator::Known(Some(f.other_device))),
+                true,
+            ),
+            (pending(RestrictionInitiator::Known(None)), true),
+            (pending(RestrictionInitiator::Unknown), false),
+            (locked(None), false),
+            (
+                locked(Some(RestrictionInitiator::Known(Some(f.other_device)))),
+                false,
+            ),
+            (locked(Some(RestrictionInitiator::Known(None))), false),
+            (AccountRestriction::Unknown, false),
+        ];
+        let assert_denied = |result: Result<SpaceConfigAuditedChangeOutcome, SpaceConfigError>,
+                             b: &Bundle,
+                             before: &BundleState| {
+            let error = result.unwrap_err();
+            assert_eq!(error, SpaceConfigError::NotAuthorized);
+            assert_eq!(error.public_code(), "space.configuration_not_available");
+            assert_eq!(&bundle_state(b), before);
+        };
+
+        for (restriction, allowed) in cases {
+            // Đổi thật tươi.
+            let mut b = bundle(&f, true);
+            let before = bundle_state(&b);
+            let result = change_audited_restriction(
+                &f,
+                &mut b,
+                SpaceConfigOperationId::new(),
+                changed_watermark(),
+                at(20),
+                restriction,
+                fp(7),
+            );
+            if allowed {
+                assert!(matches!(
+                    result,
+                    Ok(SpaceConfigAuditedChangeOutcome::Applied { .. })
+                ));
+                assert_eq!(b.aggregate.config(), changed_watermark());
+                assert_eq!(b.lifecycle.policy_version(), PolicyVersion::new(2));
+            } else {
+                assert_denied(result, &b, &before);
+            }
+
+            // NoChange tươi: không miễn hạn chế vì không đổi thật.
+            let mut b = bundle(&f, true);
+            let before = bundle_state(&b);
+            let result = change_audited_restriction(
+                &f,
+                &mut b,
+                SpaceConfigOperationId::new(),
+                base(),
+                at(20),
+                restriction,
+                fp(7),
+            );
+            if allowed {
+                assert!(matches!(
+                    result,
+                    Ok(SpaceConfigAuditedChangeOutcome::NoChange { .. })
+                ));
+                assert_eq!(b.aggregate.config(), base());
+                assert_eq!(b.lifecycle.policy_version(), PolicyVersion::new(1));
+            } else {
+                assert_denied(result, &b, &before);
+            }
+
+            // Thử lại exact của Applied đã ghi (bằng chứng tươi mint
+            // như trước khi hạn chế xuất hiện): deny không nhận kết
+            // cục đã ghi, allow nhận AlreadyApplied không ghi lại.
+            let mut b = bundle(&f, true);
+            let operation_id = SpaceConfigOperationId::new();
+            let setup = change_audited_restriction(
+                &f,
+                &mut b,
+                operation_id,
+                changed_watermark(),
+                at(20),
+                AccountRestriction::None,
+                fp(7),
+            );
+            assert!(matches!(
+                setup,
+                Ok(SpaceConfigAuditedChangeOutcome::Applied { .. })
+            ));
+            let before = bundle_state(&b);
+            let result = change_audited_restriction(
+                &f,
+                &mut b,
+                operation_id,
+                changed_watermark(),
+                at(21),
+                restriction,
+                fp(7),
+            );
+            if allowed {
+                assert!(matches!(
+                    result,
+                    Ok(SpaceConfigAuditedChangeOutcome::AlreadyApplied { .. })
+                ));
+                assert_eq!(bundle_state(&b), before);
+            } else {
+                assert_denied(result, &b, &before);
+            }
+
+            // Thử lại exact của NoChange đã ghi.
+            let mut b = bundle(&f, true);
+            let operation_id = SpaceConfigOperationId::new();
+            let setup = change_audited_restriction(
+                &f,
+                &mut b,
+                operation_id,
+                base(),
+                at(20),
+                AccountRestriction::None,
+                fp(7),
+            );
+            assert!(matches!(
+                setup,
+                Ok(SpaceConfigAuditedChangeOutcome::NoChange { .. })
+            ));
+            let before = bundle_state(&b);
+            let result = change_audited_restriction(
+                &f,
+                &mut b,
+                operation_id,
+                base(),
+                at(21),
+                restriction,
+                fp(7),
+            );
+            if allowed {
+                assert!(matches!(
+                    result,
+                    Ok(SpaceConfigAuditedChangeOutcome::NoChange { .. })
+                ));
+                assert_eq!(bundle_state(&b), before);
+            } else {
+                assert_denied(result, &b, &before);
+            }
+        }
+    }
+
+    /// Tiền lệ lỗi giữ nguyên khi thêm kiểm hạn chế: đồng hồ cấu
+    /// hình lùi thắng deny hạn chế (kiểm đồng hồ ở kế hoạch trước
+    /// thẩm quyền), và lỗi cửa sổ bằng chứng (hết hạn/quá dài)
+    /// thắng deny hạn chế (kiểm hạn chế sau gắn kết + cửa sổ cả hai
+    /// bằng chứng). Mọi ca nguyên trạng cả năm aggregate.
+    #[test]
+    fn restriction_recheck_precedence_clock_rollback_and_evidence_window() {
+        let f = fx();
+        let locked = AccountRestriction::Locked {
+            pending_email_change_initiator: None,
+        };
+
+        // Đồng hồ lùi: thao tác cuối ghi tại at(20), lần trình mới
+        // tại at(19) kèm khóa phòng thủ vẫn là ClockRollback.
+        let mut b = bundle(&f, true);
+        let setup = change_audited_restriction(
+            &f,
+            &mut b,
+            SpaceConfigOperationId::new(),
+            changed_watermark(),
+            at(20),
+            AccountRestriction::None,
+            fp(7),
+        );
+        assert!(matches!(
+            setup,
+            Ok(SpaceConfigAuditedChangeOutcome::Applied { .. })
+        ));
+        let before = bundle_state(&b);
+        let result = change_audited_restriction(
+            &f,
+            &mut b,
+            SpaceConfigOperationId::new(),
+            base(),
+            at(19),
+            locked,
+            fp(8),
+        );
+        assert_eq!(result.unwrap_err(), SpaceConfigError::ClockRollback);
+        assert_eq!(bundle_state(&b), before);
+
+        // Xác thực lại hết hạn + khóa phòng thủ: EvidenceExpired.
+        let mut b = bundle(&f, true);
+        let before = bundle_state(&b);
+        let operation_id = SpaceConfigOperationId::new();
+        let mut snap = snapshot(&f, &b.aggregate, true);
+        snap.restriction = locked;
+        let ev = evidence(
+            &f,
+            &b.aggregate,
+            operation_id,
+            changed_watermark(),
+            true,
+            at(21),
+        );
+        let reauth = ConfigurationReauthenticationEvidence::new(
+            f.space,
+            f.owner,
+            f.device,
+            operation_id,
+            changed_watermark(),
+            at(20),
+            at(21),
+        );
+        let result = b
+            .aggregate
+            .change_configuration_with_lifecycle_audit_and_ledgers(
+                &mut b.lifecycle,
+                &mut b.audit,
+                &mut b.ledger,
+                &mut b.account_ledger,
+                operation_id,
+                &snap,
+                ev,
+                reauth,
+                changed_watermark(),
+                fp(7),
+                at(21),
+            );
+        assert_eq!(result.unwrap_err(), SpaceConfigError::EvidenceExpired);
+        assert_eq!(bundle_state(&b), before);
+
+        // Cửa sổ ủy quyền quá trần 300 giây + khóa phòng thủ:
+        // EvidenceWindowTooLong.
+        let mut b = bundle(&f, true);
+        let before = bundle_state(&b);
+        let operation_id = SpaceConfigOperationId::new();
+        let mut snap = snapshot(&f, &b.aggregate, true);
+        snap.restriction = locked;
+        let ev = ConfigureAuthorizationEvidence::new(
+            f.space,
+            f.owner,
+            f.device,
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            Some(f.member),
+            Some(at(10)),
+            operation_id,
+            changed_watermark(),
+            at(20),
+            at(321),
+        );
+        let reauth = reauthentication(&f, operation_id, changed_watermark(), at(20));
+        let result = b
+            .aggregate
+            .change_configuration_with_lifecycle_audit_and_ledgers(
+                &mut b.lifecycle,
+                &mut b.audit,
+                &mut b.ledger,
+                &mut b.account_ledger,
+                operation_id,
+                &snap,
+                ev,
+                reauth,
+                changed_watermark(),
+                fp(7),
+                at(20),
+            );
+        assert_eq!(result.unwrap_err(), SpaceConfigError::EvidenceWindowTooLong);
+        assert_eq!(bundle_state(&b), before);
     }
 
     #[test]
@@ -7191,6 +7580,7 @@ mod tests {
             member_joined_at: None,
             epoch: Epoch::from_raw(2).unwrap(),
             policy_version: PolicyVersion::new(3),
+            restriction: AccountRestriction::None,
         };
         let ev = ConfigureAuthorizationEvidence::new(
             f.space,
@@ -9070,6 +9460,7 @@ mod tests {
             member_joined_at: None,
             epoch: Epoch::from_raw(2).unwrap(),
             policy_version: PolicyVersion::new(3),
+            restriction: AccountRestriction::None,
         };
         let ev = ConfigureAuthorizationEvidence::new(
             f.space,
