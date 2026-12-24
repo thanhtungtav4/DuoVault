@@ -313,14 +313,20 @@
 //! `Invite::rehydrate` khi kho dev app chuyển sang giữ trực tiếp
 //! aggregate `SpaceInviteSlot` thay bản ghi lời mời (không còn caller
 //! ngoài crate; mẫu số giữ nguyên 43/49, 6 hàm pub trong mẫu số không
-//! đổi, không cộng vào mẫu số). Không claim đóng mọi đường forge: đường phát
-//! hành tươi pub (`SpaceInviteSlot::new`/`issue_new`, `Invite::issue`,
-//! `SpaceInviteSlot::replace`) + `InviteRecord` field
-//! pub/`Invite::to_record` là residual least-privilege còn lại; kho dev
-//! không còn exercise record round-trip/corrupt-record poison của lời
-//! mời, wiring persistence thật bắt buộc reintroduce rehydrate
-//! validation + poison và quyết lại visibility trong phần riêng — BLOCK
-//! chỉ mở lại pub để nối DB.
+//! đổi, không cộng vào mẫu số). Không claim đóng mọi đường forge:
+//! residual invite còn lại chỉ là đường phát hành tươi pub
+//! (`SpaceInviteSlot::new`/`issue_new`/`replace`, `Invite::issue`);
+//! `InviteRecord` (cả 6 field)/`Invite::to_record` đã thu `pub(crate)`
+//! cùng cặp `Invite::rehydrate`/`SpaceInviteSlot::from_record` vì
+//! không còn caller ngoài crate (ngoài mẫu số, 43/49 giữ nguyên); kho
+//! dev không còn exercise record round-trip/corrupt-record poison của
+//! lời mời, wiring persistence thật bắt buộc reintroduce rehydrate
+//! validation + poison, quyết lại visibility cả bộ bốn
+//! `InviteRecord`/`Invite::to_record`/`Invite::rehydrate`/
+//! `SpaceInviteSlot::from_record` trong phần riêng kèm
+//! CAS/unique/hash mã mời/rate limit — BLOCK mở lại pub chỉ để nối DB
+//! hay tiện fixture; re-widen phải nêu caller hợp lệ, gỡ/điều chỉnh
+//! tripwire cùng thay đổi, cross-review.
 //! Assertion constructor vẫn pub, kiểu token vẫn pub
 //! nameable chỉ không construct/obtain ngoài domain.
 //! Re-widen protocol: chỉ mở lại `pub` khi adapter wiring

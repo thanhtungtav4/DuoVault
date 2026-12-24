@@ -47,7 +47,7 @@
 //!   gia, chế độ đếm thời hạn) suy từ CSDL/server theo actor + space +
 //!   `policy_version`, không bao giờ lấy từ request.
 //!
-//! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
+//! # Tripwire visibility bộ bốn invite record đã thu hẹp
 //!
 //! `Invite::rehydrate` (arity 1) và
 //! `SpaceInviteSlot::from_record` (arity 3) đều đã thu xuống
@@ -58,32 +58,43 @@
 //! vì bản ghi lời mời nên caller ngoài crate đó không còn, và residual
 //! thứ 7 ngoài mẫu số đã đóng. Mẫu số không đổi: 43/49 hàm trong mẫu
 //! số đã thu `pub(crate)`, 6 hàm còn `pub` trong mẫu số giữ nguyên —
-//! không cộng vào mẫu số. Đây **không** phải claim đã đóng mọi đường
-//! forge lời mời: đường phát hành tươi vẫn `pub`
-//! ([`SpaceInviteSlot::new`], [`SpaceInviteSlot::issue_new`],
-//! [`Invite::issue`], [`SpaceInviteSlot::replace`]) và
-//! [`InviteRecord`] field `pub` cùng [`Invite::to_record`] vẫn `pub`,
-//! là residual least-privilege còn lại. Hệ quả phía kho dev: kho
-//! không còn exercise record round-trip/corrupt-record poison của lời
-//! mời; wiring persistence thật bắt buộc reintroduce rehydrate
-//! validation + poison và quyết lại visibility của cả hai hàm trong
-//! một phần riêng — **BLOCK** chỉ mở lại `pub` để nối DB.
-//! Mỗi block `compile_fail` dưới đây gọi đúng tên + arity đó từ crate
-//! ngoài bằng `todo!()`; nó chỉ đỏ (doctest fail) khi đúng
-//! tên/arity/receiver đó tái xuất hiện gọi được từ ngoài crate.
-//! Disclaimer trung thực (bao cả hai tripwire): doctest từ crate
-//! ngoài không phân biệt hàm vắng mặt/private/`pub(crate)`/`cfg(test)`
-//! — mọi dạng đều không gọi được từ ngoài nên xanh như nhau, không pin
-//! mức visibility nội bộ; tripwire không chặn rename/tên khác, arity
-//! khác, `From`/free function/trait method/impl, receiver khác hay
-//! wrapper ở nơi khác, và không chứng minh không còn đường forge nào
-//! khác. Mức thu hẹp dựa vào visibility + review + grep inventory,
-//! không dựa riêng doctest. Re-widen protocol (bao cả hai hàm): chỉ mở
-//! lại `pub` khi có caller hợp lệ ngoài crate do adapter wiring thật,
-//! ghi rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
-//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate cùng mức
-//! và review lại; không mở vì tiện test/fixture, và không mở chỉ để
-//! nối DB mà không quyết lại validation + poison ở trên.
+//! không cộng vào mẫu số. `InviteRecord` (cả 6 field) cùng
+//! `Invite::to_record` nay cũng đã thu `pub(crate)` cùng cặp
+//! `rehydrate`/`from_record` vì không còn caller hợp lệ ngoài crate
+//! domain; chúng ngoài mẫu số inventory 49 nên mẫu số giữ nguyên
+//! 43/49, không cộng vào mẫu số. Đây **không** phải claim đã đóng mọi
+//! đường forge lời mời: residual invite còn lại chỉ là đường phát
+//! hành tươi vẫn `pub` ([`SpaceInviteSlot::new`],
+//! [`SpaceInviteSlot::issue_new`], [`Invite::issue`],
+//! [`SpaceInviteSlot::replace`]). Hệ quả phía kho dev: kho không còn
+//! exercise record round-trip/corrupt-record poison của lời mời;
+//! wiring persistence thật bắt buộc reintroduce
+//! rehydrate validation + poison, quyết lại visibility của cả bộ bốn
+//! `InviteRecord`/`Invite::to_record`/`Invite::rehydrate`/
+//! `SpaceInviteSlot::from_record` trong một phần riêng kèm
+//! CAS/unique/hash mã mời/rate limit — **BLOCK** mở lại `pub` chỉ để
+//! nối DB hay tiện fixture; re-widen phải nêu caller hợp lệ ngoài
+//! crate, gỡ/điều chỉnh tripwire tương ứng trong cùng thay đổi và
+//! cross-review.
+//! Mỗi block `compile_fail` dưới đây gọi/dựng/ghi đúng tên +
+//! arity/receiver/field đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
+//! (doctest fail) khi đúng tên/arity/receiver/field đó tái xuất hiện
+//! gọi/dựng/ghi được từ ngoài crate.
+//! Disclaimer trung thực (bao cả năm tripwire): doctest từ crate
+//! ngoài không phân biệt vắng mặt/private/`pub(crate)`/`cfg(test)`
+//! — mọi dạng đều không gọi/dựng/ghi được từ ngoài nên xanh như
+//! nhau, không pin mức visibility nội bộ; tripwire không chặn
+//! rename/tên khác, arity khác, `From`/free function/trait
+//! method/impl, receiver khác hay wrapper ở nơi khác, và không chứng
+//! minh hết đường forge/không còn đường forge nào khác. Mức thu hẹp
+//! dựa vào visibility + review + grep inventory, không dựa riêng
+//! doctest. Re-widen protocol (bao cả bộ bốn): chỉ mở lại `pub` khi
+//! có caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
+//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi, giữ bộ bốn cùng mức và cross-review lại;
+//! không mở vì tiện test/fixture, và không mở chỉ để nối DB mà không
+//! quyết lại validation + poison + CAS/unique/hash mã mời/rate limit
+//! ở trên.
 //!
 //! ```compile_fail
 //! use duovault_domain::invite::Invite;
@@ -93,6 +104,30 @@
 //! ```compile_fail
 //! use duovault_domain::invite::SpaceInviteSlot;
 //! let _ = SpaceInviteSlot::from_record(todo!(), todo!(), todo!());
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::invite::InviteRecord;
+//! let _ = InviteRecord {
+//!     id: todo!(),
+//!     space_id: todo!(),
+//!     owner_id: todo!(),
+//!     created_at: todo!(),
+//!     expires_at: todo!(),
+//!     state: todo!(),
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::invite::InviteRecord;
+//! let mut record: InviteRecord = todo!();
+//! record.state = todo!();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::invite::Invite;
+//! let invite: Invite = todo!();
+//! let _ = invite.to_record();
 //! ```
 
 use std::fmt;
@@ -350,13 +385,13 @@ impl InviteError {
 /// CSDL. Không `Clone` để không trở thành đường sao chép lời mời trong bộ
 /// nhớ; dựng lại [`Invite`] bằng `Invite::rehydrate` trong giao dịch.
 #[derive(Debug, PartialEq, Eq)]
-pub struct InviteRecord {
-    pub id: InviteId,
-    pub space_id: SpaceId,
-    pub owner_id: AccountId,
-    pub created_at: UnixSeconds,
-    pub expires_at: UnixSeconds,
-    pub state: InviteState,
+pub(crate) struct InviteRecord {
+    pub(crate) id: InviteId,
+    pub(crate) space_id: SpaceId,
+    pub(crate) owner_id: AccountId,
+    pub(crate) created_at: UnixSeconds,
+    pub(crate) expires_at: UnixSeconds,
+    pub(crate) state: InviteState,
 }
 
 /// Một lời mời của một space. Không chứa khóa, mã bí mật hay thông tin nội
@@ -458,8 +493,9 @@ impl Invite {
 
     /// Bản ghi để tầng lưu trữ ghi CSDL. Chỉ dùng cho việc lưu trữ; không
     /// dùng để sao chép/cache lời mời qua request.
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
     #[must_use]
-    pub fn to_record(&self) -> InviteRecord {
+    pub(crate) fn to_record(&self) -> InviteRecord {
         InviteRecord {
             id: self.id,
             space_id: self.space_id,
@@ -725,14 +761,21 @@ impl SpaceInviteSlot {
     /// `pub` thứ 7 ngoài mẫu số inventory 49 hàm mang tên
     /// `rehydrate`/`from_storage` đã đóng khi kho dev phía app chuyển
     /// sang giữ trực tiếp aggregate này (mẫu số giữ nguyên 43/49, 6
-    /// hàm `pub` trong mẫu số không đổi). Hàm vẫn nhận
-    /// [`InviteRecord`] field `pub` và gọi `Invite::rehydrate` bên
-    /// trong; đường phát hành tươi `pub` + field/`to_record` `pub` là
-    /// residual least-privilege còn lại, không claim đóng mọi đường
-    /// forge. Wiring persistence thật phải reintroduce rehydrate
-    /// validation + poison và quyết lại visibility trong phần riêng —
-    /// **BLOCK** chỉ mở lại `pub` để nối DB. Xem residual doc ở đầu
-    /// module.
+    /// hàm `pub` trong mẫu số không đổi). `InviteRecord` (cả 6 field)
+    /// cùng `Invite::to_record` nay cũng đã thu `pub(crate)` cùng cặp
+    /// `rehydrate`/`from_record` vì không còn caller ngoài crate
+    /// (ngoài mẫu số, 43/49 giữ nguyên); residual invite còn lại chỉ
+    /// là đường phát hành tươi `pub`
+    /// (`SpaceInviteSlot::new`/`issue_new`/`replace`,
+    /// `Invite::issue`), không claim đóng mọi đường forge. Wiring
+    /// persistence thật phải reintroduce rehydrate validation +
+    /// poison, quyết lại visibility cả bộ bốn
+    /// `InviteRecord`/`Invite::to_record`/`Invite::rehydrate`/
+    /// `SpaceInviteSlot::from_record` trong phần riêng kèm
+    /// CAS/unique/hash mã mời/rate limit — **BLOCK** mở lại `pub` chỉ
+    /// để nối DB hay tiện fixture; re-widen phải nêu caller hợp lệ,
+    /// gỡ/điều chỉnh tripwire cùng thay đổi, cross-review. Xem
+    /// residual doc ở đầu module.
     ///
     /// # Errors
     ///
