@@ -11,8 +11,7 @@
 //! này. Dữ liệu giả/in-memory một tiến trình, không phải
 //! bằng chứng G1/production/AC nào, không tick gate/nâng
 //! AC/khóa crypto/audit kind mới, và **không đóng residual**
-//! generation/cancel/reject/complete/consume-assertion
-//! (dưới).
+//! cancel/reject/complete/consume-assertion (dưới).
 //!
 //! # Phạm vi hẹp (hợp đồng, CTO-AUTH-01 bổ sung 24/12/2026)
 //!
@@ -159,9 +158,9 @@
 //!   hơn (lộ tồn tại khóa/map đầy). Lỗi generic không xóa
 //!   kênh timing này.
 //! - Component này **không đóng** residual spam
-//!   `generation` (đọc fence), `cancel_invite` (thu hồi
-//!   fail-safe, cấm gác), `reject_join`/`complete_join`
-//!   (quyết định của chủ, cấm gác) hay mint consume-assertion
+//!   `cancel_invite` (thu hồi fail-safe, cấm gác),
+//!   `reject_join`/`complete_join` (quyết định của chủ, cấm
+//!   gác) hay mint consume-assertion
 //!   phía server, và **BLOCK expose HTTP** sáu thao tác lời
 //!   mời vẫn nguyên tới khi có xác thực thật, DTO, mã/link mời
 //!   thật kèm hash + resolver nối admission này đúng hợp
