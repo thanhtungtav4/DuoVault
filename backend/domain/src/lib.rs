@@ -523,14 +523,18 @@
 //!   bằng chứng, `observed_at` của cả hai không trước mốc sự kiện cuối
 //!   đã ghi và `policy_version` ảnh chụp của thao tác mới không thấp
 //!   hơn kết cục thao tác cuối (rollback/stale bị chặn). Composite
-//!   không re-check pha vòng đời/account restriction tại consume:
-//!   bằng chứng phải mint tươi cùng giao dịch (pha kiểm tại mint),
-//!   hàng rào `policy_version`/epoch chặn chuyển pha đã tăng hai hàng
-//!   rào đó, còn restriction tầng wiring tự kiểm tại consume kể cả
-//!   thử lại exact — residual ghi trong doc [`space_config`]; domain
-//!   vẫn tự kiểm chủ/thiết
-//!   bị chính/mọi trạng thái fail-closed. Đường đổi ngoài crate duy
-//!   nhất là composite **năm aggregate**
+//!   không re-check pha vòng đời tại consume: bằng chứng phải mint
+//!   tươi cùng giao dịch (pha kiểm tại mint), hàng rào
+//!   `policy_version`/epoch chặn chuyển pha đã tăng hai hàng rào đó.
+//!   Account restriction thì domain tự re-check tại consume trong
+//!   `validate_authorization` theo bảng phân loại
+//!   `ChangeSpaceConfiguration` trên giá trị `restriction` của ảnh
+//!   chụp, phủ đường tươi/`NoChange`/thử lại exact (không miễn vì
+//!   kết cục đã ghi); giá trị đó vẫn server-asserted, nguồn suy phía
+//!   app là residual wiring ghi trong doc [`space_config`] (ảnh chụp
+//!   không sealed, không tuyên bố đóng forge/nguồn app); domain vẫn
+//!   tự kiểm chủ/thiết bị chính/mọi trạng thái fail-closed.
+//!   Đường đổi ngoài crate duy nhất là composite **năm aggregate**
 //!   [`space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledgers`]
 //!   (trần `change_configuration` + composite hai aggregate đã thu
 //!   `pub(crate)`, chỉ nội bộ crate): thẩm quyền cấu hình xét trước
@@ -590,9 +594,11 @@
 //!   `generation` bản ghi cùng giao dịch commit còn `policy_version`
 //!   vòng đời tự tăng ngoài cấu hình, `Debug` đã che, ra ngoài chỉ
 //!   `public_code` generic. Residual wiring còn mở rõ: đích
-//!   directive/notify, tiêu thụ grant nguyên tử, nguồn
-//!   account/restriction + kiểm restriction tại consume, hằng
-//!   rate-limit endpoint đổi cấu hình, thuật toán/kỷ luật fingerprint
+//!   directive/notify, tiêu thụ grant nguyên tử, nguồn suy
+//!   account/restriction cho ảnh chụp (giá trị server-asserted;
+//!   domain đã tự re-check restriction tại consume trên giá trị
+//!   được trình, nguồn suy phía app chưa có), hằng rate-limit
+//!   endpoint đổi cấu hình, thuật toán/kỷ luật fingerprint
 //!   ý định phía tầng gọi — HTTP/wiring app vẫn BLOCK, slice này chỉ
 //!   là tiền điều kiện domain, không tick gate/nâng AC/khóa crypto.
 //! - **Sổ thiết bị tin cậy + máy chính duy nhất FR-02/FR-02a**
