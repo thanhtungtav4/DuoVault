@@ -109,7 +109,7 @@
 //!   của domain, nhưng bundle/assertion mint sai (khai chủ/người
 //!   nhận là scope, `space_id`/exact-id của người khác) vẫn đọc
 //!   được fence / tiêu hao được lời mời đó — chỉ kỷ luật mint
-//!   trong crate chặn; chưa mã/link thật + hash + rate-limit nên
+//!   phía server chặn; chưa mã/link thật + hash + rate-limit nên
 //!   **BLOCK HTTP** (doc [`crate::invite_endpoint`],
 //!   [`crate::auth_scope`]).
 //! - Retention phiên: register prune bản ghi `expires_at <=

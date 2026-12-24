@@ -84,8 +84,9 @@
 //!   trước kho, kho bound kiểm exact-id trước domain, không
 //!   `expected_generation`, assertion của lời mời đã supersede
 //!   không ăn lời mời mới. Nhưng constructor assertion **không
-//!   xác thực mã/link mời**: mint vẫn là kỷ luật call-site trong
-//!   crate, `InviteId` không phải secret (cấm trả/log như mã
+//!   xác thực mã/link mời**: mint vẫn là kỷ luật call-site phía
+//!   server (constructor `pub`, crate phụ thuộc cũng mint
+//!   được), `InviteId` không phải secret (cấm trả/log như mã
 //!   mời). **BLOCK HTTP/router/DTO/token thật/hash mã
 //!   mời/rate-limit/record outcome/cancel/replace/insert
 //!   endpoint** vẫn nguyên: **không expose tiêu hao theo
@@ -128,7 +129,7 @@
 //!   bundle/assertion mint sai (khai chủ/người nhận là scope,
 //!   `space_id`/exact-id của người khác) vẫn đọc được fence qua
 //!   `generation` (kho không đối chiếu chủ ô khi đọc fence) /
-//!   tiêu hao được lời mời đó — chỉ kỷ luật mint trong crate
+//!   tiêu hao được lời mời đó — chỉ kỷ luật mint phía server
 //!   chặn, máy `Revoked` chưa đối chiếu và timing quét phiên
 //!   inherited vẫn còn. Chưa mã/link thật + hash + rate-limit
 //!   thật (không bịa) nên **BLOCK HTTP** ba thao tác này tới khi

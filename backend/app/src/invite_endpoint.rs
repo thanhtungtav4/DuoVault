@@ -166,8 +166,9 @@
 //! # Giới hạn trung thực / residual
 //!
 //! - Mint scope/bundle/assertion vẫn là kỷ luật call-site phía
-//!   server **trong crate**: bất kỳ mã server nào cũng gọi
-//!   được các constructor server-named, endpoint không tự
+//!   server: constructor là `pub` nên bất kỳ mã phía server
+//!   nào cũng gọi được chúng, kể cả crate phụ thuộc vào crate
+//!   này (không chỉ mã trong crate); endpoint không tự
 //!   chứng minh xác thực thật đã xảy ra, bundle resolve đúng
 //!   space/chủ/context/deadline, hay assertion resolve đúng
 //!   space/lời mời exact/người nhận/attempt/eligibility/
@@ -180,11 +181,12 @@
 //!   hao. Riêng `generation`: kho không đối chiếu chủ ô với
 //!   bundle, nên bundle mint sai (khai chủ là scope nhưng
 //!   `space_id` của người khác) vẫn đọc được fence ô đó — chỉ
-//!   mint discipline chặn, lỗi generic không xóa oracle này
-//!   nếu call-site resolve sai. Tương tự assertion mint sai
+//!   kỷ luật mint phía server chặn, lỗi generic không xóa
+//!   oracle này nếu call-site resolve sai. Tương tự assertion
+//!   mint sai
 //!   (khai người nhận là scope nhưng exact-id của lời mời
 //!   người khác trình được) vẫn tiêu hao được lời mời đó —
-//!   chỉ mint discipline của resolver chặn.
+//!   chỉ kỷ luật mint phía server của resolver chặn.
 //! - Resolver tương lai (phần riêng, BLOCK trên): xác thực
 //!   mã/link mời bằng hash so sánh **constant-time** +
 //!   rate-limit **trước khi mint** assertion, và
@@ -537,7 +539,8 @@ impl fmt::Debug for ServerResolvedInviteSpace {
 /// [`InviteEndpoint::consume_invite`] kể cả bị từ chối (thử lại
 /// phải resolve assertion tươi). Constructor **không xác thực
 /// mã/link mời**: nó chỉ gói kết quả server đã resolve, kỷ luật
-/// mint call-site trong crate (doc module); `invite_id` là định
+/// mint call-site phía server (constructor `pub`, crate phụ
+/// thuộc cũng mint được; doc module); `invite_id` là định
 /// danh nội bộ không phải secret, cấm trả/log nó như mã mời.
 /// Assertion bind tài khoản người nhận, không bind
 /// session/device (phiên presenter vẫn do kho kiểm theo scope).
@@ -626,7 +629,15 @@ impl fmt::Debug for InviteIssueOutcome {
 /// Kết cục tiêu hao lời mời thành công, nội bộ phía server:
 /// fence của ô sau thao tác (chỉ tăng khi `Consumed`, giữ
 /// nguyên khi `Retry` exact cùng attempt) và kết cục domain.
-/// Trường private, `Debug` che, không
+/// `Ok` chứa outcome này — kể cả `Retry` — **không** đồng
+/// nghĩa người nhận đã là thành viên: hiện tại kết cục join
+/// là `Pending` (`Consumed` ngầm `Pending`, `Retry` trả
+/// `Pending`) vì record outcome còn BLOCK, chưa có endpoint
+/// ghi kết cục tiếp theo; tương lai khi record outcome được
+/// nối, `Retry` có thể mang `Rejected`/`VerificationFailed`.
+/// Caller phải xét kết cục domain và kiểm tư cách thành viên
+/// riêng, không suy thành viên từ `Ok`/`Retry`. Trường
+/// private, `Debug` che, không
 /// `Clone`/`Copy`/`Default`/`Serialize`; cấm serialize/log
 /// outcome (doc module).
 #[must_use]
@@ -644,6 +655,10 @@ impl InviteConsumeOutcome {
 
     /// Kết cục domain: `Consumed` lần đầu hoặc `Retry` exact
     /// cùng tài khoản + cùng attempt đã tiêu hao trước đó.
+    /// Cả hai đều không tự chứng minh tư cách thành viên:
+    /// hiện tại kết cục join là `Pending` (record outcome còn
+    /// BLOCK), tương lai `Retry` có thể là
+    /// `Rejected`/`VerificationFailed` (doc struct).
     #[must_use]
     pub const fn outcome(&self) -> ConsumeOutcome {
         self.outcome
