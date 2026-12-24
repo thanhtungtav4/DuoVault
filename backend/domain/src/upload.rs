@@ -10,7 +10,7 @@
 //!
 //! # Máy trạng thái
 //!
-//! - [`SpaceItemUpload::reserve`] → `Reserved` (`generation` 0): quota
+//! - `SpaceItemUpload::reserve` → `Reserved` (`generation` 0): quota
 //!   ứng dụng của chủ được đặt chỗ đúng tổng bundle; dung lượng provider
 //!   chỉ đặt chỗ khi biết và vừa (`provider_reserved`), chưa biết vẫn
 //!   đặt chỗ quota ứng dụng và không hứa gì ở provider. Tệp chưa hiển
@@ -156,7 +156,7 @@
 //! cuối, nên tầng gọi khử trùng lặp định danh **vĩnh viễn** (A-B-A) và
 //! không tái dùng `upload_id`/`item_id`/`operation_id` bao giờ.
 //!
-//! Đặt chỗ không có `AlreadyApplied` ở domain: [`SpaceItemUpload::reserve`]
+//! Đặt chỗ không có `AlreadyApplied` ở domain: `SpaceItemUpload::reserve`
 //! luôn sinh aggregate mới và phát hiệu ứng đặt chỗ, nên tầng gọi
 //! **bắt buộc** chặn thử lại đặt chỗ trước khi gọi nó — thử lại cùng
 //! `operation_id`/`upload_id`/`item_id` và cùng tham số phải trả bản
@@ -311,6 +311,31 @@
 //! use duovault_domain::upload::SpaceItemUpload;
 //! let _ = SpaceItemUpload::rehydrate(todo!(), todo!(), todo!());
 //! ```
+//!
+//! # Tripwire visibility constructor aggregate đã thu hẹp
+//!
+//! `SpaceItemUpload::reserve` đã thu xuống `pub(crate)`: caller hợp lệ ngoài
+//! crate hiện không có; chỉ nội bộ domain (gồm domain test) gọi.
+//! Không blanket-seal, không shim/wrapper/`pub use`/facade mint hộ,
+//! không feature/re-export mở lại. Block `compile_fail` dưới đây là
+//! một path-expression đúng tên hàm đó từ crate ngoài (doctest là
+//! external crate nên bắt visibility): nếu mutation mở lại `pub`,
+//! path resolve được và block biên dịch thành công, doctest
+//! `compile_fail` sẽ đỏ. Disclaimer blindness trung thực: doctest
+//! không phân biệt hàm vắng mặt/private/`pub(crate)`/`cfg(test)` —
+//! mọi dạng không gọi được từ ngoài đều xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! `From`/free function/trait method/wrapper/re-export ở nơi khác,
+//! và không chứng minh hết đường forge/không còn đường forge nào
+//! khác. Mức thu hẹp dựa vào visibility + review + grep inventory,
+//! không dựa riêng doctest. Re-widen protocol: chỉ mở lại `pub` khi
+//! wiring thật có caller hợp lệ ngoài crate, ghi rõ caller/lý do
+//! trong residual doc, gỡ tripwire + `#[allow(dead_code)]` tương ứng
+//! trong cùng thay đổi và cross-review; cấm mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::upload::SpaceItemUpload::reserve;
+//! ```
 
 use std::fmt;
 
@@ -355,7 +380,7 @@ pub struct UploadBundle {
 impl UploadBundle {
     /// Tổng kích thước bundle, `None` khi tràn `u64`. Không kiểm tính
     /// hợp lệ (thiếu gốc/tối ưu, đối tượng 0 byte) — xem
-    /// [`SpaceItemUpload::reserve`].
+    /// `SpaceItemUpload::reserve`.
     #[must_use]
     pub fn total(self) -> Option<ByteCount> {
         let mut total = 0_u64;
@@ -1056,7 +1081,7 @@ fn check_evidence_window(
 }
 
 /// Aggregate đặt chỗ/commit của một tệp tải lên. Không `Clone`, không
-/// `Default`: sinh bằng [`SpaceItemUpload::reserve`] hoặc dựng lại bằng
+/// `Default`: sinh bằng `SpaceItemUpload::reserve` hoặc dựng lại bằng
 /// `SpaceItemUpload::rehydrate` từ bản ghi CSDL trong giao dịch của
 /// thao tác.
 pub struct SpaceItemUpload {
@@ -1112,7 +1137,8 @@ impl SpaceItemUpload {
     /// cửa sổ quota ngoài hiệu lực, vượt quota/provider, hoặc tràn
     /// deadline; ra ngoài chỉ trả `public_code`.
     #[allow(clippy::too_many_arguments)]
-    pub fn reserve(
+    #[allow(dead_code)] // chỉ domain test gọi, chưa wiring ngoài crate; gỡ khi có caller production nội bộ hoặc re-widen theo tripwire doc module
+    pub(crate) fn reserve(
         lifecycle: &SpaceLifecycle,
         snapshot: &LifecycleSnapshot,
         operation_id: UploadOperationId,

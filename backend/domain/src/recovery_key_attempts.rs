@@ -246,6 +246,31 @@
 //! use duovault_domain::recovery_key_attempts::AccountRecoveryKeyAttempts;
 //! let _ = AccountRecoveryKeyAttempts::rehydrate(todo!(), todo!());
 //! ```
+//!
+//! # Tripwire visibility constructor aggregate đã thu hẹp
+//!
+//! `AccountRecoveryKeyAttempts::create` đã thu xuống `pub(crate)`: caller hợp lệ ngoài
+//! crate hiện không có; chỉ nội bộ domain (gồm domain test) gọi.
+//! Không blanket-seal, không shim/wrapper/`pub use`/facade mint hộ,
+//! không feature/re-export mở lại. Block `compile_fail` dưới đây là
+//! một path-expression đúng tên hàm đó từ crate ngoài (doctest là
+//! external crate nên bắt visibility): nếu mutation mở lại `pub`,
+//! path resolve được và block biên dịch thành công, doctest
+//! `compile_fail` sẽ đỏ. Disclaimer blindness trung thực: doctest
+//! không phân biệt hàm vắng mặt/private/`pub(crate)`/`cfg(test)` —
+//! mọi dạng không gọi được từ ngoài đều xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! `From`/free function/trait method/wrapper/re-export ở nơi khác,
+//! và không chứng minh hết đường forge/không còn đường forge nào
+//! khác. Mức thu hẹp dựa vào visibility + review + grep inventory,
+//! không dựa riêng doctest. Re-widen protocol: chỉ mở lại `pub` khi
+//! wiring thật có caller hợp lệ ngoài crate, ghi rõ caller/lý do
+//! trong residual doc, gỡ tripwire + `#[allow(dead_code)]` tương ứng
+//! trong cùng thay đổi và cross-review; cấm mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::recovery_key_attempts::AccountRecoveryKeyAttempts::create;
+//! ```
 
 use std::fmt;
 
@@ -757,7 +782,8 @@ impl AccountRecoveryKeyAttempts {
     /// khóa khôi phục, duy nhất mỗi tài khoản ở CSDL (không nối
     /// bundle tạo tài khoản). `recovery_key_version` phải từ 1;
     /// bộ đếm bắt đầu 0, `generation = 1`.
-    pub fn create(
+    #[allow(dead_code)] // chỉ domain test gọi, chưa wiring ngoài crate; gỡ khi có caller production nội bộ hoặc re-widen theo tripwire doc module
+    pub(crate) fn create(
         account_id: AccountId,
         recovery_key_version: u64,
         now: UnixSeconds,

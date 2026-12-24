@@ -1704,6 +1704,52 @@
 //!   mint từ kết cục `Applied`/xác minh thật cùng giao dịch) là điều kiện
 //!   khi wiring thật re-widen có caller hợp lệ, không phải đường gọi
 //!   ngoài crate hiện tại cho 48 + 9 hàm đã thu.
+//! - **Registry constructor aggregate (visibility)**: inventory
+//!   constructor dựng aggregate/bản ghi ở domain đếm 25 hàm `pub`
+//!   trước đợt này; đã thu đúng 4 hàm không caller ngoài crate
+//!   xuống `pub(crate)` kèm tripwire `compile_fail`
+//!   path-expression từng hàm ở doc module tương ứng —
+//!   `NotificationDelivery::create`,
+//!   `AccountRecoveryKeyAttempts::create`,
+//!   `AccountAccountLock::create`, `SpaceItemUpload::reserve`
+//!   (chỉ domain test gọi) — còn 21 hàm `pub` giữ nguyên theo bốn
+//!   lớp caller: K1 wiring production cross-crate (6):
+//!   `AccountDeviceRegistryRecord::from_storage`,
+//!   `AccountDeviceRegistry::rehydrate`,
+//!   `AccountDeviceRegistry::rehydrate_with_legacy_provenance`,
+//!   `LegacyPendingProvenance::from_persistence_bundle` (caller
+//!   bundle app sổ thiết bị), `AccountOperationLedger::rehydrate`
+//!   (caller `in_memory_dev_store` app), `VaultTransfer::rehydrate`
+//!   (caller endpoint app); K2 đường tạo production cross-crate
+//!   (1): `VaultTransfer::create` (caller endpoint app); K3
+//!   grandfather tường minh (1):
+//!   `VaultTransferRecord::from_storage` giữ `pub` vì fixture app
+//!   dựng record, giữ cặp cùng mức với `VaultTransfer::rehydrate`,
+//!   không phải tiền lệ mở vì tiện fixture; K4 genesis
+//!   plan-nội-bộ có caller app-test/spike (13):
+//!   `AccountClosure::create`, `AccountEmailChange::create`,
+//!   `AccountOperationLedger::create_genesis`,
+//!   `AccountAccessTickets::create`,
+//!   `AccountCloudConnection::create`, `SpaceMembership::create`,
+//!   `SpaceLifecycle::new`, `AccountOtpDefence::genesis`,
+//!   `AccountDeviceRegistry::create`, `Invite::issue`,
+//!   `Lease::issue`, `SpaceInviteSlot::new`,
+//!   `SpaceConfiguration::create` — nợ fixture/plan, không
+//!   blanket-seal, quyết lại khi wiring thật có caller production
+//!   hoặc fixture được viết lại trong phần riêng. Qualifier kề
+//!   claim: seal 4 hàm này **không** giảm bề mặt forge —
+//!   `from_server*` còn 19 hàm `pub`, field `Expected*Binding` còn
+//!   `pub`, 21 constructor còn lại vẫn dựng được genesis/trạng
+//!   thái đã validate từ giá trị caller tự khai, và `rehydrate`
+//!   không thẩm định phiên tồn tại/còn sống/thuộc presenter; giá
+//!   trị là forcing-function compile + registry inventory, không
+//!   claim đóng forge. Mẫu số `rehydrate`/`from_storage` 43/49 và
+//!   số `from_server*` 19 không đổi ở đợt này, không cộng gộp với
+//!   registry 25 → 21. Re-widen protocol cho 4 hàm đã seal ở doc
+//!   từng module: chỉ mở khi wiring thật có caller hợp lệ ngoài
+//!   crate, ghi caller/lý do, gỡ tripwire +
+//!   `#[allow(dead_code)]` cùng thay đổi, cross-review; cấm mở vì
+//!   tiện fixture.
 //! - **Điểm spec chưa chốt không tự đoán**: hạn mức gói trả phí (O12;
 //!   hạn mức free 5 GiB byte canonical và TTL đặt chỗ upload đã chốt ở
 //!   [`cto_policy`], CTO-QUOTA-01), trần cửa sổ bằng chứng của vòng

@@ -231,7 +231,7 @@
 //!
 //! # Enqueue: chỉ từ kết cục `Applied` của aggregate nguồn
 //!
-//! [`NotificationDelivery::create`] chỉ nhận
+//! `NotificationDelivery::create` chỉ nhận
 //! [`VerifiedNotificationEnqueueAssertion`] (trường riêng tư, không
 //! `Clone`, tiêu hao theo giá trị kể cả khi bị từ chối). Bất biến
 //! tầng gọi: chỉ mint khẳng định từ kết cục `Applied` của aggregate
@@ -816,6 +816,31 @@
 //!
 //! ```compile_fail
 //! let _ = duovault_domain::notification_delivery::VerifiedNotificationEligibilityAssertion::from_server_verification;
+//! ```
+//!
+//! # Tripwire visibility constructor aggregate đã thu hẹp
+//!
+//! `NotificationDelivery::create` đã thu xuống `pub(crate)`: caller hợp lệ ngoài
+//! crate hiện không có; chỉ nội bộ domain (gồm domain test) gọi.
+//! Không blanket-seal, không shim/wrapper/`pub use`/facade mint hộ,
+//! không feature/re-export mở lại. Block `compile_fail` dưới đây là
+//! một path-expression đúng tên hàm đó từ crate ngoài (doctest là
+//! external crate nên bắt visibility): nếu mutation mở lại `pub`,
+//! path resolve được và block biên dịch thành công, doctest
+//! `compile_fail` sẽ đỏ. Disclaimer blindness trung thực: doctest
+//! không phân biệt hàm vắng mặt/private/`pub(crate)`/`cfg(test)` —
+//! mọi dạng không gọi được từ ngoài đều xanh như nhau, không pin mức
+//! visibility nội bộ; tripwire không chặn rename/tên khác,
+//! `From`/free function/trait method/wrapper/re-export ở nơi khác,
+//! và không chứng minh hết đường forge/không còn đường forge nào
+//! khác. Mức thu hẹp dựa vào visibility + review + grep inventory,
+//! không dựa riêng doctest. Re-widen protocol: chỉ mở lại `pub` khi
+//! wiring thật có caller hợp lệ ngoài crate, ghi rõ caller/lý do
+//! trong residual doc, gỡ tripwire + `#[allow(dead_code)]` tương ứng
+//! trong cùng thay đổi và cross-review; cấm mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::notification_delivery::NotificationDelivery::create;
 //! ```
 
 use std::fmt;
@@ -2329,7 +2354,8 @@ impl NotificationDelivery {
     /// delivery trùng UUID nguồn, `occurred_at` sau `now` hoặc
     /// enqueue đã quá tuổi giao. Khẳng định đã trình bị cháy kể cả
     /// khi lỗi.
-    pub fn create(
+    #[allow(dead_code)] // chỉ domain test gọi, chưa wiring ngoài crate; gỡ khi có caller production nội bộ hoặc re-widen theo tripwire doc module
+    pub(crate) fn create(
         assertion: VerifiedNotificationEnqueueAssertion,
         now: UnixSeconds,
     ) -> Result<Self, NotificationDeliveryError> {
