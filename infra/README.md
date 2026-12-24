@@ -210,8 +210,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   rate-limit/không đốt quota issue, không đòi thiết bị chính nhưng đòi
   presenter `Active` qua probe (chi tiết đoạn invite device cross-check trong
   khối này), bundle hỏng/đồng hồ lùi trước `last_event_at` fail-closed mất
-  đường thu hồi khẩn qua endpoint tới khi sửa bundle/đồng hồ, lời mời tự hết
-  hạn; residual reject:
+  đường reject qua endpoint tới khi sửa bundle/đồng hồ, hết hạn lời mời
+  không gỡ `Pending` đang chờ, cấm fail-open; residual reject:
   mint assertion trong crate kỷ luật call-site, pending bị reissue supersede mất
   đường
   reject, không audit/notification; `complete_join` op thứ sáu (fake/in-memory
@@ -244,10 +244,11 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `INVITE_ISSUE_MAX_PER_ACCOUNT_PER_HOUR`/`INVITE_ISSUE_WINDOW_SECS` không
   alias: thứ tự `require_fresh` → chủ trong bundle = scope → admission đúng một
   lần (khóa suy trong endpoint từ scope, caller không trình khóa/digest) trước
-  probe presenter nên presenter `Revoked` đốt đúng một quota (residual
-  quota-burn ghi tại claim này) → probe presenter `Active` → mint `InviteId` →
-  đúng một lần gọi kho; stale/lệch scope-bundle không đốt quota nhưng presenter
-  `Revoked` đốt đúng một quota ở admission trước probe, tiêu hao không hoàn kể
+  probe presenter nên mọi probe-fail sau admission (không chỉ presenter
+  `Revoked`) đốt đúng một quota (residual quota-burn ghi tại claim này) → probe presenter `Active` → mint `InviteId` →
+  đúng một lần gọi kho; stale/lệch scope-bundle không đốt quota nhưng mọi
+  probe-fail sau admission (không chỉ presenter `Revoked`) đốt đúng một quota
+  ở admission trước probe, tiêu hao không hoàn kể
   cả probe/store từ chối, thành công không reset, chối không ghi
   mốc/không kéo dài, không bypass exact-retry, cấm retry mù, lỗi chạm trần gộp
   generic `invite.invalid` duy nhất không mã/variant/`retry_after` riêng;
@@ -506,13 +507,22 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `Revoked`/`Unknown`/`Untrusted`/bundle vắng/corrupt/grandfather/poison
   fail-closed generic, guard giữ qua đúng một lần gọi kho dev cùng thứ tự khóa
   trên; `consume_invite` kiểm máy người nhận/presenter không kiểm máy chủ (chủ
-  `Revoked` + người nhận `Active` vẫn qua, chỉ tạo `Pending`, probe chối
-  `Invalid` không `JoinLimitReached`); `issue_invite` admission rate-limit
-  trước probe nên presenter `Revoked` đốt đúng một quota;
+  `Revoked` + người nhận `Active` vẫn qua probe, lần đầu chỉ tạo `Pending`;
+  exact-retry có thể trả kết cục hiện tại/`Rejected`, vẫn có thể
+  `JoinLimitReached`; probe chối `Invalid` không `JoinLimitReached`);
+  `issue_invite` admission rate-limit trước probe nên mọi probe-fail sau
+  admission (không chỉ presenter `Revoked`) đốt đúng một quota;
   `cancel_invite`/`reject_join` fail-closed kể cả bundle hỏng/đồng hồ lùi trước
-  `last_event_at` (mất thu hồi khẩn qua endpoint tới khi sửa bundle/đồng hồ,
-  lời mời tự hết hạn, cấm fail-open); ack exact-retry cả sáu op chỉ khi
-  presenter còn đạt probe (residual ack-loss sau revoke/bundle hỏng); residual
+  `last_event_at` (cấm fail-open; `cancel_invite`: mất thu hồi khẩn qua
+  endpoint tới khi sửa bundle/đồng hồ, lời mời tự hết hạn; `reject_join`: hết
+  hạn lời mời không gỡ `Pending` đang chờ, mất đường reject qua endpoint tới
+  khi sửa bundle/đồng hồ); probe trước phân loại ở cả sáu op; ack exact-retry
+  của bốn op có ack (`consume_invite` `Retry`/`cancel_invite`
+  `AlreadyCancelled`/`reject_join` `AlreadyRejected`/`complete_join`
+  `AlreadyJoined`) chỉ khi presenter còn đạt probe,
+  `generation`/`issue_invite` không có exact-retry ack (retry mù
+  `issue_invite` mint `InviteId` mới/supersede/fence+1/đốt quota; residual
+  ack-loss sau revoke/bundle hỏng); residual
   kề claim:
   `generation`/`consume_invite`/`cancel_invite`/`reject_join`/`complete_join`
   chưa rate-limit, guard-lifetime chỉ pin trực tiếp cancel/complete_join,
