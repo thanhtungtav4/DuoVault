@@ -452,13 +452,16 @@
 //!   `Unseen` join mới) → pre-validate
 //!   đuôi infallible (fence space + sổ, sức chứa/generation sổ,
 //!   alias không trùng thành viên hiện tại/last-departure mọi
-//!   bundle trừ exact-retry này, `lifecycle_operation_id` không
+//!   bundle lành lẫn tập alias tombstone poison đã biết facts
+//!   trừ exact-retry này, `lifecycle_operation_id` không
 //!   trùng thao tác cuối vòng đời lẫn nhóm journal cũ nào,
 //!   journal hiệu ứng tham gia fake
 //!   còn chỗ cho nhóm bốn bản ghi trong trần 64, deadline cấu
 //!   hình) →
-//!   eligibility suy trong khóa đếm bundle ứng viên đang là
-//!   thành viên hiện tại theo trần free, caller không trình,
+//!   eligibility suy trong khóa đếm bundle lành ứng viên đang
+//!   là thành viên hiện tại cộng tombstone poison đã biết facts
+//!   mà ứng viên còn trong tập thành viên, theo trần free,
+//!   caller không trình,
 //!   hiệu ứng suất không trả ra → domain membership (chính
 //!   sách CTO nội bộ) → ghi `Accepted` bởi chủ + vòng đời quan
 //!   sát tham gia (hiệu ứng audit/notify/hủy lời mời kiểm đúng
@@ -635,10 +638,25 @@
 //!   rồi mất phản hồi hay chưa join, phải đối chiếu tư cách
 //!   thành viên qua đường đọc khác trước khi quyết định lại;
 //!   không nới probe cho exact-retry (ack không bằng chứng
-//!   primary hiện tại là đường vòng). Bundle poison còn tồn
-//!   tại chặn join mới fail-closed (eligibility/alias không
-//!   kiểm chứng được); exact-retry vẫn ack được khi probe
-//!   primary qua. Lần thử `Pending` bị phát hành
+//!   primary hiện tại là đường vòng). Space poison giữ
+//!   tombstone scan-facts tối thiểu trích từ bundle lúc poison
+//!   (tập thành viên hợp bảo thủ membership/vòng đời, tập alias
+//!   hiện tại/lần rời gần nhất; doc kho): space poison đã biết
+//!   facts không liên quan không chặn join mới ở space lành,
+//!   ứng viên/alias trong tombstone vẫn đếm suất/chặn alias
+//!   trùng, mọi nhánh chặn cùng một `invite.invalid` không
+//!   oracle; chỉ tombstone không biết facts (vd `Active(None)`
+//!   ngoài critical section) và mutex poison mới chặn join mới
+//!   toàn cục fail-closed vĩnh viễn không recovery. Residual
+//!   tombstone: fact chưa kiểm chứng từ bundle có thể đã hỏng,
+//!   alias không nguồn dự phòng, kho fake không phải
+//!   persistence, space/sổ ứng viên poison không hồi phục, đếm
+//!   bảo thủ có thể chặn oan ứng viên/alias đó, scan O(N)
+//!   contention/timing giữ nguyên, poison chưa
+//!   attacker-reachable qua endpoint fake, **BLOCK HTTP** vẫn
+//!   nguyên (chi tiết doc kho). Exact-retry vẫn ack được khi
+//!   probe primary qua, kể cả khi space khác poison mọi kịch
+//!   bản trên. Lần thử `Pending` bị phát hành
 //!   lại thay khỏi vị trí hiện tại thì không hoàn tất được nữa
 //!   (exact-id lệch generic). Không đòi phiên ứng viên: chỉ
 //!   phiên chủ presenter được kho kiểm.
@@ -3269,6 +3287,30 @@ mod tests {
         assert_eq!(outcome.generation(), 3);
         assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
         intent
+    }
+
+    /// Poison một space qua tamper cấu hình + lần take kế tiếp
+    /// (cancel chạm take trước exact-id/domain, không đốt quota
+    /// issue/generation): generic một mã, bundle không còn đọc
+    /// được, tombstone trích từ bundle tại thời điểm poison.
+    fn poison_space_via_config_tamper(
+        store: &InMemoryDevStore,
+        endpoint: &InviteEndpoint<'_>,
+        owner: &Fx,
+        space: SpaceId,
+        invite_id: InviteId,
+    ) {
+        store.tamper_config_owner_for_test(space);
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(owner, 0),
+                    cancel_assertion(space, invite_id, owner.owner),
+                    at(400),
+                )
+                .unwrap_err(),
+        );
+        assert_eq!(store.inspect_space_bundle_for_test(space, at(400)), None);
     }
 
     fn assert_consume_invalid(error: InviteConsumeEndpointError) {
@@ -10563,10 +10605,16 @@ mod tests {
 
     #[test]
     fn complete_join_poison_tamper_each_aggregate() {
-        // Tamper từng aggregate/mốc chéo: lần take kế tiếp lệch
-        // bất biến chéo -> poison slot, generic, generation
-        // generic; bundle poison còn đó chặn join mới fail-closed
-        // vì eligibility/alias không kiểm chứng được.
+        // Tamper từng aggregate/mốc chéo + journal: lần take kế
+        // tiếp lệch bất biến chéo -> poison slot kèm tombstone
+        // scan-facts trích từ bundle, generic mọi op trên chính
+        // space poison. THAY ĐỔI HÀNH VI CÓ CHỦ ĐÍCH (thu hẹp
+        // blast radius poison): pin cũ assert join mới ở space
+        // lành bị chặn toàn cục vì bundle poison còn tồn tại; nay
+        // space poison đã biết facts không liên quan KHÔNG chặn
+        // join mới nữa — healthy join dưới đây phải Joined đúng
+        // fence/journal/sổ. Chỉ tombstone không biết facts mới
+        // còn chặn toàn cục (test riêng).
         let (store, bundle_store, _sessions) = stores();
         let f = fx();
         setup(&store, &bundle_store, &f);
@@ -10587,9 +10635,11 @@ mod tests {
             InMemoryDevStore::tamper_lifecycle_member_for_test,
             InMemoryDevStore::tamper_invite_slot_binding_for_test,
         ];
+        let mut first_poisoned_space = None;
         for (index, tamper) in tampers.iter().enumerate() {
             let candidate = recipient(&store, &bundle_store);
             let space = SpaceId::new();
+            first_poisoned_space.get_or_insert(space);
             let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &candidate, space);
             tamper(&store, space);
             assert_generic(
@@ -10607,6 +10657,8 @@ mod tests {
                 .unwrap_err(),
             );
             assert_eq!(store.inspect_space_bundle_for_test(space, at(300)), None);
+            // Space poison vẫn generic mọi op (không heal): đọc
+            // fence, hủy, từ chối, tiêu hao đều một mã generic.
             assert_generic(
                 endpoint
                     .generation(
@@ -10616,34 +10668,931 @@ mod tests {
                     )
                     .unwrap_err(),
             );
+            assert_generic(
+                endpoint
+                    .cancel_invite(
+                        &scope_at(&f, 0),
+                        cancel_assertion(space, invite_id, f.owner),
+                        at(300),
+                    )
+                    .unwrap_err(),
+            );
+            assert_generic(
+                endpoint
+                    .reject_join(
+                        &scope_at(&f, 0),
+                        reject_assertion(space, invite_id, f.owner, candidate.owner, attempt),
+                        at(300),
+                    )
+                    .unwrap_err(),
+            );
+            assert_consume_invalid(
+                endpoint
+                    .consume_invite(
+                        &scope_at(&candidate, 0),
+                        assertion(space, invite_id, &candidate, attempt),
+                        at(300),
+                    )
+                    .unwrap_err(),
+            );
         }
-        // Bundle poison còn tồn tại khiến eligibility/alias
-        // không kiểm chứng được: join mới ở space lành cũng
-        // generic fail-closed, Pending nguyên không poison lây.
-        let healthy = recipient(&store, &bundle_store);
-        let healthy_space = SpaceId::new();
-        let (healthy_invite, healthy_attempt) =
-            pending_space(&store, &endpoint, &f, &healthy, healthy_space);
+        // Tamper journal của space đã joined: exact-retry chạm
+        // take lệch bất biến -> poison kèm tombstone thành
+        // viên/alias của lần join đó, generic không ack.
+        let journal_member = recipient(&store, &bundle_store);
+        let journal_space = SpaceId::new();
+        let (journal_invite, journal_attempt) =
+            pending_space(&store, &endpoint, &f, &journal_member, journal_space);
+        let journal_intent = join_pending_space(
+            &endpoint,
+            &f,
+            &journal_member,
+            journal_space,
+            journal_invite,
+            journal_attempt,
+            0x8F,
+        );
+        store.tamper_join_effect_journal_for_test(journal_space);
         assert_generic(
             try_complete(
                 &endpoint,
                 &f,
-                healthy_space,
-                healthy_invite,
-                healthy.owner,
-                healthy_attempt,
-                join_intent(0x90),
-                owner_snapshot(&f, healthy_space, None, 1, 1),
-                300,
+                journal_space,
+                journal_invite,
+                journal_member.owner,
+                journal_attempt,
+                journal_intent,
+                owner_snapshot(&f, journal_space, Some(journal_member.owner), 1, 2),
+                400,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(
+            store.inspect_space_bundle_for_test(journal_space, at(400)),
+            None
+        );
+        // Join mới ở space lành qua được dù bảy space poison đã
+        // biết facts còn tồn tại: Joined fence 3, journal đúng
+        // bốn bản ghi, sổ ứng viên fence 2.
+        let healthy = recipient(&store, &bundle_store);
+        let healthy_space = SpaceId::new();
+        let (healthy_invite, healthy_attempt) =
+            pending_space(&store, &endpoint, &f, &healthy, healthy_space);
+        let healthy_intent = join_intent(0x90);
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            healthy_space,
+            healthy_invite,
+            healthy.owner,
+            healthy_attempt,
+            healthy_intent,
+            owner_snapshot(&f, healthy_space, None, 1, 1),
+            300,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        assert_eq!(outcome.generation(), 3);
+        let inspected = store
+            .inspect_space_bundle_for_test(healthy_space, at(300))
+            .unwrap();
+        assert_eq!(inspected.0, 3);
+        assert_eq!(inspected.2, Some(healthy.owner));
+        assert_eq!(inspected.3, Some(healthy_intent.alias));
+        let journal = store
+            .inspect_join_effect_journal_for_test(healthy_space)
+            .unwrap();
+        assert_eq!(journal.len(), 4);
+        assert_eq!(
+            journal
+                .iter()
+                .map(|record| record.kind())
+                .collect::<Vec<_>>(),
+            vec![
+                JoinEffectKind::AuditMemberJoined,
+                JoinEffectKind::NotifyOwner,
+                JoinEffectKind::NotifyMember,
+                JoinEffectKind::CancelInvites,
+            ]
+        );
+        assert_eq!(
+            journal
+                .iter()
+                .map(|record| record.target_account())
+                .collect::<Vec<_>>(),
+            vec![None, Some(f.owner), Some(healthy.owner), None]
+        );
+        assert!(journal.iter().all(|record| record.occurred_at() == at(300)
+            && record.lifecycle_operation_id() == healthy_intent.lifecycle_operation_id));
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope_at(&healthy, 0), at(300))
+                .unwrap(),
+            2
+        );
+        // Phát hành trên space poison cũng generic (op còn lại;
+        // để sau healthy join cho khỏi chạm trần issue limiter).
+        assert_generic(
+            endpoint
+                .issue_invite(
+                    &scope_at(&f, 0),
+                    bundle_for(
+                        first_poisoned_space.unwrap(),
+                        f.owner,
+                        invitable(),
+                        InviteDeadlineMode::FromJoin,
+                    ),
+                    2,
+                    at(300),
+                )
+                .unwrap_err(),
+        );
+    }
+    #[test]
+    fn complete_join_poison_tombstone_candidate_cap_counts_member() {
+        // Ứng viên trong tombstone vẫn đếm suất trần free 3:
+        // 1 lành + 1 poisoned thì join thứ ba qua; thành
+        // 2 lành + 1 poisoned thì join thứ tư chặn generic một
+        // mã invite.invalid, Pending/fence nguyên, exact-retry
+        // space lành vẫn ack khi đang chạm trần + có poison.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let r = recipient(&store, &bundle_store);
+        let healthy_one = SpaceId::new();
+        let (invite_one, attempt_one) = pending_space(&store, &endpoint, &f, &r, healthy_one);
+        let intent_one = join_pending_space(
+            &endpoint,
+            &f,
+            &r,
+            healthy_one,
+            invite_one,
+            attempt_one,
+            0xA1,
+        );
+        let poisoned = SpaceId::new();
+        let (invite_poisoned, attempt_poisoned) =
+            pending_space(&store, &endpoint, &f, &r, poisoned);
+        join_pending_space(
+            &endpoint,
+            &f,
+            &r,
+            poisoned,
+            invite_poisoned,
+            attempt_poisoned,
+            0xA2,
+        );
+        poison_space_via_config_tamper(&store, &endpoint, &f, poisoned, invite_poisoned);
+        // 1 lành + 1 tombstone = 2 suất: join thứ ba qua.
+        let healthy_two = SpaceId::new();
+        let (invite_two, attempt_two) = pending_space(&store, &endpoint, &f, &r, healthy_two);
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            healthy_two,
+            invite_two,
+            r.owner,
+            attempt_two,
+            join_intent(0xA3),
+            owner_snapshot(&f, healthy_two, None, 1, 1),
+            400,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        assert_eq!(outcome.generation(), 3);
+        // 2 lành + 1 tombstone = chạm trần 3: join thứ tư chặn
+        // generic, Pending/fence nguyên không partial.
+        let fourth = SpaceId::new();
+        let (invite_fourth, attempt_fourth) = pending_space(&store, &endpoint, &f, &r, fourth);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                fourth,
+                invite_fourth,
+                r.owner,
+                attempt_fourth,
+                join_intent(0xA4),
+                owner_snapshot(&f, fourth, None, 1, 1),
+                500,
             )
             .unwrap_err(),
         );
         let inspected = store
-            .inspect_space_bundle_for_test(healthy_space, at(300))
+            .inspect_space_bundle_for_test(fourth, at(500))
+            .unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(inspected.2, None);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt: attempt_fourth,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        // Exact-retry space lành vẫn ack AlreadyJoined.
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            healthy_one,
+            invite_one,
+            r.owner,
+            attempt_one,
+            intent_one,
+            owner_snapshot(&f, healthy_one, Some(r.owner), 1, 2),
+            500,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        assert_eq!(retry.generation(), 3);
+    }
+
+    #[test]
+    fn complete_join_poison_tombstone_alias_current_and_last_departure_blocks() {
+        // Alias trùng alias thành viên hiện tại trong tombstone
+        // VÀ alias trùng last-departure trong tombstone đều chặn
+        // generic một mã; alias khác qua được (chứng minh facts
+        // đã biết, không phải unknown chặn toàn cục, và không
+        // rỗng mặc định).
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        // Alias hiện tại trong tombstone.
+        let r = recipient(&store, &bundle_store);
+        let poisoned = SpaceId::new();
+        let (invite_poisoned, attempt_poisoned) =
+            pending_space(&store, &endpoint, &f, &r, poisoned);
+        let intent_poisoned = join_pending_space(
+            &endpoint,
+            &f,
+            &r,
+            poisoned,
+            invite_poisoned,
+            attempt_poisoned,
+            0xB1,
+        );
+        poison_space_via_config_tamper(&store, &endpoint, &f, poisoned, invite_poisoned);
+        let other = recipient(&store, &bundle_store);
+        let healthy = SpaceId::new();
+        let (invite_healthy, attempt_healthy) =
+            pending_space(&store, &endpoint, &f, &other, healthy);
+        let mut duplicate_current = join_intent(0xB2);
+        duplicate_current.alias = intent_poisoned.alias;
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                healthy,
+                invite_healthy,
+                other.owner,
+                attempt_healthy,
+                duplicate_current,
+                owner_snapshot(&f, healthy, None, 1, 1),
+                400,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(healthy, at(400))
+            .unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(inspected.2, None);
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            healthy,
+            invite_healthy,
+            other.owner,
+            attempt_healthy,
+            join_intent(0xB3),
+            owner_snapshot(&f, healthy, None, 1, 1),
+            400,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        // Alias last-departure trong tombstone.
+        let departed_space = SpaceId::new();
+        let (invite_departed, _attempt_departed) =
+            pending_space(&store, &endpoint, &f, &other, departed_space);
+        let departed_alias = WatermarkAliasId::new();
+        store.seed_last_departure_alias_for_test(departed_space, departed_alias, at(250));
+        poison_space_via_config_tamper(&store, &endpoint, &f, departed_space, invite_departed);
+        let third = recipient(&store, &bundle_store);
+        let healthy_two = SpaceId::new();
+        let (invite_two, attempt_two) = pending_space(&store, &endpoint, &f, &third, healthy_two);
+        let mut duplicate_departed = join_intent(0xB4);
+        duplicate_departed.alias = departed_alias;
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                healthy_two,
+                invite_two,
+                third.owner,
+                attempt_two,
+                duplicate_departed,
+                owner_snapshot(&f, healthy_two, None, 1, 1),
+                400,
+            )
+            .unwrap_err(),
+        );
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            healthy_two,
+            invite_two,
+            third.owner,
+            attempt_two,
+            join_intent(0xB5),
+            owner_snapshot(&f, healthy_two, None, 1, 1),
+            400,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        assert_eq!(outcome.generation(), 3);
+        // Cả hai alias trong cùng một tombstone (thành viên
+        // hiện tại sau rejoin + last-departure trước đó): trùng
+        // từng alias đều chặn trên cùng một lần thử Pending,
+        // alias tươi qua.
+        let rejoined_member = recipient(&store, &bundle_store);
+        let rejoined_space = SpaceId::new();
+        let (invite_rejoined, attempt_rejoined) =
+            pending_space(&store, &endpoint, &f, &rejoined_member, rejoined_space);
+        let departed_alias_two = WatermarkAliasId::new();
+        store.seed_last_departure_alias_for_test(rejoined_space, departed_alias_two, at(250));
+        let intent_rejoined = join_intent(0xB6);
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            rejoined_space,
+            invite_rejoined,
+            rejoined_member.owner,
+            attempt_rejoined,
+            intent_rejoined,
+            owner_snapshot(&f, rejoined_space, None, 2, 3),
+            300,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        poison_space_via_config_tamper(&store, &endpoint, &f, rejoined_space, invite_rejoined);
+        let healthy_three = SpaceId::new();
+        let (invite_three, attempt_three) =
+            pending_space(&store, &endpoint, &f, &third, healthy_three);
+        for (byte, duplicate_alias) in [(0xB7, intent_rejoined.alias), (0xB8, departed_alias_two)] {
+            let mut duplicate = join_intent(byte);
+            duplicate.alias = duplicate_alias;
+            assert_generic(
+                try_complete(
+                    &endpoint,
+                    &f,
+                    healthy_three,
+                    invite_three,
+                    third.owner,
+                    attempt_three,
+                    duplicate,
+                    owner_snapshot(&f, healthy_three, None, 1, 1),
+                    500,
+                )
+                .unwrap_err(),
+            );
+        }
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            healthy_three,
+            invite_three,
+            third.owner,
+            attempt_three,
+            join_intent(0xB9),
+            owner_snapshot(&f, healthy_three, None, 1, 1),
+            500,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+    }
+
+    #[test]
+    fn complete_join_poison_tombstone_member_union_membership_lifecycle_divergence() {
+        // Tập thành viên tombstone là hợp bảo thủ hai phía:
+        // membership bị thay rỗng nhưng vòng đời còn khai ứng
+        // viên, và vòng đời khai người khác nhưng membership còn
+        // ứng viên — cả hai phía ứng viên vẫn đếm suất (join 2
+        // lành nữa là chạm trần, join nữa chặn generic). Chỉ
+        // lấy một phía sẽ cho join thứ tư qua oan.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        for (index, tamper) in [
+            InMemoryDevStore::tamper_membership_space_for_test as fn(&InMemoryDevStore, SpaceId),
+            InMemoryDevStore::tamper_lifecycle_member_for_test,
+        ]
+        .iter()
+        .enumerate()
+        {
+            let r = recipient(&store, &bundle_store);
+            let poisoned = SpaceId::new();
+            let (invite_poisoned, attempt_poisoned) =
+                pending_space(&store, &endpoint, &f, &r, poisoned);
+            join_pending_space(
+                &endpoint,
+                &f,
+                &r,
+                poisoned,
+                invite_poisoned,
+                attempt_poisoned,
+                0x61 + index as u8,
+            );
+            tamper(&store, poisoned);
+            assert_generic(
+                endpoint
+                    .cancel_invite(
+                        &scope_at(&f, 0),
+                        cancel_assertion(poisoned, invite_poisoned, f.owner),
+                        at(400),
+                    )
+                    .unwrap_err(),
+            );
+            assert_eq!(store.inspect_space_bundle_for_test(poisoned, at(400)), None);
+            for byte in [0x63, 0x64] {
+                let space = SpaceId::new();
+                let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &r, space);
+                join_pending_space(
+                    &endpoint,
+                    &f,
+                    &r,
+                    space,
+                    invite_id,
+                    attempt,
+                    byte + index as u8 * 0x10,
+                );
+            }
+            let fourth = SpaceId::new();
+            let (invite_fourth, attempt_fourth) = pending_space(&store, &endpoint, &f, &r, fourth);
+            assert_generic(
+                try_complete(
+                    &endpoint,
+                    &f,
+                    fourth,
+                    invite_fourth,
+                    r.owner,
+                    attempt_fourth,
+                    join_intent(0x65 + index as u8 * 0x10),
+                    owner_snapshot(&f, fourth, None, 1, 1),
+                    500,
+                )
+                .unwrap_err(),
+            );
+            let inspected = store
+                .inspect_space_bundle_for_test(fourth, at(500))
+                .unwrap();
+            assert_eq!(inspected.0, 2);
+            assert_eq!(inspected.2, None);
+        }
+    }
+
+    #[test]
+    fn complete_join_poison_after_mutation_tombstone_reflects_joined_member_alias() {
+        // Poison ở trạng thái bundle đã mutate sang joined
+        // (membership/vòng đời thành viên + lời mời Accepted,
+        // sổ ứng viên Unseen -> composite poison không ack):
+        // tombstone phải phản ánh member/alias ĐÃ mutate, không
+        // phải genesis rỗng — alias đó chặn ứng viên khác và
+        // member đó đếm suất. (Nhánh poison sau mutation còn
+        // lại của composite — record sổ không Applied/bất biến
+        // cuối lệch — không dựng được qua endpoint fake vì
+        // pre-validate đuôi infallible; chúng qua cùng helper
+        // trích facts từ bundle đã mutate, pin bằng grep/review
+        // chứ không tuyên bố test này chạm các nhánh đó.)
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let r = recipient(&store, &bundle_store);
+        let poisoned = SpaceId::new();
+        let (invite_poisoned, attempt_poisoned) =
+            pending_space(&store, &endpoint, &f, &r, poisoned);
+        let intent_poisoned = join_intent(0xC1);
+        store.seed_already_joined_bundle_for_test(
+            poisoned,
+            f.device,
+            r.owner,
+            invite_poisoned,
+            attempt_poisoned,
+            intent_poisoned.alias,
+            intent_poisoned.operation_id,
+            at(300),
+        );
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                poisoned,
+                invite_poisoned,
+                r.owner,
+                attempt_poisoned,
+                intent_poisoned,
+                owner_snapshot(&f, poisoned, Some(r.owner), 1, 2),
+                400,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(store.inspect_space_bundle_for_test(poisoned, at(400)), None);
+        assert_eq!(
+            store
+                .account_operation_ledger_generation(&scope_at(&r, 0), at(400))
+                .unwrap(),
+            1
+        );
+        // Alias đã mutate trong tombstone chặn ứng viên khác;
+        // alias tươi qua.
+        let other = recipient(&store, &bundle_store);
+        let healthy = SpaceId::new();
+        let (invite_healthy, attempt_healthy) =
+            pending_space(&store, &endpoint, &f, &other, healthy);
+        let mut duplicate = join_intent(0xC2);
+        duplicate.alias = intent_poisoned.alias;
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                healthy,
+                invite_healthy,
+                other.owner,
+                attempt_healthy,
+                duplicate,
+                owner_snapshot(&f, healthy, None, 1, 1),
+                400,
+            )
+            .unwrap_err(),
+        );
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            healthy,
+            invite_healthy,
+            other.owner,
+            attempt_healthy,
+            join_intent(0xC3),
+            owner_snapshot(&f, healthy, None, 1, 1),
+            400,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        // Member đã mutate đếm suất: r join thêm 2 lành là chạm
+        // trần (1 tombstone + 2), join nữa chặn generic.
+        for byte in [0xC4, 0xC5] {
+            let space = SpaceId::new();
+            let (invite_id, attempt) = pending_space(&store, &endpoint, &f, &r, space);
+            join_pending_space(&endpoint, &f, &r, space, invite_id, attempt, byte);
+        }
+        let fourth = SpaceId::new();
+        let (invite_fourth, attempt_fourth) = pending_space(&store, &endpoint, &f, &r, fourth);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                fourth,
+                invite_fourth,
+                r.owner,
+                attempt_fourth,
+                join_intent(0xC6),
+                owner_snapshot(&f, fourth, None, 1, 1),
+                500,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(fourth, at(500))
             .unwrap();
         assert_eq!(inspected.0, 2);
         assert_eq!(inspected.2, None);
     }
+
+    #[test]
+    fn complete_join_poison_unknown_facts_blocks_new_join_exact_retry_acks() {
+        // Tombstone không biết facts (`Active(None)` ngoài
+        // critical section, không bundle để trích): join mới
+        // chặn toàn cục generic Pending/fence nguyên; exact-
+        // retry AlreadyJoined của space lành vẫn ack cả khi có
+        // poison đã biết facts lẫn không biết facts ở space
+        // khác. Mọi nhánh chặn cùng một invite.invalid.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let r = recipient(&store, &bundle_store);
+        let healthy = SpaceId::new();
+        let (invite_healthy, attempt_healthy) = pending_space(&store, &endpoint, &f, &r, healthy);
+        let intent_healthy = join_pending_space(
+            &endpoint,
+            &f,
+            &r,
+            healthy,
+            invite_healthy,
+            attempt_healthy,
+            0xD1,
+        );
+        // Poison đã biết facts không liên quan: exact-retry ack.
+        let other = recipient(&store, &bundle_store);
+        let known_poisoned = SpaceId::new();
+        let (invite_known, _attempt_known) =
+            pending_space(&store, &endpoint, &f, &other, known_poisoned);
+        poison_space_via_config_tamper(&store, &endpoint, &f, known_poisoned, invite_known);
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            healthy,
+            invite_healthy,
+            r.owner,
+            attempt_healthy,
+            intent_healthy,
+            owner_snapshot(&f, healthy, Some(r.owner), 1, 2),
+            400,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        // Unknown-facts: Active(None) -> take poison khai
+        // tường minh không biết facts, generic.
+        let unknown_candidate = recipient(&store, &bundle_store);
+        let unknown_space = SpaceId::new();
+        let (invite_unknown, attempt_unknown) =
+            pending_space(&store, &endpoint, &f, &unknown_candidate, unknown_space);
+        store.set_invite_slot_active_none_for_test(unknown_space);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                unknown_space,
+                invite_unknown,
+                unknown_candidate.owner,
+                attempt_unknown,
+                join_intent(0xD2),
+                owner_snapshot(&f, unknown_space, None, 1, 1),
+                400,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(
+            store.inspect_space_bundle_for_test(unknown_space, at(400)),
+            None
+        );
+        assert_generic(
+            endpoint
+                .generation(
+                    &scope_at(&f, 0),
+                    bundle_for(
+                        unknown_space,
+                        f.owner,
+                        invitable(),
+                        InviteDeadlineMode::FromJoin,
+                    ),
+                    at(400),
+                )
+                .unwrap_err(),
+        );
+        // Join mới ở space lành bị chặn toàn cục, Pending nguyên.
+        let newcomer = recipient(&store, &bundle_store);
+        let blocked = SpaceId::new();
+        let (invite_blocked, attempt_blocked) =
+            pending_space(&store, &endpoint, &f, &newcomer, blocked);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                blocked,
+                invite_blocked,
+                newcomer.owner,
+                attempt_blocked,
+                join_intent(0xD3),
+                owner_snapshot(&f, blocked, None, 1, 1),
+                500,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(blocked, at(500))
+            .unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(inspected.2, None);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: newcomer.owner,
+                attempt: attempt_blocked,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        // Exact-retry vẫn ack dù unknown-facts còn tồn tại.
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            healthy,
+            invite_healthy,
+            r.owner,
+            attempt_healthy,
+            intent_healthy,
+            owner_snapshot(&f, healthy, Some(r.owner), 1, 2),
+            500,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        assert_eq!(retry.generation(), 3);
+    }
+
+    #[test]
+    fn complete_join_fence_max_poison_table_extracts_tombstone_facts() {
+        // Bảng fence-MAX: poison qua cancel/reject/consume/
+        // issue đều trích tombstone facts từ bundle (reject:
+        // alias last-departure của lần thử Pending; ba op còn
+        // lại: alias thành viên hiện tại đã joined). Chứng minh
+        // bằng alias tombstone chặn ứng viên khác còn alias
+        // tươi qua — facts rỗng mặc định sẽ cho alias trùng
+        // qua, unknown sẽ chặn cả alias tươi. Mọi lỗi generic
+        // một mã, space poison không hồi phục.
+        for kind in ["cancel", "reject", "consume", "issue"] {
+            let (store, bundle_store, _sessions) = stores();
+            let f = fx();
+            setup(&store, &bundle_store, &f);
+            let limiter = limiter();
+            let generation_limiter = gen_limiter();
+            let endpoint = InviteEndpoint::new(
+                &store,
+                &bundle_store,
+                &limiter,
+                &generation_limiter,
+                MAX_AGE,
+            );
+            let r = recipient(&store, &bundle_store);
+            let poisoned = SpaceId::new();
+            let (invite_poisoned, attempt_poisoned) =
+                pending_space(&store, &endpoint, &f, &r, poisoned);
+            let tombstone_alias = if kind == "reject" {
+                let departed_alias = WatermarkAliasId::new();
+                store.seed_last_departure_alias_for_test(poisoned, departed_alias, at(250));
+                departed_alias
+            } else {
+                join_pending_space(
+                    &endpoint,
+                    &f,
+                    &r,
+                    poisoned,
+                    invite_poisoned,
+                    attempt_poisoned,
+                    0xE1,
+                )
+                .alias
+            };
+            store.set_invite_fence_for_test(poisoned, u64::MAX);
+            match kind {
+                "cancel" => assert_generic(
+                    endpoint
+                        .cancel_invite(
+                            &scope_at(&f, 0),
+                            cancel_assertion(poisoned, invite_poisoned, f.owner),
+                            at(400),
+                        )
+                        .unwrap_err(),
+                ),
+                "reject" => assert_generic(
+                    endpoint
+                        .reject_join(
+                            &scope_at(&f, 0),
+                            reject_assertion(
+                                poisoned,
+                                invite_poisoned,
+                                f.owner,
+                                r.owner,
+                                attempt_poisoned,
+                            ),
+                            at(400),
+                        )
+                        .unwrap_err(),
+                ),
+                "consume" => assert_consume_invalid(
+                    endpoint
+                        .consume_invite(
+                            &scope_at(&r, 0),
+                            assertion(poisoned, invite_poisoned, &r, attempt_poisoned),
+                            at(400),
+                        )
+                        .unwrap_err(),
+                ),
+                "issue" => assert_generic(
+                    endpoint
+                        .issue_invite(
+                            &scope_at(&f, 0),
+                            bundle_for(
+                                poisoned,
+                                f.owner,
+                                invitable(),
+                                InviteDeadlineMode::FromJoin,
+                            ),
+                            u64::MAX,
+                            at(400),
+                        )
+                        .unwrap_err(),
+                ),
+                _ => unreachable!("bảng fence-MAX chỉ bốn op"),
+            }
+            assert_eq!(
+                store.inspect_space_bundle_for_test(poisoned, at(400)),
+                None,
+                "{kind}: space phải poison vĩnh viễn"
+            );
+            assert_generic(
+                endpoint
+                    .generation(
+                        &scope_at(&f, 0),
+                        bundle_for(poisoned, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                        at(400),
+                    )
+                    .unwrap_err(),
+            );
+            let other = recipient(&store, &bundle_store);
+            let healthy = SpaceId::new();
+            let (invite_healthy, attempt_healthy) =
+                pending_space(&store, &endpoint, &f, &other, healthy);
+            let mut duplicate = join_intent(0xE2);
+            duplicate.alias = tombstone_alias;
+            assert_generic(
+                try_complete(
+                    &endpoint,
+                    &f,
+                    healthy,
+                    invite_healthy,
+                    other.owner,
+                    attempt_healthy,
+                    duplicate,
+                    owner_snapshot(&f, healthy, None, 1, 1),
+                    500,
+                )
+                .unwrap_err(),
+            );
+            let outcome = try_complete(
+                &endpoint,
+                &f,
+                healthy,
+                invite_healthy,
+                other.owner,
+                attempt_healthy,
+                join_intent(0xE3),
+                owner_snapshot(&f, healthy, None, 1, 1),
+                500,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome.outcome(),
+                CompleteJoinOutcome::Joined,
+                "{kind}: alias tươi phải qua (tombstone đã biết facts)"
+            );
+            assert_eq!(outcome.generation(), 3);
+        }
+    }
+
     #[test]
     fn complete_join_candidate_inactive_and_config_expiry_overflow() {
         // Ứng viên không Active ở join mới: generic Pending

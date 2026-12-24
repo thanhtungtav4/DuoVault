@@ -339,14 +339,19 @@
 //! (fence space + sổ `checked_add`, sức chứa/generation/sequence
 //! sổ record, lời mời đúng một trong hai hình `Consumed
 //! Pending`/`Consumed Accepted` exact, alias không trùng thành
-//! viên hiện tại/last-departure mọi bundle trừ exact-retry này,
+//! viên hiện tại/last-departure mọi bundle lành lẫn tombstone
+//! poison đã biết facts trừ exact-retry này,
 //! `lifecycle_operation_id` không trùng thao tác cuối vòng đời
 //! lẫn bất kỳ nhóm journal cũ nào,
 //! journal còn chỗ cho nhóm bốn bản ghi trong trần fake 64,
 //! deadline cấu hình tại mốc join) → eligibility suy trong
-//! khóa đếm bundle ứng viên đang là thành viên hiện tại theo
-//! trần free (bundle poison/`Active(None)` khác chặn join mới
-//! fail-closed vì không kiểm chứng được; exact-retry vẫn ack)
+//! khóa đếm bundle lành ứng viên đang là thành viên hiện tại
+//! cộng tombstone poison đã biết facts mà ứng viên còn trong tập
+//! thành viên, theo trần free (space poison không liên quan
+//! không chặn join mới; chỉ tombstone không biết facts hoặc
+//! `Active(None)` khác mới chặn join mới fail-closed toàn cục vì
+//! không kiểm chứng được; exact-retry vẫn ack mọi kịch bản
+//! poison của space khác)
 //! → membership domain → kiểm bốn hiệu ứng đúng thứ tự/trục →
 //! ghi `Accepted` bởi chủ → vòng đời quan sát tham gia (hiệu
 //! ứng audit/notify/hủy lời mời kiểm đúng hình/thứ tự) → hàng
@@ -401,13 +406,43 @@
 //! cả slot space lẫn sổ ứng viên): thao
 //! tác sau trên slot đó (sau kiểm phiên presenter, trừ
 //! register/revoke phiên) trả [`StoreError::Poisoned`], không tự hồi
-//! phục, không ghi đè. [`Mutex`] bị poison (một thread panic khi giữ
+//! phục, không ghi đè, không heal/unpoison/xóa/quarantine, không
+//! lấy lại dữ liệu qua `into_inner` khi mutex poison. Poison slot
+//! space giữ tombstone scan-facts tối thiểu trích từ bundle tại
+//! thời điểm poison (sau mutation nếu poison sau mutation) qua
+//! một helper poison duy nhất: tập thành viên là hợp bảo thủ của
+//! thành viên hiện tại membership và thành viên vòng đời, tập
+//! alias gồm alias thành viên hiện tại và alias lần rời gần nhất;
+//! không còn bundle để trích (vd `Active(None)` ngoài critical
+//! section) thì khai tường minh không biết facts, cấm mặc định
+//! facts rỗng. [`Mutex`] bị poison (một thread panic khi giữ
 //! khóa) thì toàn kho trả [`StoreError::Poisoned`]. Slot khác không bị
 //! ảnh hưởng bởi poison của một slot vì sổ của chúng được dựng lại
 //! kiểm tra độc lập, còn bundle của chúng được đối chiếu bất biến
-//! chéo độc lập ở mỗi lần take — ngoại lệ composite: bundle poison
-//! còn tồn tại chặn join mới fail-closed vì eligibility/alias toàn
-//! cục không kiểm chứng được (exact-retry vẫn ack). Residual: kho dev không còn
+//! chéo độc lập ở mỗi lần take. Riêng scan composite
+//! `complete_join` thu hẹp blast radius bằng tombstone: space
+//! poison đã biết facts mà không liên quan không chặn join mới ở
+//! space lành, ứng viên trong tập thành viên tombstone vẫn đếm
+//! suất trần free và alias trùng tập alias tombstone vẫn chặn,
+//! mọi nhánh chặn vẫn một lỗi generic `invite.invalid` ở endpoint
+//! (không oracle phân biệt nguyên nhân); chỉ tombstone không biết
+//! facts/`Active(None)` khác và mutex poison mới chặn join mới
+//! toàn cục fail-closed, exact-retry `AlreadyJoined` của space
+//! lành vẫn ack trong mọi kịch bản poison của space khác.
+//! Residual tombstone: fact chưa kiểm chứng trích từ chính bundle
+//! có thể đã hỏng/bị thay aggregate, alias không có nguồn dự
+//! phòng đối chiếu nên fact có thể thiếu/sai, kho fake này không
+//! phải persistence (tombstone mất khi restart như mọi dữ liệu
+//! kho, wiring thật phải quyết lại nguồn fact bền); tombstone
+//! không biết facts và mutex poison vẫn chặn join mới toàn cục
+//! vĩnh viễn không recovery, space poison và sổ ứng viên poison
+//! không hồi phục; đếm hợp bảo thủ khi membership/vòng đời lệch
+//! có thể chặn oan ứng viên/alias đó (một suất cho mỗi phía lệch,
+//! alias giữ tới khi restart); scan vẫn O(N) trong khóa nên
+//! contention/timing giữ nguyên, không index; các đường poison
+//! hiện tại chưa attacker-reachable qua endpoint fake (bất biến
+//! hỏng/fence tràn không dựng được từ input endpoint bình
+//! thường), **BLOCK HTTP** vẫn nguyên. Residual khác: kho dev không còn
 //! exercise record round-trip/corrupt-record poison của lời mời;
 //! wiring persistence thật bắt buộc reintroduce rehydrate validation +
 //! poison và quyết lại visibility của
@@ -867,13 +902,12 @@ pub enum CompleteJoinOutcome {
     AlreadyJoined,
 }
 
-/// Trạng thái giá trị trong một slot, dùng chung cho cả hai slot: sổ
-/// giữ bản ghi (record-based), ô lời mời giữ trực tiếp aggregate
-/// [`SpaceInviteSlot`]. `Active(None)` ở cả hai slot chỉ là trạng thái
-/// thoáng qua khi giá trị đã `take` ra trong critical section; quan
-/// sát thấy ở đầu thao tác là vi phạm bất biến, poison slot (ô lời mời
-/// rỗng hợp lệ là aggregate [`SpaceInviteSlot::new`] chưa có lời mời
-/// hiện tại, không phải `Active(None)`).
+/// Trạng thái giá trị trong slot sổ (record-based). Slot space có
+/// trạng thái riêng `SpaceSlotState` vì poison của nó giữ tombstone
+/// scan-facts cho `complete_join` (doc kiểu đó). `Active(None)` chỉ
+/// là trạng thái thoáng qua khi giá trị đã `take` ra trong critical
+/// section; quan sát thấy ở đầu thao tác là vi phạm bất biến, poison
+/// slot.
 enum SlotState<T> {
     Active(Option<T>),
     Poisoned,
@@ -890,6 +924,9 @@ impl<T> SlotState<T> {
     }
 
     /// Fence hiện tại nếu slot còn active, lỗi poison nếu đã poison.
+    /// Chỉ caller `cfg(test)` (đọc fence sổ) dùng bản slot sổ này;
+    /// đọc fence lời mời production dùng bản của `SpaceSlotState`.
+    #[cfg(test)]
     const fn fence_if_active(&self, fence: u64) -> Result<u64, StoreError> {
         match self {
             Self::Active(_) => Ok(fence),
@@ -1179,7 +1216,106 @@ struct SpaceBundle {
     join_effect_journal: Vec<JoinEffectRecord>,
 }
 
-type SpaceSlotState = SlotState<SpaceBundle>;
+/// Tombstone scan-facts tối thiểu giữ lại khi slot space poison,
+/// trích từ bundle tại thời điểm poison (sau mutation nếu poison
+/// xảy ra sau mutation) để scan của `complete_join_bound` thu hẹp
+/// blast radius: space poison không liên quan không còn chặn join
+/// mới ở space lành, nhưng ứng viên còn là thành viên trong
+/// tombstone vẫn đếm suất trần free và alias trong tombstone vẫn
+/// chặn alias trùng. Tập thành viên là hợp bảo thủ của thành viên
+/// hiện tại membership và thành viên vòng đời (lệch nhau thì giữ cả
+/// hai phía, đếm một suất cho mỗi phía); tập alias gồm alias thành
+/// viên hiện tại và alias lần rời gần nhất. `Known` với cả hai tập
+/// rỗng chỉ tới được bằng trích xuất thật từ bundle không thành
+/// viên/lần rời — không có `Default`/constructor rỗng nào để mặc
+/// định facts rỗng. `Unknown` là khai tường minh khi không còn
+/// bundle để trích (vd `Active(None)` ngoài critical section):
+/// scan coi như không kiểm chứng được và join mới bị chặn toàn cục
+/// fail-closed như trước. Fact là **chưa kiểm chứng**: trích từ
+/// chính bundle có thể đã hỏng/bị thay aggregate, không nguồn dự
+/// phòng đối chiếu, nên có thể thiếu/sai và đếm bảo thủ có thể chặn
+/// oan ứng viên/alias đó (residual doc module).
+enum SpacePoisonFacts {
+    Known {
+        members: [Option<AccountId>; 2],
+        aliases: [Option<WatermarkAliasId>; 2],
+    },
+    Unknown,
+}
+
+impl SpacePoisonFacts {
+    /// Trích tombstone từ bundle tại thời điểm poison; caller có
+    /// bundle (kể cả bundle đã mutate/bất biến lệch) bắt buộc đi
+    /// đường này, cấm khai `Unknown` cho tiện.
+    fn from_bundle(bundle: &SpaceBundle) -> Self {
+        let current = bundle.membership.current_member();
+        Self::Known {
+            members: [
+                current.map(|member| member.account),
+                bundle.lifecycle.member(),
+            ],
+            aliases: [
+                current.map(|member| member.alias),
+                bundle
+                    .membership
+                    .last_departure()
+                    .map(|departure| departure.alias),
+            ],
+        }
+    }
+
+    /// Khai tường minh không trích được fact nào (không còn
+    /// bundle): scan `complete_join` chặn join mới toàn cục.
+    const fn unknown() -> Self {
+        Self::Unknown
+    }
+}
+
+/// Trạng thái slot space: bundle trực tiếp khi active, tombstone
+/// scan-facts khi poison (bundle bị hủy, không heal/unpoison/xóa/
+/// quarantine, không đường đọc bundle trở lại). `Active(None)` chỉ
+/// là trạng thái thoáng qua khi bundle đã `take` ra trong critical
+/// section; quan sát thấy ở đầu thao tác là vi phạm bất biến, poison
+/// slot với facts `Unknown` (ô lời mời rỗng hợp lệ là aggregate
+/// [`SpaceInviteSlot::new`] chưa có lời mời hiện tại trong bundle,
+/// không phải `Active(None)`).
+enum SpaceSlotState {
+    // Bundle box để slot poison chỉ giữ tombstone nhỏ, không
+    // phình mọi slot theo kích thước bundle bốn aggregate.
+    Active(Option<Box<SpaceBundle>>),
+    Poisoned(SpacePoisonFacts),
+}
+
+impl SpaceSlotState {
+    /// Lỗi khi tạo slot đã tồn tại: slot đã poison trả
+    /// [`StoreError::Poisoned`] trước [`StoreError::AlreadyExists`].
+    /// Chỉ caller `cfg(test)` (seed insert slot) dùng bản slot
+    /// space này; genesis space production phân loại exact-retry
+    /// riêng, không qua đây.
+    #[cfg(test)]
+    const fn existing_error(&self) -> StoreError {
+        match self {
+            Self::Poisoned(_) => StoreError::Poisoned,
+            Self::Active(_) => StoreError::AlreadyExists,
+        }
+    }
+
+    /// Fence hiện tại nếu slot còn active, lỗi poison nếu đã poison.
+    const fn fence_if_active(&self, fence: u64) -> Result<u64, StoreError> {
+        match self {
+            Self::Active(_) => Ok(fence),
+            Self::Poisoned(_) => Err(StoreError::Poisoned),
+        }
+    }
+
+    /// Lấy bundle ra trong critical section; slot đã poison là lỗi.
+    fn take_value(&mut self) -> Result<Option<SpaceBundle>, StoreError> {
+        match self {
+            Self::Poisoned(_) => Err(StoreError::Poisoned),
+            Self::Active(value) => Ok(value.take().map(|bundle| *bundle)),
+        }
+    }
+}
 
 struct SpaceSlot {
     /// Fence CAS của kho, tách khỏi các aggregate của bundle.
@@ -1188,6 +1324,20 @@ struct SpaceSlot {
     /// mỗi lần take (aggregate tự khai không làm hàng rào của chính nó).
     owner_id: AccountId,
     state: SpaceSlotState,
+}
+
+/// Helper poison **duy nhất** cho slot space: mọi điểm poison slot
+/// space phải qua đây kèm facts trích từ bundle
+/// (`SpacePoisonFacts::from_bundle`, sau mutation nếu đã mutate)
+/// hoặc khai tường minh `SpacePoisonFacts::unknown()` khi không còn
+/// bundle — cấm gán trạng thái poison trực tiếp ở nơi khác, cấm
+/// mặc định facts rỗng. Slot đã poison giữ nguyên tombstone đầu
+/// tiên (không heal, không hạ cấp facts đã giữ, không ghi đè).
+fn poison_space_slot(slot: &mut SpaceSlot, facts: SpacePoisonFacts) {
+    if matches!(slot.state, SpaceSlotState::Poisoned(_)) {
+        return;
+    }
+    slot.state = SpaceSlotState::Poisoned(facts);
 }
 
 #[derive(Default)]
@@ -1796,7 +1946,7 @@ impl InMemoryDevStore {
             SpaceSlot {
                 fence: 0,
                 owner_id,
-                state: SpaceSlotState::Active(Some(bundle)),
+                state: SpaceSlotState::Active(Some(Box::new(bundle))),
             },
         );
         Ok(0)
@@ -2167,7 +2317,7 @@ impl InMemoryDevStore {
             SpaceSlot {
                 fence: 0,
                 owner_id,
-                state: SpaceSlotState::Active(Some(space_bundle)),
+                state: SpaceSlotState::Active(Some(Box::new(space_bundle))),
             },
         );
         Ok(SpaceCreationGenesisOutcome::Created {
@@ -2243,7 +2393,7 @@ impl InMemoryDevStore {
             .spaces
             .get_mut(&space_id)
             .ok_or(StoreError::NotFound)?;
-        let next_fence = cas_next_fence(slot.fence, &mut slot.state, expected_generation)?;
+        let next_fence = cas_next_fence_space(slot, expected_generation)?;
         let mut bundle = take_space_bundle(slot, space_id)?;
         let result = bundle.invite_slot.issue_new(
             scope.account_id(),
@@ -2373,7 +2523,7 @@ impl InMemoryDevStore {
             .spaces
             .get_mut(&space_id)
             .ok_or(StoreError::NotFound)?;
-        if matches!(slot.state, SpaceSlotState::Poisoned) {
+        if matches!(slot.state, SpaceSlotState::Poisoned(_)) {
             return Err(StoreError::Poisoned);
         }
         let mut bundle = take_space_bundle(slot, space_id)?;
@@ -2389,9 +2539,10 @@ impl InMemoryDevStore {
             return Err(StoreError::Invite(InviteError::NotOwner));
         }
         let Some(next_fence) = slot.fence.checked_add(1) else {
-            // Tràn fence sau bound khớp và đúng chủ: poison ô,
-            // domain không được gọi (như consume bound).
-            slot.state = SpaceSlotState::Poisoned;
+            // Tràn fence sau bound khớp và đúng chủ: poison ô kèm
+            // tombstone trích từ bundle, domain không được gọi
+            // (như consume bound).
+            poison_space_slot(slot, SpacePoisonFacts::from_bundle(&bundle));
             return Err(StoreError::Poisoned);
         };
         let result = bundle.invite_slot.cancel_current(scope.account_id(), now);
@@ -2477,7 +2628,7 @@ impl InMemoryDevStore {
             .spaces
             .get_mut(&space_id)
             .ok_or(StoreError::NotFound)?;
-        if matches!(slot.state, SpaceSlotState::Poisoned) {
+        if matches!(slot.state, SpaceSlotState::Poisoned(_)) {
             return Err(StoreError::Poisoned);
         }
         let mut bundle = take_space_bundle(slot, space_id)?;
@@ -2516,10 +2667,11 @@ impl InMemoryDevStore {
                 outcome: JoinOutcome::Pending,
             } if by == recipient_account_id && consumed_attempt == attempt => {
                 let Some(next_fence) = slot.fence.checked_add(1) else {
-                    // Tràn fence ở nhánh ghi thật: poison ô,
-                    // domain không được gọi, kết cục vẫn Pending
-                    // chưa ghi (như consume/cancel bound).
-                    slot.state = SpaceSlotState::Poisoned;
+                    // Tràn fence ở nhánh ghi thật: poison ô kèm
+                    // tombstone trích từ bundle, domain không được
+                    // gọi, kết cục vẫn Pending chưa ghi (như
+                    // consume/cancel bound).
+                    poison_space_slot(slot, SpacePoisonFacts::from_bundle(&bundle));
                     return Err(StoreError::Poisoned);
                 };
                 let result = bundle.invite_slot.record_current_join_outcome(
@@ -2570,13 +2722,15 @@ impl InMemoryDevStore {
     /// (resolver mint ổn định theo join intent, doc endpoint),
     /// không tự mint khẳng định cấp khóa, không nhận
     /// eligibility/kết cục/người ghi từ caller: eligibility suy
-    /// trong khóa bằng cách đếm bundle mà ứng viên là thành viên
-    /// hiện tại rồi
+    /// trong khóa bằng cách đếm bundle lành mà ứng viên là thành
+    /// viên hiện tại cộng tombstone poison đã biết facts mà ứng
+    /// viên còn trong tập thành viên, rồi
     /// `join_eligibility(count, FREE_MAX_JOINED_SPACES)`, chính
     /// sách membership là `MembershipPolicy::cto()` nội bộ, kết
     /// cục ghi sổ hard-code `Accepted` bởi chủ, và hiệu ứng suất
     /// không trả ra ngoài (suất là chính số đếm thành viên hiện
-    /// tại trong kho fake; hiệu ứng audit/notify/hủy lời mời của
+    /// tại bundle lành + thành viên tombstone poison đã biết
+    /// facts trong kho fake; hiệu ứng audit/notify/hủy lời mời của
     /// vòng đời chỉ ghi thành bốn bản ghi journal fake trong
     /// kho, không append audit domain/enqueue-dispatch
     /// notification/hủy lời mời hiện tại, residual doc module).
@@ -2605,7 +2759,8 @@ impl InMemoryDevStore {
     /// sắp tới, lời mời đúng một trong hai hình `Consumed`
     /// `Pending` exact (mới) / `Consumed` `Accepted` exact
     /// (thử lại), alias không trùng thành viên hiện tại/lần rời
-    /// gần nhất của mọi bundle (trừ chính exact-retry này),
+    /// gần nhất của mọi bundle lành lẫn tập alias tombstone poison
+    /// đã biết facts (trừ chính exact-retry này),
     /// `lifecycle_operation_id` không trùng `id` của thao tác
     /// cuối vòng đời lưu (trùng thì quan sát tham gia sau
     /// mutation sẽ `OperationConflict`/`AlreadyApplied` và
@@ -2616,9 +2771,13 @@ impl InMemoryDevStore {
     /// tham gia fake còn chỗ cho nhóm bốn bản ghi trong trần nội
     /// bộ 64 (đầy là abort generic nguyên trạng, lời mời giữ
     /// `Pending`, không partial; exact-retry không append), và
-    /// `config.expiry_deadline(Some(now))` tính được; bundle
-    /// khác poison/`Active(None)` làm số đếm suất/alias không
-    /// kiểm chứng được nên đường mới abort fail-closed. Mọi
+    /// `config.expiry_deadline(Some(now))` tính được; space khác
+    /// poison đã biết facts xét bằng tombstone của nó (không
+    /// liên quan thì không chặn, ứng viên/alias trong tombstone
+    /// vẫn đếm/chặn), chỉ tombstone không biết facts hoặc
+    /// `Active(None)` khác mới làm số đếm suất/alias không kiểm
+    /// chứng được nên đường mới abort fail-closed toàn cục
+    /// (exact-retry vẫn ack). Mọi
     /// pre-validate lệch là abort restore nguyên trạng, không
     /// partial, không poison, fence giữ nguyên (kể cả fence
     /// `u64::MAX` của tham gia mới; exact-retry ở fence `MAX`
@@ -2687,7 +2846,7 @@ impl InMemoryDevStore {
             .spaces
             .get_mut(&space_id)
             .ok_or(StoreError::NotFound)?;
-        if matches!(slot.state, SpaceSlotState::Poisoned) {
+        if matches!(slot.state, SpaceSlotState::Poisoned(_)) {
             return Err(StoreError::Poisoned);
         }
         let owner_id = slot.owner_id;
@@ -2800,14 +2959,17 @@ impl InMemoryDevStore {
             OperationLookupOutcome::Unseen => {}
         }
 
-        // Đếm suất + alias trên mọi bundle trong khóa (bundle
-        // đang take xét riêng vì slot của nó đang Active(None)).
+        // Đếm suất + alias trên mọi bundle lành + tombstone
+        // poison đã biết facts trong khóa (bundle đang take xét
+        // riêng vì slot của nó đang Active(None)); tombstone
+        // không biết facts/`Active(None)` khác là None.
         let scan = scan_joined_spaces_and_alias(&inner, space_id, &bundle, candidate, alias);
         let eligibility = match scan {
             Some((joined_count, _)) => join_eligibility(joined_count, FREE_MAX_JOINED_SPACES),
-            // Bundle khác không kiểm chứng được: đường mới abort
-            // ở pre-validate dưới; exact-retry không xét lại
-            // suất nên giá trị này không tới domain retry.
+            // Space khác không kiểm chứng được (tombstone không
+            // biết facts/`Active(None)`): đường mới abort ở
+            // pre-validate dưới; exact-retry không xét lại suất
+            // nên giá trị này không tới domain retry.
             None => JoinEligibility::Eligible,
         };
 
@@ -2927,7 +3089,9 @@ impl InMemoryDevStore {
                 if !exact_retry {
                     // Đã joined phía membership mà sổ ứng viên
                     // Unseen: bất nhất, poison slot, không ack.
-                    poison_space_and_restore_ledger(&mut inner, space_id, candidate, &ledger)?;
+                    poison_space_and_restore_ledger(
+                        &mut inner, space_id, &bundle, candidate, &ledger,
+                    )?;
                     return Err(StoreError::Poisoned);
                 }
                 restore_space_and_ledger(&mut inner, space_id, bundle, candidate, &ledger)?;
@@ -2935,13 +3099,17 @@ impl InMemoryDevStore {
             }
             Ok(MembershipOutcome::Joined { effects }) => {
                 if exact_retry {
-                    poison_space_and_restore_ledger(&mut inner, space_id, candidate, &ledger)?;
+                    poison_space_and_restore_ledger(
+                        &mut inner, space_id, &bundle, candidate, &ledger,
+                    )?;
                     return Err(StoreError::Poisoned);
                 }
                 let Some((next_space_fence, next_ledger_fence)) = next_fences else {
                     // Joined ngoài đường Pending+Unseen đã
                     // pre-validate là bất nhất nội bộ.
-                    poison_space_and_restore_ledger(&mut inner, space_id, candidate, &ledger)?;
+                    poison_space_and_restore_ledger(
+                        &mut inner, space_id, &bundle, candidate, &ledger,
+                    )?;
                     return Err(StoreError::Poisoned);
                 };
                 let expected_policy_version = PolicyVersion::new(snapshot.policy_version.get() + 1);
@@ -2972,7 +3140,9 @@ impl InMemoryDevStore {
                         )
                         .is_err()
                 {
-                    poison_space_and_restore_ledger(&mut inner, space_id, candidate, &ledger)?;
+                    poison_space_and_restore_ledger(
+                        &mut inner, space_id, &bundle, candidate, &ledger,
+                    )?;
                     return Err(StoreError::Poisoned);
                 }
                 let lifecycle_result =
@@ -3001,7 +3171,9 @@ impl InMemoryDevStore {
                     || bundle.lifecycle.policy_version() != expected_policy_version
                     || bundle.lifecycle.member() != Some(candidate)
                 {
-                    poison_space_and_restore_ledger(&mut inner, space_id, candidate, &ledger)?;
+                    poison_space_and_restore_ledger(
+                        &mut inner, space_id, &bundle, candidate, &ledger,
+                    )?;
                     return Err(StoreError::Poisoned);
                 }
                 // Ghi đúng bốn bản ghi journal hiệu ứng tham
@@ -3041,7 +3213,9 @@ impl InMemoryDevStore {
                 ]);
                 bundle.config_member_joined_at = Some(now);
                 if !space_bundle_invariant_holds(&bundle, space_id, owner_id) {
-                    poison_space_and_restore_ledger(&mut inner, space_id, candidate, &ledger)?;
+                    poison_space_and_restore_ledger(
+                        &mut inner, space_id, &bundle, candidate, &ledger,
+                    )?;
                     return Err(StoreError::Poisoned);
                 }
                 // Mint khẳng định ghi sổ chỉ tại điểm này, sau
@@ -3070,12 +3244,12 @@ impl InMemoryDevStore {
                 );
                 if !record_applied {
                     // Ghi sổ khác Applied sau mutation: poison
-                    // cả slot space lẫn sổ ứng viên, generic.
-                    inner
-                        .spaces
-                        .get_mut(&space_id)
-                        .expect("space slot present")
-                        .state = SpaceSlotState::Poisoned;
+                    // cả slot space (tombstone trích từ bundle đã
+                    // mutate) lẫn sổ ứng viên, generic.
+                    poison_space_slot(
+                        inner.spaces.get_mut(&space_id).expect("space slot present"),
+                        SpacePoisonFacts::from_bundle(&bundle),
+                    );
                     inner
                         .ledgers
                         .get_mut(&candidate)
@@ -3083,17 +3257,21 @@ impl InMemoryDevStore {
                         .state = LedgerSlotState::Poisoned;
                     return Err(StoreError::Poisoned);
                 }
+                // Tombstone trích từ bundle đã mutate trước khi
+                // bundle move trở lại slot, để đường poison dưới
+                // đây (restore sổ lệch) vẫn giữ đúng facts sau
+                // mutation thay vì khai unknown.
+                let poison_facts = SpacePoisonFacts::from_bundle(&bundle);
                 restore_taken_space_bundle(&mut inner, space_id, bundle);
                 let ledger_slot = inner
                     .ledgers
                     .get_mut(&candidate)
                     .expect("candidate ledger slot present");
                 if restore_ledger(ledger_slot, &ledger, true).is_err() {
-                    inner
-                        .spaces
-                        .get_mut(&space_id)
-                        .expect("space slot present")
-                        .state = SpaceSlotState::Poisoned;
+                    poison_space_slot(
+                        inner.spaces.get_mut(&space_id).expect("space slot present"),
+                        poison_facts,
+                    );
                     return Err(StoreError::Poisoned);
                 }
                 inner
@@ -3111,7 +3289,7 @@ impl InMemoryDevStore {
             Ok(_) => {
                 // Kết cục membership khác Joined/AlreadyApplied
                 // không tới được từ complete_join; fail-closed.
-                poison_space_and_restore_ledger(&mut inner, space_id, candidate, &ledger)?;
+                poison_space_and_restore_ledger(&mut inner, space_id, &bundle, candidate, &ledger)?;
                 Err(StoreError::Poisoned)
             }
         }
@@ -3188,7 +3366,7 @@ impl InMemoryDevStore {
             (None, Some(expected_invite_id)) => {
                 // Đường bound: poison trước take, bound exact-id
                 // trước checked_add (doc consume_invite_bound).
-                if matches!(slot.state, SpaceSlotState::Poisoned) {
+                if matches!(slot.state, SpaceSlotState::Poisoned(_)) {
                     return Err(StoreError::Poisoned);
                 }
                 let bundle = take_space_bundle(slot, space_id)?;
@@ -3199,16 +3377,17 @@ impl InMemoryDevStore {
                     return Err(StoreError::CasConflict);
                 }
                 let Some(next_fence) = slot.fence.checked_add(1) else {
-                    // Tràn fence sau bound khớp: poison ô, domain
-                    // không được gọi (như cas_next_fence).
-                    slot.state = SpaceSlotState::Poisoned;
+                    // Tràn fence sau bound khớp: poison ô kèm
+                    // tombstone trích từ bundle, domain không được
+                    // gọi (như cas_next_fence_space).
+                    poison_space_slot(slot, SpacePoisonFacts::from_bundle(&bundle));
                     return Err(StoreError::Poisoned);
                 };
                 (next_fence, bundle)
             }
             (Some(expected_generation), None) => {
                 // Đường CAS chỉ-test: precedence cũ CAS → take.
-                let next_fence = cas_next_fence(slot.fence, &mut slot.state, expected_generation)?;
+                let next_fence = cas_next_fence_space(slot, expected_generation)?;
                 let bundle = take_space_bundle(slot, space_id)?;
                 (next_fence, bundle)
             }
@@ -3326,9 +3505,12 @@ fn restore_ledger(
     Ok(())
 }
 
-/// Kiểm CAS + `checked_add` fence trước khi gọi domain, dùng chung cho
-/// cả hai slot. Thứ tự: đã poison, lệch fence, rồi tràn fence (poison
-/// slot, domain không được gọi).
+/// Kiểm CAS + `checked_add` fence slot sổ trước khi gọi domain.
+/// Thứ tự: đã poison, lệch fence, rồi tràn fence (poison slot,
+/// domain không được gọi). Slot space dùng `cas_next_fence_space`
+/// riêng vì poison của nó phải giữ tombstone scan-facts. Chỉ
+/// caller `cfg(test)` (ghi sổ trần) dùng bản slot sổ này.
+#[cfg(test)]
 fn cas_next_fence<T>(
     fence: u64,
     state: &mut SlotState<T>,
@@ -3344,6 +3526,37 @@ fn cas_next_fence<T>(
         Some(next) => Ok(next),
         None => {
             *state = SlotState::Poisoned;
+            Err(StoreError::Poisoned)
+        }
+    }
+}
+
+/// Kiểm CAS + `checked_add` fence slot space trước khi take bundle
+/// (phát hành lời mời + wrapper consume CAS chỉ-test). Thứ tự như
+/// `cas_next_fence`: đã poison, lệch fence, rồi tràn fence — tràn
+/// thì poison qua helper duy nhất kèm tombstone trích từ bundle
+/// còn trong slot, hoặc khai `Unknown` tường minh nếu slot đang
+/// `Active(None)` ngoài critical section (không bundle để trích),
+/// domain không được gọi.
+fn cas_next_fence_space(slot: &mut SpaceSlot, expected_generation: u64) -> Result<u64, StoreError> {
+    if matches!(slot.state, SpaceSlotState::Poisoned(_)) {
+        return Err(StoreError::Poisoned);
+    }
+    if slot.fence != expected_generation {
+        return Err(StoreError::CasConflict);
+    }
+    match slot.fence.checked_add(1) {
+        Some(next) => Ok(next),
+        None => {
+            let facts = match &slot.state {
+                SpaceSlotState::Active(Some(bundle)) => SpacePoisonFacts::from_bundle(bundle),
+                SpaceSlotState::Active(None) => SpacePoisonFacts::unknown(),
+                // Không tới được (đã trả Poisoned ở trên); helper
+                // giữ nguyên tombstone đầu tiên nên facts này
+                // không bao giờ ghi đè được.
+                SpaceSlotState::Poisoned(_) => SpacePoisonFacts::unknown(),
+            };
+            poison_space_slot(slot, facts);
             Err(StoreError::Poisoned)
         }
     }
@@ -3419,16 +3632,21 @@ fn space_bundle_invariant_holds(
 
 /// Lấy bundle ra khỏi slot và đối chiếu bất biến chéo với khóa
 /// `space_id` + `owner_id` giữ tách trong slot. `Active(None)`
-/// ngoài critical section hoặc bất biến lệch đều là vi phạm toàn
-/// vẹn: poison slot vĩnh viễn, không gọi domain.
+/// ngoài critical section là vi phạm toàn vẹn không còn bundle để
+/// trích facts: poison slot vĩnh viễn với tombstone `Unknown`
+/// tường minh (join mới bị chặn toàn cục). Bất biến lệch cũng
+/// poison vĩnh viễn nhưng kèm tombstone trích từ chính bundle lệch
+/// đó (fact chưa kiểm chứng, residual doc module). Không gọi
+/// domain ở cả hai đường.
 fn take_space_bundle(slot: &mut SpaceSlot, space_id: SpaceId) -> Result<SpaceBundle, StoreError> {
     let Some(bundle) = slot.state.take_value()? else {
-        // Active(None) ngoài critical section là vi phạm bất biến.
-        slot.state = SpaceSlotState::Poisoned;
+        // Active(None) ngoài critical section là vi phạm bất biến,
+        // không bundle để trích facts.
+        poison_space_slot(slot, SpacePoisonFacts::unknown());
         return Err(StoreError::Poisoned);
     };
     if !space_bundle_invariant_holds(&bundle, space_id, slot.owner_id) {
-        slot.state = SpaceSlotState::Poisoned;
+        poison_space_slot(slot, SpacePoisonFacts::from_bundle(&bundle));
         return Err(StoreError::Poisoned);
     }
     Ok(bundle)
@@ -3436,9 +3654,9 @@ fn take_space_bundle(slot: &mut SpaceSlot, space_id: SpaceId) -> Result<SpaceBun
 
 /// Đặt bundle trở lại slot vô điều kiện sau thao tác domain (kể
 /// cả khi domain lỗi), trước khi caller xét kết quả/fence. Đường
-/// poison tường minh không gọi hàm này: slot giữ `Poisoned`.
+/// poison tường minh không gọi hàm này: slot giữ tombstone poison.
 fn restore_space_bundle(slot: &mut SpaceSlot, bundle: SpaceBundle) {
-    slot.state = SpaceSlotState::Active(Some(bundle));
+    slot.state = SpaceSlotState::Active(Some(Box::new(bundle)));
 }
 
 /// Đặt bundle đã take trở lại slot của nó trong `inner` (slot
@@ -3470,20 +3688,22 @@ fn restore_space_and_ledger(
     restore_ledger(ledger_slot, ledger, false)
 }
 
-/// Poison slot space (bundle đã take bị hủy) và restore sổ ứng
+/// Poison slot space kèm tombstone trích từ `bundle` tại trạng
+/// thái hiện tại của nó (bundle đã take bị hủy ở caller; đã mutate
+/// thì facts phản ánh trạng thái đã mutate) và restore sổ ứng
 /// viên nguyên trạng: đường bất nhất nội bộ của composite sau
 /// khi membership đã mutate hoặc ack không có căn cứ sổ.
 fn poison_space_and_restore_ledger(
     inner: &mut Inner,
     space_id: SpaceId,
+    bundle: &SpaceBundle,
     candidate: AccountId,
     ledger: &AccountOperationLedger,
 ) -> Result<(), StoreError> {
-    inner
-        .spaces
-        .get_mut(&space_id)
-        .expect("space slot present")
-        .state = SpaceSlotState::Poisoned;
+    poison_space_slot(
+        inner.spaces.get_mut(&space_id).expect("space slot present"),
+        SpacePoisonFacts::from_bundle(bundle),
+    );
     let ledger_slot = inner
         .ledgers
         .get_mut(&candidate)
@@ -3604,9 +3824,14 @@ fn bundle_already_joined_exact(
 /// Quét trong khóa: số bundle ứng viên đang là thành viên hiện
 /// tại (suất đã tiêu) và alias có trùng thành viên hiện tại/lần
 /// rời gần nhất của bất kỳ bundle nào không. Bundle đang take
-/// xét riêng; slot khác poison/`Active(None)` là không kiểm
-/// chứng được (`None`, đường mới abort fail-closed). Bất biến
-/// chéo của bundle khác không kiểm ở đây: thành viên khai trong
+/// xét riêng; slot khác poison với tombstone `Known` xét bằng
+/// chính facts đã giữ (ứng viên trong tập thành viên tombstone
+/// đếm một suất cho space đó, alias trong tập alias tombstone là
+/// trùng), nên space poison không liên quan không chặn join mới.
+/// Slot khác poison `Unknown` hoặc `Active(None)` chưa poison là
+/// không kiểm chứng được (`None`, đường mới abort fail-closed
+/// toàn cục; exact-retry vẫn ack ở caller). Bất biến chéo của
+/// bundle lành khác không kiểm ở đây: thành viên khai trong
 /// membership của chúng vẫn tính vào suất/alias theo hướng bảo
 /// thủ, poison của chính chúng chờ lần take của chúng.
 fn scan_joined_spaces_and_alias(
@@ -3618,29 +3843,49 @@ fn scan_joined_spaces_and_alias(
 ) -> Option<(u32, bool)> {
     let mut joined_count: u32 = 0;
     let mut alias_duplicate = false;
-    let mut visit = |bundle: &SpaceBundle| {
-        if let Some(current) = bundle.membership.current_member() {
-            if current.account == candidate {
-                joined_count = joined_count.saturating_add(1);
-            }
-            if current.alias == alias {
-                alias_duplicate = true;
-            }
-        }
-        if let Some(departure) = bundle.membership.last_departure()
-            && departure.alias == alias
-        {
-            alias_duplicate = true;
-        }
+    // Một bundle đóng góp tối đa một suất: ứng viên là thành viên
+    // hiện tại membership của bundle đó (thành viên vòng đời lệch
+    // của bundle lành không đếm ở đây, poison chờ lần take của nó;
+    // tombstone Known mới đếm hợp bảo thủ cả hai phía).
+    let visit = |bundle: &SpaceBundle| {
+        let current = bundle.membership.current_member();
+        (
+            current.is_some_and(|member| member.account == candidate),
+            current.is_some_and(|member| member.alias == alias)
+                || bundle
+                    .membership
+                    .last_departure()
+                    .is_some_and(|departure| departure.alias == alias),
+        )
     };
-    visit(taken_bundle);
+    let (taken_joined, taken_alias_duplicate) = visit(taken_bundle);
+    if taken_joined {
+        joined_count = joined_count.saturating_add(1);
+    }
+    alias_duplicate |= taken_alias_duplicate;
     for (space_id, slot) in &inner.spaces {
         if *space_id == taken_space_id {
             continue;
         }
         match &slot.state {
-            SpaceSlotState::Active(Some(bundle)) => visit(bundle),
-            SpaceSlotState::Active(None) | SpaceSlotState::Poisoned => return None,
+            SpaceSlotState::Active(Some(bundle)) => {
+                let (joined, duplicate) = visit(bundle);
+                if joined {
+                    joined_count = joined_count.saturating_add(1);
+                }
+                alias_duplicate |= duplicate;
+            }
+            SpaceSlotState::Active(None) | SpaceSlotState::Poisoned(SpacePoisonFacts::Unknown) => {
+                return None;
+            }
+            SpaceSlotState::Poisoned(SpacePoisonFacts::Known { members, aliases }) => {
+                if members.contains(&Some(candidate)) {
+                    joined_count = joined_count.saturating_add(1);
+                }
+                if aliases.contains(&Some(alias)) {
+                    alias_duplicate = true;
+                }
+            }
         }
     }
     Some((joined_count, alias_duplicate))
