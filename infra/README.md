@@ -71,7 +71,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `bd88e66` đã push (trước commit đồng bộ docs này), AC 25/24/20/0;
+  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `f26a96f` đã push (trước commit đồng bộ docs này), AC 25/24/20/0;
   PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19 fixture merge `4c7c2a5`;
   [bằng chứng](../docs/verification/pg17-disposable-apply.md)); schema
   `0025–0032` đã push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy lại +
@@ -82,13 +82,27 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   — sửa theo quan sát không phải đã áp/proven), BLOCK `0024` COMMIT
   genesis→slice `0029`, account-lock validator→`0030`, fixture publication
   admin disposable (`afb125d`/`489836b`), legacy pending provenance domain
-  `45af141` (không slice SQL), recovery-revoke→`0031`, trục thao tác cuối
-  + begin đầu tiên→`0032` (`567844a`…`f9c4d69`, checker 6427/2642 đo lại
+  `45af141` (không slice SQL), recovery-revoke→`0031`, trục thao tác cuối +
+  begin đầu tiên→`0032` (`567844a`…`f9c4d69`, checker 6427/2642 đo lại
   24/12/2026). Schema `0020–0032` append-after-grants, registry 36 mã công
   khai. Adapter/endpoint fake/in-memory: grant/evidence/token bind phiên
   presenter fail-closed generic (`cfd1521`, `02a9c63`, `aa10d9e`,
-  `e0b6b80`, `155bbe4`), endpoint chuyển két mười thao tác presenter một
-  `public_code` generic (`970eef8`…`c4ce8a7`), sổ grant nguyên tử thêm
+  `e0b6b80`, `155bbe4`), endpoint chuyển két mười một thao tác đơn
+  presenter một `public_code` generic (`970eef8`…`c4ce8a7`, effectuate
+  `c33a2f4`/`814a942`) + một composite presenter generic
+  (`de5dede`/`f26a96f`): `effectuate_promotion` chỉ presenter máy đích
+  phiên sống trong critical section, binding suy từ scope, chữ ký không
+  tham số binding/`Option`/policy, token tiêu hao cùng transaction
+  promote/complete, cấm giữ token qua request, exact-retry `AlreadyApplied`
+  không token; đường effectuate sessionless cho scheduler cố ý không tồn
+  tại theo thiết kế (dummy binding = brick lần chuyển; scheduler chỉ
+  observe/expire + fail/invalidate/cleanup), residual cũ đóng bằng quyết
+  định thiết kế, không phải việc còn thiếu, không tuyên bố đã hỗ trợ
+  sessionless; composite fake `effectuate_promote_complete` một-lần-gọi
+  presenter máy đích, staged transfer + prepared promote, một commit point,
+  lỗi generic `vault.transfer_not_available`, abort giữ nguyên hai
+  aggregate + ba operation id không cháy, exact-retry không ack partial,
+  không heal, outcome không token/`AlreadyApplied`, sổ grant nguyên tử thêm
   trục phiên presenter + nối revoke/enroll phê duyệt hai pha mô phỏng CAS
   (`b373971`, `053e796`, `6c1e8d6`; không phải transaction DB), kho dev
   bind phiên bảy thao tác (`59dd569`) hợp nhất một `SessionLedger` dùng
@@ -98,39 +112,39 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   xác thực, chưa policy TTL phiên), logout presenter bind bộ ba
   generic/idempotent (`96e450d`), rate-limit phát hành OTP fake ba trục
   email/thiết bị/IP nối issuance, exact-retry bypass limiter, generic
-  `otp.not_available` (`4f26a78`…`542f2c6`; chưa
-    mail/mã/HMAC/lookup, chạm trần không phải lockout), retention sổ phiên
-  prune bản ghi hết hạn kèm register chống brick fail-closed
-  (`e3aaf46`…`1b162e8`; chỉ prune kèm register, tombstone chưa hết hạn vẫn
-  chiếm trần tới `expires_at`, đồng hồ lùi có thể hồi sinh bản ghi chưa
-  prune, chưa hết brick tuyệt đối, chưa policy TTL phiên thật), facade
-  genesis fake hai store prepare/commit chỉ `plan_account_creation` mint
-  phía app (`c2fad5c`, `bb06282`), sealed wrapper ledger-from-plan bind
-  account+operation (`088482e`), exact-retry genesis ack receipt bind
-  ceremony hai phía generic (`7fb4605`, `8896a7d`), bundle bind operation
-  genesis không ack transplant khác operation (`2254616`; nguyên tử chỉ ở
-  hai store, caller drop outcome là genesis nửa vời, không duy nhất toàn
-  cục email/thiết bị/operation, transplant cùng operation khác intent còn
-  residual, khẳng định ceremony/OTP/vault là kỷ luật call-site), rate-limit
-  genesis fake hai trục thiết bị/IP (≤5/≤20 mỗi giờ, cửa sổ trượt nửa mở
-  `(now − 3_600, now]`, không trục email/toàn cục tránh khóa-nạn-nhân/tự
-  DoS) đứng trước facade, admission đầu tiên, tiêu hao không hoàn/không
-  reset khi thành công, exact-retry bypass limiter, generic
+  `otp.not_available` (`4f26a78`…`542f2c6`; chưa mail/mã/HMAC/lookup, chạm
+  trần không phải lockout), retention sổ phiên prune bản ghi hết hạn kèm
+  register chống brick fail-closed (`e3aaf46`…`1b162e8`; chỉ prune kèm
+  register, tombstone chưa hết hạn vẫn chiếm trần tới `expires_at`, đồng hồ
+  lùi có thể hồi sinh bản ghi chưa prune, chưa hết brick tuyệt đối, chưa
+  policy TTL phiên thật), facade genesis fake hai store prepare/commit chỉ
+  `plan_account_creation` mint phía app (`c2fad5c`, `bb06282`), sealed
+  wrapper ledger-from-plan bind account+operation (`088482e`), exact-retry
+  genesis ack receipt bind ceremony hai phía generic (`7fb4605`,
+  `8896a7d`), bundle bind operation genesis không ack transplant khác
+  operation (`2254616`; nguyên tử chỉ ở hai store, caller drop outcome là
+  genesis nửa vời, không duy nhất toàn cục email/thiết bị/operation,
+  transplant cùng operation khác intent còn residual, khẳng định
+  ceremony/OTP/vault là kỷ luật call-site), rate-limit genesis fake hai
+  trục thiết bị/IP (≤5/≤20 mỗi giờ, cửa sổ trượt nửa mở `(now − 3_600,
+  now]`, không trục email/toàn cục tránh khóa-nạn-nhân/tự DoS) đứng trước
+  facade, admission đầu tiên, tiêu hao không hoàn/không reset khi thành
+  công, exact-retry bypass limiter, generic
   `account.creation_not_available` (`0ab6dc4`; chạm trần không phải
   lockout), component rate-limit login attempt fake hai trục thiết bị/IP
   (≤20/≤60 mỗi giờ, không trục email/tài khoản tránh khóa-nạn-nhân/oracle
-  liệt kê, không đếm OTP/khóa khôi phục, generic `auth.not_available`, không
-  hoàn/không reset/không bypass) CHƯA nối dây — không consumer ngoài export
-  `lib.rs`, không nối facade login (chạm trần không phải
-  lockout), BLOCK expose HTTP genesis/login vẫn nguyên tới khi có xác thực
-  thật + persistence/đa tiến trình/suy digest-proxy/chống lạm dụng tầng
-  HTTP, grandfather fail-closed không API backfill (`fd2893c`/`8830056`:
+  liệt kê, không đếm OTP/khóa khôi phục, generic `auth.not_available`,
+  không hoàn/không reset/không bypass) CHƯA nối dây — không consumer ngoài
+  export `lib.rs`, không nối facade login (chạm trần không phải lockout),
+  BLOCK expose HTTP genesis/login vẫn nguyên tới khi có xác thực thật +
+  persistence/đa tiến trình/suy digest-proxy/chống lạm dụng tầng HTTP,
+  grandfather fail-closed không API backfill (`fd2893c`/`8830056`:
   exact-retry không ack, slot pending không chữa đầu sổ cũ; residual
   grandfather CÒN MỞ tới G1, quần thể >0 là quyết định Smith + slice
   provenance riêng, không tuyên bố quần thể thật = 0), preflight G1
   grandfather (`875ad97`..`f67c27d`: `GRANDFATHER_PREFLIGHT_COUNT_SQL`
-  read-only một SELECT hai count + evaluator fail-closed chỉ (0,0) qua + hợp
-  đồng executor; CHƯA chạy PG17 thật/quần thể thật, chưa executor thật,
+  read-only một SELECT hai count + evaluator fail-closed chỉ (0,0) qua +
+  hợp đồng executor; CHƯA chạy PG17 thật/quần thể thật, chưa executor thật,
   residual còn mở, preflight = 0 không chứng minh mọi đầu sổ load được),
   endpoint hệ thống sessionless fake/in-memory bốn thao tác chuyển két
   (`bb5126f`/`313ffce` confirm relay cleanup hai khẳng định tươi riêng;
@@ -138,20 +152,33 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   hoán đổi compile-time; actor snapshot đúng `None`, cửa sổ 900s, sàn
   `observed_at >= last_event_at`, generic `vault.transfer_not_available`,
   exact-retry cần assertion tươi; không phải auth worker thật, không suy ra
-  HTTP/router) — BLOCK sub-scope worker chưa đóng (auth worker/scheduler
-  thật G1, xác minh xoá relay vật lý thật, effectuate sessionless), mint
-  assertion là kỷ luật call-site, caller gọi thẳng domain vẫn qua, fail
-  cause là khai báo worker không phải bằng chứng độc lập, invalidate dựa
-  snapshot server-asserted, CAS/audit/outbox là nghĩa vụ caller,
-  NoChange/AlreadyApplied nội bộ cấm expose HTTP, timing/rate-limit worker
-  chưa xử lý, workspace 3.126 test. (3) Toàn bộ fake/in-memory một tiến trình/Mutex, mất khi
-  restart: app chưa nối DB, `dev.sh` smoke không tự áp schema, chưa
-  HTTP/DTO/credential/token/cookie thật,
-  executor production chưa có, crypto chưa khóa, G0 chưa ký, không tick
-  gate. PR #17 đã merge (`6f96c50`; chỉ ghi nhận đã merge, không suy ra CI
-  xanh/kết quả thiết bị); Dependabot #8 đang HOLD và #18 (Gradle) chưa có
-  verdict; fix P0 Docker/P1 `dev.sh`/planner/closure-audit purge/CI PG17
-  đã vào main, chờ Dot cross-review; residual G1/G2 còn nguyên.
+  HTTP/router) — BLOCK sub-scope worker còn lại chưa đóng (auth
+  worker/scheduler thật G1, xác minh xoá relay vật lý thật), effectuate
+  sessionless không còn là mục chờ mở (đóng bằng quyết định thiết kế ở
+  trên), mint assertion là kỷ luật call-site, caller gọi thẳng domain vẫn
+  qua, fail cause là khai báo worker không phải bằng chứng độc lập,
+  invalidate dựa snapshot server-asserted, CAS/audit/outbox là nghĩa vụ
+  caller, NoChange/AlreadyApplied nội bộ cấm expose HTTP, timing/rate-limit
+  worker chưa xử lý, workspace 3.160 test. Composite thật G1 chưa có
+  (PostgreSQL CAS hai hàng/audit/outbox/operation ledger/ack mất-response
+  chưa có; fake chỉ là atomicity một tiến trình dưới Mutex); presenter
+  nguồn + actor `None` chưa expose, còn BLOCK chờ quyết định riêng;
+  endpoint đơn/token giữ qua request chưa bị type chặn (caller vẫn gọi
+  thẳng domain/endpoint đơn được, kỷ luật transaction), composite là đường
+  wiring mới, thu hẹp/gỡ endpoint đơn là follow-up; exact-retry không ack
+  hai tầng (đơn trả `AlreadyApplied` không token, composite không ack/heal
+  partial); effects đúng một lần + mint scope là kỷ luật call-site,
+  snapshot server-asserted, panic/OOM + mutex poison fail-closed, không
+  crash-atomicity, timing side-channel chưa xử lý, tripwire `compile_fail`
+  chỉ chặn đúng tên `effectuate_promotion` arity 3–6; không suy ra
+  HTTP/router/DB thật. (3) Toàn bộ fake/in-memory một tiến trình/Mutex, mất
+  khi restart: app chưa nối DB, `dev.sh` smoke không tự áp schema, chưa
+  HTTP/DTO/credential/token/cookie thật, executor production chưa có,
+  crypto chưa khóa, G0 chưa ký, không tick gate. PR #17 đã merge
+  (`6f96c50`; chỉ ghi nhận đã merge, không suy ra CI xanh/kết quả thiết
+  bị); Dependabot #8 đang HOLD và #18 (Gradle) chưa có verdict; fix P0
+  Docker/P1 `dev.sh`/planner/closure-audit purge/CI PG17 đã vào main, chờ
+  Dot cross-review; residual G1/G2 còn nguyên.
   Smoke không in raw
   body health (body từ mạng có thể chứa ký tự điều khiển/newline giả mạo
   log): validate `status`/`service` trước, chỉ in dạng canonical tự dựng,
