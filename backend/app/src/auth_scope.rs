@@ -149,10 +149,11 @@
 //! - Endpoint đặc quyền phải gọi [`AuthenticatedScope::require_fresh`]
 //!   **trước lần gọi kho đầu tiên** của request, với trần tuổi do chính
 //!   sách endpoint truyền vào (module này không đặt hằng chính sách
-//!   nào; endpoint lời mời fake đã làm đúng thứ tự này trước cổng
-//!   bundle chủ/assertion hủy/từ chối/hoàn tất chủ/recipient,
-//!   probe bundle primary khi hoàn tất và lần gọi kho dev duy
-//!   nhất). Ngoại lệ duy nhất: logout
+//!   nào; endpoint lời mời fake đã làm đúng thứ tự này: tươi →
+//!   claim bundle/assertion chủ/recipient → admission rate-limit
+//!   (chỉ `issue_invite`) → probe presenter `Active` ở năm thao
+//!   tác ngoài `complete_join` (probe primary khi hoàn tất) →
+//!   lần gọi kho dev duy nhất). Ngoại lệ duy nhất: logout
 //!   presenter fake không freshness
 //!   (chỉ hủy chính phiên presenter, scope stale vẫn giết được).
 //! - Tiêu hao fake đã bind exact invite: endpoint
@@ -246,10 +247,12 @@
 //!   chặn (ngoài crate constructor `pub(crate)` chặn trực
 //!   tiếp), cả sáu thao tác lời mời đã probe thiết bị
 //!   presenter scope (năm thao tác đòi máy `Active`,
-//!   `complete_join` đòi primary; exact-retry mọi thao tác bị
-//!   chặn khi presenter không còn đạt probe, residual mất ack,
-//!   cancel/reject bundle hỏng fail-closed, presenter
-//!   `Revoked` đốt quota issue ở doc
+//!   `complete_join` đòi primary; bốn ack exact-retry
+//!   `Retry`/`AlreadyCancelled`/`AlreadyRejected`/
+//!   `AlreadyJoined` bị chặn khi presenter không còn đạt probe
+//!   — `generation`/`issue_invite` không có ack exact-retry —
+//!   residual mất ack, cancel/reject bundle hỏng fail-closed,
+//!   presenter `Revoked` đốt quota issue ở doc
 //!   [`crate::invite_endpoint`]) và timing quét phiên
 //!   inherited vẫn còn. Chưa mã/link thật + hash + rate-limit
 //!   thật (không bịa) nên **BLOCK HTTP** sáu thao tác này tới khi

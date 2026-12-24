@@ -347,8 +347,12 @@
 //!   `expires_at`) cũng giữ nguyên fence. `AlreadySuperseded`
 //!   và `NoCurrentInvite` không tới được qua đường bound này.
 //!   Đồng hồ server lùi trước `created_at` của lời mời thì hủy
-//!   vẫn thành công (hướng fail-safe, domain không xét
-//!   `NotYetValid` khi hủy). Ngoại lệ biên fence như tiêu hao:
+//!   vẫn thành công **chỉ khi** `now >= last_event_at` của
+//!   bundle thiết bị (hướng fail-safe, domain không xét
+//!   `NotYetValid` khi hủy); lùi sâu hơn mốc đó thì derivation
+//!   rehydrate của probe chối generic trước kho — cấm clamp
+//!   `now` để lách, residual (b) dưới. Ngoại lệ biên fence
+//!   như tiêu hao:
 //!   exact-id khớp ở fence `u64::MAX` thì kho `checked_add`
 //!   trước domain nên ô poison và kết quả generic kể cả kết
 //!   cục lẽ ra `Already*`; exact-id lệch ở fence `MAX` vẫn
@@ -653,10 +657,18 @@
 //!   `Active` trước khi quyết định lại, cấm nới probe cho
 //!   exact-retry; (b) cancel/reject fail-closed khi bundle
 //!   hỏng — bundle corrupt/grandfather/vắng/poison chặn cả
-//!   đường thu hồi/từ chối fail-safe tới khi sửa bundle hoặc
-//!   dùng máy `Active` của bundle lành, cấm fail-open (máy
-//!   bị chiếm/`Revoked` không hủy được, nhưng chủ mất đường
-//!   hủy khẩn qua endpoint này khi sổ thiết bị hỏng);
+//!   đường thu hồi/từ chối fail-safe: bundle là của cả tài
+//!   khoản nên máy nào cùng tài khoản cũng bị chặn như nhau
+//!   tới khi sửa bundle (đổi sang máy `Active` khác chỉ cứu
+//!   được khi bundle lành mà presenter `Revoked`/unknown),
+//!   cấm fail-open (máy bị chiếm/`Revoked` không hủy được,
+//!   nhưng chủ mất đường hủy khẩn qua endpoint này khi sổ
+//!   thiết bị hỏng). Cùng họ fail-closed: đồng hồ server lùi
+//!   trước `last_event_at` của bundle thì derivation rehydrate
+//!   của probe chối generic, chặn cả năm thao tác probe
+//!   `Active` kể cả cancel (probe primary `complete_join`
+//!   cùng derivation cũng chặn) tới khi đồng hồ đúng lại —
+//!   cấm clamp `now` để lách;
 //!   (c) `issue_invite` presenter `Revoked`/bundle hỏng đốt
 //!   đúng một mốc quota admission (admission trước probe,
 //!   không mint/supersede) nên phiên máy `Revoked` bị chiếm
@@ -672,7 +684,11 @@
 //!   thao tác bundle/phiên khác chờ thao tác lời mời xong và
 //!   ngược lại — serialize toàn store fake, residual tới
 //!   transaction thật G1; cấm đường ngược dev → bundle
-//!   (deadlock).
+//!   (deadlock). `bundles` là một `std` `Mutex` toàn cục
+//!   không fairness: spam thao tác lời mời (năm thao tác
+//!   không gác tần suất, probe derivation đầy đủ mỗi lần)
+//!   có thể làm đói khóa, trì hoãn vô hạn revoke/cancel của
+//!   tài khoản khác chờ cùng khóa — không chỉ chậm đều.
 //! - Rate-limit phát hành thu hẹp (doc
 //!   [`crate::invite_issue_rate_limiter`]): phiên chết/chưa
 //!   register và presenter `Revoked`/bundle hỏng đốt quota
@@ -5247,8 +5263,21 @@ mod tests {
         let issued = endpoint
             .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(1_000))
             .unwrap();
-        // Đồng hồ server lùi trước created_at: hủy vẫn thành công
-        // (fail-safe), fence tăng 1.
+        // Lùi sâu trước last_event_at của bundle (genesis at(0)):
+        // probe derivation chối generic, lời mời nguyên trạng —
+        // cấm clamp now để lách (residual (b)).
+        assert_generic(
+            endpoint
+                .cancel_invite(
+                    &scope_at(&f, -1),
+                    cancel_assertion(f.space, issued.invite_id(), f.owner),
+                    at(-1),
+                )
+                .unwrap_err(),
+        );
+        // Đồng hồ đúng lại nhưng vẫn trước created_at
+        // (now >= last_event_at): hủy thành công (fail-safe),
+        // fence tăng 1.
         let outcome = endpoint
             .cancel_invite(
                 &scope_at(&f, 0),
