@@ -135,10 +135,15 @@
 //!   Khẳng định dọn relay cố ý **không** bind phiên người
 //!   dùng: system attestation của worker/scheduler dọn dẹp
 //!   sessionless, bind phiên user sẽ brick dọn dẹp khi phiên
-//!   đã chết — residual là xác thực nội bộ worker/scheduler
-//!   sessionless + xác minh xóa relay thật (BLOCK sub-scope
-//!   riêng), và `confirm_relay_cleanup` không được expose qua
-//!   endpoint phiên người dùng này. Sổ tiêu thụ grant nguyên
+//!   đã chết — endpoint hệ thống fake sessionless riêng
+//!   [`crate::vault_transfer_system_endpoint`] đã expose
+//!   `confirm_relay_cleanup` với hai khẳng định tươi (worker +
+//!   dọn relay) bind exact và snapshot actor `None`, nhưng mint
+//!   vẫn là kỷ luật call-site: residual xác thực nội bộ
+//!   worker/scheduler sessionless thật + xác minh xóa relay
+//!   thật vẫn là BLOCK sub-scope riêng, và
+//!   `confirm_relay_cleanup` không được expose qua endpoint
+//!   phiên người dùng này. Sổ tiêu thụ grant nguyên
 //!   tử tầng app đã mang trục phiên presenter nhưng chưa nối
 //!   endpoint này, scheduler không phiên
 //!   (sessionless) cho effectuate là BLOCK sub-scope riêng,

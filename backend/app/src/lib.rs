@@ -45,7 +45,13 @@
 //! critical section
 //! store, expected binding suy từ scope, aggregate do caller
 //! giữ, thao tác hệ thống chuyển két chưa endpoint phiên người dùng), một
-//! `public_code` generic duy nhất. Chưa có DTO,
+//! `public_code` generic duy nhất,
+//! [`vault_transfer_system_endpoint`] — endpoint hệ thống fake
+//! sessionless chỉ `confirm_relay_cleanup` (hai khẳng định tươi
+//! riêng bind exact tài khoản/chuyển/thao tác/kênh, snapshot
+//! actor `None`, policy CTO cố định, cùng một `public_code`
+//! generic; chưa xác thực worker thật/xác minh relay thật,
+//! BLOCK sub-scope vẫn nguyên). Chưa có DTO,
 //! xác thực thật hay persistence DB thật; các module trên
 //! chưa được nối vào
 //! binary/`main`/router/proxy và không phải bằng chứng
@@ -69,6 +75,7 @@ pub mod otp_challenge_rate_limiter;
 mod session_ledger_cross_tests;
 pub mod session_registry;
 pub mod vault_transfer_endpoint;
+pub mod vault_transfer_system_endpoint;
 
 pub use account_creation_endpoint::{
     AccountCreationEndpoint, AccountCreationEndpointError, AccountCreationExactRetryReceipt,
@@ -111,6 +118,9 @@ pub use otp_challenge_rate_limiter::{
 };
 pub use session_registry::{SessionLedger, SessionLedgerError};
 pub use vault_transfer_endpoint::{VaultTransferEndpoint, VaultTransferEndpointError};
+pub use vault_transfer_system_endpoint::{
+    VaultTransferSystemEndpoint, VerifiedRelayCleanupWorkerAssertion,
+};
 
 use duovault_runtime::{Router, ServiceInfo};
 
