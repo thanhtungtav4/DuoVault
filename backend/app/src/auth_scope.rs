@@ -6,14 +6,21 @@
 //! # Giới hạn trung thực (đọc trước khi dùng)
 //!
 //! - Module này là **kỷ luật call-site ở mức kiểu**, không phải bằng chứng
-//!   mật mã: [`AuthenticatedScope::from_server_verification`] và
-//!   [`VerifiedSpaceOwnershipAssertion::from_server_verification`] chỉ là
-//!   đường dựng duy nhất (trường riêng tư, không
-//!   `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che), nhưng bất kỳ mã
-//!   phía server nào cũng gọi được chúng. Chỉ mint **sau xác thực thật ở
-//!   endpoint**, theo từng request, không cache scope qua request, không
-//!   mint từ ID máy khách tự khai; Security kiểm call-site mint khi nối
-//!   endpoint thật.
+//!   mật mã: constructor mint scope và khẳng định sở hữu
+//!   (`from_server_verification` của cả hai kiểu) là đường dựng duy nhất
+//!   (trường riêng tư, không `Clone`/`Copy`/`Default`/`Serialize`,
+//!   `Debug` che) và đã thu xuống `pub(crate)`: crate phụ thuộc không
+//!   mint/remint **trực tiếp** được nữa. Nhưng mã **trong crate này** vẫn
+//!   gọi được chúng, và đường vòng qua facade login fake vẫn mở theo
+//!   thiết kế fake (khẳng định login, `AuthSessionId::from_server_issued`
+//!   và register phiên đều `pub`, xem residual dưới). Chỉ mint **sau xác
+//!   thực thật ở endpoint**, theo từng request, không cache scope qua
+//!   request, không mint từ ID máy khách tự khai; Security kiểm call-site
+//!   mint khi nối endpoint thật. Đường mint scope production duy nhất
+//!   hôm nay là facade login fake trong crate; khẳng định sở hữu chưa có
+//!   caller production (chỉ fixture test), thành kiểu sealed ngoài crate
+//!   — facade tạo space tương lai phải mint trong crate, cấm nới lại
+//!   `pub` chỉ để nối wiring.
 //! - `device_id` được đối chiếu với device registry tại endpoint sổ
 //!   thiết bị ([`crate::device_registry_endpoint`]: trình diện đúng
 //!   actor/approver/chủ thể, máy `Revoked` bị chối); kho dev chỉ bind
@@ -216,11 +223,15 @@
 //!   kiểm tra domain.
 //! - Không `Clone` chỉ ngăn sao chép tình cờ, không phải không thể
 //!   nhân bản trong tiến trình: getter của [`AuthenticatedScope`] là
-//!   công khai nên mã phía server đọc được mọi trường rồi mint lại
+//!   công khai nên mã **trong crate** đọc được mọi trường rồi mint lại
 //!   (remint) một scope tương đương, và khẳng định sở hữu cũng remint
 //!   được từ ID gốc nơi mint hoặc qua getter `pub(crate)` trong crate.
-//!   Đó là clone chức năng trong tiến trình; hàng rào thật vẫn là kỷ
-//!   luật call-site mint ở trên, không phải việc thiếu `Clone`.
+//!   Ngoài crate đọc được getter nhưng constructor `pub(crate)` chặn
+//!   remint trực tiếp; tuy vậy đường vòng facade login fake vẫn cho
+//!   scope mới nếu mint khẳng định login sai (kỷ luật call-site, chưa
+//!   auth thật). Đó là clone chức năng trong tiến trình; hàng rào thật
+//!   vẫn là kỷ luật call-site mint ở trên, không phải việc thiếu
+//!   `Clone` hay visibility.
 //! - Trần toàn cục của kho dev vẫn là điểm DoS nếu tạo tài khoản không bị
 //!   rate-limit; persistence/đa instance chưa có (kho trong bộ nhớ một
 //!   tiến trình).
@@ -247,21 +258,31 @@
 //! use duovault_domain::ids::{AccountId, DeviceId};
 //! use duovault_domain::invite::UnixSeconds;
 //! let session_id: AuthSessionId = todo!();
-//! let scope = AuthenticatedScope::from_server_verification(
+//! let _scope = AuthenticatedScope::from_server_verification(
 //!     AccountId::new(),
 //!     DeviceId::new(),
 //!     session_id,
 //!     UnixSeconds::new(0),
 //! );
-//! let _cloned = scope.clone();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::AuthenticatedScope;
+//! fn assert_clone<T: Clone>() {}
+//! assert_clone::<AuthenticatedScope>();
 //! ```
 //!
 //! ```compile_fail
 //! use duovault_app::VerifiedSpaceOwnershipAssertion;
 //! use duovault_domain::ids::{AccountId, SpaceId};
-//! let assertion =
+//! let _assertion =
 //!     VerifiedSpaceOwnershipAssertion::from_server_verification(SpaceId::new(), AccountId::new());
-//! let _cloned = assertion.clone();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::VerifiedSpaceOwnershipAssertion;
+//! fn assert_clone<T: Clone>() {}
+//! assert_clone::<VerifiedSpaceOwnershipAssertion>();
 //! ```
 //!
 //! ```compile_fail
@@ -333,7 +354,7 @@ impl fmt::Debug for AuthSessionId {
 /// nhập và mốc xác thực. Trường riêng tư, không có
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che; kho nhận
 /// `&AuthenticatedScope` và suy danh tính đích từ đây. Đường dựng duy
-/// nhất là [`AuthenticatedScope::from_server_verification`].
+/// nhất là constructor `from_server_verification` `pub(crate)`.
 pub struct AuthenticatedScope {
     account_id: AccountId,
     device_id: DeviceId,
@@ -347,7 +368,7 @@ impl AuthenticatedScope {
     /// Hàm này tự thân không chứng minh việc xác thực đã xảy ra: kỷ luật
     /// call-site, Security kiểm khi nối endpoint (doc module).
     #[must_use]
-    pub const fn from_server_verification(
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         device_id: DeviceId,
         session_id: AuthSessionId,
@@ -415,7 +436,7 @@ impl fmt::Debug for AuthenticatedScope {
 /// để tạo ô lời mời cho đúng space/chủ đó thay vì ID trần tầng gọi tự
 /// khai. Trường riêng tư, không `Clone`/`Copy`/`Default`/`Serialize`,
 /// `Debug` che, tiêu hao theo giá trị kể cả khi bị từ chối; đường dựng
-/// duy nhất [`VerifiedSpaceOwnershipAssertion::from_server_verification`],
+/// duy nhất là constructor `from_server_verification` `pub(crate)`,
 /// chỉ mint từ giao dịch tạo space / xác minh chủ phía server. Khẳng định
 /// tự thân không chứng minh quyền sở hữu thật tồn tại: kỷ luật call-site,
 /// Security kiểm khi nối endpoint (doc module).
@@ -428,8 +449,14 @@ pub struct VerifiedSpaceOwnershipAssertion {
 impl VerifiedSpaceOwnershipAssertion {
     /// Mint khẳng định sau khi tầng gọi đã xác minh chủ space phía server
     /// (giao dịch tạo space hoặc xác minh chủ tương đương).
+    // Chỉ fixture test mint hôm nay; facade tạo space tương lai mint
+    // trong crate. Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
     #[must_use]
-    pub const fn from_server_verification(space_id: SpaceId, owner_account_id: AccountId) -> Self {
+    pub(crate) const fn from_server_verification(
+        space_id: SpaceId,
+        owner_account_id: AccountId,
+    ) -> Self {
         Self {
             space_id,
             owner_account_id,

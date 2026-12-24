@@ -250,7 +250,7 @@
 //! - Fake/in-memory: mint scope là kỷ luật call-site, chưa xác
 //!   thực thật (passkey/token); một thao tác một request, scope
 //!   `&` dùng lại nhiều call trong tiến trình không bị kiểu ngăn;
-//!   remint scope trong tiến trình qua getter công khai vẫn được.
+//!   remint scope trong crate qua getter + constructor `pub(crate)` vẫn được (ngoài crate chặn trực tiếp, đường vòng facade login fake còn mở).
 //! - `session_id` được kiểm ở sáu thao tác sổ thiết bị
 //!   này (và chín thao tác đơn pub + một composite chuyển két ở endpoint riêng), đối
 //!   chiếu sổ phiên fake trong store (bind

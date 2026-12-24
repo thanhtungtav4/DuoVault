@@ -17,8 +17,9 @@
 //!   đây là carve-out tường minh khỏi `require_fresh` của thao
 //!   tác đặc quyền. Không HTTP/DTO/credential/token/cookie
 //!   thật, không nối router/`main`/binary. Scope không
-//!   `Clone`/`Copy`, tiêu hao theo giá trị; remint qua getter
-//!   trước khi move vẫn là residual mint-discipline cũ.
+//!   `Clone`/`Copy`, tiêu hao theo giá trị; remint trong crate qua
+//!   getter + constructor `pub(crate)` trước khi move vẫn là
+//!   residual mint-discipline cũ (ngoài crate chặn trực tiếp).
 //! - Đúng một lần gọi store, một critical section chỉ khóa sổ
 //!   phiên (sổ serialize mọi đường chạm bản ghi phiên; khóa
 //!   bundle thừa và bundle poison không được giết kill-switch
