@@ -21,8 +21,12 @@
 //! genesis prepare/commit bind `plan_account_creation`,
 //! [`account_creation_endpoint`] — facade genesis fake hai
 //! store prepare/commit nguyên tử, chỉ `plan_account_creation`
-//! mint, một `public_code` generic
-//! `account.creation_not_available`, chưa HTTP/xác thực thật,
+//! mint, rate-limit genesis hai trục thiết bị/IP đứng trước
+//! facade ([`account_creation_rate_limiter`], admission đầu
+//! tiên tiêu hao không hoàn, exact-retry bypass, không trục
+//! email/toàn cục), một `public_code` generic
+//! `account.creation_not_available`, chưa HTTP/xác thực thật
+//! (BLOCK expose HTTP genesis vẫn nguyên),
 //! [`device_registry_endpoint`] — endpoint layer fake sổ thiết bị
 //! bind tài khoản + thiết bị/phiên trình diện theo
 //! [`AuthenticatedScope`] đối chiếu sổ thiết bị + sổ phiên fake
@@ -49,6 +53,7 @@
 #![forbid(unsafe_code)]
 
 pub mod account_creation_endpoint;
+pub mod account_creation_rate_limiter;
 pub mod atomic_grant;
 pub mod auth_scope;
 pub mod caller_guard;
@@ -67,6 +72,10 @@ pub mod vault_transfer_endpoint;
 pub use account_creation_endpoint::{
     AccountCreationEndpoint, AccountCreationEndpointError, AccountCreationExactRetryReceipt,
     AccountCreationOutcome, AccountCreationRetryRequest, VerifiedGenesisCeremonyAssertion,
+};
+pub use account_creation_rate_limiter::{
+    AccountCreationDeviceKey, AccountCreationIpKey, AccountCreationRateLimitError,
+    AccountCreationRateLimiter, AccountCreationRateLimiterLimits,
 };
 pub use atomic_grant::{
     AtomicGrantError, AtomicGrantLedger, ConsumedGrantRecord, ExpectedAtomicGrantBinding,

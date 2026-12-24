@@ -5,17 +5,30 @@
 //!
 //! # Hợp đồng
 //!
-//! - [`AccountCreationEndpoint`] mượn cả hai store, không cấu
-//!   hình/policy/TTL riêng, không tham số `now`/scope/ID trần:
+//! - [`AccountCreationEndpoint`] mượn cả hai store + rate-limiter
+//!   genesis ([`AccountCreationRateLimiter`], hai trục thiết
+//!   bị/IP), không cấu hình/policy/TTL riêng, không tham số
+//!   `now`/scope/ID trần:
 //!   `now`/policy/availability nằm trong
 //!   [`AccountCreationRequest`] do server caller cấp (kỷ luật
 //!   call-site, residual dưới). Hai method:
 //!   [`AccountCreationEndpoint::create_account`] (request + hai
 //!   khẳng định genesis theo giá trị, cháy trên mọi đường kể cả
-//!   lỗi/poison) và tra exact-retry sau commit ở dưới; facade
+//!   lỗi/poison, + hai khóa digest rate-limit thiết bị/IP) và
+//!   tra exact-retry sau commit ở dưới; facade
 //!   không tự retry, không tự mint khẳng định/scope/phiên,
 //!   không login sau genesis. Không
 //!   HTTP/DTO/credential thật, không nối router/`main`/binary.
+//! - Rate-limit đứng trước facade: admission là việc **đầu
+//!   tiên** trong `create_account` (giờ `request.now`), trước
+//!   prepare/plan/mọi khóa store, không pre-check nào trước
+//!   limiter; khóa limiter nhả trước khóa bundle (thứ tự:
+//!   limiter đứng riêng → bundle → dev). Admission tiêu hao
+//!   không hoàn kể cả plan reject/capacity/poison phía sau,
+//!   thành công không reset; limiter chối thì hai store không
+//!   bị chạm, khẳng định vẫn cháy. Exact-retry không qua
+//!   limiter. Hợp đồng trục/số/residual:
+//!   [`crate::account_creation_rate_limiter`].
 //! - Nguyên tử hai store bằng prepare/commit hai pha, không
 //!   wrapper tuần tự: (1) khóa bundle →
 //!   [`plan_account_creation`] trong critical section → effects
@@ -108,7 +121,7 @@
 //! use duovault_app::account_creation_endpoint::AccountCreationEndpoint;
 //! use duovault_domain::ids::AccountId;
 //! fn raw_id(endpoint: &AccountCreationEndpoint<'_>, account: AccountId) {
-//!     let _ = endpoint.create_account(account, todo!(), todo!());
+//!     let _ = endpoint.create_account(account, todo!(), todo!(), todo!(), todo!());
 //! }
 //! ```
 //!
@@ -170,7 +183,8 @@
 //! - Mọi lỗi ánh xạ vào một [`AccountCreationEndpointError`]
 //!   duy nhất, `public_code` generic
 //!   `account.creation_not_available` (khớp hằng contracts, 404
-//!   chống oracle): plan reject mọi biến thể, đã genesis, slot
+//!   chống oracle): limiter chối mọi trục/lý do, plan reject
+//!   mọi biến thể, đã genesis, slot
 //!   đã tồn tại, capacity hai phía, poison hai phía, effects
 //!   lệch/self-check — không phân biệt được từ ngoài, không
 //!   biến thể `AlreadyApplied`, không `source()` lộ lỗi
@@ -210,10 +224,12 @@
 //!   generic. G1 transaction PostgreSQL mới giải quyết gốc.
 //! - Panic/OOM giữa hai insert vẫn để lại nửa vời + poison
 //!   fail-closed; timing (thời gian plan, tranh khóa) không
-//!   constant-time dù mã generic; capacity toàn cục vẫn là
-//!   điểm DoS khi chưa rate-limit. **BLOCK expose HTTP genesis
-//!   vẫn nguyên** tới khi có luồng xác thực thật + rate-limit
-//!   đứng trước facade này.
+//!   constant-time dù mã generic (limiter-chặn nhanh hơn
+//!   plan-reject cũng là oracle thời gian). Rate-limit hai
+//!   trục thiết bị/IP nay đứng trước facade ở tầng fake, nhưng
+//!   **BLOCK expose HTTP genesis vẫn nguyên** tới khi có luồng
+//!   xác thực thật + chống lạm dụng tầng HTTP + persistence
+//!   limiter (một tiến trình, restart mất bộ đếm).
 //! - Fake/in-memory một tiến trình, khẳng định là kỷ luật
 //!   call-site chứ không phải OTP/két thật; không tick gate,
 //!   không nâng AC, không khóa crypto, không phải bằng chứng
@@ -235,6 +251,9 @@ use duovault_domain::operation_ledger::OperationIntentFingerprint;
 use duovault_domain::quota_ledger::AccountQuotaLedger;
 use duovault_domain::vault_backup::AccountVaultBackup;
 
+use crate::account_creation_rate_limiter::{
+    AccountCreationDeviceKey, AccountCreationIpKey, AccountCreationRateLimiter,
+};
 use crate::device_registry_bundle::DeviceRegistryBundleStore;
 use crate::in_memory_dev_store::InMemoryDevStore;
 
@@ -425,11 +444,12 @@ impl AccountCreationExactRetryReceipt {
     }
 }
 
-/// Facade genesis fake qua hai store (hợp đồng ở doc module).
-/// Mượn cả hai store, không cấu hình riêng.
+/// Facade genesis fake qua hai store + rate-limiter genesis
+/// (hợp đồng ở doc module). Mượn cả ba, không cấu hình riêng.
 pub struct AccountCreationEndpoint<'a> {
     bundle_store: &'a DeviceRegistryBundleStore,
     dev_store: &'a InMemoryDevStore,
+    rate_limiter: &'a AccountCreationRateLimiter,
 }
 
 impl fmt::Debug for AccountCreationEndpoint<'_> {
@@ -443,19 +463,24 @@ impl<'a> AccountCreationEndpoint<'a> {
     pub const fn new(
         bundle_store: &'a DeviceRegistryBundleStore,
         dev_store: &'a InMemoryDevStore,
+        rate_limiter: &'a AccountCreationRateLimiter,
     ) -> Self {
         Self {
             bundle_store,
             dev_store,
+            rate_limiter,
         }
     }
 
     /// Tạo tài khoản genesis nguyên tử trên hai store fake:
-    /// prepare phía bundle (plan trong critical section) →
-    /// prepare phía kho dev (ledger đã plan move vào) → insert
-    /// cả hai infallible. Request + hai khẳng định cháy theo
-    /// giá trị trên mọi đường; mọi lỗi rollback sạch cả hai
-    /// phía và gộp generic. Không mint scope/phiên.
+    /// admission rate-limit hai trục thiết bị/IP đầu tiên
+    /// (tiêu hao không hoàn, lỗi generic, hai store không bị
+    /// chạm khi chối) → prepare phía bundle (plan trong
+    /// critical section) → prepare phía kho dev (ledger đã
+    /// plan move vào) → insert cả hai infallible. Request +
+    /// hai khẳng định cháy theo giá trị trên mọi đường; mọi
+    /// lỗi rollback sạch cả hai phía và gộp generic. Không
+    /// mint scope/phiên.
     ///
     /// # Errors
     /// [`AccountCreationEndpointError`] generic duy nhất cho
@@ -465,7 +490,16 @@ impl<'a> AccountCreationEndpoint<'a> {
         request: AccountCreationRequest,
         otp: VerifiedAccountEmailOtpAssertion,
         vault: VerifiedVaultGenesisAssertion,
+        device_key: AccountCreationDeviceKey,
+        ip_key: AccountCreationIpKey,
     ) -> Result<AccountCreationOutcome, AccountCreationEndpointError> {
+        // Pha 0: rate-limit genesis hai trục, việc đầu tiên,
+        // trước mọi khóa store/pre-check; khóa limiter nhả
+        // ngay khi admission xong (không giữ qua pha sau).
+        // Admission tiêu hao không hoàn kể cả lỗi phía sau.
+        self.rate_limiter
+            .admit_account_creation(device_key, ip_key, request.now)
+            .map_err(|_| AccountCreationEndpointError)?;
         // Pha 1: khóa bundle + plan + mọi kiểm fallible phía
         // bundle, chưa insert. Lỗi ở đây chưa chạm kho dev.
         let (mut prepared_bundle, parts) = self
@@ -510,7 +544,8 @@ impl<'a> AccountCreationEndpoint<'a> {
     }
 
     /// Tra exact-retry sau commit (hợp đồng ở doc module):
-    /// ceremony kiểm trước mọi khóa/store, rồi khóa bundle →
+    /// không qua rate-limiter genesis; ceremony kiểm trước
+    /// mọi khóa/store, rồi khóa bundle →
     /// dev inner giữ cả hai guard suốt kiểm hai phía. Ack
     /// chỉ khi bundle bind đúng operation genesis + entry
     /// thiết bị ceremony tồn tại và mục sổ sequence 1 exact;
@@ -567,6 +602,10 @@ impl<'a> AccountCreationEndpoint<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account_creation_rate_limiter::{
+        AccountCreationDeviceKey, AccountCreationIpKey, AccountCreationRateLimiter,
+        AccountCreationRateLimiterLimits,
+    };
     use crate::auth_scope::{AuthSessionId, AuthenticatedScope};
     use crate::device_registry_bundle::DeviceRegistryBundleStoreLimits;
     use crate::in_memory_dev_store::DevStoreLimits;
@@ -611,7 +650,11 @@ mod tests {
     fn stores(
         max_bundles: usize,
         max_ledgers: usize,
-    ) -> (DeviceRegistryBundleStore, InMemoryDevStore) {
+    ) -> (
+        DeviceRegistryBundleStore,
+        InMemoryDevStore,
+        AccountCreationRateLimiter,
+    ) {
         let sessions = SessionLedger::new(4096).unwrap();
         let bundle = DeviceRegistryBundleStore::new(
             DeviceRegistryBundleStoreLimits {
@@ -625,7 +668,24 @@ mod tests {
         )
         .unwrap();
         let dev = InMemoryDevStore::new(DevStoreLimits::new(max_ledgers, 8, 8).unwrap(), sessions);
-        (bundle, dev)
+        let limiter = AccountCreationRateLimiter::new(
+            AccountCreationRateLimiterLimits::new(4096, 4096).unwrap(),
+        );
+        (bundle, dev, limiter)
+    }
+
+    fn device_key(seed: u32) -> AccountCreationDeviceKey {
+        let mut bytes = [0u8; 32];
+        bytes[..4].copy_from_slice(&seed.to_be_bytes());
+        bytes[31] = 0xC3;
+        AccountCreationDeviceKey::from_server_derived_digest(bytes)
+    }
+
+    fn ip_key(seed: u32) -> AccountCreationIpKey {
+        let mut bytes = [0u8; 32];
+        bytes[..4].copy_from_slice(&(2_000_000 + seed).to_be_bytes());
+        bytes[31] = 0xC3;
+        AccountCreationIpKey::from_server_derived_digest(bytes)
     }
 
     fn request(f: &Fx) -> AccountCreationRequest {
@@ -690,16 +750,58 @@ mod tests {
     fn create(
         bundle: &DeviceRegistryBundleStore,
         dev: &InMemoryDevStore,
+        limiter: &AccountCreationRateLimiter,
         f: &Fx,
     ) -> Result<AccountCreationOutcome, AccountCreationEndpointError> {
-        AccountCreationEndpoint::new(bundle, dev).create_account(request(f), otp(f), vault(f))
+        AccountCreationEndpoint::new(bundle, dev, limiter).create_account(
+            request(f),
+            otp(f),
+            vault(f),
+            device_key(1),
+            ip_key(1),
+        )
+    }
+
+    fn create_keys(
+        bundle: &DeviceRegistryBundleStore,
+        dev: &InMemoryDevStore,
+        limiter: &AccountCreationRateLimiter,
+        f: &Fx,
+        device: u32,
+        ip: u32,
+    ) -> Result<AccountCreationOutcome, AccountCreationEndpointError> {
+        AccountCreationEndpoint::new(bundle, dev, limiter).create_account(
+            request(f),
+            otp(f),
+            vault(f),
+            device_key(device),
+            ip_key(ip),
+        )
+    }
+
+    fn junk_keys(
+        bundle: &DeviceRegistryBundleStore,
+        dev: &InMemoryDevStore,
+        limiter: &AccountCreationRateLimiter,
+        f: &Fx,
+        device: u32,
+        ip: u32,
+    ) -> Result<AccountCreationOutcome, AccountCreationEndpointError> {
+        let other = fx();
+        AccountCreationEndpoint::new(bundle, dev, limiter).create_account(
+            request(f),
+            otp(&other),
+            vault(f),
+            device_key(device),
+            ip_key(ip),
+        )
     }
 
     #[test]
     fn happy_genesis_both_stores_then_login_lookup_exact_retry() {
-        let (bundle, dev) = stores(8, 8);
+        let (bundle, dev, limiter) = stores(8, 8);
         let f = fx();
-        let outcome = create(&bundle, &dev, &f).unwrap();
+        let outcome = create(&bundle, &dev, &limiter, &f).unwrap();
         assert_eq!(outcome.generation(), 1);
         assert_eq!(outcome.fingerprint().account_id(), f.account);
         assert_eq!(outcome.audit_log().account_id(), f.account);
@@ -760,28 +862,34 @@ mod tests {
 
     #[test]
     fn plan_reject_touches_neither_store_retry_succeeds() {
-        let (bundle, dev) = stores(1, 1);
+        let (bundle, dev, limiter) = stores(1, 1);
         let f = fx();
         // Khẳng định lệch binding: plan reject generic.
         let other = fx();
-        let err = AccountCreationEndpoint::new(&bundle, &dev)
-            .create_account(request(&f), otp(&other), vault(&f))
+        let err = AccountCreationEndpoint::new(&bundle, &dev, &limiter)
+            .create_account(
+                request(&f),
+                otp(&other),
+                vault(&f),
+                device_key(1),
+                ip_key(1),
+            )
             .unwrap_err();
         assert_eq!(err.public_code(), "account.creation_not_available");
         // Capacity không bị tiêu, cùng tài khoản genesis sau đó
         // thành công ở cả hai phía (trần 1/1).
-        assert_eq!(create(&bundle, &dev, &f).unwrap().generation(), 1);
+        assert_eq!(create(&bundle, &dev, &limiter, &f).unwrap().generation(), 1);
     }
 
     #[test]
     fn dev_side_failure_rolls_back_bundle() {
         // Dev trần 1 đã đầy bởi tài khoản khác, bundle trần 2:
         // genesis thứ hai fail phía dev, bundle không insert.
-        let (bundle, dev) = stores(2, 1);
+        let (bundle, dev, limiter) = stores(2, 1);
         let first = fx();
-        let _outcome = create(&bundle, &dev, &first).unwrap();
+        let _outcome = create(&bundle, &dev, &limiter, &first).unwrap();
         let second = fx();
-        assert!(create(&bundle, &dev, &second).is_err());
+        assert!(create(&bundle, &dev, &limiter, &second).is_err());
         // Bundle của second không tồn tại: login second generic
         // (chưa genesis phía bundle).
         let login = LoginSessionEndpoint::new(&bundle, 3600).unwrap();
@@ -805,11 +913,11 @@ mod tests {
     fn bundle_side_failure_rolls_back_dev() {
         // Bundle trần 1 đầy, dev trần 2: genesis thứ hai fail
         // phía bundle, dev không insert slot thứ hai.
-        let (bundle, dev) = stores(1, 2);
+        let (bundle, dev, limiter) = stores(1, 2);
         let first = fx();
-        let _outcome = create(&bundle, &dev, &first).unwrap();
+        let _outcome = create(&bundle, &dev, &limiter, &first).unwrap();
         let second = fx();
-        assert!(create(&bundle, &dev, &second).is_err());
+        assert!(create(&bundle, &dev, &limiter, &second).is_err());
         // Slot dev của second không tồn tại: scope chết nhận
         // lỗi (NotFound trước kiểm phiên) — phân biệt nội bộ
         // chỉ để test, facade vẫn generic.
@@ -827,13 +935,19 @@ mod tests {
 
     #[test]
     fn duplicate_and_junk_assertion_indistinguishable() {
-        let (bundle, dev) = stores(8, 8);
+        let (bundle, dev, limiter) = stores(8, 8);
         let f = fx();
-        let _outcome = create(&bundle, &dev, &f).unwrap();
-        let duplicate = create(&bundle, &dev, &f).unwrap_err();
+        let _outcome = create(&bundle, &dev, &limiter, &f).unwrap();
+        let duplicate = create(&bundle, &dev, &limiter, &f).unwrap_err();
         let other = fx();
-        let junk = AccountCreationEndpoint::new(&bundle, &dev)
-            .create_account(request(&f), otp(&other), vault(&f))
+        let junk = AccountCreationEndpoint::new(&bundle, &dev, &limiter)
+            .create_account(
+                request(&f),
+                otp(&other),
+                vault(&f),
+                device_key(1),
+                ip_key(1),
+            )
             .unwrap_err();
         assert_eq!(duplicate, junk);
         assert_eq!(format!("{duplicate:?}"), format!("{junk:?}"));
@@ -845,12 +959,12 @@ mod tests {
     fn preexisting_half_genesis_not_healed_either_side() {
         // Nửa vời có sẵn phía bundle (seed test một phía):
         // facade generic, slot dev vẫn không được tạo.
-        let (bundle, dev) = stores(8, 8);
+        let (bundle, dev, limiter) = stores(8, 8);
         let f = fx();
         let _seed = bundle
             .create_genesis_registry(request(&f), otp(&f), vault(&f))
             .unwrap();
-        assert!(create(&bundle, &dev, &f).is_err());
+        assert!(create(&bundle, &dev, &limiter, &f).is_err());
         let scope = AuthenticatedScope::from_server_verification(
             f.account,
             f.device,
@@ -864,7 +978,7 @@ mod tests {
 
         // Nửa vời có sẵn phía dev: facade generic, bundle vẫn
         // không được tạo (login generic).
-        let (bundle, dev) = stores(8, 8);
+        let (bundle, dev, limiter) = stores(8, 8);
         let f = fx();
         dev.insert_account_operation_ledger_genesis(
             &scope_for(&f),
@@ -876,7 +990,7 @@ mod tests {
             at(0),
         )
         .unwrap();
-        assert!(create(&bundle, &dev, &f).is_err());
+        assert!(create(&bundle, &dev, &limiter, &f).is_err());
         assert!(
             LoginSessionEndpoint::new(&bundle, 3600)
                 .unwrap()
@@ -925,9 +1039,10 @@ mod tests {
     fn lookup_retry(
         bundle: &DeviceRegistryBundleStore,
         dev: &InMemoryDevStore,
+        limiter: &AccountCreationRateLimiter,
         f: &Fx,
     ) -> Result<AccountCreationExactRetryReceipt, AccountCreationEndpointError> {
-        AccountCreationEndpoint::new(bundle, dev)
+        AccountCreationEndpoint::new(bundle, dev, limiter)
             .lookup_account_creation_exact_retry(retry_request(f), ceremony(f))
     }
 
@@ -936,11 +1051,11 @@ mod tests {
         // Trần 1/1: ack vẫn qua khi cả hai store đầy, không
         // plan lại nên availability/cửa sổ khẳng định gốc hết
         // hạn không chặn; tra lặp lại không mutation.
-        let (bundle, dev) = stores(1, 1);
+        let (bundle, dev, limiter) = stores(1, 1);
         let f = fx();
-        let _outcome = create(&bundle, &dev, &f).unwrap();
+        let _outcome = create(&bundle, &dev, &limiter, &f).unwrap();
         for _ in 0..2 {
-            let receipt = lookup_retry(&bundle, &dev, &f).unwrap();
+            let receipt = lookup_retry(&bundle, &dev, &limiter, &f).unwrap();
             assert_eq!(receipt.account_id(), f.account);
             assert_eq!(receipt.operation_id(), f.operation);
             assert_eq!(receipt.sequence(), 1);
@@ -969,10 +1084,10 @@ mod tests {
 
     #[test]
     fn exact_retry_mismatch_and_junk_ceremony_indistinguishable() {
-        let (bundle, dev) = stores(8, 8);
+        let (bundle, dev, limiter) = stores(8, 8);
         let f = fx();
-        let _outcome = create(&bundle, &dev, &f).unwrap();
-        let endpoint = AccountCreationEndpoint::new(&bundle, &dev);
+        let _outcome = create(&bundle, &dev, &limiter, &f).unwrap();
+        let endpoint = AccountCreationEndpoint::new(&bundle, &dev, &limiter);
         // Fingerprint lệch, fingerprint 0, operation lệch.
         let mut bad_fp = retry_request(&f);
         bad_fp.operation_ledger_fingerprint = OperationIntentFingerprint::from_bytes([0x5B; 32]);
@@ -1027,7 +1142,7 @@ mod tests {
             .unwrap_err();
         // Chưa genesis cũng đúng lỗi đó.
         let fresh = fx();
-        let e8 = lookup_retry(&bundle, &dev, &fresh).unwrap_err();
+        let e8 = lookup_retry(&bundle, &dev, &limiter, &fresh).unwrap_err();
         for e in [e2, e3, e4, e5, e6, e7, e8] {
             assert_eq!(e, e1);
             assert_eq!(format!("{e:?}"), format!("{e1:?}"));
@@ -1038,19 +1153,19 @@ mod tests {
     #[test]
     fn exact_retry_half_genesis_never_acks_or_heals() {
         // Bundle-only: generic, slot dev vẫn không được tạo.
-        let (bundle, dev) = stores(8, 8);
+        let (bundle, dev, limiter) = stores(8, 8);
         let f = fx();
         let _seed = bundle
             .create_genesis_registry(request(&f), otp(&f), vault(&f))
             .unwrap();
-        assert!(lookup_retry(&bundle, &dev, &f).is_err());
+        assert!(lookup_retry(&bundle, &dev, &limiter, &f).is_err());
         assert_eq!(
             dev.account_operation_ledger_generation(&scope_for(&f), at(10)),
             Err(crate::StoreError::NotFound)
         );
         // Dev-only với đúng operation + fingerprint exact:
         // vẫn generic, bundle vẫn không được tạo.
-        let (bundle, dev) = stores(8, 8);
+        let (bundle, dev, limiter) = stores(8, 8);
         let f = fx();
         dev.insert_account_operation_ledger_genesis(
             &scope_for(&f),
@@ -1062,7 +1177,7 @@ mod tests {
             at(0),
         )
         .unwrap();
-        assert!(lookup_retry(&bundle, &dev, &f).is_err());
+        assert!(lookup_retry(&bundle, &dev, &limiter, &f).is_err());
         assert!(
             LoginSessionEndpoint::new(&bundle, 3600)
                 .unwrap()
@@ -1087,7 +1202,7 @@ mod tests {
         // không ack vì bundle bind A; trình A cũng không ack
         // vì ledger là B. Không chữa lành: tra lại vẫn generic
         // và create_account vẫn generic.
-        let (bundle, dev) = stores(8, 8);
+        let (bundle, dev, limiter) = stores(8, 8);
         let f = fx();
         let _seed = bundle
             .create_genesis_registry(request(&f), otp(&f), vault(&f))
@@ -1103,7 +1218,7 @@ mod tests {
             at(0),
         )
         .unwrap();
-        let endpoint = AccountCreationEndpoint::new(&bundle, &dev);
+        let endpoint = AccountCreationEndpoint::new(&bundle, &dev, &limiter);
         let mut presented_b = retry_request(&f);
         presented_b.operation_id = other_operation;
         let err_b = endpoint
@@ -1118,7 +1233,7 @@ mod tests {
                 ),
             )
             .unwrap_err();
-        let err_a = lookup_retry(&bundle, &dev, &f).unwrap_err();
+        let err_a = lookup_retry(&bundle, &dev, &limiter, &f).unwrap_err();
         assert_eq!(err_a, err_b);
         assert_eq!(err_b.public_code(), "account.creation_not_available");
         // Không chữa lành/backfill: tra B lần nữa vẫn generic,
@@ -1137,33 +1252,35 @@ mod tests {
                 )
                 .is_err()
         );
-        assert!(create(&bundle, &dev, &f).is_err());
+        assert!(create(&bundle, &dev, &limiter, &f).is_err());
     }
 
     #[test]
     fn exact_retry_before_genesis_generic_then_create_succeeds() {
-        let (bundle, dev) = stores(1, 1);
+        let (bundle, dev, limiter) = stores(1, 1);
         let f = fx();
-        assert!(lookup_retry(&bundle, &dev, &f).is_err());
+        assert!(lookup_retry(&bundle, &dev, &limiter, &f).is_err());
         // Tra cứu không tiêu capacity/không ghi gì.
-        assert_eq!(create(&bundle, &dev, &f).unwrap().generation(), 1);
-        assert!(lookup_retry(&bundle, &dev, &f).is_ok());
+        assert_eq!(create(&bundle, &dev, &limiter, &f).unwrap().generation(), 1);
+        assert!(lookup_retry(&bundle, &dev, &limiter, &f).is_ok());
     }
 
     #[test]
     fn concurrent_exact_retry_all_ack_after_commit() {
-        let (bundle, dev) = stores(8, 8);
+        let (bundle, dev, limiter) = stores(8, 8);
         let f = fx();
-        let _outcome = create(&bundle, &dev, &f).unwrap();
+        let _outcome = create(&bundle, &dev, &limiter, &f).unwrap();
         let bundle = Arc::new(bundle);
         let dev = Arc::new(dev);
+        let limiter = Arc::new(limiter);
         let f = Arc::new(f);
         let handles: Vec<_> = (0..8)
             .map(|_| {
                 let bundle = Arc::clone(&bundle);
                 let dev = Arc::clone(&dev);
+                let limiter = Arc::clone(&limiter);
                 let f = Arc::clone(&f);
-                std::thread::spawn(move || lookup_retry(&bundle, &dev, &f).is_ok())
+                std::thread::spawn(move || lookup_retry(&bundle, &dev, &limiter, &f).is_ok())
             })
             .collect();
         assert!(handles.into_iter().all(|h| h.join().unwrap()));
@@ -1171,16 +1288,18 @@ mod tests {
 
     #[test]
     fn concurrent_same_account_exactly_one_wins() {
-        let (bundle, dev) = stores(8, 8);
+        let (bundle, dev, limiter) = stores(8, 8);
         let bundle = Arc::new(bundle);
         let dev = Arc::new(dev);
+        let limiter = Arc::new(limiter);
         let f = Arc::new(fx());
         let handles: Vec<_> = (0..8)
             .map(|_| {
                 let bundle = Arc::clone(&bundle);
                 let dev = Arc::clone(&dev);
+                let limiter = Arc::clone(&limiter);
                 let f = Arc::clone(&f);
-                std::thread::spawn(move || create(&bundle, &dev, &f).is_ok())
+                std::thread::spawn(move || create(&bundle, &dev, &limiter, &f).is_ok())
             })
             .collect();
         let wins = handles
@@ -1196,17 +1315,19 @@ mod tests {
         // Trần 3 cả hai phía, 8 tài khoản đua: đúng 3 thành
         // công, và mỗi tài khoản thắng login được (bundle có)
         // + dev fence đọc được (slot có) — không nửa vời.
-        let (bundle, dev) = stores(3, 3);
+        let (bundle, dev, limiter) = stores(3, 3);
         let bundle = Arc::new(bundle);
         let dev = Arc::new(dev);
+        let limiter = Arc::new(limiter);
         let fixtures: Vec<Arc<Fx>> = (0..8).map(|_| Arc::new(fx())).collect();
         let handles: Vec<_> = fixtures
             .iter()
             .map(|f| {
                 let bundle = Arc::clone(&bundle);
                 let dev = Arc::clone(&dev);
+                let limiter = Arc::clone(&limiter);
                 let f = Arc::clone(f);
-                std::thread::spawn(move || create(&bundle, &dev, &f).is_ok())
+                std::thread::spawn(move || create(&bundle, &dev, &limiter, &f).is_ok())
             })
             .collect();
         let results: Vec<bool> = handles.into_iter().map(|h| h.join().unwrap()).collect();
@@ -1234,5 +1355,102 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn rate_limit_blocked_touches_neither_store() {
+        // Trần store 1/1: đốt hết quota thiết bị 1 trực tiếp
+        // ở limiter, genesis bị chặn generic, capacity hai
+        // store không bị tiêu — khóa thiết bị tươi genesis
+        // thành công ngay sau đó.
+        let (bundle, dev, limiter) = stores(1, 1);
+        for i in 0..5 {
+            limiter
+                .admit_account_creation(device_key(1), ip_key(100 + i), at(0))
+                .unwrap();
+        }
+        let f = fx();
+        let err = create_keys(&bundle, &dev, &limiter, &f, 1, 200).unwrap_err();
+        assert_eq!(err.public_code(), "account.creation_not_available");
+        assert_eq!(
+            create_keys(&bundle, &dev, &limiter, &f, 2, 200)
+                .unwrap()
+                .generation(),
+            1
+        );
+    }
+
+    #[test]
+    fn rate_limit_admission_consumed_on_plan_reject_no_refund() {
+        // 5 lần rác plan-reject cùng thiết bị đốt hết quota:
+        // lần thật thứ 6 cùng thiết bị bị chặn (không hoàn),
+        // thiết bị tươi qua được.
+        let (bundle, dev, limiter) = stores(8, 8);
+        let f = fx();
+        for i in 0..5 {
+            assert!(junk_keys(&bundle, &dev, &limiter, &f, 1, 100 + i).is_err());
+        }
+        assert!(create_keys(&bundle, &dev, &limiter, &f, 1, 200).is_err());
+        assert_eq!(
+            create_keys(&bundle, &dev, &limiter, &f, 2, 200)
+                .unwrap()
+                .generation(),
+            1
+        );
+    }
+
+    #[test]
+    fn rate_limit_success_does_not_reset_quota() {
+        let (bundle, dev, limiter) = stores(8, 8);
+        let first = fx();
+        let _outcome = create_keys(&bundle, &dev, &limiter, &first, 1, 1).unwrap();
+        for i in 0..4 {
+            assert!(junk_keys(&bundle, &dev, &limiter, &first, 1, 100 + i).is_err());
+        }
+        let second = fx();
+        assert!(create_keys(&bundle, &dev, &limiter, &second, 1, 200).is_err());
+        assert!(create_keys(&bundle, &dev, &limiter, &second, 2, 200).is_ok());
+    }
+
+    #[test]
+    fn exact_retry_bypasses_full_limiter_and_burns_no_quota() {
+        // Tra exact-retry trước genesis không đốt quota.
+        let (bundle, dev, limiter) = stores(8, 8);
+        let f = fx();
+        for _ in 0..5 {
+            assert!(lookup_retry(&bundle, &dev, &limiter, &f).is_err());
+        }
+        let _outcome = create_keys(&bundle, &dev, &limiter, &f, 1, 1).unwrap();
+        // Đốt nốt quota thiết bị 1: ack exact-retry vẫn qua
+        // lặp lại, và quota không bị reset bởi ack.
+        for i in 0..4 {
+            limiter
+                .admit_account_creation(device_key(1), ip_key(100 + i), at(0))
+                .unwrap();
+        }
+        for _ in 0..3 {
+            assert!(lookup_retry(&bundle, &dev, &limiter, &f).is_ok());
+        }
+        let second = fx();
+        assert!(create_keys(&bundle, &dev, &limiter, &second, 1, 200).is_err());
+    }
+
+    #[test]
+    fn rate_limit_error_indistinguishable_from_plan_reject_and_duplicate() {
+        let (bundle, dev, limiter) = stores(8, 8);
+        let f = fx();
+        let _outcome = create_keys(&bundle, &dev, &limiter, &f, 1, 1).unwrap();
+        let duplicate = create_keys(&bundle, &dev, &limiter, &f, 2, 2).unwrap_err();
+        let junk = junk_keys(&bundle, &dev, &limiter, &f, 3, 3).unwrap_err();
+        for i in 0..5 {
+            limiter
+                .admit_account_creation(device_key(9), ip_key(100 + i), at(0))
+                .unwrap();
+        }
+        let limited = create_keys(&bundle, &dev, &limiter, &fx(), 9, 200).unwrap_err();
+        assert_eq!(limited, duplicate);
+        assert_eq!(limited, junk);
+        assert_eq!(format!("{limited:?}"), format!("{duplicate:?}"));
+        assert_eq!(limited.to_string(), duplicate.to_string());
+        assert_eq!(limited.public_code(), "account.creation_not_available");
     }
 }

@@ -120,7 +120,13 @@
 //!   [`OTP_MAX_CHALLENGES_PER_DEVICE_PER_HOUR`],
 //!   [`OTP_MAX_CHALLENGES_PER_IP_PER_HOUR`] (ba trục
 //!   tiền-xác-thực tầng gọi; domain chỉ sở hữu trục tài
-//!   khoản/cooldown/attempt).
+//!   khoản/cooldown/attempt),
+//!   [`ACCOUNT_CREATION_MAX_PER_DEVICE_PER_HOUR`],
+//!   [`ACCOUNT_CREATION_MAX_PER_IP_PER_HOUR`],
+//!   [`ACCOUNT_CREATION_WINDOW_SECS`] (CTO-AUTH-01 bổ sung
+//!   24/12/2026: hai trục thiết bị/IP gác thử genesis, tiêu
+//!   thụ ở limiter tầng app đứng trước facade genesis; domain
+//!   không sở hữu cơ chế, không trục email/toàn cục).
 //!   Hằng `TICKET_*` không còn mồ côi: tiêu thụ bởi
 //!   [`crate::access_ticket::AccessTicketPolicy::cto`] +
 //!   `validate` của chính sách vé.
@@ -284,6 +290,25 @@ pub const OTP_MAX_CHALLENGES_PER_IP_PER_HOUR: u32 = 20;
 /// Độ dài cửa sổ trượt trần phát hành OTP: 3.600 giây nửa mở
 /// `(now - 3_600, now]` (CTO-AUTH-01).
 pub const OTP_ISSUE_WINDOW_SECS: i64 = SECS_PER_HOUR;
+/// Trần thử genesis (tạo tài khoản) cho một thiết bị trình
+/// diện trong cửa sổ trượt một giờ, ở tầng gọi đứng trước
+/// facade genesis (CTO-AUTH-01, CTO bổ sung 24/12/2026). Hằng
+/// riêng, không alias trần thiết bị OTP: trùng số hôm nay để
+/// luồng thật không bị genesis chặn chặt hơn cổng OTP thượng
+/// nguồn, nhưng là quyết định độc lập; chạm trần không phải
+/// lockout tài khoản. Không trục email: genesis nằm sau OTP,
+/// trục email đếm trước plan chỉ tạo khóa-nạn-nhân mới.
+pub const ACCOUNT_CREATION_MAX_PER_DEVICE_PER_HOUR: u32 = 5;
+/// Trần thử genesis từ một IP nguồn trong cửa sổ trượt một
+/// giờ, ở tầng gọi đứng trước facade genesis (CTO-AUTH-01,
+/// CTO bổ sung 24/12/2026). Hằng riêng, không alias trần IP
+/// OTP; chạm trần không phải lockout tài khoản.
+pub const ACCOUNT_CREATION_MAX_PER_IP_PER_HOUR: u32 = 20;
+/// Độ dài cửa sổ trượt trần thử genesis: 3.600 giây nửa mở
+/// `(now - 3_600, now]` (CTO-AUTH-01, CTO bổ sung
+/// 24/12/2026). Hằng riêng, không alias
+/// [`OTP_ISSUE_WINDOW_SECS`].
+pub const ACCOUNT_CREATION_WINDOW_SECS: i64 = SECS_PER_HOUR;
 /// TTL admission một lần kiểm mã OTP đang bay: 30 giây nửa mở
 /// (CTO-AUTH-01, CTO bổ sung 22/12/2026). Hết TTL chưa ghi kết
 /// cục tính đúng một lần sai fail-closed.
