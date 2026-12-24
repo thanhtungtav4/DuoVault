@@ -71,7 +71,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `542f2c6` đã push (trước commit đồng bộ docs này), AC 25/24/20/0;
+  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `2254616` đã push (trước commit đồng bộ docs này), AC 25/24/20/0;
   PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19 fixture merge `4c7c2a5`;
   [bằng chứng](../docs/verification/pg17-disposable-apply.md)); schema
   `0025–0032` đã push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy lại +
@@ -99,8 +99,22 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   generic/idempotent (`96e450d`), rate-limit phát hành OTP fake ba trục
   email/thiết bị/IP nối issuance, exact-retry bypass limiter, generic
   `otp.not_available` (`4f26a78`…`542f2c6`; chưa
-  mail/mã/HMAC/lookup/genesis, chạm trần không phải lockout), workspace
-  3.003 test. (3) Toàn bộ fake/in-memory một tiến trình/Mutex, mất khi
+    mail/mã/HMAC/lookup, chạm trần không phải lockout), retention sổ phiên
+  prune bản ghi hết hạn kèm register chống brick fail-closed
+  (`e3aaf46`…`1b162e8`; chỉ prune kèm register, tombstone chưa hết hạn vẫn
+  chiếm trần tới `expires_at`, đồng hồ lùi có thể hồi sinh bản ghi chưa
+  prune, chưa hết brick tuyệt đối, chưa policy TTL phiên thật), facade
+  genesis fake hai store prepare/commit chỉ `plan_account_creation` mint
+  phía app (`c2fad5c`, `bb06282`), sealed wrapper ledger-from-plan bind
+  account+operation (`088482e`), exact-retry genesis ack receipt bind
+  ceremony hai phía generic (`7fb4605`, `8896a7d`), bundle bind operation
+  genesis không ack transplant khác operation (`2254616`; nguyên tử chỉ ở
+  hai store, caller drop outcome là genesis nửa vời, không duy nhất toàn
+  cục email/thiết bị/operation, transplant cùng operation khác intent còn
+  residual, khẳng định ceremony/OTP/vault là kỷ luật call-site, BLOCK
+  expose HTTP genesis vẫn nguyên tới khi có xác thực thật + rate-limit
+  đứng trước facade), workspace
+  3.034 test. (3) Toàn bộ fake/in-memory một tiến trình/Mutex, mất khi
   restart: app chưa nối DB, `dev.sh` smoke không tự áp schema, chưa
   HTTP/DTO/credential/token/cookie thật,
   executor production chưa có, crypto chưa khóa, G0 chưa ký, không tick
