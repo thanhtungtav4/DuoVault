@@ -30,10 +30,13 @@
 //!
 //! - [`Invite`] và [`SpaceInviteSlot`] cố ý **không** `Clone`: một bản sao
 //!   trong bộ nhớ là một lời mời dùng được lần thứ hai. Không cache/clone
-//!   lời mời qua request; dựng lại từ CSDL (`Invite::rehydrate`,
-//!   [`SpaceInviteSlot::from_record`]) **trong cùng giao dịch** với thao tác
-//!   tiêu hao/thay thế, và ghi lại bằng so-sánh-và-đổi (CAS) trên phiên bản
-//!   bản ghi/`policy_version` để hai request đồng thời không cùng tiêu hao.
+//!   lời mời qua request. Kho dev hiện giữ trực tiếp aggregate
+//!   [`SpaceInviteSlot`]; wiring persistence thật trong tương lai phải
+//!   dựng lại từ CSDL **trong cùng giao dịch** với thao tác tiêu
+//!   hao/thay thế, ghi lại bằng so-sánh-và-đổi (CAS) trên phiên bản bản
+//!   ghi/`policy_version` để hai request đồng thời không cùng tiêu hao,
+//!   đồng thời reintroduce rehydrate validation + poison và quyết lại
+//!   visibility trong một phần riêng (xem residual dưới đây).
 //! - Mã/link bí mật của lời mời chỉ lưu bản băm ở tầng lưu trữ, đối chiếu
 //!   theo thời gian hằng định, và mọi endpoint thử mã mời đều có rate limit.
 //! - Lỗi trả ra ngoài phải generic hóa qua [`InviteError::public_code`]:
@@ -46,46 +49,50 @@
 //!
 //! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
 //!
-//! `Invite::rehydrate` (arity 1)
-//! đã thu xuống `pub(crate)`: không còn caller trực tiếp
-//! hợp lệ ngoài crate gọi đúng tên này. **Nhưng** đường
-//! dựng lại lời mời từ ngoài crate chưa đóng hẳn:
-//! [`SpaceInviteSlot::from_record`] vẫn `pub` — residual
-//! pub thứ 7 ngoài mẫu số inventory 49 hàm mang tên
-//! `rehydrate`/`from_storage` (43 đã thu `pub(crate)`,
-//! 6 còn `pub` trong mẫu số; wrapper này là +1 ngoài mẫu
-//! số). `from_record` gọi `Invite::rehydrate` đã thu hẹp
-//! bên trong và nhận `Option<InviteRecord>` với field
-//! `pub`, nên code ngoài crate vẫn dựng được slot/lời mời
-//! qua wrapper này (qua validation bất biến + binding
-//! space/chủ của ô), dù gọi thẳng `Invite::rehydrate` thì
-//! không. Caller prod thật: `take_invite_slot` trong
-//! `in_memory_dev_store` của crate app — app nằm ngoài
-//! crate domain và cần dựng lại slot từ record đã lưu,
-//! nên không thu `from_record` xuống `pub(crate)` được mà
-//! không phá caller đó; giữ `pub` là residual tường minh,
-//! không phải claim đã đóng mọi đường forge lời mời.
-//! Mỗi block `compile_fail` dưới đây gọi đúng
-//! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
-//! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
-//! hiện gọi được từ ngoài crate. Disclaimer trung thực:
-//! doctest từ crate ngoài không phân biệt hàm vắng
-//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng đều
-//! không gọi được từ ngoài nên xanh như nhau, không pin mức
-//! visibility nội bộ; tripwire không chặn rename/tên khác,
-//! arity khác, `From`/free function/trait method/impl,
-//! receiver khác hay wrapper ở nơi khác, và không chứng
-//! minh không còn đường forge nào khác. Mức thu hẹp dựa vào
-//! visibility + review + grep inventory, không dựa riêng
-//! doctest. Re-widen protocol: chỉ mở lại `pub` khi có
-//! caller hợp lệ ngoài crate do adapter wiring thật, ghi rõ
-//! caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
-//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate
-//! cùng mức và review lại; không mở vì tiện test/fixture.
+//! `Invite::rehydrate` (arity 1) và
+//! `SpaceInviteSlot::from_record` (arity 3) đều đã thu xuống
+//! `pub(crate)`: không còn caller hợp lệ ngoài crate domain gọi đúng
+//! hai tên này. `from_record` trước đây là residual `pub` thứ 7 ngoài
+//! mẫu số inventory 49 hàm mang tên `rehydrate`/`from_storage`; kho
+//! dev phía app nay giữ trực tiếp aggregate [`SpaceInviteSlot`] thay
+//! vì bản ghi lời mời nên caller ngoài crate đó không còn, và residual
+//! thứ 7 ngoài mẫu số đã đóng. Mẫu số không đổi: 43/49 hàm trong mẫu
+//! số đã thu `pub(crate)`, 6 hàm còn `pub` trong mẫu số giữ nguyên —
+//! không cộng vào mẫu số. Đây **không** phải claim đã đóng mọi đường
+//! forge lời mời: đường phát hành tươi vẫn `pub`
+//! ([`SpaceInviteSlot::new`], [`SpaceInviteSlot::issue_new`],
+//! [`Invite::issue`], [`SpaceInviteSlot::replace`]) và
+//! [`InviteRecord`] field `pub` cùng [`Invite::to_record`] vẫn `pub`,
+//! là residual least-privilege còn lại. Hệ quả phía kho dev: kho
+//! không còn exercise record round-trip/corrupt-record poison của lời
+//! mời; wiring persistence thật bắt buộc reintroduce rehydrate
+//! validation + poison và quyết lại visibility của cả hai hàm trong
+//! một phần riêng — **BLOCK** chỉ mở lại `pub` để nối DB.
+//! Mỗi block `compile_fail` dưới đây gọi đúng tên + arity đó từ crate
+//! ngoài bằng `todo!()`; nó chỉ đỏ (doctest fail) khi đúng
+//! tên/arity/receiver đó tái xuất hiện gọi được từ ngoài crate.
+//! Disclaimer trung thực (bao cả hai tripwire): doctest từ crate
+//! ngoài không phân biệt hàm vắng mặt/private/`pub(crate)`/`cfg(test)`
+//! — mọi dạng đều không gọi được từ ngoài nên xanh như nhau, không pin
+//! mức visibility nội bộ; tripwire không chặn rename/tên khác, arity
+//! khác, `From`/free function/trait method/impl, receiver khác hay
+//! wrapper ở nơi khác, và không chứng minh không còn đường forge nào
+//! khác. Mức thu hẹp dựa vào visibility + review + grep inventory,
+//! không dựa riêng doctest. Re-widen protocol (bao cả hai hàm): chỉ mở
+//! lại `pub` khi có caller hợp lệ ngoài crate do adapter wiring thật,
+//! ghi rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire
+//! tương ứng trong cùng thay đổi, giữ cặp record/aggregate cùng mức
+//! và review lại; không mở vì tiện test/fixture, và không mở chỉ để
+//! nối DB mà không quyết lại validation + poison ở trên.
 //!
 //! ```compile_fail
 //! use duovault_domain::invite::Invite;
 //! let _ = Invite::rehydrate(todo!());
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::invite::SpaceInviteSlot;
+//! let _ = SpaceInviteSlot::from_record(todo!(), todo!(), todo!());
 //! ```
 
 use std::fmt;
@@ -428,6 +435,7 @@ impl Invite {
     /// # Errors
     ///
     /// [`InviteError::InvalidRecord`] khi bất kỳ bất biến nào bị vi phạm.
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
     pub(crate) fn rehydrate(record: InviteRecord) -> Result<Self, InviteError> {
         let lifetime = i128::from(record.expires_at.get()) - i128::from(record.created_at.get());
         if lifetime <= 0 || lifetime > i128::from(INVITE_TTL_SECS) {
@@ -713,20 +721,26 @@ impl SpaceInviteSlot {
     /// Dựng lại ô từ bản ghi lưu trữ, kiểm bất biến của lời mời hiện tại
     /// (nếu có) và ràng buộc space/chủ của ô.
     ///
-    /// Residual `pub` thứ 7 ngoài mẫu số inventory 49 hàm mang tên
-    /// `rehydrate`/`from_storage`: hàm này gọi `Invite::rehydrate`
-    /// (`pub(crate)`) bên trong và nhận [`InviteRecord`] field `pub`.
-    /// Caller prod ngoài crate: `take_invite_slot` trong
-    /// `in_memory_dev_store` của crate app, cần dựng lại slot từ
-    /// record đã lưu nên không thu xuống `pub(crate)` được mà không
-    /// phá caller đó. Xem residual doc ở đầu module.
+    /// Đã thu xuống `pub(crate)` cùng `Invite::rehydrate`: residual
+    /// `pub` thứ 7 ngoài mẫu số inventory 49 hàm mang tên
+    /// `rehydrate`/`from_storage` đã đóng khi kho dev phía app chuyển
+    /// sang giữ trực tiếp aggregate này (mẫu số giữ nguyên 43/49, 6
+    /// hàm `pub` trong mẫu số không đổi). Hàm vẫn nhận
+    /// [`InviteRecord`] field `pub` và gọi `Invite::rehydrate` bên
+    /// trong; đường phát hành tươi `pub` + field/`to_record` `pub` là
+    /// residual least-privilege còn lại, không claim đóng mọi đường
+    /// forge. Wiring persistence thật phải reintroduce rehydrate
+    /// validation + poison và quyết lại visibility trong phần riêng —
+    /// **BLOCK** chỉ mở lại `pub` để nối DB. Xem residual doc ở đầu
+    /// module.
     ///
     /// # Errors
     ///
     /// [`InviteError::InvalidRecord`] nếu bản ghi vi phạm bất biến;
     /// [`InviteError::WrongSpace`]/[`InviteError::WrongOwner`] nếu lời mời
     /// không thuộc space/chủ của ô.
-    pub fn from_record(
+    #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
+    pub(crate) fn from_record(
         space_id: SpaceId,
         owner_id: AccountId,
         current: Option<InviteRecord>,

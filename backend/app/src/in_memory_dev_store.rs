@@ -102,12 +102,17 @@
 //!
 //! # Mô hình đồng thời và CAS
 //!
-//! Mỗi slot giữ một `generation` rào (fence) của kho, **tách khỏi bản
-//! ghi domain** (với sổ, tách cả khỏi `generation` nội bộ của
+//! Mỗi slot giữ một `generation` rào (fence) của kho, **tách khỏi dữ
+//! liệu domain** (với sổ, tách cả khỏi `generation` nội bộ của
 //! [`AccountOperationLedger`], vốn được giữ riêng làm hàng rào kỳ vọng
 //! khi dựng lại). Mọi thao tác chạy trọn trong một critical section của
-//! [`Mutex`]: lấy bản ghi ra (`take`) → dựng lại aggregate domain
-//! (`rehydrate`/`from_record`) → gọi domain → ghi lại `to_record`. API
+//! [`Mutex`], nhưng hai slot giữ dữ liệu khác nhau: sổ vẫn record-based
+//! (lấy bản ghi ra (`take`) → dựng lại aggregate bằng `rehydrate` → gọi
+//! domain → ghi lại `to_record`), còn ô lời mời giữ trực tiếp aggregate
+//! [`SpaceInviteSlot`] (take aggregate ra → đối chiếu `space_id`/
+//! `owner_id` của aggregate với khóa ô + `owner_id` giữ tách trong slot
+//! → gọi domain → đặt aggregate trở lại vô điều kiện, kể cả khi domain
+//! lỗi, trước khi xét kết quả). API
 //! đồng bộ, không nhận closure của tầng gọi và không `await` khi đang
 //! giữ khóa, nên không có mã lạ chạy dưới khóa.
 //!
@@ -126,8 +131,8 @@
 //! `ScopeMismatch` trước mutex, rồi khóa → phiên chủ → tồn tại → trần
 //! chủ → trần toàn cục. Thao tác sổ: khóa → slot sổ `NotFound` →
 //! phiên → fence/CAS/dựng lại/domain. Thao tác lời mời còn lại: khóa
-//! → phiên presenter → ô `NotFound` → CAS → dựng lại/domain. Phiên
-//! chết vì vậy thắng `CasConflict`/poison/domain và không tự poison
+//! → phiên presenter → ô `NotFound` → CAS → take/đối chiếu binding
+//! aggregate/domain. Phiên chết vì vậy thắng `CasConflict`/poison/domain và không tự poison
 //! slot; chỉ presenter có phiên sống mới chạm được các lỗi đó.
 //!
 //! Fence kế tiếp được tính bằng `checked_add` **trước** khi gọi domain:
@@ -142,16 +147,24 @@
 //!
 //! # Poison fail-closed
 //!
-//! Bản ghi lưu trong slot không dựng lại được (rehydrate lỗi) hoặc
-//! aggregate sau thao tác vi phạm bất biến fence/`generation` kỳ vọng
-//! thì slot bị **poison vĩnh viễn**: thao tác sau trên slot đó (sau
-//! kiểm phiên presenter, trừ register/revoke phiên) trả
-//! [`StoreError::Poisoned`], không tự hồi phục, không ghi đè. [`Mutex`]
-//! bị poison (một thread panic khi giữ khóa) thì toàn kho trả
-//! [`StoreError::Poisoned`]. Slot khác không bị ảnh hưởng bởi poison
-//! của một slot vì bản ghi của chúng được dựng lại kiểm tra độc lập ở
-//! mỗi lần dùng. Riêng sổ phiên nằm ngoài trạng thái poison của bản
-//! ghi sổ: slot sổ đã poison vẫn register/revoke/kiểm phiên được, và
+//! Bản ghi sổ không dựng lại được (rehydrate lỗi), aggregate sau thao
+//! tác vi phạm bất biến fence/`generation` kỳ vọng, ô lời mời ở
+//! `Active(None)` ngoài critical section (vi phạm bất biến take/put-
+//! back), hoặc aggregate lời mời lệch `space_id`/`owner_id` so với
+//! khóa ô/`owner_id` giữ tách thì slot bị **poison vĩnh viễn**: thao
+//! tác sau trên slot đó (sau kiểm phiên presenter, trừ
+//! register/revoke phiên) trả [`StoreError::Poisoned`], không tự hồi
+//! phục, không ghi đè. [`Mutex`] bị poison (một thread panic khi giữ
+//! khóa) thì toàn kho trả [`StoreError::Poisoned`]. Slot khác không bị
+//! ảnh hưởng bởi poison của một slot vì sổ của chúng được dựng lại
+//! kiểm tra độc lập, còn aggregate lời mời của chúng được đối chiếu
+//! binding độc lập ở mỗi lần take. Residual: kho dev không còn
+//! exercise record round-trip/corrupt-record poison của lời mời;
+//! wiring persistence thật bắt buộc reintroduce rehydrate validation +
+//! poison và quyết lại visibility của
+//! `SpaceInviteSlot::from_record` trong một phần riêng — **BLOCK** chỉ
+//! mở lại `pub` cho hàm đó để nối DB. Riêng sổ phiên nằm ngoài trạng
+//! thái poison của bản ghi sổ: slot sổ đã poison vẫn register/revoke/kiểm phiên được, và
 //! thao tác lời mời của presenter đó vẫn chạy (chỉ thao tác sổ của
 //! chính slot poison mới `Poisoned`, sau khi phiên đã qua kiểm).
 //!
@@ -189,8 +202,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use duovault_domain::ids::{AccountId, DeviceId, InviteId, JoinAttemptId, SpaceId};
 use duovault_domain::invite::{
-    ConsumeOutcome, InviteDeadlineMode, InviteError, InviteRecord, JoinEligibility,
-    SpaceInviteSlot, SpaceJoinContext, UnixSeconds,
+    ConsumeOutcome, InviteDeadlineMode, InviteError, JoinEligibility, SpaceInviteSlot,
+    SpaceJoinContext, UnixSeconds,
 };
 use duovault_domain::operation_ledger::{
     AccountCreationOperationKind, AccountCreationRecordedOutcome, AccountOperationLedger,
@@ -377,11 +390,13 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-/// Trạng thái bản ghi trong một slot, dùng chung cho cả hai slot.
-/// Ý nghĩa `Active(None)` khác nhau theo slot: với sổ chỉ là trạng thái
-/// thoáng qua khi bản ghi đã `take` ra trong critical section (quan sát
-/// thấy ở đầu thao tác là vi phạm bất biến, poison slot); với ô lời mời
-/// còn là ô rỗng hợp lệ chưa phát hành.
+/// Trạng thái giá trị trong một slot, dùng chung cho cả hai slot: sổ
+/// giữ bản ghi (record-based), ô lời mời giữ trực tiếp aggregate
+/// [`SpaceInviteSlot`]. `Active(None)` ở cả hai slot chỉ là trạng thái
+/// thoáng qua khi giá trị đã `take` ra trong critical section; quan
+/// sát thấy ở đầu thao tác là vi phạm bất biến, poison slot (ô lời mời
+/// rỗng hợp lệ là aggregate [`SpaceInviteSlot::new`] chưa có lời mời
+/// hiện tại, không phải `Active(None)`).
 enum SlotState<T> {
     Active(Option<T>),
     Poisoned,
@@ -405,11 +420,11 @@ impl<T> SlotState<T> {
         }
     }
 
-    /// Lấy bản ghi ra trong critical section; slot đã poison là lỗi.
-    fn take_record(&mut self) -> Result<Option<T>, StoreError> {
+    /// Lấy giá trị ra trong critical section; slot đã poison là lỗi.
+    fn take_value(&mut self) -> Result<Option<T>, StoreError> {
         match self {
             Self::Poisoned => Err(StoreError::Poisoned),
-            Self::Active(record) => Ok(record.take()),
+            Self::Active(value) => Ok(value.take()),
         }
     }
 }
@@ -427,12 +442,13 @@ struct LedgerSlot {
     state: LedgerSlotState,
 }
 
-type InviteSlotState = SlotState<InviteRecord>;
+type InviteSlotState = SlotState<SpaceInviteSlot>;
 
 struct InviteSlot {
-    /// Fence CAS của kho, tách khỏi bản ghi lời mời.
+    /// Fence CAS của kho, tách khỏi aggregate lời mời.
     fence: u64,
-    /// Chủ space kỳ vọng, giữ tách khỏi bản ghi để dựng lại đối chiếu.
+    /// Chủ space kỳ vọng, giữ tách khỏi aggregate để đối chiếu binding
+    /// mỗi lần take (aggregate tự khai không làm hàng rào của chính nó).
     owner_id: AccountId,
     state: InviteSlotState,
 }
@@ -947,14 +963,14 @@ impl InMemoryDevStore {
             InviteSlot {
                 fence: 0,
                 owner_id,
-                state: InviteSlotState::Active(None),
+                state: InviteSlotState::Active(Some(SpaceInviteSlot::new(space_id, owner_id))),
             },
         );
         Ok(0)
     }
 
     /// Đọc fence hiện tại của ô lời mời của `space_id` cho presenter
-    /// có phiên sống theo `now`. Không dựng lại bản ghi, không kiểm
+    /// có phiên sống theo `now`. Không take aggregate, không kiểm
     /// chủ: oracle tồn tại/fence thu hẹp xuống presenter có phiên
     /// sống nhưng chưa hết (mọi tài khoản có phiên sống vẫn đọc được;
     /// residual doc module/[`crate::auth_scope`], endpoint ánh xạ
@@ -1018,7 +1034,7 @@ impl InMemoryDevStore {
             context,
             now,
         );
-        restore_invite_slot(slot, &invite_slot);
+        restore_invite_slot(slot, invite_slot);
         match result {
             Ok(superseded) => {
                 slot.fence = next_fence;
@@ -1030,7 +1046,7 @@ impl InMemoryDevStore {
 
     /// Tiêu hao lời mời hiện tại bằng CAS trên fence, người nhận là tài
     /// khoản `scope`, nguyên tử trong cùng critical section với việc
-    /// dựng lại/ghi lại bản ghi (ủy quyền
+    /// take/đặt lại aggregate (ủy quyền
     /// [`SpaceInviteSlot::consume_current`]). Fence chỉ tăng khi
     /// `Consumed` thật; `Retry` và lỗi (kể cả `JoinLimitReached`,
     /// không tiêu hao lời mời) giữ nguyên fence. Chỉ phiên **người
@@ -1066,7 +1082,7 @@ impl InMemoryDevStore {
         let mut invite_slot = take_invite_slot(slot, space_id)?;
         let result =
             invite_slot.consume_current(scope.account_id(), attempt, eligibility, context, now);
-        restore_invite_slot(slot, &invite_slot);
+        restore_invite_slot(slot, invite_slot);
         match result {
             Ok(outcome @ ConsumeOutcome::Consumed) => {
                 slot.fence = next_fence;
@@ -1129,7 +1145,7 @@ fn take_ledger(
     slot: &mut LedgerSlot,
     account_id: AccountId,
 ) -> Result<AccountOperationLedger, StoreError> {
-    let record = slot.state.take_record()?;
+    let record = slot.state.take_value()?;
     let Some(record) = record else {
         // Active(None) ngoài critical section là vi phạm bất biến.
         slot.state = LedgerSlotState::Poisoned;
@@ -1194,25 +1210,30 @@ fn cas_next_fence<T>(
     }
 }
 
-/// Lấy bản ghi lời mời ra khỏi slot và dựng lại ô đối chiếu space/chủ
-/// giữ tách trong slot. Hỏng thì poison slot vĩnh viễn.
+/// Lấy aggregate lời mời ra khỏi slot và đối chiếu binding của nó với
+/// khóa `space_id` + `owner_id` giữ tách trong slot. `Active(None)`
+/// ngoài critical section hoặc binding lệch đều là vi phạm bất biến:
+/// poison slot vĩnh viễn, không gọi domain.
 fn take_invite_slot(
     slot: &mut InviteSlot,
     space_id: SpaceId,
 ) -> Result<SpaceInviteSlot, StoreError> {
-    let record = slot.state.take_record()?;
-    match SpaceInviteSlot::from_record(space_id, slot.owner_id, record) {
-        Ok(invite_slot) => Ok(invite_slot),
-        Err(_) => {
-            slot.state = InviteSlotState::Poisoned;
-            Err(StoreError::Poisoned)
-        }
+    let Some(invite_slot) = slot.state.take_value()? else {
+        // Active(None) ngoài critical section là vi phạm bất biến.
+        slot.state = InviteSlotState::Poisoned;
+        return Err(StoreError::Poisoned);
+    };
+    if invite_slot.space_id() != space_id || invite_slot.owner_id() != slot.owner_id {
+        slot.state = InviteSlotState::Poisoned;
+        return Err(StoreError::Poisoned);
     }
+    Ok(invite_slot)
 }
 
-/// Ghi lại bản ghi lời mời hiện tại (nếu có) sau thao tác.
-fn restore_invite_slot(slot: &mut InviteSlot, invite_slot: &SpaceInviteSlot) {
-    slot.state = InviteSlotState::Active(invite_slot.current().map(|invite| invite.to_record()));
+/// Đặt aggregate lời mời trở lại slot vô điều kiện sau thao tác domain
+/// (kể cả khi domain lỗi), trước khi caller xét kết quả/fence.
+fn restore_invite_slot(slot: &mut InviteSlot, invite_slot: SpaceInviteSlot) {
+    slot.state = InviteSlotState::Active(Some(invite_slot));
 }
 
 #[cfg(test)]
@@ -1229,15 +1250,18 @@ impl InMemoryDevStore {
         }
     }
 
-    /// Chỉ cho test: làm hỏng hạn lời mời trong bản ghi để dựng lại
-    /// thất bại.
-    fn corrupt_invite_record_for_test(&self, space_id: SpaceId) {
+    /// Chỉ cho test: thay aggregate lời mời bằng aggregate sai cả
+    /// space lẫn chủ để lần take kế tiếp lệch binding và poison ô.
+    fn tamper_invite_slot_binding_for_test(&self, space_id: SpaceId) {
         let mut inner = self.inner.lock().unwrap();
         let slot = inner.invites.get_mut(&space_id).unwrap();
-        if let InviteSlotState::Active(Some(record)) = &mut slot.state {
-            record.expires_at = record.created_at;
+        if matches!(slot.state, InviteSlotState::Active(Some(_))) {
+            slot.state = InviteSlotState::Active(Some(SpaceInviteSlot::new(
+                SpaceId::new(),
+                AccountId::new(),
+            )));
         } else {
-            panic!("expected active invite record");
+            panic!("expected active invite aggregate");
         }
     }
 
@@ -2293,10 +2317,11 @@ mod tests {
             1
         );
 
-        // Làm hỏng bản ghi lời mời: tiêu hao poison ô vĩnh viễn.
+        // Tamper aggregate lời mời sai space/chủ: tiêu hao poison ô
+        // vĩnh viễn, slot khác không bị ảnh hưởng.
         let recipient = AccountId::new();
         ensure_presenter(&store, recipient);
-        store.corrupt_invite_record_for_test(space_id);
+        store.tamper_invite_slot_binding_for_test(space_id);
         let poisoned = store.consume_invite(
             &scope(recipient),
             space_id,
@@ -2312,6 +2337,18 @@ mod tests {
                 .invite_slot_generation(&scope(owner_id), space_id, T0)
                 .unwrap_err(),
             StoreError::Poisoned
+        );
+        // Ô lời mời khác của cùng chủ không bị ảnh hưởng.
+        let other_space_id = SpaceId::new();
+        assert_eq!(
+            insert_invite_slot_as_owner(&store, other_space_id, owner_id).unwrap(),
+            0
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(owner_id), other_space_id, T0)
+                .unwrap(),
+            0
         );
 
         // Debug của kho và lỗi không lộ định danh.
@@ -2394,7 +2431,8 @@ mod tests {
         let owner_id = AccountId::new();
         let invite_fence = issued_invite(&store, space_id, owner_id);
 
-        // Poison cả hai slot qua bản ghi hỏng + lần dùng kế tiếp.
+        // Poison cả hai slot (bản ghi sổ hỏng, aggregate lời mời sai
+        // binding) + lần dùng kế tiếp.
         store.corrupt_ledger_record_for_test(account_id);
         assert_eq!(
             store
@@ -2409,7 +2447,7 @@ mod tests {
         );
         let recipient = AccountId::new();
         ensure_presenter(&store, recipient);
-        store.corrupt_invite_record_for_test(space_id);
+        store.tamper_invite_slot_binding_for_test(space_id);
         assert_eq!(
             store
                 .consume_invite(
@@ -3169,7 +3207,7 @@ mod tests {
             invite_fence
         );
 
-        store.corrupt_invite_record_for_test(space_id);
+        store.tamper_invite_slot_binding_for_test(space_id);
         assert_eq!(
             store
                 .issue_invite(
@@ -3769,7 +3807,7 @@ mod tests {
             "đã poison thì Poisoned trước CasConflict"
         );
 
-        store.corrupt_invite_record_for_test(space_id);
+        store.tamper_invite_slot_binding_for_test(space_id);
         assert_eq!(
             store
                 .issue_invite(
@@ -4347,7 +4385,7 @@ mod tests {
         let poisoned_space = SpaceId::new();
         let fence = issued_invite(&store, poisoned_space, account_b);
         ensure_presenter(&store, account_a);
-        store.corrupt_invite_record_for_test(poisoned_space);
+        store.tamper_invite_slot_binding_for_test(poisoned_space);
         assert_eq!(
             store
                 .consume_invite(
@@ -4398,7 +4436,7 @@ mod tests {
         let space_id = SpaceId::new();
         let fence = issued_invite(&store, space_id, account_a);
         ensure_presenter(&store, account_b);
-        store.corrupt_invite_record_for_test(space_id);
+        store.tamper_invite_slot_binding_for_test(space_id);
         assert_eq!(
             store
                 .consume_invite(
@@ -4816,7 +4854,7 @@ mod tests {
         let invite_fence = issued_invite(&store, space_id, owner_id);
         let recipient = AccountId::new();
         ensure_presenter(&store, recipient);
-        store.corrupt_invite_record_for_test(space_id);
+        store.tamper_invite_slot_binding_for_test(space_id);
         assert_eq!(
             store
                 .consume_invite(
@@ -6259,7 +6297,7 @@ mod tests {
 
         // Phiên chết thắng Poisoned của ô đã poison (insert/generation/
         // issue/consume), presenter sống mới thấy Poisoned.
-        store.corrupt_invite_record_for_test(space_id);
+        store.tamper_invite_slot_binding_for_test(space_id);
         assert_eq!(
             store
                 .insert_invite_slot(&dead_owner, ownership(space_id, owner_id), now)
@@ -6285,7 +6323,7 @@ mod tests {
                 )
                 .unwrap_err(),
             StoreError::ScopeSessionMismatch,
-            "phiên chết không chạm bản ghi hỏng nên chưa poison ô"
+            "phiên chết không chạm aggregate sai binding nên chưa poison ô"
         );
         assert_eq!(
             store

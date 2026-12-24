@@ -402,10 +402,10 @@
 //!   promote được qua đường đó (least-privilege/API
 //!   discipline, không phải ranh giới chống code độc;
 //!   `rehydrate`/`from_storage` còn 6 hàm pub theo tên
-//!   trong mẫu số inventory 49, cộng +1 wrapper pub
-//!   `SpaceInviteSlot::from_record` ngoài mẫu số (residual
-//!   thứ 7, caller `take_invite_slot` trong
-//!   `in_memory_dev_store` app; danh sách/lý do/re-widen
+//!   trong mẫu số inventory 49 (43/49 giữ nguyên); residual
+//!   thứ 7 ngoài mẫu số `SpaceInviteSlot::from_record` đã
+//!   thu `pub(crate)` (kho dev giữ trực tiếp aggregate,
+//!   không còn caller ngoài crate; danh sách/lý do/re-widen
 //!   protocol ở residual doc lib
 //!   domain/app), assertion constructor vẫn pub;
 //!   `complete_promotion` private chỉ composite gọi,

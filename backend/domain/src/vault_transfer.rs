@@ -308,16 +308,19 @@
 //! `in_memory_dev_store` app), `VaultTransfer::rehydrate`
 //! (caller endpoint app) và
 //! `VaultTransferRecord::from_storage` (ngoại lệ
-//! grandfather dưới đây). Ngoài mẫu số 49 còn +1 wrapper
-//! pub `SpaceInviteSlot::from_record` — residual pub thứ
-//! 7: nó gọi `Invite::rehydrate` đã thu `pub(crate)` bên
-//! trong, nhận `Option<InviteRecord>` field pub, caller
-//! prod `take_invite_slot` trong `in_memory_dev_store`
-//! app (crate ngoài domain cần dựng lại slot từ record
-//! đã lưu, không thu `pub(crate)` được mà không phá
-//! caller đó); code ngoài crate vẫn dựng được slot/lời
-//! mời qua wrapper này qua validation + binding
-//! space/chủ, nên không claim đóng mọi đường forge.
+//! grandfather dưới đây). Ngoài mẫu số 49, residual thứ 7 đã đóng:
+//! `SpaceInviteSlot::from_record` đã thu `pub(crate)` cùng
+//! `Invite::rehydrate` khi kho dev app chuyển sang giữ trực tiếp
+//! aggregate `SpaceInviteSlot` thay bản ghi lời mời (không còn caller
+//! ngoài crate; mẫu số giữ nguyên 43/49, 6 hàm pub trong mẫu số không
+//! đổi, không cộng vào mẫu số). Không claim đóng mọi đường forge: đường phát
+//! hành tươi pub (`SpaceInviteSlot::new`/`issue_new`, `Invite::issue`,
+//! `SpaceInviteSlot::replace`) + `InviteRecord` field
+//! pub/`Invite::to_record` là residual least-privilege còn lại; kho dev
+//! không còn exercise record round-trip/corrupt-record poison của lời
+//! mời, wiring persistence thật bắt buộc reintroduce rehydrate
+//! validation + poison và quyết lại visibility trong phần riêng — BLOCK
+//! chỉ mở lại pub để nối DB.
 //! Assertion constructor vẫn pub, kiểu token vẫn pub
 //! nameable chỉ không construct/obtain ngoài domain.
 //! Re-widen protocol: chỉ mở lại `pub` khi adapter wiring
@@ -337,8 +340,9 @@
 //! `pub(crate)` kèm tripwire `compile_fail` + disclaimer
 //! blindness ở doc module admission của crate relay
 //! (không đổi 43/49, không cộng mẫu số; 6 hàm pub trong
-//! mẫu số + residual thứ 7 `SpaceInviteSlot::from_record`
-//! giữ nguyên; residual relay còn lại ghi ở doc module
+//! mẫu số giữ nguyên, residual thứ 7 ngoài mẫu số
+//! `SpaceInviteSlot::from_record` đã đóng; residual relay
+//! còn lại ghi ở doc module
 //! đó, không claim đóng mọi đường forge);
 //! `complete_promotion` private chỉ composite gọi, actor
 //! `None` của singles effectuate/complete chỉ còn ở
@@ -3940,9 +3944,10 @@ impl VaultTransfer {
     /// `VaultTransfer::rehydrate`/
     /// `VaultTransferRecord::from_storage` vẫn `pub` (caller
     /// app/fixture grandfather, 2 trong 6 hàm pub theo tên
-    /// thuộc mẫu số inventory 49; ngoài mẫu số còn +1
-    /// wrapper pub `SpaceInviteSlot::from_record`, residual
-    /// thứ 7 — xem residual doc module) và
+    /// thuộc mẫu số inventory 49; residual thứ 7 ngoài mẫu
+    /// số `SpaceInviteSlot::from_record` đã thu `pub(crate)`
+    /// (kho dev giữ trực tiếp aggregate, mẫu số giữ nguyên
+    /// 43/49 — xem residual doc module) và
     /// constructor khẳng định `from_server_verification` vẫn
     /// `pub`. Fake/
     /// in-memory ở tầng app; composite G1 thật (transaction
