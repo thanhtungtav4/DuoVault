@@ -737,7 +737,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   trục email/tài khoản (tránh khóa-nạn-nhân/oracle liệt kê), không đếm
   OTP/khóa khôi phục, chạm trần không phải lockout; qualifier kề claim: seam
   closure fake không chứng minh caller không verify eager/mint assertion sẵn
-  rồi capture, khóa digest không đối chiếu `device_id` trong assertion (khóa
+  rồi capture (một admission = một lần kiểm credential là kỷ luật wiring:
+  quota đếm lần gọi closure, không đếm số lần kiểm bên trong closure), khóa digest không đối chiếu `device_id` trong assertion (khóa
   lệch tự chọn trục quota/đốt quota thiết bị nạn nhân), gọi thẳng
   `register_login_session` trong crate bypass admission và register
   hậu-xác-thực không tự gác, chưa router/HTTP/credential thật/HMAC/suy
