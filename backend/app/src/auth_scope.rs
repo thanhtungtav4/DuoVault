@@ -44,8 +44,10 @@
 //!
 //! - Xác thực thật (passkey/token) + review mọi call-site mint scope,
 //!   khẳng định sở hữu và call-site register phiên (login cấp phiên;
-//!   hiện register là kỷ luật call-site phía server, chưa có login/
-//!   logout endpoint, chưa nối revoke-all vào đóng tài khoản/đổi
+//!   hiện đã có facade login fake qua bundle
+//!   ([`crate::login_session_endpoint`]) nhưng mint khẳng định
+//!   vẫn là kỷ luật call-site phía server, chưa auth/login thật,
+//!   chưa logout endpoint, chưa nối revoke-all vào đóng tài khoản/đổi
 //!   email, chưa persistence/retention phiên); đối chiếu
 //!   `session_id`/`device_id` trong cùng transaction thật (fake đã
 //!   có ở sáu thao tác sổ thiết bị + mười thao tác chuyển két + bảy

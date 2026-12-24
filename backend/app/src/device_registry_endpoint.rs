@@ -200,9 +200,9 @@
 //!   chiếu sổ phiên fake trong store (bind
 //!   account+device, `issued_at`/`expires_at` theo bản ghi, thu
 //!   hồi từng phiên/theo thiết bị/tất cả ở tầng store). Residual:
-//!   chưa xác thực thật và chưa có call-site register thật
-//!   (login cấp phiên; register là `pub(crate)` trên store, mint
-//!   scope + register vẫn là kỷ luật call-site phía server, cấm
+//!   chưa xác thực thật (đã có facade login fake qua bundle cấp
+//!   phiên + mint scope, register giữ `pub(crate)` trên store,
+//!   mint khẳng định vẫn là kỷ luật call-site phía server, cấm
 //!   diễn đạt "thiết bị đã xác thực"), kho dev đã kiểm session ở
 //!   bảy thao tác trên cùng một sổ phiên duy nhất dùng chung với
 //!   sổ ở đây (thu hồi một phía chết cả hai), chưa logout

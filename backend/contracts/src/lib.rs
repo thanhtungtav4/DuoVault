@@ -44,9 +44,10 @@ pub const MAX_ERROR_BODY_BYTES: usize = 4096;
 /// [`HealthResponse::from_json_bytes`].
 pub const MAX_HEALTH_BODY_BYTES: usize = 4096;
 
-// --- Mã lỗi domain (đúng các `public_code` hiện có của backend/domain) ---
+// --- Mã lỗi domain + app (đúng các `public_code` hiện có của backend/domain và facade app) ---
 
 pub const ACCESS_TICKET_NOT_AVAILABLE: &str = "access_ticket.not_available";
+pub const AUTH_NOT_AVAILABLE: &str = "auth.not_available";
 pub const ACCOUNT_AUDIT_LOG_NOT_AVAILABLE: &str = "account.audit_log_not_available";
 pub const ACCOUNT_CLOSURE_NOT_AVAILABLE: &str = "account.closure_not_available";
 pub const ACCOUNT_CREATION_NOT_AVAILABLE: &str = "account.creation_not_available";
@@ -146,9 +147,10 @@ const fn spec(code: &'static str, message: &'static str, http_status: u16) -> Pu
 }
 
 /// Registry đóng mọi mã lỗi công khai server được phép phát hành:
-/// 32 mã domain hiện có + 4 mã transport. Mã ngoài bảng này không dựng được
+/// 32 mã domain + 1 mã app (facade login) hiện có + 4 mã transport. Mã ngoài bảng này không dựng được
 /// [`ApiError`] phía server.
-pub const PUBLIC_ERROR_REGISTRY: [PublicErrorSpec; 36] = [
+pub const PUBLIC_ERROR_REGISTRY: [PublicErrorSpec; 37] = [
+    spec(AUTH_NOT_AVAILABLE, "Auth is not available.", 404),
     spec(
         ACCESS_TICKET_NOT_AVAILABLE,
         "The access ticket is not available.",
@@ -977,9 +979,11 @@ mod tests {
     }
 
     #[test]
-    fn registry_is_exactly_32_domain_plus_4_transport_codes() {
+    fn registry_is_exactly_32_domain_plus_1_app_plus_4_transport_codes() {
         let expected: BTreeSet<&str> = [
-            // 32 mã domain hiện có (grep public_code backend/domain/src).
+            // 1 mã app (facade login) + 32 mã domain hiện có
+            // (grep public_code backend/domain/src).
+            "auth.not_available",
             "access_ticket.not_available",
             "account.audit_log_not_available",
             "account.closure_not_available",
@@ -1020,11 +1024,11 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        assert_eq!(expected.len(), 36);
-        assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 36);
+        assert_eq!(expected.len(), 37);
+        assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 37);
 
         let actual: BTreeSet<&str> = PUBLIC_ERROR_REGISTRY.iter().map(|e| e.code()).collect();
-        // BTreeSet khử trùng: bằng nhau + đủ 36 phần tử nghĩa là không trùng.
+        // BTreeSet khử trùng: bằng nhau + đủ 37 phần tử nghĩa là không trùng.
         assert_eq!(actual, expected);
 
         for entry in PUBLIC_ERROR_REGISTRY {
@@ -1474,7 +1478,8 @@ mod tests {
     fn qa_registry_constants_registered_and_all_wire_golden_roundtrip() {
         // Mọi hằng số công khai phải là mã trong registry (không hằng số mồ côi,
         // không mục registry thiếu hằng số) và serialize đúng wire golden.
-        let constants: [&str; 36] = [
+        let constants: [&str; 37] = [
+            AUTH_NOT_AVAILABLE,
             ACCESS_TICKET_NOT_AVAILABLE,
             ACCOUNT_AUDIT_LOG_NOT_AVAILABLE,
             ACCOUNT_CLOSURE_NOT_AVAILABLE,
@@ -1514,11 +1519,11 @@ mod tests {
         ];
         let constant_set: BTreeSet<&str> = constants.into_iter().collect();
         let registry_set: BTreeSet<&str> = PUBLIC_ERROR_REGISTRY.iter().map(|e| e.code()).collect();
-        assert_eq!(constant_set.len(), 36);
+        assert_eq!(constant_set.len(), 37);
         assert_eq!(constant_set, registry_set);
         // Message registry phân biệt từng mã, ASCII in được, kết thúc bằng dấu chấm.
         let messages: BTreeSet<&str> = PUBLIC_ERROR_REGISTRY.iter().map(|e| e.message()).collect();
-        assert_eq!(messages.len(), 36);
+        assert_eq!(messages.len(), 37);
 
         for entry in PUBLIC_ERROR_REGISTRY {
             assert!(entry.message().is_ascii() && entry.message().ends_with('.'));

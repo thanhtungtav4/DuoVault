@@ -3,10 +3,10 @@
 //! app (lớp sẽ ánh xạ lỗi ra API trong tương lai).
 //!
 //! Bảng dưới đây tường minh từng kiểu lỗi có `public_code`
-//! (35 kiểu thuộc 29 module; riêng `lease` có 6 kiểu) kèm mã kỳ vọng
+//! (36 kiểu thuộc 30 module; riêng `lease` có 6 kiểu) kèm mã kỳ vọng
 //! viết tay, không suy từ registry: đổi mã, contracts thiếu mã, hay
 //! registry thừa mã đều làm test đỏ. Tập mã của bảng phải bằng đúng
-//! registry trừ 4 mã transport (32 mã phân biệt). Ngoài bảng viết
+//! registry trừ 4 mã transport (33 mã phân biệt). Ngoài bảng viết
 //! tay, test drift tự động quét literal mã trong code production của
 //! `domain`/`app`/`proxy`/`relay`/`token-broker`/`runtime` và assert
 //! hai chiều tập quét bằng registry trừ 4 mã transport, để kiểu lỗi
@@ -14,6 +14,11 @@
 //! parser quét ghi ở mục drift bên dưới).
 //!
 //! Checklist kiểu `public_code` mới nhất:
+//! - `login_session_endpoint::LoginSessionEndpointError` →
+//!   `auth.not_available` (mã app mới, 404, không retryable,
+//!   không `Retry-After`): facade login fake không phân biệt
+//!   cửa sổ khẳng định/chưa genesis/máy `Revoked`/trùng phiên/
+//!   đầy trần/poison ra ngoài.
 //! - `account_lock::AccountLockError` →
 //!   `account_lock.not_available` và
 //!   `otp_passkey_defence::OtpDefenceError` → `otp.not_available`
@@ -58,6 +63,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use duovault_app::caller_guard::{CallerGuardError, CoOnlineExitApplyError};
+use duovault_app::login_session_endpoint::LoginSessionEndpointError;
 use duovault_contracts::{
     ApiError, ApiErrorBody, ErrorTransport, HealthResponse, PUBLIC_ERROR_REGISTRY, REQUEST_INVALID,
     REQUEST_TOO_LARGE, REQUEST_UNSUPPORTED_VERSION, RetryAfterSeconds, SERVICE_UNAVAILABLE,
@@ -100,6 +106,11 @@ use duovault_domain::vault_transfer::VaultTransferError;
 /// (`caller_guard`) dùng chung mã vé truy cập, không có mã riêng.
 fn public_code_table() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
+        (
+            "login_session_endpoint::LoginSessionEndpointError",
+            LoginSessionEndpointError.public_code(),
+            "auth.not_available",
+        ),
         (
             "access_ticket::AccessTicketError",
             AccessTicketError::InvalidPolicy.public_code(),
@@ -334,8 +345,8 @@ fn public_code_table() -> Vec<(&'static str, &'static str, &'static str)> {
 #[test]
 fn public_codes_match_registry_minus_transport() {
     let table = public_code_table();
-    // 35 kiểu lỗi + dòng phụ cho biến thể đa mã/dễ rò mã.
-    assert_eq!(table.len(), 43);
+    // 36 kiểu lỗi + dòng phụ cho biến thể đa mã/dễ rò mã.
+    assert_eq!(table.len(), 44);
     for (label, actual, expected) in &table {
         assert_eq!(actual, expected, "{label}");
     }
@@ -343,8 +354,8 @@ fn public_codes_match_registry_minus_transport() {
     let table_codes: BTreeSet<&str> = table.iter().map(|(_, _, expected)| *expected).collect();
     assert_eq!(
         table_codes.len(),
-        32,
-        "đúng 32 mã phân biệt ngoài transport"
+        33,
+        "đúng 33 mã phân biệt ngoài transport"
     );
 
     let transport_codes: BTreeSet<&str> = [
@@ -362,8 +373,8 @@ fn public_codes_match_registry_minus_transport() {
         .iter()
         .map(|spec| spec.code())
         .collect();
-    assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 36);
-    assert_eq!(registry_codes.len(), 36, "registry không trùng mã");
+    assert_eq!(PUBLIC_ERROR_REGISTRY.len(), 37);
+    assert_eq!(registry_codes.len(), 37, "registry không trùng mã");
     let registry_non_transport_codes: BTreeSet<&str> = registry_codes
         .difference(&transport_codes)
         .copied()
@@ -4869,7 +4880,7 @@ fn production_public_code_literals_match_registry_minus_transport() {
         .filter(|code| !transport_codes.contains(code))
         .map(str::to_owned)
         .collect();
-    assert_eq!(registry_non_transport.len(), 32);
+    assert_eq!(registry_non_transport.len(), 33);
 
     // Assert hai chiều tường minh để lỗi chỉ đúng phía drift.
     let unregistered: Vec<&String> = scanned.difference(&registry_non_transport).collect();
@@ -4883,7 +4894,7 @@ fn production_public_code_literals_match_registry_minus_transport() {
         "mã registry không còn literal production nào (mã mồ côi/đổi tên một phía?): {orphaned:?}"
     );
     assert_eq!(scanned, registry_non_transport);
-    assert_eq!(scanned.len(), 32);
+    assert_eq!(scanned.len(), 33);
 }
 
 #[test]

@@ -220,7 +220,8 @@ mod tests {
 
     /// Bảng vàng viết cứng: mọi mã registry kèm status kỳ vọng, không suy
     /// từ registry. Đổi mapping một mã là test này đỏ.
-    const GOLDEN_STATUS: [(&str, u16); 36] = [
+    const GOLDEN_STATUS: [(&str, u16); 37] = [
+        ("auth.not_available", 404),
         ("access_ticket.not_available", 404),
         ("account.audit_log_not_available", 404),
         ("account.closure_not_available", 404),
@@ -267,12 +268,12 @@ mod tests {
             .iter()
             .map(|spec| spec.code())
             .collect();
-        assert_eq!(GOLDEN_STATUS.len(), 36);
-        assert_eq!(golden_codes.len(), 36);
+        assert_eq!(GOLDEN_STATUS.len(), 37);
+        assert_eq!(golden_codes.len(), 37);
         assert_eq!(golden_codes, registry_codes);
 
-        // Phân bố status chốt cứng: 400:1, 404:29, 409:4, 413:1, 503:1.
-        for (status, expected) in [(400, 1), (404, 29), (409, 4), (413, 1), (503, 1)] {
+        // Phân bố status chốt cứng: 400:1, 404:30, 409:4, 413:1, 503:1.
+        for (status, expected) in [(400, 1), (404, 30), (409, 4), (413, 1), (503, 1)] {
             assert_eq!(
                 GOLDEN_STATUS.iter().filter(|(_, s)| *s == status).count(),
                 expected,
@@ -304,7 +305,7 @@ mod tests {
 
     #[test]
     fn not_available_and_friends_are_uniformly_404_never_410() {
-        // 27 mã *_not_available + invite.invalid + request.unsupported_version
+        // 28 mã *_not_available + invite.invalid + request.unsupported_version
         // đồng nhất 404: status không phân biệt tồn tại/quyền/lý do nội bộ.
         let uniform_404: Vec<&str> = GOLDEN_STATUS
             .iter()
@@ -315,13 +316,13 @@ mod tests {
             })
             .map(|(code, _)| *code)
             .collect();
-        assert_eq!(uniform_404.len(), 29);
+        assert_eq!(uniform_404.len(), 30);
         assert_eq!(
             uniform_404
                 .iter()
                 .filter(|code| code.ends_with("not_available"))
                 .count(),
-            27
+            28
         );
         for code in uniform_404 {
             assert_eq!(
@@ -494,13 +495,13 @@ mod tests {
         assert_eq!(RetryAfterSeconds::new(2).unwrap().seconds(), 2);
         assert_eq!(RetryAfterSeconds::new(3599).unwrap().seconds(), 3599);
 
-        // Gắn sai mã: quét đủ 35 mã không phải service.unavailable, ở cả
+        // Gắn sai mã: quét đủ 36 mã không phải service.unavailable, ở cả
         // hai biên giá trị, không chỉ mẫu đại diện từng status.
         let non_503: Vec<_> = PUBLIC_ERROR_REGISTRY
             .iter()
             .filter(|spec| spec.code() != SERVICE_UNAVAILABLE)
             .collect();
-        assert_eq!(non_503.len(), 35);
+        assert_eq!(non_503.len(), 36);
         for spec in non_503 {
             for seconds in [1, 3600] {
                 assert_eq!(
@@ -606,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn qa_wire_json_all_36_codes_exact_keys_no_transport_fields() {
+    fn qa_wire_json_all_37_codes_exact_keys_no_transport_fields() {
         for spec in PUBLIC_ERROR_REGISTRY {
             let body = ApiError::from_public_code(spec.code()).unwrap().into_body();
             let json = serde_json::to_string(&body).unwrap();

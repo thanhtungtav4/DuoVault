@@ -527,7 +527,8 @@ impl InMemoryDevStore {
     /// Đăng ký một phiên đăng nhập cho tài khoản đã genesis (có slot
     /// sổ), bind với `device_id`; `issued_at`/`expires_at` do server
     /// cấp theo từng bản ghi. Chỉ tầng server sau xác thực thật mới
-    /// gọi (chưa có login endpoint); kho dev không kiểm thiết bị có
+    /// gọi (đường login ngoài crate là facade fake qua bundle,
+    /// không qua đây); kho dev không kiểm thiết bị có
     /// trong sổ thiết bị hay đã `Revoked` ở đó (bất đối xứng
     /// residual doc module; login thật bắt buộc qua facade
     /// bundle). Slot sổ đã poison vẫn register

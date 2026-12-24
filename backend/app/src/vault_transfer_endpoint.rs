@@ -102,8 +102,8 @@
 //! # Giới hạn trung thực / residual G1
 //!
 //! - Fake/in-memory: mint scope là kỷ luật call-site, chưa xác
-//!   thực thật (passkey/token), chưa có call-site register thật
-//!   (login cấp phiên; register là `pub(crate)` trên store),
+//!   thực thật (passkey/token; đã có facade login fake qua
+//!   bundle cấp phiên, register giữ `pub(crate)` trên store),
 //!   chưa logout endpoint, chưa persistence phiên/aggregate
 //!   (mất khi restart, một tiến trình), trần phiên đầy là brick
 //!   register mới tới khi có retention/prune. Aggregate không

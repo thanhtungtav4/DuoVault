@@ -79,8 +79,9 @@
 //!
 //! # Giới hạn trung thực / residual G1
 //!
-//! - Fake/in-memory một tiến trình: chưa xác thực thật, chưa có
-//!   call-site register thật (login), chưa logout endpoint, chưa
+//! - Fake/in-memory một tiến trình: chưa xác thực thật (đã có
+//!   facade login fake qua bundle, vẫn chưa auth/login thật),
+//!   chưa logout endpoint, chưa
 //!   persistence; mất khi restart. Session được kiểm ở sáu
 //!   thao tác sổ thiết bị, mười thao tác chuyển két và bảy thao
 //!   tác kho dev (genesis kho dev bootstrap miễn kiểm, BLOCK

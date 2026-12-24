@@ -323,8 +323,8 @@
 //!   được kiểm ở sáu thao tác sổ thiết bị trên và mười thao tác
 //!   chuyển két (endpoint chuyển két giữ khóa store suốt
 //!   thao tác domain qua `with_live_presenter_session`): chưa
-//!   xác thực thật và chưa có call-site register thật (login
-//!   cấp phiên), kho dev đã kiểm session ở bảy thao tác trên
+//!   xác thực thật (đã có facade login fake qua bundle cấp
+//!   phiên, vẫn chưa auth/login thật), kho dev đã kiểm session ở bảy thao tác trên
 //!   cùng một sổ phiên duy nhất dùng chung (genesis bootstrap
 //!   miễn kiểm; BLOCK hai sổ phiên đã gỡ, các BLOCK nối endpoint
 //!   thật còn lại nguyên vẹn), chưa logout endpoint, chưa nối
@@ -1203,8 +1203,9 @@ impl DeviceRegistryBundleStore {
     /// Đăng ký một phiên đăng nhập cho tài khoản đã genesis,
     /// bind với `device_id` (hợp đồng ở doc module + doc
     /// [`crate::session_registry`]). Chỉ tầng server sau xác
-    /// thực thật mới gọi (call-site register thật là residual:
-    /// chưa có login endpoint); `issued_at`/`expires_at` do
+    /// thực thật mới gọi (đường ngoài crate duy nhất là facade
+    /// login fake [`crate::login_session_endpoint`], vẫn chưa
+    /// auth/login thật); `issued_at`/`expires_at` do
     /// server cấp theo từng bản ghi, không hằng policy ở đây.
     /// Thiết bị `Active`/ứng viên pending/chưa có trong sổ đều
     /// đăng ký được (phiên tiền-enroll cho ứng viên
@@ -1219,9 +1220,6 @@ impl DeviceRegistryBundleStore {
     /// `SessionIdAlreadyUsed` khi trùng `session_id`,
     /// `CapacityFull` khi đầy trần phiên, `Poisoned`. Ra ngoài
     /// chỉ `public_code` generic.
-    // Chưa có call-site login/logout thật (residual doc
-    // module): chỉ test trong crate gọi tới khi nối endpoint.
-    #[allow(dead_code)]
     pub(crate) fn register_session(
         &self,
         account_id: AccountId,
