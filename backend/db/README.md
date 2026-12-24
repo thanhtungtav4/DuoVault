@@ -1673,27 +1673,70 @@ là trạng thái lịch sử ở thời điểm viết slice.
   stale restore (axes một phần và stale restore tắt
   guard trong plant để isolate ma trận theo tên)/actor
   sai máy chính) mới là bằng chứng đóng defect. Quyết
-  định đóng residual grandfather: không backfill/heal ở
-  adapter mọi biến thể (không nguồn provenance exact — sổ
-  thao tác chỉ digest mờ, slot `consumed` không phải
-  provenance, vault-backup không giữ trục freshness lịch
-  sử; sealed wrapper hoặc vòng tròn hoặc cửa heal;
-  classifier chưa nối dây không phải đường duyệt), vắng
-  mặt API backfill pin bằng doctest `compile_fail` ở
-  header bundle, exact-retry đúng `operation_id` last-op
+  định hướng đóng residual grandfather (residual còn mở
+  tới G1; commit khóa quyết định này chỉ khóa quyết định
+  + fail-closed hiện tại, không tick gate, không nâng
+  AC): không backfill/heal ở adapter mọi biến thể (không
+  nguồn provenance exact — sổ thao tác chỉ digest mờ,
+  slot `consumed` không phải provenance, vault-backup
+  không giữ trục freshness lịch sử; sealed wrapper hoặc
+  vòng tròn hoặc cửa heal; classifier chưa nối dây không
+  phải đường duyệt). Doctest `compile_fail` ở header
+  bundle chỉ là tripwire hẹp cho đúng tên
+  `backfill_last_operation_axes`, không chứng minh vắng
+  mặt API backfill (xem header bundle); BLOCK trigger
+  grandfather cũng canonical ở header đó, README này chỉ
+  trỏ tới. Exact-retry đúng `operation_id` last-op
   grandfather không `AlreadyApplied`/ack. (a) Quần thể
   grandfather hiện rỗng theo cấu trúc (seed `cfg(test)`,
-  store in-memory, chưa user thật). (b) Đóng residual =
-  preflight G1 đếm đầu sổ grandfather (enroll non-legacy
-  axes-null + `backup_restore` axes-null), fail-closed
-  khi > 0, không backfill tại chỗ; áp 0032 trước
+  store in-memory, chưa user thật). (b) Preflight G1
+  (canonical tại đây và header bundle; design-note chỉ
+  trỏ tới) đếm hai nhánh grandfather-unsupported, tổng
+  > 0 là fail-closed, không backfill tại chỗ. Enroll
+  grandfather khi `last_operation_kind = 'enroll'` VÀ
+  non-legacy-provable (có begin ref trong
+  `account_pending_device_begin_refs` VÀ
+  `candidate.enrolled_at >= min(begun_at)` của các ref
+  đó; legacy-provable là không begin ref hoặc
+  `candidate.enrolled_at < min(begun_at)`, candidate là
+  mục `account_devices` của
+  `last_operation_target_device_id`) VÀ 4 trục pending
+  NULL (`last_operation_pending_id`,
+  `last_operation_pending_fingerprint_digest`,
+  `last_operation_pending_platform_digest`,
+  `last_operation_pending_digest_version`) VÀ
+  `last_operation_reauth_method IS NULL`. Backup-restore
+  grandfather khi `last_operation_kind = 'promote'` VÀ
+  `last_operation_transfer_path = 'backup_restore'` VÀ 8
+  trục promote NULL (`last_operation_snapshot_sequence`,
+  `last_operation_begin_operation_id`,
+  `last_operation_complete_operation_id`,
+  `last_operation_manifest_digest`,
+  `last_operation_restore_completed_at`,
+  `last_operation_latest_complete_sequence`,
+  `last_operation_writing_present`,
+  `last_operation_newer_complete_all_unusable`) VÀ
+  `last_operation_reauth_method = 'recovery_key'` bắt
+  buộc. Cấm dùng `last_operation_reauth_method IS NULL`
+  chung cho hai nhánh: nhánh backup sẽ đếm 0 vĩnh viễn
+  (fail-open). Reauth khác/`NULL` ở backup axes-null
+  hoặc reauth non-`NULL` ở enroll axes-null là
+  `InvalidBundle`, không phải grandfather, không đếm vào
+  preflight này. Preflight = 0 chỉ chứng minh không còn
+  đầu grandfather-unsupported, không chứng minh mọi đầu
+  sổ load được; partial/invalid vẫn fail-closed riêng
+  qua validator/derivation. Áp 0032 trước
   enroll/backup-promote thật đầu tiên thì grandfather
-  không sinh. (c) Rollout giai đoạn tạo quần thể > 0 là
-  quyết định của Smith + slice migration riêng thiết kế
-  nguồn provenance, adapter không dựng trước. (d) Ma
-  trận/validator DB 0032 nhận đầu grandfather trong khi
-  adapter chặn `UnsupportedLastOperationAxes` là lệch chủ
-  ý hai tầng, không phải bug. Tài khoản grandfather nếu
+  không sinh. Residual chỉ đóng khi G1 đã implement
+  preflight này và chứng minh được trên PostgreSQL
+  thật/quần thể thật, hoặc chứng minh quần thể rỗng lúc
+  áp 0032 trước enroll/backup-promote thật đầu tiên; tới
+  lúc đó residual còn mở. (c) Rollout giai đoạn tạo quần
+  thể > 0 là quyết định của Smith + slice migration riêng
+  thiết kế nguồn provenance, adapter không dựng trước.
+  (d) Ma trận/validator DB 0032 nhận đầu grandfather
+  trong khi adapter chặn `UnsupportedLastOperationAxes`
+  là lệch chủ ý hai tầng, không phải bug. Tài khoản grandfather nếu
   tồn tại kẹt cả revoke (không thu hồi được máy nghi
   compromise) nên preflight rỗng ở G1 là bắt buộc. Thiết
   kế:

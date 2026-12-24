@@ -186,17 +186,38 @@
 //!   adapter, effects chỉ trả sau swap và discard khi lỗi trước
 //!   swap, cancel không `CapacityFull` (không thêm entry/ref
 //!   nào). Không API `save(record)` generic, không export
-//!   bundle, không đường backfill/heal đầu grandfather
-//!   (`backfill_*`/`heal_*`, không tham số axes/provenance,
-//!   không getter phân loại): vắng mặt đường backfill trên
-//!   store được pin bằng doctest dưới đây (tham chiếu tên
-//!   canonical, chữ ký nào thêm vào cũng làm doctest biên
-//!   dịch được nên pin đỏ):
+//!   bundle. Không đường backfill/heal đầu grandfather
+//!   (`backfill_*`/`heal_*`), không tham số axes/provenance,
+//!   không getter phân loại là quy tắc thiết kế, không phải
+//!   điều doctest dưới đây chứng minh. Doctest chỉ là
+//!   tripwire hẹp: nó chỉ đỏ khi thêm inherent method `pub`
+//!   non-generic đúng tên `backfill_last_operation_axes`
+//!   trên store (tham chiếu tên đó khi ấy biên dịch được);
+//!   nó không pin method `pub(crate)`/generic, tên khác,
+//!   free function, trait method/impl hay đường `cfg(test)`.
+//!   Vắng mặt thật của đường backfill/heal dựa vào test hành
+//!   vi grandfather-unsupported (đầu grandfather bị
+//!   `UnsupportedLastOperationAxes`, không ack, không swap)
+//!   cộng BLOCK trigger ngay dưới, không dựa doctest:
 //!
 //! ```compile_fail
 //! use duovault_app::device_registry_bundle::DeviceRegistryBundleStore;
 //! let _ = DeviceRegistryBundleStore::backfill_last_operation_axes;
 //! ```
+//! - BLOCK trigger grandfather (canonical tại header này;
+//!   README/design-note chỉ trỏ tới đây): diff chạm bất kỳ
+//!   điều nào sau đây bắt buộc cross-review Tech Lead +
+//!   Security với quyền BLOCK và quyết định của Smith theo
+//!   nhánh (c) ở residual dưới, không được merge bằng review
+//!   thường — (i) thêm method/free function/trait impl, tham
+//!   số axes/provenance hay getter phân loại trên
+//!   store/bundle/head; (ii) sửa nhánh grandfather của
+//!   `map_last_operation` hoặc hạ/bỏ
+//!   `UnsupportedLastOperationAxes`; (iii) sửa/xoá/nới test
+//!   grandfather-unsupported; (iv) thêm đường ghi trục
+//!   last-op ngoài enroll/promote exact hiện có. Trigger này
+//!   thực thi bằng quy trình cross-review, không phải bằng
+//!   máy/checker.
 //! - Sổ tham chiếu thao tác thiết bị đã áp dụng (append-only,
 //!   cạnh bundle trong cùng giá trị lưu trữ/`Mutex`/lần swap,
 //!   khóa `(account_id, operation_id)`, trần tường minh
@@ -308,13 +329,15 @@
 //!   bằng chứng legacy. G1 thật phải đọc head+entries+refs trong
 //!   một transaction và ghi slot+ref cùng transaction dưới CAS
 //!   `generation`.
-//! - Residual fingerprint còn lại — quyết định đóng bằng ràng
-//!   buộc thứ tự G1 + khóa vắng mặt API, không backfill
-//!   adapter: đầu sổ grandfather enroll thường (non-legacy)
-//!   và promote `backup_restore` (ghi trước slice 0032, mọi
-//!   trục `NULL`) vẫn không load được, kể cả để
-//!   begin/cancel/enroll/revoke/promote, vì trục fingerprint
-//!   của chúng không tồn tại để dựng exact và cấm hạ
+//! - Residual fingerprint còn lại — quyết định hướng đóng
+//!   bằng ràng buộc thứ tự G1, không backfill adapter;
+//!   residual còn mở tới G1, commit khóa quyết định này chỉ
+//!   khóa quyết định + fail-closed hiện tại, không tick
+//!   gate, không nâng AC: đầu sổ grandfather enroll thường
+//!   (non-legacy) và promote `backup_restore` (ghi trước
+//!   slice 0032, mọi trục `NULL`) vẫn không load được, kể
+//!   cả để begin/cancel/enroll/revoke/promote, vì trục
+//!   fingerprint của chúng không tồn tại để dựng exact và cấm hạ
 //!   cấp/bịa/suy từ slot; exact-retry đúng `operation_id`
 //!   last-op grandfather cũng không `AlreadyApplied`/ack.
 //!   Không dựng backfill/heal mọi biến thể: không nguồn
@@ -324,11 +347,49 @@
 //!   hoặc cửa heal, classifier chưa nối dây không phải đường
 //!   duyệt. (a) Quần thể grandfather hiện rỗng theo cấu trúc:
 //!   seed chỉ `cfg(test)`, store in-memory, chưa user thật.
-//!   (b) Đóng residual = preflight G1 đếm đầu sổ grandfather
-//!   (enroll non-legacy axes-null + `backup_restore`
-//!   axes-null), fail-closed khi > 0, không backfill tại
-//!   chỗ; áp 0032 trước enroll/backup-promote thật đầu tiên
-//!   thì grandfather không sinh. (c) Rollout giai đoạn tạo
+//!   (b) Preflight G1 (canonical tại đây và
+//!   `backend/db/README.md`; design-note chỉ trỏ tới) đếm
+//!   hai nhánh grandfather-unsupported, tổng > 0 là
+//!   fail-closed, không backfill tại chỗ. Enroll grandfather
+//!   khi `last_operation_kind = 'enroll'` VÀ
+//!   non-legacy-provable (có begin ref trong
+//!   `account_pending_device_begin_refs` VÀ
+//!   `candidate.enrolled_at >= min(begun_at)` của các ref
+//!   đó; legacy-provable là không begin ref hoặc
+//!   `candidate.enrolled_at < min(begun_at)`, candidate là
+//!   mục `account_devices` của
+//!   `last_operation_target_device_id`) VÀ 4 trục pending
+//!   NULL (`last_operation_pending_id`,
+//!   `last_operation_pending_fingerprint_digest`,
+//!   `last_operation_pending_platform_digest`,
+//!   `last_operation_pending_digest_version`) VÀ
+//!   `last_operation_reauth_method IS NULL`. Backup-restore
+//!   grandfather khi `last_operation_kind = 'promote'` VÀ
+//!   `last_operation_transfer_path = 'backup_restore'` VÀ 8
+//!   trục promote NULL (`last_operation_snapshot_sequence`,
+//!   `last_operation_begin_operation_id`,
+//!   `last_operation_complete_operation_id`,
+//!   `last_operation_manifest_digest`,
+//!   `last_operation_restore_completed_at`,
+//!   `last_operation_latest_complete_sequence`,
+//!   `last_operation_writing_present`,
+//!   `last_operation_newer_complete_all_unusable`) VÀ
+//!   `last_operation_reauth_method = 'recovery_key'` bắt
+//!   buộc. Cấm dùng `last_operation_reauth_method IS NULL`
+//!   chung cho hai nhánh: nhánh backup sẽ đếm 0 vĩnh viễn
+//!   (fail-open). Reauth khác/`NULL` ở backup axes-null hoặc
+//!   reauth non-`NULL` ở enroll axes-null là `InvalidBundle`,
+//!   không phải grandfather, không đếm vào preflight này.
+//!   Preflight = 0 chỉ chứng minh không còn đầu
+//!   grandfather-unsupported, không chứng minh mọi đầu sổ
+//!   load được; partial/invalid vẫn fail-closed riêng qua
+//!   validator/derivation. Áp 0032 trước
+//!   enroll/backup-promote thật đầu tiên thì grandfather
+//!   không sinh. Residual chỉ đóng khi G1 đã implement
+//!   preflight này và chứng minh được trên PostgreSQL
+//!   thật/quần thể thật, hoặc chứng minh quần thể rỗng lúc
+//!   áp 0032 trước enroll/backup-promote thật đầu tiên; tới
+//!   lúc đó residual còn mở. (c) Rollout giai đoạn tạo
 //!   quần thể > 0 là quyết định của Smith + slice migration
 //!   riêng thiết kế nguồn provenance; adapter không dựng
 //!   trước. (d) Lệch chủ ý hai tầng: ma trận/validator DB
@@ -4547,7 +4608,7 @@ mod tests {
         // Exact-retry đúng operation_id last-op grandfather:
         // derivation unsupported chặn trước domain/kiểm tái
         // dùng nên không AlreadyApplied/ack, không swap, không
-        // tăng generation, bundle nguyên vẹn.
+        // tăng generation, bundle và operation_refs nguyên vẹn.
         let f = fx();
         let store = new_store();
         let bundle = recovery_enroll_bundle(&f);
@@ -4555,6 +4616,7 @@ mod tests {
         let pending_id = bundle.head.pending_slot.pending_id.unwrap();
         store.seed_bundle(bundle).unwrap();
         let before = stored_bundle(&store, f.account);
+        let before_refs = stored_operation_refs(&store, f.account);
         assert_eq!(
             store
                 .enroll_device(
@@ -4585,6 +4647,7 @@ mod tests {
             3
         );
         assert_eq!(stored_bundle(&store, f.account), before);
+        assert_eq!(stored_operation_refs(&store, f.account), before_refs);
     }
 
     #[test]
@@ -4592,8 +4655,8 @@ mod tests {
         // Đầu grandfather enroll kèm slot pending mới (begin
         // sau enroll grandfather): slot pending không phải
         // provenance chữa lành last-op thiếu trục — load và
-        // enroll ứng viên pending đều unsupported, bundle và
-        // generation nguyên vẹn.
+        // enroll ứng viên pending đều unsupported, bundle,
+        // operation_refs và generation nguyên vẹn.
         let f = fx();
         let store = new_store();
         let mut bundle = recovery_enroll_bundle(&f);
@@ -4617,6 +4680,7 @@ mod tests {
             DeviceRegistryBundleError::UnsupportedLastOperationAxes
         );
         let before = stored_bundle(&store, f.account);
+        let before_refs = stored_operation_refs(&store, f.account);
         let operation = DeviceOperationId::new();
         assert_eq!(
             store
@@ -4648,6 +4712,7 @@ mod tests {
             4
         );
         assert_eq!(stored_bundle(&store, f.account), before);
+        assert_eq!(stored_operation_refs(&store, f.account), before_refs);
     }
 
     #[test]
@@ -6178,6 +6243,19 @@ mod tests {
             .get(&account_id)
             .unwrap()
             .bundle
+            .clone()
+    }
+
+    fn stored_operation_refs(
+        store: &DeviceRegistryBundleStore,
+        account_id: AccountId,
+    ) -> Vec<StoredDeviceOperationRef> {
+        store
+            .lock()
+            .unwrap()
+            .get(&account_id)
+            .unwrap()
+            .operation_refs
             .clone()
     }
 

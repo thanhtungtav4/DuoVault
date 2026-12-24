@@ -897,22 +897,32 @@ và stale restore tắt guard trong plant để isolate ma
 trận), actor tin cậy sai máy chính bị guard chặn) nhưng
 lượt chạy thật còn chờ Docker/PostgreSQL.
 
-Quyết định đóng residual grandfather (adapter bundle):
-không backfill/heal ở adapter mọi biến thể — không nguồn
-provenance exact (sổ thao tác chỉ digest mờ, slot
-`consumed` không phải provenance, vault-backup không giữ
-trục freshness lịch sử), sealed wrapper hoặc vòng tròn
-hoặc cửa heal, classifier chưa nối dây không phải đường
-duyệt; vắng mặt API backfill được pin bằng doctest
-`compile_fail` ở header bundle, và exact-retry đúng
-`operation_id` last-op grandfather không
-`AlreadyApplied`/ack. (a) Quần thể grandfather hiện rỗng
-theo cấu trúc (seed `cfg(test)`, store in-memory, chưa
-user thật). (b) Đóng residual = preflight G1 đếm đầu sổ
-grandfather (enroll non-legacy axes-null +
-`backup_restore` axes-null), fail-closed khi > 0, không
-backfill tại chỗ; áp 0032 trước enroll/backup-promote
-thật đầu tiên thì grandfather không sinh. (c) Rollout
+Quyết định hướng đóng residual grandfather (adapter
+bundle; residual còn mở tới G1, commit khóa quyết định
+này chỉ khóa quyết định + fail-closed hiện tại, không
+tick gate, không nâng AC): không backfill/heal ở adapter
+mọi biến thể — không nguồn provenance exact (sổ thao tác
+chỉ digest mờ, slot `consumed` không phải provenance,
+vault-backup không giữ trục freshness lịch sử), sealed
+wrapper hoặc vòng tròn hoặc cửa heal, classifier chưa
+nối dây không phải đường duyệt. Doctest `compile_fail` ở
+header bundle chỉ là tripwire hẹp cho đúng tên
+`backfill_last_operation_axes`, không chứng minh vắng mặt
+API backfill; BLOCK trigger grandfather canonical ở
+header bundle và preflight (b) exact canonical ở header
+bundle + `backend/db/README.md`, design-note này chỉ trỏ
+tới đó. Exact-retry đúng `operation_id` last-op
+grandfather không `AlreadyApplied`/ack. (a) Quần thể
+grandfather hiện rỗng theo cấu trúc (seed `cfg(test)`,
+store in-memory, chưa user thật). (b) Preflight G1 đếm
+hai nhánh grandfather-unsupported, tổng > 0 fail-closed,
+không backfill tại chỗ (định nghĩa exact: xem canonical
+ở trên); áp 0032 trước enroll/backup-promote thật đầu
+tiên thì grandfather không sinh. Residual chỉ đóng khi
+G1 đã implement preflight đó và chứng minh được trên
+PostgreSQL thật/quần thể thật, hoặc chứng minh quần thể
+rỗng lúc áp 0032 trước enroll/backup-promote thật đầu
+tiên; tới lúc đó residual còn mở. (c) Rollout
 giai đoạn tạo quần thể > 0 là quyết định của Smith +
 slice migration riêng thiết kế nguồn provenance, adapter
 không dựng trước. (d) Ma trận/validator DB 0032 nhận đầu
