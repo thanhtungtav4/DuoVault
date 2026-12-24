@@ -503,8 +503,7 @@
 //!   pub — danh sách/lý do/re-widen
 //!   protocol ở residual doc lib domain/app),
 //!   fake/in-memory composite G1 thật chưa có, docs-sync
-//!   README/plan cho thu hẹp này để phần sau (mốc trước
-//!   plan 1.22 `f1f166a`).
+//!   README/plan đã đồng bộ plan 1.23 mốc `213f21a`).
 //!   Effectuate
 //!   presenter-transaction-only máy đích theo thiết kế, không
 //!   có đường scheduler sessionless cho effectuate

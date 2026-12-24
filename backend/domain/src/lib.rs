@@ -1076,8 +1076,7 @@
 //!   relay còn lại ghi ở doc module đó, không claim đóng
 //!   mọi đường forge), fake/
 //!   in-memory composite G1 thật chưa có, docs-sync
-//!   README/plan cho thu hẹp này để phần sau (mốc trước
-//!   plan 1.22 `f1f166a`).
+//!   README/plan đã đồng bộ plan 1.23 mốc `213f21a`).
 //!   Grant
 //!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
 //!   (`create`/`retry_create` exact phiên nguồn cho cả grant lẫn
