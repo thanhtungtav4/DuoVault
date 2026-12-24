@@ -98,9 +98,8 @@
 //!         max_entries_per_bundle: 1,
 //!         max_refs_per_bundle: 1,
 //!         max_operation_refs_per_bundle: 1,
-//!//!     },
+//!     },
 //!     SessionLedger::new(1).unwrap(),
-//!,
 //!     duovault_app::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
 //! )
 //! .unwrap();
@@ -124,9 +123,8 @@
 //!         max_entries_per_bundle: 1,
 //!         max_refs_per_bundle: 1,
 //!         max_operation_refs_per_bundle: 1,
-//!//!     },
+//!     },
 //!     SessionLedger::new(1).unwrap(),
-//!,
 //!     duovault_app::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
 //! )
 //! .unwrap();
