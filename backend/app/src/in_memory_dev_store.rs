@@ -116,7 +116,11 @@
 //!   chung với bundle thiết bị
 //!   ([`crate::session_registry::SessionLedger`], một trần phiên
 //!   duy nhất do sổ sở hữu, thứ tự khóa `inner` → sổ phiên, guard
-//!   giữ suốt thao tác). Các thao tác có kiểm đối chiếu bộ ba
+//!   giữ suốt thao tác; riêng `complete_join` qua endpoint lời
+//!   mời chạy dưới guard probe bundle nên thứ tự toàn cục là
+//!   `bundles` → `inner` → sổ phiên, cấm đường ngược dev →
+//!   bundle, contention serialize toàn store fake là residual
+//!   ở doc [`crate::invite_endpoint`]). Các thao tác có kiểm đối chiếu bộ ba
 //!   (tài khoản khóa slot, `session_id` của scope, thiết bị trình
 //!   diện) trong cùng critical section: hợp lệ đúng khi bản ghi tồn
 //!   tại, đúng thiết bị, chưa thu hồi và
@@ -160,7 +164,12 @@
 //!   mời đòi presenter có slot sổ trước khi khóa sổ). Bất đối
 //!   xứng còn lại: register ở đây không kiểm thiết bị `Revoked`
 //!   trong sổ thiết bị (chỉ facade bundle kiểm) — login thật
-//!   sau này bắt buộc qua facade bundle. Caller inject hai sổ
+//!   sau này bắt buộc qua facade bundle; năm thao tác lời mời
+//!   ngoài `complete_join` cũng không đối chiếu
+//!   `Revoked`/primary (riêng `complete_join` endpoint probe
+//!   bundle đòi `TrustedPrimary` hiện tại của chủ trước khi
+//!   gọi `complete_join_bound`, kho này tự thân vẫn không kiểm
+//!   sổ thiết bị). Caller inject hai sổ
 //!   riêng cho hai store là miswiring quay lại hai sổ. Residual
 //!   timing: kiểm phiên
 //!   quét tuyến tính và dừng sớm ở bản ghi trùng, nên thời gian phản

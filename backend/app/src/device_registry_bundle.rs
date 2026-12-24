@@ -368,6 +368,26 @@
 //!   ngoài hai hiệu ứng trên. Không
 //!   getter/lookup phiên công khai, `Debug` che toàn bộ, quét
 //!   tuyến tính (không `Hash` cho `AuthSessionId`).
+//! - Probe primary cho `complete_join` lời mời
+//!   (`probe_owner_primary_device`, `pub(crate)`, caller duy
+//!   nhất [`crate::invite_endpoint`]): derivation đầy đủ từ
+//!   đầu sổ đã lưu + đòi `TrustedPrimary` hiện tại trong khóa
+//!   `bundles`, guard giữ trong probe qua đúng một lần gọi kho
+//!   dev composite của endpoint (thứ tự khóa `bundles` → dev
+//!   `inner` → sổ phiên; cấm đường ngược dev → bundle và cấm
+//!   bọc `with_live_presenter_session` quanh kho dev —
+//!   deadlock sổ phiên). Method không kiểm phiên (kho dev
+//!   kiểm presenter trong composite), không mutation/getter;
+//!   bundle vắng/corrupt/grandfather/secondary/`Revoked`/
+//!   unknown fail-closed, endpoint gộp `invite.invalid`.
+//!   Chỉ `complete_join` được đối chiếu này: năm thao tác lời
+//!   mời còn lại không chạm bundle, residual máy `Revoked`
+//!   phiên còn sống ở đó nguyên vẹn. Contention residual:
+//!   guard `bundles` giữ suốt composite kho dev nên mọi thao
+//!   tác bundle/phiên qua store này chờ tới khi complete xong
+//!   (và ngược lại complete chờ thao tác bundle đang chạy) —
+//!   serialize toàn store fake, chưa phải transaction/row
+//!   lock G1.
 //! - Lỗi phân biệt lý do chỉ cho nội bộ; ra ngoài chỉ
 //!   [`DeviceRegistryBundleError::public_code`] generic duy nhất,
 //!   không phân biệt được legacy/thiếu trục/không tồn tại/CAS.
@@ -595,7 +615,7 @@ use duovault_domain::invite::UnixSeconds;
 use duovault_domain::operation_ledger::AccountOperationLedger;
 use duovault_domain::quota_ledger::AccountQuotaLedger;
 use duovault_domain::sensitive_action::{
-    ReauthenticationMethod, SensitiveAction, SensitiveActionGrant,
+    DeviceTrustState, ReauthenticationMethod, SensitiveAction, SensitiveActionGrant,
 };
 use duovault_domain::vault_backup::AccountVaultBackup;
 use duovault_domain::vault_transfer::{
@@ -1462,6 +1482,27 @@ impl GenesisBundleProbe<'_> {
     }
 }
 
+/// Probe thiết bị chính của chủ cho `complete_join` phía lời
+/// mời: guard khóa `bundles` còn giữ suốt lúc endpoint gọi kho
+/// dev, để trạng thái primary/`Revoked` đã đối chiếu không đổi
+/// chen ngang giữa probe và composite. Không getter/nội dung
+/// bundle: tồn tại của probe là bằng chứng duy nhất, trường
+/// private, `Debug` che. Caller bắt buộc bind tên và giữ tới
+/// sau outcome kho dev rồi mới drop (cấm `let _ =` thả guard
+/// ngay); thứ tự khóa `bundles` → dev `inner` → sổ phiên,
+/// contention với mọi thao tác bundle khác là residual (doc
+/// module + doc [`crate::invite_endpoint`]).
+#[must_use]
+pub(crate) struct OwnerPrimaryDeviceProbe<'a> {
+    _bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
+}
+
+impl fmt::Debug for OwnerPrimaryDeviceProbe<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OwnerPrimaryDeviceProbe(..)")
+    }
+}
+
 impl DeviceRegistryBundleStore {
     /// Dựng store với trần tường minh + sổ phiên dùng chung:
     /// `sessions` phải là clone của cùng handle inject vào kho
@@ -1766,6 +1807,69 @@ impl DeviceRegistryBundleStore {
             _bundles: bundles,
             present,
         })
+    }
+
+    /// Probe thiết bị trình diện là thiết bị chính `Active`
+    /// hiện tại của `account_id`, chỉ cho `complete_join` phía
+    /// lời mời ([`crate::invite_endpoint`]) gọi sau cổng tươi +
+    /// claim khớp, trước đúng một lần gọi kho dev composite
+    /// trong lúc giữ guard probe trả về. Trong một critical
+    /// section `bundles`: bundle vắng là lỗi; binding kỳ vọng
+    /// suy từ chính đầu sổ đã lưu (tài khoản trình lên,
+    /// `generation` qua `u64::try_from(head.generation)`,
+    /// primary là `head.primary_device_id` — caller không
+    /// trình binding/snapshot nào để tự khai primary), rồi
+    /// derivation đầy đủ và đòi aggregate
+    /// `trust_state(Some(device_id)) == TrustedPrimary` (nguồn
+    /// duy nhất: `Active` + đúng primary; secondary/`Revoked`
+    /// kể cả head còn trỏ máy đã thu hồi/unknown đều chối).
+    /// Cấm đường tắt đọc head thô + kiểm `Revoked` trên
+    /// entries thô: bundle corrupt (entry trùng, head lệch
+    /// tài khoản trình) và đầu grandfather thiếu trục đều
+    /// fail-closed qua derivation dù raw trông đúng. Method
+    /// **không kiểm phiên** (phiên presenter do kho dev kiểm
+    /// trong composite dưới guard này); BLOCK bọc
+    /// [`Self::with_live_presenter_session`] quanh kho dev:
+    /// guard sổ phiên giữ suốt closure + kho dev khóa sổ phiên
+    /// là deadlock `Mutex` không reentrant. Không mutation,
+    /// không capacity check, không lộ generation/primary đã
+    /// lưu; probe chối thì kho dev không bị chạm (không
+    /// poison/fence, lần thử `Pending` nguyên, sửa bundle rồi
+    /// retry cùng intent được). Thứ tự khóa khi caller giữ
+    /// probe qua composite: `bundles` → dev `inner` → sổ
+    /// phiên; mọi đường ngược (dev → bundle) bị cấm, guard giữ
+    /// suốt composite nên thao tác bundle khác chờ — contention
+    /// residual, không phải transaction thật.
+    ///
+    /// # Errors
+    /// `NotFound` khi bundle vắng, `ScopeDeviceMismatch` khi
+    /// thiết bị không phải `TrustedPrimary` hiện tại, lỗi
+    /// derivation (`InvalidBundle`/`SnapshotMismatch`/
+    /// `UnsupportedLastOperationAxes`/`Domain(..)`) khi bundle
+    /// corrupt/grandfather, `Poisoned`. Endpoint lời mời gộp
+    /// mọi lỗi thành `invite.invalid`, cấm pass-through.
+    pub(crate) fn probe_owner_primary_device(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        now: UnixSeconds,
+    ) -> Result<OwnerPrimaryDeviceProbe<'_>, DeviceRegistryBundleError> {
+        let bundles = self.lock()?;
+        let stored = bundles
+            .get(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?;
+        let head = &stored.bundle.head;
+        let expected = ExpectedDeviceBinding {
+            account_id,
+            generation: u64::try_from(head.generation)
+                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
+            primary_device_id: head.primary_device_id,
+        };
+        let aggregate = derive_registry(&stored.bundle, &expected, now)?;
+        if aggregate.trust_state(Some(device_id)) != DeviceTrustState::TrustedPrimary {
+            return Err(DeviceRegistryBundleError::ScopeDeviceMismatch);
+        }
+        Ok(OwnerPrimaryDeviceProbe { _bundles: bundles })
     }
 
     /// Seed genesis một phía cho fixture test trong crate: qua
@@ -9503,6 +9607,166 @@ mod tests {
             aggregate.pending_device().unwrap().status,
             PendingDeviceStatus::Cancelled
         );
+    }
+
+    #[test]
+    fn probe_owner_primary_device_active_secondary_revoked_unknown_absent() {
+        // Primary Active qua; secondary/unknown/vắng bundle
+        // chối; head còn trỏ máy Revoked chối dù phiên/raw
+        // trông như primary.
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        let probe = store
+            .probe_owner_primary_device(f.account, f.primary, at(100))
+            .unwrap();
+        assert_eq!(format!("{probe:?}"), "OwnerPrimaryDeviceProbe(..)");
+        assert_eq!(format!("{probe:#?}"), "OwnerPrimaryDeviceProbe(..)");
+        drop(probe);
+        assert_eq!(
+            store
+                .probe_owner_primary_device(f.account, f.secondary, at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::ScopeDeviceMismatch
+        );
+        assert_eq!(
+            store
+                .probe_owner_primary_device(f.account, f.third, at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::ScopeDeviceMismatch
+        );
+        assert_eq!(
+            store
+                .probe_owner_primary_device(AccountId::new(), f.primary, at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::NotFound
+        );
+
+        let revoked_store = new_store();
+        revoked_store
+            .seed_bundle(revoked_primary_bundle(&f))
+            .unwrap();
+        assert_eq!(
+            revoked_store
+                .probe_owner_primary_device(f.account, f.primary, at(300))
+                .unwrap_err(),
+            DeviceRegistryBundleError::ScopeDeviceMismatch
+        );
+        // Máy phụ Active cũng không phải primary hiện tại.
+        assert_eq!(
+            revoked_store
+                .probe_owner_primary_device(f.account, f.secondary, at(300))
+                .unwrap_err(),
+            DeviceRegistryBundleError::ScopeDeviceMismatch
+        );
+    }
+
+    #[test]
+    fn probe_owner_primary_device_corrupt_and_grandfather_fail_closed() {
+        // Entry trùng: raw head trỏ primary + entry Active
+        // trông đúng, derivation vẫn chối (cấm đọc head thô).
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.entries.push(entry(&f, f.primary, 0));
+        bundle.entries = sorted_entries(bundle.entries);
+        store.seed_bundle(bundle).unwrap();
+        assert_eq!(
+            store
+                .probe_owner_primary_device(f.account, f.primary, at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::InvalidBundle
+        );
+
+        // Head lệch tài khoản trình: bundle lưu dưới khóa
+        // f.account nhưng head khai tài khoản khác; raw
+        // primary/entry trông đúng vẫn chối.
+        let f = fx();
+        let store = new_store();
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        store
+            .bundles
+            .lock()
+            .unwrap()
+            .get_mut(&f.account)
+            .unwrap()
+            .bundle
+            .head
+            .account_id = AccountId::new();
+        assert_eq!(
+            store
+                .probe_owner_primary_device(f.account, f.primary, at(100))
+                .unwrap_err(),
+            DeviceRegistryBundleError::SnapshotMismatch
+        );
+
+        // Grandfather enroll thiếu trục: unsupported
+        // fail-closed, không hạ cấp/bịa trục để qua probe.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = recovery_enroll_bundle(&f);
+        bundle.head.last_operation = enroll_op(
+            f.secondary,
+            Some(f.primary),
+            EnrollmentMethodRow::TrustedDeviceApproval,
+            200,
+            f.primary,
+        );
+        store.seed_bundle(bundle).unwrap();
+        assert_eq!(
+            store
+                .probe_owner_primary_device(f.account, f.primary, at(200))
+                .unwrap_err(),
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+    }
+
+    #[test]
+    fn probe_owner_primary_device_guard_holds_bundles_lock_until_drop() {
+        // Guard probe giữ khóa bundles: register_session và
+        // mutation (revoke_session) ở thread khác không xong
+        // khi còn giữ, xong sau drop.
+        let f = fx();
+        let store = Arc::new(new_store());
+        store.seed_bundle(legacy_two_bundle(&f)).unwrap();
+        let probe = store
+            .probe_owner_primary_device(f.account, f.primary, at(100))
+            .unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<&'static str>();
+        let register_store = Arc::clone(&store);
+        let register_tx = done_tx.clone();
+        let session = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        let register_thread = std::thread::spawn(move || {
+            let result =
+                register_store.register_session(f.account, f.primary, session, at(0), at(10_000));
+            assert!(result.is_ok());
+            register_tx.send("register").unwrap();
+        });
+        let revoke_store = Arc::clone(&store);
+        let revoke_thread = std::thread::spawn(move || {
+            let result = revoke_store.revoke_session(f.account, session);
+            assert!(result.is_ok());
+            done_tx.send("revoke").unwrap();
+        });
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "thao tác bundle xong trong lúc probe còn giữ guard"
+        );
+        drop(probe);
+        let mut finished = [
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+        ];
+        finished.sort_unstable();
+        assert_eq!(finished, ["register", "revoke"]);
+        register_thread.join().unwrap();
+        revoke_thread.join().unwrap();
     }
 
     #[test]

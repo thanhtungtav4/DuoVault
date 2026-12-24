@@ -545,6 +545,9 @@ impl<'a> SpaceCreationEndpoint<'a> {
 mod tests {
     use super::*;
     use crate::auth_scope::AuthSessionId;
+    use crate::device_registry_bundle::{
+        DeviceRegistryBundleStore, DeviceRegistryBundleStoreLimits,
+    };
     use crate::in_memory_dev_store::{DevStoreLimits, StoreError, fake_space_config_for_test};
     use crate::invite_endpoint::{InviteEndpoint, ServerResolvedInviteSpace};
     use crate::invite_issue_rate_limiter::{InviteIssueRateLimiter, InviteIssueRateLimiterLimits};
@@ -641,6 +644,28 @@ mod tests {
             DevStoreLimits::new(ledgers, spaces, per_owner).unwrap(),
             SessionLedger::new(16).unwrap(),
         )
+    }
+
+    /// Kho dev + bundle thiết bị dùng chung một sổ phiên duy
+    /// nhất cho hai test chạm endpoint lời mời (bundle chỉ
+    /// `complete_join` dùng; hai test này chỉ
+    /// generation/issue nên bundle rỗng không bị chạm, nhưng
+    /// wiring vẫn đúng một sổ).
+    fn stores() -> (InMemoryDevStore, DeviceRegistryBundleStore) {
+        let sessions = SessionLedger::new(16).unwrap();
+        let bundle_store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            sessions.clone(),
+        )
+        .unwrap();
+        let store = InMemoryDevStore::new(DevStoreLimits::new(32, 32, 32).unwrap(), sessions);
+        (store, bundle_store)
     }
 
     fn scope(f: &Fx) -> AuthenticatedScope {
@@ -762,7 +787,7 @@ mod tests {
 
     #[test]
     fn create_success_bundle_usable_and_second_hits_owned_limit() {
-        let store = store();
+        let (store, bundle_store) = stores();
         let f = fx();
         ensure_presenter(&store, &f);
         let limiter = space_limiter();
@@ -806,7 +831,7 @@ mod tests {
         }
         // Bundle dùng được qua endpoint lời mời: fence 0, phát hành được.
         let limiter = InviteIssueRateLimiter::new(InviteIssueRateLimiterLimits::new(4096).unwrap());
-        let invite_ep = InviteEndpoint::new(&store, &limiter, 300);
+        let invite_ep = InviteEndpoint::new(&store, &bundle_store, &limiter, 300);
         let bundle = ServerResolvedInviteSpace::from_server_resolved_space(
             first.space_id,
             f.owner,
@@ -1180,7 +1205,7 @@ mod tests {
 
     #[test]
     fn exact_retry_returns_current_fence_after_mutation() {
-        let store = store();
+        let (store, bundle_store) = stores();
         let f = fx();
         ensure_presenter(&store, &f);
         let limiter = space_limiter();
@@ -1191,7 +1216,7 @@ mod tests {
             .unwrap();
         // Phát hành lời mời tăng fence slot lên 1.
         let limiter = InviteIssueRateLimiter::new(InviteIssueRateLimiterLimits::new(4096).unwrap());
-        let invite_ep = InviteEndpoint::new(&store, &limiter, 300);
+        let invite_ep = InviteEndpoint::new(&store, &bundle_store, &limiter, 300);
         let bundle = ServerResolvedInviteSpace::from_server_resolved_space(
             intent.space_id,
             f.owner,

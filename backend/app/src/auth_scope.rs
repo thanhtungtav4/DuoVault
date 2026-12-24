@@ -27,9 +27,13 @@
 //!   `pub` chỉ để nối wiring.
 //! - `device_id` được đối chiếu với device registry tại endpoint sổ
 //!   thiết bị ([`crate::device_registry_endpoint`]: trình diện đúng
-//!   actor/approver/chủ thể, máy `Revoked` bị chối); kho dev chỉ bind
-//!   `device_id` với bản ghi phiên của nó, chưa đối chiếu device
-//!   registry (máy `Revoked` ở sổ thiết bị không tự chặn kho dev).
+//!   actor/approver/chủ thể, máy `Revoked` bị chối) và riêng
+//!   `complete_join` lời mời (probe bundle đòi `TrustedPrimary`
+//!   hiện tại của chủ, guard giữ qua composite kho dev); kho dev
+//!   tự thân chỉ bind `device_id` với bản ghi phiên của nó, chưa
+//!   đối chiếu device registry — năm thao tác lời mời còn lại
+//!   máy `Revoked`/secondary phiên còn sống vẫn qua (residual
+//!   dưới).
 //!   `session_id` được đối chiếu với sổ phiên fake **ở sáu thao tác sổ thiết
 //!   bị, chín thao tác đơn pub + một composite chuyển két**
 //!   ([`crate::vault_transfer_endpoint`]) **và các thao tác kho dev scope-bound
@@ -74,8 +78,11 @@
 //!   `invite.invalid`; `complete_join` phía chủ hoàn tất tham
 //!   gia composite bind exact space/invite/ứng viên/attempt qua
 //!   assertion server-resolved kèm khẳng định cấp khóa tươi,
-//!   cổng tươi → chủ/claim bằng scope → một lần gọi kho
-//!   composite, eligibility suy trong khóa, kết cục hard-code
+//!   cổng tươi → chủ/claim bằng scope → probe bundle primary
+//!   chủ (mọi lỗi bundle gộp `invite.invalid`, kho dev không
+//!   chạm khi probe chối) → một lần gọi kho dev composite
+//!   trong lúc giữ guard probe, eligibility suy trong khóa,
+//!   kết cục hard-code
 //!   `Accepted` kèm membership/vòng đời/mốc cấu hình/sổ ứng
 //!   viên một critical section, lỗi gộp `invite.invalid` kể cả
 //!   chạm trần ứng viên); sáu method lời mời production của kho dev +
@@ -134,8 +141,9 @@
 //!   **trước lần gọi kho đầu tiên** của request, với trần tuổi do chính
 //!   sách endpoint truyền vào (module này không đặt hằng chính sách
 //!   nào; endpoint lời mời fake đã làm đúng thứ tự này trước cổng
-//!   bundle chủ/assertion hủy/từ chối/hoàn tất chủ/recipient và
-//!   lần gọi kho duy nhất). Ngoại lệ duy nhất: logout
+//!   bundle chủ/assertion hủy/từ chối/hoàn tất chủ/recipient,
+//!   probe bundle primary khi hoàn tất và lần gọi kho dev duy
+//!   nhất). Ngoại lệ duy nhất: logout
 //!   presenter fake không freshness
 //!   (chỉ hủy chính phiên presenter, scope stale vẫn giết được).
 //! - Tiêu hao fake đã bind exact invite: endpoint
@@ -207,9 +215,13 @@
 //!   ánh xạ mọi nguyên nhân thành `invite.invalid` và
 //!   assertion mint sai không từ chối được lần thử của người
 //!   khác (kho chặn scope khác chủ ô trước phân loại);
-//!   `complete_join` chặn chủ/claim lệch scope trước kho, bind
+//!   `complete_join` chặn chủ/claim lệch scope trước bundle/kho,
+//!   probe bundle đòi thiết bị scope là `TrustedPrimary` hiện
+//!   tại của chủ (vắng/corrupt/grandfather/secondary/`Revoked`/
+//!   unknown generic, kho dev không chạm), bind
 //!   exact-id + ứng viên/attempt, ánh xạ mọi nguyên nhân (kể
-//!   cả chạm trần ứng viên) thành `invite.invalid` và
+//!   cả chạm trần ứng viên + mọi lỗi bundle) thành
+//!   `invite.invalid` và
 //!   assertion mint sai không hoàn tất được lần thử của người
 //!   khác (kho đối chiếu scope đúng chủ ô + claim vòng đời
 //!   lưu trước mutation). Nhưng
@@ -218,7 +230,11 @@
 //!   `generation` (kho không đối chiếu chủ ô khi đọc fence) /
 //!   tiêu hao được lời mời đó — chỉ kỷ luật mint trong crate
 //!   chặn (ngoài crate constructor `pub(crate)` chặn trực
-//!   tiếp), máy `Revoked` chưa đối chiếu và timing quét phiên
+//!   tiếp), máy `Revoked`/secondary chưa đối chiếu ở năm thao
+//!   tác lời mời còn lại (riêng `complete_join` đã probe
+//!   primary; exact-retry hoàn tất bị chặn khi thiết bị đổi
+//!   trạng thái sau join, residual mất ack ở doc
+//!   [`crate::invite_endpoint`]) và timing quét phiên
 //!   inherited vẫn còn. Chưa mã/link thật + hash + rate-limit
 //!   thật (không bịa) nên **BLOCK HTTP** sáu thao tác này tới khi
 //!   xác thực thật + hash + rate-limit đứng trước.
