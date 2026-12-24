@@ -56,12 +56,12 @@
 //!   composite, eligibility suy trong khóa, kết cục hard-code
 //!   `Accepted` kèm membership/vòng đời/mốc cấu hình/sổ ứng
 //!   viên một critical section, lỗi gộp `invite.invalid` kể cả
-//!   chạm trần ứng viên); bảy method slot space production của
-//!   kho dev (`insert_space_slot`/`invite_slot_generation`/
-//!   `issue_invite`/`consume_invite_bound`/`cancel_invite_bound`/
-//!   `reject_join_bound`/`complete_join_bound`) là `pub(crate)`,
-//!   wrapper consume CAS chỉ `cfg(test)`, insert chưa có
-//!   endpoint.
+//!   chạm trần ứng viên); sáu method lời mời production của kho
+//!   dev + `create_space_genesis_bound` là `pub(crate)`, wrapper
+//!   consume CAS + seed insert slot chỉ `cfg(test)`, genesis
+//!   space qua facade fake riêng
+//!   ([`crate::space_creation_endpoint`], scope tươi + phiên
+//!   presenter + assertion thẩm quyền server-resolved).
 //! - [`AuthSessionId`] là định danh bản ghi phiên đăng nhập phía server,
 //!   **không phải token** và tự nó không cấp quyền gì. Cấm tái dùng
 //!   `SessionId` của domain (phiên xem lease, FR-08/FR-09) cho phiên đăng
@@ -388,6 +388,7 @@ impl fmt::Debug for AuthenticatedScope {
 /// chỉ mint từ giao dịch tạo space / xác minh chủ phía server. Khẳng định
 /// tự thân không chứng minh quyền sở hữu thật tồn tại: kỷ luật call-site,
 /// Security kiểm khi nối endpoint (doc module).
+#[allow(dead_code)] // getter chỉ fixture cfg(test) đọc sau khi seed insert hạ cfg(test)
 pub struct VerifiedSpaceOwnershipAssertion {
     space_id: SpaceId,
     owner_account_id: AccountId,
@@ -404,11 +405,13 @@ impl VerifiedSpaceOwnershipAssertion {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn space_id(&self) -> SpaceId {
         self.space_id
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn owner_account_id(&self) -> AccountId {
         self.owner_account_id

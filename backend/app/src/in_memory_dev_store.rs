@@ -13,13 +13,14 @@
 //!   chưa được khởi tạo ở đường chạy thật.
 //! - Không DTO/xác thực thật/generic trait/HTTP: API là method cụ thể
 //!   theo từng slot, lỗi trả [`StoreError`] nội bộ, không ánh xạ sang
-//!   `ApiError`/HTTP ở đây. Bảy method slot space production
-//!   (`insert_space_slot`, `invite_slot_generation`, `issue_invite`,
+//!   `ApiError`/HTTP ở đây. Sáu method lời mời production
+//!   (`invite_slot_generation`, `issue_invite`,
 //!   `consume_invite_bound`, `cancel_invite_bound`,
-//!   `reject_join_bound`, `complete_join_bound`) là `pub(crate)`,
-//!   riêng wrapper CAS
-//!   `consume_invite` chỉ còn `cfg(test)` cho test cũ trong
-//!   crate: ngoài crate chỉ còn endpoint fake hẹp sáu thao tác
+//!   `reject_join_bound`, `complete_join_bound`) cùng
+//!   `create_space_genesis_bound` là `pub(crate)`, riêng wrapper
+//!   CAS `consume_invite` + seed `insert_space_slot` chỉ còn
+//!   `cfg(test)` cho fixture trong crate: ngoài crate là endpoint
+//!   fake hẹp sáu thao tác lời mời + facade genesis space
 //!   ([`crate::invite_endpoint::InviteEndpoint::generation`] /
 //!   [`crate::invite_endpoint::InviteEndpoint::issue_invite`] phía
 //!   chủ, cổng tươi + bundle chủ trước đúng một lần gọi kho, mọi
@@ -49,16 +50,19 @@
 //!   kết cục hard-code `Accepted` bởi chủ kèm membership/vòng
 //!   đời/mốc cấu hình/sổ ứng viên cùng critical section, mọi
 //!   lỗi kể cả chạm trần ứng viên gộp một `invite.invalid`);
-//!   insert **chưa có endpoint** (seed genesis giả trong kho,
-//!   không `plan_space_creation`, không tuyên bố tạo space
-//!   thật), đường consume/cancel/reject/complete production
+//!   genesis space qua facade fake
+//!   [`crate::space_creation_endpoint`] bind `plan_space_creation`
+//!   trong một critical section (seed insert chỉ `cfg(test)`,
+//!   không tuyên bố tạo space thật/persistence), đường
+//!   consume/cancel/reject/complete production
 //!   duy nhất của kho là bound exact invite (không
 //!   `expected_generation`, không eligibility caller trình,
 //!   không tham số kết cục/người ghi).
 //!   Constructor assertion không xác thực mã/link mời thật:
 //!   BLOCK HTTP/router/DTO/token thật/hash mã mời/`Accepted`
 //!   trần/`VerificationFailed`/`System`/record outcome tổng
-//!   quát/replace/insert endpoint vẫn nguyên; rate-limit thu
+//!   quát/replace/insert endpoint lời mời vẫn nguyên (genesis
+//!   space facade riêng, BLOCK HTTP của nó ở doc facade); rate-limit thu
 //!   hẹp chỉ `issue_invite` một
 //!   trục account-chủ ở endpoint
 //!   ([`crate::invite_issue_rate_limiter`]), kho không gác
@@ -76,12 +80,12 @@
 //!   (Phát hành lại lời mời thay lời mời hiện tại theo đúng ngữ nghĩa
 //!   [`SpaceInviteSlot`] trong bundle của domain; kho không giữ bản ghi lời mời đã bị
 //!   thay.)
-//! - **Phiên presenter được kiểm ở 10/11 thao tác.** Bất biến: tài khoản
+//! - **Phiên presenter được kiểm ở 11/12 thao tác.** Bất biến: tài khoản
 //!   tồn tại trong kho dev đúng khi có slot sổ; sổ phiên đăng nhập
 //!   là sổ duy nhất dùng chung với bundle thiết bị
 //!   ([`crate::session_registry::SessionLedger`], một trần phiên
 //!   duy nhất do sổ sở hữu, thứ tự khóa `inner` → sổ phiên, guard
-//!   giữ suốt thao tác). Mười thao tác còn lại đối chiếu bộ ba
+//!   giữ suốt thao tác). Mười một thao tác còn lại đối chiếu bộ ba
 //!   (tài khoản khóa slot, `session_id` của scope, thiết bị trình
 //!   diện) trong cùng critical section: hợp lệ đúng khi bản ghi tồn
 //!   tại, đúng thiết bị, chưa thu hồi và
@@ -338,13 +342,16 @@
 //! }
 //! ```
 //!
-//! Bảy method slot space production là `pub(crate)` và wrapper
-//! consume CAS chỉ `cfg(test)`: crate ngoài không gọi thẳng
-//! được, chỉ endpoint fake sáu thao tác
-//! ([`crate::invite_endpoint`]) là bề mặt ngoài. Disclaimer
-//! blindness, gồm **arity-blindness tường minh**: tám block
+//! Sáu method lời mời production + `create_space_genesis_bound`
+//! là `pub(crate)`, wrapper consume CAS + seed insert slot chỉ
+//! `cfg(test)`: crate ngoài không gọi thẳng được, chỉ endpoint
+//! fake sáu thao tác lời mời ([`crate::invite_endpoint`]) +
+//! facade genesis space ([`crate::space_creation_endpoint`])
+//! là bề mặt ngoài. Disclaimer
+//! blindness, gồm **arity-blindness tường minh**: chín block
 //! dưới chỉ đỏ khi đúng tên + arity đã xét tái xuất hiện gọi
 //! được từ ngoài crate (`insert_space_slot` arity 5,
+//! `create_space_genesis_bound` arity 3,
 //! `invite_slot_generation` arity 3, `issue_invite` arity 8,
 //! `consume_invite` arity 7, `consume_invite_bound` arity 7,
 //! `cancel_invite_bound` arity 4, `reject_join_bound` arity 6,
@@ -369,6 +376,13 @@
 //! use duovault_app::InMemoryDevStore;
 //! fn insert(store: &InMemoryDevStore) {
 //!     let _ = store.insert_space_slot(todo!(), todo!(), todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
+//! fn create_space(store: &InMemoryDevStore) {
+//!     let _ = store.create_space_genesis_bound(todo!(), todo!(), todo!());
 //! }
 //! ```
 //!
@@ -436,9 +450,16 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
+use duovault_domain::account_closure::AccountClosure;
+use duovault_domain::cloud_connection::AccountCloudConnection;
+use duovault_domain::device_registry::AccountDeviceRegistry;
+use duovault_domain::email_change::AccountEmailChange;
 use duovault_domain::ids::{
     AccountId, DeviceId, InviteId, JoinAttemptId, LifecycleOperationId, MembershipOperationId,
     SpaceId, WatermarkAliasId,
+};
+use duovault_domain::ids::{
+    SpaceCloudMigrationOperationId, SpaceConfigOperationId, SpaceCreationOperationId,
 };
 use duovault_domain::invite::{
     CancelOutcome, ConsumeOutcome, InviteDeadlineMode, InviteError, InviteState, JoinEligibility,
@@ -460,15 +481,26 @@ use duovault_domain::operation_ledger::{
     AccountOperationLedgerPolicy, AccountOperationLedgerRecord,
     ExpectedAccountOperationLedgerBinding, MembershipOperationKind, OperationFamily,
     OperationIntentFingerprint, OperationKind, OperationLookupOutcome, OperationRecordedOutcome,
-    OperationTarget, RecordedOperationSummary, VerifiedOperationRecordAssertion,
+    OperationTarget, RecordedOperationSummary, SpaceCreationOperationKind,
+    SpaceCreationRecordedOutcome, VerifiedOperationRecordAssertion,
 };
 use duovault_domain::quota::{FREE_MAX_JOINED_SPACES, join_eligibility};
 use duovault_domain::sensitive_action::SensitiveAction;
+#[cfg(test)]
 use duovault_domain::space::Epoch;
+use duovault_domain::space_audit_log::{SpaceAuditLog, SpaceAuditLogPolicy};
+use duovault_domain::space_cloud_migration::SpaceCloudStorage;
 use duovault_domain::space_config::{SpaceConfig, SpaceConfiguration};
+use duovault_domain::space_creation::{
+    SpaceCreationAuthority, SpaceCreationEffect, SpaceCreationError, SpaceCreationFingerprint,
+    SpaceCreationRequest, plan_space_creation,
+};
+use duovault_domain::space_operation_ledger::{SpaceOperationLedger, SpaceOperationLedgerPolicy};
 use uuid::Uuid;
 
-use crate::auth_scope::{AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion};
+#[cfg(test)]
+use crate::auth_scope::VerifiedSpaceOwnershipAssertion;
+use crate::auth_scope::{AuthSessionId, AuthenticatedScope};
 use crate::device_registry_bundle::PlannedOperationLedgerGenesis;
 use crate::session_registry::{RegisterSessionError, SessionLedger};
 
@@ -733,6 +765,94 @@ struct LedgerSlot {
     policy: AccountOperationLedgerPolicy,
     domain_generation: u64,
     state: LedgerSlotState,
+}
+
+/// Đầu vào genesis space đã resolve phía server cho
+/// [`InMemoryDevStore::create_space_genesis_bound`]: mọi trục ý
+/// định tường minh + thẩm quyền theo tham chiếu (không theo giá
+/// trị: đốt aggregate sống của caller ép dựng genesis tươi thay
+/// aggregate thật). Không `owner`/`device_id`/`owned_spaces`/
+/// `now`/outcome/family/kind/target: chủ + thiết bị suy từ scope,
+/// số space sở hữu đếm trong khóa, `now` là `server_now` duy
+/// nhất, trục sổ hard-code trong kho. Chỉ trong crate; bề mặt
+/// ngoài là assertion của
+/// [`crate::space_creation_endpoint`].
+pub(crate) struct SpaceCreationGenesisInput<'a> {
+    pub(crate) operation_id: SpaceCreationOperationId,
+    pub(crate) space_id: SpaceId,
+    pub(crate) config: SpaceConfig,
+    pub(crate) delete_mode: DeleteMode,
+    pub(crate) max_owned_spaces: u32,
+    pub(crate) audit_policy: SpaceAuditLogPolicy,
+    pub(crate) storage_operation_id: SpaceCloudMigrationOperationId,
+    pub(crate) config_operation_id: SpaceConfigOperationId,
+    pub(crate) space_operation_ledger_policy: SpaceOperationLedgerPolicy,
+    pub(crate) config_genesis_fingerprint: OperationIntentFingerprint,
+    pub(crate) storage_genesis_fingerprint: OperationIntentFingerprint,
+    pub(crate) ledger_fingerprint: OperationIntentFingerprint,
+    pub(crate) device_registry: &'a AccountDeviceRegistry,
+    pub(crate) account_closure: &'a AccountClosure,
+    pub(crate) email_change: &'a AccountEmailChange,
+    pub(crate) cloud_connection: &'a AccountCloudConnection,
+}
+
+/// Ba aggregate genesis còn lại + fingerprint trả caller persist:
+/// kho giữ bốn aggregate bundle + mục sổ tài khoản, caller drop
+/// remainder là mất vĩnh viễn (exact-retry không khôi phục).
+/// Trường chỉ trong crate, `Debug` che.
+pub(crate) struct SpaceCreationGenesisRemainder {
+    pub(crate) cloud_storage: SpaceCloudStorage,
+    pub(crate) audit_log: SpaceAuditLog,
+    pub(crate) space_operation_ledger: SpaceOperationLedger,
+    pub(crate) fingerprint: SpaceCreationFingerprint,
+}
+
+impl fmt::Debug for SpaceCreationGenesisRemainder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SpaceCreationGenesisRemainder(..)")
+    }
+}
+
+/// Kết cục genesis space của kho: `Created` ghi thật lần này
+/// (fence slot 0 + remainder), `AlreadyCreated` exact-retry của
+/// lần tạo đã commit (fence hiện tại, không remainder/fingerprint
+/// chế lại/effects, không mutation).
+pub(crate) enum SpaceCreationGenesisOutcome {
+    Created {
+        fence: u64,
+        remainder: SpaceCreationGenesisRemainder,
+    },
+    AlreadyCreated {
+        fence: u64,
+    },
+}
+
+impl fmt::Debug for SpaceCreationGenesisOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Created { .. } => "SpaceCreationGenesisOutcome::Created(..)",
+            Self::AlreadyCreated { .. } => "SpaceCreationGenesisOutcome::AlreadyCreated(..)",
+        })
+    }
+}
+
+/// Lỗi genesis space của kho, chỉ trong crate: `OwnedLimitReached`
+/// duy nhất được endpoint phân biệt công khai (chỉ từ
+/// [`SpaceCreationError::OwnedSpaceLimitReached`] của plan), mọi
+/// nguyên nhân còn lại `Generic`. `Debug` che.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpaceCreationGenesisError {
+    Generic,
+    OwnedLimitReached,
+}
+
+impl fmt::Debug for SpaceCreationGenesisError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Generic => "SpaceCreationGenesisError::Generic",
+            Self::OwnedLimitReached => "SpaceCreationGenesisError::OwnedLimitReached",
+        })
+    }
 }
 
 /// Bundle bốn aggregate của một space giữ trực tiếp trong kho:
@@ -1228,9 +1348,10 @@ impl InMemoryDevStore {
     /// cấu hình genesis (hiệu ứng audit tạo space của domain bị
     /// tiêu thụ tại chỗ, không phát lại — fake không audit thật);
     /// ô lời mời rỗng; `config_member_joined_at` là `None`. Đây
-    /// là seed fake fixture trong crate, **không** qua
-    /// `plan_space_creation`, không tuyên bố tạo space thật và
-    /// không có endpoint insert (BLOCK doc module). Thứ tự kiểm
+    /// là seed fake fixture `cfg(test)` trong crate, **không**
+    /// qua `plan_space_creation`, không tuyên bố tạo space thật;
+    /// đường genesis production duy nhất ngoài crate là facade
+    /// [`crate::space_creation_endpoint`]. Thứ tự kiểm
     /// cố định, vô điều kiện: (a) chủ trong khẳng định khác tài
     /// khoản `scope` là [`StoreError::ScopeMismatch`], kiểm
     /// **trước khi lấy mutex** nên thắng cả mutex poison, kiểm
@@ -1256,7 +1377,7 @@ impl InMemoryDevStore {
     /// [`StoreError::ScopeSessionMismatch`],
     /// [`StoreError::AlreadyExists`], [`StoreError::CapacityFull`],
     /// [`StoreError::Poisoned`] khi slot đã poison hoặc mutex poison.
-    #[allow(dead_code)] // BLOCK endpoint insert: chỉ fixture/test trong crate gọi, xem doc module
+    #[cfg(test)]
     pub(crate) fn insert_space_slot(
         &self,
         scope: &AuthenticatedScope,
@@ -1322,6 +1443,345 @@ impl InMemoryDevStore {
             },
         );
         Ok(0)
+    }
+
+    /// Genesis space qua kế hoạch domain, nguyên tử một critical
+    /// section `inner` → sổ phiên (guard giữ suốt): bề mặt ngoài
+    /// duy nhất là facade fake
+    /// [`crate::space_creation_endpoint`], seed
+    /// `insert_space_slot` chỉ còn `cfg(test)`. Thứ tự kiểm cố
+    /// định: phiên presenter (đòi slot sổ + bộ ba đúng cửa sổ,
+    /// trước mọi oracle tồn tại/hạn mức, phiên chết không poison)
+    /// → take sổ tài khoản → lookup khử trùng lặp trục hard-code
+    /// (`SpaceCreation`/`Create`/đích space, trước plan: conflict
+    /// generic không plan, exact-retry chỉ ack khi summary exact
+    /// + slot tồn tại đúng chủ + bất biến chéo đạt, không xét lại
+    /// thẩm quyền/hạn mức/trần/đồng hồ, không heal slot vắng)
+    /// → đếm space sở hữu trong khóa (mọi slot của chủ, mọi trạng
+    /// thái kể cả poison/mọi pha; định nghĩa fake fail-closed,
+    /// định nghĩa theo trạng thái chờ Smith) → `plan_space_creation`
+    /// trong khóa (chủ/thiết bị từ scope, `now = server_now`; chỉ
+    /// vượt hạn mức sở hữu của plan mới phân biệt, lỗi plan khác
+    /// generic và `operation_id` chưa cháy) → effects genesis
+    /// exact + bất biến bundle + fingerprint khớp trục → tồn
+    /// tại/trần slot sau plan (trước plan là oracle hạn mức) →
+    /// pre-validate đuôi sổ (fence/generation/sequence
+    /// `checked_add`, làn thường reserve 5%, đồng hồ không lùi)
+    /// → mint khẳng định ghi sổ chỉ tại điểm commit trong kho,
+    /// trục hard-code, `record` phải `Applied` đúng sequence kế
+    /// (khác là poison sổ, chưa insert space) → restore sổ +
+    /// fence sổ +1 → insert slot fence 0 cuối cùng infallible.
+    /// Không quan sát viên nào thấy sổ-không-space hay
+    /// space-không-sổ. Thẩm quyền là ảnh chụp tham chiếu của
+    /// caller: nguyên tử chỉ với kho này + phiên presenter, không
+    /// với store sổ thiết bị/đóng tài khoản/đổi email/cloud
+    /// (residual TOCTOU ở doc facade).
+    ///
+    /// # Errors
+    /// [`SpaceCreationGenesisError::OwnedLimitReached`] chỉ khi
+    /// plan chạm hạn mức sở hữu; còn lại
+    /// [`SpaceCreationGenesisError::Generic`] cho mọi nguyên nhân.
+    pub(crate) fn create_space_genesis_bound(
+        &self,
+        scope: &AuthenticatedScope,
+        input: SpaceCreationGenesisInput<'_>,
+        server_now: UnixSeconds,
+    ) -> Result<SpaceCreationGenesisOutcome, SpaceCreationGenesisError> {
+        let owner_id = scope.account_id();
+        let mut inner = self
+            .lock()
+            .map_err(|_| SpaceCreationGenesisError::Generic)?;
+        let _sessions = self
+            .check_presenter_session(&inner, scope, server_now)
+            .map_err(|_| SpaceCreationGenesisError::Generic)?;
+        // Take sổ tài khoản: slot chắc chắn tồn tại vì kiểm phiên
+        // presenter đã đòi slot sổ.
+        let mut ledger = {
+            let slot = inner
+                .ledgers
+                .get_mut(&owner_id)
+                .expect("presenter ledger slot present");
+            take_ledger(slot, owner_id).map_err(|_| SpaceCreationGenesisError::Generic)?
+        };
+        let lookup = ledger.lookup(
+            input.operation_id.as_uuid(),
+            OperationFamily::SpaceCreation,
+            OperationKind::SpaceCreation(SpaceCreationOperationKind::Create),
+            OperationTarget::Space(input.space_id),
+            input.ledger_fingerprint,
+            None,
+        );
+        match lookup {
+            OperationLookupOutcome::Conflict => {
+                restore_ledger(
+                    inner
+                        .ledgers
+                        .get_mut(&owner_id)
+                        .expect("ledger slot present"),
+                    &ledger,
+                    false,
+                )
+                .map_err(|_| SpaceCreationGenesisError::Generic)?;
+                return Err(SpaceCreationGenesisError::Generic);
+            }
+            OperationLookupOutcome::ExactRetry(summary) => {
+                let summary_exact = summary.family() == OperationFamily::SpaceCreation
+                    && summary.kind()
+                        == OperationKind::SpaceCreation(SpaceCreationOperationKind::Create)
+                    && summary.target() == OperationTarget::Space(input.space_id)
+                    && summary.sensitive_action().is_none()
+                    && summary.outcome()
+                        == OperationRecordedOutcome::SpaceCreation(
+                            SpaceCreationRecordedOutcome::Created,
+                        )
+                    && summary.resulting_generation().is_none();
+                // Chủ slot kiểm trước take: không poison slot nạn nhân.
+                let slot_owner_ok = inner
+                    .spaces
+                    .get(&input.space_id)
+                    .is_some_and(|slot| slot.owner_id == owner_id);
+                if !summary_exact || !slot_owner_ok {
+                    restore_ledger(
+                        inner
+                            .ledgers
+                            .get_mut(&owner_id)
+                            .expect("ledger slot present"),
+                        &ledger,
+                        false,
+                    )
+                    .map_err(|_| SpaceCreationGenesisError::Generic)?;
+                    return Err(SpaceCreationGenesisError::Generic);
+                }
+                let fence = {
+                    let slot = inner
+                        .spaces
+                        .get_mut(&input.space_id)
+                        .expect("space slot present");
+                    let bundle = take_space_bundle(slot, input.space_id)
+                        .map_err(|_| SpaceCreationGenesisError::Generic)?;
+                    let fence = slot.fence;
+                    restore_space_bundle(slot, bundle);
+                    fence
+                };
+                restore_ledger(
+                    inner
+                        .ledgers
+                        .get_mut(&owner_id)
+                        .expect("ledger slot present"),
+                    &ledger,
+                    false,
+                )
+                .map_err(|_| SpaceCreationGenesisError::Generic)?;
+                return Ok(SpaceCreationGenesisOutcome::AlreadyCreated { fence });
+            }
+            OperationLookupOutcome::Unseen => {}
+        }
+        // Đếm owned trong khóa: mọi slot của chủ, mọi trạng thái.
+        let owned_count = inner
+            .spaces
+            .values()
+            .filter(|slot| slot.owner_id == owner_id)
+            .count();
+        let owned_spaces = match u32::try_from(owned_count) {
+            Ok(count) => count,
+            Err(_) => {
+                restore_ledger(
+                    inner
+                        .ledgers
+                        .get_mut(&owner_id)
+                        .expect("ledger slot present"),
+                    &ledger,
+                    false,
+                )
+                .map_err(|_| SpaceCreationGenesisError::Generic)?;
+                return Err(SpaceCreationGenesisError::Generic);
+            }
+        };
+        let request = SpaceCreationRequest {
+            operation_id: input.operation_id,
+            space_id: input.space_id,
+            owner: owner_id,
+            device_id: scope.device_id(),
+            config: input.config,
+            delete_mode: input.delete_mode,
+            owned_spaces,
+            max_owned_spaces: input.max_owned_spaces,
+            audit_policy: input.audit_policy,
+            storage_operation_id: input.storage_operation_id,
+            config_operation_id: input.config_operation_id,
+            space_operation_ledger_policy: input.space_operation_ledger_policy,
+            config_genesis_fingerprint: input.config_genesis_fingerprint,
+            storage_genesis_fingerprint: input.storage_genesis_fingerprint,
+            now: server_now,
+        };
+        let authority = SpaceCreationAuthority {
+            device_registry: input.device_registry,
+            account_closure: input.account_closure,
+            email_change: input.email_change,
+            cloud_connection: input.cloud_connection,
+        };
+        let bundle = match plan_space_creation(request, authority) {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                restore_ledger(
+                    inner
+                        .ledgers
+                        .get_mut(&owner_id)
+                        .expect("ledger slot present"),
+                    &ledger,
+                    false,
+                )
+                .map_err(|_| SpaceCreationGenesisError::Generic)?;
+                return Err(if error == SpaceCreationError::OwnedSpaceLimitReached {
+                    SpaceCreationGenesisError::OwnedLimitReached
+                } else {
+                    SpaceCreationGenesisError::Generic
+                });
+            }
+        };
+        // Effects exact + fingerprint khớp trục request/scope/cloud.
+        let fingerprint = bundle.fingerprint();
+        let axes_ok = bundle.effects()
+            == [
+                SpaceCreationEffect::AuditEntryRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 1 },
+                SpaceCreationEffect::SpaceOperationRecorded { sequence: 2 },
+            ]
+            && fingerprint.operation_id() == input.operation_id
+            && fingerprint.space_id() == input.space_id
+            && fingerprint.owner() == owner_id
+            && fingerprint.device_id() == scope.device_id()
+            && fingerprint.config() == input.config
+            && fingerprint.delete_mode() == input.delete_mode
+            && fingerprint.cloud_connection_id() == input.cloud_connection.cloud_connection_id()
+            && fingerprint.storage_connection_id()
+                == input.cloud_connection.storage_connection_id()
+            && fingerprint.audit_max_tracked_entries() == input.audit_policy.max_tracked_entries
+            && fingerprint.storage_operation_id() == input.storage_operation_id
+            && fingerprint.config_operation_id() == input.config_operation_id;
+        let parts = bundle.into_parts();
+        let space_bundle = SpaceBundle {
+            lifecycle: parts.lifecycle,
+            membership: parts.membership,
+            config: parts.configuration,
+            invite_slot: parts.invite_slot,
+            config_member_joined_at: None,
+        };
+        if !axes_ok || !space_bundle_invariant_holds(&space_bundle, input.space_id, owner_id) {
+            restore_ledger(
+                inner
+                    .ledgers
+                    .get_mut(&owner_id)
+                    .expect("ledger slot present"),
+                &ledger,
+                false,
+            )
+            .map_err(|_| SpaceCreationGenesisError::Generic)?;
+            return Err(SpaceCreationGenesisError::Generic);
+        }
+        // Tồn tại/trần sau plan: trước plan là oracle hạn mức.
+        let owned_slots = owned_count;
+        if inner.spaces.contains_key(&input.space_id)
+            || owned_slots >= self.limits.max_invite_slots_per_owner
+            || inner.spaces.len() >= self.limits.max_invite_slots
+        {
+            restore_ledger(
+                inner
+                    .ledgers
+                    .get_mut(&owner_id)
+                    .expect("ledger slot present"),
+                &ledger,
+                false,
+            )
+            .map_err(|_| SpaceCreationGenesisError::Generic)?;
+            return Err(SpaceCreationGenesisError::Generic);
+        }
+        // Pre-validate đuôi sổ trước mọi mutation.
+        let ledger_fence = inner
+            .ledgers
+            .get(&owner_id)
+            .expect("ledger slot present")
+            .fence;
+        let cap = ledger.policy().max_tracked_entries;
+        let reserve = cap / 100 * 5 + cap % 100 * 5 / 100;
+        let tail_ok = ledger_fence.checked_add(1).is_some()
+            && ledger.generation().checked_add(1).is_some()
+            && ledger.last_sequence().checked_add(1).is_some()
+            && ledger.entry_count() < cap - reserve
+            && !ledger
+                .last_recorded_at()
+                .is_some_and(|last| server_now < last);
+        if !tail_ok {
+            restore_ledger(
+                inner
+                    .ledgers
+                    .get_mut(&owner_id)
+                    .expect("ledger slot present"),
+                &ledger,
+                false,
+            )
+            .map_err(|_| SpaceCreationGenesisError::Generic)?;
+            return Err(SpaceCreationGenesisError::Generic);
+        }
+        let expected_sequence = ledger.last_sequence() + 1;
+        // Mint khẳng định ghi sổ chỉ tại điểm commit, trục hard-code.
+        let assertion = VerifiedOperationRecordAssertion::from_server_verification(
+            owner_id,
+            input.operation_id.as_uuid(),
+            OperationFamily::SpaceCreation,
+            OperationKind::SpaceCreation(SpaceCreationOperationKind::Create),
+            OperationTarget::Space(input.space_id),
+            None,
+            input.ledger_fingerprint,
+            OperationRecordedOutcome::SpaceCreation(SpaceCreationRecordedOutcome::Created),
+            None,
+        );
+        let record_result = ledger.record(assertion, server_now);
+        let applied_exact = matches!(
+            &record_result,
+            Ok(AccountOperationLedgerOutcome::Applied { effects })
+                if effects.len() == 1
+                    && matches!(
+                        effects[0],
+                        AccountOperationLedgerEffect::OperationRecorded { sequence }
+                            if sequence == expected_sequence
+                    )
+        );
+        if !applied_exact {
+            // Bất nhất nội bộ sau pre-validate: poison sổ, chưa
+            // insert space, generic.
+            inner
+                .ledgers
+                .get_mut(&owner_id)
+                .expect("ledger slot present")
+                .state = LedgerSlotState::Poisoned;
+            return Err(SpaceCreationGenesisError::Generic);
+        }
+        {
+            let slot = inner
+                .ledgers
+                .get_mut(&owner_id)
+                .expect("ledger slot present");
+            restore_ledger(slot, &ledger, true).map_err(|_| SpaceCreationGenesisError::Generic)?;
+            slot.fence = ledger_fence + 1;
+        }
+        inner.spaces.insert(
+            input.space_id,
+            SpaceSlot {
+                fence: 0,
+                owner_id,
+                state: SpaceSlotState::Active(Some(space_bundle)),
+            },
+        );
+        Ok(SpaceCreationGenesisOutcome::Created {
+            fence: 0,
+            remainder: SpaceCreationGenesisRemainder {
+                cloud_storage: parts.cloud_storage,
+                audit_log: parts.audit_log,
+                space_operation_ledger: parts.space_operation_ledger,
+                fingerprint: parts.fingerprint,
+            },
+        })
     }
 
     /// Đọc fence hiện tại của ô lời mời của `space_id` cho presenter

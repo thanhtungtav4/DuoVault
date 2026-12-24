@@ -50,14 +50,14 @@
 //! bị/IP đã xây nhưng **chưa nối dây**) — không gác chung sáu thao
 //! tác, không trục space/invite/recipient/email/device/IP/
 //! session/toàn cục. Method slot space của kho dev
-//! (`insert_space_slot`, `invite_slot_generation`,
-//! `issue_invite`, `consume_invite_bound`,
-//! `cancel_invite_bound`, `reject_join_bound`,
-//! `complete_join_bound`) đều
-//! `pub(crate)`, riêng wrapper CAS
-//! `consume_invite` của kho chỉ còn `cfg(test)` cho test cũ
-//! trong crate: ngoài crate chỉ còn sáu thao tác endpoint này,
-//! insert vẫn là đường nội bộ chưa có endpoint, và đường
+//! (`invite_slot_generation`, `issue_invite`,
+//! `consume_invite_bound`, `cancel_invite_bound`,
+//! `reject_join_bound`, `complete_join_bound`,
+//! `create_space_genesis_bound`) đều `pub(crate)`, riêng
+//! wrapper CAS `consume_invite` + seed `insert_space_slot`
+//! của kho chỉ còn `cfg(test)` cho fixture trong crate: ngoài
+//! crate là sáu thao tác endpoint này + facade genesis space
+//! riêng, và đường
 //! consume/cancel/reject/complete production duy nhất của kho
 //! là bound
 //! exact invite qua endpoint này, và đường ghi `Accepted` duy
