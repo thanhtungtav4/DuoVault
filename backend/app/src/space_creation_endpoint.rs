@@ -552,6 +552,9 @@ mod tests {
     };
     use crate::in_memory_dev_store::{DevStoreLimits, StoreError, fake_space_config_for_test};
     use crate::invite_endpoint::{InviteEndpoint, ServerResolvedInviteSpace};
+    use crate::invite_generation_rate_limiter::{
+        InviteGenerationRateLimiter, InviteGenerationRateLimiterLimits,
+    };
     use crate::invite_issue_rate_limiter::{InviteIssueRateLimiter, InviteIssueRateLimiterLimits};
     use crate::session_registry::SessionLedger;
     use crate::space_creation_rate_limiter::SpaceCreationRateLimiterLimits;
@@ -859,7 +862,10 @@ mod tests {
         }
         // Bundle dùng được qua endpoint lời mời: fence 0, phát hành được.
         let limiter = InviteIssueRateLimiter::new(InviteIssueRateLimiterLimits::new(4096).unwrap());
-        let invite_ep = InviteEndpoint::new(&store, &bundle_store, &limiter, 300);
+        let generation_limiter =
+            InviteGenerationRateLimiter::new(InviteGenerationRateLimiterLimits::new(4096).unwrap());
+        let invite_ep =
+            InviteEndpoint::new(&store, &bundle_store, &limiter, &generation_limiter, 300);
         let bundle = ServerResolvedInviteSpace::from_server_resolved_space(
             first.space_id,
             f.owner,
@@ -1250,7 +1256,10 @@ mod tests {
             .unwrap();
         // Phát hành lời mời tăng fence slot lên 1.
         let limiter = InviteIssueRateLimiter::new(InviteIssueRateLimiterLimits::new(4096).unwrap());
-        let invite_ep = InviteEndpoint::new(&store, &bundle_store, &limiter, 300);
+        let generation_limiter =
+            InviteGenerationRateLimiter::new(InviteGenerationRateLimiterLimits::new(4096).unwrap());
+        let invite_ep =
+            InviteEndpoint::new(&store, &bundle_store, &limiter, &generation_limiter, 300);
         let bundle = ServerResolvedInviteSpace::from_server_resolved_space(
             intent.space_id,
             f.owner,

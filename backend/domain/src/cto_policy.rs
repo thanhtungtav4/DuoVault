@@ -140,6 +140,14 @@
 //!   domain không sở hữu cơ chế, không trục
 //!   space/invite/recipient/email/device/IP/session/toàn
 //!   cục),
+//!   [`INVITE_GENERATION_MAX_PER_ACCOUNT_PER_HOUR`],
+//!   [`INVITE_GENERATION_WINDOW_SECS`] (CTO-AUTH-01 bổ sung
+//!   25/12/2026: một trục account-chủ riêng gác đọc fence
+//!   `generation`, tiêu thụ ở limiter tầng app riêng nối vào
+//!   `generation`, không chung bucket/hằng phát hành; domain
+//!   không sở hữu cơ chế, không trục
+//!   space/invite/recipient/email/device/IP/session/toàn
+//!   cục, cấm gác `cancel_invite` mọi hình thức quota),
 //!   [`INVITE_CONSUME_MAX_PER_DEVICE_PER_HOUR`],
 //!   [`INVITE_CONSUME_MAX_PER_IP_PER_HOUR`],
 //!   [`INVITE_CONSUME_WINDOW_SECS`] (CTO-AUTH-01 bổ sung
@@ -368,11 +376,13 @@ pub const LOGIN_ATTEMPT_WINDOW_SECS: i64 = SECS_PER_HOUR;
 /// space/invite/recipient/email/device/IP/session/toàn cục
 /// (xoay space/phiên/thiết bị/IP không lách; mọi space của
 /// cùng một chủ dùng chung quota). Chỉ gác phát hành:
-/// `generation` đọc fence, `cancel_invite` thu hồi fail-safe
-/// và `consume_invite` bind exact ở endpoint cố ý không gác
-/// (lý do ở limiter tầng app; đoán mã/link là rate-limit
-/// resolver tương lai). Chạm trần không phải lockout tài
-/// khoản.
+/// `generation` đọc fence có trần riêng
+/// ([`INVITE_GENERATION_MAX_PER_ACCOUNT_PER_HOUR`], bucket
+/// riêng không chung hằng này), `cancel_invite` thu hồi
+/// fail-safe cấm gác mọi hình thức quota và `consume_invite`
+/// bind exact ở endpoint cố ý không gác (lý do ở limiter
+/// tầng app; đoán mã/link là rate-limit resolver tương
+/// lai). Chạm trần không phải lockout tài khoản.
 pub const INVITE_ISSUE_MAX_PER_ACCOUNT_PER_HOUR: u32 = 10;
 /// Độ dài cửa sổ trượt trần phát hành lời mời: 3.600 giây nửa
 /// mở `(now - 3_600, now]` (CTO-AUTH-01, CTO bổ sung
@@ -382,6 +392,38 @@ pub const INVITE_ISSUE_MAX_PER_ACCOUNT_PER_HOUR: u32 = 10;
 /// đa 20 lần phát hành trong một khoảng một giờ; không trần
 /// ngày trong slice này.
 pub const INVITE_ISSUE_WINDOW_SECS: i64 = SECS_PER_HOUR;
+/// Trần đọc fence lời mời (`generation`) cho một tài
+/// khoản-chủ trong cửa sổ trượt một giờ, ở tầng gọi nối vào
+/// `generation` sau cổng scope tươi + chủ bundle bằng scope
+/// (CTO-AUTH-01, CTO bổ sung 25/12/2026). Hằng riêng, không
+/// alias trần phát hành lời mời
+/// [`INVITE_ISSUE_MAX_PER_ACCOUNT_PER_HOUR`]: đọc fence
+/// không tạo mã/link/notification hay hiệu ứng nào (mint ở
+/// phát hành đã gác riêng 10/giờ), chi phí spam là probe
+/// derivation + contention guard bundles mỗi lần gọi nên
+/// trần đọc cao hơn trần phát hành nhưng vẫn chặn polling
+/// fence không giới hạn — cấm polling fence quá trần này.
+/// Một trục account-chủ duy nhất, bucket riêng không chung
+/// phát hành: không trục
+/// space/invite/recipient/email/device/IP/session/toàn cục
+/// (xoay space/phiên/thiết bị/IP không lách; mọi space của
+/// cùng một chủ dùng chung quota đọc). Chỉ gác `generation`:
+/// cấm gác `cancel_invite` mọi hình thức quota (thu hồi
+/// fail-safe), `consume_invite`/`reject_join`/
+/// `complete_join` cố ý không gác ở endpoint (lý do ở
+/// limiter tầng app). Chạm trần không phải lockout tài
+/// khoản và không chặn phát hành/hủy bằng quota riêng của
+/// chúng.
+pub const INVITE_GENERATION_MAX_PER_ACCOUNT_PER_HOUR: u32 = 60;
+/// Độ dài cửa sổ trượt trần đọc fence lời mời: 3.600 giây
+/// nửa mở `(now - 3_600, now]` (CTO-AUTH-01, CTO bổ sung
+/// 25/12/2026). Hằng riêng, không alias
+/// [`INVITE_ISSUE_WINDOW_SECS`]/
+/// [`OTP_ISSUE_WINDOW_SECS`]/[`ACCOUNT_CREATION_WINDOW_SECS`]/
+/// [`LOGIN_ATTEMPT_WINDOW_SECS`]. Burst biên cửa sổ trượt
+/// tối đa 120 lần đọc trong một khoảng một giờ; không trần
+/// ngày trong slice này.
+pub const INVITE_GENERATION_WINDOW_SECS: i64 = SECS_PER_HOUR;
 /// Trần trình mã/link mời cho một thiết bị trình diện
 /// trong cửa sổ trượt một giờ, ở tầng gọi tại resolver
 /// tương lai trước lookup/hash-compare/mint assertion
@@ -405,7 +447,8 @@ pub const INVITE_CONSUME_MAX_PER_IP_PER_HOUR: u32 = 30;
 /// nửa mở `(now - 3_600, now]` (CTO-AUTH-01, CTO bổ sung
 /// 24/12/2026). Hằng riêng, không alias
 /// [`OTP_ISSUE_WINDOW_SECS`]/[`ACCOUNT_CREATION_WINDOW_SECS`]/
-/// [`LOGIN_ATTEMPT_WINDOW_SECS`]/[`INVITE_ISSUE_WINDOW_SECS`].
+/// [`LOGIN_ATTEMPT_WINDOW_SECS`]/[`INVITE_ISSUE_WINDOW_SECS`]/
+/// [`INVITE_GENERATION_WINDOW_SECS`].
 /// Burst biên cửa sổ trượt tối đa 20 lần trình/thiết bị và
 /// 60 lần trình/IP trong một khoảng một giờ; không trần
 /// ngày trong slice này.
@@ -430,6 +473,7 @@ pub const SPACE_CREATION_MAX_PER_ACCOUNT_PER_HOUR: u32 = 10;
 /// 24/12/2026). Hằng riêng, không alias
 /// [`OTP_ISSUE_WINDOW_SECS`]/[`ACCOUNT_CREATION_WINDOW_SECS`]/
 /// [`LOGIN_ATTEMPT_WINDOW_SECS`]/[`INVITE_ISSUE_WINDOW_SECS`]/
+/// [`INVITE_GENERATION_WINDOW_SECS`]/
 /// [`INVITE_CONSUME_WINDOW_SECS`]. Burst biên cửa sổ trượt
 /// tối đa 20 lần thử trong một khoảng một giờ; không trần
 /// ngày trong slice này.

@@ -39,18 +39,19 @@
 //!   chung NAT/máy; toàn cục tự DoS. Xoay phiên/thiết bị/IP
 //!   không lách được trần này; phiên bị chiếm đốt quota của
 //!   chính chủ (residual dưới).
-//! - **Năm thao tác còn lại cố ý không gác ở endpoint**, năm lý
-//!   do riêng: (1) `generation` chỉ đọc fence phía chủ, không
-//!   tạo hiệu ứng/supersede, và là bước đọc bắt buộc trước
-//!   mỗi phát hành CAS — gác nó biến trần phát hành thành
-//!   trần đọc và tự khóa luồng hợp lệ, trong khi dò fence
-//!   vẫn bị cổng scope tươi + chủ bundle bằng scope + phiên
-//!   presenter chặn trước (spam đọc fence là residual dưới,
-//!   không phải lý do gác chung); (2) `cancel_invite` là
+//! - **Năm thao tác còn lại không qua limiter này**, lý do
+//!   riêng: (1) `generation` chỉ đọc fence phía chủ, không
+//!   tạo hiệu ứng/supersede — lý do không-gác cũ cho đọc
+//!   fence **đã thay thế** 25/12/2026: đọc fence nay có
+//!   limiter/bucket/hằng riêng 60/giờ account-chủ
+//!   ([`crate::invite_generation_rate_limiter`], chi phí
+//!   spam là probe derivation + contention guard bundles),
+//!   cấm chung bucket/hằng với phát hành để trần phát hành
+//!   không thành trần đọc và ngược lại; (2) `cancel_invite` là
 //!   đường thu hồi fail-safe — gác hủy nghĩa là quota phát
-//!   hành cạn (kể cả do phiên bị chiếm đốt) khóa luôn khả
-//!   năng chủ hủy lời mời đang hiệu lực, đúng lúc cần hủy
-//!   nhất, nên **cấm gác cancel**; (3) `consume_invite` ở
+//!   hành/đọc cạn (kể cả do phiên bị chiếm đốt) khóa luôn
+//!   khả năng chủ hủy lời mời đang hiệu lực, đúng lúc cần
+//!   hủy nhất, nên **cấm gác cancel mọi hình thức quota**; (3) `consume_invite` ở
 //!   endpoint nhận assertion đã bind exact invite, gác theo
 //!   tài khoản người nhận tại đây không chặn được đoán
 //!   mã/link mời (kẻ đoán xoay tài khoản/Sybil, và hiện chưa
@@ -135,16 +136,17 @@
 //!   phải chờ mốc hết cửa sổ.
 //! - Đoán mã/link mời ở resolver tương lai (component trình
 //!   mã/link đã xây chưa nối dây nên chưa gác gì đang chạy),
-//!   spam `generation`/`consume_invite`/`cancel_invite`/
-//!   `reject_join`/`complete_join` **chưa gác** tần suất (năm
-//!   lý do trên; mỗi lần gọi nay thêm derivation probe đầy
-//!   đủ, chi phí khuếch đại khi spam); **BLOCK expose HTTP** sáu thao tác lời mời
-//!   vẫn nguyên tới khi có xác
-//!   thực thật, DTO, mã/link mời thật kèm hash + resolver
-//!   nối admission trình mã/link đứng trước. Slice này không
-//!   tuyên bố đóng residual rate-limit chung, component mới
-//!   không đóng residual generation/cancel/reject/complete/
-//!   consume-assertion.
+//!   spam `consume_invite`/`cancel_invite`/`reject_join`/
+//!   `complete_join` **chưa gác** tần suất (lý do trên; mỗi
+//!   lần gọi nay thêm derivation probe đầy đủ, chi phí
+//!   khuếch đại khi spam) và contention guard bundles chưa
+//!   đóng (`generation` nay gác riêng 60/giờ, trên); **BLOCK
+//!   expose HTTP** sáu thao tác lời mời vẫn nguyên tới khi
+//!   có xác thực thật, DTO, mã/link mời thật kèm hash +
+//!   resolver nối admission trình mã/link đứng trước. Slice
+//!   này không tuyên bố đóng residual rate-limit chung,
+//!   component này không đóng residual
+//!   cancel/reject/complete/consume-assertion.
 //! - Fake một tiến trình: restart mất bộ đếm, đa instance
 //!   chia quota, persistence là residual G1. Trần số khóa
 //!   đầy do xoay tài khoản (Sybil) chối người thật tới khi
@@ -404,8 +406,8 @@ impl InviteIssueRateLimiter {
 impl InviteIssueRateLimiter {
     /// Chỉ cho test: panic khi đang giữ mutex để poison
     /// limiter, cho test endpoint pin poison qua `issue_invite`
-    /// generic + fence nguyên + `generation`/`cancel_invite`
-    /// không gác vẫn chạy. `pub(crate)` trong `cfg(test)`:
+    /// generic + fence nguyên + `generation` (bucket riêng)/
+    /// `cancel_invite` (không gác) vẫn chạy. `pub(crate)` trong `cfg(test)`:
     /// không vào binary/release, không phải bề mặt ngoài crate.
     pub(crate) fn poison_mutex_for_test(&self) {
         let _guard = self.inner.lock().unwrap();
