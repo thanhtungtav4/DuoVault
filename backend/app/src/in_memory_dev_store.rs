@@ -215,9 +215,22 @@
 //! Bốn method ô lời mời là `pub(crate)`: crate ngoài không gọi
 //! thẳng được, chỉ endpoint fake hai thao tác phía chủ
 //! ([`crate::invite_endpoint`]) là bề mặt ngoài. Disclaimer
-//! blindness: tripwire chỉ khóa visibility hiện tại, không
-//! chứng minh call-site mint scope/bundle đúng hay HTTP tương
-//! lai an toàn khi chưa xác thực thật + rate-limit.
+//! blindness, gồm **arity-blindness tường minh**: bốn block
+//! dưới chỉ đỏ khi đúng tên + arity đã xét tái xuất hiện gọi
+//! được từ ngoài crate (`insert_invite_slot` arity 3,
+//! `invite_slot_generation` arity 3, `issue_invite` arity 8,
+//! `consume_invite` arity 7, không tính `&self`); chúng
+//! không chặn rename/tên khác, arity khác, vị trí/kiểu tham
+//! số khác, free function, trait method/impl hay wrapper ở
+//! nơi khác — chữ ký đổi arity thì lời gọi trong block vẫn
+//! không biên dịch nên block vẫn xanh, tức tripwire không pin
+//! chữ ký hiện tại. Doctest từ crate ngoài cũng không phân
+//! biệt vắng mặt/private/`pub(crate)`/`cfg(test)`, không pin
+//! visibility nội bộ; mức thu hẹp dựa vào visibility +
+//! review + grep inventory, không dựa riêng doctest.
+//! Tripwire cũng không chứng minh call-site mint scope/bundle
+//! đúng hay HTTP tương lai an toàn khi chưa xác thực thật +
+//! rate-limit.
 //!
 //! ```compile_fail
 //! use duovault_app::InMemoryDevStore;
@@ -1367,8 +1380,10 @@ impl InMemoryDevStore {
 
     /// Chỉ cho test: đưa ô lời mời về `Active(None)` ngoài critical
     /// section (vi phạm bất biến take/put-back) để lần take kế tiếp
-    /// poison ô.
-    fn set_invite_slot_active_none_for_test(&self, space_id: SpaceId) {
+    /// poison ô. `pub(crate)` trong `cfg(test)` để test endpoint
+    /// lời mời poison ô qua endpoint; không vào binary/release,
+    /// không phải bề mặt ngoài crate.
+    pub(crate) fn set_invite_slot_active_none_for_test(&self, space_id: SpaceId) {
         let mut inner = self.inner.lock().unwrap();
         let slot = inner.invites.get_mut(&space_id).unwrap();
         if matches!(slot.state, InviteSlotState::Active(Some(_))) {

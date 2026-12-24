@@ -126,15 +126,29 @@
 //!   tuyến tính inherited từ sổ phiên, trần toàn cục của kho
 //!   dev vẫn là điểm DoS nếu tạo tài khoản không rate-limit.
 //!
-//! Tripwire `compile_fail` dưới đây chỉ khóa bề mặt API hiện
-//! tại với crate ngoài (không clone/default/serialize/dựng
-//! trực tiếp bundle/outcome, không thao tác ngoài hai op, không
-//! `AccountId` trần). Disclaimer blindness: chúng **không**
-//! chứng minh call-site mint scope/bundle đúng, `server_now`
-//! là giờ server thật, context/deadline resolve đúng, hay mã
-//! server không remint bundle tương đương qua constructor
-//! server-named; cũng không chứng minh HTTP tương lai an toàn
-//! khi chưa rate-limit/xác thực thật.
+//! Tripwire `compile_fail` dưới đây chỉ gác đúng các hình
+//! dạng đã xét với crate ngoài (clone/default/serialize/dựng
+//! trực tiếp bundle/outcome theo đúng bộ trường hiện tại,
+//! `consume_invite` arity 4 và `issue_invite(AccountId, ..)`
+//! arity 4 trên endpoint, không tính `&self`). Disclaimer
+//! blindness, gồm **arity-blindness tường minh**: mỗi block
+//! chỉ đỏ khi đúng tên + arity + receiver + hình dạng đó tái
+//! xuất hiện gọi được từ ngoài crate; chúng không chặn
+//! rename/tên khác (kể cả thao tác thêm dưới tên khác như
+//! replace/cancel/insert), arity khác, vị trí/kiểu tham số
+//! khác, free function, trait method/impl, `From` hay wrapper
+//! ở nơi khác — chữ ký đổi arity thì lời gọi trong block vẫn
+//! không biên dịch nên block vẫn xanh, tức tripwire không pin
+//! chữ ký hiện tại. Doctest từ crate ngoài cũng không phân
+//! biệt vắng mặt/private/`pub(crate)`/`cfg(test)`: mọi dạng
+//! đều không gọi được từ ngoài nên xanh như nhau, không pin
+//! visibility nội bộ; "đúng hai op" dựa vào visibility +
+//! review + grep inventory, không dựa riêng doctest. Chúng
+//! cũng **không** chứng minh call-site mint scope/bundle
+//! đúng, `server_now` là giờ server thật, context/deadline
+//! resolve đúng, hay mã server không remint bundle tương
+//! đương qua constructor server-named; cũng không chứng minh
+//! HTTP tương lai an toàn khi chưa rate-limit/xác thực thật.
 //!
 //! ```compile_fail
 //! use duovault_app::invite_endpoint::ServerResolvedInviteSpace;
@@ -1047,6 +1061,130 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn slot_owner_differs_from_scope_issue_generic_generation_oracle_residual() {
+        // Trục khác bundle-lệch-scope đã test ở trên: bundle khai
+        // chủ ĐÚNG scope (cổng endpoint qua) nhưng chủ ô thật
+        // trong kho là người khác — bundle mint sai space của
+        // người khác. Scope tươi, phiên sống, CAS đúng fence,
+        // context mời được: trục duy nhất sai là chủ ô.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let _first = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+
+        let other = fx();
+        ensure_presenter(&store, other.owner, other.device, other.session);
+        let mis_minted = |endpoint_space: SpaceId| {
+            bundle_for(
+                endpoint_space,
+                other.owner,
+                invitable(),
+                InviteDeadlineMode::FromJoin,
+            )
+        };
+
+        // Residual oracle đã ghi ở doc module, pin tường minh:
+        // kho không đối chiếu chủ ô khi đọc fence nên bundle
+        // mint sai vẫn đọc được fence ô người khác; chỉ kỷ luật
+        // mint chặn. Đổi hành vi này phải chủ đích + sửa doc.
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&other, 0), mis_minted(f.space), at(200))
+                .unwrap(),
+            1
+        );
+
+        // Phát hành thì domain từ chối actor không phải chủ ô:
+        // generic duy nhất, fence giữ nguyên, lời mời gốc chưa
+        // bị supersede (còn tiêu hao được ở dưới).
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&other, 0), mis_minted(f.space), 1, at(200))
+                .unwrap_err(),
+        );
+        assert_eq!(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(200))
+                .unwrap(),
+            1
+        );
+        let recipient = fx();
+        ensure_presenter(&store, recipient.owner, recipient.device, recipient.session);
+        let (fence, outcome) = consume_via_store(&store, &recipient, f.space, 1, 300).unwrap();
+        assert_eq!((fence, outcome), (2, ConsumeOutcome::Consumed));
+    }
+
+    #[test]
+    fn poisoned_invite_slot_generic_both_ops_no_recovery_other_slot_ok() {
+        // Poison chính ô lời mời (khác poison sổ phiên ở test
+        // dưới): Active(None) ngoài critical section, lần
+        // issue kế tiếp take phải poison ô vĩnh viễn.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let endpoint = endpoint(&store);
+        let _first = endpoint
+            .issue_invite(&scope_at(&f, 0), bundle(&f), 0, at(100))
+            .unwrap();
+        let other_space = SpaceId::new();
+        insert_slot(&store, &f, other_space);
+
+        store.set_invite_slot_active_none_for_test(f.space);
+        // Issue đúng CAS: generic, và ô nay đã poison.
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 0), bundle(&f), 1, at(200))
+                .unwrap_err(),
+        );
+        // Cả hai op generic sau poison, không hồi phục.
+        assert_generic(
+            endpoint
+                .generation(&scope_at(&f, 0), bundle(&f), at(200))
+                .unwrap_err(),
+        );
+        assert_generic(
+            endpoint
+                .issue_invite(&scope_at(&f, 0), bundle(&f), 1, at(300))
+                .unwrap_err(),
+        );
+
+        // Poison theo ô, không toàn kho: ô khác của cùng chủ
+        // vẫn đọc fence + phát hành bình thường qua endpoint.
+        assert_eq!(
+            endpoint
+                .generation(
+                    &scope_at(&f, 0),
+                    bundle_for(
+                        other_space,
+                        f.owner,
+                        invitable(),
+                        InviteDeadlineMode::FromJoin
+                    ),
+                    at(300),
+                )
+                .unwrap(),
+            0
+        );
+        let outcome = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(
+                    other_space,
+                    f.owner,
+                    invitable(),
+                    InviteDeadlineMode::FromJoin,
+                ),
+                0,
+                at(300),
+            )
+            .unwrap();
+        assert_eq!(outcome.generation(), 1);
     }
 
     #[test]
