@@ -250,8 +250,9 @@
 //!   tồn tại bất kỳ trạng thái bị chối vĩnh viễn,
 //!   `expires_at <= issued_at` bị chối, đầy trần là
 //!   `CapacityFull` không evict/prune. Revoke một phiên/tất
-//!   cả/theo thiết bị idempotent (tài khoản không tồn tại là
-//!   `NotFound` nội bộ). Hiệu ứng tại điểm commit: revoke thiết
+//!   cả/theo thiết bị (ba hàm cũ) idempotent (tài khoản không
+//!   tồn tại là `NotFound` nội bộ); ngoại lệ logout presenter
+//!   bind bộ ba không cổng genesis, tài khoản vắng vẫn `Ok`. Hiệu ứng tại điểm commit: revoke thiết
 //!   bị thành công thu hồi mọi phiên của máy đích trên sổ dùng
 //!   chung sau grant commit, cùng critical section với swap
 //!   (phiên actor sống; mọi lỗi trước commit giữ phiên đích
@@ -327,7 +328,7 @@
 //!   phiên, vẫn chưa auth/login thật), kho dev đã kiểm session ở bảy thao tác trên
 //!   cùng một sổ phiên duy nhất dùng chung (genesis bootstrap
 //!   miễn kiểm; BLOCK hai sổ phiên đã gỡ, các BLOCK nối endpoint
-//!   thật còn lại nguyên vẹn), chưa logout endpoint, chưa nối
+//!   thật còn lại nguyên vẹn), đã có logout presenter fake bind bộ ba, chưa nối
 //!   revoke-all vào flow đóng tài khoản/đổi email, chưa
 //!   persistence phiên; trần phiên đầy
 //!   là brick register phiên mới vĩnh viễn trong store tới khi
@@ -1252,8 +1253,8 @@ impl DeviceRegistryBundleStore {
 
     /// Thu hồi một phiên theo định danh, idempotent: đã thu hồi
     /// hoặc không tồn tại trong tài khoản đều `Ok` (không oracle
-    /// tồn tại phiên cho tầng gọi nội bộ). Chưa nối logout
-    /// endpoint (residual doc module).
+    /// tồn tại phiên cho tầng gọi nội bộ). Logout presenter
+    /// fake không qua hàm này (bind bộ ba, hàm riêng).
     ///
     /// # Errors
     /// `NotFound` nội bộ khi tài khoản không tồn tại, `Poisoned`.
@@ -1273,6 +1274,35 @@ impl DeviceRegistryBundleStore {
             .lock()
             .map_err(|_| DeviceRegistryBundleError::Poisoned)?
             .revoke(account_id, session_id);
+        Ok(())
+    }
+
+    /// Thu hồi đúng phiên presenter bind bộ ba tài khoản/
+    /// thiết bị/phiên trong một critical section (logout fake
+    /// [`crate::logout_session_endpoint`]): không cổng genesis,
+    /// không kiểm live/`Revoked`/freshness — phiên chưa tới
+    /// `issued_at`/đã hết hạn/đã thu hồi/không tồn tại/sai thiết
+    /// bị đều `Ok` idempotent không phân biệt, bản ghi máy khác
+    /// không bị giết. Chỉ khóa sổ phiên (mọi đường chạm bản ghi
+    /// phiên đều giữ mutex sổ suốt critical section nên sổ một
+    /// mình serialize với register/revoke-device/with_live/dev;
+    /// khóa bundle thừa và bundle poison sẽ giết kill-switch
+    /// trong khi phiên vẫn sống phía kho dev — mượn bundle store
+    /// chỉ để bảo đảm cùng sổ với login).
+    ///
+    /// # Errors
+    /// Chỉ `Poisoned` (sổ phiên); không trả `Ok` dối khi revoke
+    /// có thể chưa xảy ra.
+    pub(crate) fn revoke_presenter_session(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        session_id: AuthSessionId,
+    ) -> Result<(), DeviceRegistryBundleError> {
+        self.sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?
+            .revoke_if_bound(account_id, session_id, device_id);
         Ok(())
     }
 
@@ -4823,6 +4853,10 @@ mod tests {
         let f = fx();
         let store = Arc::new(new_store());
         genesis_ok(&store, &f);
+        let live_session = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        store
+            .register_session(f.account, f.primary, live_session, at(0), at(10_000))
+            .unwrap();
         let poisoner = Arc::clone(&store);
         let _ = std::thread::spawn(move || {
             let _guard = poisoner.lock().unwrap();
@@ -4830,6 +4864,19 @@ mod tests {
         })
         .join();
         let session_id = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        // Logout presenter không khóa bundle: bundle poison vẫn
+        // thu hồi được trên sổ (kill-switch không chết theo).
+        store
+            .revoke_presenter_session(f.account, f.primary, live_session)
+            .unwrap();
+        assert!(
+            !store
+                .sessions
+                .lock()
+                .unwrap()
+                .check(f.account, live_session, f.primary, at(10)),
+            "phiên sống phải chết trên sổ dù bundle poison"
+        );
         for error in [
             store
                 .register_session(f.account, f.primary, session_id, at(0), at(100))

@@ -25,9 +25,9 @@
 //! trong store (session kiểm ở sáu thao tác sổ thiết bị, mười thao
 //! tác chuyển két và bảy thao tác kho dev trên một sổ phiên duy
 //! nhất dùng chung; chưa xác thực thật/call-site register
-//! thật/logout), một
+//! thật), một
 //! `public_code` generic duy nhất, không
-//! HTTP/DTO/credential thật, [`login_session_endpoint`] — facade login fake register phiên qua bundle (kiểm máy `Revoked`) vào một sổ phiên duy nhất rồi mới mint scope, khẳng định server-asserted, chưa xác thực thật, một `public_code` generic `auth.not_available`, [`vault_transfer_endpoint`] —
+//! HTTP/DTO/credential thật, [`login_session_endpoint`] — facade login fake register phiên qua bundle (kiểm máy `Revoked`) vào một sổ phiên duy nhất rồi mới mint scope, khẳng định server-asserted, chưa xác thực thật, một `public_code` generic `auth.not_available`, [`logout_session_endpoint`] — endpoint logout fake thu hồi đúng phiên presenter bind bộ ba trên một sổ duy nhất, idempotent `Ok` generic (chỉ poison lỗi), không freshness/assertion, [`vault_transfer_endpoint`] —
 //! endpoint layer fake chuyển két enforce bind phiên presenter
 //! (mười thao tác presenter người dùng: khởi tạo/thử lại/begin/
 //! progress (một op, trục gửi)/lưu tạm máy nguồn,
@@ -51,6 +51,7 @@ pub mod device_registry_bundle;
 pub mod device_registry_endpoint;
 pub mod in_memory_dev_store;
 pub mod login_session_endpoint;
+pub mod logout_session_endpoint;
 #[cfg(test)]
 mod session_ledger_cross_tests;
 pub mod session_registry;
@@ -75,6 +76,7 @@ pub use in_memory_dev_store::{DevStoreLimits, InMemoryDevStore, StoreError};
 pub use login_session_endpoint::{
     LoginSessionEndpoint, LoginSessionEndpointError, VerifiedLoginAssertion,
 };
+pub use logout_session_endpoint::{LogoutSessionEndpoint, LogoutSessionEndpointError};
 pub use session_registry::{SessionLedger, SessionLedgerError};
 pub use vault_transfer_endpoint::{VaultTransferEndpoint, VaultTransferEndpointError};
 

@@ -104,7 +104,7 @@
 //! - Fake/in-memory: mint scope là kỷ luật call-site, chưa xác
 //!   thực thật (passkey/token; đã có facade login fake qua
 //!   bundle cấp phiên, register giữ `pub(crate)` trên store),
-//!   chưa logout endpoint, chưa persistence phiên/aggregate
+//!   đã có logout presenter fake, chưa persistence phiên/aggregate
 //!   (mất khi restart, một tiến trình), trần phiên đầy là brick
 //!   register mới tới khi có retention/prune. Aggregate không
 //!   nằm trong store: caller giữ aggregate và vẫn gọi thẳng

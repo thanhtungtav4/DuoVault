@@ -117,7 +117,7 @@
 //!   kiểm `account_state`/`restriction`/đóng tài khoản, chưa
 //!   method/trust trong scope, chưa rate-limit/lockout/chống dò
 //!   login; máy chưa enroll vẫn có phiên nếu khẳng định được
-//!   mint (hàng rào là kỷ luật mint). Chưa logout/revoke-all
+//!   mint (hàng rào là kỷ luật mint). Đã có logout presenter fake; chưa revoke-all
 //!   wiring, chưa thu hồi phiên cũ khi login (đa phiên theo sổ
 //!   hiện tại), chưa persistence/retention (đầy trần vẫn brick
 //!   register mới), timing quét tuyến tính chưa xử lý, một tiến

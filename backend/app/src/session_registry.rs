@@ -28,8 +28,11 @@
 //!   sống tại điểm commit sau grant commit/self-check thành
 //!   công, không áp sớm: mọi lỗi giữ phiên nguyên vẹn.
 //! - Cổng tồn tại giữ nguyên từng phía và kiểm trước khi khóa
-//!   sổ: register/revoke qua bundle đòi tài khoản đã genesis ở
-//!   bundle, qua kho dev đòi slot sổ; genesis/seed không chạm
+//!   sổ: register/revoke cũ qua bundle đòi tài khoản đã genesis
+//!   ở bundle, qua kho dev đòi slot sổ; ngoại lệ duy nhất
+//!   logout presenter bind bộ ba không cổng genesis (tài khoản
+//!   vắng vẫn `Ok` idempotent, giết được phiên register phía
+//!   kho dev); genesis/seed không chạm
 //!   sổ, entry tạo lười ở register đầu tiên, vắng entry là sổ
 //!   rỗng, genesis phía thứ hai không xóa phiên đã register
 //!   phía đầu. Bất đối xứng còn lại: register qua kho dev không
@@ -80,8 +83,8 @@
 //! # Giới hạn trung thực / residual G1
 //!
 //! - Fake/in-memory một tiến trình: chưa xác thực thật (đã có
-//!   facade login fake qua bundle, vẫn chưa auth/login thật),
-//!   chưa logout endpoint, chưa
+//!   facade login fake qua bundle + logout presenter fake
+//!   bind bộ ba, vẫn chưa auth/login/logout thật), chưa
 //!   persistence; mất khi restart. Session được kiểm ở sáu
 //!   thao tác sổ thiết bị, mười thao tác chuyển két và bảy thao
 //!   tác kho dev (genesis kho dev bootstrap miễn kiểm, BLOCK
@@ -211,6 +214,27 @@ pub(crate) fn revoke(sessions: &mut [StoredAuthSession], session_id: AuthSession
     if let Some(session) = sessions
         .iter_mut()
         .find(|session| session.session_id == session_id)
+    {
+        session.revoked = true;
+    }
+}
+
+/// Thu hồi một phiên chỉ khi bản ghi bind đúng thiết bị
+/// trình diện (logout presenter): sai thiết bị/không tồn tại/
+/// đã thu hồi đều no-op không phân biệt, bản ghi máy khác
+/// không bị giết.
+pub(crate) fn revoke_bound(
+    sessions: &mut [StoredAuthSession],
+    session_id: AuthSessionId,
+    device_id: DeviceId,
+) {
+    // Dừng ở bản ghi trùng session_id như `check` (duy nhất
+    // trong tài khoản), rồi mới so thiết bị: không quét tiếp
+    // qua bản ghi sai thiết bị (kênh timing).
+    if let Some(session) = sessions
+        .iter_mut()
+        .find(|session| session.session_id == session_id)
+        && session.device_id == device_id
     {
         session.revoked = true;
     }
@@ -374,6 +398,19 @@ impl SessionLedgerGuard<'_> {
     pub(crate) fn revoke(&mut self, account_id: AccountId, session_id: AuthSessionId) {
         if let Some(sessions) = self.accounts.get_mut(&account_id) {
             revoke(sessions, session_id);
+        }
+    }
+
+    /// Thu hồi phiên presenter bind đúng thiết bị, idempotent
+    /// (logout; vắng entry/sai thiết bị đều no-op).
+    pub(crate) fn revoke_if_bound(
+        &mut self,
+        account_id: AccountId,
+        session_id: AuthSessionId,
+        device_id: DeviceId,
+    ) {
+        if let Some(sessions) = self.accounts.get_mut(&account_id) {
+            revoke_bound(sessions, session_id, device_id);
         }
     }
 

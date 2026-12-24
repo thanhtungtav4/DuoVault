@@ -47,7 +47,7 @@
 //!   hiện đã có facade login fake qua bundle
 //!   ([`crate::login_session_endpoint`]) nhưng mint khẳng định
 //!   vẫn là kỷ luật call-site phía server, chưa auth/login thật,
-//!   chưa logout endpoint, chưa nối revoke-all vào đóng tài khoản/đổi
+//!   đã có logout presenter fake bind bộ ba (carve-out freshness: scope stale vẫn giết phiên), chưa nối revoke-all vào đóng tài khoản/đổi
 //!   email, chưa persistence/retention phiên); đối chiếu
 //!   `session_id`/`device_id` trong cùng transaction thật (fake đã
 //!   có ở sáu thao tác sổ thiết bị + mười thao tác chuyển két + bảy
@@ -55,9 +55,11 @@
 //!   **BLOCK expose endpoint genesis kho
 //!   dev** khi chưa có luồng tạo tài khoản/xác thực thật đứng trước
 //!   (bootstrap miễn kiểm phiên).
-//! - Endpoint phải gọi [`AuthenticatedScope::require_fresh`] **trước lần
-//!   gọi kho đầu tiên** của request, với trần tuổi do chính sách endpoint
-//!   truyền vào (module này không đặt hằng chính sách nào).
+//! - Endpoint đặc quyền phải gọi [`AuthenticatedScope::require_fresh`]
+//!   **trước lần gọi kho đầu tiên** của request, với trần tuổi do chính
+//!   sách endpoint truyền vào (module này không đặt hằng chính sách
+//!   nào). Ngoại lệ duy nhất: logout presenter fake không freshness
+//!   (chỉ hủy chính phiên presenter, scope stale vẫn giết được).
 //! - Bind token lời mời đã xác thực + eligibility thật trước khi tiêu hao
 //!   (kho chỉ biết người nhận là tài khoản của scope). **Không expose
 //!   tiêu hao theo `space_id` khi chưa bind token**: nếu không, bất kỳ

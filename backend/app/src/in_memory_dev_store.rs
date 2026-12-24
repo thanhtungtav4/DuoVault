@@ -568,7 +568,7 @@ impl InMemoryDevStore {
 
     /// Thu hồi một phiên theo định danh, idempotent: đã thu hồi hoặc
     /// không tồn tại trong tài khoản đều `Ok` khi slot sổ tồn tại
-    /// (kể cả slot đã poison). Chưa nối logout endpoint.
+    /// (kể cả slot đã poison). Logout presenter fake đi qua bundle bind bộ ba, không qua hàm này.
     ///
     /// # Errors
     ///
