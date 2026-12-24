@@ -357,8 +357,9 @@ impl std::error::Error for DeviceRegistryEndpointError {}
 /// Bằng chứng promote trình qua endpoint sổ thiết bị: đúng hai
 /// đường, khôi phục sao lưu và exact-retry, presenter máy đích.
 /// Cố ý không có biến thể mang token hoàn tất chuyển trực tiếp
-/// — token chỉ sống nội bộ trong composite chuyển két qua
-/// bundle `pub(crate)`, không qua request/endpoint này. Không
+/// — ở bề mặt endpoint này, token chỉ sống nội bộ trong
+/// composite chuyển két qua bundle `pub(crate)`, không qua
+/// request/endpoint này. Không
 /// `Clone`/`Copy`/`Default`/`Serialize` (không derive nào):
 /// bằng chứng cháy theo giá trị khi trình, kể cả khi bị chối.
 pub enum DeviceRegistryPromotionEvidence {
@@ -623,9 +624,9 @@ impl<'a> DeviceRegistryEndpoint<'a> {
     /// Promote thiết bị đích trong sổ của tài khoản scope, chỉ
     /// khôi phục sao lưu/exact-retry presenter máy đích
     /// ([`DeviceRegistryPromotionEvidence`] không có biến thể
-    /// mang token chuyển trực tiếp; token chỉ qua composite
-    /// nội bộ qua bundle). Evidence cháy theo giá trị trên mọi
-    /// đường.
+    /// mang token chuyển trực tiếp; ở bề mặt endpoint này,
+    /// token chỉ qua composite nội bộ qua bundle). Evidence
+    /// cháy theo giá trị trên mọi đường.
     ///
     /// # Errors
     /// [`DeviceRegistryEndpointError`] generic duy nhất.
@@ -2295,7 +2296,7 @@ mod tests {
     }
 
     #[test]
-    fn direct_promote_token_bound_old_session_presented_in_new_session_generic() {
+    fn direct_promote_token_bound_old_session_presented_in_new_session_scope_session_mismatch() {
         // Tầng bundle (token direct không qua endpoint, type
         // chặn): token bind phiên cũ của presenter, trình ở
         // phiên mới (đăng nhập lại cùng thiết bị) bị chối bind
