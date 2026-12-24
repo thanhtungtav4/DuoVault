@@ -148,7 +148,14 @@
 //!   assertion, tiêu thụ ở limiter tầng app chưa nối dây;
 //!   domain không sở hữu cơ chế, không trục
 //!   recipient/space/invite/code-hash/owner/email/session/
-//!   toàn cục, không gác `consume_invite` ở endpoint).
+//!   toàn cục, không gác `consume_invite` ở endpoint),
+//!   [`SPACE_CREATION_MAX_PER_ACCOUNT_PER_HOUR`],
+//!   [`SPACE_CREATION_WINDOW_SECS`] (CTO-AUTH-01 bổ sung
+//!   24/12/2026: một trục account-chủ gác thử tạo space,
+//!   tiêu thụ ở limiter tầng app nối vào facade genesis
+//!   space sau probe exact-retry; domain không sở hữu cơ
+//!   chế, không trục
+//!   space/operation/device/IP/session/email/toàn cục).
 //!   Hằng `TICKET_*` không còn mồ côi: tiêu thụ bởi
 //!   [`crate::access_ticket::AccessTicketPolicy::cto`] +
 //!   `validate` của chính sách vé.
@@ -403,6 +410,30 @@ pub const INVITE_CONSUME_MAX_PER_IP_PER_HOUR: u32 = 30;
 /// 60 lần trình/IP trong một khoảng một giờ; không trần
 /// ngày trong slice này.
 pub const INVITE_CONSUME_WINDOW_SECS: i64 = SECS_PER_HOUR;
+/// Trần thử tạo space cho một tài khoản-chủ trong cửa sổ
+/// trượt một giờ, ở tầng gọi nối vào facade genesis space
+/// sau cổng scope tươi + probe exact-retry read-only
+/// (CTO-AUTH-01, CTO bổ sung 24/12/2026). Hằng riêng, không
+/// alias trần account-chủ phát hành lời mời: trùng số hôm
+/// nay nhưng là quyết định độc lập — tạo space là thao tác
+/// sau xác thực, một trục account-chủ duy nhất, không trục
+/// space/operation/device/IP/session/email/toàn cục (xoay
+/// phiên/thiết bị/IP không lách; mọi space của cùng một chủ
+/// dùng chung quota). Exact-retry đã commit ack qua probe
+/// không qua limiter; mọi đường còn lại (unseen/conflict/
+/// phiên chết/poison) admission đúng một lần, tiêu hao
+/// không hoàn kể cả plan/store từ chối. Chạm trần không
+/// phải lockout tài khoản.
+pub const SPACE_CREATION_MAX_PER_ACCOUNT_PER_HOUR: u32 = 10;
+/// Độ dài cửa sổ trượt trần thử tạo space: 3.600 giây nửa
+/// mở `(now - 3_600, now]` (CTO-AUTH-01, CTO bổ sung
+/// 24/12/2026). Hằng riêng, không alias
+/// [`OTP_ISSUE_WINDOW_SECS`]/[`ACCOUNT_CREATION_WINDOW_SECS`]/
+/// [`LOGIN_ATTEMPT_WINDOW_SECS`]/[`INVITE_ISSUE_WINDOW_SECS`]/
+/// [`INVITE_CONSUME_WINDOW_SECS`]. Burst biên cửa sổ trượt
+/// tối đa 20 lần thử trong một khoảng một giờ; không trần
+/// ngày trong slice này.
+pub const SPACE_CREATION_WINDOW_SECS: i64 = SECS_PER_HOUR;
 /// TTL admission một lần kiểm mã OTP đang bay: 30 giây nửa mở
 /// (CTO-AUTH-01, CTO bổ sung 22/12/2026). Hết TTL chưa ghi kết
 /// cục tính đúng một lần sai fail-closed.

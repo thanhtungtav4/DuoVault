@@ -67,9 +67,12 @@
 //!   trần/`VerificationFailed`/`System`/record outcome tổng
 //!   quát/replace/insert endpoint lời mời vẫn nguyên (genesis
 //!   space facade riêng, BLOCK HTTP của nó ở doc facade); rate-limit thu
-//!   hẹp chỉ `issue_invite` một
-//!   trục account-chủ ở endpoint
-//!   ([`crate::invite_issue_rate_limiter`]), kho không gác
+//!   hẹp `issue_invite` + tạo space, mỗi thao tác một
+//!   trục account-chủ riêng ở endpoint
+//!   ([`crate::invite_issue_rate_limiter`],
+//!   [`crate::space_creation_rate_limiter`]; probe
+//!   exact-retry read-only `pub(crate)` của kho cho facade
+//!   genesis space ack không qua admission), kho không gác
 //!   tần suất và residual rate-limit chung chưa đóng
 //!   (residual resolver/attempt/eligibility-context
 //!   transaction ở doc [`crate::invite_endpoint`]). Danh tính đích của mọi thao tác suy từ
@@ -229,11 +232,17 @@
 //!
 //! Thứ tự kiểm cố định chống oracle/poison-DoS: seed ô lời mời
 //! `cfg(test)` kiểm `ScopeMismatch` trước mutex, rồi khóa → phiên
-//! chủ → tồn tại → trần chủ → trần toàn cục. Genesis space: khóa
-//! → phiên presenter → lookup khử trùng lặp → đếm owned → plan →
-//! tồn tại/trần → pre-validate đuôi sổ → ghi sổ → insert fence 0
-//! (chi tiết doc `create_space_genesis_bound`); `AlreadyCreated`
-//! exact-retry không tăng fence nào. Ghi sổ trần: cổng family
+//! chủ → tồn tại → trần chủ → trần toàn cục. Genesis space ở
+//! facade: scope tươi → probe exact-retry read-only (phiên
+//! presenter → lookup → slot đúng chủ → bất biến chéo →
+//! fence; ack không admission) → admission rate-limit một
+//! trục account-chủ → create bound một lần: khóa → phiên
+//! presenter → phân loại exact-retry dùng chung helper với
+//! probe → đếm owned → plan → tồn tại/trần → pre-validate
+//! đuôi sổ → ghi sổ → insert fence 0 (chi tiết doc
+//! `create_space_genesis_bound`); `AlreadyCreated`
+//! exact-retry không tăng fence nào, probe không ghi gì.
+//! Ghi sổ trần: cổng family
 //! `SpaceCreation` trước mutex (chặn vô điều kiện
 //! `Ledger(InvalidMatrix)`, thắng `NotFound`/phiên/CAS/fence
 //! tràn/poison, không mutation/đốt `operation_id`; mục genesis
@@ -362,16 +371,19 @@
 //! }
 //! ```
 //!
-//! Sáu method lời mời production + `create_space_genesis_bound`
-//! là `pub(crate)`, wrapper consume CAS + seed insert slot chỉ
+//! Sáu method lời mời production cùng
+//! `create_space_genesis_bound` và
+//! `probe_space_creation_exact_retry` là `pub(crate)`,
+//! wrapper consume CAS + seed insert slot chỉ
 //! `cfg(test)`: crate ngoài không gọi thẳng được, chỉ endpoint
 //! fake sáu thao tác lời mời ([`crate::invite_endpoint`]) +
 //! facade genesis space ([`crate::space_creation_endpoint`])
 //! là bề mặt ngoài. Disclaimer
-//! blindness, gồm **arity-blindness tường minh**: chín block
+//! blindness, gồm **arity-blindness tường minh**: mười block
 //! dưới chỉ đỏ khi đúng tên + arity đã xét tái xuất hiện gọi
 //! được từ ngoài crate (`insert_space_slot` arity 5,
 //! `create_space_genesis_bound` arity 3,
+//! `probe_space_creation_exact_retry` arity 5,
 //! `invite_slot_generation` arity 3, `issue_invite` arity 8,
 //! `consume_invite` arity 7, `consume_invite_bound` arity 7,
 //! `cancel_invite_bound` arity 4, `reject_join_bound` arity 6,
@@ -403,6 +415,15 @@
 //! use duovault_app::InMemoryDevStore;
 //! fn create_space(store: &InMemoryDevStore) {
 //!     let _ = store.create_space_genesis_bound(todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
+//! fn probe_space(store: &InMemoryDevStore) {
+//!     let _ = store.probe_space_creation_exact_retry(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     );
 //! }
 //! ```
 //!
@@ -872,6 +893,82 @@ impl fmt::Debug for SpaceCreationGenesisError {
             Self::Generic => "SpaceCreationGenesisError::Generic",
             Self::OwnedLimitReached => "SpaceCreationGenesisError::OwnedLimitReached",
         })
+    }
+}
+
+/// Phân loại exact-retry genesis space dùng chung cho probe
+/// read-only ([`InMemoryDevStore::probe_space_creation_exact_retry`])
+/// và [`InMemoryDevStore::create_space_genesis_bound`]: một
+/// nguồn duy nhất cho lookup → tóm tắt exact → slot đúng chủ
+/// → bất biến chéo → fence, cấm nhân đôi logic ack. `Exact`
+/// là ack duy nhất; `Blocked` gộp conflict và exact-trục-
+/// lệch/slot vắng/sai chủ/poison/bất biến lệch (generic,
+/// không heal); `Unseen` là intent chưa ghi.
+enum SpaceCreationExactRetryClassification {
+    Exact { fence: u64 },
+    Unseen,
+    Blocked,
+}
+
+/// Phân loại exact-retry trên sổ đã take + `inner` theo tham
+/// chiếu: lookup trục hard-code (`SpaceCreation`/`Create`/
+/// đích space) rồi, chỉ khi tóm tắt exact mọi trục, kiểm
+/// slot tồn tại đúng chủ + bất biến chéo của bundle **theo
+/// tham chiếu** (không take bundle, không poison slot ở
+/// đường phân loại này — slot lệch bất biến vẫn `Blocked`
+/// fail-closed và mọi thao tác take sau vẫn poison như cũ).
+/// Tóm tắt `ExactRetry` của lookup tự thân **không phải
+/// ack**: thiếu slot đúng chủ/bất biến đạt là `Blocked`.
+/// Không ghi fence/mục/slot nào.
+fn classify_space_creation_exact_retry(
+    inner: &Inner,
+    owner_id: AccountId,
+    operation_id: SpaceCreationOperationId,
+    space_id: SpaceId,
+    ledger_fingerprint: OperationIntentFingerprint,
+    ledger: &AccountOperationLedger,
+) -> SpaceCreationExactRetryClassification {
+    let lookup = ledger.lookup(
+        operation_id.as_uuid(),
+        OperationFamily::SpaceCreation,
+        OperationKind::SpaceCreation(SpaceCreationOperationKind::Create),
+        OperationTarget::Space(space_id),
+        ledger_fingerprint,
+        None,
+    );
+    match lookup {
+        OperationLookupOutcome::Conflict => SpaceCreationExactRetryClassification::Blocked,
+        OperationLookupOutcome::Unseen => SpaceCreationExactRetryClassification::Unseen,
+        OperationLookupOutcome::ExactRetry(summary) => {
+            let summary_exact = summary.family() == OperationFamily::SpaceCreation
+                && summary.kind()
+                    == OperationKind::SpaceCreation(SpaceCreationOperationKind::Create)
+                && summary.target() == OperationTarget::Space(space_id)
+                && summary.sensitive_action().is_none()
+                && summary.outcome()
+                    == OperationRecordedOutcome::SpaceCreation(
+                        SpaceCreationRecordedOutcome::Created,
+                    )
+                && summary.resulting_generation().is_none();
+            if !summary_exact {
+                return SpaceCreationExactRetryClassification::Blocked;
+            }
+            // Chủ slot kiểm trước bất biến: không soi bundle
+            // của nạn nhân, không poison slot nạn nhân.
+            match inner.spaces.get(&space_id) {
+                Some(slot)
+                    if slot.owner_id == owner_id
+                        && matches!(
+                            &slot.state,
+                            SpaceSlotState::Active(Some(bundle))
+                                if space_bundle_invariant_holds(bundle, space_id, owner_id)
+                        ) =>
+                {
+                    SpaceCreationExactRetryClassification::Exact { fence: slot.fence }
+                }
+                _ => SpaceCreationExactRetryClassification::Blocked,
+            }
+        }
     }
 }
 
@@ -1498,6 +1595,76 @@ impl InMemoryDevStore {
         Ok(0)
     }
 
+    /// Probe exact-retry genesis space read-only cho facade
+    /// [`crate::space_creation_endpoint`]: `Some(fence)` đúng
+    /// khi intent này đã commit và ack được ngay (phiên
+    /// presenter sống → lookup exact → slot đúng chủ → bất
+    /// biến chéo → fence hiện tại, qua helper phân loại dùng
+    /// chung với [`Self::create_space_genesis_bound`]);
+    /// `None` cho mọi đường còn lại (unseen/conflict/phiên
+    /// chết/slot vắng/sai chủ/poison/bất biến lệch/mutex
+    /// poison) — endpoint khi đó admission rate-limit đúng
+    /// một lần rồi gọi create bound đúng một lần, create tự
+    /// phân loại lại trong khóa của nó. Probe **không ghi**
+    /// fence/generation/mục sổ/slot và không heal: sổ take/
+    /// restore nguyên trạng như tra cứu read-only
+    /// [`Self::lookup_account_operation`] (bản ghi sổ hỏng
+    /// không dựng lại được vẫn poison slot sổ fail-closed
+    /// như tra cứu đó), bundle chỉ kiểm theo tham chiếu
+    /// không take/poison. Tóm tắt lookup tự thân không phải
+    /// ack (helper kiểm thêm slot/bất biến). `pub(crate)`:
+    /// bề mặt ngoài duy nhất là facade, probe không phải
+    /// đường ack độc lập cho caller ngoài crate. Kho không
+    /// tự kiểm `require_fresh` (cổng endpoint trước probe).
+    pub(crate) fn probe_space_creation_exact_retry(
+        &self,
+        scope: &AuthenticatedScope,
+        operation_id: SpaceCreationOperationId,
+        space_id: SpaceId,
+        ledger_fingerprint: OperationIntentFingerprint,
+        server_now: UnixSeconds,
+    ) -> Option<u64> {
+        let owner_id = scope.account_id();
+        let mut inner = self.lock().ok()?;
+        let _sessions = self
+            .check_presenter_session(&inner, scope, server_now)
+            .ok()?;
+        // Take sổ: slot chắc chắn tồn tại vì kiểm phiên
+        // presenter đã đòi slot sổ. Hỏng dựng lại là poison
+        // fail-closed (doc trên) và probe trả `None`.
+        let ledger = {
+            let slot = inner
+                .ledgers
+                .get_mut(&owner_id)
+                .expect("presenter ledger slot present");
+            take_ledger(slot, owner_id).ok()?
+        };
+        let classification = classify_space_creation_exact_retry(
+            &inner,
+            owner_id,
+            operation_id,
+            space_id,
+            ledger_fingerprint,
+            &ledger,
+        );
+        // Restore nguyên trạng mọi đường phân loại; restore
+        // lệch bất biến là poison sổ và probe không ack.
+        restore_ledger(
+            inner
+                .ledgers
+                .get_mut(&owner_id)
+                .expect("ledger slot present"),
+            &ledger,
+            false,
+        )
+        .ok()?;
+        match classification {
+            SpaceCreationExactRetryClassification::Exact { fence } => Some(fence),
+            SpaceCreationExactRetryClassification::Unseen
+            | SpaceCreationExactRetryClassification::Blocked => None,
+        }
+    }
+
     /// Genesis space qua kế hoạch domain, nguyên tử một critical
     /// section `inner` → sổ phiên (guard giữ suốt): bề mặt ngoài
     /// duy nhất là facade fake
@@ -1556,84 +1723,22 @@ impl InMemoryDevStore {
                 .expect("presenter ledger slot present");
             take_ledger(slot, owner_id).map_err(|_| SpaceCreationGenesisError::Generic)?
         };
-        let lookup = ledger.lookup(
-            input.operation_id.as_uuid(),
-            OperationFamily::SpaceCreation,
-            OperationKind::SpaceCreation(SpaceCreationOperationKind::Create),
-            OperationTarget::Space(input.space_id),
+        // Phân loại exact-retry dùng chung helper với probe
+        // read-only của endpoint (lookup → tóm tắt exact →
+        // slot đúng chủ → bất biến chéo → fence): `Exact` ack
+        // không xét lại thẩm quyền/hạn mức/trần/đồng hồ,
+        // không heal, không remainder; `Blocked` (conflict/
+        // exact lệch trục) generic không plan; `Unseen` đi
+        // tiếp plan.
+        match classify_space_creation_exact_retry(
+            &inner,
+            owner_id,
+            input.operation_id,
+            input.space_id,
             input.ledger_fingerprint,
-            None,
-        );
-        match lookup {
-            OperationLookupOutcome::Conflict => {
-                restore_ledger(
-                    inner
-                        .ledgers
-                        .get_mut(&owner_id)
-                        .expect("ledger slot present"),
-                    &ledger,
-                    false,
-                )
-                .map_err(|_| SpaceCreationGenesisError::Generic)?;
-                return Err(SpaceCreationGenesisError::Generic);
-            }
-            OperationLookupOutcome::ExactRetry(summary) => {
-                let summary_exact = summary.family() == OperationFamily::SpaceCreation
-                    && summary.kind()
-                        == OperationKind::SpaceCreation(SpaceCreationOperationKind::Create)
-                    && summary.target() == OperationTarget::Space(input.space_id)
-                    && summary.sensitive_action().is_none()
-                    && summary.outcome()
-                        == OperationRecordedOutcome::SpaceCreation(
-                            SpaceCreationRecordedOutcome::Created,
-                        )
-                    && summary.resulting_generation().is_none();
-                // Chủ slot kiểm trước take: không poison slot nạn nhân.
-                let slot_owner_ok = inner
-                    .spaces
-                    .get(&input.space_id)
-                    .is_some_and(|slot| slot.owner_id == owner_id);
-                if !summary_exact || !slot_owner_ok {
-                    restore_ledger(
-                        inner
-                            .ledgers
-                            .get_mut(&owner_id)
-                            .expect("ledger slot present"),
-                        &ledger,
-                        false,
-                    )
-                    .map_err(|_| SpaceCreationGenesisError::Generic)?;
-                    return Err(SpaceCreationGenesisError::Generic);
-                }
-                let fence = {
-                    let slot = inner
-                        .spaces
-                        .get_mut(&input.space_id)
-                        .expect("space slot present");
-                    match take_space_bundle(slot, input.space_id) {
-                        Ok(bundle) => {
-                            let fence = slot.fence;
-                            restore_space_bundle(slot, bundle);
-                            Some(fence)
-                        }
-                        // Slot space poison/bất biến lệch: generic,
-                        // giữ poison của slot space, nhưng sổ phải
-                        // restore để không brick tài khoản theo.
-                        Err(_) => None,
-                    }
-                };
-                let Some(fence) = fence else {
-                    restore_ledger(
-                        inner
-                            .ledgers
-                            .get_mut(&owner_id)
-                            .expect("ledger slot present"),
-                        &ledger,
-                        false,
-                    )
-                    .map_err(|_| SpaceCreationGenesisError::Generic)?;
-                    return Err(SpaceCreationGenesisError::Generic);
-                };
+            &ledger,
+        ) {
+            SpaceCreationExactRetryClassification::Exact { fence } => {
                 restore_ledger(
                     inner
                         .ledgers
@@ -1645,7 +1750,19 @@ impl InMemoryDevStore {
                 .map_err(|_| SpaceCreationGenesisError::Generic)?;
                 return Ok(SpaceCreationGenesisOutcome::AlreadyCreated { fence });
             }
-            OperationLookupOutcome::Unseen => {}
+            SpaceCreationExactRetryClassification::Blocked => {
+                restore_ledger(
+                    inner
+                        .ledgers
+                        .get_mut(&owner_id)
+                        .expect("ledger slot present"),
+                    &ledger,
+                    false,
+                )
+                .map_err(|_| SpaceCreationGenesisError::Generic)?;
+                return Err(SpaceCreationGenesisError::Generic);
+            }
+            SpaceCreationExactRetryClassification::Unseen => {}
         }
         // Đếm owned trong khóa: mọi slot của chủ, mọi trạng thái.
         let owned_count = inner
