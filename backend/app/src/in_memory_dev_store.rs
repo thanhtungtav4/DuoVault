@@ -3891,11 +3891,17 @@ fn scan_joined_spaces_and_alias(
                     .is_some_and(|departure| departure.alias == alias),
         )
     };
+    // Ghi đóng góp của một space (bundle đang take, bundle
+    // `Active` khác, hay tombstone `Known`) theo cùng một luật:
+    // tối đa một suất cho space đó, alias trùng là dính.
+    let mut record = |joined: bool, duplicate: bool| {
+        if joined {
+            joined_count = joined_count.saturating_add(1);
+        }
+        alias_duplicate |= duplicate;
+    };
     let (taken_joined, taken_alias_duplicate) = visit(taken_bundle);
-    if taken_joined {
-        joined_count = joined_count.saturating_add(1);
-    }
-    alias_duplicate |= taken_alias_duplicate;
+    record(taken_joined, taken_alias_duplicate);
     for (space_id, slot) in &inner.spaces {
         if *space_id == taken_space_id {
             continue;
@@ -3903,21 +3909,16 @@ fn scan_joined_spaces_and_alias(
         match &slot.state {
             SpaceSlotState::Active(Some(bundle)) => {
                 let (joined, duplicate) = visit(bundle);
-                if joined {
-                    joined_count = joined_count.saturating_add(1);
-                }
-                alias_duplicate |= duplicate;
+                record(joined, duplicate);
             }
             SpaceSlotState::Active(None) | SpaceSlotState::Poisoned(SpacePoisonFacts::Unknown) => {
                 return None;
             }
             SpaceSlotState::Poisoned(SpacePoisonFacts::Known { members, aliases }) => {
-                if members.contains(&Some(candidate)) {
-                    joined_count = joined_count.saturating_add(1);
-                }
-                if aliases.contains(&Some(alias)) {
-                    alias_duplicate = true;
-                }
+                record(
+                    members.contains(&Some(candidate)),
+                    aliases.contains(&Some(alias)),
+                );
             }
         }
     }
