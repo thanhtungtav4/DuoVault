@@ -531,7 +531,7 @@
 //!   giữ guard bundles → sessions trong prepared composite tới
 //!   commit): chưa
 //!   xác thực thật (đã có facade login fake qua bundle cấp
-//!   phiên, vẫn chưa auth/login thật), kho dev đã kiểm session ở chín thao tác trên
+//!   phiên, vẫn chưa auth/login thật), kho dev đã kiểm session ở mười thao tác trên
 //!   cùng một sổ phiên duy nhất dùng chung (genesis bootstrap
 //!   miễn kiểm; BLOCK hai sổ phiên đã gỡ, các BLOCK nối endpoint
 //!   thật còn lại nguyên vẹn), đã có logout presenter fake bind bộ ba, chưa nối

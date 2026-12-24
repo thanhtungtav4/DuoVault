@@ -244,6 +244,7 @@
 //! sổ record, lời mời đúng một trong hai hình `Consumed
 //! Pending`/`Consumed Accepted` exact, alias không trùng thành
 //! viên hiện tại/last-departure mọi bundle trừ exact-retry này,
+//! `lifecycle_operation_id` không trùng thao tác cuối vòng đời,
 //! deadline cấu hình tại mốc join) → eligibility suy trong
 //! khóa đếm bundle ứng viên đang là thành viên hiện tại theo
 //! trần free (bundle poison/`Active(None)` khác chặn join mới
@@ -1743,7 +1744,11 @@ impl InMemoryDevStore {
     /// sắp tới, lời mời đúng một trong hai hình `Consumed`
     /// `Pending` exact (mới) / `Consumed` `Accepted` exact
     /// (thử lại), alias không trùng thành viên hiện tại/lần rời
-    /// gần nhất của mọi bundle (trừ chính exact-retry này), và
+    /// gần nhất của mọi bundle (trừ chính exact-retry này),
+    /// `lifecycle_operation_id` không trùng `id` của thao tác
+    /// cuối vòng đời lưu (trùng thì quan sát tham gia sau
+    /// mutation sẽ `OperationConflict`/`AlreadyApplied` và
+    /// poison slot — chặn trước mutation), và
     /// `config.expiry_deadline(Some(now))` tính được; bundle
     /// khác poison/`Active(None)` làm số đếm suất/alias không
     /// kiểm chứng được nên đường mới abort fail-closed. Mọi
@@ -1958,6 +1963,20 @@ impl InMemoryDevStore {
                 let next_ledger_fence = ledger_fence.checked_add(1)?;
                 let (_, alias_duplicate) = scan?;
                 if alias_duplicate {
+                    return None;
+                }
+                // Trùng id thao tác cuối vòng đời (vd lần rời
+                // gần nhất) thì observe_member_joined sau
+                // mutation membership/Accepted sẽ conflict/
+                // already-applied -> poison; abort generic
+                // nguyên trạng tại đây (khuôn exact-retry đọc
+                // last_operation qua bản ghi).
+                if bundle
+                    .lifecycle
+                    .to_record()
+                    .last_operation()
+                    .is_some_and(|last| last.id == lifecycle_operation_id)
+                {
                     return None;
                 }
                 bundle.config.expiry_deadline(Some(now)).ok()?;
@@ -3221,14 +3240,17 @@ impl InMemoryDevStore {
     /// domain (membership `leave` + vòng đời quan sát rời +
     /// `config_member_joined_at = None`, fence fixture giữ
     /// nguyên) để pin suất được giải phóng/eligible lại sau
-    /// chạm trần. Không phải op production: composite rời chưa
+    /// chạm trần. Trả `LifecycleOperationId` của lần quan sát
+    /// rời (thao tác cuối vòng đời sau helper) để test pin
+    /// complete_join trình trùng id đó bị pre-validate chặn.
+    /// Không phải op production: composite rời chưa
     /// thuộc phần này, helper không vào binary/release.
     pub(crate) fn simulate_member_departure_for_test(
         &self,
         space_id: SpaceId,
         member_device_id: DeviceId,
         now: UnixSeconds,
-    ) {
+    ) -> LifecycleOperationId {
         use duovault_domain::lease::{DeviceState, MembershipState};
         use duovault_domain::membership::LeaveChoice;
         use duovault_domain::permission::DeviceContext;
@@ -3274,15 +3296,17 @@ impl InMemoryDevStore {
             matches!(outcome, Ok(MembershipOutcome::Left { .. })),
             "departure fixture leave: {outcome:?}"
         );
+        let departure_operation_id = LifecycleOperationId::new();
         let observed =
             bundle
                 .lifecycle
-                .observe_member_departure(LifecycleOperationId::new(), member, now);
+                .observe_member_departure(departure_operation_id, member, now);
         assert!(
             matches!(observed, Ok(TransitionOutcome::Applied { .. })),
             "departure fixture observe: {observed:?}"
         );
         bundle.config_member_joined_at = None;
+        departure_operation_id
     }
 
     /// Chỉ cho test: panic khi đang giữ mutex để poison toàn kho.

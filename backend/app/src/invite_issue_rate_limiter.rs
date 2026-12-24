@@ -39,7 +39,7 @@
 //!   chung NAT/máy; toàn cục tự DoS. Xoay phiên/thiết bị/IP
 //!   không lách được trần này; phiên bị chiếm đốt quota của
 //!   chính chủ (residual dưới).
-//! - **Bốn thao tác còn lại cố ý không gác ở endpoint**, bốn lý
+//! - **Năm thao tác còn lại cố ý không gác ở endpoint**, năm lý
 //!   do riêng: (1) `generation` chỉ đọc fence phía chủ, không
 //!   tạo hiệu ứng/supersede, và là bước đọc bắt buộc trước
 //!   mỗi phát hành CAS — gác nó biến trần phát hành thành
@@ -65,7 +65,13 @@
 //!   lần thử đang chờ — gác nó theo quota phát hành nghĩa là
 //!   quota cạn (kể cả do phiên bị chiếm đốt) khóa luôn khả
 //!   năng chủ từ chối, và từ chối không tạo/supersede lời mời
-//!   nào, nên **cấm gác reject**, từ chối không đốt/hoàn quota.
+//!   nào, nên **cấm gác reject**, từ chối không đốt/hoàn quota;
+//!   (5) `complete_join` là quyết định của chủ hoàn tất lần
+//!   thử đang chờ (composite bind exact invite/ứng viên/
+//!   attempt) — gác nó theo quota phát hành nghĩa là quota
+//!   cạn (kể cả do phiên bị chiếm đốt) khóa luôn khả năng chủ
+//!   hoàn tất, và hoàn tất không tạo/supersede lời mời nào,
+//!   nên **cấm gác complete**, hoàn tất không đốt/hoàn quota.
 //! - Thứ tự cố định trong `issue_invite`: `require_fresh` →
 //!   chủ bundle bằng scope → admission đúng **một lần** →
 //!   endpoint mint `InviteId` → đúng một lần gọi store. Scope
@@ -118,20 +124,21 @@
 //! - Phiên chết/chưa register đốt quota của chính tài khoản
 //!   mình (admission trước kiểm phiên trong store, trên);
 //!   phiên bị chiếm cũng đốt quota chủ tới hết cửa sổ —
-//!   đường hủy/từ chối vẫn mở (không gác cancel/reject) nhưng
+//!   đường hủy/từ chối/hoàn tất vẫn mở (không gác
+//!   cancel/reject/complete) nhưng
 //!   phát hành mới
 //!   phải chờ mốc hết cửa sổ.
 //! - Đoán mã/link mời ở resolver tương lai (component trình
 //!   mã/link đã xây chưa nối dây nên chưa gác gì đang chạy),
 //!   spam `generation`/`consume_invite`/`cancel_invite`/
-//!   `reject_join` **chưa gác** tần suất (bốn lý do trên);
-//!   **BLOCK expose HTTP** năm thao tác lời mời vẫn nguyên tới
-//!   khi có xác
+//!   `reject_join`/`complete_join` **chưa gác** tần suất (năm
+//!   lý do trên); **BLOCK expose HTTP** sáu thao tác lời mời
+//!   vẫn nguyên tới khi có xác
 //!   thực thật, DTO, mã/link mời thật kèm hash + resolver
 //!   nối admission trình mã/link đứng trước. Slice này không
 //!   tuyên bố đóng residual rate-limit chung, component mới
-//!   không đóng residual generation/cancel/reject/consume-
-//!   assertion.
+//!   không đóng residual generation/cancel/reject/complete/
+//!   consume-assertion.
 //! - Fake một tiến trình: restart mất bộ đếm, đa instance
 //!   chia quota, persistence là residual G1. Trần số khóa
 //!   đầy do xoay tài khoản (Sybil) chối người thật tới khi

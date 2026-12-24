@@ -39,11 +39,12 @@
 //! ([`crate::invite_issue_rate_limiter`], CTO-AUTH-01 bổ
 //! sung 24/12/2026); `generation`/`consume_invite`/
 //! `cancel_invite`/`reject_join`/`complete_join` cố ý không gác ở endpoint
-//! (bốn lý do ở doc limiter: đọc fence là bước CAS bắt buộc
+//! (năm lý do ở doc limiter: đọc fence là bước CAS bắt buộc
 //! không hiệu ứng, hủy là thu hồi fail-safe cấm gác, đoán
 //! mã/link là rate-limit resolver trước mint assertion chứ
-//! không phải gác consume theo người nhận, từ chối lần thử
-//! đang chờ là quyết định của chủ cấm gác quota phát hành;
+//! không phải gác consume theo người nhận, từ chối/hoàn tất
+//! lần thử đang chờ là quyết định của chủ cấm gác quota
+//! phát hành;
 //! component pre-resolver
 //! [`crate::invite_consume_rate_limiter`] hai trục thiết
 //! bị/IP đã xây nhưng **chưa nối dây**) — không gác chung sáu thao
@@ -57,7 +58,8 @@
 //! `consume_invite` của kho chỉ còn `cfg(test)` cho test cũ
 //! trong crate: ngoài crate chỉ còn sáu thao tác endpoint này,
 //! insert vẫn là đường nội bộ chưa có endpoint, và đường
-//! consume/cancel/reject production duy nhất của kho là bound
+//! consume/cancel/reject/complete production duy nhất của kho
+//! là bound
 //! exact invite qua endpoint này, và đường ghi `Accepted` duy
 //! nhất là composite `complete_join_bound` qua endpoint này
 //! (không cancel/reject-current
@@ -70,10 +72,10 @@
 //! supersede spam của một chủ (10/giờ cửa sổ trượt, burst
 //! biên tối đa 20, không trần ngày) và component trình
 //! mã/link chưa nối dây nên chưa chặn gì, còn dò fence/đoán
-//! mã tiêu hao/hủy/từ chối spam chưa có hàng rào tần suất
-//! đang chạy và residual rate-limit chung **chưa đóng**
-//! (component mới không đóng residual
-//! generation/cancel/reject/consume-assertion).
+//! mã tiêu hao/hủy/từ chối/hoàn tất spam chưa có hàng rào
+//! tần suất đang chạy và residual rate-limit chung **chưa
+//! đóng** (component mới không đóng residual
+//! generation/cancel/reject/complete/consume-assertion).
 //!
 //! # Hợp đồng
 //!
@@ -430,11 +432,13 @@
 //!   trạng thái server (tương lai: resolve trong
 //!   cùng giao dịch với kiểm chủ space khi phát hành; cấm nhận
 //!   các trường này từ máy khách). Hàng rào cứng còn lại:
-//!   bundle/assertion hủy/từ chối lệch chủ / assertion lệch
-//!   recipient so với scope bị chặn trước store, domain/kho từ
-//!   chối actor không phải chủ ô khi phát hành/hủy/từ chối, và
-//!   kho bind exact `invite_id` khi tiêu hao/hủy/từ chối (thêm
-//!   người nhận/attempt khi từ chối). Riêng `generation`: kho không đối chiếu chủ ô với
+//!   bundle/assertion hủy/từ chối/hoàn tất lệch chủ / assertion
+//!   lệch recipient so với scope bị chặn trước store,
+//!   domain/kho từ chối actor không phải chủ ô khi phát
+//!   hành/hủy/từ chối/hoàn tất, và kho bind exact `invite_id`
+//!   khi tiêu hao/hủy/từ chối/hoàn tất (thêm người
+//!   nhận/attempt khi từ chối, ứng viên/attempt khi hoàn
+//!   tất). Riêng `generation`: kho không đối chiếu chủ ô với
 //!   bundle, nên bundle mint sai (khai chủ là scope nhưng
 //!   `space_id` của người khác) vẫn đọc được fence ô đó — chỉ
 //!   kỷ luật mint phía server chặn, lỗi generic không xóa
@@ -515,7 +519,8 @@
 //!   [`crate::invite_issue_rate_limiter`]): phiên chết/chưa
 //!   register đốt quota của chính tài khoản mình (admission
 //!   trước kiểm phiên trong store), phiên bị chiếm đốt quota
-//!   chủ tới hết cửa sổ (hủy/từ chối vẫn mở); đoán mã/link ở
+//!   chủ tới hết cửa sổ (hủy/từ chối/hoàn tất vẫn mở); đoán
+//!   mã/link ở
 //!   resolver tương lai (component trình mã/link đã xây chưa
 //!   nối dây nên chưa gác gì đang chạy) và spam
 //!   `generation`/`consume_invite`/`cancel_invite`/
@@ -1050,7 +1055,7 @@ impl InviteEndpointError {
     /// Mã công khai generic duy nhất, đúng hằng contracts
     /// `INVITE_INVALID`; không pass-through mã kho/domain,
     /// không `join_limit_reached` ở đường phát hành/đọc
-    /// fence/hủy/từ chối.
+    /// fence/hủy/từ chối/hoàn tất.
     #[must_use]
     pub const fn public_code(self) -> &'static str {
         duovault_contracts::INVITE_INVALID
@@ -8055,6 +8060,110 @@ mod tests {
             .unwrap();
         assert_eq!(inspected.6, 2);
         assert_eq!(inspected.7, 4);
+    }
+
+    #[test]
+    fn complete_join_duplicate_lifecycle_operation_id_prevalidated_no_poison() {
+        // lifecycle_operation_id trùng thao tác cuối vòng đời
+        // (lần rời gần nhất): pre-validate abort generic trước
+        // mutation — invite Pending nguyên, membership rỗng,
+        // fence nguyên, không poison; cùng intent đổi
+        // lifecycle_operation_id khác thì join được.
+        let store = store();
+        let f = fx();
+        setup(&store, &f);
+        let limiter = limiter();
+        let endpoint = InviteEndpoint::new(&store, &limiter, MAX_AGE);
+        let r = recipient(&store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x76);
+        let departure_operation_id =
+            store.simulate_member_departure_for_test(f.space, r.device, at(450));
+        // Lời mời mới cho ứng viên khác: fence 3 -> phát hành 4
+        // -> tiêu hao Pending 5; vòng đời epoch 2/policy 3.
+        let candidate = recipient(&store);
+        let issued = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(f.space, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                3,
+                at(500),
+            )
+            .unwrap();
+        assert_eq!(issued.generation(), 4);
+        let attempt = JoinAttemptId::new();
+        let consumed = endpoint
+            .consume_invite(
+                &scope_at(&candidate, 0),
+                assertion(f.space, issued.invite_id(), &candidate, attempt),
+                at(600),
+            )
+            .unwrap();
+        assert_eq!(consumed.generation(), 5);
+        assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+        let mut duplicate = join_intent(0x77);
+        duplicate.lifecycle_operation_id = departure_operation_id;
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                issued.invite_id(),
+                candidate.owner,
+                attempt,
+                duplicate,
+                owner_snapshot(&f, f.space, None, 2, 3),
+                700,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(700))
+            .unwrap();
+        assert_eq!(inspected.0, 5);
+        assert_eq!(inspected.1, None);
+        assert_eq!(inspected.2, None);
+        assert_eq!(inspected.6, 2);
+        assert_eq!(inspected.7, 3);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: candidate.owner,
+                attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        // Không poison: cùng operation_id/alias/fingerprint,
+        // chỉ lifecycle_operation_id tươi thì Joined.
+        let mut fresh = duplicate;
+        fresh.lifecycle_operation_id = LifecycleOperationId::new();
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            issued.invite_id(),
+            candidate.owner,
+            attempt,
+            fresh,
+            owner_snapshot(&f, f.space, None, 2, 3),
+            700,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        assert_eq!(outcome.generation(), 6);
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(700))
+            .unwrap();
+        assert_eq!(inspected.1, Some(candidate.owner));
+        assert_eq!(inspected.2, Some(candidate.owner));
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: candidate.owner,
+                attempt,
+                outcome: JoinOutcome::Accepted,
+            })
+        );
     }
 
     #[test]

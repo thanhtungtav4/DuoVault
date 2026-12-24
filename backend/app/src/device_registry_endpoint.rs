@@ -260,7 +260,7 @@
 //!   phiên + mint scope, register giữ `pub(crate)` trên store,
 //!   mint khẳng định vẫn là kỷ luật call-site phía server, cấm
 //!   diễn đạt "thiết bị đã xác thực"), kho dev đã kiểm session ở
-//!   chín thao tác trên cùng một sổ phiên duy nhất dùng chung với
+//!   mười thao tác trên cùng một sổ phiên duy nhất dùng chung với
 //!   sổ ở đây (thu hồi một phía chết cả hai), đã có logout presenter fake, chưa
 //!   nối revoke-all vào flow đóng tài khoản/đổi email, chưa
 //!   persistence phiên (mất khi restart, một tiến trình) hay
