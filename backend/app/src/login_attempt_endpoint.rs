@@ -70,9 +70,14 @@
 //!   admission và quota chỉ đếm hình thức), không chứng minh
 //!   khẳng định trong `Some` đến từ kiểm credential thật —
 //!   mint khẳng định vẫn là kỷ luật call-site trong crate.
-//!   Wiring thật phải kiểm credential **bên trong** bước sau
-//!   admission, trong lib crate này; cấm diễn đạt "thiết
-//!   bị/tài khoản đã xác thực".
+//!   Quota đếm lần gọi closure, không đếm số lần kiểm bên
+//!   trong closure. Wiring thật phải kiểm credential **bên
+//!   trong** bước sau admission, trong lib crate này, với
+//!   **một admission = đúng một lần kiểm credential** (một
+//!   ứng viên credential duy nhất): cấm batch/vòng lặp kiểm
+//!   nhiều ứng viên trong một closure dưới một quota; mỗi
+//!   ứng viên thêm là một `attempt_login` mới qua admission
+//!   mới. Cấm diễn đạt "thiết bị/tài khoản đã xác thực".
 //! - Khóa thiết bị **không đối chiếu** `device_id` trong khẳng
 //!   định: composite không biết digest khóa ứng với máy nào,
 //!   nên trình định danh nạn nhân đốt quota thiết bị nạn nhân
@@ -213,7 +218,9 @@ impl<'a> LoginAttemptEndpoint<'a> {
     /// đúng một lần không giữ khóa, `Some` mới register phiên
     /// đúng một lần (thứ tự đóng cứng + quota tiêu hao không
     /// hoàn/reset/bypass mọi kết cục kể cả `verify` panic: doc
-    /// module). Thử lại là attempt mới.
+    /// module). Wiring thật: một admission = đúng một lần
+    /// kiểm credential, cấm batch nhiều ứng viên trong một
+    /// closure (doc module). Thử lại là attempt mới.
     ///
     /// # Errors
     /// [`LoginSessionEndpointError`] generic duy nhất cho mọi
