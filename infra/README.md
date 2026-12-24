@@ -188,7 +188,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   (constructor `pub`, crate phụ thuộc cũng mint được), endpoint không chứng minh
   xác thực thật/resolve đúng, `server_now` cũng kỷ luật call-site; oracle còn
   lại: bundle mint sai đọc được fence ô người khác ở `generation`, assertion
-  consume mint sai tiêu hao được lời mời người khác, cancel không residual tương
+  consume mint sai tiêu hao được lời mời người khác, cancel (khi scope trung thực) không residual tương
   tự vì domain từ chối actor không phải chủ ô; resolver tương lai bắt buộc hash
   constant-time + rate-limit trước khi mint assertion, eligibility/context
   snapshot có thể stale nên phải đọc + tiêu hao cùng giao dịch thật, `attempt`
