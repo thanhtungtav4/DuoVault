@@ -203,9 +203,12 @@
 //!   chưa xác thực thật và chưa có call-site register thật
 //!   (login cấp phiên; register là `pub(crate)` trên store, mint
 //!   scope + register vẫn là kỷ luật call-site phía server, cấm
-//!   diễn đạt "thiết bị đã xác thực"), kho dev slot/lời mời chưa
-//!   kiểm session, chưa logout endpoint, chưa nối revoke-all
-//!   vào flow đóng tài khoản/đổi email, chưa persistence phiên
+//!   diễn đạt "thiết bị đã xác thực"), kho dev đã kiểm session ở
+//!   bảy thao tác trên sổ phiên riêng song song với sổ ở đây
+//!   (thu hồi một nơi không lan nơi kia; BLOCK nối endpoint thật
+//!   khi chưa dual-revoke/hợp nhất), chưa logout endpoint, chưa
+//!   nối revoke-all vào flow đóng tài khoản/đổi email, chưa
+//!   persistence phiên
 //!   (mất khi restart, một tiến trình), trần phiên đầy là brick
 //!   register mới tới khi có retention/prune, timing quét tuyến
 //!   tính chưa xử lý. G1 thật: bản ghi phiên kiểm trong cùng

@@ -6,7 +6,10 @@
 //! chạy), [`auth_scope`] — phạm vi đã xác thực ở mức kiểu (danh tính đích
 //! suy từ scope, chống chiếm slot; kỷ luật mint call-site, chưa có xác
 //! thực thật), [`in_memory_dev_store`] — kho dev trong bộ nhớ cho đúng
-//! hai slot (sổ khử trùng lặp cấp tài khoản và ô lời mời của space),
+//! hai slot (sổ khử trùng lặp cấp tài khoản mang sổ phiên presenter
+//! kiểm ở bảy thao tác, genesis bootstrap miễn kiểm, và ô lời mời
+//! của space; sổ phiên song song với bundle thiết bị chưa
+//! dual-revoke/hợp nhất),
 //! [`caller_guard`] — logic thuần canh tầng gọi cho lease/vé (residual
 //! spike S10), [`atomic_grant`] — sổ tiêu thụ grant nhạy cảm nguyên
 //! tử trong bộ nhớ (residual #22; đã nối revoke/enroll phê duyệt
@@ -19,10 +22,10 @@
 //! [`device_registry_endpoint`] — endpoint layer fake sổ thiết bị
 //! bind tài khoản + thiết bị/phiên trình diện theo
 //! [`AuthenticatedScope`] đối chiếu sổ thiết bị + sổ phiên fake
-//! trong store (session kiểm ở sáu thao tác sổ thiết bị và
-//! mười thao tác chuyển két; chưa
-//! xác thực thật/call-site register thật/logout, kho dev chưa kiểm
-//! session), một `public_code` generic duy nhất, không
+//! trong store (session kiểm ở sáu thao tác sổ thiết bị, mười thao
+//! tác chuyển két và bảy thao tác kho dev trên hai sổ phiên song
+//! song; chưa xác thực thật/call-site register thật/logout), một
+//! `public_code` generic duy nhất, không
 //! HTTP/DTO/credential thật, [`vault_transfer_endpoint`] —
 //! endpoint layer fake chuyển két enforce bind phiên presenter
 //! (mười thao tác presenter người dùng: khởi tạo/thử lại/begin/

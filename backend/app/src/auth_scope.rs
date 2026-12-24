@@ -16,16 +16,23 @@
 //!   endpoint thật.
 //! - `device_id` được đối chiếu với device registry tại endpoint sổ
 //!   thiết bị ([`crate::device_registry_endpoint`]: trình diện đúng
-//!   actor/approver/chủ thể, máy `Revoked` bị chối); kho dev slot/lời
-//!   mời vẫn chưa đối chiếu. `session_id` được đối chiếu với sổ
-//!   phiên fake trong store **ở sáu thao tác sổ thiết bị và
-//!   mười thao tác chuyển két** ([`crate::vault_transfer_endpoint`])
-//!   (bộ ba tài khoản/`session_id`/thiết bị, cửa sổ hiệu lực theo
-//!   bản ghi, thu hồi từng phiên); kho dev chưa kiểm session.
-//!   Phần enforce thật hôm nay là tài khoản của scope (slot sổ,
-//!   actor phát hành, người nhận tiêu hao), trình diện
-//!   thiết bị/phiên ở endpoint sổ thiết bị/chuyển két và chủ space trong
-//!   khẳng định sở hữu.
+//!   actor/approver/chủ thể, máy `Revoked` bị chối); kho dev chỉ bind
+//!   `device_id` với bản ghi phiên của nó, chưa đối chiếu device
+//!   registry (máy `Revoked` ở sổ thiết bị không tự chặn kho dev).
+//!   `session_id` được đối chiếu với sổ phiên fake **ở sáu thao tác
+//!   sổ thiết bị, mười thao tác chuyển két**
+//!   ([`crate::vault_transfer_endpoint`]) **và bảy thao tác kho dev**
+//!   (sổ/generation/tra cứu/ghi, tạo ô/đọc fence/phát hành/tiêu hao
+//!   lời mời; genesis kho dev là bootstrap miễn kiểm, seed sổ phiên
+//!   rỗng) theo bộ ba tài khoản/`session_id`/thiết bị, cửa sổ hiệu
+//!   lực theo bản ghi, thu hồi từng phiên. Hai sổ phiên (bundle thiết
+//!   bị và kho dev) là **hai bản ghi song song**: thu hồi một nơi
+//!   không thu hồi nơi kia, BLOCK nối endpoint thật khi chưa
+//!   dual-revoke/hợp nhất một sổ (doc
+//!   [`crate::in_memory_dev_store`]). Phần enforce thật hôm nay là
+//!   tài khoản của scope (slot sổ, actor phát hành, người nhận tiêu
+//!   hao), trình diện thiết bị/phiên ở endpoint sổ thiết bị/chuyển
+//!   két/kho dev và chủ space trong khẳng định sở hữu.
 //! - [`AuthSessionId`] là định danh bản ghi phiên đăng nhập phía server,
 //!   **không phải token** và tự nó không cấp quyền gì. Cấm tái dùng
 //!   `SessionId` của domain (phiên xem lease, FR-08/FR-09) cho phiên đăng
@@ -41,24 +48,31 @@
 //!   logout endpoint, chưa nối revoke-all vào đóng tài khoản/đổi
 //!   email, chưa persistence/retention phiên); đối chiếu
 //!   `session_id`/`device_id` trong cùng transaction thật (fake đã
-//!   có ở sáu thao tác sổ thiết bị + mười thao tác chuyển két,
-//!   kho dev chưa kiểm session).
+//!   có ở sáu thao tác sổ thiết bị + mười thao tác chuyển két + bảy
+//!   thao tác kho dev, nhưng trên hai sổ phiên song song chưa
+//!   dual-revoke/hợp nhất). **BLOCK expose endpoint genesis kho
+//!   dev** khi chưa có luồng tạo tài khoản/xác thực thật đứng trước
+//!   (bootstrap miễn kiểm phiên).
 //! - Endpoint phải gọi [`AuthenticatedScope::require_fresh`] **trước lần
 //!   gọi kho đầu tiên** của request, với trần tuổi do chính sách endpoint
 //!   truyền vào (module này không đặt hằng chính sách nào).
 //! - Bind token lời mời đã xác thực + eligibility thật trước khi tiêu hao
 //!   (kho chỉ biết người nhận là tài khoản của scope). **Không expose
 //!   tiêu hao theo `space_id` khi chưa bind token**: nếu không, bất kỳ
-//!   scope đã xác thực nào cũng dò/tiêu hao được ô của space người khác.
+//!   presenter có phiên sống nào cũng dò/tiêu hao được ô của space
+//!   người khác.
 //!   Mã công khai `JoinLimitReached` (qua `StoreError::public_code`)
 //!   cũng là oracle trong trạng thái chưa bind token đó (lộ space tồn
 //!   tại, lời mời còn hiệu lực và người gọi chạm trần join), nên
 //!   không được trả thẳng ra API (ánh xạ generic như dưới).
 //! - Dò (probing) qua phát hành/tiêu hao và đọc fence theo `SpaceId`:
-//!   ở tầng kho, `NotFound` (space không có ô), `CasConflict` (ô có tồn
+//!   oracle đã **thu hẹp** xuống presenter có phiên sống (phiên
+//!   chết/chưa có slot sổ là `ScopeSessionMismatch` gộp, kiểm trước
+//!   tồn tại/CAS/domain) nhưng **chưa hết**: với presenter sống, ở
+//!   tầng kho `NotFound` (space không có ô), `CasConflict` (ô có tồn
 //!   tại nhưng fence lệch) và lỗi domain `NotOwner` (ô tồn tại, actor
-//!   không phải chủ) phân biệt được với nhau, và đọc fence lộ tồn
-//!   tại/fence của space cho bất kỳ scope đã xác thực nào. Endpoint
+//!   không phải chủ) vẫn phân biệt được, và đọc fence lộ tồn
+//!   tại/fence của space cho mọi tài khoản có phiên sống. Endpoint
 //!   phải ánh xạ **mọi** `StoreError` (kể cả biến thể có
 //!   `public_code`; có mã công khai không phải giấy phép trả thẳng)
 //!   thành một lỗi generic duy nhất và rate-limit, không trả thẳng

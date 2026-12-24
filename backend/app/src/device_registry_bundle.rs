@@ -320,9 +320,12 @@
 //!   chuyển két (endpoint chuyển két giữ khóa store suốt
 //!   thao tác domain qua `with_live_presenter_session`): chưa
 //!   xác thực thật và chưa có call-site register thật (login
-//!   cấp phiên), kho dev slot/lời mời chưa kiểm session, chưa
-//!   logout endpoint, chưa nối revoke-all vào flow đóng tài
-//!   khoản/đổi email, chưa persistence phiên; trần phiên đầy
+//!   cấp phiên), kho dev đã kiểm session ở bảy thao tác trên sổ
+//!   phiên riêng trong slot sổ của nó (genesis bootstrap miễn
+//!   kiểm) — hai sổ phiên song song chưa dual-revoke/hợp nhất là
+//!   BLOCK nối endpoint thật, chưa logout endpoint, chưa nối
+//!   revoke-all vào flow đóng tài khoản/đổi email, chưa
+//!   persistence phiên; trần phiên đầy
 //!   là brick register phiên mới vĩnh viễn trong store tới khi
 //!   có retention/prune (bản ghi đã thu hồi/hết hạn vẫn chiếm
 //!   trần và giữ định danh không tái dùng), timing quét tuyến

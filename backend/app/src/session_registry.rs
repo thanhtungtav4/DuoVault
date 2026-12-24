@@ -1,9 +1,13 @@
 //! Sổ phiên đăng nhập fake/in-memory ở tầng app: kiểu bản ghi +
 //! hàm thuần register/revoke/check trên `&mut Vec` của một tài
-//! khoản. Vec thật nằm trong giá trị lưu trữ của
+//! khoản. Vec thật nằm ở **hai nơi song song**: giá trị lưu trữ của
 //! [`crate::device_registry_bundle::DeviceRegistryBundleStore`]
-//! (cùng `Mutex`, cùng lần swap với bundle sổ thiết bị); module
-//! này không giữ trạng thái, không khóa, không I/O.
+//! (cùng `Mutex`, cùng lần swap với bundle sổ thiết bị) và slot sổ
+//! của [`crate::in_memory_dev_store::InMemoryDevStore`] (cùng
+//! `Mutex` kho dev, ngoài trạng thái poison của bản ghi sổ); module
+//! này không giữ trạng thái, không khóa, không I/O. Hai Vec là hai
+//! bản ghi độc lập: register/revoke ở một sổ không lan sang sổ kia
+//! (residual dual-revoke/hợp nhất, BLOCK nối endpoint thật).
 //!
 //! # Hợp đồng
 //!
@@ -38,9 +42,13 @@
 //! - Fake/in-memory một tiến trình: chưa xác thực thật, chưa có
 //!   call-site register thật (login), chưa logout endpoint, chưa
 //!   persistence; mất khi restart. Session được kiểm ở sáu
-//!   thao tác sổ thiết bị và mười thao tác chuyển két, kho
-//!   dev chưa kiểm. Không phải bằng
-//!   chứng G1/production/AC, không khóa crypto.
+//!   thao tác sổ thiết bị, mười thao tác chuyển két và bảy thao
+//!   tác kho dev (genesis kho dev bootstrap miễn kiểm, seed rỗng,
+//!   BLOCK expose endpoint genesis khi chưa có luồng tạo tài
+//!   khoản/xác thực thật). Hai sổ phiên song song chưa
+//!   dual-revoke/hợp nhất là BLOCK nối endpoint thật; trần phiên
+//!   đầy là brick register mới tới khi có retention/prune. Không
+//!   phải bằng chứng G1/production/AC, không khóa crypto.
 
 use std::fmt;
 
