@@ -256,7 +256,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   viên), audit/notify domain chưa nối (journal fake ở trên không
   dispatch/append/enqueue, recipient chưa resolve), suất trần free đếm hiện tại, poison/expiry `complete_join` fake
   (`163d853`+`8dc82db`+`8d82c80`+`ee5e967`+`0d1ec8a`): tombstone scan-facts
-  `SpaceSlotState::Poisoned(SpacePoisonFacts)` `Known` gồm `members`/`aliases`/`Unknown` trong fake store, members là hợp bảo thủ
+  `SpaceSlotState::Poisoned(SpacePoisonFacts)` `Known` gồm `members`/`aliases` hoặc `Unknown` trong fake store, members là hợp bảo thủ
   membership∪lifecycle, aliases gồm alias hiện tại và alias `last_departure`,
   một helper poison duy nhất giữ tombstone đầu tiên không hạ cấp, không
   `Default`/facts rỗng; scan dùng tombstone nên space poison không liên quan
