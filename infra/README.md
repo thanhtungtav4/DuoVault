@@ -299,11 +299,19 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `ChangeSpaceConfiguration`/space/device/cửa sổ, operation UUID của grant;
   `SpaceLifecycle::authorize_configuration` chỉ mint khi
   `authorize_action(RevokeOrConfigure)` thật trên snapshot lifecycle hiện
-  tại, cửa sổ ≤300s; composite
+  tại, cửa sổ ≤300s — residual kề claim mint: `proposed` do caller trình,
+  binding mờ của grant không chứng minh cấu hình đề xuất là cấu hình đã qua
+  reauth; caller phải trình đúng cấu hình đã qua cổng reauth và đối chiếu
+  binding tại commit trong cùng giao dịch tiêu thụ grant nguyên tử;
+  `authorize_configuration` nhận `operation_id`/`proposed`/cửa sổ do caller
+  trình, snapshot là server-asserted và không chứng minh snapshot tươi;
+  composite
   `SpaceConfiguration::change_configuration_with_lifecycle` đối chiếu chéo
   snapshot lifecycle/bằng chứng/cấu hình, advance `policy_version` nguyên tử
-  trong cùng lần gọi domain và rút effect `Advance`; exact-retry/`NoChange`
-  không advance nhưng `NoChange` vẫn tăng generation + ghi thao tác cuối;
+  trong cùng lần gọi domain và rút effect `Advance`; chỉ `NoChange` lần đầu tăng
+  generation + ghi thao tác cuối và không advance; exact-retry (kể cả retry
+  của `NoChange`) trả sớm kết cục đã ghi, không tăng generation/ghi lại thao
+  tác cuối và không advance;
   `change_configuration` trần thu `pub(crate)` kèm tripwire `compile_fail`
   arity 6 — disclaimer ngay tại đây: tripwire chỉ pin tên/arity/vị trí/kiểu
   đã xét, không chứng minh không còn đường gọi khác; residual kề claim
@@ -327,13 +335,15 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   tạo space/phát hành lời mời, chạm trần không phải lockout, mới hằng + doc
   chưa limiter/consumer; thứ tự khóa kho dev inner→sổ phiên→sổ grant (probe
   bundle: bundles→inner→sổ phiên→sổ grant), cấm khóa ngược/thả inner giữa
-  prepare/commit; Security F1 Medium điều kiện chặn wiring: token
+  prepare/commit — chân sổ grant trong thứ tự khóa kho dev là quy định khi
+  wiring vì kho dev hiện chưa có consumer grant; Security F1 Medium điều kiện chặn wiring: token
   prepare/commit chưa bind ledger identity nên commit chéo sổ trong crate
   còn được — cần bind identity + fail-closed khi lệch + test chéo hoặc thiết
   kế tương đương qua Security review, cấm consumer mới (đặc biệt
   `change_configuration` phía dev) tới khi F1 đóng; F3 mutex poison sổ grant
-  dùng chung làm brick chéo hai store fail-closed, không recovery giả, không
-  nâng severity; residual giữ nguyên: chưa wiring/endpoint/HTTP đổi cấu hình
+  dùng chung: hiện chỉ fail-closed đường grant phía bundle, không brick kho
+  dev/đường non-grant; brick chéo hai store là hiệu ứng khi wiring consumer
+  grant phía kho dev dùng chung sổ, không recovery giả, không nâng severity; residual giữ nguyên: chưa wiring/endpoint/HTTP đổi cấu hình
   (BLOCK HTTP nguyên, chặn thêm F1), domain plan/commit audit + space-ledger
   chưa nối, nguồn snapshot account/restriction chưa có, journal/directive
   chưa dispatch, limiter đổi cấu hình chưa có — cấm suy ra đã
