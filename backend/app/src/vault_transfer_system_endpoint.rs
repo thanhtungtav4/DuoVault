@@ -97,12 +97,14 @@
 //!   terminal/`Completed` và `ReceivedVerified`/
 //!   `PromotePending`, chỉ audit `RelayCleanupConfirmed`,
 //!   `generation` tăng một; lặp bằng thao tác mới khi đã
-//!   `Confirmed` là `NoChange` không ghi. Observe: quá hạn
-//!   governing của pha/kênh thì `Expired` (pha đã nhận toàn vẹn
-//!   kèm wipe máy đích, cleanup relay theo domain); trước hạn,
-//!   tại đúng `received_deadline` ở `PromotePending` chưa
-//!   effectuate (còn effectuate được), đã effectuate sau
-//!   deadline và ở pha đã kết thúc là `NoChange` không ghi —
+//!   `Confirmed` là `NoChange` không ghi. Observe: tại/sau hạn
+//!   governing của pha/kênh thì `Expired` (đúng mốc hạn đã hết
+//!   hạn; pha đã nhận toàn vẹn kèm wipe máy đích, cleanup relay
+//!   theo domain), ngoại lệ `PromotePending` chưa effectuate chỉ
+//!   **sau** `received_deadline` mới `Expired` — tại đúng mốc đó
+//!   còn effectuate được nên `NoChange`; trước hạn, đã
+//!   effectuate tại/sau `received_deadline` và ở pha đã kết thúc
+//!   là `NoChange` không ghi —
 //!   `NoChange` **không tiêu hao `operation_id`**, dùng lại
 //!   được cho lần quan sát/thao tác sau. Fail: chỉ các pha trước
 //!   `ReceivedVerified` ghi `Failed` với `cause` trong khẳng
@@ -119,16 +121,36 @@
 //!   (nhất quán `actor_trust` của ảnh chụp vẫn do domain kiểm;
 //!   ảnh chụp stale tự mâu thuẫn, đồng hồ lùi, pha/thẩm quyền/
 //!   xung đột thao tác đều generic). Exact-retry còn là thao tác
-//!   cuối nhận `AlreadyApplied`, vẫn cần khẳng định tươi + actor
-//!   `None` (khẳng định stale không ack; cùng `operation_id`
-//!   fail khác `cause` là xung đột generic). Thao tác **mới**
+//!   cuối chỉ nhận `AlreadyApplied` khi vẫn qua mọi trục hiện
+//!   tại: khẳng định tươi + actor `None` ở endpoint, và ảnh chụp
+//!   trình domain vẫn chứng minh các trục domain của thao tác —
+//!   đồng hồ không lùi, tài khoản/`actor_trust` nhất quán, thẩm
+//!   quyền cleanup không `Unknown` ở trạng thái tài khoản/hạn
+//!   chế (`Inactive`/chờ đổi email/`Locked` vẫn qua), riêng
+//!   invalidate đích vẫn `Revoked` và con trỏ máy chính vẫn là
+//!   máy nguồn. Lệch bất kỳ trục nào (đích được tin lại, primary
+//!   rời nguồn, authority `Unknown`...) là generic fail-closed,
+//!   không đổi aggregate, không ack mù theo `operation_id`
+//!   (khẳng định stale cũng không ack; cùng `operation_id` fail
+//!   khác `cause` là xung đột generic). Worker không retry vô
+//!   hạn cùng operation chờ ack khi trục đã đổi vĩnh viễn: đối
+//!   soát từ trạng thái aggregate/thao tác cuối nội bộ (và
+//!   operation mới theo ngữ nghĩa dưới nếu cần), chỉ exact-retry
+//!   lại khi ảnh chụp lại chứng minh đủ trục. Thao tác **mới**
 //!   sau khi lần chuyển đã kết thúc: observe `NoChange` không
-//!   ghi, fail/invalidate lỗi generic. Ack chéo đường domain
-//!   trực tiếp actor `Some` với đường hệ thống actor `None` có
-//!   fingerprint khác nên cùng `operation_id` chối generic cả
-//!   hai chiều: đối soát bằng operation mới theo ngữ nghĩa trên
-//!   (observe `NoChange`, fail/invalidate generic), tránh retry
-//!   vô hạn cùng operation. Mọi lỗi — lệch tiền-domain và toàn
+//!   ghi, fail/invalidate lỗi generic. Ack chéo actor `Some`
+//!   (domain trực tiếp) với actor `None` (hệ thống) có
+//!   fingerprint khác nên cùng `operation_id` không ack chéo,
+//!   nhưng lỗi hai chiều khác nhau: qua endpoint này là generic
+//!   duy nhất (`OperationConflict` của domain bị ánh xạ generic
+//!   như mọi lỗi domain), còn gọi domain trực tiếp là lỗi domain
+//!   `OperationConflict` tường minh — không phải generic
+//!   endpoint — sau khi các trục snapshot/thẩm quyền (và
+//!   `Revoked` + primary nguồn với invalidate) đã qua; lệch các
+//!   trục đó thì lỗi domain tương ứng đến trước. Đối soát bằng
+//!   operation mới theo ngữ nghĩa trên (observe `NoChange`,
+//!   fail/invalidate generic), tránh retry vô hạn cùng
+//!   operation. Mọi lỗi — lệch tiền-domain và toàn
 //!   bộ lỗi domain — ánh xạ vào một
 //!   [`VaultTransferEndpointError`] duy nhất, `public_code`
 //!   generic `vault.transfer_not_available` khớp hằng contracts,
@@ -690,14 +712,16 @@ impl VaultTransferSystemEndpoint {
     /// `None`, chính sách CTO cố định, đúng một lần gọi domain
     /// `observe_time`. Khẳng định cháy theo giá trị trên mọi
     /// đường, kể cả exact-retry (thử lại cần khẳng định tươi
-    /// mới). Trước hạn, tại đúng `received_deadline` ở
-    /// `PromotePending` chưa effectuate, đã effectuate sau
-    /// deadline và ở pha đã kết thúc là `NoChange` không ghi —
-    /// `operation_id` **không** bị tiêu hao, dùng lại được cho
-    /// lần quan sát/thao tác sau; quá hạn governing là `Expired`
-    /// (kèm wipe máy đích ở pha đã nhận toàn vẹn, cleanup relay
-    /// theo domain). Thao tác mới sau khi đã kết thúc vẫn
-    /// `NoChange`.
+    /// mới). Tại/sau hạn governing của pha/kênh là `Expired`
+    /// (đúng mốc hạn đã hết hạn; kèm wipe máy đích ở pha đã nhận
+    /// toàn vẹn, cleanup relay theo domain), ngoại lệ
+    /// `PromotePending` chưa effectuate chỉ **sau**
+    /// `received_deadline` mới `Expired` — tại đúng mốc đó còn
+    /// effectuate được nên `NoChange`. Trước hạn, đã effectuate
+    /// tại/sau `received_deadline` và ở pha đã kết thúc cũng là
+    /// `NoChange` không ghi — `operation_id` **không** bị tiêu
+    /// hao, dùng lại được cho lần quan sát/thao tác sau. Thao tác
+    /// mới sau khi đã kết thúc vẫn `NoChange`.
     ///
     /// # Errors
     ///
@@ -798,8 +822,14 @@ impl VaultTransferSystemEndpoint {
     /// — gồm `PromotePending` đã effectuate — khi ảnh chụp
     /// chứng minh đích `Revoked` và con trỏ máy chính vẫn là
     /// máy nguồn; pha đã nhận toàn vẹn kèm yêu cầu wipe máy
-    /// đích, cleanup relay theo domain. Thao tác mới sau khi đã
-    /// kết thúc là lỗi generic, không đổi aggregate.
+    /// đích, cleanup relay theo domain. Exact-retry chỉ nhận
+    /// `AlreadyApplied` khi ảnh chụp vẫn chứng minh đích
+    /// `Revoked`, primary vẫn máy nguồn và authority không
+    /// `Unknown`; đích được tin lại/primary rời nguồn/authority
+    /// `Unknown` là generic fail-closed không đổi aggregate,
+    /// worker đối soát thay vì retry vô hạn cùng operation chờ
+    /// ack (doc module). Thao tác mới sau khi đã kết thúc là lỗi
+    /// generic, không đổi aggregate.
     ///
     /// # Errors
     ///
@@ -848,14 +878,15 @@ mod tests {
     use duovault_domain::lease::AccountState;
     use duovault_domain::sensitive_action::{
         AccountRestriction, DeviceTrustState, GrantSessionBinding, ReauthenticationMethod,
-        SensitiveAction, SensitiveActionContext, SensitiveActionPolicy, SensitiveGrantBinding,
-        SessionAuthentication, VerifiedReauthentication, authorize_sensitive_action,
+        RestrictionInitiator, SensitiveAction, SensitiveActionContext, SensitiveActionPolicy,
+        SensitiveGrantBinding, SessionAuthentication, VerifiedReauthentication,
+        authorize_sensitive_action,
     };
     use duovault_domain::vault_transfer::{
         OtherActiveVaultTransfer, RelayCleanupState, VaultTransferAuditKind,
-        VaultTransferCancelReason, VaultTransferEffect, VaultTransferNotificationKind,
-        VaultTransferPhase, VerifiedRelayStoredAssertion, VerifiedVaultPairingAssertion,
-        VerifiedVaultReceiptIntegrityAssertion,
+        VaultTransferCancelReason, VaultTransferEffect, VaultTransferError,
+        VaultTransferNotificationKind, VaultTransferPhase, VerifiedRelayStoredAssertion,
+        VerifiedVaultPairingAssertion, VerifiedVaultReceiptIntegrityAssertion,
     };
     use uuid::Uuid;
 
@@ -3551,18 +3582,33 @@ mod tests {
     }
 
     #[test]
-    fn inactive_and_locked_cleanup_path_applies_all_three() {
+    fn inactive_pending_email_and_locked_cleanup_path_applies_all_three() {
         let endpoint = VaultTransferSystemEndpoint::new();
         let cause = VaultTransferFailureCause::DestinationStorageInsufficient;
         let channel = VaultTransferChannel::RealtimeRelay;
-        // Đường thẩm quyền cleanup của domain: Inactive và khóa
-        // phòng thủ Locked vẫn chạy cả ba thao tác hệ thống.
+        // Đường thẩm quyền cleanup của domain: Inactive, chờ đổi
+        // email mất email cũ và khóa phòng thủ Locked (kể cả khóa
+        // đồng thời đang chờ đổi email) vẫn chạy cả ba thao tác
+        // hệ thống. Initiator Unknown không phải restriction
+        // Unknown fail-closed: trục khởi tạo không chặn cleanup.
         for (state, restriction) in [
             (AccountState::Inactive, AccountRestriction::None),
             (
                 AccountState::Active,
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
+            ),
+            (
+                AccountState::Active,
                 AccountRestriction::Locked {
                     pending_email_change_initiator: None,
+                },
+            ),
+            (
+                AccountState::Active,
+                AccountRestriction::Locked {
+                    pending_email_change_initiator: Some(RestrictionInitiator::Unknown),
                 },
             ),
             (
@@ -3835,6 +3881,57 @@ mod tests {
     }
 
     #[test]
+    fn exact_retry_invalidate_snapshot_must_still_prove_revoked_source_primary_authority() {
+        let endpoint = VaultTransferSystemEndpoint::new();
+        let channel = VaultTransferChannel::RealtimeRelay;
+        let (f, mut t) = transferring(channel, 40);
+        let operation = VaultTransferOperationId::new();
+        let outcome = invalidate_fresh(&endpoint, &mut t, &f, operation, channel, 200).unwrap();
+        assert!(matches!(outcome, VaultTransferOutcome::Applied { .. }));
+        assert_eq!(t.phase(), VaultTransferPhase::Invalidated);
+        let ended = state(&t);
+
+        // Domain kiểm trục ảnh chụp trước nhận diện exact-retry:
+        // đích được tin lại, primary rời nguồn (đích vẫn Revoked)
+        // hay authority Unknown đều generic fail-closed, không
+        // ack mù AlreadyApplied theo operation_id, trạng thái
+        // không đổi. Worker đối soát thay vì retry vô hạn chờ ack
+        // khi các trục này đã đổi vĩnh viễn (doc module).
+        let bad_snapshots = [
+            // Đích re-trusted TrustedSecondary, primary vẫn nguồn.
+            snap_system(&f),
+            // Đích vẫn Revoked nhưng primary đã rời nguồn.
+            snap_full(
+                &f,
+                f.third,
+                DeviceTrustState::TrustedSecondary,
+                DeviceTrustState::Revoked,
+                None,
+                DeviceTrustState::Untrusted,
+                AccountState::Active,
+                AccountRestriction::None,
+            ),
+            // Đích Revoked + primary nguồn nhưng authority Unknown.
+            snap_revoked_state_restriction(&f, AccountState::Active, AccountRestriction::Unknown),
+        ];
+        for (index, snapshot) in bad_snapshots.iter().enumerate() {
+            let now = 210 + i64::try_from(index).unwrap() * 10;
+            let error =
+                invalidate_fresh_snap(&endpoint, &mut t, &f, operation, channel, snapshot, now)
+                    .unwrap_err();
+            assert_generic(error, &f);
+            assert_eq!(state(&t), ended);
+        }
+
+        // Ảnh chụp lại chứng minh đủ trục (Revoked + primary
+        // nguồn + authority không Unknown): exact-retry tươi
+        // cùng operation vẫn AlreadyApplied, không ghi thêm.
+        let outcome = invalidate_fresh(&endpoint, &mut t, &f, operation, channel, 240).unwrap();
+        assert_eq!(outcome, VaultTransferOutcome::AlreadyApplied);
+        assert_eq!(state(&t), ended);
+    }
+
+    #[test]
     fn cross_actor_ack_some_none_fingerprint_conflict_both_directions() {
         let endpoint = VaultTransferSystemEndpoint::new();
         let channel = VaultTransferChannel::RealtimeRelay;
@@ -3887,20 +3984,21 @@ mod tests {
         assert_eq!(state(&t), ended);
 
         // Chiều ngược: endpoint actor None áp dụng trước, domain
-        // trực tiếp actor Some cùng operation lỗi, trạng thái
-        // không đổi.
+        // trực tiếp actor Some cùng operation là lỗi domain
+        // OperationConflict tường minh (không phải generic
+        // endpoint như chiều trên), trạng thái không đổi.
         let (f, mut t) = transferring(channel, 40);
         let operation = VaultTransferOperationId::new();
         observe_fresh(&endpoint, &mut t, &f, operation, channel, 86_500).unwrap();
         let ended = state(&t);
-        assert!(
+        assert_eq!(
             t.observe_time(
                 operation,
                 &snap(&f, Some(f.source)),
                 VaultTransferPolicy::cto(),
                 at(86_600),
-            )
-            .is_err()
+            ),
+            Err(VaultTransferError::OperationConflict)
         );
         assert_eq!(state(&t), ended);
 
@@ -3908,15 +4006,15 @@ mod tests {
         let operation = VaultTransferOperationId::new();
         fail_fresh(&endpoint, &mut t, &f, operation, channel, cause, 200).unwrap();
         let ended = state(&t);
-        assert!(
+        assert_eq!(
             t.fail(
                 operation,
                 cause,
                 &snap(&f, Some(f.destination)),
                 VaultTransferPolicy::cto(),
                 at(210),
-            )
-            .is_err()
+            ),
+            Err(VaultTransferError::OperationConflict)
         );
         assert_eq!(state(&t), ended);
 
@@ -3924,14 +4022,14 @@ mod tests {
         let operation = VaultTransferOperationId::new();
         invalidate_fresh(&endpoint, &mut t, &f, operation, channel, 200).unwrap();
         let ended = state(&t);
-        assert!(
+        assert_eq!(
             t.invalidate_destination_revoked(
                 operation,
                 &snap_revoked(&f, Some(f.destination)),
                 VaultTransferPolicy::cto(),
                 at(210),
-            )
-            .is_err()
+            ),
+            Err(VaultTransferError::OperationConflict)
         );
         assert_eq!(state(&t), ended);
     }
