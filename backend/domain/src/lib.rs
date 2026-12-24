@@ -530,30 +530,45 @@
 //!   thử lại exact — residual ghi trong doc [`space_config`]; domain
 //!   vẫn tự kiểm chủ/thiết
 //!   bị chính/mọi trạng thái fail-closed. Đường đổi ngoài crate duy
-//!   nhất là composite
-//!   [`space_config::SpaceConfiguration::change_configuration_with_lifecycle`]
-//!   (trần `change_configuration` đã thu `pub(crate)`, chỉ nội bộ
-//!   crate): tiền kiểm advance trước mutation, đổi thật tăng
-//!   `generation` checked, composite tự advance `policy_version`
-//!   vòng đời `from -> to = from + 1` checked nguyên tử trong cùng
-//!   lần gọi và rút hiệu ứng Advance khỏi kết cục để không thực thi
-//!   hai lần (hàng rào lease), phát audit tập trường đã đổi (tầng gọi
-//!   bổ sung chủ thể/thời gian) + thông báo
-//!   thành viên trước lần xem kế tiếp khi đã có thành viên (mọi thay
-//!   đổi, đóng fail-safe chờ Smith, kể cả thiết bị lạ/cache), xóa cache
-//!   thành viên khi tắt cache, hoặc hủy lời mời đang chờ khi chưa có
-//!   thành viên; đề xuất bằng cấu hình hiện tại là `NoChange` vẫn ghi
-//!   thao tác cuối với kết cục `policy_version` hiện tại + tăng
-//!   `generation`, không hiệu ứng tăng `policy_version`/không hiệu ứng
-//!   nào khác. Ghi CAS `generation` bản ghi cấu hình + bản ghi vòng
-//!   đời (composite đã advance trong domain), audit/outbox
-//!   (enqueue trước lần xem kế tiếp, người nhận chốt tại thời điểm sự
-//!   kiện không suy lại lúc gửi)/hàng rào lease/hủy lời mời/đồng bộ
-//!   bản sao cấu hình ở aggregate khác cùng
-//!   giao dịch, thử lại cùng định danh + tham số nhận kết cục đã ghi
-//!   sau kiểm quyền + cả hai bằng chứng tươi và `policy_version` hiện
-//!   tại bằng đúng kết cục đã ghi, tầng gọi khử trùng lặp định danh
-//!   vĩnh viễn (A-B-A), đồng hồ không lùi. Deadline/lời mời suy từ cấu
+//!   nhất là composite **bốn aggregate**
+//!   [`space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledger`]
+//!   (trần `change_configuration` + composite hai aggregate đã thu
+//!   `pub(crate)`, chỉ nội bộ crate): thẩm quyền cấu hình xét trước
+//!   tra cứu sổ khử trùng lặp, mọi kiểm tra đích (advance vòng đời,
+//!   append audit pha `Open`/trần entry, record sổ trần làn thường)
+//!   tiền kiểm qua plan/commit nội bộ trước mutation đầu tiên rồi
+//!   commit tất cả vô điều kiện, lỗi là nguyên trạng cả bốn; đổi
+//!   thật tăng `generation` checked, composite tự advance
+//!   `policy_version` vòng đời `from -> to = from + 1` checked,
+//!   append đúng một entry audit `ConfigurationChanged` tập trường
+//!   đã đổi (khẳng định mint trong domain, actor/mốc suy từ
+//!   aggregate) và ghi đúng một mục sổ `Change`/`Applied`
+//!   (`resulting_generation` là `generation` sau tăng, cặp nhạy cảm
+//!   `ChangeSpaceConfiguration`, fingerprint ý định tầng gọi trình
+//!   khác 0 — domain không băm) nguyên tử trong cùng lần gọi, rút
+//!   hiệu ứng `RecordAudit`/Advance khỏi kết cục để không thực thi
+//!   hai lần (hàng rào lease), giữ thông báo thành viên trước lần
+//!   xem kế tiếp khi đã có thành viên (mọi thay đổi, đóng fail-safe
+//!   chờ Smith, kể cả thiết bị lạ/cache), xóa cache thành viên khi
+//!   tắt cache, hoặc hủy lời mời đang chờ khi chưa có thành viên;
+//!   đề xuất bằng cấu hình hiện tại là `NoChange` vẫn ghi thao tác
+//!   cuối với kết cục `policy_version` hiện tại, tăng `generation`
+//!   và ghi mục sổ `Change`/`NoChangeRecorded`, không
+//!   audit/advance/hiệu ứng nào khác. Ghi CAS `generation` cả bốn
+//!   bản ghi cấu hình/vòng đời/audit/sổ (composite đã ghi trong
+//!   domain), outbox (enqueue trước lần xem kế tiếp, người nhận chốt
+//!   tại thời điểm sự kiện không suy lại lúc gửi)/hàng rào lease/hủy
+//!   lời mời/đồng bộ bản sao cấu hình ở aggregate khác cùng giao
+//!   dịch; thử lại exact cùng định danh + tham số + fingerprint nhận
+//!   kết cục đã ghi sau kiểm quyền + cả hai bằng chứng tươi,
+//!   `policy_version` hiện tại bằng đúng kết cục đã ghi, tra cứu sổ
+//!   `ExactRetry` khớp kết cục/`resulting_generation == generation`
+//!   hiện tại và entry audit còn theo dõi exact (vắng do purge được
+//!   phép ở `Applied`), không append/record và không bị chặn bởi
+//!   đầy trần/đồng hồ đích; UUID cũ đã ghi sổ nhưng không còn là
+//!   thao tác cuối (A-B-A) hay đích còn thiếu (heal) đều xung đột
+//!   fail-closed, chỉ `Unseen` mới đi đường tươi, đồng hồ cấu hình
+//!   không lùi. Deadline/lời mời suy từ cấu
 //!   hình qua domain, không tự cộng duration; `TimeLimited` đếm từ
 //!   tham gia mà chưa tham gia thì chưa có deadline và không cấp lease.
 //!   Đề xuất `TimeLimited` mà deadline tính được đã tới hạn (kể cả
@@ -566,11 +581,11 @@
 //!   `generation` bản ghi cùng giao dịch commit còn `policy_version`
 //!   vòng đời tự tăng ngoài cấu hình, `Debug` đã che, ra ngoài chỉ
 //!   `public_code` generic. Residual wiring còn mở rõ: đích
-//!   audit/space-ledger/directive/notify, tiêu thụ grant nguyên tử,
-//!   nguồn account/restriction + kiểm restriction tại consume, hằng
-//!   rate-limit endpoint đổi cấu hình — HTTP/wiring app vẫn BLOCK,
-//!   slice này chỉ là tiền điều kiện domain, không tick gate/nâng
-//!   AC/khóa crypto.
+//!   directive/notify, tiêu thụ grant nguyên tử, nguồn
+//!   account/restriction + kiểm restriction tại consume, hằng
+//!   rate-limit endpoint đổi cấu hình, thuật toán/kỷ luật fingerprint
+//!   ý định phía tầng gọi — HTTP/wiring app vẫn BLOCK, slice này chỉ
+//!   là tiền điều kiện domain, không tick gate/nâng AC/khóa crypto.
 //! - **Sổ thiết bị tin cậy + máy chính duy nhất FR-02/FR-02a**
 //!   ([`device_registry::AccountDeviceRegistry`]): vai suy từ con trỏ
 //!   máy chính + trạng thái mục (phụ `Active`, chính `Active` đúng

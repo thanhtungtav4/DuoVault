@@ -26,12 +26,13 @@
 //!   (tự kiểm `RevokeOrConfigure`, cửa sổ trần
 //!   [`crate::cto_policy::AUTH_ASSERTION_WINDOW_SECS`], mốc tham gia
 //!   nhất quán thành viên) và advance `policy_version` của lần đổi
-//!   thật chỉ thực thi qua composite cấu hình
-//!   [`crate::space_config::SpaceConfiguration::change_configuration_with_lifecycle`]
+//!   thật chỉ thực thi qua composite cấu hình bốn aggregate
+//!   [`crate::space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledger`]
 //!   (kế hoạch/commit advance là `pub(crate)`, tiền kiểm trước
-//!   mutation, không ghi đè thao tác cuối vòng đời); residual wiring
-//!   audit/ledger/directive/notify/grant-atomic/account-restriction/
-//!   rate-limit còn mở, HTTP/wiring app vẫn BLOCK.
+//!   mutation cùng audit/sổ khử trùng lặp, không ghi đè thao tác
+//!   cuối vòng đời); residual wiring
+//!   directive/notify/grant-atomic/account-restriction/rate-limit
+//!   còn mở, HTTP/wiring app vẫn BLOCK.
 //! - Hiệu ứng thực thi đúng một lần cho lần thử lại **ngay sau** thao tác
 //!   cuối: cùng [`LifecycleOperationId`] + cùng loại + cùng chủ thể + cùng
 //!   tham số ngữ nghĩa ([`OperationParameters`]) nhận lại kết cục đã ghi
@@ -1590,8 +1591,9 @@ impl SpaceLifecycle {
     /// `pub(crate)`; đây là đường mint ngoài crate duy nhất và nó tự
     /// kiểm ủy quyền thay vì tin tầng gọi. Biên nhận vẫn chỉ là gắn
     /// kết cho thao tác/`proposed` đã trình: tầng gọi phải nộp đúng
-    /// thao tác đó trong cùng giao dịch, residual audit/ledger/notify/
-    /// rate-limit thuộc wiring tương lai, chưa có ở đây.
+    /// thao tác đó trong cùng giao dịch composite bốn aggregate,
+    /// residual notify/rate-limit thuộc wiring tương lai, chưa có ở
+    /// đây.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn authorize_configuration(

@@ -522,6 +522,36 @@
 //! ```compile_fail
 //! let _ = duovault_domain::space_operation_ledger::VerifiedSpaceOperationRecordAssertion::from_server_verification;
 //! ```
+//!
+//! # Tripwire visibility plan/commit record nội bộ
+//!
+//! `SpaceOperationLedger::plan_record` (arity 2), `commit_record`
+//! (arity 1) và kiểu kế hoạch `SpaceOperationRecordPlan` là
+//! `pub(crate)` opaque không `Clone`: chỉ composite nguyên tử nội bộ
+//! crate lập kế hoạch mọi đích trước rồi commit tất cả; đường công
+//! khai duy nhất vẫn là `record` nguyên khối. Disclaimer blindness
+//! như mục trên: doctest không phân biệt vắng
+//! mặt/private/`pub(crate)`, không chặn rename/wrapper khác;
+//! re-widen chỉ khi có caller hợp lệ ngoài crate + cross-review,
+//! không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::space_operation_ledger::SpaceOperationLedger;
+//! fn call(ledger: &SpaceOperationLedger) {
+//!     let _ = ledger.plan_record(todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_operation_ledger::SpaceOperationLedger;
+//! fn call(mut ledger: SpaceOperationLedger) {
+//!     let _ = ledger.commit_record(todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_operation_ledger::SpaceOperationRecordPlan;
+//! ```
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -1027,7 +1057,14 @@ impl SpaceOperationLookupAssertion {
 /// `VerifiedSpaceOperationRecordAssertion::from_server_verification`.
 /// Khẳng định tự thân không chứng minh kết cục nguồn thật tồn tại:
 /// cấm mint từ cờ/bool máy khách hay kết cục chưa commit, Security
-/// kiểm call-site khi nối thật.
+/// kiểm call-site khi nối thật. Ngoại lệ đã đóng trong domain: đổi
+/// cấu hình qua composite bốn aggregate
+/// [`crate::space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledger`]
+/// tự mint khẳng định tra cứu/ghi `Change` trong domain từ kế hoạch
+/// cấu hình đã kiểm thẩm quyền (mọi trục suy từ aggregate, chỉ
+/// fingerprint ý định tầng gọi trình khác 0), lập kế hoạch ghi qua
+/// `plan_record` (`pub(crate)`) cùng kế hoạch mọi đích rồi commit
+/// tất cả; tầng gọi không mint khẳng định cấu hình nữa.
 pub struct VerifiedSpaceOperationRecordAssertion {
     space_id: SpaceId,
     operation_uuid: Uuid,
@@ -1653,6 +1690,46 @@ impl LedgerEntry {
     }
 }
 
+/// Kế hoạch ghi sổ đã qua **mọi** kiểm tra của
+/// [`SpaceOperationLedger::record`] mà chưa mutate sổ: composite nội
+/// bộ crate (đổi cấu hình nguyên tử bốn aggregate) lập kế hoạch cho
+/// mọi đích trước, rồi mới commit tất cả vô điều kiện, nên lỗi ở bất
+/// kỳ đích nào (kể cả đầy trần làn thường) cũng không để lại
+/// mutation dở và không reclassify/purge/evict để lách trần. Chỉ nội
+/// bộ crate dựng/giữ (`pub(crate)`, trường riêng tư, không `Clone`,
+/// `Debug` che); commit qua `SpaceOperationLedger::commit_record`
+/// không trả `Result`, không panic vì sequence/`generation` checked
+/// đã tính sẵn và caller giữ `&mut` sổ suốt khoảng giữa.
+pub(crate) struct SpaceOperationRecordPlan {
+    kind: SpaceOperationRecordPlanKind,
+}
+
+enum SpaceOperationRecordPlanKind {
+    /// Ghi tươi: mục sẽ ghi ở `sequence` này, `generation` sổ sau
+    /// ghi là giá trị này.
+    Fresh { entry: LedgerEntry, generation: u64 },
+    /// Ghi lại exact mọi trục mục đã có: commit không ghi gì, trả
+    /// `AlreadyApplied` như `record` hiện hữu.
+    AlreadyApplied,
+}
+
+impl SpaceOperationRecordPlan {
+    /// Sequence mục sẽ ghi khi commit; `None` ở ghi lại exact
+    /// (không mục mới).
+    pub(crate) const fn sequence(&self) -> Option<u64> {
+        match &self.kind {
+            SpaceOperationRecordPlanKind::Fresh { entry, .. } => Some(entry.sequence),
+            SpaceOperationRecordPlanKind::AlreadyApplied => None,
+        }
+    }
+}
+
+impl fmt::Debug for SpaceOperationRecordPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SpaceOperationRecordPlan(..)")
+    }
+}
+
 /// Aggregate sổ khử trùng lặp thao tác của một space. Trường riêng
 /// tư, không `Clone`/`Copy`/`Default`/`Serialize`, không cache qua
 /// request, `Debug` che; dựng genesis duy nhất qua kế hoạch tạo
@@ -1857,6 +1934,28 @@ impl SpaceOperationLedger {
         assertion: VerifiedSpaceOperationRecordAssertion,
         now: UnixSeconds,
     ) -> Result<SpaceOperationLedgerOutcome, SpaceOperationLedgerError> {
+        let plan = self.plan_record(assertion, now)?;
+        Ok(self.commit_record(plan))
+    }
+
+    /// Lập kế hoạch ghi sổ: **toàn bộ** kiểm tra của
+    /// [`SpaceOperationLedger::record`] (cùng thứ tự cố định, cùng
+    /// lỗi, gồm trần làn thường/khẩn cấp theo kind đóng) mà không
+    /// mutate sổ; khẳng định vẫn tiêu hao theo giá trị kể cả khi bị
+    /// từ chối. Kế hoạch tươi mang mục + sequence/`generation` đã
+    /// checked; ghi lại exact là kế hoạch không ghi. Chỉ nội bộ
+    /// crate: composite nguyên tử lập kế hoạch mọi đích trước rồi
+    /// commit tất cả, `record` công khai giữ nguyên hành vi qua
+    /// đúng cặp plan/commit này.
+    ///
+    /// # Errors
+    ///
+    /// Như [`SpaceOperationLedger::record`]; sổ không đổi khi lỗi.
+    pub(crate) fn plan_record(
+        &self,
+        assertion: VerifiedSpaceOperationRecordAssertion,
+        now: UnixSeconds,
+    ) -> Result<SpaceOperationRecordPlan, SpaceOperationLedgerError> {
         // 1. Cấu trúc: chính sách lưu kèm, UUID nil, fingerprint 0.
         validate_structural(
             self.policy,
@@ -1892,7 +1991,9 @@ impl SpaceOperationLedger {
                 && entry.outcome == assertion.outcome
                 && entry.resulting_generation == assertion.resulting_generation
             {
-                return Ok(SpaceOperationLedgerOutcome::AlreadyApplied);
+                return Ok(SpaceOperationRecordPlan {
+                    kind: SpaceOperationRecordPlanKind::AlreadyApplied,
+                });
             }
             return Err(SpaceOperationLedgerError::OperationConflict);
         }
@@ -1932,8 +2033,9 @@ impl SpaceOperationLedger {
         if self.tracked_count() >= record_limit(self.policy, assertion.axes.kind) {
             return Err(SpaceOperationLedgerError::LedgerFull);
         }
-        // 7. Mutate: sequence/generation cùng tăng 1 checked trước
-        // mọi ghi.
+        // 7. Sequence/generation cùng tăng 1 checked trước mọi ghi;
+        // mutation thật nằm ở commit, kế hoạch chỉ mang giá trị đã
+        // checked.
         let sequence = self
             .last_sequence()
             .checked_add(1)
@@ -1942,18 +2044,43 @@ impl SpaceOperationLedger {
             .generation
             .checked_add(1)
             .ok_or(SpaceOperationLedgerError::Overflow)?;
-        self.entries.push(LedgerEntry {
-            sequence,
-            operation_uuid: assertion.operation_uuid,
-            axes: assertion.axes,
-            outcome: assertion.outcome,
-            resulting_generation: assertion.resulting_generation,
-            recorded_at: now,
-        });
-        self.generation = generation;
-        Ok(SpaceOperationLedgerOutcome::Applied {
-            effects: vec![SpaceOperationLedgerEffect::OperationRecorded { sequence }],
+        Ok(SpaceOperationRecordPlan {
+            kind: SpaceOperationRecordPlanKind::Fresh {
+                entry: LedgerEntry {
+                    sequence,
+                    operation_uuid: assertion.operation_uuid,
+                    axes: assertion.axes,
+                    outcome: assertion.outcome,
+                    resulting_generation: assertion.resulting_generation,
+                    recorded_at: now,
+                },
+                generation,
+            },
         })
+    }
+
+    /// Commit kế hoạch ghi sổ đã tiền kiểm: ghi đúng một mục (hoặc
+    /// không ghi gì ở ghi lại exact) và trả kết cục như `record`.
+    /// Vô điều kiện, không `Result`, không panic: mọi điều kiện khả
+    /// thi đã kiểm ở `plan_record` và caller giữ `&mut` sổ suốt
+    /// khoảng giữa nên kế hoạch không stale. Chỉ nội bộ crate.
+    pub(crate) fn commit_record(
+        &mut self,
+        plan: SpaceOperationRecordPlan,
+    ) -> SpaceOperationLedgerOutcome {
+        match plan.kind {
+            SpaceOperationRecordPlanKind::AlreadyApplied => {
+                SpaceOperationLedgerOutcome::AlreadyApplied
+            }
+            SpaceOperationRecordPlanKind::Fresh { entry, generation } => {
+                let sequence = entry.sequence;
+                self.entries.push(entry);
+                self.generation = generation;
+                SpaceOperationLedgerOutcome::Applied {
+                    effects: vec![SpaceOperationLedgerEffect::OperationRecorded { sequence }],
+                }
+            }
+        }
     }
 
     /// Bản ghi hiện tại cho tầng gọi ghi trong cùng giao dịch/CAS

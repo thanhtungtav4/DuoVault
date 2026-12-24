@@ -84,6 +84,14 @@
 //! nguồn đó; constructor `from_server_verification` là khẳng định của
 //! tầng gọi sau khi đã kiểm điều đó, tự thân không chứng minh được
 //! (rủi ro tồn dư như mọi khẳng định `from_server_verification` khác).
+//! Ngoại lệ đã đóng trong domain: đổi cấu hình qua composite bốn
+//! aggregate
+//! [`crate::space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledger`]
+//! tự mint khẳng định `ConfigurationChanged` trong domain từ kế
+//! hoạch cấu hình đã kiểm thẩm quyền (nguồn/actor/`occurred_at` suy
+//! từ aggregate), lập kế hoạch append qua `plan_append`
+//! (`pub(crate)`) cùng kế hoạch mọi đích rồi commit tất cả; tầng gọi
+//! không mint khẳng định cấu hình nữa.
 //! Domain tự đối chiếu chéo mọi trục trình bày: space khớp aggregate,
 //! biến thể nguồn khớp biến thể kind, sự kiện tệp/upload đính kèm khớp
 //! space/actor/`item_id`/kind/`occurred_at`/`recovery_deadline` (nguồn
@@ -487,6 +495,35 @@
 //! ```compile_fail
 //! let _ = duovault_domain::space_audit_log::SpaceAuditLog::create;
 //! ```
+//!
+//! # Tripwire visibility plan/commit append nội bộ
+//!
+//! `SpaceAuditLog::plan_append` (arity 2), `commit_append` (arity 1)
+//! và kiểu kế hoạch `SpaceAuditAppendPlan` là `pub(crate)` opaque
+//! không `Clone`: chỉ composite nguyên tử nội bộ crate lập kế hoạch
+//! mọi đích trước rồi commit tất cả; đường công khai duy nhất vẫn là
+//! `append` nguyên khối. Disclaimer blindness như mục trên: doctest
+//! không phân biệt vắng mặt/private/`pub(crate)`, không chặn
+//! rename/wrapper khác; re-widen chỉ khi có caller hợp lệ ngoài
+//! crate + cross-review, không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::space_audit_log::SpaceAuditLog;
+//! fn call(log: &SpaceAuditLog) {
+//!     let _ = log.plan_append(todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::space_audit_log::SpaceAuditLog;
+//! fn call(mut log: SpaceAuditLog) {
+//!     let _ = log.commit_append(todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::space_audit_log::SpaceAuditAppendPlan;
+//! ```
 
 use std::collections::HashMap;
 use std::fmt;
@@ -580,7 +617,7 @@ pub enum SpaceAuditSource {
 }
 
 impl SpaceAuditSource {
-    const fn operation_uuid(self) -> Uuid {
+    pub(crate) const fn operation_uuid(self) -> Uuid {
         match self {
             Self::Lifecycle(id) => id.as_uuid(),
             Self::Item(id) => id.as_uuid(),
@@ -780,7 +817,7 @@ pub enum SpaceAuditOperationFingerprint {
 }
 
 impl SpaceAuditOperationFingerprint {
-    const fn operation_uuid(&self) -> Uuid {
+    pub(crate) const fn operation_uuid(&self) -> Uuid {
         match self {
             Self::Append { source, .. } => source.operation_uuid(),
             Self::Purge { operation_id, .. } => operation_id.as_uuid(),
@@ -1177,6 +1214,49 @@ fn validate_assertion(
     Ok(())
 }
 
+/// Kế hoạch append đã qua **mọi** kiểm tra của
+/// [`SpaceAuditLog::append`] mà chưa mutate sổ: composite nội bộ
+/// crate (đổi cấu hình nguyên tử bốn aggregate) lập kế hoạch cho mọi
+/// đích trước, rồi mới commit tất cả vô điều kiện, nên lỗi ở bất kỳ
+/// đích nào cũng không để lại mutation dở. Chỉ nội bộ crate dựng/giữ
+/// (`pub(crate)`, trường riêng tư, không `Clone`, `Debug` che);
+/// commit qua `SpaceAuditLog::commit_append` không trả `Result`,
+/// không panic vì mọi giá trị checked (sequence/`generation`) đã
+/// tính sẵn trong kế hoạch và caller giữ `&mut` sổ suốt khoảng giữa.
+pub(crate) struct SpaceAuditAppendPlan {
+    kind: SpaceAuditAppendPlanKind,
+}
+
+enum SpaceAuditAppendPlanKind {
+    /// Append tươi: entry sẽ ghi ở `sequence` này, `generation` sổ
+    /// sau ghi là giá trị này.
+    Fresh {
+        axes: EntryAxes,
+        sequence: u64,
+        generation: u64,
+    },
+    /// Thử lại exact theo khóa `(source UUID, kind)`: commit không
+    /// ghi gì, trả `AlreadyApplied` như `append` hiện hữu.
+    AlreadyApplied,
+}
+
+impl SpaceAuditAppendPlan {
+    /// Sequence entry sẽ ghi khi commit; `None` ở thử lại exact
+    /// (không entry mới).
+    pub(crate) const fn sequence(&self) -> Option<u64> {
+        match self.kind {
+            SpaceAuditAppendPlanKind::Fresh { sequence, .. } => Some(sequence),
+            SpaceAuditAppendPlanKind::AlreadyApplied => None,
+        }
+    }
+}
+
+impl fmt::Debug for SpaceAuditAppendPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SpaceAuditAppendPlan(..)")
+    }
+}
+
 /// Aggregate sổ nhật ký của một space. Không `Clone`/`Copy`/`Default`/
 /// `Serialize`, không cache qua request: dựng lại từ bản ghi trong
 /// giao dịch, ghi CAS `generation` cùng aggregate nguồn + outbox.
@@ -1358,6 +1438,48 @@ impl SpaceAuditLog {
         assertion: VerifiedSpaceAuditAppendAssertion,
         now: UnixSeconds,
     ) -> Result<SpaceAuditOutcome, SpaceAuditLogError> {
+        let plan = self.plan_append(assertion, now)?;
+        Ok(self.commit_append(plan))
+    }
+
+    /// Entry còn theo dõi mang đúng UUID nguồn này (mọi biến thể
+    /// nguồn), cho composite nội bộ crate đối chiếu danh tính audit
+    /// của một thao tác trước khi lập kế hoạch ghi: entry vắng mặt
+    /// (đã purge) phân biệt được với entry còn theo dõi lệch trục.
+    /// Thuần đọc, không cấp quyền xem nhật ký.
+    pub(crate) fn tracked_entries_for_source_uuid(&self, uuid: Uuid) -> Vec<SpaceAuditEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.axes.source.operation_uuid() == uuid)
+            .map(|entry| entry.to_entry())
+            .collect()
+    }
+
+    /// Fingerprint thao tác cuối đã ghi, cho composite nội bộ crate
+    /// đối chiếu danh tính khi entry tương ứng đã purge khỏi sổ.
+    pub(crate) const fn last_operation_fingerprint(
+        &self,
+    ) -> Option<&SpaceAuditOperationFingerprint> {
+        self.last_operation.as_ref()
+    }
+
+    /// Lập kế hoạch append: **toàn bộ** kiểm tra của
+    /// [`SpaceAuditLog::append`] (cùng thứ tự cố định, cùng lỗi) mà
+    /// không mutate sổ; khẳng định vẫn tiêu hao theo giá trị kể cả
+    /// khi bị từ chối. Kế hoạch tươi mang sequence/`generation` đã
+    /// checked; thử lại exact là kế hoạch không ghi. Chỉ nội bộ
+    /// crate: composite nguyên tử lập kế hoạch mọi đích trước rồi
+    /// commit tất cả, `append` công khai giữ nguyên hành vi qua
+    /// đúng cặp plan/commit này.
+    ///
+    /// # Errors
+    ///
+    /// Như [`SpaceAuditLog::append`]; sổ không đổi khi lỗi.
+    pub(crate) fn plan_append(
+        &self,
+        assertion: VerifiedSpaceAuditAppendAssertion,
+        now: UnixSeconds,
+    ) -> Result<SpaceAuditAppendPlan, SpaceAuditLogError> {
         self.check_assertion_preamble(&assertion, now)?;
         if assertion.kind.is_space_deleted() {
             return Err(SpaceAuditLogError::AssertionMismatch);
@@ -1385,8 +1507,16 @@ impl SpaceAuditLog {
                 SpaceAuditOperationFingerprint::Append { kind, .. } if *kind != assertion.kind => {}
                 // Cùng khóa với append cuối, hoặc UUID trùng thao tác
                 // purge/đóng cuối (không nới theo kind): exact append
-                // là `AlreadyApplied`, còn lại xung đột.
-                _ => return retry_outcome(last.append_axes() == Some(assertion.axes())),
+                // là kế hoạch `AlreadyApplied`, còn lại xung đột.
+                _ => {
+                    return if last.append_axes() == Some(assertion.axes()) {
+                        Ok(SpaceAuditAppendPlan {
+                            kind: SpaceAuditAppendPlanKind::AlreadyApplied,
+                        })
+                    } else {
+                        Err(SpaceAuditLogError::OperationConflict)
+                    };
+                }
             }
         }
         let same_uuid: Vec<&StoredEntry> = self
@@ -1398,7 +1528,13 @@ impl SpaceAuditLog {
             .iter()
             .find(|entry| entry.axes.kind == assertion.kind)
         {
-            return retry_outcome(tracked.axes == assertion.axes());
+            return if tracked.axes == assertion.axes() {
+                Ok(SpaceAuditAppendPlan {
+                    kind: SpaceAuditAppendPlanKind::AlreadyApplied,
+                })
+            } else {
+                Err(SpaceAuditLogError::OperationConflict)
+            };
         }
         if !same_uuid.is_empty() {
             // Khác kind với mọi entry cùng UUID còn theo dõi: chỉ
@@ -1452,24 +1588,43 @@ impl SpaceAuditLog {
         }
         let sequence = self.next_sequence()?;
         let generation = self.next_generation()?;
-        if self.entries.is_empty() {
-            self.first_sequence = sequence;
-        }
-        self.entries.push(StoredEntry {
-            sequence,
-            axes: assertion.axes(),
-        });
-        self.last_sequence = sequence;
-        self.last_occurred_at = Some(assertion.occurred_at);
-        self.generation = generation;
-        self.last_operation = Some(SpaceAuditOperationFingerprint::from_axes(
-            assertion.axes(),
-            sequence,
-            generation,
-        ));
-        Ok(SpaceAuditOutcome::Applied {
-            effects: vec![SpaceAuditEffect::AuditEntryRecorded { sequence }],
+        Ok(SpaceAuditAppendPlan {
+            kind: SpaceAuditAppendPlanKind::Fresh {
+                axes: assertion.axes(),
+                sequence,
+                generation,
+            },
         })
+    }
+
+    /// Commit kế hoạch append đã tiền kiểm: ghi đúng một entry (hoặc
+    /// không ghi gì ở thử lại exact) và trả kết cục như `append`.
+    /// Vô điều kiện, không `Result`, không panic: mọi điều kiện khả
+    /// thi đã kiểm ở `plan_append` và caller giữ `&mut` sổ suốt
+    /// khoảng giữa nên kế hoạch không stale. Chỉ nội bộ crate.
+    pub(crate) fn commit_append(&mut self, plan: SpaceAuditAppendPlan) -> SpaceAuditOutcome {
+        match plan.kind {
+            SpaceAuditAppendPlanKind::AlreadyApplied => SpaceAuditOutcome::AlreadyApplied,
+            SpaceAuditAppendPlanKind::Fresh {
+                axes,
+                sequence,
+                generation,
+            } => {
+                if self.entries.is_empty() {
+                    self.first_sequence = sequence;
+                }
+                self.entries.push(StoredEntry { sequence, axes });
+                self.last_sequence = sequence;
+                self.last_occurred_at = Some(axes.occurred_at);
+                self.generation = generation;
+                self.last_operation = Some(SpaceAuditOperationFingerprint::from_axes(
+                    axes, sequence, generation,
+                ));
+                SpaceAuditOutcome::Applied {
+                    effects: vec![SpaceAuditEffect::AuditEntryRecorded { sequence }],
+                }
+            }
+        }
     }
 
     /// Purge tiền tố entry hết retention 90 ngày tại `now` phía
