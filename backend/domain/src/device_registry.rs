@@ -682,12 +682,12 @@
 //! `_with_session` còn `pub` và
 //! `GrantSessionBinding::from_server_session` còn `pub` (chỉ chặn
 //! nil) nên caller ngoài crate vẫn mint bind phiên tùy ý được;
-//! giá trị là forcing-function compile (code ngoài crate không
-//! còn đường mint không-bind, phải nêu phiên tường minh) +
-//! registry inventory, không claim đóng mint/forge. Aggregate
-//! `AccountDeviceRegistry` `pub` không enforce trục phiên —
-//! enforce bind ở endpoint/store tầng app, mint đúng phiên là kỷ
-//! luật call-site.
+//! giá trị là forcing-function compile (cho sáu khẳng định này,
+//! code ngoài crate không còn đường mint không-bind, phải nêu
+//! phiên tường minh) + registry inventory, không claim đóng
+//! mint/forge. Aggregate `AccountDeviceRegistry` `pub` không
+//! enforce trục phiên — enforce bind ở endpoint/store tầng app,
+//! mint đúng phiên là kỷ luật call-site.
 //!
 //! ```compile_fail
 //! let _ = duovault_domain::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification;

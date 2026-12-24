@@ -739,11 +739,11 @@
 //! `_with_session` còn `pub` và
 //! `GrantSessionBinding::from_server_session` còn `pub` (chỉ chặn
 //! nil) nên caller ngoài crate vẫn mint bind phiên tùy ý được;
-//! giá trị là forcing-function compile (code ngoài crate không
-//! còn đường mint không-bind, phải nêu phiên tường minh) +
-//! registry inventory, không claim đóng mint/forge. Aggregate
-//! chỉ đối chiếu exact binding được trình với
-//! `expected_session_binding`, không thẩm định binding thuộc
+//! giá trị là forcing-function compile (cho ba khẳng định này,
+//! code ngoài crate không còn đường mint không-bind, phải nêu
+//! phiên tường minh) + registry inventory, không claim đóng
+//! mint/forge. Aggregate chỉ đối chiếu exact binding được trình
+//! với `expected_session_binding`, không thẩm định binding thuộc
 //! presenter nào/phiên còn sống — mint đúng phiên là kỷ luật
 //! call-site.
 //!

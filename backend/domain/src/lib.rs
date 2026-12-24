@@ -1636,10 +1636,11 @@
 //!   giảm bề mặt forge — `_with_session` còn `pub` và
 //!   `GrantSessionBinding::from_server_session` còn `pub` (chỉ chặn
 //!   nil) nên caller ngoài crate vẫn mint bind phiên tùy ý được,
-//!   giá trị là forcing-function compile (ngoài crate không còn
-//!   đường mint không-bind, phải nêu phiên tường minh) + registry
-//!   inventory; aggregate `AccountDeviceRegistry` `pub` không
-//!   enforce trục phiên (enforce ở endpoint/store tầng app);
+//!   giá trị là forcing-function compile (cho 9 khẳng định này,
+//!   ngoài crate không còn đường mint không-bind, phải nêu phiên
+//!   tường minh) + registry inventory; aggregate
+//!   `AccountDeviceRegistry` `pub` không enforce trục phiên
+//!   (enforce ở endpoint/store tầng app);
 //!   `VerifiedReauthentication::from_server_verification_with_binding_and_session`
 //!   kèm `GrantSessionBinding::from_server_session`; và 8 singleton
 //!   (`access_ticket` 2, `account_creation` 2,
