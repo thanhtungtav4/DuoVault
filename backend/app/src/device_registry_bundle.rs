@@ -186,7 +186,17 @@
 //!   adapter, effects chỉ trả sau swap và discard khi lỗi trước
 //!   swap, cancel không `CapacityFull` (không thêm entry/ref
 //!   nào). Không API `save(record)` generic, không export
-//!   bundle.
+//!   bundle, không đường backfill/heal đầu grandfather
+//!   (`backfill_*`/`heal_*`, không tham số axes/provenance,
+//!   không getter phân loại): vắng mặt đường backfill trên
+//!   store được pin bằng doctest dưới đây (tham chiếu tên
+//!   canonical, chữ ký nào thêm vào cũng làm doctest biên
+//!   dịch được nên pin đỏ):
+//!
+//! ```compile_fail
+//! use duovault_app::device_registry_bundle::DeviceRegistryBundleStore;
+//! let _ = DeviceRegistryBundleStore::backfill_last_operation_axes;
+//! ```
 //! - Sổ tham chiếu thao tác thiết bị đã áp dụng (append-only,
 //!   cạnh bundle trong cùng giá trị lưu trữ/`Mutex`/lần swap,
 //!   khóa `(account_id, operation_id)`, trần tường minh
@@ -298,14 +308,36 @@
 //!   bằng chứng legacy. G1 thật phải đọc head+entries+refs trong
 //!   một transaction và ghi slot+ref cùng transaction dưới CAS
 //!   `generation`.
-//! - Residual fingerprint còn lại: đầu sổ grandfather enroll
-//!   thường và promote `backup_restore` (ghi trước slice 0032,
-//!   mọi trục `NULL`) vẫn không load được, kể cả để begin, vì
-//!   trục fingerprint của chúng không tồn tại để dựng exact và
-//!   cấm hạ cấp/bịa; chỉ thao tác ghi sau 0032 với đủ trục mới
-//!   load exact, kể cả để enroll/revoke/promote ghi đè hay cancel
-//!   giữ nguyên last-op: tài khoản grandfather kẹt tới quyết định
-//!   migration/backfill G1. Cancel giữ last-op nên đầu sổ
+//! - Residual fingerprint còn lại — quyết định đóng bằng ràng
+//!   buộc thứ tự G1 + khóa vắng mặt API, không backfill
+//!   adapter: đầu sổ grandfather enroll thường (non-legacy)
+//!   và promote `backup_restore` (ghi trước slice 0032, mọi
+//!   trục `NULL`) vẫn không load được, kể cả để
+//!   begin/cancel/enroll/revoke/promote, vì trục fingerprint
+//!   của chúng không tồn tại để dựng exact và cấm hạ
+//!   cấp/bịa/suy từ slot; exact-retry đúng `operation_id`
+//!   last-op grandfather cũng không `AlreadyApplied`/ack.
+//!   Không dựng backfill/heal mọi biến thể: không nguồn
+//!   provenance exact (sổ thao tác chỉ digest mờ, slot
+//!   `consumed` không phải provenance, vault-backup không giữ
+//!   trục freshness lịch sử), sealed wrapper hoặc vòng tròn
+//!   hoặc cửa heal, classifier chưa nối dây không phải đường
+//!   duyệt. (a) Quần thể grandfather hiện rỗng theo cấu trúc:
+//!   seed chỉ `cfg(test)`, store in-memory, chưa user thật.
+//!   (b) Đóng residual = preflight G1 đếm đầu sổ grandfather
+//!   (enroll non-legacy axes-null + `backup_restore`
+//!   axes-null), fail-closed khi > 0, không backfill tại
+//!   chỗ; áp 0032 trước enroll/backup-promote thật đầu tiên
+//!   thì grandfather không sinh. (c) Rollout giai đoạn tạo
+//!   quần thể > 0 là quyết định của Smith + slice migration
+//!   riêng thiết kế nguồn provenance; adapter không dựng
+//!   trước. (d) Lệch chủ ý hai tầng: ma trận/validator DB
+//!   0032 nhận đầu grandfather, adapter chặn
+//!   `UnsupportedLastOperationAxes` — không phải bug. Tài
+//!   khoản grandfather nếu tồn tại kẹt cả revoke (không thu
+//!   hồi được máy nghi compromise) nên preflight rỗng ở G1
+//!   là bắt buộc, không phải kiểm tra tùy chọn. Cancel giữ
+//!   last-op nên đầu sổ
 //!   `LegacyEnroll` không map record→hàng exact được và bị
 //!   `InvalidBundle` fail-closed không swap (enroll/revoke/
 //!   promote ghi đè last-op vẫn qua). Pending tiêu hao/hủy được,
@@ -4508,6 +4540,114 @@ mod tests {
                 .unwrap_err(),
             DeviceRegistryBundleError::UnsupportedLastOperationAxes
         );
+    }
+
+    #[test]
+    fn grandfather_exact_retry_last_operation_not_acknowledged() {
+        // Exact-retry đúng operation_id last-op grandfather:
+        // derivation unsupported chặn trước domain/kiểm tái
+        // dùng nên không AlreadyApplied/ack, không swap, không
+        // tăng generation, bundle nguyên vẹn.
+        let f = fx();
+        let store = new_store();
+        let bundle = recovery_enroll_bundle(&f);
+        let operation = bundle.head.last_operation.id.unwrap();
+        let pending_id = bundle.head.pending_slot.pending_id.unwrap();
+        store.seed_bundle(bundle).unwrap();
+        let before = stored_bundle(&store, f.account);
+        assert_eq!(
+            store
+                .enroll_device(
+                    f.account,
+                    f.secondary,
+                    test_session(&store, f.account, f.secondary),
+                    3,
+                    operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    recovery_evidence(&f, operation, f.secondary, pending_id, 300),
+                    policy(),
+                    at(300),
+                    None,
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            3
+        );
+        assert_eq!(stored_bundle(&store, f.account), before);
+    }
+
+    #[test]
+    fn grandfather_enroll_with_pending_slot_still_unsupported() {
+        // Đầu grandfather enroll kèm slot pending mới (begin
+        // sau enroll grandfather): slot pending không phải
+        // provenance chữa lành last-op thiếu trục — load và
+        // enroll ứng viên pending đều unsupported, bundle và
+        // generation nguyên vẹn.
+        let f = fx();
+        let store = new_store();
+        let mut bundle = recovery_enroll_bundle(&f);
+        let pending_id = PendingDeviceEnrollmentId::new();
+        bundle.head.generation = 4;
+        bundle.head.last_event_at = at(250);
+        bundle.head.pending_slot = slot_row(
+            pending_id,
+            f.third,
+            PendingStatusRow::Pending,
+            250,
+            None,
+            None,
+        );
+        bundle.refs.push(begin_ref(&f, pending_id, 250, 4));
+        store.seed_bundle(bundle).unwrap();
+        assert_eq!(
+            store
+                .load_registry(f.account, &expected(&f, 4), at(250))
+                .unwrap_err(),
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+        let before = stored_bundle(&store, f.account);
+        let operation = DeviceOperationId::new();
+        assert_eq!(
+            store
+                .enroll_device(
+                    f.account,
+                    f.third,
+                    test_session(&store, f.account, f.third),
+                    4,
+                    operation,
+                    f.third,
+                    &snapshot(&f),
+                    recovery_evidence(&f, operation, f.third, pending_id, 300),
+                    policy(),
+                    at(300),
+                    None,
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::UnsupportedLastOperationAxes
+        );
+        assert_eq!(
+            store
+                .generation(
+                    f.account,
+                    f.primary,
+                    test_session(&store, f.account, f.primary),
+                    at(0)
+                )
+                .unwrap(),
+            4
+        );
+        assert_eq!(stored_bundle(&store, f.account), before);
     }
 
     #[test]

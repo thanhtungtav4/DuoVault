@@ -896,4 +896,29 @@ và stale restore bị ma trận chặn theo tên (axes một phần
 và stale restore tắt guard trong plant để isolate ma
 trận), actor tin cậy sai máy chính bị guard chặn) nhưng
 lượt chạy thật còn chờ Docker/PostgreSQL.
+
+Quyết định đóng residual grandfather (adapter bundle):
+không backfill/heal ở adapter mọi biến thể — không nguồn
+provenance exact (sổ thao tác chỉ digest mờ, slot
+`consumed` không phải provenance, vault-backup không giữ
+trục freshness lịch sử), sealed wrapper hoặc vòng tròn
+hoặc cửa heal, classifier chưa nối dây không phải đường
+duyệt; vắng mặt API backfill được pin bằng doctest
+`compile_fail` ở header bundle, và exact-retry đúng
+`operation_id` last-op grandfather không
+`AlreadyApplied`/ack. (a) Quần thể grandfather hiện rỗng
+theo cấu trúc (seed `cfg(test)`, store in-memory, chưa
+user thật). (b) Đóng residual = preflight G1 đếm đầu sổ
+grandfather (enroll non-legacy axes-null +
+`backup_restore` axes-null), fail-closed khi > 0, không
+backfill tại chỗ; áp 0032 trước enroll/backup-promote
+thật đầu tiên thì grandfather không sinh. (c) Rollout
+giai đoạn tạo quần thể > 0 là quyết định của Smith +
+slice migration riêng thiết kế nguồn provenance, adapter
+không dựng trước. (d) Ma trận/validator DB 0032 nhận đầu
+grandfather trong khi adapter chặn
+`UnsupportedLastOperationAxes` là lệch chủ ý hai tầng,
+không phải bug. Tài khoản grandfather nếu tồn tại kẹt cả
+revoke (không thu hồi được máy nghi compromise) nên
+preflight rỗng ở G1 là bắt buộc.
 Không tick gate, không nâng AC, không khóa crypto.
