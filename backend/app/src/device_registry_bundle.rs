@@ -64,10 +64,11 @@
 //!   pre-check tồn tại/capacity trước plan (oracle
 //!   tồn tại tài khoản/capacity cho khẳng định rác). Đã có bundle
 //!   kể cả trùng exact mọi trục là `AlreadySeeded`, không
-//!   `AlreadyApplied`: store không lưu fingerprint nên không
-//!   phân loại exact-retry, thử lại exact thuộc caller tra sổ
-//!   khử trùng lặp trước khi gọi, trong phiên nghi thức genesis
-//!   đã xác thực. Pha chuẩn bị trả prepared + remainder tách
+//!   `AlreadyApplied`: store không lưu fingerprint/intent nên
+//!   không tự phân loại exact-retry ở đường tạo; thử lại exact
+//!   thuộc facade tra cả hai phía trong phiên nghi thức
+//!   genesis đã xác thực, phía bundle chỉ đóng góp bind
+//!   operation genesis + entry thiết bị ceremony qua probe. Pha chuẩn bị trả prepared + remainder tách
 //!   phần gồm bảy aggregate còn lại và fingerprint (facade
 //!   move `operation_ledger` — sealed wrapper
 //!   `PlannedOperationLedgerGenesis` bind `operation_id` chép
@@ -1011,11 +1012,19 @@ impl fmt::Debug for StoredDeviceOperationRef {
 /// swap nguyên tử. Refs không nằm trong bundle (bundle là đầu
 /// vào seed/gương hàng DB, seed không bịa được lịch sử refs);
 /// sổ phiên nằm ngoài, dùng chung với kho dev
-/// ([`SessionLedger`]).
+/// ([`SessionLedger`]). `genesis_operation_id` là provenance
+/// phía adapter nằm ngoài hàng bundle (như `operation_refs`):
+/// bind bundle với operation genesis đã plan để probe
+/// exact-retry không ack transplant khác operation; `None`
+/// chỉ ở seed test/grandfather không rõ provenance và probe
+/// fail-closed không ack. G1 phải persist cùng transaction
+/// genesis; hàng cũ `NULL` không ack, cấm backfill từ
+/// operation trình lên/ledger lúc retry.
 #[derive(Clone)]
 struct StoredDeviceRegistry {
     bundle: DeviceRegistryBundle,
     operation_refs: Vec<StoredDeviceOperationRef>,
+    genesis_operation_id: Option<AccountCreationOperationId>,
 }
 
 impl fmt::Debug for StoredDeviceRegistry {
@@ -1055,6 +1064,9 @@ impl fmt::Debug for DeviceRegistryBundleStore {
 pub(crate) struct PreparedGenesisRegistry<'a> {
     bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
     account_id: AccountId,
+    // Non-Option: genesis thật không thể insert `None`;
+    // chỉ `commit` bọc `Some(...)`.
+    genesis_operation_id: AccountCreationOperationId,
     bundle: Option<DeviceRegistryBundle>,
 }
 
@@ -1071,6 +1083,7 @@ impl PreparedGenesisRegistry<'_> {
             StoredDeviceRegistry {
                 bundle: self.bundle.take().expect("prepared bundle present"),
                 operation_refs: Vec::new(),
+                genesis_operation_id: Some(self.genesis_operation_id),
             },
         );
         1
@@ -1078,8 +1091,9 @@ impl PreparedGenesisRegistry<'_> {
 }
 
 /// Probe exact-retry phía bundle: guard khóa còn giữ suốt
-/// lúc facade tra phía kho dev; chỉ cờ tồn tại bundle + entry
-/// thiết bị genesis, không generation/nội dung bundle.
+/// lúc facade tra phía kho dev; chỉ cờ bundle bind đúng
+/// operation genesis + entry thiết bị ceremony, không
+/// generation/nội dung bundle/operation đã lưu.
 pub(crate) struct GenesisBundleProbe<'a> {
     _bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
     present: bool,
@@ -1275,6 +1289,9 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle,
                 operation_refs,
+                // Seed không rõ provenance genesis: probe
+                // exact-retry fail-closed không ack.
+                genesis_operation_id: None,
             },
         );
         Ok(())
@@ -1328,6 +1345,10 @@ impl DeviceRegistryBundleStore {
             PreparedGenesisRegistry {
                 bundles,
                 account_id,
+                // Cùng nguồn fingerprint với sealed wrapper
+                // ledger: hai phía bind cùng operation từ
+                // cùng một plan.
+                genesis_operation_id: parts.fingerprint.operation_id(),
                 bundle: Some(next),
             },
             AccountCreationRemainderParts {
@@ -1355,25 +1376,34 @@ impl DeviceRegistryBundleStore {
     /// giữ guard khóa bundle trong probe trả về để facade tra
     /// phía kho dev dưới cả hai khóa (thứ tự bundle → dev
     /// inner), tránh ack nửa vời khi đua `create_account`.
-    /// `present` đúng khi bundle của `account_id` tồn tại và
-    /// có entry `device_id` (bất kỳ trạng thái: primary/Active
-    /// có thể đã đổi do promote/revoke sau genesis). Không
-    /// mutation, không capacity check, không lộ generation.
+    /// `present` đúng khi bundle của `account_id` tồn tại,
+    /// bind đúng `operation_id` genesis đã plan (seed/
+    /// grandfather `None` không ack, transplant khác
+    /// operation không ack) và có entry `device_id` (bất kỳ
+    /// trạng thái: primary/Active có thể đã đổi do
+    /// promote/revoke sau genesis). Ack chỉ chứng minh bundle
+    /// genesis cùng operation với mục sổ sequence 1 phía kho
+    /// dev + thiết bị ceremony là entry trong sổ — không
+    /// chứng minh thiết bị ceremony là thiết bị genesis.
+    /// Không mutation, không capacity check, không lộ
+    /// generation/operation đã lưu.
     ///
     /// # Errors
     /// `Poisoned` khi mutex poison.
     pub(crate) fn probe_genesis_bundle(
         &self,
         account_id: AccountId,
+        operation_id: AccountCreationOperationId,
         device_id: DeviceId,
     ) -> Result<GenesisBundleProbe<'_>, DeviceRegistryBundleError> {
         let bundles = self.lock()?;
         let present = bundles.get(&account_id).is_some_and(|stored| {
-            stored
-                .bundle
-                .entries
-                .iter()
-                .any(|entry| entry.device_id == device_id)
+            stored.genesis_operation_id == Some(operation_id)
+                && stored
+                    .bundle
+                    .entries
+                    .iter()
+                    .any(|entry| entry.device_id == device_id)
         });
         Ok(GenesisBundleProbe {
             _bundles: bundles,
@@ -1720,6 +1750,7 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
+        let genesis_operation_id = stored.genesis_operation_id;
         let sessions = self
             .sessions
             .lock()
@@ -1815,6 +1846,7 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
+                genesis_operation_id,
             },
         );
         Ok(outcome)
@@ -1858,6 +1890,7 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
+        let genesis_operation_id = stored.genesis_operation_id;
         let mut sessions = self
             .sessions
             .lock()
@@ -1920,6 +1953,7 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
+                genesis_operation_id,
             },
         );
         Ok(outcome)
@@ -1961,6 +1995,7 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
+        let genesis_operation_id = stored.genesis_operation_id;
         let sessions = self
             .sessions
             .lock()
@@ -2129,6 +2164,7 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
+                genesis_operation_id,
             },
         );
         Ok(outcome)
@@ -2180,6 +2216,7 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
+        let genesis_operation_id = stored.genesis_operation_id;
         let mut sessions = self
             .sessions
             .lock()
@@ -2296,6 +2333,7 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
+                genesis_operation_id,
             },
         );
         Ok(outcome)
@@ -2336,6 +2374,7 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
+        let genesis_operation_id = stored.genesis_operation_id;
         let sessions = self
             .sessions
             .lock()
@@ -2448,6 +2487,7 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
+                genesis_operation_id,
             },
         );
         Ok(outcome)
@@ -8505,6 +8545,147 @@ mod tests {
             aggregate.pending_device().unwrap().status,
             PendingDeviceStatus::Cancelled
         );
+    }
+
+    #[test]
+    fn genesis_operation_bind_preserved_through_all_swaps_and_seed_none() {
+        // Bind operation genesis sống qua đủ 5 swap
+        // begin/cancel/enroll/promote/revoke: probe đúng
+        // operation + thiết bị ceremony (primary genesis)
+        // present sau mỗi bước, kể cả promote rời khỏi nó và
+        // revoke chính nó; operation khác không present.
+        let f = fx();
+        let store = new_store();
+        let probe = |store: &DeviceRegistryBundleStore| {
+            store
+                .probe_genesis_bundle(f.account, f.operation, f.primary)
+                .unwrap()
+                .present()
+        };
+        assert_eq!(genesis_ok(&store, &f).generation(), 1);
+        assert!(probe(&store));
+        assert!(
+            !store
+                .probe_genesis_bundle(f.account, AccountCreationOperationId::new(), f.primary,)
+                .unwrap()
+                .present()
+        );
+        // Begin gen 2, cancel gen 3.
+        let first_pending = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                1,
+                &snapshot(&f),
+                assertion(&f, first_pending, f.secondary, 100),
+                policy(),
+                at(100),
+            )
+            .unwrap();
+        assert!(probe(&store));
+        store
+            .cancel_pending_device(
+                f.account,
+                f.primary,
+                test_session(&store, f.account, f.primary),
+                2,
+                &snapshot(&f),
+                cancel_assertion(&f, first_pending, f.primary, 200),
+                policy(),
+                at(200),
+            )
+            .unwrap();
+        assert!(probe(&store));
+        // Begin lại gen 4, enroll gen 5.
+        let second_pending = PendingDeviceEnrollmentId::new();
+        store
+            .begin_pending_device(
+                f.account,
+                f.secondary,
+                fresh_test_session(&store, f.account, f.secondary),
+                3,
+                &snapshot(&f),
+                assertion(&f, second_pending, f.secondary, 300),
+                policy(),
+                at(300),
+            )
+            .unwrap();
+        assert!(probe(&store));
+        let enroll_operation = DeviceOperationId::new();
+        store
+            .enroll_device(
+                f.account,
+                f.primary,
+                test_session(&store, f.account, f.primary),
+                4,
+                enroll_operation,
+                f.secondary,
+                &snapshot(&f),
+                trusted_evidence(&f, enroll_operation, f.secondary, second_pending, 400),
+                policy(),
+                at(400),
+                Some(expected_grant_binding()),
+            )
+            .unwrap();
+        assert!(probe(&store));
+        // Promote secondary gen 6: primary genesis rời ghế.
+        let promote_operation = DeviceOperationId::new();
+        store
+            .promote_primary(
+                f.account,
+                f.primary,
+                test_session(&store, f.account, f.primary),
+                5,
+                promote_operation,
+                f.secondary,
+                &snapshot(&f),
+                direct_promotion_evidence(
+                    &f,
+                    fixture_session_id(f.account, f.primary).session_binding(),
+                    500,
+                ),
+                policy(),
+                at(560),
+            )
+            .unwrap();
+        assert!(probe(&store));
+        // Revoke chính thiết bị ceremony gen 7 bởi primary mới.
+        let mut snap = snapshot(&f);
+        snap.primary_device_id = f.secondary;
+        let revoke_operation = DeviceOperationId::new();
+        store
+            .revoke_device(
+                f.account,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                6,
+                revoke_operation,
+                f.primary,
+                &snap,
+                revoke_grant(
+                    &f,
+                    revoke_operation,
+                    f.secondary,
+                    f.primary,
+                    ReauthenticationMethod::VaultPassword,
+                    600,
+                ),
+                policy(),
+                at(600),
+                expected_grant_binding(),
+            )
+            .unwrap();
+        assert!(probe(&store));
+
+        // Seed clone từ bundle genesis thật: provenance None
+        // nên probe cùng operation/thiết bị vẫn không present.
+        let seeded = new_store();
+        seeded
+            .seed_bundle(stored_bundle(&store, f.account))
+            .unwrap();
+        assert!(!probe(&seeded));
     }
 
     #[test]

@@ -125,8 +125,11 @@
 //!   không mint phiên/scope, không mutation, không capacity
 //!   check. Ack [`AccountCreationExactRetryReceipt`] chỉ khi
 //!   **cả hai phía** cùng exact dưới hai khóa bundle → dev:
-//!   bundle tồn tại + entry thiết bị ceremony (bất kỳ trạng
-//!   thái) và mục sổ sequence 1 exact mọi trục + outcome
+//!   bundle tồn tại, bind đúng operation genesis đã plan
+//!   (provenance phía adapter ngoài hàng bundle; seed/
+//!   grandfather không provenance và transplant khác
+//!   operation không ack) + entry thiết bị ceremony (bất kỳ
+//!   trạng thái) và mục sổ sequence 1 exact mọi trục + outcome
 //!   `Created`. Receipt chỉ account/operation/sequence 1/
 //!   `recorded_at` — không sáu aggregate (không lưu ở store
 //!   nào, không bịa lại), không generation/fence hiện tại.
@@ -191,7 +194,15 @@
 //! - Exact-retry chỉ là biên nhận đã commit: caller mất sáu
 //!   aggregate thì ack không chữa lành, tài khoản vẫn brick;
 //!   ack đủ cho trường hợp caller đã persist mà response thất
-//!   lạc. Email/backup/recovery chỉ ràng buộc qua intent
+//!   lạc. Ack chứng minh bundle genesis cùng operation với
+//!   mục sổ sequence 1 + thiết bị ceremony là entry trong
+//!   sổ, không chứng minh thiết bị ceremony là thiết bị
+//!   genesis; transplant cùng operation nhưng khác intent
+//!   vẫn là residual của nửa vời có sẵn. G1 phải persist
+//!   bind operation cùng transaction genesis, hàng cũ
+//!   `NULL` không ack và cấm backfill từ operation trình
+//!   lên/ledger lúc retry. Email/backup/recovery chỉ ràng
+//!   buộc qua intent
 //!   fingerprint mờ caller tính (facade không tính lại được,
 //!   không canonical hash trong domain); ceremony mint vẫn
 //!   kỷ luật call-site. Nửa vời có sẵn từ trước facade (chỉ
@@ -501,8 +512,9 @@ impl<'a> AccountCreationEndpoint<'a> {
     /// Tra exact-retry sau commit (hợp đồng ở doc module):
     /// ceremony kiểm trước mọi khóa/store, rồi khóa bundle →
     /// dev inner giữ cả hai guard suốt kiểm hai phía. Ack
-    /// chỉ khi bundle + entry thiết bị ceremony tồn tại và
-    /// mục sổ sequence 1 exact; mọi lệch/nửa vời/poison gộp
+    /// chỉ khi bundle bind đúng operation genesis + entry
+    /// thiết bị ceremony tồn tại và mục sổ sequence 1 exact;
+    /// mọi lệch/nửa vời/poison gộp
     /// generic, không mutation, không chữa lành.
     ///
     /// # Errors
@@ -524,7 +536,11 @@ impl<'a> AccountCreationEndpoint<'a> {
         }
         let probe = self
             .bundle_store
-            .probe_genesis_bundle(presented.account_id, ceremony.device_id)
+            .probe_genesis_bundle(
+                presented.account_id,
+                presented.operation_id,
+                ceremony.device_id,
+            )
             .map_err(|_| AccountCreationEndpointError)?;
         if !probe.present() {
             return Err(AccountCreationEndpointError);
@@ -1062,6 +1078,66 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn exact_retry_transplant_bundle_operation_never_acks_or_heals() {
+        // Bundle genesis operation A một phía + ledger dev
+        // operation B exact fingerprint: trình B (ceremony B)
+        // không ack vì bundle bind A; trình A cũng không ack
+        // vì ledger là B. Không chữa lành: tra lại vẫn generic
+        // và create_account vẫn generic.
+        let (bundle, dev) = stores(8, 8);
+        let f = fx();
+        let _seed = bundle
+            .create_genesis_registry(request(&f), otp(&f), vault(&f))
+            .unwrap();
+        let other_operation = AccountCreationOperationId::new();
+        dev.insert_account_operation_ledger_genesis(
+            &scope_for(&f),
+            AccountOperationLedgerPolicy {
+                max_tracked_entries: 10,
+            },
+            other_operation.as_uuid(),
+            OperationIntentFingerprint::from_bytes([0x5A; 32]),
+            at(0),
+        )
+        .unwrap();
+        let endpoint = AccountCreationEndpoint::new(&bundle, &dev);
+        let mut presented_b = retry_request(&f);
+        presented_b.operation_id = other_operation;
+        let err_b = endpoint
+            .lookup_account_creation_exact_retry(
+                presented_b,
+                VerifiedGenesisCeremonyAssertion::from_server_verification(
+                    f.account,
+                    other_operation,
+                    f.device,
+                    at(0),
+                    at(3600),
+                ),
+            )
+            .unwrap_err();
+        let err_a = lookup_retry(&bundle, &dev, &f).unwrap_err();
+        assert_eq!(err_a, err_b);
+        assert_eq!(err_b.public_code(), "account.creation_not_available");
+        // Không chữa lành/backfill: tra B lần nữa vẫn generic,
+        // genesis mới qua facade vẫn generic.
+        assert!(
+            endpoint
+                .lookup_account_creation_exact_retry(
+                    presented_b,
+                    VerifiedGenesisCeremonyAssertion::from_server_verification(
+                        f.account,
+                        other_operation,
+                        f.device,
+                        at(0),
+                        at(3600),
+                    ),
+                )
+                .is_err()
+        );
+        assert!(create(&bundle, &dev, &f).is_err());
     }
 
     #[test]
