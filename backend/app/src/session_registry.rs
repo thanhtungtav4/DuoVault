@@ -32,7 +32,14 @@
 //!   [`AuthSessionId`] (xem doc kiểu đó: `Hash` là kênh trích
 //!   byte). Trần số bản ghi do store truyền vào; đầy là chối,
 //!   không evict/prune (retention là residual, xem doc
-//!   [`crate::device_registry_bundle`]).
+//!   [`crate::device_registry_bundle`]). Residual timing: `check`/
+//!   `register`/`revoke` dừng sớm ở bản ghi trùng `session_id`, nên
+//!   thời gian chạy phụ thuộc vị trí bản ghi, tồn tại hay không và
+//!   độ dài sổ — không constant-time, và ánh xạ lỗi generic ở
+//!   endpoint không xóa kênh này; trần mỗi tài khoản chỉ chặn độ
+//!   lớn của kênh. Khi nối thật phải đo/đánh giá kênh timing này
+//!   (trần nhỏ, cấu trúc tra cứu không qua `Hash` trích byte, hoặc
+//!   quét không dừng sớm) thay vì tuyên bố đã kín.
 //! - Revoke idempotent: thu hồi phiên không tồn tại/đã thu hồi
 //!   là no-op ở tầng hàm thuần này; store quyết lỗi tài khoản
 //!   không tồn tại.
@@ -49,6 +56,20 @@
 //!   dual-revoke/hợp nhất là BLOCK nối endpoint thật; trần phiên
 //!   đầy là brick register mới tới khi có retention/prune. Không
 //!   phải bằng chứng G1/production/AC, không khóa crypto.
+//! - Checklist hợp nhất hai sổ: (a) `session_id` hiện chỉ duy nhất
+//!   trong `Vec` của một tài khoản (cùng `session_id` register
+//!   được dưới tài khoản khác/sổ kia), nên sổ hợp nhất hoặc ép
+//!   `session_id` duy nhất toàn cục, hoặc mọi check/revoke khóa
+//!   theo cặp (`account_id`, `session_id`) — không bao giờ
+//!   check/revoke theo `session_id` trần, kẻo thu hồi nhầm phiên
+//!   của tài khoản khác trùng định danh. (b) Dual-register (và
+//!   dual-revoke) qua hai kho/hai `Mutex` không nguyên tử: lỗi
+//!   hoặc crash giữa hai lần ghi để lại một sổ có phiên còn sổ kia
+//!   không, retry cũng không tự biết phía nào đã ghi. Vì vậy hợp
+//!   nhất về một sổ phiên duy nhất, ghi trong cùng transaction với
+//!   thao tác nghiệp vụ, được ưu tiên hơn dual-register/
+//!   dual-revoke như giải pháp lâu dài; dual-revoke chỉ là chặn
+//!   tạm trong lúc chưa hợp nhất.
 
 use std::fmt;
 

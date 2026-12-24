@@ -47,6 +47,16 @@
 //!   server register phiên thật. **BLOCK expose endpoint genesis**
 //!   khi chưa có luồng tạo tài khoản/xác thực thật đứng trước: expose
 //!   trần là cho phép chiếm tạo slot tài khoản không qua xác thực.
+//!   Oracle qua phiên chết cũng nằm **trong** BLOCK này, không phải
+//!   residual được chấp nhận ngoài nó: vì genesis miễn kiểm phiên,
+//!   presenter phiên chết/chưa register gọi lại genesis vẫn phân
+//!   biệt được slot đã tồn tại ([`StoreError::AlreadyExists`]), chạm
+//!   trần kho ([`StoreError::CapacityFull`]) và slot/mutex poison
+//!   ([`StoreError::Poisoned`]) — tức oracle tồn tại/trần/poison mà
+//!   bảy thao tác bind phiên còn lại đã đóng bằng
+//!   `ScopeSessionMismatch` gộp. Chỉ gỡ BLOCK khi luồng tạo tài
+//!   khoản/xác thực thật đứng trước và endpoint ánh xạ các lỗi trên
+//!   thành generic không phân biệt được.
 //! - **Residual hai sổ phiên song song**: sổ phiên ở đây và sổ phiên
 //!   trong [`crate::device_registry_bundle::DeviceRegistryBundleStore`]
 //!   là hai bản ghi độc lập; thu hồi ở một sổ không thu hồi ở sổ kia,
@@ -54,7 +64,18 @@
 //!   kho dev. **BLOCK nối endpoint thật** trên kho dev khi chưa
 //!   dual-revoke mọi đường thu hồi (logout/đổi email/đóng tài
 //!   khoản/thu hồi thiết bị) hoặc hợp nhất về một sổ phiên duy nhất
-//!   trong cùng transaction.
+//!   trong cùng transaction. Checklist hợp nhất (chi tiết ở doc
+//!   [`crate::session_registry`]): `session_id` hiện chỉ duy nhất
+//!   trong một tài khoản, nên hoặc ép duy nhất toàn cục, hoặc mọi
+//!   check/revoke phải theo cặp (`account_id`, `session_id`) chứ
+//!   không theo `session_id` trần; dual-register qua hai kho không
+//!   nguyên tử (lỗi giữa chừng để lại một sổ có phiên, sổ kia
+//!   không) nên hợp nhất một sổ trong cùng transaction được ưu tiên
+//!   hơn dual-register/dual-revoke. Residual timing: kiểm phiên
+//!   quét tuyến tính và dừng sớm ở bản ghi trùng, nên thời gian phản
+//!   hồi lộ vị trí/tồn tại của bản ghi trong sổ (chặn bởi trần phiên
+//!   mỗi tài khoản, không phải constant-time); ánh xạ lỗi generic ở
+//!   endpoint không xóa kênh timing này.
 //! - Đọc fence lời mời: oracle tồn tại/fence của space **thu hẹp**
 //!   xuống presenter có phiên sống (chưa register/không slot sổ là
 //!   `ScopeSessionMismatch` giống hệt nhau), nhưng **chưa hết**: mọi
@@ -461,8 +482,11 @@ impl InMemoryDevStore {
     /// **miễn kiểm phiên presenter** (bootstrap: chưa có tài khoản nên
     /// chưa có phiên; slot mới seed sổ phiên rỗng, không tự register
     /// phiên của `scope`). Genesis trùng không phụ thuộc phiên trình
-    /// diện. BLOCK expose endpoint genesis khi chưa có luồng tạo tài
-    /// khoản/xác thực thật đứng trước (doc module).
+    /// diện, nên presenter phiên chết vẫn nhận oracle
+    /// tồn tại/trần/poison (`AlreadyExists`/`CapacityFull`/
+    /// `Poisoned` phân biệt được). BLOCK expose endpoint genesis khi
+    /// chưa có luồng tạo tài khoản/xác thực thật đứng trước và chưa
+    /// ánh xạ generic các lỗi đó (doc module).
     ///
     /// # Errors
     ///

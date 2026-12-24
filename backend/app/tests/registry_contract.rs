@@ -8149,6 +8149,10 @@ fn security_poc_registry_near_miss_and_store_codes_registered() {
         duovault_app::StoreError::CapacityFull,
         duovault_app::StoreError::CasConflict,
         duovault_app::StoreError::Poisoned,
+        duovault_app::StoreError::ScopeMismatch,
+        duovault_app::StoreError::ScopeSessionMismatch,
+        duovault_app::StoreError::InvalidSessionWindow,
+        duovault_app::StoreError::SessionIdAlreadyUsed,
     ] {
         assert_eq!(store_error.public_code(), None);
     }

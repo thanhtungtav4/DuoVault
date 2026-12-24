@@ -68,9 +68,17 @@
 //! - Dò (probing) qua phát hành/tiêu hao và đọc fence theo `SpaceId`:
 //!   oracle đã **thu hẹp** xuống presenter có phiên sống (phiên
 //!   chết/chưa có slot sổ là `ScopeSessionMismatch` gộp, kiểm trước
-//!   tồn tại/CAS/domain) nhưng **chưa hết**: với presenter sống, ở
-//!   tầng kho `NotFound` (space không có ô), `CasConflict` (ô có tồn
-//!   tại nhưng fence lệch) và lỗi domain `NotOwner` (ô tồn tại, actor
+//!   tồn tại/CAS/domain) nhưng **chưa hết**: câu gộp đó chỉ đúng
+//!   trong ngữ cảnh thao tác lời mời. Thao tác sổ (đọc fence/tra
+//!   cứu/ghi) kiểm slot sổ của chính tài khoản `scope` **trước**
+//!   phiên, nên presenter phiên chết mà chưa có slot sổ nhận
+//!   `NotFound`, còn đã có slot sổ thì nhận `ScopeSessionMismatch`:
+//!   phân biệt được, nhưng đó là thông tin về chính tài khoản của
+//!   scope (slot khóa theo `scope.account_id`), không phải oracle
+//!   chéo tài khoản/space; endpoint vẫn ánh xạ generic như dưới.
+//!   Với presenter sống, ở tầng kho `NotFound` (space không có ô),
+//!   `CasConflict` (ô có tồn tại nhưng fence lệch) và lỗi domain
+//!   `NotOwner` (ô tồn tại, actor
 //!   không phải chủ) vẫn phân biệt được, và đọc fence lộ tồn
 //!   tại/fence của space cho mọi tài khoản có phiên sống. Endpoint
 //!   phải ánh xạ **mọi** `StoreError` (kể cả biến thể có
