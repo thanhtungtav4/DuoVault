@@ -427,7 +427,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   bộ; `AccountDeviceRegistry` thêm `expected_session_binding` non-`Option` vào
   đúng 5 method mutate `pub` (begin/cancel/enroll/revoke/promote_primary) +
   `promote_primary_internal`, không biến thể `*_with_session`, strict-check mọi
-  component (`None` fail như lệch phiên) sau preamble trước retry/ack
+  component (`None` fail như lệch phiên) sau clock/preamble tùy method trước retry/ack
   `AlreadyPending`/`AlreadyApplied`/mutate, lỗi enum sẵn có; caller production 6
   chỗ (bundle `scope_session_id.session_binding()` ×5, composite
   `vault_transfer` `presenter_session_binding`), pre-check giữ nguyên —
