@@ -84,9 +84,9 @@
 //! nguồn đó; constructor `from_server_verification` là khẳng định của
 //! tầng gọi sau khi đã kiểm điều đó, tự thân không chứng minh được
 //! (rủi ro tồn dư như mọi khẳng định `from_server_verification` khác).
-//! Ngoại lệ đã đóng trong domain: đổi cấu hình qua composite bốn
+//! Ngoại lệ đã đóng trong domain: đổi cấu hình qua composite năm
 //! aggregate
-//! [`crate::space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledger`]
+//! [`crate::space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledgers`]
 //! tự mint khẳng định `ConfigurationChanged` trong domain từ kế
 //! hoạch cấu hình đã kiểm thẩm quyền (nguồn/actor/`occurred_at` suy
 //! từ aggregate), lập kế hoạch append qua `plan_append`
@@ -1216,7 +1216,7 @@ fn validate_assertion(
 
 /// Kế hoạch append đã qua **mọi** kiểm tra của
 /// [`SpaceAuditLog::append`] mà chưa mutate sổ: composite nội bộ
-/// crate (đổi cấu hình nguyên tử bốn aggregate) lập kế hoạch cho mọi
+/// crate (đổi cấu hình nguyên tử năm aggregate) lập kế hoạch cho mọi
 /// đích trước, rồi mới commit tất cả vô điều kiện, nên lỗi ở bất kỳ
 /// đích nào cũng không để lại mutation dở. Chỉ nội bộ crate dựng/giữ
 /// (`pub(crate)`, trường riêng tư, không `Clone`, `Debug` che);

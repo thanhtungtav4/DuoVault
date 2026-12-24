@@ -1058,8 +1058,8 @@ impl SpaceOperationLookupAssertion {
 /// Khẳng định tự thân không chứng minh kết cục nguồn thật tồn tại:
 /// cấm mint từ cờ/bool máy khách hay kết cục chưa commit, Security
 /// kiểm call-site khi nối thật. Ngoại lệ đã đóng trong domain: đổi
-/// cấu hình qua composite bốn aggregate
-/// [`crate::space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledger`]
+/// cấu hình qua composite năm aggregate
+/// [`crate::space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledgers`]
 /// tự mint khẳng định tra cứu/ghi `Change` trong domain từ kế hoạch
 /// cấu hình đã kiểm thẩm quyền (mọi trục suy từ aggregate, chỉ
 /// fingerprint ý định tầng gọi trình khác 0), lập kế hoạch ghi qua
@@ -1692,7 +1692,7 @@ impl LedgerEntry {
 
 /// Kế hoạch ghi sổ đã qua **mọi** kiểm tra của
 /// [`SpaceOperationLedger::record`] mà chưa mutate sổ: composite nội
-/// bộ crate (đổi cấu hình nguyên tử bốn aggregate) lập kế hoạch cho
+/// bộ crate (đổi cấu hình nguyên tử năm aggregate) lập kế hoạch cho
 /// mọi đích trước, rồi mới commit tất cả vô điều kiện, nên lỗi ở bất
 /// kỳ đích nào (kể cả đầy trần làn thường) cũng không để lại
 /// mutation dở và không reclassify/purge/evict để lách trần. Chỉ nội

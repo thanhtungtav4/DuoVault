@@ -138,8 +138,12 @@
 //! - **Sensitive** đứng một mình ([`crate::sensitive_action`]):
 //!   chỉ `DeleteSpace`/`DeleteItem`/`ChangeSpaceConfiguration`/
 //!   `TransferOwnership`, `sensitive_action` bắt buộc đúng thao tác
-//!   trên đúng đích của mục, kết cục `Applied`, không
-//!   `resulting_generation` (generation của thao tác chính phía
+//!   trên đúng đích của mục, kết cục `Applied` — riêng
+//!   `ChangeSpaceConfiguration` còn `NoChangeRecorded` khi đề xuất
+//!   bằng cấu hình hiện tại (ngoại lệ `NoChange` có ghi thứ ba, xem
+//!   dưới; ba kind còn lại với `NoChangeRecorded` ngoài ma trận ở
+//!   cả `record` lẫn `rehydrate`) — không `resulting_generation`
+//!   kể cả `NoChangeRecorded` (generation của thao tác chính phía
 //!   space thuộc sổ space; sổ này chỉ giữ nửa nhạy cảm). Thao tác
 //!   chính phía space vẫn là nghĩa vụ tầng gọi/sổ space trong cùng
 //!   giao dịch.
@@ -149,10 +153,15 @@
 //! không tiêu hao, không ghi sổ (trình lại đúng UUID cho đúng kind
 //! đó vẫn được phía nguồn; cấm tái dùng UUID đã trình cho kind/họ
 //! khác là nghĩa vụ tầng gọi mà sổ không quan sát được — điểm chờ
-//! Smith). Hai ngoại lệ `NoChange` **có ghi** (`Health` kết nối
-//! cloud, `Configure` sao lưu giống hệt) tiêu hao UUID và thành
-//! thao tác cuối phía nguồn nên bắt buộc ghi sổ, nếu không UUID đó
-//! tái dùng chéo kind được.
+//! Smith). Ba ngoại lệ `NoChange` **có ghi** (`Health` kết nối
+//! cloud, `Configure` sao lưu giống hệt, và
+//! `ChangeSpaceConfiguration` đề xuất bằng cấu hình hiện tại —
+//! phía nguồn ghi thao tác cuối + tăng `generation` cấu hình, sổ
+//! space ghi mục `Change`/`NoChangeRecorded` cùng UUID) tiêu hao
+//! UUID và thành thao tác cuối phía nguồn nên bắt buộc ghi sổ,
+//! nếu không UUID đó tái dùng chéo kind/họ được; riêng ngoại lệ
+//! thứ ba ghi kết cục `NoChangeRecorded` (không ghi thành
+//! `Applied`) và chỉ đúng kind `ChangeSpaceConfiguration`.
 //!
 //! Cặp UUID trùng có chủ đích của cùng một thao tác (UUID nhạy cảm
 //! trùng UUID họ chính) là **một** mục duy nhất mang cả hai trục.
@@ -339,6 +348,42 @@
 //! trước module này; retention lưu trữ
 //! vật lý của mục vĩnh viễn (nén/lưu trữ lạnh không được phá tra
 //! cứu exact/conflict).
+//!
+//! # Tripwire visibility plan/commit record nội bộ
+//!
+//! `AccountOperationLedger::plan_record` (arity 2), `commit_record`
+//! (arity 1) và kiểu kế hoạch `AccountOperationRecordPlan` là
+//! `pub(crate)` opaque không `Clone`: chỉ composite nguyên tử nội bộ
+//! crate lập kế hoạch mọi đích trước rồi commit tất cả; đường công
+//! khai duy nhất vẫn là `record` nguyên khối. Disclaimer blindness
+//! trung thực: doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được từ
+//! ngoài đều xanh như nhau, không pin mức visibility nội bộ; tripwire
+//! không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không còn
+//! đường forge/mint nào khác. Mức thu hẹp dựa vào visibility + review +
+//! grep inventory, không dựa riêng doctest. Re-widen protocol: chỉ mở
+//! lại `pub` khi adapter wiring thật có caller hợp lệ ngoài crate, ghi
+//! rõ caller/lý do trong residual doc, gỡ/điều chỉnh tripwire tương ứng
+//! trong cùng thay đổi và cross-review; không mở vì tiện test/fixture.
+//!
+//! ```compile_fail
+//! use duovault_domain::operation_ledger::AccountOperationLedger;
+//! fn call(ledger: &AccountOperationLedger) {
+//!     let _ = ledger.plan_record(todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_domain::operation_ledger::AccountOperationLedger;
+//! fn call(mut ledger: AccountOperationLedger) {
+//!     let _ = ledger.commit_record(todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::operation_ledger::AccountOperationRecordPlan;
+//! ```
 //!
 //! ```compile_fail
 //! use duovault_domain::operation_ledger::AccountOperationLedger;
@@ -926,9 +971,13 @@ pub enum QuotaRecordedOutcome {
 
 /// Kết cục đã ghi nhạy cảm đứng một mình đóng: thao tác chính phía
 /// space đã áp dụng trong cùng giao dịch (nghĩa vụ tầng gọi).
+/// `NoChangeRecorded` chỉ cho `ChangeSpaceConfiguration` đề xuất
+/// bằng cấu hình hiện tại (ngoại lệ `NoChange` có ghi thứ ba, doc
+/// module), không bao giờ ghi thành `Applied`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SensitiveRecordedOutcome {
     Applied,
+    NoChangeRecorded,
 }
 
 /// Loại kết cục đã ghi đóng của một mục, bọc nguyên
@@ -1546,9 +1595,12 @@ fn outcome_matrix_valid(
             OperationRecordedOutcome::Quota(QuotaRecordedOutcome::Applied),
         )
         | (
-            OperationKind::Sensitive(_),
-            OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::Applied),
+            OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration),
+            OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::NoChangeRecorded),
         ) => true,
+        (OperationKind::Sensitive(_), OperationRecordedOutcome::Sensitive(sensitive_outcome)) => {
+            sensitive_outcome == SensitiveRecordedOutcome::Applied
+        }
         (OperationKind::Device(device_kind), OperationRecordedOutcome::Device(device_outcome)) => {
             matches!(
                 (device_kind, device_outcome),
@@ -1786,6 +1838,46 @@ impl LedgerEntry {
     }
 }
 
+/// Kế hoạch ghi sổ đã qua **mọi** kiểm tra của
+/// [`AccountOperationLedger::record`] mà chưa mutate sổ: composite
+/// nội bộ crate (đổi cấu hình nguyên tử năm aggregate) lập kế hoạch
+/// cho mọi đích trước, rồi mới commit tất cả vô điều kiện, nên lỗi ở
+/// bất kỳ đích nào (kể cả đầy trần làn thường) cũng không để lại
+/// mutation dở và không reclassify/purge/evict để lách trần. Chỉ nội
+/// bộ crate dựng/giữ (`pub(crate)`, trường riêng tư, không `Clone`,
+/// `Debug` che); commit qua `AccountOperationLedger::commit_record`
+/// không trả `Result`, không panic vì sequence/`generation` checked
+/// đã tính sẵn và caller giữ `&mut` sổ suốt khoảng giữa.
+pub(crate) struct AccountOperationRecordPlan {
+    kind: AccountOperationRecordPlanKind,
+}
+
+enum AccountOperationRecordPlanKind {
+    /// Ghi tươi: mục sẽ ghi ở `sequence` này, `generation` sổ sau
+    /// ghi là giá trị này.
+    Fresh { entry: LedgerEntry, generation: u64 },
+    /// Ghi lại exact mọi trục mục đã có: commit không ghi gì, trả
+    /// `AlreadyApplied` như `record` hiện hữu.
+    AlreadyApplied,
+}
+
+impl AccountOperationRecordPlan {
+    /// Sequence mục sẽ ghi khi commit; `None` ở ghi lại exact
+    /// (không mục mới).
+    pub(crate) const fn sequence(&self) -> Option<u64> {
+        match &self.kind {
+            AccountOperationRecordPlanKind::Fresh { entry, .. } => Some(entry.sequence),
+            AccountOperationRecordPlanKind::AlreadyApplied => None,
+        }
+    }
+}
+
+impl fmt::Debug for AccountOperationRecordPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccountOperationRecordPlan(..)")
+    }
+}
+
 /// Aggregate sổ khử trùng lặp thao tác của một tài khoản. Trường
 /// riêng tư, không `Clone`/`Copy`/`Default`/`Serialize`, không
 /// cache qua request, `Debug` che; dựng genesis qua
@@ -1968,6 +2060,28 @@ impl AccountOperationLedger {
         assertion: VerifiedOperationRecordAssertion,
         now: UnixSeconds,
     ) -> Result<AccountOperationLedgerOutcome, AccountOperationLedgerError> {
+        let plan = self.plan_record(assertion, now)?;
+        Ok(self.commit_record(plan))
+    }
+
+    /// Lập kế hoạch ghi sổ: **toàn bộ** kiểm tra của
+    /// [`AccountOperationLedger::record`] (cùng thứ tự cố định, cùng
+    /// lỗi, gồm trần làn thường/khẩn cấp theo kind đóng) mà không
+    /// mutate sổ; khẳng định vẫn tiêu hao theo giá trị kể cả khi bị
+    /// từ chối. Kế hoạch tươi mang mục + sequence/`generation` đã
+    /// checked; ghi lại exact là kế hoạch không ghi. Chỉ nội bộ
+    /// crate: composite nguyên tử lập kế hoạch mọi đích trước rồi
+    /// commit tất cả, `record` công khai giữ nguyên hành vi qua
+    /// đúng cặp plan/commit này.
+    ///
+    /// # Errors
+    ///
+    /// Như [`AccountOperationLedger::record`]; sổ không đổi khi lỗi.
+    pub(crate) fn plan_record(
+        &self,
+        assertion: VerifiedOperationRecordAssertion,
+        now: UnixSeconds,
+    ) -> Result<AccountOperationRecordPlan, AccountOperationLedgerError> {
         // 1. Cấu trúc: chính sách lưu kèm, UUID nil, fingerprint 0.
         validate_structural(self.policy, assertion.operation_uuid, assertion.fingerprint)?;
         // 2. Đồng hồ: không lùi dưới mục cuối, kể cả ghi lại exact.
@@ -2010,7 +2124,9 @@ impl AccountOperationLedger {
             ) && entry.outcome == assertion.outcome
                 && entry.resulting_generation == assertion.resulting_generation
             {
-                return Ok(AccountOperationLedgerOutcome::AlreadyApplied);
+                return Ok(AccountOperationRecordPlan {
+                    kind: AccountOperationRecordPlanKind::AlreadyApplied,
+                });
             }
             return Err(AccountOperationLedgerError::OperationConflict);
         }
@@ -2050,8 +2166,9 @@ impl AccountOperationLedger {
         if self.entry_count() >= record_limit(self.policy, assertion.kind) {
             return Err(AccountOperationLedgerError::LedgerFull);
         }
-        // 7. Mutate: sequence/generation cùng tăng 1 checked trước
-        // mọi ghi.
+        // 7. Sequence/generation cùng tăng 1 checked trước mọi ghi;
+        // mutation thật nằm ở commit, kế hoạch chỉ mang giá trị đã
+        // checked.
         let sequence = self
             .last_sequence()
             .checked_add(1)
@@ -2060,22 +2177,47 @@ impl AccountOperationLedger {
             .generation
             .checked_add(1)
             .ok_or(AccountOperationLedgerError::GenerationExhausted)?;
-        self.entries.push(LedgerEntry {
-            sequence,
-            operation_uuid: assertion.operation_uuid,
-            family: assertion.family,
-            kind: assertion.kind,
-            target: assertion.target,
-            sensitive_action: assertion.sensitive_action,
-            fingerprint: assertion.fingerprint,
-            outcome: assertion.outcome,
-            resulting_generation: assertion.resulting_generation,
-            recorded_at: now,
-        });
-        self.generation = generation;
-        Ok(AccountOperationLedgerOutcome::Applied {
-            effects: vec![AccountOperationLedgerEffect::OperationRecorded { sequence }],
+        Ok(AccountOperationRecordPlan {
+            kind: AccountOperationRecordPlanKind::Fresh {
+                entry: LedgerEntry {
+                    sequence,
+                    operation_uuid: assertion.operation_uuid,
+                    family: assertion.family,
+                    kind: assertion.kind,
+                    target: assertion.target,
+                    sensitive_action: assertion.sensitive_action,
+                    fingerprint: assertion.fingerprint,
+                    outcome: assertion.outcome,
+                    resulting_generation: assertion.resulting_generation,
+                    recorded_at: now,
+                },
+                generation,
+            },
         })
+    }
+
+    /// Commit kế hoạch ghi sổ đã tiền kiểm: ghi đúng một mục (hoặc
+    /// không ghi gì ở ghi lại exact) và trả kết cục như `record`.
+    /// Vô điều kiện, không `Result`, không panic: mọi điều kiện khả
+    /// thi đã kiểm ở `plan_record` và caller giữ `&mut` sổ suốt
+    /// khoảng giữa nên kế hoạch không stale. Chỉ nội bộ crate.
+    pub(crate) fn commit_record(
+        &mut self,
+        plan: AccountOperationRecordPlan,
+    ) -> AccountOperationLedgerOutcome {
+        match plan.kind {
+            AccountOperationRecordPlanKind::AlreadyApplied => {
+                AccountOperationLedgerOutcome::AlreadyApplied
+            }
+            AccountOperationRecordPlanKind::Fresh { entry, generation } => {
+                let sequence = entry.sequence;
+                self.entries.push(entry);
+                self.generation = generation;
+                AccountOperationLedgerOutcome::Applied {
+                    effects: vec![AccountOperationLedgerEffect::OperationRecorded { sequence }],
+                }
+            }
+        }
     }
 
     /// Bản ghi hiện tại cho tầng gọi ghi trong cùng giao dịch/CAS
@@ -3545,7 +3687,9 @@ mod tests {
             Some(7),
         ));
         // Hai NoChange có ghi phía nguồn thì ghi sổ (ma trận hợp lệ
-        // đã phủ ở every_valid_matrix_case...): Health + Configure.
+        // đã phủ ở every_valid_matrix_case...): Health + Configure;
+        // ngoại lệ thứ ba ChangeSpaceConfiguration/NoChangeRecorded
+        // phủ ở sensitive_no_change_recorded_matrix... dưới đây.
         assert!(outcome_matrix_valid(
             OperationKind::CloudConnection(CloudConnectionOperationKind::Health),
             OperationRecordedOutcome::CloudConnection(CloudConnectionRecordedOutcome::NoChange),
@@ -6646,6 +6790,313 @@ mod tests {
         assert_eq!(
             OperationIntentFingerprint::from_bytes(bytes).as_bytes(),
             bytes
+        );
+    }
+    fn sensitive_case(kind: SensitiveOperationKind, outcome: SensitiveRecordedOutcome) -> Case {
+        let space = SpaceId::from_uuid(uuid(2_000)).unwrap();
+        let item = ItemId::from_uuid(uuid(2_009)).unwrap();
+        let (target, action) = match kind {
+            SensitiveOperationKind::DeleteSpace => (
+                SensitiveOperationTarget::Space(space),
+                SensitiveAction::DeleteSpace { space },
+            ),
+            SensitiveOperationKind::DeleteItem => (
+                SensitiveOperationTarget::Item {
+                    space_id: space,
+                    item_id: item,
+                },
+                SensitiveAction::DeleteItem { space, item },
+            ),
+            SensitiveOperationKind::ChangeSpaceConfiguration => (
+                SensitiveOperationTarget::Space(space),
+                SensitiveAction::ChangeSpaceConfiguration { space },
+            ),
+            SensitiveOperationKind::TransferOwnership => (
+                SensitiveOperationTarget::TransferOwnership {
+                    space_id: space,
+                    recipient: other_account(),
+                },
+                SensitiveAction::TransferOwnership {
+                    space,
+                    recipient: other_account(),
+                },
+            ),
+        };
+        make_case(
+            OperationKind::Sensitive(kind),
+            OperationTarget::Sensitive(target),
+            Some(action),
+            OperationRecordedOutcome::Sensitive(outcome),
+            None,
+        )
+    }
+
+    #[test]
+    fn plan_commit_preserves_record_order_clock_rollback_and_full_exact_retry() {
+        let case = sensitive_case(
+            SensitiveOperationKind::ChangeSpaceConfiguration,
+            SensitiveRecordedOutcome::Applied,
+        );
+        // Kế hoạch tươi không mutate; commit ghi đúng một mục.
+        let mut ledger = fixture(2);
+        let plan = ledger
+            .plan_record(assertion(case, uuid(300_001), fp(301)), at(110))
+            .unwrap();
+        assert_eq!(plan.sequence(), Some(2));
+        assert_eq!(format!("{plan:?}"), "AccountOperationRecordPlan(..)");
+        assert_eq!(ledger.entry_count(), 1);
+        assert_eq!(ledger.generation(), 2);
+        assert_applied(ledger.commit_record(plan), 2);
+        assert_eq!(ledger.entry_count(), 2);
+        assert_eq!(ledger.generation(), 3);
+        // Sổ đầy làn thường (cap 2): ghi tươi mới LedgerFull, nhưng
+        // ghi lại exact vẫn AlreadyApplied qua plan sequence None.
+        assert_eq!(
+            ledger
+                .plan_record(assertion(case, uuid(300_002), fp(301)), at(120))
+                .map(|_| ()),
+            Err(AccountOperationLedgerError::LedgerFull)
+        );
+        let plan = ledger
+            .plan_record(assertion(case, uuid(300_001), fp(301)), at(120))
+            .unwrap();
+        assert_eq!(plan.sequence(), None);
+        assert_eq!(
+            ledger.commit_record(plan),
+            AccountOperationLedgerOutcome::AlreadyApplied
+        );
+        assert_eq!(ledger.entry_count(), 2);
+        // Đồng hồ lùi chặn cả ghi lại exact, qua plan lẫn record.
+        assert_eq!(
+            ledger
+                .plan_record(assertion(case, uuid(300_001), fp(301)), at(109))
+                .map(|_| ()),
+            Err(AccountOperationLedgerError::ClockRollback)
+        );
+        assert_eq!(
+            ledger.record(assertion(case, uuid(300_001), fp(301)), at(109)),
+            Err(AccountOperationLedgerError::ClockRollback)
+        );
+        // Thứ tự lỗi cố định: cấu trúc (fingerprint 0) thắng đồng
+        // hồ; đồng hồ thắng ma trận; ma trận thắng trùng UUID;
+        // trùng UUID lệch trục thắng đầy trần.
+        assert_eq!(
+            ledger
+                .plan_record(
+                    assertion(
+                        case,
+                        uuid(300_001),
+                        OperationIntentFingerprint::from_bytes([0; 32])
+                    ),
+                    at(109),
+                )
+                .map(|_| ()),
+            Err(AccountOperationLedgerError::InvalidFingerprint)
+        );
+        let mut invalid_matrix = case;
+        invalid_matrix.resulting = Some(2);
+        assert_eq!(
+            ledger
+                .plan_record(assertion(invalid_matrix, uuid(300_001), fp(301)), at(109))
+                .map(|_| ()),
+            Err(AccountOperationLedgerError::ClockRollback)
+        );
+        assert_eq!(
+            ledger
+                .plan_record(assertion(invalid_matrix, uuid(300_001), fp(301)), at(120))
+                .map(|_| ()),
+            Err(AccountOperationLedgerError::InvalidMatrix)
+        );
+        assert_eq!(
+            ledger
+                .plan_record(assertion(case, uuid(300_001), fp(302)), at(120))
+                .map(|_| ()),
+            Err(AccountOperationLedgerError::OperationConflict)
+        );
+        assert_eq!(ledger.entry_count(), 2);
+        assert_eq!(ledger.generation(), 3);
+        // Generation instance trùng/lùi thắng đầy trần: thiết bị
+        // resulting 7 đã ghi, UUID mới cùng instance resulting 7
+        // xung đột dù sổ đã đầy.
+        let device_case = valid_cases()
+            .into_iter()
+            .find(|c| c.kind == OperationKind::Device(DeviceOperationKind::Enroll))
+            .unwrap();
+        let mut ledger = fixture(2);
+        assert_applied(
+            ledger
+                .record(assertion(device_case, uuid(300_010), fp(303)), at(110))
+                .unwrap(),
+            2,
+        );
+        assert_eq!(
+            ledger
+                .plan_record(assertion(device_case, uuid(300_011), fp(303)), at(120))
+                .map(|_| ()),
+            Err(AccountOperationLedgerError::OperationConflict)
+        );
+        assert_eq!(ledger.entry_count(), 2);
+    }
+
+    #[test]
+    fn sensitive_no_change_recorded_matrix_only_change_space_configuration() {
+        let kinds = [
+            SensitiveOperationKind::DeleteSpace,
+            SensitiveOperationKind::DeleteItem,
+            SensitiveOperationKind::ChangeSpaceConfiguration,
+            SensitiveOperationKind::TransferOwnership,
+        ];
+        for kind in kinds {
+            assert!(outcome_matrix_valid(
+                OperationKind::Sensitive(kind),
+                OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::Applied),
+                None,
+            ));
+            assert_eq!(
+                outcome_matrix_valid(
+                    OperationKind::Sensitive(kind),
+                    OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::NoChangeRecorded),
+                    None,
+                ),
+                kind == SensitiveOperationKind::ChangeSpaceConfiguration,
+                "{kind:?}"
+            );
+            // resulting_generation họ Sensitive vẫn None kể cả
+            // NoChangeRecorded.
+            for outcome in [
+                SensitiveRecordedOutcome::Applied,
+                SensitiveRecordedOutcome::NoChangeRecorded,
+            ] {
+                assert!(!outcome_matrix_valid(
+                    OperationKind::Sensitive(kind),
+                    OperationRecordedOutcome::Sensitive(outcome),
+                    Some(2),
+                ));
+            }
+        }
+        // Ba kind còn lại với NoChangeRecorded bị chối ở record,
+        // nguyên trạng.
+        for kind in kinds {
+            if kind == SensitiveOperationKind::ChangeSpaceConfiguration {
+                continue;
+            }
+            let mut ledger = fixture(10);
+            let case = sensitive_case(kind, SensitiveRecordedOutcome::NoChangeRecorded);
+            assert_eq!(
+                ledger.record(assertion(case, uuid(300_100), fp(311)), at(110)),
+                Err(AccountOperationLedgerError::InvalidMatrix),
+                "{kind:?}"
+            );
+            assert_eq!(ledger.entry_count(), 1);
+            assert_eq!(ledger.generation(), 2);
+        }
+        // ChangeSpaceConfiguration/NoChangeRecorded ghi được, tra
+        // cứu exact trả đúng kết cục + resulting_generation None,
+        // ghi lại exact AlreadyApplied, lệch kết cục Applied cùng
+        // UUID xung đột (không ghi NoChange thành Applied).
+        let mut ledger = fixture(10);
+        let case = sensitive_case(
+            SensitiveOperationKind::ChangeSpaceConfiguration,
+            SensitiveRecordedOutcome::NoChangeRecorded,
+        );
+        assert_applied(
+            ledger
+                .record(assertion(case, uuid(300_101), fp(312)), at(110))
+                .unwrap(),
+            2,
+        );
+        match ledger.lookup(
+            uuid(300_101),
+            case.family,
+            case.kind,
+            case.target,
+            fp(312),
+            case.sensitive,
+        ) {
+            OperationLookupOutcome::ExactRetry(summary) => {
+                assert_eq!(summary.sequence(), 2);
+                assert_eq!(
+                    summary.outcome(),
+                    OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::NoChangeRecorded)
+                );
+                assert_eq!(summary.resulting_generation(), None);
+                assert_eq!(summary.recorded_at(), at(110));
+            }
+            other => panic!("expected ExactRetry, got {other:?}"),
+        }
+        assert_eq!(
+            ledger.record(assertion(case, uuid(300_101), fp(312)), at(120)),
+            Ok(AccountOperationLedgerOutcome::AlreadyApplied)
+        );
+        let applied_case = sensitive_case(
+            SensitiveOperationKind::ChangeSpaceConfiguration,
+            SensitiveRecordedOutcome::Applied,
+        );
+        assert_eq!(
+            ledger.record(assertion(applied_case, uuid(300_101), fp(312)), at(120)),
+            Err(AccountOperationLedgerError::OperationConflict)
+        );
+        // resulting_generation Some bị chối ở record.
+        let mut with_generation = case;
+        with_generation.resulting = Some(2);
+        assert_eq!(
+            ledger.record(assertion(with_generation, uuid(300_102), fp(312)), at(120)),
+            Err(AccountOperationLedgerError::InvalidMatrix)
+        );
+        assert_eq!(ledger.entry_count(), 2);
+        // Rehydrate: mục NoChangeRecorded hợp lệ dựng lại được; đổi
+        // kind sang ba kind còn lại (đích/cặp khớp kind mới) hoặc
+        // gắn resulting_generation đều InvalidRecord.
+        let space = SpaceId::from_uuid(uuid(2_000)).unwrap();
+        let item = ItemId::from_uuid(uuid(2_009)).unwrap();
+        let expected = ExpectedAccountOperationLedgerBinding {
+            account_id: ledger.account_id(),
+            policy: ledger.policy(),
+            generation: ledger.generation(),
+        };
+        let rehydrated = AccountOperationLedger::rehydrate(ledger.to_record(), expected).unwrap();
+        assert_eq!(rehydrated.entry_count(), 2);
+        for (kind, target, action) in [
+            (
+                SensitiveOperationKind::DeleteSpace,
+                SensitiveOperationTarget::Space(space),
+                SensitiveAction::DeleteSpace { space },
+            ),
+            (
+                SensitiveOperationKind::DeleteItem,
+                SensitiveOperationTarget::Item {
+                    space_id: space,
+                    item_id: item,
+                },
+                SensitiveAction::DeleteItem { space, item },
+            ),
+            (
+                SensitiveOperationKind::TransferOwnership,
+                SensitiveOperationTarget::TransferOwnership {
+                    space_id: space,
+                    recipient: other_account(),
+                },
+                SensitiveAction::TransferOwnership {
+                    space,
+                    recipient: other_account(),
+                },
+            ),
+        ] {
+            let mut record = ledger.to_record();
+            record.entries[1].kind = OperationKind::Sensitive(kind);
+            record.entries[1].target = OperationTarget::Sensitive(target);
+            record.entries[1].sensitive_action = Some(action);
+            assert_eq!(
+                AccountOperationLedger::rehydrate(record, expected).map(|_| ()),
+                Err(AccountOperationLedgerError::InvalidRecord),
+                "{kind:?}"
+            );
+        }
+        let mut record = ledger.to_record();
+        record.entries[1].resulting_generation = Some(2);
+        assert_eq!(
+            AccountOperationLedger::rehydrate(record, expected).map(|_| ()),
+            Err(AccountOperationLedgerError::InvalidRecord)
         );
     }
 }

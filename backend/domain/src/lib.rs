@@ -530,22 +530,27 @@
 //!   thử lại exact — residual ghi trong doc [`space_config`]; domain
 //!   vẫn tự kiểm chủ/thiết
 //!   bị chính/mọi trạng thái fail-closed. Đường đổi ngoài crate duy
-//!   nhất là composite **bốn aggregate**
-//!   [`space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledger`]
+//!   nhất là composite **năm aggregate**
+//!   [`space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledgers`]
 //!   (trần `change_configuration` + composite hai aggregate đã thu
 //!   `pub(crate)`, chỉ nội bộ crate): thẩm quyền cấu hình xét trước
-//!   tra cứu sổ khử trùng lặp, mọi kiểm tra đích (advance vòng đời,
-//!   append audit pha `Open`/trần entry, record sổ trần làn thường)
-//!   tiền kiểm qua plan/commit nội bộ trước mutation đầu tiên rồi
-//!   commit tất cả vô điều kiện, lỗi là nguyên trạng cả bốn; đổi
+//!   tra cứu cả hai sổ khử trùng lặp (space + tài khoản của chủ),
+//!   mọi kiểm tra đích (advance vòng đời, append audit pha
+//!   `Open`/trần entry, record hai sổ trần làn thường) tiền kiểm
+//!   qua plan/commit nội bộ trước mutation đầu tiên rồi commit tất
+//!   cả vô điều kiện, lỗi là nguyên trạng cả năm; đổi
 //!   thật tăng `generation` checked, composite tự advance
 //!   `policy_version` vòng đời `from -> to = from + 1` checked,
 //!   append đúng một entry audit `ConfigurationChanged` tập trường
 //!   đã đổi (khẳng định mint trong domain, actor/mốc suy từ
-//!   aggregate) và ghi đúng một mục sổ `Change`/`Applied`
-//!   (`resulting_generation` là `generation` sau tăng, cặp nhạy cảm
-//!   `ChangeSpaceConfiguration`, fingerprint ý định tầng gọi trình
-//!   khác 0 — domain không băm) nguyên tử trong cùng lần gọi, rút
+//!   aggregate), ghi đúng một mục sổ space `Change`/`Applied`
+//!   (`resulting_generation` là `generation` sau tăng) và một mục
+//!   sổ tài khoản họ `Sensitive`/`ChangeSpaceConfiguration`/
+//!   `Applied` (`resulting_generation = None`), cặp nhạy cảm
+//!   `ChangeSpaceConfiguration`, một fingerprint ý định duy nhất
+//!   dùng chung hai sổ do tầng gọi trình khác 0 ràng buộc siêu tập
+//!   trục gồm `account_id` + trục `Sensitive` — domain không băm)
+//!   nguyên tử trong cùng lần gọi, rút
 //!   hiệu ứng `RecordAudit`/Advance khỏi kết cục để không thực thi
 //!   hai lần (hàng rào lease), giữ thông báo thành viên trước lần
 //!   xem kế tiếp khi đã có thành viên (mọi thay đổi, đóng fail-safe
@@ -553,22 +558,25 @@
 //!   tắt cache, hoặc hủy lời mời đang chờ khi chưa có thành viên;
 //!   đề xuất bằng cấu hình hiện tại là `NoChange` vẫn ghi thao tác
 //!   cuối với kết cục `policy_version` hiện tại, tăng `generation`
-//!   và ghi mục sổ `Change`/`NoChangeRecorded`, không
-//!   audit/advance/hiệu ứng nào khác. Ghi CAS `generation` cả bốn
-//!   bản ghi cấu hình/vòng đời/audit/sổ (composite đã ghi trong
+//!   và ghi mục `NoChangeRecorded` ở cả hai sổ, không
+//!   audit/advance/hiệu ứng nào khác. Ghi CAS `generation` cả năm
+//!   bản ghi cấu hình/vòng đời/audit/hai sổ (composite đã ghi trong
 //!   domain), outbox (enqueue trước lần xem kế tiếp, người nhận chốt
 //!   tại thời điểm sự kiện không suy lại lúc gửi)/hàng rào lease/hủy
 //!   lời mời/đồng bộ bản sao cấu hình ở aggregate khác cùng giao
 //!   dịch; thử lại exact cùng định danh + tham số + fingerprint nhận
 //!   kết cục đã ghi sau kiểm quyền + cả hai bằng chứng tươi,
-//!   `policy_version` hiện tại bằng đúng kết cục đã ghi, tra cứu sổ
-//!   `ExactRetry` khớp kết cục/`resulting_generation == generation`
-//!   hiện tại/`recorded_at` mục sổ bằng `recorded_at` thao tác cuối
+//!   `policy_version` hiện tại bằng đúng kết cục đã ghi, tra cứu cả
+//!   hai sổ `ExactRetry` khớp kết cục/`recorded_at` mục mỗi sổ
+//!   bằng `recorded_at` thao tác cuối (sổ space thêm
+//!   `resulting_generation == generation` hiện tại)
 //!   cấu hình và entry audit còn theo dõi exact (vắng do purge được
 //!   phép ở `Applied`), không append/record và không bị chặn bởi
-//!   đầy trần/đồng hồ đích; UUID cũ đã ghi sổ nhưng không còn là
-//!   thao tác cuối (A-B-A) hay đích còn thiếu (heal) đều xung đột
-//!   fail-closed, chỉ `Unseen` mới đi đường tươi, đồng hồ cấu hình
+//!   đầy trần/đồng hồ/pha đích; UUID cũ đã ghi một sổ nhưng không
+//!   còn là thao tác cuối (A-B-A), divergence một sổ
+//!   `ExactRetry`/`Conflict` một sổ `Unseen` hay đích còn thiếu
+//!   (heal) đều xung đột fail-closed, chỉ `Unseen` cả hai sổ mới
+//!   đi đường tươi, đồng hồ cấu hình
 //!   không lùi. Deadline/lời mời suy từ cấu
 //!   hình qua domain, không tự cộng duration; `TimeLimited` đếm từ
 //!   tham gia mà chưa tham gia thì chưa có deadline và không cấp lease.

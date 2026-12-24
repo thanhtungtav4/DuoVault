@@ -21,28 +21,31 @@
 //! chỉ nội bộ crate) phát hiệu ứng
 //! [`SpaceConfigEffect::AdvanceSpacePolicyVersion`] với
 //! `from` = `policy_version` hiện tại, `to` = `from + 1` (checked,
-//! không wrap); đường wiring tương lai phải dùng composite **bốn
+//! không wrap); đường wiring tương lai phải dùng composite **năm
 //! aggregate**
-//! [`SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledger`]
-//! (cấu hình + vòng đời + sổ audit + sổ khử trùng lặp), tự thực thi
-//! advance đó trên vòng đời, append đúng một entry audit
-//! `ConfigurationChanged` và ghi đúng một mục sổ `Change` trong
-//! cùng lần gọi — mọi kiểm tra (thẩm quyền cấu hình trước tra cứu
-//! sổ; đồng hồ/pha `Open`/trần làn thường của đích ở đường tươi)
-//! xong trước mutation đầu tiên qua plan/commit nội bộ của từng
-//! aggregate, commit tất cả vô điều kiện, lỗi là nguyên trạng cả
-//! bốn — và rút hiệu ứng `RecordAudit` + Advance khỏi kết cục để
-//! không thực thi hai lần. Composite bốn aggregate là đường `pub`
+//! [`SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledgers`]
+//! (cấu hình + vòng đời + sổ audit + sổ khử trùng lặp space + sổ
+//! khử trùng lặp tài khoản của chủ), tự thực thi advance đó trên
+//! vòng đời, append đúng một entry audit `ConfigurationChanged`
+//! và ghi đúng một mục ở mỗi sổ (`Change` phía space,
+//! `ChangeSpaceConfiguration` họ `Sensitive` phía tài khoản)
+//! trong cùng lần gọi — mọi kiểm tra (thẩm quyền cấu hình trước
+//! tra cứu hai sổ; đồng hồ/pha `Open`/trần làn thường của đích ở
+//! đường tươi) xong trước mutation đầu tiên qua plan/commit nội
+//! bộ của từng aggregate, commit tất cả vô điều kiện, lỗi là
+//! nguyên trạng cả năm — và rút hiệu ứng `RecordAudit` + Advance
+//! khỏi kết cục để
+//! không thực thi hai lần. Composite năm aggregate là đường `pub`
 //! duy nhất ngoài crate để đổi cấu hình; trần và composite hai
 //! aggregate `change_configuration_with_lifecycle` đều
 //! `pub(crate)`, không còn đường `pub` để tầng gọi tự
-//! advance/append/record hay gọi trần. Cả bốn bản ghi vẫn phải ghi
+//! advance/append/record hay gọi trần. Cả năm bản ghi vẫn phải ghi
 //! trong **cùng giao dịch**/CAS `generation` (hàng rào lease),
 //! lệch là rollback toàn bộ. Đề xuất bằng cấu hình hiện tại là
 //! `NoChange`: vẫn ghi thao tác cuối (kết cục
 //! `resulting_policy_version` = `policy_version` hiện tại), tăng
 //! `generation` (mọi lần ghi bản ghi đều tăng `generation` cho CAS)
-//! và ghi mục sổ `Change`/`NoChangeRecorded`, nhưng không advance
+//! và ghi mục `NoChangeRecorded` ở cả hai sổ, nhưng không advance
 //! `policy_version`, không audit, không thông báo, không vô hiệu
 //! lease, không hủy lời mời.
 //!
@@ -142,12 +145,12 @@
 //!   domain vẫn tự kiểm chủ hiện tại, thiết bị chính, mọi trạng thái
 //!   fail-closed trên ảnh chụp của chính nó và đối chiếu chéo mọi
 //!   trường gắn kết giữa ảnh chụp, hai bằng chứng và tham số thao tác.
-//! - **CAS bốn hàng rào**: ghi bản ghi
+//! - **CAS năm hàng rào**: ghi bản ghi
 //!   ([`SpaceConfiguration::to_record`]) bằng CAS trên `generation` của
-//!   bản ghi cấu hình, bản ghi vòng đời, sổ audit và sổ khử trùng
-//!   lặp bằng CAS `generation` của từng bản ghi; outbox thông báo,
-//!   hàng rào lease sau advance `policy_version` (composite bốn
-//!   aggregate đã thực thi advance + append audit + record sổ trong
+//!   bản ghi cấu hình, bản ghi vòng đời, sổ audit và cả hai sổ khử
+//!   trùng lặp bằng CAS `generation` của từng bản ghi; outbox thông báo,
+//!   hàng rào lease sau advance `policy_version` (composite năm
+//!   aggregate đã thực thi advance + append audit + record hai sổ trong
 //!   domain và rút hiệu ứng `RecordAudit`/Advance khỏi kết cục;
 //!   trần/composite hai aggregate `pub(crate)` còn phát các hiệu
 //!   ứng đó cho consumer nội bộ crate), hủy lời mời đang chờ
@@ -166,7 +169,7 @@
 //!   thành viên có thể xem lần kế tiếp, chốt tài khoản thành viên cụ
 //!   thể tại thời điểm sự kiện và dispatch đúng tài khoản đã chốt,
 //!   không suy lại từ thành viên hiện tại lúc gửi. Hiệu ứng audit
-//!   trần chỉ mang loại sự kiện + tập trường đã đổi; composite bốn
+//!   trần chỉ mang loại sự kiện + tập trường đã đổi; composite năm
 //!   aggregate tự mint khẳng định append trong domain (nguồn
 //!   `Config(operation_id)`, actor `Account(owner)`,
 //!   `occurred_at = now`) và append vào sổ nhật ký
@@ -188,19 +191,21 @@
 //!   trần/đồng hồ đích, nhưng vẫn phải qua kiểm thẩm quyền + cả hai
 //!   bằng chứng tươi như lần đầu, `policy_version` trên ảnh
 //!   chụp/bằng chứng phải bằng đúng `resulting_policy_version` đã
-//!   ghi (cả `Applied` lẫn `NoChange`), tra cứu sổ khử trùng lặp
-//!   phải `ExactRetry` khớp kết cục +
-//!   `resulting_generation == generation` hiện tại +
-//!   `recorded_at` mục sổ bằng đúng `recorded_at` thao tác cuối cấu
-//!   hình + fingerprint exact, và entry audit cùng UUID còn theo
+//!   ghi (cả `Applied` lẫn `NoChange`), tra cứu **cả hai** sổ khử
+//!   trùng lặp phải `ExactRetry` khớp kết cục +
+//!   `recorded_at` mục mỗi sổ bằng đúng `recorded_at` thao tác
+//!   cuối cấu hình + fingerprint exact (sổ space thêm
+//!   `resulting_generation == generation` hiện tại, sổ tài khoản
+//!   `resulting_generation == None`), và entry audit cùng UUID còn theo
 //!   dõi phải exact (vắng do purge được phép ở `Applied`; có
 //!   entry ở `NoChange` là xung đột); khác bất kỳ trục nào là
 //!   xung đột fail-closed, cấm heal đích còn thiếu. Cùng định
 //!   danh khác tham số là xung đột. Định danh cũ không còn là
-//!   thao tác cuối nhưng đã có trong sổ khử trùng lặp (A-B-A) là
-//!   xung đột nguyên trạng — sổ là nơi khử trùng lặp **vĩnh
-//!   viễn**, chỉ tra cứu `Unseen` mới đi đường
-//!   tươi. Đồng hồ cấu hình không lùi: `now` trước mốc sự kiện cuối
+//!   thao tác cuối nhưng đã có trong một sổ khử trùng lặp (A-B-A)
+//!   là xung đột nguyên trạng — hai sổ là nơi khử trùng lặp
+//!   **vĩnh viễn**, chỉ tra cứu `Unseen` ở cả hai mới đi đường
+//!   tươi; divergence một sổ `ExactRetry`/`Conflict` một sổ
+//!   `Unseen` cũng xung đột, cấm heal. Đồng hồ cấu hình không lùi: `now` trước mốc sự kiện cuối
 //!   cấu hình bị từ chối kể cả khi thử lại (đồng hồ đích thì không
 //!   chặn thử lại exact).
 //! - **Hạn suy ra, không tự đoán**: hạn space lấy từ
@@ -228,13 +233,22 @@
 //!
 //! Đích tiêu thụ khử trùng lặp: sổ
 //! [`crate::space_operation_ledger::SpaceOperationLedger`] của
-//! space, khóa `(space_id, operation UUID)` — genesis cấu hình là
-//! mục sequence 1 trong bundle tạo space, đổi cấu hình kể cả
-//! `NoChange` đều ghi mục `Change` qua composite bốn aggregate
-//! trong cùng lần gọi (khẳng định tra cứu/ghi mint trong domain,
-//! trục suy từ aggregate, fingerprint ý định tầng gọi trình khác 0
-//! — domain không băm, residual kỷ luật call-site ở doc composite).
-//! Ma trận sổ không đổi vì đích này.
+//! space, khóa `(space_id, operation UUID)`, **và** sổ
+//! [`crate::operation_ledger::AccountOperationLedger`] của chủ,
+//! khóa `(account_id, operation UUID)` — genesis cấu hình là mục
+//! sequence 1 của sổ space trong bundle tạo space, đổi cấu hình
+//! kể cả `NoChange` đều ghi mục `Change` phía space và mục họ
+//! `Sensitive`/`ChangeSpaceConfiguration` phía tài khoản
+//! (`Applied`/`NoChangeRecorded` theo kế hoạch,
+//! `resulting_generation = None` phía tài khoản) qua composite
+//! năm aggregate trong cùng lần gọi (khẳng định tra cứu/ghi mint
+//! trong domain, trục suy từ aggregate, **một** fingerprint ý
+//! định duy nhất dùng chung hai sổ do tầng gọi trình khác 0, ràng
+//! buộc siêu tập trục gồm `account_id` + trục `Sensitive` —
+//! domain không băm, residual kỷ luật call-site ở doc composite).
+//! Ma trận sổ space không đổi vì đích này; ma trận sổ tài khoản
+//! chỉ thêm đúng cặp (`ChangeSpaceConfiguration`,
+//! `NoChangeRecorded`).
 //!
 //! Đích tiêu thụ chỉ thị thiết bị: hiệu ứng trần
 //! [`SpaceConfigEffect::ClearMemberCacheOnNextConnect`] ghi vào
@@ -375,8 +389,8 @@
 //! `commit_change_configuration` (arity 1) và kiểu kế hoạch
 //! `SpaceConfigChangePlan` đều `pub(crate)` opaque không `Clone`:
 //! caller hợp lệ ngoài crate hiện không có (grep toàn repo),
-//! composite bốn aggregate
-//! [`SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledger`]
+//! composite năm aggregate
+//! [`SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledgers`]
 //! là đường `pub` duy nhất ngoài crate để đổi cấu hình, khẳng định
 //! audit/sổ mint trong domain (constructor khẳng định vẫn
 //! `pub(crate)`, tripwire ở doc module đích). Mỗi block
@@ -438,7 +452,12 @@ use crate::ids::{AccountId, DeviceId, SpaceConfigOperationId, SpaceId};
 use crate::invite::{InviteDeadlineMode, UnixSeconds};
 use crate::lease::{AccessMode, AccountState, DeviceState, MembershipState, PolicyVersion};
 use crate::lifecycle::{ExpiryBehavior, LifecycleError, RecordedOutcome, SpaceLifecycle};
-use crate::operation_ledger::OperationIntentFingerprint;
+use crate::operation_ledger::{
+    AccountOperationLedger, AccountOperationLedgerError, OperationFamily,
+    OperationIntentFingerprint, OperationKind, OperationLookupOutcome, OperationRecordedOutcome,
+    OperationTarget, SensitiveOperationKind, SensitiveOperationTarget, SensitiveRecordedOutcome,
+    VerifiedOperationRecordAssertion,
+};
 use crate::permission::{DeviceContext, MemberPermissions};
 use crate::sensitive_action::SensitiveAction;
 use crate::space::{Epoch, Role};
@@ -1057,7 +1076,7 @@ pub enum SpaceConfigAuditKind {
 pub enum SpaceConfigEffect {
     /// Ghi nhật ký kiểm toán sự kiện này. Chỉ đường trần/composite
     /// hai aggregate `pub(crate)` còn phát hiệu ứng này cho consumer
-    /// nội bộ; composite bốn aggregate tự append trong domain
+    /// nội bộ; composite năm aggregate tự append trong domain
     /// (actor/mốc suy từ aggregate) và rút hiệu ứng khỏi kết cục.
     RecordAudit { kind: SpaceConfigAuditKind },
     /// Tăng `policy_version` duy nhất của vòng đời/hàng space từ
@@ -1105,42 +1124,53 @@ pub enum SpaceConfigChangeOutcome {
     NoChange,
 }
 
-/// Kết cục composite nguyên tử bốn aggregate
-/// [`SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledger`]:
-/// như [`SpaceConfigChangeOutcome`] nhưng audit + sổ khử trùng lặp
-/// đã ghi trong domain nên hiệu ứng `RecordAudit`/
-/// `AdvanceSpacePolicyVersion` đã bị rút (không thực thi lần hai),
-/// và sequence của hai đích đi kèm để tầng gọi ghi bản ghi/outbox
-/// đối chiếu đúng mục đã ghi. Không `Clone`, `Debug` che.
+/// Kết cục composite nguyên tử năm aggregate
+/// [`SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledgers`]:
+/// như [`SpaceConfigChangeOutcome`] nhưng audit + cả hai sổ khử
+/// trùng lặp (space + tài khoản) đã ghi trong domain nên hiệu ứng
+/// `RecordAudit`/`AdvanceSpacePolicyVersion` đã bị rút (không thực
+/// thi lần hai), và sequence của các đích đi kèm để tầng gọi ghi
+/// bản ghi/outbox đối chiếu đúng mục đã ghi. Không `Clone`, `Debug`
+/// che.
 #[derive(PartialEq, Eq)]
 pub enum SpaceConfigAuditedChangeOutcome {
     /// Đổi thật tươi: cấu hình + `policy_version` vòng đời đã tăng,
     /// đúng một entry audit `ConfigurationChanged` ở
-    /// `audit_sequence` và đúng một mục sổ `Change`/`Applied` ở
-    /// `ledger_sequence` đã ghi trong cùng lần gọi; `effects` chỉ
-    /// còn thông báo/xóa cache/hủy lời mời cho tầng gọi thực thi
-    /// đúng một lần cùng giao dịch ghi bốn bản ghi.
+    /// `audit_sequence`, đúng một mục sổ space `Change`/`Applied`
+    /// ở `space_ledger_sequence` và đúng một mục sổ tài khoản họ
+    /// `Sensitive`/`ChangeSpaceConfiguration`/`Applied` ở
+    /// `account_ledger_sequence` đã ghi trong cùng lần gọi;
+    /// `effects` chỉ còn thông báo/xóa cache/hủy lời mời cho tầng
+    /// gọi thực thi đúng một lần cùng giao dịch ghi năm bản ghi.
     Applied {
         effects: Vec<SpaceConfigEffect>,
         audit_sequence: u64,
-        ledger_sequence: u64,
+        space_ledger_sequence: u64,
+        account_ledger_sequence: u64,
     },
     /// Thử lại exact thao tác `Applied` đã ghi: không append/record/
-    /// advance/hiệu ứng mới. `ledger_sequence` là mục sổ đã ghi;
+    /// advance/hiệu ứng mới. `space_ledger_sequence`/
+    /// `account_ledger_sequence` là mục hai sổ đã ghi;
     /// `audit_sequence` là entry audit còn theo dõi (hoặc fingerprint
     /// thao tác cuối của sổ audit), `None` khi entry đã purge khỏi
-    /// sổ audit — vắng do purge không chặn thử lại exact vì mục sổ
-    /// khử trùng lặp exact đã chứng minh thao tác đã ghi.
+    /// sổ audit — vắng do purge không chặn thử lại exact vì mục cả
+    /// hai sổ khử trùng lặp exact đã chứng minh thao tác đã ghi.
     AlreadyApplied {
         audit_sequence: Option<u64>,
-        ledger_sequence: u64,
+        space_ledger_sequence: u64,
+        account_ledger_sequence: u64,
     },
     /// Đề xuất bằng cấu hình hiện tại (lần đầu hoặc thử lại exact):
-    /// lần đầu ghi đúng một mục sổ `Change`/`NoChangeRecorded` ở
-    /// `ledger_sequence` + tăng `generation` cấu hình, không audit,
-    /// không advance, không hiệu ứng nào khác; thử lại exact trả
-    /// cùng sequence đã ghi, không ghi lại.
-    NoChange { ledger_sequence: u64 },
+    /// lần đầu ghi đúng một mục sổ space `Change`/`NoChangeRecorded`
+    /// ở `space_ledger_sequence` và một mục sổ tài khoản
+    /// `ChangeSpaceConfiguration`/`NoChangeRecorded` ở
+    /// `account_ledger_sequence` + tăng `generation` cấu hình,
+    /// không audit, không advance, không hiệu ứng nào khác; thử lại
+    /// exact trả cùng hai sequence đã ghi, không ghi lại.
+    NoChange {
+        space_ledger_sequence: u64,
+        account_ledger_sequence: u64,
+    },
 }
 
 /// Kết quả tạo aggregate cấu hình cho space mới: aggregate cùng hiệu
@@ -1213,13 +1243,15 @@ pub enum SpaceConfigError {
     #[error("space configuration not available")]
     InvalidFingerprint,
     /// Sổ audit đầy trần entry theo dõi ở lần đổi thật tươi: không
-    /// purge/evict trong composite, toàn bộ bốn aggregate nguyên
+    /// purge/evict trong composite, toàn bộ năm aggregate nguyên
     /// trạng.
     #[error("space configuration not available")]
     AuditLogFull,
-    /// Sổ khử trùng lặp đầy trần làn thường ở lần ghi tươi (kind
-    /// `Change` là làn thường, cấm reclassify sang làn khẩn cấp):
-    /// toàn bộ bốn aggregate nguyên trạng.
+    /// Một trong hai sổ khử trùng lặp đầy trần làn thường ở lần ghi
+    /// tươi (kind `Change` phía space và
+    /// `ChangeSpaceConfiguration` phía tài khoản đều làn thường,
+    /// cấm reclassify sang làn khẩn cấp): toàn bộ năm aggregate
+    /// nguyên trạng.
     #[error("space configuration not available")]
     OperationLedgerFull,
     /// Đích audit/sổ từ chối vì lý do cấu trúc/pha/chính sách/tràn
@@ -1274,7 +1306,7 @@ redacted_debug!(
 );
 
 /// Ánh xạ lỗi advance vòng đời sang lỗi cấu hình, dùng chung
-/// composite hai/bốn aggregate: đồng hồ lùi và tràn giữ nguyên phân
+/// composite hai/năm aggregate: đồng hồ lùi và tràn giữ nguyên phân
 /// biệt nội bộ, còn lại lệch ảnh chụp.
 fn map_lifecycle_advance_error(error: LifecycleError) -> SpaceConfigError {
     match error {
@@ -1296,15 +1328,30 @@ fn map_audit_destination_error(error: SpaceAuditLogError) -> SpaceConfigError {
     }
 }
 
-/// Ánh xạ lỗi đích sổ khử trùng lặp sang lỗi cấu hình: đầy trần làn
-/// thường/đồng hồ/xung đột/fingerprint giữ phân biệt nội bộ, còn lại
-/// generic `DestinationUnavailable`; cùng một `public_code`.
-fn map_ledger_destination_error(error: SpaceOperationLedgerError) -> SpaceConfigError {
+/// Ánh xạ lỗi đích sổ khử trùng lặp space sang lỗi cấu hình: đầy
+/// trần làn thường/đồng hồ/xung đột/fingerprint giữ phân biệt nội
+/// bộ, còn lại generic `DestinationUnavailable`; cùng một
+/// `public_code`.
+fn map_space_ledger_destination_error(error: SpaceOperationLedgerError) -> SpaceConfigError {
     match error {
         SpaceOperationLedgerError::LedgerFull => SpaceConfigError::OperationLedgerFull,
         SpaceOperationLedgerError::ClockRollback => SpaceConfigError::ClockRollback,
         SpaceOperationLedgerError::OperationConflict => SpaceConfigError::OperationConflict,
         SpaceOperationLedgerError::InvalidFingerprint => SpaceConfigError::InvalidFingerprint,
+        _ => SpaceConfigError::DestinationUnavailable,
+    }
+}
+
+/// Ánh xạ lỗi đích sổ khử trùng lặp tài khoản sang lỗi cấu hình:
+/// đầy trần làn thường/đồng hồ/xung đột/fingerprint giữ phân biệt
+/// nội bộ, còn lại generic `DestinationUnavailable`; cùng một
+/// `public_code` generic duy nhất như mọi lỗi đích.
+fn map_account_ledger_destination_error(error: AccountOperationLedgerError) -> SpaceConfigError {
+    match error {
+        AccountOperationLedgerError::LedgerFull => SpaceConfigError::OperationLedgerFull,
+        AccountOperationLedgerError::ClockRollback => SpaceConfigError::ClockRollback,
+        AccountOperationLedgerError::OperationConflict => SpaceConfigError::OperationConflict,
+        AccountOperationLedgerError::InvalidFingerprint => SpaceConfigError::InvalidFingerprint,
         _ => SpaceConfigError::DestinationUnavailable,
     }
 }
@@ -1440,8 +1487,8 @@ fn deadline_already_elapsed(
 
 /// Kế hoạch đổi cấu hình đã qua **mọi** kiểm tra của
 /// `change_configuration` trần mà chưa mutate aggregate: composite
-/// nguyên tử lập kế hoạch cấu hình + vòng đời + audit + sổ khử trùng
-/// lặp trước, rồi mới commit tất cả vô điều kiện, nên lỗi ở bất kỳ
+/// nguyên tử lập kế hoạch cấu hình + vòng đời + audit + hai sổ khử
+/// trùng lặp trước, rồi mới commit tất cả vô điều kiện, nên lỗi ở bất kỳ
 /// đích nào cũng không để lại mutation dở. Chỉ nội bộ crate dựng/giữ
 /// (`pub(crate)`, trường riêng tư, không `Clone`, `Debug` che);
 /// commit qua `SpaceConfiguration::commit_change_configuration`
@@ -1512,7 +1559,7 @@ impl SpaceConfigChangePlan {
 
     /// Kết cục + mốc ghi thao tác cuối của kế hoạch thử lại exact;
     /// `None` ở kế hoạch tươi. Composite đối chiếu hai trục này với
-    /// tóm tắt mục sổ khử trùng lặp trước mọi commit: lệch loại kế
+    /// tóm tắt mục hai sổ khử trùng lặp trước mọi commit: lệch loại kế
     /// hoạch hay lệch `recorded_at` đều xung đột fail-closed nguyên
     /// trạng, không map lặng kết cục commit không tới được.
     pub(crate) const fn retry_outcome_and_recorded_at(
@@ -1540,7 +1587,8 @@ impl SpaceConfigChangePlan {
 
     /// `generation` cấu hình sau commit (tươi: giá trị đã tăng
     /// checked; thử lại: `generation` hiện tại không đổi). Đây là
-    /// `resulting_generation` của mục sổ khử trùng lặp.
+    /// `resulting_generation` của mục sổ space (sổ tài khoản
+    /// `None`).
     pub(crate) const fn resulting_generation(&self) -> u64 {
         match self.kind {
             SpaceConfigChangePlanKind::Applied { generation, .. }
@@ -1849,7 +1897,7 @@ impl SpaceConfiguration {
     /// `policy_version` hiện tại khác kết cục đã ghi), tràn bộ đếm và
     /// các cổng thời hạn fail-closed (xem doc module).
     #[allow(clippy::too_many_arguments)]
-    #[allow(dead_code)] // chỉ domain test/consumer nội bộ; đường pub là composite bốn aggregate, xem tripwire doc module
+    #[allow(dead_code)] // chỉ domain test/consumer nội bộ; đường pub là composite năm aggregate, xem tripwire doc module
     pub(crate) fn change_configuration(
         &mut self,
         operation_id: SpaceConfigOperationId,
@@ -2076,13 +2124,13 @@ impl SpaceConfiguration {
 
     /// Đổi cấu hình nguyên tử cùng vòng đời sở hữu `policy_version`,
     /// **chỉ nội bộ crate** (`pub(crate)`): đường `pub` duy nhất
-    /// ngoài crate để đổi cấu hình nay là composite bốn aggregate
-    /// [`SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledger`]
-    /// (cấu hình + vòng đời + audit + sổ khử trùng lặp trong cùng
+    /// ngoài crate để đổi cấu hình nay là composite năm aggregate
+    /// [`SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledgers`]
+    /// (cấu hình + vòng đời + audit + hai sổ khử trùng lặp trong cùng
     /// lần gọi). Composite hai aggregate này còn cho domain
     /// test/consumer nội bộ crate; residual của nó là caller nội bộ
     /// vẫn phải tự ghi audit/sổ đích, nên wiring ngoài crate cấm
-    /// dùng nó thay composite bốn aggregate. Tham số/kết cục như
+    /// dùng nó thay composite năm aggregate. Tham số/kết cục như
     /// `change_configuration`, cộng `lifecycle` của đúng space này.
     ///
     /// Trước mọi mutation, composite đối chiếu vòng đời ↔ ảnh chụp ↔
@@ -2113,7 +2161,7 @@ impl SpaceConfiguration {
     /// `change_configuration` trần và composite hai aggregate này
     /// đều `pub(crate)` cho domain test/consumer nội bộ crate;
     /// residual của chúng là caller nội bộ tự advance/ghi đích, còn
-    /// wiring ngoài crate chỉ gọi composite bốn aggregate.
+    /// wiring ngoài crate chỉ gọi composite năm aggregate.
     ///
     /// Residual phase/restriction tại điểm tiêu thụ: composite đối
     /// chiếu space/chủ/thành viên kỳ vọng/epoch/`policy_version` ba
@@ -2144,7 +2192,7 @@ impl SpaceConfiguration {
     /// `policy_version`/`generation` vòng đời — mọi lỗi tiền kiểm đều
     /// trước mutation.
     #[allow(clippy::too_many_arguments)]
-    #[allow(dead_code)] // chỉ domain test/consumer nội bộ; đường pub là composite bốn aggregate, xem tripwire doc module
+    #[allow(dead_code)] // chỉ domain test/consumer nội bộ; đường pub là composite năm aggregate, xem tripwire doc module
     pub(crate) fn change_configuration_with_lifecycle(
         &mut self,
         lifecycle: &mut SpaceLifecycle,
@@ -2227,92 +2275,119 @@ impl SpaceConfiguration {
         }
     }
 
-    /// Đổi cấu hình nguyên tử **bốn aggregate**: cấu hình này +
+    /// Đổi cấu hình nguyên tử **năm aggregate**: cấu hình này +
     /// vòng đời sở hữu `policy_version` + sổ audit
-    /// ([`SpaceAuditLog`]) + sổ khử trùng lặp
-    /// ([`SpaceOperationLedger`]) trong cùng một lần gọi — đường
-    /// `pub` duy nhất ngoài crate để đổi cấu hình. Tham số như
-    /// `change_configuration` trần, cộng ba aggregate đích của đúng
-    /// space này và `fingerprint` ý định do tầng gọi trình (xem
-    /// residual fingerprint dưới đây). Khẳng định audit/sổ **mint
-    /// trong domain**, mọi trục suy từ aggregate/ảnh chụp/kế hoạch
-    /// đã kiểm: audit nguồn `Config(operation_id)`, kind
-    /// `Config(ConfigurationChanged { changed_fields })`, actor
-    /// `Account(owner)`, `occurred_at = now`; sổ họ `SpaceConfig`,
-    /// kind `Change`, đích `Space(space_id)`, actor `Some(owner)`,
-    /// cặp nhạy cảm `ChangeSpaceConfiguration { space }`, kết cục
+    /// ([`SpaceAuditLog`]) + sổ khử trùng lặp space
+    /// ([`SpaceOperationLedger`]) + sổ khử trùng lặp tài khoản của
+    /// chủ ([`AccountOperationLedger`]) trong cùng một lần gọi —
+    /// đường `pub` duy nhất ngoài crate để đổi cấu hình. Tham số
+    /// như `change_configuration` trần, cộng bốn aggregate đích
+    /// (vòng đời/audit/sổ space của đúng space này, sổ tài khoản
+    /// của đúng chủ) và `fingerprint` ý định do tầng gọi trình
+    /// (xem residual fingerprint dưới đây). Khẳng định audit/hai
+    /// sổ **mint trong domain**, mọi trục suy từ aggregate/ảnh
+    /// chụp/kế hoạch đã kiểm: audit nguồn `Config(operation_id)`,
+    /// kind `Config(ConfigurationChanged { changed_fields })`,
+    /// actor `Account(owner)`, `occurred_at = now`; sổ space họ
+    /// `SpaceConfig`, kind `Change`, đích `Space(space_id)`, actor
+    /// `Some(owner)`, cặp nhạy cảm
+    /// `ChangeSpaceConfiguration { space }`, kết cục
     /// `Applied`/`NoChangeRecorded` và `resulting_generation` là
-    /// `generation` cấu hình sau tăng. Tầng gọi không trình trục
-    /// đích nào khác ngoài fingerprint.
+    /// `generation` cấu hình sau tăng; sổ tài khoản họ `Sensitive`,
+    /// kind `ChangeSpaceConfiguration`, đích
+    /// `Sensitive(Space(space_id))`, cặp nhạy cảm
+    /// `Some(ChangeSpaceConfiguration { space })`, kết cục
+    /// `Applied`/`NoChangeRecorded` theo kế hoạch (không ghi
+    /// `NoChange` thành `Applied`), `resulting_generation = None`,
+    /// UUID là `operation_id`, tài khoản là chủ. Tầng gọi không
+    /// trình trục đích nào khác ngoài fingerprint.
     ///
     /// # Nguyên tử và thứ tự kiểm
     ///
-    /// Mọi kiểm tra xong trước mutation đầu tiên: đối chiếu
-    /// `space_id` cả bốn aggregate + ảnh chụp (cộng chủ/thành viên
-    /// kỳ vọng/epoch/`policy_version` vòng đời ↔ ảnh chụp ↔ cấu
-    /// hình như composite hai aggregate) → kế hoạch cấu hình (đồng
-    /// hồ cấu hình, nhận diện thử lại thao tác cuối, **thẩm quyền
-    /// cấu hình**: ảnh chụp + bằng chứng ủy quyền + xác thực lại,
-    /// cổng thời hạn, checked `generation`/`policy_version + 1`) →
-    /// fingerprint khác 0 → tra cứu sổ khử trùng lặp → đối chiếu
-    /// danh tính audit → kế hoạch từng đích sẽ ghi (advance vòng
-    /// đời, append audit, record sổ). Thẩm quyền cấu hình xét
-    /// **trước** tra cứu sổ: đầy trần/xung đột ở đích không thắng
-    /// lỗi thẩm quyền. Chỉ khi mọi kế hoạch đã sẵn sàng mới commit
-    /// tất cả vô điều kiện (commit không `Result`, không panic);
-    /// bất kỳ lỗi nào cũng nguyên trạng cả bốn aggregate
+    /// Mọi kiểm tra xong trước mutation đầu tiên: đối chiếu cấu
+    /// trúc năm aggregate + ảnh chụp (`space_id` vòng đời/audit/sổ
+    /// space/ảnh chụp, `account_ledger.account_id() == owner` —
+    /// lệch là [`SpaceConfigError::SnapshotMismatch`] trước mọi
+    /// tra cứu/ghi, cộng chủ/thành viên kỳ vọng/epoch/
+    /// `policy_version` vòng đời ↔ ảnh chụp ↔ cấu hình như
+    /// composite hai aggregate) → kế hoạch cấu hình (đồng hồ cấu
+    /// hình, nhận diện thử lại thao tác cuối, **thẩm quyền cấu
+    /// hình**: ảnh chụp + bằng chứng ủy quyền + xác thực lại, cổng
+    /// thời hạn, checked `generation`/`policy_version + 1`) →
+    /// fingerprint khác 0 → tra cứu **cả hai** sổ khử trùng lặp →
+    /// đối chiếu danh tính audit → kế hoạch từng đích sẽ ghi theo
+    /// thứ tự audit → sổ space → sổ tài khoản (advance vòng đời
+    /// tiền kiểm cùng nhánh đổi thật; `NoChange`: sổ space → sổ
+    /// tài khoản). Thẩm quyền cấu hình xét **trước** tra cứu hai
+    /// sổ: đầy trần/xung đột ở đích không thắng lỗi thẩm quyền.
+    /// Chỉ khi mọi kế hoạch đã sẵn sàng mới commit tất cả vô điều
+    /// kiện (commit không `Result`, không panic); bất kỳ lỗi nào
+    /// cũng nguyên trạng cả năm aggregate
     /// (`generation`/`policy_version`/cấu hình/thao tác cuối/
-    /// sequence hai sổ không đổi). Cấm append/record sau khi đã
-    /// mutate nguồn, cấm rollback bằng clone, cấm journal lặng lẽ:
-    /// nguyên tử ở đây là tiền kiểm toàn bộ + commit không thể thất
-    /// bại trong bộ nhớ; tầng gọi vẫn ghi bốn bản ghi CAS
-    /// `generation` trong **một giao dịch** CSDL.
+    /// sequence audit + hai sổ không đổi). Cấm append/record sau
+    /// khi đã mutate nguồn, cấm rollback bằng clone, cấm journal
+    /// lặng lẽ: nguyên tử ở đây là tiền kiểm toàn bộ + commit
+    /// không thể thất bại trong bộ nhớ; tầng gọi vẫn ghi năm bản
+    /// ghi CAS `generation` trong **một giao dịch** CSDL.
     ///
-    /// Đường tươi (`operation_id` chưa ghi ở sổ, tra cứu `Unseen` —
-    /// chỉ `Unseen` mới đi tươi): đổi thật ghi đúng một entry audit
-    /// và đúng một mục sổ `Change`/`Applied`, advance
+    /// Đường tươi (`operation_id` chưa ghi ở **cả hai** sổ, tra
+    /// cứu `Unseen` cả hai — chỉ vậy mới đi tươi; một sổ
+    /// `ExactRetry`/`Conflict` còn sổ kia `Unseen` là divergence
+    /// xung đột nguyên trạng, cấm heal đích còn thiếu): đổi thật
+    /// ghi đúng một entry audit, đúng một mục sổ space
+    /// `Change`/`Applied` và đúng một mục sổ tài khoản
+    /// `ChangeSpaceConfiguration`/`Applied`, advance
     /// `policy_version`, rút `RecordAudit` + `Advance` khỏi hiệu
     /// ứng, giữ nguyên thông báo/xóa cache/hủy lời mời;
-    /// `NoChange` lần đầu chỉ ghi mục sổ
-    /// `Change`/`NoChangeRecorded` + tăng `generation` cấu hình,
-    /// không audit/advance/hiệu ứng khác. Pha `Open` của sổ audit
-    /// tiền kiểm ở mọi đường tươi (sổ `Deleted` là tombstone space
-    /// đã xóa); đồng hồ/trần entry audit tiền kiểm ở append của đổi
-    /// thật, trần **làn thường** của sổ khử trùng lặp (kind `Change`
-    /// không khẩn cấp) tiền kiểm ở record của cả hai đường tươi:
-    /// đầy là fail-closed, cấm reclassify kind sang làn khẩn cấp,
-    /// cấm purge audit hay evict mục sổ để lấy chỗ. Entry audit
-    /// còn theo dõi (hoặc fingerprint thao tác cuối sổ audit) trùng
-    /// UUID ở đường tươi là xung đột, không append đè/heal.
+    /// `NoChange` lần đầu ghi mục `NoChangeRecorded` ở **cả hai**
+    /// sổ + tăng `generation` cấu hình, không audit/advance/hiệu
+    /// ứng khác. Pha `Open` của sổ audit tiền kiểm ở mọi đường
+    /// tươi (sổ `Deleted` là tombstone space đã xóa); đồng
+    /// hồ/trần entry audit tiền kiểm ở append của đổi thật, trần
+    /// **làn thường** của cả hai sổ (`Change` và
+    /// `ChangeSpaceConfiguration` đều không khẩn cấp) tiền kiểm ở
+    /// record của cả hai đường tươi: đầy `cap - reserve` ở bất kỳ
+    /// sổ nào là fail-closed cả `Applied` lẫn `NoChange`, cấm
+    /// reclassify kind sang làn khẩn cấp, cấm purge audit hay
+    /// evict mục sổ để lấy chỗ. Entry audit còn theo dõi (hoặc
+    /// fingerprint thao tác cuối sổ audit) trùng UUID ở đường
+    /// tươi là xung đột, không append đè/heal.
     ///
-    /// Thử lại exact (cùng `operation_id` là thao tác cuối cấu hình,
-    /// cùng chủ thể/thiết bị/cấu hình đề xuất, thẩm quyền + cả hai
-    /// bằng chứng tươi, `policy_version` hiện tại bằng kết cục đã
-    /// ghi): không append/record/advance/hiệu ứng mới và **không bị
-    /// chặn bởi đầy trần/đồng hồ/pha đích**. Tra cứu sổ phải là
-    /// `ExactRetry` khớp kết cục đã ghi +
-    /// `resulting_generation == generation` cấu hình hiện tại +
-    /// `recorded_at` mục sổ bằng đúng `recorded_at` thao tác cuối
-    /// cấu hình + fingerprint exact; `Unseen`/lệch bất kỳ trục nào
-    /// là xung đột fail-closed nguyên trạng, cấm heal bằng cách
-    /// ghi bổ sung đích còn thiếu.
-    /// Entry audit cùng UUID còn theo dõi phải exact mọi trục suy
-    /// được (nguồn/kind `ConfigurationChanged` tập trường không
-    /// rỗng/actor/mốc ghi thao tác cuối, không item/deadline; kind
-    /// khớp fingerprint thao tác cuối sổ audit khi cả hai còn) —
-    /// vắng do purge được phép ở thử lại `Applied`; thử lại
-    /// `NoChange` mà có entry audit cùng UUID là xung đột. UUID đã
-    /// có trong sổ nhưng không còn là thao tác cuối cấu hình (A-B-A)
-    /// là [`SpaceConfigError::OperationConflict`] nguyên trạng,
-    /// kể cả fingerprint trình lại exact mục cũ.
+    /// Thử lại exact (cùng `operation_id` là thao tác cuối cấu
+    /// hình, cùng chủ thể/thiết bị/cấu hình đề xuất, thẩm quyền +
+    /// cả hai bằng chứng tươi, `policy_version` hiện tại bằng kết
+    /// cục đã ghi): không append/record/advance/hiệu ứng mới và
+    /// **không bị chặn bởi đầy trần/đồng hồ/pha đích**. Tra cứu
+    /// **cả hai** sổ phải là `ExactRetry` khớp kết cục đã ghi +
+    /// `recorded_at` mục mỗi sổ bằng đúng `recorded_at` thao tác
+    /// cuối cấu hình + fingerprint exact (sổ space thêm
+    /// `resulting_generation == generation` cấu hình hiện tại, sổ
+    /// tài khoản `resulting_generation == None`); một sổ
+    /// `Unseen`/lệch bất kỳ trục nào (kể cả transplant/thiếu/thừa
+    /// mục, lệch kết cục/`recorded_at`/fingerprint, A-B-A) là
+    /// xung đột fail-closed nguyên trạng, cấm heal bằng cách ghi
+    /// bổ sung đích còn thiếu. Entry audit cùng UUID còn theo dõi
+    /// phải exact mọi trục suy được (nguồn/kind
+    /// `ConfigurationChanged` tập trường không rỗng/actor/mốc ghi
+    /// thao tác cuối, không item/deadline; kind khớp fingerprint
+    /// thao tác cuối sổ audit khi cả hai còn) — vắng do purge
+    /// được phép ở thử lại `Applied`; thử lại `NoChange` mà có
+    /// entry audit cùng UUID là xung đột. UUID đã có trong một sổ
+    /// nhưng không còn là thao tác cuối cấu hình (A-B-A) là
+    /// [`SpaceConfigError::OperationConflict`] nguyên trạng, kể
+    /// cả fingerprint trình lại exact mục cũ.
     ///
     /// # Residual
     ///
-    /// - Fingerprint: tầng gọi tính và trình, domain **không băm**,
-    ///   không chọn thuật toán, chỉ từ chối toàn 0 và so bằng ở tra
-    ///   cứu/ghi. Fingerprint phải ràng buộc mọi trục ý định của
-    ///   thao tác (ít nhất cấu hình đề xuất + space/chủ thể/thiết
-    ///   bị/định danh thao tác); fingerprint mờ không tự chứng minh
+    /// - Fingerprint: **một** fingerprint duy nhất dùng chung cả
+    ///   hai sổ, tầng gọi tính và trình, domain **không băm**,
+    ///   không chọn thuật toán, chỉ từ chối toàn 0 và so bằng ở
+    ///   tra cứu/ghi; cấm fingerprint thứ hai cho sổ tài khoản.
+    ///   Fingerprint phải ràng buộc **siêu tập** trục ý định của
+    ///   cả hai sổ: ít nhất cấu hình đề xuất + space/chủ thể
+    ///   (`account_id`)/thiết bị/định danh thao tác và trục
+    ///   `Sensitive` (họ/kind `ChangeSpaceConfiguration`/đích
+    ///   space/cặp nhạy cảm); fingerprint mờ không tự chứng minh
     ///   cấu hình đề xuất — kỷ luật call-site, như fingerprint
     ///   `proposed` của bằng chứng xác thực lại (doc module).
     /// - `changed_fields` của entry audit thử lại không suy lại
@@ -2321,36 +2396,40 @@ impl SpaceConfiguration {
     ///   kind `ConfigurationChanged` không rỗng (+ khớp kind với
     ///   fingerprint thao tác cuối sổ audit khi còn cả hai).
     /// - Pha vòng đời/account restriction không re-check tại
-    ///   consume (như composite hai aggregate): bằng chứng ủy quyền
-    ///   mint tươi cùng giao dịch qua
+    ///   consume (như composite hai aggregate): bằng chứng ủy
+    ///   quyền mint tươi cùng giao dịch qua
     ///   [`crate::lifecycle::SpaceLifecycle::authorize_configuration`],
     ///   tầng wiring tự kiểm restriction kể cả thử lại exact.
-    /// - Tiêu hao grant §4.4 nguyên tử, đích directive/notify,
-    ///   nguồn account/restriction, rate-limit và HTTP/wiring app
-    ///   vẫn ngoài slice này (BLOCK wiring); composite này là tiền
-    ///   điều kiện domain, không tick gate/nâng AC/khóa crypto.
+    /// - Tiêu hao grant §4.4 nguyên tử, đích directive/notify
+    ///   (thông báo/xóa cache/hủy lời mời vẫn là hiệu ứng tầng gọi
+    ///   thực thi đúng một lần), nguồn account/restriction,
+    ///   rate-limit và HTTP/wiring app vẫn ngoài slice này (BLOCK
+    ///   wiring); composite này là tiền điều kiện domain, không
+    ///   tick gate/nâng AC/khóa crypto.
     ///
     /// # Errors
     ///
     /// Như `change_configuration` trần, cộng
-    /// [`SpaceConfigError::SnapshotMismatch`] khi bốn aggregate/ảnh
-    /// chụp lệch nhau, [`SpaceConfigError::InvalidFingerprint`]
-    /// fingerprint toàn 0, [`SpaceConfigError::OperationConflict`]
-    /// xung đột danh tính sổ/audit (gồm A-B-A và heal),
+    /// [`SpaceConfigError::SnapshotMismatch`] khi năm aggregate/ảnh
+    /// chụp lệch nhau (gồm sổ tài khoản khác chủ),
+    /// [`SpaceConfigError::InvalidFingerprint`] fingerprint toàn
+    /// 0, [`SpaceConfigError::OperationConflict`] xung đột danh
+    /// tính hai sổ/audit (gồm divergence một sổ, A-B-A và heal),
     /// [`SpaceConfigError::AuditLogFull`]/
     /// [`SpaceConfigError::OperationLedgerFull`] đầy trần đích ở
-    /// đường tươi, [`SpaceConfigError::ClockRollback`] đồng hồ đích
-    /// lùi ở đường tươi và
+    /// đường tươi, [`SpaceConfigError::ClockRollback`] đồng hồ
+    /// đích lùi ở đường tươi và
     /// [`SpaceConfigError::DestinationUnavailable`] đích từ chối
-    /// cấu trúc/pha/chính sách/tràn còn lại — mọi biến thể cùng một
-    /// `public_code` generic, `Debug` che, và mọi lỗi đều nguyên
-    /// trạng cả bốn aggregate.
+    /// cấu trúc/pha/chính sách/tràn còn lại — mọi biến thể cùng
+    /// một `public_code` generic duy nhất, `Debug` che, và mọi
+    /// lỗi đều nguyên trạng cả năm aggregate.
     #[allow(clippy::too_many_arguments)]
-    pub fn change_configuration_with_lifecycle_audit_and_ledger(
+    pub fn change_configuration_with_lifecycle_audit_and_ledgers(
         &mut self,
         lifecycle: &mut SpaceLifecycle,
         audit_log: &mut SpaceAuditLog,
-        operation_ledger: &mut SpaceOperationLedger,
+        space_ledger: &mut SpaceOperationLedger,
+        account_ledger: &mut AccountOperationLedger,
         operation_id: SpaceConfigOperationId,
         snapshot: &SpaceConfigurationSnapshot,
         evidence: ConfigureAuthorizationEvidence,
@@ -2359,12 +2438,15 @@ impl SpaceConfiguration {
         fingerprint: OperationIntentFingerprint,
         now: UnixSeconds,
     ) -> Result<SpaceConfigAuditedChangeOutcome, SpaceConfigError> {
-        // Đối chiếu cấu trúc bốn aggregate + ảnh chụp trước mọi thứ:
-        // transplant bất kỳ aggregate nào sang space khác đều
-        // fail-closed nguyên trạng, không tra cứu/ghi đích lệch space.
+        // Đối chiếu cấu trúc năm aggregate + ảnh chụp trước mọi
+        // thứ: transplant bất kỳ aggregate nào sang space/chủ khác
+        // đều fail-closed nguyên trạng, không tra cứu/ghi đích
+        // lệch; sổ tài khoản khác chủ là SnapshotMismatch trước
+        // mọi lookup/record.
         if lifecycle.space_id() != self.space_id
             || audit_log.space_id() != self.space_id
-            || operation_ledger.space_id() != self.space_id
+            || space_ledger.space_id() != self.space_id
+            || account_ledger.account_id() != self.owner
             || snapshot.space_id != self.space_id
             || lifecycle.owner() != self.owner
             || lifecycle.owner() != snapshot.expected_owner
@@ -2374,8 +2456,8 @@ impl SpaceConfiguration {
         {
             return Err(SpaceConfigError::SnapshotMismatch);
         }
-        // Kế hoạch cấu hình trước tra cứu sổ: thẩm quyền cấu hình
-        // (ảnh chụp + hai bằng chứng) xét xong ở đây, nên đầy
+        // Kế hoạch cấu hình trước tra cứu cả hai sổ: thẩm quyền cấu
+        // hình (ảnh chụp + hai bằng chứng) xét xong ở đây, nên đầy
         // trần/xung đột đích không thắng lỗi thẩm quyền.
         let plan = self.plan_change_configuration(
             operation_id,
@@ -2388,11 +2470,12 @@ impl SpaceConfiguration {
         if fingerprint.is_zero() {
             return Err(SpaceConfigError::InvalidFingerprint);
         }
-        // Tra cứu sổ với trục mint trong domain suy từ aggregate:
-        // fingerprint tầng gọi trình là trục ý định duy nhất từ
-        // ngoài, còn lại đóng theo ma trận sổ hiện hữu.
-        let lookup =
-            operation_ledger.lookup(&SpaceOperationLookupAssertion::from_server_verification(
+        // Tra cứu cả hai sổ với trục mint trong domain suy từ
+        // aggregate: một fingerprint duy nhất dùng chung hai sổ là
+        // trục ý định duy nhất từ ngoài, còn lại đóng theo ma trận
+        // từng sổ.
+        let space_lookup =
+            space_ledger.lookup(&SpaceOperationLookupAssertion::from_server_verification(
                 self.space_id,
                 operation_id.as_uuid(),
                 SpaceOperationFamily::SpaceConfig,
@@ -2404,50 +2487,79 @@ impl SpaceConfiguration {
                 }),
                 fingerprint,
             ));
+        let account_lookup = account_ledger.lookup(
+            operation_id.as_uuid(),
+            OperationFamily::Sensitive,
+            OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration),
+            OperationTarget::Sensitive(SensitiveOperationTarget::Space(self.space_id)),
+            fingerprint,
+            Some(SensitiveAction::ChangeSpaceConfiguration {
+                space: self.space_id,
+            }),
+        );
         if plan.is_retry() {
-            // Thử lại exact: sổ phải chứng minh đúng thao tác đã ghi
-            // (kết cục + resulting_generation == generation hiện tại
-            // + recorded_at mục sổ bằng đúng recorded_at thao tác
-            // cuối cấu hình + fingerprint exact qua tra cứu);
-            // Unseen/lệch bất kỳ trục nào là xung đột nguyên trạng,
-            // cấm heal. Không kế hoạch đích nào được lập nên đầy
-            // trần/đồng hồ/pha đích không chặn đường này. Loại kế
-            // hoạch kiểm exact trước commit: không phải Retry là
-            // xung đột fail-closed, không map lặng kết cục commit
-            // không tới được (chẳng hạn Applied tươi) thành ack.
+            // Thử lại exact: cả hai sổ phải chứng minh đúng thao
+            // tác đã ghi (kết cục + recorded_at mục mỗi sổ bằng
+            // đúng recorded_at thao tác cuối cấu hình + fingerprint
+            // exact qua tra cứu; sổ space thêm resulting_generation
+            // == generation hiện tại, sổ tài khoản
+            // resulting_generation None); một sổ Unseen/lệch bất kỳ
+            // trục nào là xung đột nguyên trạng, cấm heal. Không kế
+            // hoạch đích nào được lập nên đầy trần/đồng hồ/pha đích
+            // không chặn đường này. Loại kế hoạch kiểm exact trước
+            // commit: không phải Retry là xung đột fail-closed,
+            // không map lặng kết cục commit không tới được (chẳng
+            // hạn Applied tươi) thành ack.
             let Some((retry_outcome, retry_recorded_at)) = plan.retry_outcome_and_recorded_at()
             else {
                 return Err(SpaceConfigError::OperationConflict);
             };
-            let SpaceOperationLookupOutcome::ExactRetry(summary) = lookup else {
+            let SpaceOperationLookupOutcome::ExactRetry(space_summary) = space_lookup else {
                 return Err(SpaceConfigError::OperationConflict);
             };
-            let expected_outcome = match retry_outcome {
-                RecordedOutcome::Applied => SpaceOperationRecordedOutcome::SpaceConfig(
-                    SpaceConfigurationRecordedOutcome::Applied,
+            let OperationLookupOutcome::ExactRetry(account_summary) = account_lookup else {
+                return Err(SpaceConfigError::OperationConflict);
+            };
+            let (expected_space_outcome, expected_account_outcome) = match retry_outcome {
+                RecordedOutcome::Applied => (
+                    SpaceOperationRecordedOutcome::SpaceConfig(
+                        SpaceConfigurationRecordedOutcome::Applied,
+                    ),
+                    OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::Applied),
                 ),
-                RecordedOutcome::NoChange => SpaceOperationRecordedOutcome::SpaceConfig(
-                    SpaceConfigurationRecordedOutcome::NoChangeRecorded,
+                RecordedOutcome::NoChange => (
+                    SpaceOperationRecordedOutcome::SpaceConfig(
+                        SpaceConfigurationRecordedOutcome::NoChangeRecorded,
+                    ),
+                    OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::NoChangeRecorded),
                 ),
             };
-            if summary.outcome() != expected_outcome
-                || summary.resulting_generation() != self.generation
-                || summary.recorded_at() != retry_recorded_at
+            if space_summary.outcome() != expected_space_outcome
+                || space_summary.resulting_generation() != self.generation
+                || space_summary.recorded_at() != retry_recorded_at
+                || account_summary.outcome() != expected_account_outcome
+                || account_summary.resulting_generation().is_some()
+                || account_summary.recorded_at() != retry_recorded_at
             {
                 return Err(SpaceConfigError::OperationConflict);
             }
-            let ledger_sequence = summary.sequence();
+            let space_ledger_sequence = space_summary.sequence();
+            let account_ledger_sequence = account_summary.sequence();
             let audit_sequence = check_audit_identity(audit_log, operation_id, &plan)?;
             let outcome = self.commit_change_configuration(plan);
             return match (retry_outcome, outcome) {
                 (RecordedOutcome::Applied, SpaceConfigChangeOutcome::AlreadyApplied) => {
                     Ok(SpaceConfigAuditedChangeOutcome::AlreadyApplied {
                         audit_sequence,
-                        ledger_sequence,
+                        space_ledger_sequence,
+                        account_ledger_sequence,
                     })
                 }
                 (RecordedOutcome::NoChange, SpaceConfigChangeOutcome::NoChange) => {
-                    Ok(SpaceConfigAuditedChangeOutcome::NoChange { ledger_sequence })
+                    Ok(SpaceConfigAuditedChangeOutcome::NoChange {
+                        space_ledger_sequence,
+                        account_ledger_sequence,
+                    })
                 }
                 // Không tới được sau kiểm exact loại kế hoạch ở
                 // trên (commit thử lại không mutate): lệch cặp kết
@@ -2456,11 +2568,15 @@ impl SpaceConfiguration {
                 _ => Err(SpaceConfigError::OperationConflict),
             };
         }
-        // Đường tươi: chỉ Unseen mới đi tiếp. ExactRetry ở đây là
-        // UUID đã ghi sổ nhưng không còn là thao tác cuối cấu hình
-        // (A-B-A) hoặc sổ có mục mà nguồn chưa ghi (heal) — xung đột
-        // nguyên trạng; Conflict là lệch trục/fingerprint.
-        if !matches!(lookup, SpaceOperationLookupOutcome::Unseen) {
+        // Đường tươi: cả hai sổ Unseen mới đi tiếp. Một sổ
+        // ExactRetry/Conflict còn sổ kia Unseen là divergence
+        // (UUID đã ghi một sổ nhưng không còn là thao tác cuối cấu
+        // hình A-B-A, sổ có mục mà nguồn chưa ghi heal, hoặc lệch
+        // trục/fingerprint) — xung đột nguyên trạng, cấm heal đích
+        // còn thiếu.
+        if !matches!(space_lookup, SpaceOperationLookupOutcome::Unseen)
+            || !matches!(account_lookup, OperationLookupOutcome::Unseen)
+        {
             return Err(SpaceConfigError::OperationConflict);
         }
         // Danh tính audit đường tươi: UUID chưa từng append (entry
@@ -2469,25 +2585,32 @@ impl SpaceConfiguration {
         check_audit_identity(audit_log, operation_id, &plan)?;
         // Pha sổ audit phải Open ở mọi đường tươi (kể cả NoChange
         // không append): sổ Deleted là tombstone space đã xóa, ghi
-        // thao tác cấu hình mới vào sổ khử trùng lặp sau đó là lệch
-        // liên aggregate fail-closed. Thử lại exact ở trên không bị
-        // pha đích chặn.
+        // thao tác cấu hình mới vào hai sổ khử trùng lặp sau đó là
+        // lệch liên aggregate fail-closed. Thử lại exact ở trên
+        // không bị pha đích chặn.
         if audit_log.phase() != SpaceAuditLogPhase::Open {
             return Err(SpaceConfigError::DestinationUnavailable);
         }
         let resulting_generation = plan.resulting_generation();
-        let ledger_outcome = match plan.recorded_outcome() {
-            RecordedOutcome::Applied => SpaceOperationRecordedOutcome::SpaceConfig(
-                SpaceConfigurationRecordedOutcome::Applied,
+        let (space_ledger_outcome, account_ledger_outcome) = match plan.recorded_outcome() {
+            RecordedOutcome::Applied => (
+                SpaceOperationRecordedOutcome::SpaceConfig(
+                    SpaceConfigurationRecordedOutcome::Applied,
+                ),
+                OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::Applied),
             ),
-            RecordedOutcome::NoChange => SpaceOperationRecordedOutcome::SpaceConfig(
-                SpaceConfigurationRecordedOutcome::NoChangeRecorded,
+            RecordedOutcome::NoChange => (
+                SpaceOperationRecordedOutcome::SpaceConfig(
+                    SpaceConfigurationRecordedOutcome::NoChangeRecorded,
+                ),
+                OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::NoChangeRecorded),
             ),
         };
-        // Kế hoạch sổ dùng chung hai đường tươi; lập sau kế hoạch
-        // audit ở Applied để lỗi audit (đầy/pha/đồng hồ) xét trước
-        // lỗi sổ, nhưng cả hai đều trước mọi commit.
-        let record_assertion = || {
+        // Khẳng định hai sổ dùng chung hai đường tươi, cùng một
+        // fingerprint; kế hoạch lập theo thứ tự audit → sổ space
+        // → sổ tài khoản ở Applied (sổ space → sổ tài khoản ở
+        // NoChange), cả hai đều trước mọi commit.
+        let space_record_assertion = || {
             VerifiedSpaceOperationRecordAssertion::from_server_verification(
                 self.space_id,
                 operation_id.as_uuid(),
@@ -2499,8 +2622,23 @@ impl SpaceConfiguration {
                     space: self.space_id,
                 }),
                 fingerprint,
-                ledger_outcome,
+                space_ledger_outcome,
                 resulting_generation,
+            )
+        };
+        let account_record_assertion = || {
+            VerifiedOperationRecordAssertion::from_server_verification(
+                self.owner,
+                operation_id.as_uuid(),
+                OperationFamily::Sensitive,
+                OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration),
+                OperationTarget::Sensitive(SensitiveOperationTarget::Space(self.space_id)),
+                Some(SensitiveAction::ChangeSpaceConfiguration {
+                    space: self.space_id,
+                }),
+                fingerprint,
+                account_ledger_outcome,
+                None,
             )
         };
         match plan.recorded_outcome() {
@@ -2547,10 +2685,16 @@ impl SpaceConfiguration {
                 let audit_sequence = audit_plan
                     .sequence()
                     .ok_or(SpaceConfigError::OperationConflict)?;
-                let ledger_plan = operation_ledger
-                    .plan_record(record_assertion(), now)
-                    .map_err(map_ledger_destination_error)?;
-                let ledger_sequence = ledger_plan
+                let space_ledger_plan = space_ledger
+                    .plan_record(space_record_assertion(), now)
+                    .map_err(map_space_ledger_destination_error)?;
+                let space_ledger_sequence = space_ledger_plan
+                    .sequence()
+                    .ok_or(SpaceConfigError::OperationConflict)?;
+                let account_ledger_plan = account_ledger
+                    .plan_record(account_record_assertion(), now)
+                    .map_err(map_account_ledger_destination_error)?;
+                let account_ledger_sequence = account_ledger_plan
                     .sequence()
                     .ok_or(SpaceConfigError::OperationConflict)?;
                 // Mọi kế hoạch đã sẵn sàng: commit tất cả vô điều
@@ -2560,7 +2704,7 @@ impl SpaceConfiguration {
                 // Kết cục commit phải là Applied tươi đã kiểm exact
                 // loại kế hoạch trước commit; lệch cặp kết cục
                 // (không tới được) là xung đột fail-closed trước
-                // commit ba đích còn lại, cấm map lặng thành
+                // commit bốn đích còn lại, cấm map lặng thành
                 // Applied rỗng hiệu ứng.
                 let SpaceConfigChangeOutcome::Applied { effects } = outcome else {
                     return Err(SpaceConfigError::OperationConflict);
@@ -2577,27 +2721,41 @@ impl SpaceConfiguration {
                     .collect();
                 lifecycle.commit_configuration_policy_advance(advance);
                 audit_log.commit_append(audit_plan);
-                operation_ledger.commit_record(ledger_plan);
+                space_ledger.commit_record(space_ledger_plan);
+                account_ledger.commit_record(account_ledger_plan);
                 Ok(SpaceConfigAuditedChangeOutcome::Applied {
                     effects,
                     audit_sequence,
-                    ledger_sequence,
+                    space_ledger_sequence,
+                    account_ledger_sequence,
                 })
             }
             RecordedOutcome::NoChange => {
-                // NoChange tươi: chỉ sổ khử trùng lặp ghi, không
-                // audit/advance nên đầy/đồng hồ audit và trần vòng
-                // đời không chặn (pha audit Open đã tiền kiểm chung
-                // đường tươi ở trên).
-                let ledger_plan = operation_ledger
-                    .plan_record(record_assertion(), now)
-                    .map_err(map_ledger_destination_error)?;
-                let ledger_sequence = ledger_plan
+                // NoChange tươi: hai sổ khử trùng lặp ghi
+                // NoChangeRecorded, không audit/advance nên đầy/
+                // đồng hồ audit và trần vòng đời không chặn (pha
+                // audit Open đã tiền kiểm chung đường tươi ở trên);
+                // đầy trần làn thường bất kỳ sổ nào fail-closed
+                // nguyên trạng cả năm.
+                let space_ledger_plan = space_ledger
+                    .plan_record(space_record_assertion(), now)
+                    .map_err(map_space_ledger_destination_error)?;
+                let space_ledger_sequence = space_ledger_plan
+                    .sequence()
+                    .ok_or(SpaceConfigError::OperationConflict)?;
+                let account_ledger_plan = account_ledger
+                    .plan_record(account_record_assertion(), now)
+                    .map_err(map_account_ledger_destination_error)?;
+                let account_ledger_sequence = account_ledger_plan
                     .sequence()
                     .ok_or(SpaceConfigError::OperationConflict)?;
                 self.commit_change_configuration(plan);
-                operation_ledger.commit_record(ledger_plan);
-                Ok(SpaceConfigAuditedChangeOutcome::NoChange { ledger_sequence })
+                space_ledger.commit_record(space_ledger_plan);
+                account_ledger.commit_record(account_ledger_plan);
+                Ok(SpaceConfigAuditedChangeOutcome::NoChange {
+                    space_ledger_sequence,
+                    account_ledger_sequence,
+                })
             }
         }
     }
@@ -2839,6 +2997,7 @@ mod tests {
     };
     use crate::lease::CoOnlineRequirement;
     use crate::lifecycle::{DeleteMode, LifecycleEventKind};
+    use crate::operation_ledger::AccountOperationLedgerPolicy;
     use crate::space_audit_log::{SpaceAuditLogPhase, SpaceAuditLogPolicy};
     use crate::space_operation_ledger::SpaceOperationLedgerPolicy;
 
@@ -3118,16 +3277,18 @@ mod tests {
         OperationIntentFingerprint::from_bytes([seed; 32])
     }
 
-    /// Bốn aggregate nhất quán genesis: cấu hình generation 1,
+    /// Năm aggregate nhất quán genesis: cấu hình generation 1,
     /// vòng đời pv 1, audit `SpaceCreated` sequence 1 (generation
-    /// 2), sổ genesis config/storage sequence 1–2 (generation 3),
-    /// cùng một định danh genesis cấu hình cho audit + sổ như
-    /// bundle tạo space.
+    /// 2), sổ space genesis config/storage sequence 1–2
+    /// (generation 3), sổ tài khoản genesis sequence 1
+    /// (generation 2), cùng một định danh genesis cấu hình cho
+    /// audit + sổ space như bundle tạo space.
     struct Bundle {
         aggregate: SpaceConfiguration,
         lifecycle: SpaceLifecycle,
         audit: SpaceAuditLog,
         ledger: SpaceOperationLedger,
+        account_ledger: AccountOperationLedger,
     }
 
     fn bundle_with(f: &Fx, with_member: bool, audit_cap: u64, ledger_cap: u64) -> Bundle {
@@ -3171,11 +3332,22 @@ mod tests {
             T0,
         )
         .unwrap();
+        let (account_ledger, _) = AccountOperationLedger::create_genesis(
+            f.owner,
+            AccountOperationLedgerPolicy {
+                max_tracked_entries: 100,
+            },
+            SpaceConfigOperationId::new().as_uuid(),
+            fp(43),
+            T0,
+        )
+        .unwrap();
         Bundle {
             aggregate: agg(f),
             lifecycle: lifecycle(f, with_member),
             audit,
             ledger,
+            account_ledger,
         }
     }
 
@@ -3197,10 +3369,11 @@ mod tests {
         let ev = evidence(f, &b.aggregate, operation_id, proposed, with_member, now);
         let reauth = reauthentication(f, operation_id, proposed, now);
         b.aggregate
-            .change_configuration_with_lifecycle_audit_and_ledger(
+            .change_configuration_with_lifecycle_audit_and_ledgers(
                 &mut b.lifecycle,
                 &mut b.audit,
                 &mut b.ledger,
+                &mut b.account_ledger,
                 operation_id,
                 &snap,
                 ev,
@@ -3211,7 +3384,7 @@ mod tests {
             )
     }
 
-    /// Trạng thái quan sát được của cả bốn aggregate để assert
+    /// Trạng thái quan sát được của cả năm aggregate để assert
     /// nguyên trạng khi lỗi/thử lại: generation/pv/cấu hình/thao tác
     /// cuối/mốc sự kiện/sequence/pha/trần theo dõi.
     #[derive(Debug, PartialEq)]
@@ -3230,9 +3403,12 @@ mod tests {
         ledger_generation: u64,
         ledger_last_sequence: u64,
         ledger_tracked: u64,
+        account_ledger_generation: u64,
+        account_ledger_last_sequence: u64,
+        account_ledger_tracked: u64,
     }
 
-    /// Gọi composite bốn aggregate với actor ảnh chụp là thành viên
+    /// Gọi composite năm aggregate với actor ảnh chụp là thành viên
     /// (không phải chủ): lỗi thẩm quyền `NotAuthorized` phải thắng
     /// mọi lỗi đích/fingerprint ở test tiền lệ.
     #[allow(clippy::too_many_arguments)]
@@ -3249,10 +3425,11 @@ mod tests {
         let ev = evidence(f, &b.aggregate, operation_id, proposed, true, now);
         let reauth = reauthentication(f, operation_id, proposed, now);
         b.aggregate
-            .change_configuration_with_lifecycle_audit_and_ledger(
+            .change_configuration_with_lifecycle_audit_and_ledgers(
                 &mut b.lifecycle,
                 &mut b.audit,
                 &mut b.ledger,
+                &mut b.account_ledger,
                 operation_id,
                 &snap,
                 ev,
@@ -3264,7 +3441,7 @@ mod tests {
     }
 
     /// Ghi tay một mục sổ `Change` như consumer nội bộ cũ, để dựng
-    /// trạng thái lệch đích (heal/A-B-A) cho composite bốn aggregate
+    /// trạng thái lệch đích (heal/A-B-A) cho composite năm aggregate
     /// đối chiếu.
     fn record_ledger_change(
         b: &mut Bundle,
@@ -3288,6 +3465,36 @@ mod tests {
                     fingerprint,
                     SpaceOperationRecordedOutcome::SpaceConfig(outcome),
                     resulting_generation,
+                ),
+                now,
+            )
+            .unwrap();
+    }
+
+    /// Ghi tay một mục sổ tài khoản họ `Sensitive`/
+    /// `ChangeSpaceConfiguration` như consumer nội bộ cũ, để dựng
+    /// trạng thái lệch đích (divergence/heal/A-B-A) cho composite
+    /// năm aggregate đối chiếu.
+    fn record_account_change(
+        b: &mut Bundle,
+        f: &Fx,
+        operation_id: SpaceConfigOperationId,
+        outcome: SensitiveRecordedOutcome,
+        fingerprint: OperationIntentFingerprint,
+        now: UnixSeconds,
+    ) {
+        b.account_ledger
+            .record(
+                VerifiedOperationRecordAssertion::from_server_verification(
+                    f.owner,
+                    operation_id.as_uuid(),
+                    OperationFamily::Sensitive,
+                    OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration),
+                    OperationTarget::Sensitive(SensitiveOperationTarget::Space(f.space)),
+                    Some(SensitiveAction::ChangeSpaceConfiguration { space: f.space }),
+                    fingerprint,
+                    OperationRecordedOutcome::Sensitive(outcome),
+                    None,
                 ),
                 now,
             )
@@ -3340,6 +3547,9 @@ mod tests {
             ledger_generation: b.ledger.generation(),
             ledger_last_sequence: b.ledger.last_sequence(),
             ledger_tracked: b.ledger.tracked_count(),
+            account_ledger_generation: b.account_ledger.generation(),
+            account_ledger_last_sequence: b.account_ledger.last_sequence(),
+            account_ledger_tracked: b.account_ledger.entry_count(),
         }
     }
 
@@ -3891,7 +4101,8 @@ mod tests {
                     SpaceConfigEffect::ClearMemberCacheOnNextConnect,
                 ],
                 audit_sequence: 2,
-                ledger_sequence: 3,
+                space_ledger_sequence: 3,
+                account_ledger_sequence: 2,
             }
         );
         assert_eq!(b.aggregate.generation(), 2);
@@ -3949,6 +4160,37 @@ mod tests {
         );
         assert_eq!(recorded.resulting_generation, 2);
         assert_eq!(recorded.recorded_at, at(20));
+        // Mục sổ tài khoản exact mọi trục: họ Sensitive, kind
+        // ChangeSpaceConfiguration, đích Sensitive(Space), cặp
+        // Some(ChangeSpaceConfiguration{space}), cùng fingerprint
+        // duy nhất, kết cục Applied, resulting_generation None.
+        assert_eq!(b.account_ledger.generation(), 3);
+        assert_eq!(b.account_ledger.last_sequence(), 2);
+        let account_record = b.account_ledger.to_record();
+        assert_eq!(account_record.entries.len(), 2);
+        let account_entry = &account_record.entries[1];
+        assert_eq!(account_entry.sequence, 2);
+        assert_eq!(account_entry.operation_uuid, operation_id.as_uuid());
+        assert_eq!(account_entry.family, OperationFamily::Sensitive);
+        assert_eq!(
+            account_entry.kind,
+            OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration)
+        );
+        assert_eq!(
+            account_entry.target,
+            OperationTarget::Sensitive(SensitiveOperationTarget::Space(f.space))
+        );
+        assert_eq!(
+            account_entry.sensitive_action,
+            Some(SensitiveAction::ChangeSpaceConfiguration { space: f.space })
+        );
+        assert_eq!(account_entry.fingerprint, fp(7));
+        assert_eq!(
+            account_entry.outcome,
+            OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::Applied)
+        );
+        assert_eq!(account_entry.resulting_generation, None);
+        assert_eq!(account_entry.recorded_at, at(20));
         // Chưa thành viên: hiệu ứng còn lại đúng [Invalidate].
         let mut b = bundle(&f, false);
         let outcome = change_audited_id(
@@ -3966,13 +4208,14 @@ mod tests {
             SpaceConfigAuditedChangeOutcome::Applied {
                 effects: vec![SpaceConfigEffect::InvalidatePendingInvite],
                 audit_sequence: 2,
-                ledger_sequence: 3,
+                space_ledger_sequence: 3,
+                account_ledger_sequence: 2,
             }
         );
     }
 
     #[test]
-    fn audited_composite_no_change_records_ledger_only_and_retry_exact() {
+    fn audited_composite_no_change_records_both_ledgers_only_and_retry_exact() {
         let f = fx();
         let mut b = bundle(&f, true);
         let operation_id = SpaceConfigOperationId::new();
@@ -3980,7 +4223,10 @@ mod tests {
             change_audited_id(&f, &mut b, operation_id, base(), at(20), true, fp(7)).unwrap();
         assert_eq!(
             outcome,
-            SpaceConfigAuditedChangeOutcome::NoChange { ledger_sequence: 3 }
+            SpaceConfigAuditedChangeOutcome::NoChange {
+                space_ledger_sequence: 3,
+                account_ledger_sequence: 2,
+            }
         );
         // Chỉ cấu hình generation + sổ ghi; vòng đời/audit nguyên.
         assert_eq!(b.aggregate.generation(), 2);
@@ -3998,13 +4244,29 @@ mod tests {
             )
         );
         assert_eq!(recorded.resulting_generation, 2);
-        // Thử lại exact: cùng sequence đã ghi, nguyên trạng cả bốn.
+        // Sổ tài khoản cũng NoChangeRecorded (không Applied),
+        // resulting_generation None, cùng fingerprint.
+        assert_eq!(b.account_ledger.generation(), 3);
+        assert_eq!(b.account_ledger.last_sequence(), 2);
+        let account_record = b.account_ledger.to_record();
+        let account_entry = &account_record.entries[1];
+        assert_eq!(
+            account_entry.outcome,
+            OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::NoChangeRecorded)
+        );
+        assert_eq!(account_entry.resulting_generation, None);
+        assert_eq!(account_entry.fingerprint, fp(7));
+        assert_eq!(account_entry.operation_uuid, operation_id.as_uuid());
+        // Thử lại exact: cùng hai sequence đã ghi, nguyên trạng cả năm.
         let before = bundle_state(&b);
         let outcome =
             change_audited_id(&f, &mut b, operation_id, base(), at(30), true, fp(7)).unwrap();
         assert_eq!(
             outcome,
-            SpaceConfigAuditedChangeOutcome::NoChange { ledger_sequence: 3 }
+            SpaceConfigAuditedChangeOutcome::NoChange {
+                space_ledger_sequence: 3,
+                account_ledger_sequence: 2,
+            }
         );
         assert_eq!(bundle_state(&b), before);
         // Fingerprint lệch ở thử lại: xung đột nguyên trạng.
@@ -4038,14 +4300,15 @@ mod tests {
         assert_eq!(bundle_state(&b), genesis);
         change_audited_id(&f, &mut b, operation_id, proposed, at(20), true, fp(7)).unwrap();
         let before = bundle_state(&b);
-        // Thử lại exact: ack kèm sequence hai đích, không ghi lại.
+        // Thử lại exact: ack kèm sequence audit + hai sổ, không ghi lại.
         let outcome =
             change_audited_id(&f, &mut b, operation_id, proposed, at(30), true, fp(7)).unwrap();
         assert_eq!(
             outcome,
             SpaceConfigAuditedChangeOutcome::AlreadyApplied {
                 audit_sequence: Some(2),
-                ledger_sequence: 3,
+                space_ledger_sequence: 3,
+                account_ledger_sequence: 2,
             }
         );
         assert_eq!(bundle_state(&b), before);
@@ -4086,7 +4349,7 @@ mod tests {
         );
         assert_eq!(bundle_state(&b), before);
         // Heal phía sổ: nguồn đã ghi (composite hai aggregate nội
-        // bộ) nhưng sổ chưa có mục — thử lại qua composite bốn
+        // bộ) nhưng sổ chưa có mục — thử lại qua composite năm
         // aggregate xung đột, không ghi bổ sung audit/sổ.
         let mut b = bundle(&f, true);
         let operation_id = SpaceConfigOperationId::new();
@@ -4291,7 +4554,8 @@ mod tests {
             outcome,
             SpaceConfigAuditedChangeOutcome::AlreadyApplied {
                 audit_sequence: None,
-                ledger_sequence: 3,
+                space_ledger_sequence: 3,
+                account_ledger_sequence: 2,
             }
         );
         assert_eq!(bundle_state(&b), before);
@@ -4341,7 +4605,8 @@ mod tests {
             outcome,
             SpaceConfigAuditedChangeOutcome::AlreadyApplied {
                 audit_sequence: None,
-                ledger_sequence: 3,
+                space_ledger_sequence: 3,
+                account_ledger_sequence: 2,
             }
         );
         assert_eq!(bundle_state(&b), before);
@@ -4380,6 +4645,14 @@ mod tests {
                 fp(7),
                 at(ledger_recorded_offset),
             );
+            record_account_change(
+                &mut b,
+                &f,
+                operation_id,
+                SensitiveRecordedOutcome::Applied,
+                fp(7),
+                at(ledger_recorded_offset),
+            );
             let before = bundle_state(&b);
             let retry = change_audited_id(
                 &f,
@@ -4395,7 +4668,8 @@ mod tests {
                     retry.unwrap(),
                     SpaceConfigAuditedChangeOutcome::AlreadyApplied {
                         audit_sequence: Some(2),
-                        ledger_sequence: 3,
+                        space_ledger_sequence: 3,
+                        account_ledger_sequence: 2,
                     }
                 );
             } else {
@@ -4431,12 +4705,23 @@ mod tests {
                 fp(7),
                 at(ledger_recorded_offset),
             );
+            record_account_change(
+                &mut b,
+                &f,
+                operation_id,
+                SensitiveRecordedOutcome::NoChangeRecorded,
+                fp(7),
+                at(ledger_recorded_offset),
+            );
             let before = bundle_state(&b);
             let retry = change_audited_id(&f, &mut b, operation_id, base(), at(30), true, fp(7));
             if ledger_recorded_offset == 20 {
                 assert_eq!(
                     retry.unwrap(),
-                    SpaceConfigAuditedChangeOutcome::NoChange { ledger_sequence: 3 }
+                    SpaceConfigAuditedChangeOutcome::NoChange {
+                        space_ledger_sequence: 3,
+                        account_ledger_sequence: 2,
+                    }
                 );
             } else {
                 assert_eq!(retry, Err(SpaceConfigError::OperationConflict));
@@ -4449,7 +4734,7 @@ mod tests {
     fn audited_composite_destination_full_phase_and_normal_lane_zero_mutation() {
         let f = fx();
         // Audit đầy (chỉ SpaceCreated): đổi thật fail-closed nguyên
-        // trạng cả bốn; NoChange không append nên vẫn ghi sổ được.
+        // trạng cả năm; NoChange không append nên vẫn ghi sổ được.
         let mut b = bundle_with(&f, true, 1, 100);
         let before = bundle_state(&b);
         assert_eq!(
@@ -4476,7 +4761,10 @@ mod tests {
                 fp(7),
             )
             .unwrap(),
-            SpaceConfigAuditedChangeOutcome::NoChange { ledger_sequence: 3 }
+            SpaceConfigAuditedChangeOutcome::NoChange {
+                space_ledger_sequence: 3,
+                account_ledger_sequence: 2,
+            }
         );
         assert_eq!(b.audit.tracked_count(), 1);
         // Audit đầy mà entry đã quá retention: composite không tự
@@ -4706,7 +4994,10 @@ mod tests {
                 fp(7),
             )
             .unwrap(),
-            SpaceConfigAuditedChangeOutcome::NoChange { ledger_sequence: 3 }
+            SpaceConfigAuditedChangeOutcome::NoChange {
+                space_ledger_sequence: 3,
+                account_ledger_sequence: 2,
+            }
         );
         // Đồng hồ cấu hình lùi sau thao tác đã ghi: thao tác tươi
         // tại mốc cũ hơn bị từ chối nguyên trạng.
@@ -4794,7 +5085,7 @@ mod tests {
         assert_eq!(b.audit.tracked_count(), 3);
         assert_eq!(b.ledger.tracked_count(), 4);
         // Thử lại exact tại at(30) — trước đồng hồ đích, sổ đầy —
-        // vẫn ack, nguyên trạng cả bốn.
+        // vẫn ack, nguyên trạng cả năm.
         let before = bundle_state(&b);
         let outcome = change_audited_id(
             &f,
@@ -4810,7 +5101,8 @@ mod tests {
             outcome,
             SpaceConfigAuditedChangeOutcome::AlreadyApplied {
                 audit_sequence: Some(2),
-                ledger_sequence: 3,
+                space_ledger_sequence: 3,
+                account_ledger_sequence: 2,
             }
         );
         assert_eq!(bundle_state(&b), before);
@@ -4884,7 +5176,7 @@ mod tests {
             Err(SpaceConfigError::OperationConflict)
         );
         assert_eq!(bundle_state(&b), before);
-        // Cả hai đích đầy ở đường tươi hợp lệ: lỗi audit xét trước
+        // Audit + sổ space đầy ở đường tươi hợp lệ: lỗi audit xét trước
         // lỗi sổ (kế hoạch audit trước kế hoạch sổ), nguyên trạng.
         let mut b = bundle_with(&f, true, 1, 2);
         let before = bundle_state(&b);
@@ -5015,10 +5307,11 @@ mod tests {
         let before = bundle_state(&b);
         assert_eq!(
             b.aggregate
-                .change_configuration_with_lifecycle_audit_and_ledger(
+                .change_configuration_with_lifecycle_audit_and_ledgers(
                     &mut b.lifecycle,
                     &mut b.audit,
                     &mut b.ledger,
+                    &mut b.account_ledger,
                     operation_id,
                     &snap,
                     ev,
@@ -5048,12 +5341,497 @@ mod tests {
         let outcome = SpaceConfigAuditedChangeOutcome::Applied {
             effects: vec![SpaceConfigEffect::NotifyMemberBeforeNextView],
             audit_sequence: 2,
-            ledger_sequence: 3,
+            space_ledger_sequence: 3,
+            account_ledger_sequence: 2,
         };
         assert_eq!(
             format!("{outcome:?}"),
             "SpaceConfigAuditedChangeOutcome(..)"
         );
+    }
+
+    #[test]
+    fn audited_composite_account_ledger_divergence_cases_conflict_zero_mutation() {
+        let f = fx();
+        // Thừa phía sổ tài khoản ở đường tươi (sổ space Unseen):
+        // divergence xung đột nguyên trạng, cấm heal sổ space/audit.
+        let mut b = bundle(&f, true);
+        let operation_id = SpaceConfigOperationId::new();
+        record_account_change(
+            &mut b,
+            &f,
+            operation_id,
+            SensitiveRecordedOutcome::Applied,
+            fp(7),
+            at(20),
+        );
+        let before = bundle_state(&b);
+        assert_eq!(
+            change_audited_id(
+                &f,
+                &mut b,
+                operation_id,
+                changed_watermark(),
+                at(20),
+                true,
+                fp(7),
+            ),
+            Err(SpaceConfigError::OperationConflict)
+        );
+        assert_eq!(bundle_state(&b), before);
+        // Entry sổ tài khoản transplant sang space khác cùng UUID:
+        // tra cứu Conflict trong khi sổ space Unseen, xung đột.
+        let mut b = bundle(&f, true);
+        let operation_id = SpaceConfigOperationId::new();
+        let other_space = SpaceId::new();
+        b.account_ledger
+            .record(
+                VerifiedOperationRecordAssertion::from_server_verification(
+                    f.owner,
+                    operation_id.as_uuid(),
+                    OperationFamily::Sensitive,
+                    OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration),
+                    OperationTarget::Sensitive(SensitiveOperationTarget::Space(other_space)),
+                    Some(SensitiveAction::ChangeSpaceConfiguration { space: other_space }),
+                    fp(7),
+                    OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::Applied),
+                    None,
+                ),
+                at(20),
+            )
+            .unwrap();
+        let before = bundle_state(&b);
+        assert_eq!(
+            change_audited_id(
+                &f,
+                &mut b,
+                operation_id,
+                changed_watermark(),
+                at(20),
+                true,
+                fp(7),
+            ),
+            Err(SpaceConfigError::OperationConflict)
+        );
+        assert_eq!(bundle_state(&b), before);
+        // Thiếu một sổ ở thử lại exact: nguồn + sổ space đã ghi mà
+        // sổ tài khoản chưa có mục, và ngược lại, đều xung đột cấm
+        // heal đích còn thiếu.
+        for with_space_entry in [true, false] {
+            let mut b = bundle(&f, true);
+            let operation_id = SpaceConfigOperationId::new();
+            change_with_lifecycle_id(
+                &f,
+                &mut b.aggregate,
+                &mut b.lifecycle,
+                operation_id,
+                changed_watermark(),
+                at(20),
+                true,
+            )
+            .unwrap();
+            append_config_audit(&mut b, &f, operation_id, f.owner, at(20), at(20));
+            if with_space_entry {
+                record_ledger_change(
+                    &mut b,
+                    &f,
+                    operation_id,
+                    SpaceConfigurationRecordedOutcome::Applied,
+                    2,
+                    fp(7),
+                    at(20),
+                );
+            } else {
+                record_account_change(
+                    &mut b,
+                    &f,
+                    operation_id,
+                    SensitiveRecordedOutcome::Applied,
+                    fp(7),
+                    at(20),
+                );
+            }
+            let before = bundle_state(&b);
+            assert_eq!(
+                change_audited_id(
+                    &f,
+                    &mut b,
+                    operation_id,
+                    changed_watermark(),
+                    at(30),
+                    true,
+                    fp(7),
+                ),
+                Err(SpaceConfigError::OperationConflict),
+                "with_space_entry={with_space_entry}"
+            );
+            assert_eq!(bundle_state(&b), before);
+        }
+        // Lệch kết cục giữa hai sổ ở thử lại: Applied phía space +
+        // NoChangeRecorded phía tài khoản và ngược lại đều xung đột.
+        for (proposed, space_outcome, account_outcome) in [
+            (
+                changed_watermark(),
+                SpaceConfigurationRecordedOutcome::Applied,
+                SensitiveRecordedOutcome::NoChangeRecorded,
+            ),
+            (
+                base(),
+                SpaceConfigurationRecordedOutcome::NoChangeRecorded,
+                SensitiveRecordedOutcome::Applied,
+            ),
+        ] {
+            let mut b = bundle(&f, true);
+            let operation_id = SpaceConfigOperationId::new();
+            change_with_lifecycle_id(
+                &f,
+                &mut b.aggregate,
+                &mut b.lifecycle,
+                operation_id,
+                proposed,
+                at(20),
+                true,
+            )
+            .unwrap();
+            if proposed != base() {
+                append_config_audit(&mut b, &f, operation_id, f.owner, at(20), at(20));
+            }
+            record_ledger_change(&mut b, &f, operation_id, space_outcome, 2, fp(7), at(20));
+            record_account_change(&mut b, &f, operation_id, account_outcome, fp(7), at(20));
+            let before = bundle_state(&b);
+            assert_eq!(
+                change_audited_id(&f, &mut b, operation_id, proposed, at(30), true, fp(7)),
+                Err(SpaceConfigError::OperationConflict)
+            );
+            assert_eq!(bundle_state(&b), before);
+        }
+        // Lệch recorded_at riêng sổ tài khoản (±1 giây, sổ space
+        // exact) và lệch fingerprint mục hai sổ so với fingerprint
+        // trình lại đều xung đột nguyên trạng.
+        for account_recorded_offset in [19, 21] {
+            let mut b = bundle(&f, true);
+            let operation_id = SpaceConfigOperationId::new();
+            change_with_lifecycle_id(
+                &f,
+                &mut b.aggregate,
+                &mut b.lifecycle,
+                operation_id,
+                changed_watermark(),
+                at(20),
+                true,
+            )
+            .unwrap();
+            append_config_audit(&mut b, &f, operation_id, f.owner, at(20), at(20));
+            record_ledger_change(
+                &mut b,
+                &f,
+                operation_id,
+                SpaceConfigurationRecordedOutcome::Applied,
+                2,
+                fp(7),
+                at(20),
+            );
+            record_account_change(
+                &mut b,
+                &f,
+                operation_id,
+                SensitiveRecordedOutcome::Applied,
+                fp(7),
+                at(account_recorded_offset),
+            );
+            let before = bundle_state(&b);
+            assert_eq!(
+                change_audited_id(
+                    &f,
+                    &mut b,
+                    operation_id,
+                    changed_watermark(),
+                    at(30),
+                    true,
+                    fp(7),
+                ),
+                Err(SpaceConfigError::OperationConflict),
+                "offset={account_recorded_offset}"
+            );
+            assert_eq!(bundle_state(&b), before);
+        }
+        let mut b = bundle(&f, true);
+        let operation_id = SpaceConfigOperationId::new();
+        change_with_lifecycle_id(
+            &f,
+            &mut b.aggregate,
+            &mut b.lifecycle,
+            operation_id,
+            changed_watermark(),
+            at(20),
+            true,
+        )
+        .unwrap();
+        append_config_audit(&mut b, &f, operation_id, f.owner, at(20), at(20));
+        record_ledger_change(
+            &mut b,
+            &f,
+            operation_id,
+            SpaceConfigurationRecordedOutcome::Applied,
+            2,
+            fp(8),
+            at(20),
+        );
+        record_account_change(
+            &mut b,
+            &f,
+            operation_id,
+            SensitiveRecordedOutcome::Applied,
+            fp(8),
+            at(20),
+        );
+        let before = bundle_state(&b);
+        assert_eq!(
+            change_audited_id(
+                &f,
+                &mut b,
+                operation_id,
+                changed_watermark(),
+                at(30),
+                true,
+                fp(7),
+            ),
+            Err(SpaceConfigError::OperationConflict)
+        );
+        assert_eq!(bundle_state(&b), before);
+        // A-B-A qua composite thật: A không còn thao tác cuối dù cả
+        // hai sổ ExactRetry mục A, trình lại A xung đột nguyên trạng.
+        let mut b = bundle(&f, true);
+        let op_a = SpaceConfigOperationId::new();
+        change_audited_id(&f, &mut b, op_a, changed_watermark(), at(20), true, fp(7)).unwrap();
+        change_audited_id(
+            &f,
+            &mut b,
+            SpaceConfigOperationId::new(),
+            base(),
+            at(30),
+            true,
+            fp(8),
+        )
+        .unwrap();
+        let before = bundle_state(&b);
+        assert_eq!(
+            change_audited_id(&f, &mut b, op_a, changed_watermark(), at(40), true, fp(7)),
+            Err(SpaceConfigError::OperationConflict)
+        );
+        assert_eq!(bundle_state(&b), before);
+    }
+
+    #[test]
+    fn audited_composite_account_ledger_other_owner_full_lane_and_retry_ack() {
+        let f = fx();
+        // Sổ tài khoản của tài khoản khác: SnapshotMismatch cấu
+        // trúc trước mọi lookup/record — kể cả UUID đã có trong sổ
+        // đó và actor không phải chủ — nguyên trạng cả năm.
+        let mut b = bundle(&f, true);
+        let operation_id = SpaceConfigOperationId::new();
+        let (mut other_ledger, _) = AccountOperationLedger::create_genesis(
+            f.member,
+            AccountOperationLedgerPolicy {
+                max_tracked_entries: 100,
+            },
+            SpaceConfigOperationId::new().as_uuid(),
+            fp(43),
+            T0,
+        )
+        .unwrap();
+        other_ledger
+            .record(
+                VerifiedOperationRecordAssertion::from_server_verification(
+                    f.member,
+                    operation_id.as_uuid(),
+                    OperationFamily::Sensitive,
+                    OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration),
+                    OperationTarget::Sensitive(SensitiveOperationTarget::Space(f.space)),
+                    Some(SensitiveAction::ChangeSpaceConfiguration { space: f.space }),
+                    fp(7),
+                    OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::Applied),
+                    None,
+                ),
+                at(20),
+            )
+            .unwrap();
+        b.account_ledger = other_ledger;
+        let before = bundle_state(&b);
+        assert_eq!(
+            change_audited_id(
+                &f,
+                &mut b,
+                operation_id,
+                changed_watermark(),
+                at(20),
+                true,
+                fp(7),
+            ),
+            Err(SpaceConfigError::SnapshotMismatch)
+        );
+        assert_eq!(
+            change_audited_not_owner(&f, &mut b, operation_id, changed_watermark(), at(20), fp(7),),
+            Err(SpaceConfigError::SnapshotMismatch)
+        );
+        assert_eq!(bundle_state(&b), before);
+        // Đầy cap-reserve làn thường sổ tài khoản (cap 20 reserve
+        // 1, dừng ở 19 mục): Applied lẫn NoChange tươi đều
+        // fail-closed nguyên trạng, cấm reclassify/purge/evict;
+        // thẩm quyền sai + sổ đầy thì lỗi thẩm quyền thắng.
+        for proposed in [changed_watermark(), base()] {
+            let mut b = bundle(&f, true);
+            let (mut full_ledger, _) = AccountOperationLedger::create_genesis(
+                f.owner,
+                AccountOperationLedgerPolicy {
+                    max_tracked_entries: 20,
+                },
+                SpaceConfigOperationId::new().as_uuid(),
+                fp(43),
+                T0,
+            )
+            .unwrap();
+            for _ in 0..18 {
+                full_ledger
+                    .record(
+                        VerifiedOperationRecordAssertion::from_server_verification(
+                            f.owner,
+                            SpaceConfigOperationId::new().as_uuid(),
+                            OperationFamily::Sensitive,
+                            OperationKind::Sensitive(
+                                SensitiveOperationKind::ChangeSpaceConfiguration,
+                            ),
+                            OperationTarget::Sensitive(SensitiveOperationTarget::Space(f.space)),
+                            Some(SensitiveAction::ChangeSpaceConfiguration { space: f.space }),
+                            fp(9),
+                            OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::Applied),
+                            None,
+                        ),
+                        T0,
+                    )
+                    .unwrap();
+            }
+            assert_eq!(full_ledger.entry_count(), 19);
+            b.account_ledger = full_ledger;
+            let before = bundle_state(&b);
+            assert_eq!(
+                change_audited_not_owner(
+                    &f,
+                    &mut b,
+                    SpaceConfigOperationId::new(),
+                    proposed,
+                    at(20),
+                    fp(7),
+                ),
+                Err(SpaceConfigError::NotAuthorized)
+            );
+            assert_eq!(
+                change_audited_id(
+                    &f,
+                    &mut b,
+                    SpaceConfigOperationId::new(),
+                    proposed,
+                    at(20),
+                    true,
+                    fp(7),
+                ),
+                Err(SpaceConfigError::OperationLedgerFull)
+            );
+            assert_eq!(bundle_state(&b), before);
+        }
+        // Thử lại exact Applied khi cả ba đích đầy + đồng hồ đích
+        // đã tới at(100): vẫn ack hai sequence sổ, zero mutation.
+        let mut b = bundle_with(&f, true, 3, 4);
+        let (account_ledger, _) = AccountOperationLedger::create_genesis(
+            f.owner,
+            AccountOperationLedgerPolicy {
+                max_tracked_entries: 3,
+            },
+            SpaceConfigOperationId::new().as_uuid(),
+            fp(43),
+            T0,
+        )
+        .unwrap();
+        b.account_ledger = account_ledger;
+        let operation_id = SpaceConfigOperationId::new();
+        change_audited_id(
+            &f,
+            &mut b,
+            operation_id,
+            changed_watermark(),
+            at(20),
+            true,
+            fp(7),
+        )
+        .unwrap();
+        b.audit
+            .append(
+                VerifiedSpaceAuditAppendAssertion::from_server_verification(
+                    f.space,
+                    SpaceAuditSource::Lifecycle(LifecycleOperationId::new()),
+                    SpaceAuditKind::Lifecycle(LifecycleEventKind::MemberJoined),
+                    SpaceAuditActor::Account(f.member),
+                    None,
+                    None,
+                    at(100),
+                    None,
+                    None,
+                ),
+                at(100),
+            )
+            .unwrap();
+        b.ledger
+            .record(
+                VerifiedSpaceOperationRecordAssertion::from_server_verification(
+                    f.space,
+                    SpaceAuditOperationId::new().as_uuid(),
+                    SpaceOperationFamily::SpaceAudit,
+                    SpaceOperationKind::SpaceAudit(
+                        crate::space_operation_ledger::SpaceAuditSpaceOperationKind::Purge,
+                    ),
+                    SpaceOperationTarget::Space(f.space),
+                    None,
+                    None,
+                    fp(9),
+                    SpaceOperationRecordedOutcome::SpaceAudit(
+                        crate::space_operation_ledger::SpaceAuditSpaceRecordedOutcome::Applied,
+                    ),
+                    3,
+                ),
+                at(100),
+            )
+            .unwrap();
+        record_account_change(
+            &mut b,
+            &f,
+            SpaceConfigOperationId::new(),
+            SensitiveRecordedOutcome::Applied,
+            fp(9),
+            at(100),
+        );
+        assert_eq!(b.audit.tracked_count(), 3);
+        assert_eq!(b.ledger.tracked_count(), 4);
+        assert_eq!(b.account_ledger.entry_count(), 3);
+        let before = bundle_state(&b);
+        let outcome = change_audited_id(
+            &f,
+            &mut b,
+            operation_id,
+            changed_watermark(),
+            at(30),
+            true,
+            fp(7),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            SpaceConfigAuditedChangeOutcome::AlreadyApplied {
+                audit_sequence: Some(2),
+                space_ledger_sequence: 3,
+                account_ledger_sequence: 2,
+            }
+        );
+        assert_eq!(bundle_state(&b), before);
     }
 
     #[test]
