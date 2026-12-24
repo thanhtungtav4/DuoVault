@@ -130,12 +130,13 @@
 //!   sau commit cũng vậy. Không tuyên bố genesis bảy aggregate
 //!   nguyên tử/persistence; wiring tương lai persist remainder
 //!   trước khi ack client. `record_account_operation` của kho
-//!   vẫn `pub` nhưng đã chặn family `SpaceCreation` vô điều
-//!   kiện trước mutex (`Ledger(InvalidMatrix)`, không
-//!   mutation/đốt `operation_id`, kể cả exact-retry mục genesis
-//!   thật — ack duy nhất là `AlreadyCreated` của facade này),
-//!   nên mã server không còn ghi được mục `SpaceCreation`
-//!   không kèm bundle qua đường ghi sổ trần.
+//!   đã thu `#[cfg(test)] pub(crate)` (không caller production)
+//!   và vẫn chặn family `SpaceCreation` vô điều kiện trước mutex
+//!   (`Ledger(InvalidMatrix)`, không mutation/đốt
+//!   `operation_id`, kể cả exact-retry mục genesis thật — ack
+//!   duy nhất là `AlreadyCreated` của facade này), nên mã server
+//!   không còn ghi được mục `SpaceCreation` không kèm bundle qua
+//!   đường ghi sổ trần.
 //!   `lookup_account_operation` đã thu `#[cfg(test)] pub(crate)`
 //!   read-only (không caller production) kể cả trục
 //!   `SpaceCreation`: tóm tắt `ExactRetry` của mục đó không

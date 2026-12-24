@@ -54,9 +54,12 @@
 //!   [`crate::space_creation_endpoint`] bind `plan_space_creation`
 //!   trong một critical section (seed insert chỉ `cfg(test)`,
 //!   không tuyên bố tạo space thật/persistence; ghi sổ trần
-//!   `record_account_operation` chặn family `SpaceCreation` trước
-//!   mutex nên không ghi được mục genesis không kèm bundle, tra
-//!   cứu `lookup_account_operation` đã thu `#[cfg(test)] pub(crate)`
+//!   `record_account_operation` + đọc fence sổ
+//!   `account_operation_ledger_generation` đã thu
+//!   `#[cfg(test)] pub(crate)` (không caller production; ghi sổ
+//!   trần vẫn chặn family `SpaceCreation` trước mutex nên không
+//!   ghi được mục genesis không kèm bundle), tra cứu
+//!   `lookup_account_operation` cũng `#[cfg(test)] pub(crate)`
 //!   read-only (không caller production) và tóm tắt của nó không
 //!   phải ack tạo space — ack duy nhất là `AlreadyCreated` của
 //!   facade), đường
@@ -222,12 +225,14 @@
 //! hủy/`AlreadyRejected` của từ chối/`AlreadyJoined` của hoàn
 //! tất, tra
 //! cứu và mọi lỗi đều không tăng fence. Giao thức thử lại exact sau
-//! xung đột CAS: đọc lại fence
-//! ([`InMemoryDevStore::account_operation_ledger_generation`] /
+//! xung đột CAS: với sổ, đây nay là giao thức test (đọc lại fence
+//! qua `account_operation_ledger_generation` `#[cfg(test)]` rồi
+//! ghi lại qua `record_account_operation` `#[cfg(test)]`, không
+//! caller production); với lời mời, đọc fence
 //! `invite_slot_generation` nội bộ qua
-//! [`crate::invite_endpoint::InviteEndpoint::generation`]) rồi trình
-//! lại tường minh (endpoint không auto-retry/refresh fence); với sổ,
-//! thử lại exact ở fence mới trả `AlreadyApplied` (trừ family
+//! [`crate::invite_endpoint::InviteEndpoint::generation`] rồi trình
+//! lại tường minh (endpoint không auto-retry/refresh fence). Thử
+//! lại exact của sổ ở fence mới trả `AlreadyApplied` (trừ family
 //! `SpaceCreation`: ghi sổ trần chặn family này trước mutex kể cả
 //! exact-retry mục genesis thật, ack duy nhất là `AlreadyCreated`
 //! của facade genesis space).
@@ -244,16 +249,19 @@
 //! đuôi sổ → ghi sổ → insert fence 0 (chi tiết doc
 //! `create_space_genesis_bound`); `AlreadyCreated`
 //! exact-retry không tăng fence nào, probe không ghi gì.
-//! Ghi sổ trần: cổng family
-//! `SpaceCreation` trước mutex (chặn vô điều kiện
-//! `Ledger(InvalidMatrix)`, thắng `NotFound`/phiên/CAS/fence
-//! tràn/poison, không mutation/đốt `operation_id`; mục genesis
-//! space chỉ genesis bound ghi trực tiếp kèm bundle) → khóa → slot
+//! Ghi sổ trần `record_account_operation` + đọc fence sổ
+//! `account_operation_ledger_generation` chỉ
+//! `#[cfg(test)] pub(crate)` (không caller production): cổng
+//! family `SpaceCreation` của ghi sổ trần trước mutex (chặn vô
+//! điều kiện `Ledger(InvalidMatrix)`, thắng
+//! `NotFound`/phiên/CAS/fence tràn/poison, không mutation/đốt
+//! `operation_id`; mục genesis space chỉ genesis bound ghi trực
+//! tiếp kèm bundle) → khóa → slot
 //! sổ `NotFound` → phiên → fence/CAS/dựng lại/domain. Tra cứu sổ
 //! `lookup_account_operation` chỉ `#[cfg(test)] pub(crate)`
 //! read-only (không caller production) kể cả trục
 //! `SpaceCreation`, nhưng tóm tắt `ExactRetry` của mục đó không
-//! phải ack tạo space. Đọc fence/phát hành: khóa
+//! phải ack tạo space. Đọc fence lời mời/phát hành: khóa
 //! → phiên presenter → ô `NotFound` → CAS → take/đối chiếu binding
 //! aggregate/domain. Tiêu hao/hủy/từ chối bound: khóa →
 //! phiên người nhận/chủ → ô `NotFound` → poison → take/đối
@@ -310,11 +318,12 @@
 //!
 //! Kho không băm fingerprint: tầng gọi trình
 //! [`OperationIntentFingerprint`] đã tính sẵn. Khẳng định ghi sổ
-//! tầng gọi trình ở thao tác ghi sổ trần (tiêu hao theo giá trị kể
-//! cả khi bị cổng family `SpaceCreation` chặn, CAS lệch hay domain
-//! từ chối; thử lại mint khẳng định mới ở tầng gọi), riêng
-//! composite hoàn tất tham gia + genesis space kho tự mint khẳng
-//! định trục hard-code chỉ tại điểm commit sau khi kết cục nguồn
+//! fixture test trình ở thao tác ghi sổ trần `cfg(test)` (tiêu
+//! hao theo giá trị kể cả khi bị cổng family `SpaceCreation`
+//! chặn, CAS lệch hay domain từ chối; thử lại mint khẳng định
+//! mới ở fixture), riêng composite hoàn tất tham gia + genesis
+//! space kho tự mint khẳng định trục hard-code chỉ tại điểm
+//! commit sau khi kết cục nguồn
 //! đã áp dụng trong cùng critical section (genesis space gọi
 //! `ledger.record` trực tiếp trong khóa, không qua ghi sổ trần).
 //!
@@ -379,13 +388,16 @@
 //! `create_space_genesis_bound` và
 //! `probe_space_creation_exact_retry` là `pub(crate)`,
 //! wrapper consume CAS + seed insert slot + tra cứu sổ
-//! `lookup_account_operation` chỉ `#[cfg(test)] pub(crate)`
-//! (lookup không caller production, BLOCK giữ `pub`/`pub(crate)`
-//! trần): crate ngoài không gọi thẳng được, chỉ endpoint
+//! `lookup_account_operation` + ghi sổ trần
+//! `record_account_operation` + đọc fence sổ
+//! `account_operation_ledger_generation` chỉ
+//! `#[cfg(test)] pub(crate)` (ba hàm sổ không caller production,
+//! BLOCK giữ `pub`/`pub(crate)` trần): crate ngoài không gọi
+//! thẳng được, chỉ endpoint
 //! fake sáu thao tác lời mời ([`crate::invite_endpoint`]) +
 //! facade genesis space ([`crate::space_creation_endpoint`])
 //! là bề mặt ngoài. Disclaimer
-//! blindness, gồm **arity-blindness tường minh**: mười một block
+//! blindness, gồm **arity-blindness tường minh**: mười ba block
 //! dưới chỉ đỏ khi đúng tên + arity đã xét tái xuất hiện gọi
 //! được từ ngoài crate (`insert_space_slot` arity 5,
 //! `create_space_genesis_bound` arity 3,
@@ -395,6 +407,8 @@
 //! `cancel_invite_bound` arity 4, `reject_join_bound` arity 6,
 //! `complete_join_bound` arity 12,
 //! `lookup_account_operation` arity 8,
+//! `record_account_operation` arity 4,
+//! `account_operation_ledger_generation` arity 2,
 //! không tính `&self`); chúng không chặn rename/tên khác,
 //! arity khác, vị trí/kiểu tham số khác, free function, trait
 //! method/impl hay wrapper ở nơi khác — chữ ký đổi arity thì
@@ -403,8 +417,10 @@
 //! ngoài cũng không phân biệt vắng mặt/private/`pub(crate)`/
 //! `cfg(test)`: mọi dạng đều không gọi được từ ngoài nên xanh
 //! như nhau, không pin visibility nội bộ (block
-//! `consume_invite`/`lookup_account_operation` xanh như nhau dù
-//! hàm vắng mặt, private, `#[cfg(test)] pub(crate)` hay
+//! `consume_invite`/`lookup_account_operation`/
+//! `record_account_operation`/
+//! `account_operation_ledger_generation` xanh như nhau dù hàm
+//! vắng mặt, private, `#[cfg(test)] pub(crate)` hay
 //! `pub(crate)` trần không `cfg(test)` — tripwire chỉ đỏ khi
 //! tái mở `pub` gọi được từ ngoài crate, không tự pin
 //! `cfg(test)`); mức thu hẹp dựa vào
@@ -503,6 +519,20 @@
 //!     let _ = store.lookup_account_operation(
 //!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
 //!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
+//! fn record(store: &InMemoryDevStore) {
+//!     let _ = store.record_account_operation(todo!(), todo!(), todo!(), todo!());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
+//! fn ledger_generation(store: &InMemoryDevStore) {
+//!     let _ = store.account_operation_ledger_generation(todo!(), todo!());
 //! }
 //! ```
 
@@ -1359,7 +1389,12 @@ impl InMemoryDevStore {
     }
 
     /// Đọc fence hiện tại của slot sổ của tài khoản `scope` (bước đọc
-    /// lại trong giao thức thử lại sau [`StoreError::CasConflict`]).
+    /// lại trong giao thức thử lại test sau
+    /// [`StoreError::CasConflict`]): chỉ `#[cfg(test)] pub(crate)`
+    /// (không caller production; BLOCK giữ `pub`/`pub(crate)` trần
+    /// — wiring thật muốn đọc fence sổ phải quyết lại visibility
+    /// trong phần riêng kèm caller hợp lệ + gỡ/điều chỉnh
+    /// tripwire, không mở lại vì tiện fixture).
     /// Không dựng lại bản ghi; tài khoản khác không đọc được fence này.
     /// Thứ tự: slot sổ không tồn tại là [`StoreError::NotFound`] trước
     /// kiểm phiên, rồi phiên presenter theo `now`, rồi poison.
@@ -1368,7 +1403,8 @@ impl InMemoryDevStore {
     ///
     /// [`StoreError::NotFound`], [`StoreError::ScopeSessionMismatch`],
     /// [`StoreError::Poisoned`].
-    pub fn account_operation_ledger_generation(
+    #[cfg(test)]
+    pub(crate) fn account_operation_ledger_generation(
         &self,
         scope: &AuthenticatedScope,
         now: UnixSeconds,
@@ -1443,9 +1479,13 @@ impl InMemoryDevStore {
 
     /// Ghi một thao tác vào sổ của tài khoản `scope` bằng CAS trên fence
     /// (ủy quyền [`AccountOperationLedger::record`], khử trùng lặp do
-    /// domain quyết). **Family `SpaceCreation` bị chặn vô điều kiện ở
-    /// câu lệnh đầu tiên, trước mutex**: mục genesis space chỉ ghi
-    /// qua `create_space_genesis_bound` (facade
+    /// domain quyết). Chỉ `#[cfg(test)] pub(crate)` (không caller
+    /// production; BLOCK giữ `pub`/`pub(crate)` trần — wiring thật
+    /// muốn ghi sổ trần phải quyết lại visibility trong phần
+    /// riêng kèm caller hợp lệ + gỡ/điều chỉnh tripwire, không mở
+    /// lại vì tiện fixture). **Family `SpaceCreation` bị chặn vô
+    /// điều kiện ở câu lệnh đầu tiên, trước mutex**: mục genesis
+    /// space chỉ ghi qua `create_space_genesis_bound` (facade
     /// [`crate::space_creation_endpoint`]) kèm bundle trong cùng
     /// critical section, không ghi trần qua đường này — kể cả
     /// exact-retry của mục genesis thật (ack duy nhất là
@@ -1474,7 +1514,8 @@ impl InMemoryDevStore {
     /// `SpaceCreation`, trước mọi lỗi khác),
     /// [`StoreError::NotFound`], [`StoreError::ScopeSessionMismatch`],
     /// [`StoreError::CasConflict`], [`StoreError::Poisoned`].
-    pub fn record_account_operation(
+    #[cfg(test)]
+    pub(crate) fn record_account_operation(
         &self,
         scope: &AuthenticatedScope,
         expected_generation: u64,
