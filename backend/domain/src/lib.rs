@@ -1622,16 +1622,44 @@
 //!   plain variant yếu hơn (không bind phiên — sáu ở `device_registry`:
 //!   pending-request, pending-cancellation, primary-approval,
 //!   recovery-key-enrollment, backup-restore-promotion, vault-receipt; ba
-//!   ở `vault_transfer`: pairing, relay-stored, receipt-integrity) còn
-//!   `pub` chỉ vì app test ngoài crate gọi, production app dùng biến thể
-//!   `_with_session` mạnh hơn; 9 biến thể `_with_session` tương ứng;
+//!   ở `vault_transfer`: pairing, relay-stored, receipt-integrity) và 9
+//!   biến thể `_with_session` tương ứng còn `pub` chỉ vì app test ngoài
+//!   crate gọi: production app chưa wiring/gọi cả plain lẫn
+//!   `_with_session`, nên không claim production đang dùng biến thể mạnh
+//!   hơn và plain chưa có caller production hợp lệ;
 //!   `VerifiedReauthentication::from_server_verification_with_binding_and_session`
 //!   kèm `GrantSessionBinding::from_server_session`; và 8 singleton
 //!   (`access_ticket` 2, `account_creation` 2,
 //!   `VerifiedCloudConnectAssertion`,
 //!   `VerifiedMemberKeyProvisionAssertion`,
 //!   `VerifiedOperationRecordAssertion`,
-//!   `VerifiedRelayCleanupAssertion`). Doctest external-crate bắt
+//!   `VerifiedRelayCleanupAssertion`). Riêng seal
+//!   `VerifiedReauthentication::from_server_verification_with_binding`
+//!   (Tier B) không giảm bề mặt forge của `VerifiedReauthentication`:
+//!   bản `from_server_verification_with_binding_and_session(..., None)`
+//!   còn `pub` tương đương hệt bản `with_binding` đã seal (chính bản đó
+//!   ủy quyền với `None`), và `GrantSessionBinding::from_server_session`
+//!   còn `pub` (chỉ chặn nil) nên caller ngoài crate forge được cả
+//!   binding phiên tùy ý; chỉ endpoint bắt buộc bind phiên mới
+//!   fail-closed bản `None` (grant không bind bị từ chối ở đó), còn
+//!   endpoint không bắt buộc bind vẫn nhận bản `None` như `with_binding`
+//!   cũ. Residual `pub` caller-trusted ngoài inventory mint (Low, không
+//!   đổi ở đợt này): `ChangedFields` còn `pub` const singleton (`EMPTY`
+//!   + sáu const trường, `Copy`, `bits`/`contains`) và variant `pub`
+//!   `SpaceConfigAuditKind::ConfigurationChanged { changed_fields }`
+//!   trong `SpaceConfigEffect::RecordAudit` — `from_bits` đã seal nên
+//!   không dựng bitmask tổ hợp tùy ý, nhưng caller ngoài crate vẫn lấy
+//!   singleton và dựng effect/audit-kind mang nó;
+//!   `SpaceCloudDestination::of_connection` còn `pub` cùng các getter
+//!   trả `Copy` (`destination`/`from`/`to`, đọc cặp id qua
+//!   `cloud_connection_id`/`storage_connection_id`) — `from_ids` đã seal
+//!   nhưng đích lấy từ `AccountCloudConnection` bất kỳ caller cầm và sao
+//!   chép/transplant được; `Invite::issue`/`consume`/`cancel` còn `pub`
+//!   với `SpaceJoinContext` trường `pub`
+//!   (`status`/`participant_count`) caller-trusted — caller tự khai
+//!   context invitable/eligibility/actor, domain không tự xác minh với
+//!   CSDL hay danh tính thật, wiring phải đọc context cùng giao dịch và
+//!   xác thực actor trước khi gọi. Doctest external-crate bắt
 //!   visibility (mutation mở `pub` làm `compile_fail` đỏ) nhưng
 //!   blindness: không phân biệt vắng
 //!   mặt/private/`pub(crate)`/`cfg(test)`, không chặn rename/`From`/free
