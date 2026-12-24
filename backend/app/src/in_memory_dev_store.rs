@@ -2798,6 +2798,57 @@ mod tests {
         assert_eq!(fence, 2);
     }
 
+    #[test]
+    fn invite_issue_expired_at_now_keeps_fence_and_current_consumable() {
+        // Chủ có phiên sống, đúng fence, nhưng lời mời mới hết hiệu lực
+        // đúng tại `now` (space_deadline == now > created_at): domain
+        // từ chối InviteNotActive, fence/generation giữ nguyên và lời
+        // mời hiện tại vẫn tiêu hao được.
+        let store = store();
+        let space_id = SpaceId::new();
+        let owner_id = AccountId::new();
+        let fence = issued_invite(&store, space_id, owner_id);
+
+        let rejected = store.issue_invite(
+            &scope(owner_id),
+            space_id,
+            fence,
+            InviteId::new(),
+            at(120),
+            InviteDeadlineMode::FromCreation {
+                space_deadline: at(180),
+            },
+            invitable(),
+            at(180),
+        );
+        assert_eq!(
+            rejected.unwrap_err(),
+            StoreError::Invite(InviteError::InviteNotActive)
+        );
+        assert_eq!(
+            store
+                .invite_slot_generation(&scope(owner_id), space_id, at(180))
+                .unwrap(),
+            fence
+        );
+
+        let recipient = AccountId::new();
+        ensure_presenter(&store, recipient);
+        let (fence, outcome) = store
+            .consume_invite(
+                &scope(recipient),
+                space_id,
+                fence,
+                JoinAttemptId::new(),
+                JoinEligibility::Eligible,
+                invitable(),
+                at(180),
+            )
+            .unwrap();
+        assert_eq!(outcome, ConsumeOutcome::Consumed);
+        assert_eq!(fence, 2);
+    }
+
     // --- Security PoC (dữ liệu giả): khóa hành vi fail-closed ---
 
     #[test]

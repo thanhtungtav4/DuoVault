@@ -794,7 +794,10 @@ impl SpaceInviteSlot {
     /// [`InviteError::NotYetValid`] nếu `created_at` ở tương lai so với
     /// `now`; [`InviteError::DuplicateInviteId`] nếu `id` trùng lời mời
     /// hiện tại; [`InviteError::StaleInvite`] nếu `created_at` cũ hơn lời
-    /// mời hiện tại; cộng các lỗi của [`Invite::issue`].
+    /// mời hiện tại; cộng các lỗi của [`Invite::issue`];
+    /// [`InviteError::InviteNotActive`] nếu lời mời vừa dựng đã hết hiệu
+    /// lực tại `now` (mốc hết hạn của nó không còn ở tương lai so với
+    /// `now`).
     pub fn issue_new(
         &mut self,
         actor: AccountId,
@@ -819,6 +822,9 @@ impl SpaceInviteSlot {
             deadline_mode,
             context,
         )?;
+        if invite.state_at(now) != InviteState::Active {
+            return Err(InviteError::InviteNotActive);
+        }
         Ok(self.install(invite, now))
     }
 
@@ -2163,6 +2169,273 @@ mod tests {
                 at(120)
             ),
             Ok(Some(current_id))
+        );
+    }
+
+    #[test]
+    fn issue_new_rejects_expired_invite_and_keeps_active_current() {
+        // Kill-vector: lời mời mới đã hết hiệu lực tại `now` không được
+        // supersede lời mời hiện tại đang hiệu lực rồi cài một lời mời
+        // chết vào ô (đầu độc ô), dù mốc hết hạn của space đúng `now`
+        // hay đã qua trước `now`.
+        let space_id = SpaceId::new();
+        let owner = AccountId::new();
+        let mut slot = SpaceInviteSlot::new(space_id, owner);
+        slot.issue_new(
+            owner,
+            InviteId::new(),
+            T0,
+            InviteDeadlineMode::FromJoin,
+            draft(),
+            T0,
+        )
+        .unwrap();
+        let current_id = slot.current().map(Invite::id).unwrap();
+
+        for space_deadline in [at(180), at(179)] {
+            assert_eq!(
+                slot.issue_new(
+                    owner,
+                    InviteId::new(),
+                    at(120),
+                    InviteDeadlineMode::FromCreation { space_deadline },
+                    draft(),
+                    at(180)
+                ),
+                Err(InviteError::InviteNotActive)
+            );
+            assert_eq!(slot.current().map(Invite::id), Some(current_id));
+            assert_eq!(
+                slot.current().map(|invite| invite.state_at(at(180))),
+                Some(InviteState::Active)
+            );
+        }
+
+        // Lời mời hiện tại vẫn tiêu hao được sau các lần từ chối.
+        assert_eq!(
+            slot.consume_current(
+                AccountId::new(),
+                JoinAttemptId::new(),
+                JoinEligibility::Eligible,
+                draft(),
+                at(180),
+            ),
+            Ok(ConsumeOutcome::Consumed)
+        );
+    }
+
+    #[test]
+    fn issue_new_empty_slot_rejects_invite_expired_at_now() {
+        // Vô điều kiện mọi ô: ô trống cũng không nhận lời mời đã hết
+        // hiệu lực tại `now`; một giây trước mốc hết hạn vẫn nhận.
+        let mut slot = SpaceInviteSlot::new(SpaceId::new(), AccountId::new());
+        let owner = slot.owner_id();
+        assert_eq!(
+            slot.issue_new(
+                owner,
+                InviteId::new(),
+                T0,
+                InviteDeadlineMode::FromJoin,
+                draft(),
+                at(INVITE_TTL_SECS)
+            ),
+            Err(InviteError::InviteNotActive)
+        );
+        assert!(slot.current().is_none());
+
+        assert_eq!(
+            slot.issue_new(
+                owner,
+                InviteId::new(),
+                T0,
+                InviteDeadlineMode::FromJoin,
+                draft(),
+                at(INVITE_TTL_SECS - 1)
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            slot.current().map(Invite::expires_at),
+            Some(at(INVITE_TTL_SECS))
+        );
+        assert_eq!(
+            slot.current()
+                .map(|invite| invite.state_at(at(INVITE_TTL_SECS - 1))),
+            Some(InviteState::Active)
+        );
+    }
+
+    #[test]
+    fn issue_new_from_creation_deadline_one_second_after_now_is_active() {
+        // Biên còn hiệu lực: mốc hết hạn của space đúng một giây sau
+        // `now` thì lời mời nhận được và hết hạn tại mốc đó.
+        let mut slot = SpaceInviteSlot::new(SpaceId::new(), AccountId::new());
+        let owner = slot.owner_id();
+        assert_eq!(
+            slot.issue_new(
+                owner,
+                InviteId::new(),
+                at(120),
+                InviteDeadlineMode::FromCreation {
+                    space_deadline: at(181)
+                },
+                draft(),
+                at(180)
+            ),
+            Ok(None)
+        );
+        assert_eq!(slot.current().map(Invite::expires_at), Some(at(181)));
+        assert_eq!(
+            slot.current().map(|invite| invite.state_at(at(180))),
+            Some(InviteState::Active)
+        );
+    }
+
+    #[test]
+    fn issue_new_rejects_expired_invite_and_keeps_consumed_current() {
+        // Lời mời hiện tại đã tiêu hao cũng giữ nguyên khi lời mời mới
+        // đã hết hiệu lực tại `now` bị từ chối.
+        let space_id = SpaceId::new();
+        let owner = AccountId::new();
+        let mut slot = SpaceInviteSlot::new(space_id, owner);
+        slot.issue_new(
+            owner,
+            InviteId::new(),
+            T0,
+            InviteDeadlineMode::FromJoin,
+            draft(),
+            T0,
+        )
+        .unwrap();
+        let current_id = slot.current().map(Invite::id).unwrap();
+        slot.consume_current(
+            AccountId::new(),
+            JoinAttemptId::new(),
+            JoinEligibility::Eligible,
+            draft(),
+            at(60),
+        )
+        .unwrap();
+        let consumed_state = slot
+            .current()
+            .map(|invite| invite.state_at(at(60)))
+            .unwrap();
+        assert!(matches!(consumed_state, InviteState::Consumed { .. }));
+
+        assert_eq!(
+            slot.issue_new(
+                owner,
+                InviteId::new(),
+                at(120),
+                InviteDeadlineMode::FromCreation {
+                    space_deadline: at(180)
+                },
+                draft(),
+                at(180)
+            ),
+            Err(InviteError::InviteNotActive)
+        );
+        assert_eq!(slot.current().map(Invite::id), Some(current_id));
+        assert_eq!(
+            slot.current().map(|invite| invite.state_at(at(180))),
+            Some(consumed_state)
+        );
+    }
+
+    #[test]
+    fn issue_new_expired_invite_error_precedence() {
+        // InviteNotActive đứng cuối: mọi lỗi trước nó vẫn thắng khi lời
+        // mời đồng thời đã hết hiệu lực tại `now`.
+        let space_id = SpaceId::new();
+        let owner = AccountId::new();
+        let mut slot = SpaceInviteSlot::new(space_id, owner);
+        let current_id = InviteId::new();
+        slot.issue_new(
+            owner,
+            current_id,
+            at(60),
+            InviteDeadlineMode::FromJoin,
+            draft(),
+            at(60),
+        )
+        .unwrap();
+        let full = SpaceJoinContext {
+            status: SpaceStatus::Active,
+            participant_count: 2,
+        };
+        // Tham số lời mời chết dùng chung: tạo at(120), hết hạn at(180),
+        // xét tại at(180).
+        let dead = InviteDeadlineMode::FromCreation {
+            space_deadline: at(180),
+        };
+
+        assert_eq!(
+            slot.issue_new(
+                AccountId::new(),
+                InviteId::new(),
+                at(120),
+                dead,
+                draft(),
+                at(180)
+            ),
+            Err(InviteError::NotOwner)
+        );
+        assert_eq!(
+            slot.issue_new(owner, current_id, at(120), dead, draft(), at(180)),
+            Err(InviteError::DuplicateInviteId)
+        );
+        // Cũ hơn lời mời hiện tại và đã hết hiệu lực tại `now`.
+        assert_eq!(
+            slot.issue_new(
+                owner,
+                InviteId::new(),
+                T0,
+                InviteDeadlineMode::FromCreation {
+                    space_deadline: at(30)
+                },
+                draft(),
+                at(180)
+            ),
+            Err(InviteError::StaleInvite)
+        );
+        assert_eq!(
+            slot.issue_new(owner, InviteId::new(), at(120), dead, full, at(180)),
+            Err(InviteError::SpaceNotInvitable)
+        );
+        // space_deadline <= created_at <= now: SpaceAlreadyExpired thắng.
+        assert_eq!(
+            slot.issue_new(
+                owner,
+                InviteId::new(),
+                at(120),
+                InviteDeadlineMode::FromCreation {
+                    space_deadline: at(120)
+                },
+                draft(),
+                at(180)
+            ),
+            Err(InviteError::SpaceAlreadyExpired)
+        );
+        // Cộng 72 giờ tràn miền thời gian thắng cả mốc space đã qua.
+        let extreme = UnixSeconds::new(i64::MAX - 60);
+        assert_eq!(
+            slot.issue_new(
+                owner,
+                InviteId::new(),
+                extreme,
+                InviteDeadlineMode::FromCreation {
+                    space_deadline: extreme
+                },
+                draft(),
+                extreme
+            ),
+            Err(InviteError::TimestampOutOfRange)
+        );
+
+        assert_eq!(slot.current().map(Invite::id), Some(current_id));
+        assert_eq!(
+            slot.current().map(|invite| invite.state_at(at(180))),
+            Some(InviteState::Active)
         );
     }
 
