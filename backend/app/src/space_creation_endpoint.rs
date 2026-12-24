@@ -55,6 +55,9 @@
 //!   đầy/phiên/conflict/tồn tại đều generic). Không pass-through
 //!   lỗi kho/domain, `Debug`/`Display` che, không `source()`.
 //!
+//! Tripwire dưới chỉ đỏ khi đúng dạng đã xét tái xuất hiện
+//! (mù arity/đổi tên, không chứng minh mọi đường forge đóng).
+//!
 //! ```compile_fail
 //! use duovault_app::space_creation_endpoint::ServerResolvedSpaceCreationAssertion;
 //! fn needs_clone<T: Clone>() {}
@@ -268,9 +271,11 @@ impl std::error::Error for SpaceCreationEndpointError {}
 /// Kết cục tạo space qua facade: `Created` ghi thật lần này
 /// (fence slot 0 + ba aggregate remainder caller phải persist +
 /// fingerprint), `AlreadyCreated` exact-retry đã commit (fence
-/// hiện tại, không remainder/fingerprint/effects). Trường
-/// private, getter tham chiếu, không `Clone`/`Serialize`,
-/// `Debug` che.
+/// hiện tại, không remainder/fingerprint/effects). Variant
+/// field công khai để caller match lấy remainder persist (caller
+/// dựng được outcome giả nếu có aggregate — outcome không phải
+/// bằng chứng, chỉ là kết cục trả về), getter theo giá trị,
+/// không `Clone`/`Serialize`, `Debug` che.
 #[must_use]
 pub enum SpaceCreationOutcome {
     /// Vừa tạo space lần này.
@@ -631,8 +636,19 @@ mod tests {
                 assert_eq!(space_operation_ledger.generation(), 3);
                 assert_eq!(space_operation_ledger.last_sequence(), 2);
                 assert_eq!(fingerprint.operation_id(), first.operation_id);
+                assert_eq!(fingerprint.space_id(), first.space_id);
                 assert_eq!(fingerprint.owner(), f.owner);
                 assert_eq!(fingerprint.device_id(), f.device);
+                assert_eq!(fingerprint.config(), fake_space_config_for_test());
+                assert_eq!(fingerprint.delete_mode(), DeleteMode::Recovery24h);
+                assert_eq!(fingerprint.audit_max_tracked_entries(), 100);
+                assert_eq!(
+                    fingerprint.storage_operation_id(),
+                    first.storage_operation_id
+                );
+                assert_eq!(fingerprint.config_operation_id(), first.config_operation_id);
+                assert_eq!(audit_log.space_id(), first.space_id);
+                assert_eq!(space_operation_ledger.space_id(), first.space_id);
             }
             SpaceCreationOutcome::AlreadyCreated { .. } => panic!("expected Created"),
         }
@@ -805,12 +821,29 @@ mod tests {
             ep.create_space(&scope(&f), assertion(&f, &second, 2), at(10))
                 .unwrap_err(),
         );
+        // Operation chưa cháy: lookup sổ vẫn Unseen.
+        use duovault_domain::operation_ledger::{
+            OperationFamily, OperationKind, OperationLookupOutcome, OperationTarget,
+            SpaceCreationOperationKind,
+        };
+        let (_, lookup) = store
+            .lookup_account_operation(
+                &scope(&f),
+                second.operation_id.as_uuid(),
+                OperationFamily::SpaceCreation,
+                OperationKind::SpaceCreation(SpaceCreationOperationKind::Create),
+                OperationTarget::Space(second.space_id),
+                second.ledger_fingerprint,
+                None,
+                at(20),
+            )
+            .unwrap();
+        assert_eq!(lookup, OperationLookupOutcome::Unseen);
     }
 
     #[test]
     fn ledger_full_generic() {
-        // Policy sổ nhỏ: genesis 1 mục, làn thường reserve 5% của
-        // cap 2 -> limit 2? cap=1: reserve 0, entry_count 1 >= 1.
+        // Cap 1: genesis đã 1 mục, reserve 0, làn thường đầy ngay.
         let store = store();
         let f = fx();
         ensure_presenter_with_policy(&store, &f, 1);
@@ -875,5 +908,83 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn exact_retry_poisoned_slot_generic_ledger_survives() {
+        let store = store();
+        let f = fx();
+        ensure_presenter(&store, &f);
+        let ep = endpoint(&store);
+        let first = intent();
+        let _ = ep
+            .create_space(&scope(&f), assertion(&f, &first, 2), at(0))
+            .unwrap();
+        // Poison slot space qua tamper binding: exact-retry generic
+        // nhưng sổ tài khoản không brick theo.
+        store.tamper_invite_slot_binding_for_test(first.space_id);
+        assert_generic(
+            ep.create_space(&scope(&f), assertion(&f, &first, 2), at(10))
+                .unwrap_err(),
+        );
+        // Sổ còn sống: tạo space thứ hai ở limit 2 thành công
+        // (slot poison vẫn tính owned nên đúng trần).
+        let second = intent();
+        let outcome = ep
+            .create_space(&scope(&f), assertion(&f, &second, 2), at(20))
+            .unwrap();
+        assert!(!outcome.is_already_created());
+    }
+
+    #[test]
+    fn stale_scope_at_owned_limit_generic_not_limit_code() {
+        let store = store();
+        let f = fx();
+        ensure_presenter(&store, &f);
+        let ep = endpoint(&store);
+        let first = intent();
+        let _ = ep
+            .create_space(&scope(&f), assertion(&f, &first, 1), at(0))
+            .unwrap();
+        // Đã chạm hạn mức nhưng scope stale: generic, không lộ mã
+        // hạn mức (chứng minh cổng tươi trước kho).
+        let second = intent();
+        assert_generic(
+            ep.create_space(&scope_at(&f, -10_000), assertion(&f, &second, 1), at(0))
+                .unwrap_err(),
+        );
+    }
+
+    #[test]
+    fn exact_retry_returns_current_fence_after_mutation() {
+        let store = store();
+        let f = fx();
+        ensure_presenter(&store, &f);
+        let ep = endpoint(&store);
+        let intent = intent();
+        let _ = ep
+            .create_space(&scope(&f), assertion(&f, &intent, 1), at(0))
+            .unwrap();
+        // Phát hành lời mời tăng fence slot lên 1.
+        let limiter = InviteIssueRateLimiter::new(InviteIssueRateLimiterLimits::new(4096).unwrap());
+        let invite_ep = InviteEndpoint::new(&store, &limiter, 300);
+        let bundle = ServerResolvedInviteSpace::from_server_resolved_space(
+            intent.space_id,
+            f.owner,
+            SpaceJoinContext {
+                status: SpaceStatus::DraftOrInvited,
+                participant_count: 1,
+            },
+            InviteDeadlineMode::FromJoin,
+        );
+        let issued = invite_ep
+            .issue_invite(&scope(&f), bundle, 0, at(10))
+            .unwrap();
+        assert_eq!(issued.generation(), 1);
+        let retry = ep
+            .create_space(&scope(&f), assertion(&f, &intent, 1), at(20))
+            .unwrap();
+        assert!(retry.is_already_created());
+        assert_eq!(retry.fence(), 1);
     }
 }

@@ -21,9 +21,9 @@
 //!   registry (máy `Revoked` ở sổ thiết bị không tự chặn kho dev).
 //!   `session_id` được đối chiếu với sổ phiên fake **ở sáu thao tác
 //!   sổ thiết bị, chín thao tác đơn pub + một composite chuyển két**
-//!   ([`crate::vault_transfer_endpoint`]) **và mười thao tác kho dev**
-//!   (generation/tra cứu/ghi sổ, tạo ô/đọc fence/phát hành/tiêu hao/
-//!   hủy/từ chối/hoàn tất tham gia composite lần thử lời mời;
+//!   ([`crate::vault_transfer_endpoint`]) **và mười một thao tác kho dev**
+//!   (generation/tra cứu/ghi sổ, genesis space/đọc fence/phát hành/
+//!   tiêu hao/hủy/từ chối/hoàn tất tham gia composite lần thử lời mời;
 //!   genesis kho dev là bootstrap
 //!   miễn kiểm, seed sổ phiên
 //!   rỗng) theo bộ ba tài khoản/`session_id`/thiết bị, cửa sổ hiệu

@@ -220,9 +220,13 @@
 //! lại tường minh (endpoint không auto-retry/refresh fence); với sổ,
 //! thử lại exact ở fence mới trả `AlreadyApplied`.
 //!
-//! Thứ tự kiểm cố định chống oracle/poison-DoS: tạo ô lời mời kiểm
-//! `ScopeMismatch` trước mutex, rồi khóa → phiên chủ → tồn tại → trần
-//! chủ → trần toàn cục. Thao tác sổ: khóa → slot sổ `NotFound` →
+//! Thứ tự kiểm cố định chống oracle/poison-DoS: seed ô lời mời
+//! `cfg(test)` kiểm `ScopeMismatch` trước mutex, rồi khóa → phiên
+//! chủ → tồn tại → trần chủ → trần toàn cục. Genesis space: khóa
+//! → phiên presenter → lookup khử trùng lặp → đếm owned → plan →
+//! tồn tại/trần → pre-validate đuôi sổ → ghi sổ → insert fence 0
+//! (chi tiết doc `create_space_genesis_bound`); `AlreadyCreated`
+//! exact-retry không tăng fence nào. Thao tác sổ: khóa → slot sổ `NotFound` →
 //! phiên → fence/CAS/dựng lại/domain. Đọc fence/phát hành: khóa
 //! → phiên presenter → ô `NotFound` → CAS → take/đối chiếu binding
 //! aggregate/domain. Tiêu hao/hủy/từ chối bound: khóa →
@@ -278,12 +282,13 @@
 //! restore không poison/partial, exact-retry ở fence `MAX` vẫn
 //! ack `AlreadyJoined`.
 //!
-//! Kho không tự mint khẳng định ghi sổ và không băm fingerprint: tầng
-//! gọi trình [`VerifiedOperationRecordAssertion`] và
-//! [`OperationIntentFingerprint`] đã tính sẵn, kho chỉ ủy quyền khử
-//! trùng lặp/xung đột cho domain. Khẳng định bị tiêu hao theo giá trị
-//! kể cả khi CAS lệch hay domain từ chối; thử lại phải mint khẳng định
-//! mới ở tầng gọi.
+//! Kho không băm fingerprint: tầng gọi trình
+//! [`OperationIntentFingerprint`] đã tính sẵn. Khẳng định ghi sổ
+//! tầng gọi trình ở thao tác ghi sổ trần (tiêu hao theo giá trị kể
+//! cả khi CAS lệch hay domain từ chối; thử lại mint khẳng định mới
+//! ở tầng gọi), riêng composite hoàn tất tham gia + genesis space
+//! kho tự mint khẳng định trục hard-code chỉ tại điểm commit sau
+//! khi kết cục nguồn đã áp dụng trong cùng critical section.
 //!
 //! # Poison fail-closed
 //!
@@ -1557,11 +1562,29 @@ impl InMemoryDevStore {
                         .spaces
                         .get_mut(&input.space_id)
                         .expect("space slot present");
-                    let bundle = take_space_bundle(slot, input.space_id)
-                        .map_err(|_| SpaceCreationGenesisError::Generic)?;
-                    let fence = slot.fence;
-                    restore_space_bundle(slot, bundle);
-                    fence
+                    match take_space_bundle(slot, input.space_id) {
+                        Ok(bundle) => {
+                            let fence = slot.fence;
+                            restore_space_bundle(slot, bundle);
+                            Some(fence)
+                        }
+                        // Slot space poison/bất biến lệch: generic,
+                        // giữ poison của slot space, nhưng sổ phải
+                        // restore để không brick tài khoản theo.
+                        Err(_) => None,
+                    }
+                };
+                let Some(fence) = fence else {
+                    restore_ledger(
+                        inner
+                            .ledgers
+                            .get_mut(&owner_id)
+                            .expect("ledger slot present"),
+                        &ledger,
+                        false,
+                    )
+                    .map_err(|_| SpaceCreationGenesisError::Generic)?;
+                    return Err(SpaceCreationGenesisError::Generic);
                 };
                 restore_ledger(
                     inner
@@ -1703,7 +1726,8 @@ impl InMemoryDevStore {
             .expect("ledger slot present")
             .fence;
         let cap = ledger.policy().max_tracked_entries;
-        let reserve = cap / 100 * 5 + cap % 100 * 5 / 100;
+        let percent = duovault_domain::cto_policy::LEDGER_EMERGENCY_LANE_TARGET_PERCENT as u64;
+        let reserve = cap / 100 * percent + cap % 100 * percent / 100;
         let tail_ok = ledger_fence.checked_add(1).is_some()
             && ledger.generation().checked_add(1).is_some()
             && ledger.last_sequence().checked_add(1).is_some()
@@ -2434,7 +2458,9 @@ impl InMemoryDevStore {
                     return None;
                 }
                 let cap = ledger.policy().max_tracked_entries;
-                let reserve = cap / 100 * 5 + cap % 100 * 5 / 100;
+                let percent =
+                    duovault_domain::cto_policy::LEDGER_EMERGENCY_LANE_TARGET_PERCENT as u64;
+                let reserve = cap / 100 * percent + cap % 100 * percent / 100;
                 if ledger.entry_count() >= cap - reserve {
                     return None;
                 }
