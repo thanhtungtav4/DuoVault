@@ -294,10 +294,12 @@
 //! aggregate + snapshot tự khai + binding tự khai vẫn
 //! promote được (least-privilege/API discipline, không phải
 //! ranh giới chống code độc; visibility
-//! `rehydrate`/`from_storage`: 43/49 hàm domain/app đã thu
-//! `pub(crate)` kèm tripwire `compile_fail` từng hàm +
-//! disclaimer blindness ở doc module tương ứng, chỉ còn
-//! đúng 6 hàm pub —
+//! `rehydrate`/`from_storage`: mẫu số inventory 49 chỉ
+//! đếm hàm mang tên `rehydrate`/`from_storage` (gồm biến
+//! thể `rehydrate_with_legacy_provenance`) ở domain/app:
+//! 43/49 đã thu `pub(crate)` kèm tripwire `compile_fail`
+//! từng hàm + disclaimer blindness ở doc module tương
+//! ứng, còn 6 hàm pub trong mẫu số —
 //! `AccountDeviceRegistryRecord::from_storage`,
 //! `AccountDeviceRegistry::rehydrate`,
 //! `AccountDeviceRegistry::rehydrate_with_legacy_provenance`
@@ -305,15 +307,30 @@
 //! `AccountOperationLedger::rehydrate` (caller
 //! `in_memory_dev_store` app), `VaultTransfer::rehydrate`
 //! (caller endpoint app) và
-//! `VaultTransferRecord::from_storage` (giữ pub vì fixture
-//! app dựng record, cặp cùng mức với `rehydrate` của nó);
-//! assertion constructor vẫn pub, kiểu token vẫn pub
+//! `VaultTransferRecord::from_storage` (ngoại lệ
+//! grandfather dưới đây). Ngoài mẫu số 49 còn +1 wrapper
+//! pub `SpaceInviteSlot::from_record` — residual pub thứ
+//! 7: nó gọi `Invite::rehydrate` đã thu `pub(crate)` bên
+//! trong, nhận `Option<InviteRecord>` field pub, caller
+//! prod `take_invite_slot` trong `in_memory_dev_store`
+//! app (crate ngoài domain cần dựng lại slot từ record
+//! đã lưu, không thu `pub(crate)` được mà không phá
+//! caller đó); code ngoài crate vẫn dựng được slot/lời
+//! mời qua wrapper này qua validation + binding
+//! space/chủ, nên không claim đóng mọi đường forge.
+//! Assertion constructor vẫn pub, kiểu token vẫn pub
 //! nameable chỉ không construct/obtain ngoài domain.
 //! Re-widen protocol: chỉ mở lại `pub` khi adapter wiring
 //! thật có caller hợp lệ ngoài crate, ghi rõ caller/lý do
 //! ở residual doc, gỡ/điều chỉnh tripwire tương ứng trong
 //! cùng thay đổi, giữ cặp record/aggregate cùng mức và
-//! review lại; không mở vì tiện test/fixture;
+//! review lại; không mở vì tiện test/fixture. Ngoại lệ
+//! grandfather tường minh duy nhất:
+//! `VaultTransferRecord::from_storage` giữ pub vì fixture
+//! app dựng record — Tech Lead đã quyết giữ cặp cùng mức
+//! với `VaultTransfer::rehydrate`, không thu hẹp trong
+//! đợt này; đây không phải tiền lệ để mở pub vì tiện
+//! test/fixture cho hàm khác;
 //! `complete_promotion` private chỉ composite gọi, actor
 //! `None` của singles effectuate/complete chỉ còn ở
 //! private/`pub(crate)` nội bộ domain, composite enforce
@@ -3912,9 +3929,11 @@ impl VaultTransfer {
     /// private/`pub(crate)` nội bộ domain, composite enforce
     /// actor máy đích);
     /// `VaultTransfer::rehydrate`/
-    /// `VaultTransferRecord::from_storage` vẫn `pub` (fixture/
-    /// caller app, 2 trong đúng 6 hàm `rehydrate`/
-    /// `from_storage` còn pub — xem residual doc module) và
+    /// `VaultTransferRecord::from_storage` vẫn `pub` (caller
+    /// app/fixture grandfather, 2 trong 6 hàm pub theo tên
+    /// thuộc mẫu số inventory 49; ngoài mẫu số còn +1
+    /// wrapper pub `SpaceInviteSlot::from_record`, residual
+    /// thứ 7 — xem residual doc module) và
     /// constructor khẳng định `from_server_verification` vẫn
     /// `pub`. Fake/
     /// in-memory ở tầng app; composite G1 thật (transaction

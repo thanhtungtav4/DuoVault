@@ -47,9 +47,25 @@
 //! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
 //!
 //! `Invite::rehydrate` (arity 1)
-//! đã thu xuống `pub(crate)` (cặp record/aggregate
-//! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
-//! không có. Mỗi block `compile_fail` dưới đây gọi đúng
+//! đã thu xuống `pub(crate)`: không còn caller trực tiếp
+//! hợp lệ ngoài crate gọi đúng tên này. **Nhưng** đường
+//! dựng lại lời mời từ ngoài crate chưa đóng hẳn:
+//! [`SpaceInviteSlot::from_record`] vẫn `pub` — residual
+//! pub thứ 7 ngoài mẫu số inventory 49 hàm mang tên
+//! `rehydrate`/`from_storage` (43 đã thu `pub(crate)`,
+//! 6 còn `pub` trong mẫu số; wrapper này là +1 ngoài mẫu
+//! số). `from_record` gọi `Invite::rehydrate` đã thu hẹp
+//! bên trong và nhận `Option<InviteRecord>` với field
+//! `pub`, nên code ngoài crate vẫn dựng được slot/lời mời
+//! qua wrapper này (qua validation bất biến + binding
+//! space/chủ của ô), dù gọi thẳng `Invite::rehydrate` thì
+//! không. Caller prod thật: `take_invite_slot` trong
+//! `in_memory_dev_store` của crate app — app nằm ngoài
+//! crate domain và cần dựng lại slot từ record đã lưu,
+//! nên không thu `from_record` xuống `pub(crate)` được mà
+//! không phá caller đó; giữ `pub` là residual tường minh,
+//! không phải claim đã đóng mọi đường forge lời mời.
+//! Mỗi block `compile_fail` dưới đây gọi đúng
 //! tên + arity đó từ crate ngoài bằng `todo!()`; nó chỉ đỏ
 //! (doctest fail) khi đúng tên/arity/receiver đó tái xuất
 //! hiện gọi được từ ngoài crate. Disclaimer trung thực:
@@ -696,6 +712,14 @@ impl SpaceInviteSlot {
 
     /// Dựng lại ô từ bản ghi lưu trữ, kiểm bất biến của lời mời hiện tại
     /// (nếu có) và ràng buộc space/chủ của ô.
+    ///
+    /// Residual `pub` thứ 7 ngoài mẫu số inventory 49 hàm mang tên
+    /// `rehydrate`/`from_storage`: hàm này gọi `Invite::rehydrate`
+    /// (`pub(crate)`) bên trong và nhận [`InviteRecord`] field `pub`.
+    /// Caller prod ngoài crate: `take_invite_slot` trong
+    /// `in_memory_dev_store` của crate app, cần dựng lại slot từ
+    /// record đã lưu nên không thu xuống `pub(crate)` được mà không
+    /// phá caller đó. Xem residual doc ở đầu module.
     ///
     /// # Errors
     ///

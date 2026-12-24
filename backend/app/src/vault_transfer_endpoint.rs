@@ -401,8 +401,12 @@
 //!   có aggregate + snapshot tự khai + binding tự khai vẫn
 //!   promote được qua đường đó (least-privilege/API
 //!   discipline, không phải ranh giới chống code độc;
-//!   `rehydrate`/`from_storage` chỉ còn đúng 6 hàm pub
-//!   (danh sách/lý do/re-widen protocol ở residual doc lib
+//!   `rehydrate`/`from_storage` còn 6 hàm pub theo tên
+//!   trong mẫu số inventory 49, cộng +1 wrapper pub
+//!   `SpaceInviteSlot::from_record` ngoài mẫu số (residual
+//!   thứ 7, caller `take_invite_slot` trong
+//!   `in_memory_dev_store` app; danh sách/lý do/re-widen
+//!   protocol ở residual doc lib
 //!   domain/app), assertion constructor vẫn pub;
 //!   `complete_promotion` private chỉ composite gọi,
 //!   actor `None` của singles effectuate/complete chỉ còn ở

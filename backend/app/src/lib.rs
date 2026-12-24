@@ -51,11 +51,13 @@
 //! domain không escape/qua request (đường token duy nhất
 //! trong crate; residual composite domain pub snapshot/
 //! binding tự khai least-privilege; visibility
-//! `rehydrate`/`from_storage`: 43/49 hàm domain/app (gồm
-//! `AtomicGrantLedger::rehydrate` của app) đã thu
-//! `pub(crate)` kèm tripwire `compile_fail` từng hàm +
-//! disclaimer blindness ở doc module tương ứng, chỉ còn
-//! đúng 6 hàm pub —
+//! `rehydrate`/`from_storage`: mẫu số inventory 49 chỉ
+//! đếm hàm mang tên `rehydrate`/`from_storage` (gồm biến
+//! thể `rehydrate_with_legacy_provenance`) ở domain/app
+//! (gồm `AtomicGrantLedger::rehydrate` của app): 43/49
+//! đã thu `pub(crate)` kèm tripwire `compile_fail` từng
+//! hàm + disclaimer blindness ở doc module tương ứng,
+//! còn 6 hàm pub trong mẫu số —
 //! `AccountDeviceRegistryRecord::from_storage`,
 //! `AccountDeviceRegistry::rehydrate`,
 //! `AccountDeviceRegistry::rehydrate_with_legacy_provenance`
@@ -63,14 +65,29 @@
 //! `AccountOperationLedger::rehydrate` (caller
 //! `in_memory_dev_store` app), `VaultTransfer::rehydrate`
 //! (caller endpoint app) và
-//! `VaultTransferRecord::from_storage` (giữ pub vì fixture
-//! app dựng record, cặp cùng mức với `rehydrate` của nó);
-//! assertion pub, token nameable. Re-widen protocol: chỉ
+//! `VaultTransferRecord::from_storage` (ngoại lệ
+//! grandfather dưới đây). Ngoài mẫu số 49 còn +1 wrapper
+//! pub `SpaceInviteSlot::from_record` — residual pub thứ
+//! 7: nó gọi `Invite::rehydrate` đã thu `pub(crate)` bên
+//! trong, nhận `Option<InviteRecord>` field pub, caller
+//! prod `take_invite_slot` trong `in_memory_dev_store`
+//! app (crate ngoài domain cần dựng lại slot từ record
+//! đã lưu, không thu `pub(crate)` được mà không phá
+//! caller đó); code ngoài crate vẫn dựng được slot/lời
+//! mời qua wrapper này qua validation + binding
+//! space/chủ, nên không claim đóng mọi đường forge.
+//! Assertion pub, token nameable. Re-widen protocol: chỉ
 //! mở lại `pub` khi adapter wiring thật có caller hợp lệ
 //! ngoài crate, ghi rõ caller/lý do ở residual doc,
 //! gỡ/điều chỉnh tripwire tương ứng trong cùng thay đổi,
 //! giữ cặp record/aggregate cùng mức và review lại; không
-//! mở vì tiện test/fixture. Actor `None` của singles
+//! mở vì tiện test/fixture. Ngoại lệ grandfather tường
+//! minh duy nhất: `VaultTransferRecord::from_storage`
+//! giữ pub vì fixture app dựng record — Tech Lead đã
+//! quyết giữ cặp cùng mức với `VaultTransfer::rehydrate`,
+//! không thu hẹp trong đợt này; đây không phải tiền lệ
+//! để mở pub vì tiện test/fixture cho hàm khác. Actor
+//! `None` của singles
 //! effectuate/complete chỉ còn ở private/`pub(crate)` nội
 //! bộ domain, composite enforce máy đích, docs-sync
 //! README/plan cho thu hẹp này để phần sau (mốc trước

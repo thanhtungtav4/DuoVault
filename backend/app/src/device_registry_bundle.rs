@@ -495,8 +495,12 @@
 //!   `None` của singles effectuate/complete chỉ còn ở
 //!   private/`pub(crate)` nội bộ domain, composite enforce
 //!   actor máy đích;
-//!   `rehydrate`/`from_storage` chỉ còn đúng 6 hàm pub,
-//!   assertion constructor pub — danh sách/lý do/re-widen
+//!   `rehydrate`/`from_storage` còn 6 hàm pub theo tên
+//!   trong mẫu số inventory 49, cộng +1 wrapper pub
+//!   `SpaceInviteSlot::from_record` ngoài mẫu số (residual
+//!   thứ 7, caller `take_invite_slot` trong
+//!   `in_memory_dev_store` app), assertion constructor
+//!   pub — danh sách/lý do/re-widen
 //!   protocol ở residual doc lib domain/app),
 //!   fake/in-memory composite G1 thật chưa có, docs-sync
 //!   README/plan cho thu hẹp này để phần sau (mốc trước
