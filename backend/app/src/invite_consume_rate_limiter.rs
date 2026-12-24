@@ -89,8 +89,9 @@
 //!   riêng ([`InviteConsumeDeviceKey`],
 //!   [`InviteConsumeIpKey`]) không hoán đổi chéo được ở mức
 //!   kiểu, trường private, `Debug` che, constructor
-//!   server-named. Không lưu định danh/IP thô. Constructor
-//!   chỉ là kỷ luật call-site; digest phải
+//!   server-named `pub(crate)` sealed ngoài crate. Không lưu
+//!   định danh/IP thô. Trong crate constructor vẫn chỉ là kỷ
+//!   luật call-site; digest phải
 //!   **domain-separate** khỏi digest OTP/genesis/login ở cả
 //!   hai trục và lẫn nhau (chống tương quan chéo, lách
 //!   trần); thuật toán/khóa/xoay khóa chưa chốt G1/G2. Cấm
@@ -100,10 +101,12 @@
 //!   digest toàn 0 bị chối generic ở admission. IP thật chỉ
 //!   sau proxy tin cậy + gộp biểu diễn tương đương là kỷ
 //!   luật call-site residual. Admission `pub` như limiter
-//!   login (resolver tương lai ngoài module này gọi; ai gọi
-//!   được constructor khóa với digest tự chế thì tự chọn
-//!   khóa của mình — kỷ luật call-site, không phải bằng
-//!   chứng mật mã).
+//!   login, nhưng khóa mint `pub(crate)` sealed ngoài crate
+//!   nên ngoài crate không tự nuôi admission được; resolver
+//!   tương lai phải suy digest HMAC + mint + gọi admission
+//!   trong lib crate này (mã trong crate gọi constructor với
+//!   digest tự chế thì tự chọn khóa của mình — kỷ luật
+//!   call-site, không phải bằng chứng mật mã).
 //! - Bounded mirror limiter login/genesis: trần số khóa mỗi
 //!   trục cấu hình tường minh qua
 //!   [`InviteConsumeRateLimiterLimits`] (chối 0, không
@@ -167,8 +170,8 @@
 //!
 //! Tripwire `compile_fail` dưới đây chỉ gác đúng các hình
 //! dạng đã xét với crate ngoài (hoán đổi hai khóa ở đúng
-//! arity admission hiện tại, IP thô vào constructor khóa
-//! IP, `Default` cho limiter/limits). Disclaimer blindness,
+//! arity admission hiện tại, mint từng khóa bằng digest hợp
+//! lệ `[0u8; 32]`, `Default` cho limiter/limits). Disclaimer blindness,
 //! gồm **arity-blindness tường minh**: mỗi block chỉ đỏ khi
 //! đúng tên + arity + receiver + hình dạng đó tái xuất hiện
 //! gọi được từ ngoài crate; chúng không chặn rename/tên
@@ -183,6 +186,25 @@
 //! minh resolver tương lai gọi admission đúng một lần/trước
 //! lookup, suy digest domain-separate đúng, hay HTTP tương
 //! lai an toàn.
+//!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với digest hợp lệ
+//! `[0u8; 32]` từ crate ngoài, để chỉ privacy chặn — không
+//! gộp mint với clone. Disclaimer blindness: block xanh chỉ
+//! chứng minh ngoài crate không mint **trực tiếp** được hôm
+//! nay; không chứng minh kỷ luật call-site trong crate,
+//! facade tương lai không mint hộ từ ID/digest trần, không
+//! remint qua getter, và không chặn bypass qua
+//! endpoint/store/bundle-field `pub` hay constructor mint
+//! domain `pub`. Block digest dùng `[0u8; 32]` hợp lệ nên
+//! không còn chứng minh từ chối chuỗi trần `&str` như doctest
+//! cũ — blindness tường minh: chữ ký đổi sang chuỗi mà vẫn
+//! `pub(crate)` thì block vẫn xanh. Wiring tương lai
+//! (router/facade/resolver/worker/suy digest HMAC/cấp phiên)
+//! phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
 //!
 //! ```compile_fail
 //! use duovault_app::invite_consume_rate_limiter::{
@@ -201,9 +223,12 @@
 //!
 //! ```compile_fail
 //! use duovault_app::invite_consume_rate_limiter::InviteConsumeIpKey;
-//! fn raw_ip() {
-//!     let _ = InviteConsumeIpKey::from_server_derived_digest("203.0.113.7");
-//! }
+//! let _minted = InviteConsumeIpKey::from_server_derived_digest([0u8; 32]);
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_consume_rate_limiter::InviteConsumeDeviceKey;
+//! let _minted = InviteConsumeDeviceKey::from_server_derived_digest([0u8; 32]);
 //! ```
 //!
 //! ```compile_fail
@@ -268,10 +293,15 @@ impl std::error::Error for InviteConsumeRateLimitError {}
 pub struct InviteConsumeDeviceKey([u8; 32]);
 
 impl InviteConsumeDeviceKey {
-    /// Dựng từ digest server suy ra; kỷ luật call-site, không
-    /// phải bằng chứng mật mã (doc module).
+    /// Dựng từ digest server suy ra; constructor `pub(crate)`
+    /// sealed ngoài crate, trong crate vẫn kỷ luật call-site,
+    /// không phải bằng chứng mật mã (doc module).
     #[must_use]
-    pub const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
+    // Chỉ fixture test mint hôm nay; suy digest HMAC tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
         Self(digest)
     }
 }
@@ -289,10 +319,15 @@ impl fmt::Debug for InviteConsumeDeviceKey {
 pub struct InviteConsumeIpKey([u8; 32]);
 
 impl InviteConsumeIpKey {
-    /// Dựng từ digest server suy ra; kỷ luật call-site, không
-    /// phải bằng chứng mật mã (doc module).
+    /// Dựng từ digest server suy ra; constructor `pub(crate)`
+    /// sealed ngoài crate, trong crate vẫn kỷ luật call-site,
+    /// không phải bằng chứng mật mã (doc module).
     #[must_use]
-    pub const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
+    // Chỉ fixture test mint hôm nay; suy digest HMAC tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
         Self(digest)
     }
 }

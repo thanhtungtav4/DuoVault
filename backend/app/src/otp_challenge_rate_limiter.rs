@@ -30,9 +30,11 @@
 //!   [`OtpChallengeIpKey`]) không hoán đổi chéo được ở mức kiểu,
 //!   trường private, `Debug` che, constructor server-named.
 //!   Không lưu email/IP/định danh thiết bị thô ở bất kỳ đâu
-//!   trong component. Trung thực: constructor chỉ là kỷ luật
-//!   call-site, không phải bằng chứng mật mã — ai gọi được
-//!   constructor với digest tự chế thì tự chọn khóa của mình;
+//!   trong component. Trung thực: constructor `pub(crate)`
+//!   sealed ngoài crate, trong crate vẫn chỉ là kỷ luật
+//!   call-site, không phải bằng chứng mật mã — mã trong crate
+//!   gọi constructor với digest tự chế thì tự chọn khóa của
+//!   mình (suy digest HMAC tương lai trong lib crate này);
 //!   thuật toán/khóa suy digest chưa chốt (không khóa crypto
 //!   G2 tại đây). Chuẩn hóa trước khi suy digest cũng là kỷ
 //!   luật call-site còn residual G1: chuẩn hóa email
@@ -104,6 +106,25 @@
 //!   lấy quét dài lúc đầy, trần quá nhỏ đổi lấy chối fail-closed
 //!   sớm. Đo/sizing trên tải thật và persistence là residual G1.
 //!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với digest hợp lệ
+//! `[0u8; 32]` từ crate ngoài, để chỉ privacy chặn — không
+//! gộp mint với clone. Disclaimer blindness: block xanh chỉ
+//! chứng minh ngoài crate không mint **trực tiếp** được hôm
+//! nay; không chứng minh kỷ luật call-site trong crate,
+//! facade tương lai không mint hộ từ ID/digest trần, không
+//! remint qua getter, và không chặn bypass qua
+//! endpoint/store/bundle-field `pub` hay constructor mint
+//! domain `pub`. Block digest dùng `[0u8; 32]` hợp lệ nên
+//! không còn chứng minh từ chối chuỗi trần `&str` như doctest
+//! cũ — blindness tường minh: chữ ký đổi sang chuỗi mà vẫn
+//! `pub(crate)` thì block vẫn xanh. Wiring tương lai
+//! (router/facade/resolver/worker/suy digest HMAC/cấp phiên)
+//! phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
+//!
 //! ```compile_fail
 //! use duovault_app::otp_challenge_rate_limiter::{
 //!     OtpChallengeDeviceKey, OtpChallengeEmailKey, OtpChallengeIpKey,
@@ -154,9 +175,17 @@
 //!
 //! ```compile_fail
 //! use duovault_app::otp_challenge_rate_limiter::OtpChallengeEmailKey;
-//! fn raw_email() {
-//!     let _ = OtpChallengeEmailKey::from_server_derived_digest("user@example.com");
-//! }
+//! let _minted = OtpChallengeEmailKey::from_server_derived_digest([0u8; 32]);
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::otp_challenge_rate_limiter::OtpChallengeDeviceKey;
+//! let _minted = OtpChallengeDeviceKey::from_server_derived_digest([0u8; 32]);
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::otp_challenge_rate_limiter::OtpChallengeIpKey;
+//! let _minted = OtpChallengeIpKey::from_server_derived_digest([0u8; 32]);
 //! ```
 //!
 //! ```compile_fail
@@ -219,10 +248,15 @@ impl std::error::Error for OtpChallengeRateLimitError {}
 pub struct OtpChallengeEmailKey([u8; 32]);
 
 impl OtpChallengeEmailKey {
-    /// Dựng từ digest server suy ra; kỷ luật call-site, không
-    /// phải bằng chứng mật mã (doc module).
+    /// Dựng từ digest server suy ra; constructor `pub(crate)`
+    /// sealed ngoài crate, trong crate vẫn kỷ luật call-site,
+    /// không phải bằng chứng mật mã (doc module).
     #[must_use]
-    pub const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
+    // Chỉ fixture test mint hôm nay; suy digest HMAC tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
         Self(digest)
     }
 }
@@ -240,10 +274,15 @@ impl fmt::Debug for OtpChallengeEmailKey {
 pub struct OtpChallengeDeviceKey([u8; 32]);
 
 impl OtpChallengeDeviceKey {
-    /// Dựng từ digest server suy ra; kỷ luật call-site, không
-    /// phải bằng chứng mật mã (doc module).
+    /// Dựng từ digest server suy ra; constructor `pub(crate)`
+    /// sealed ngoài crate, trong crate vẫn kỷ luật call-site,
+    /// không phải bằng chứng mật mã (doc module).
     #[must_use]
-    pub const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
+    // Chỉ fixture test mint hôm nay; suy digest HMAC tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
         Self(digest)
     }
 }
@@ -261,10 +300,15 @@ impl fmt::Debug for OtpChallengeDeviceKey {
 pub struct OtpChallengeIpKey([u8; 32]);
 
 impl OtpChallengeIpKey {
-    /// Dựng từ digest server suy ra; kỷ luật call-site, không
-    /// phải bằng chứng mật mã (doc module).
+    /// Dựng từ digest server suy ra; constructor `pub(crate)`
+    /// sealed ngoài crate, trong crate vẫn kỷ luật call-site,
+    /// không phải bằng chứng mật mã (doc module).
     #[must_use]
-    pub const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
+    // Chỉ fixture test mint hôm nay; suy digest HMAC tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
         Self(digest)
     }
 }

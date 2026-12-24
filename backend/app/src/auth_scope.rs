@@ -11,10 +11,13 @@
 //!   (trường riêng tư, không `Clone`/`Copy`/`Default`/`Serialize`,
 //!   `Debug` che) và đã thu xuống `pub(crate)`: crate phụ thuộc không
 //!   mint/remint **trực tiếp** được nữa. Nhưng mã **trong crate này** vẫn
-//!   gọi được chúng, và đường vòng qua facade login fake vẫn mở theo
-//!   thiết kế fake (khẳng định login, `AuthSessionId::from_server_issued`
-//!   và facade `register_login_session` đều `pub`; register phía
-//!   bundle/kho dev vẫn `pub(crate)`, xem residual dưới). Chỉ mint **sau xác
+//!   gọi được chúng. Khẳng định login và
+//!   `AuthSessionId::from_server_issued` nay cũng `pub(crate)` nên
+//!   ngoài crate không mint trực tiếp để nuôi facade login fake
+//!   được nữa (facade `register_login_session` vẫn `pub` nhận
+//!   khẳng định, register phía bundle/kho dev vẫn `pub(crate)`;
+//!   mã trong crate mint sai vẫn qua được — kỷ luật call-site,
+//!   xem residual dưới). Chỉ mint **sau xác
 //!   thực thật ở endpoint**, theo từng request, không cache scope qua
 //!   request, không mint từ ID máy khách tự khai; Security kiểm call-site
 //!   mint khi nối endpoint thật. Đường mint scope production duy nhất
@@ -97,7 +100,8 @@
 //!   khẳng định sở hữu và call-site register phiên (login cấp phiên;
 //!   hiện đã có facade login fake qua bundle
 //!   ([`crate::login_session_endpoint`]) nhưng mint khẳng định
-//!   vẫn là kỷ luật call-site phía server, chưa auth/login thật,
+//!   `pub(crate)` sealed ngoài crate, trong crate vẫn kỷ luật
+//!   call-site, chưa auth/login thật,
 //!   đã có logout presenter fake bind bộ ba (carve-out freshness: scope stale vẫn giết phiên), chưa nối revoke-all vào đóng tài khoản/đổi
 //!   email, chưa persistence phiên/worker dọn nền; prune hết
 //!   hạn kèm register đã gỡ brick vĩnh viễn do bản ghi hết
@@ -142,8 +146,9 @@
 //!   `expected_generation`, assertion của lời mời đã supersede
 //!   không ăn lời mời mới. Nhưng constructor assertion **không
 //!   xác thực mã/link mời**: mint vẫn là kỷ luật call-site phía
-//!   server (constructor `pub`, crate phụ thuộc cũng mint
-//!   được), `InviteId` không phải secret (cấm trả/log như mã
+//!   server (constructor `pub(crate)`: crate phụ thuộc không
+//!   mint trực tiếp được, resolver tương lai phải mint trong
+//!   lib crate này), `InviteId` không phải secret (cấm trả/log như mã
 //!   mời). **BLOCK HTTP/router/DTO/token thật/hash mã
 //!   mời/rate-limit/`Accepted` trần/`VerificationFailed`/
 //!   `System`/record outcome tổng quát/replace/insert
@@ -211,8 +216,9 @@
 //!   bundle/assertion mint sai (khai chủ/người nhận là scope,
 //!   `space_id`/exact-id của người khác) vẫn đọc được fence qua
 //!   `generation` (kho không đối chiếu chủ ô khi đọc fence) /
-//!   tiêu hao được lời mời đó — chỉ kỷ luật mint phía server
-//!   chặn, máy `Revoked` chưa đối chiếu và timing quét phiên
+//!   tiêu hao được lời mời đó — chỉ kỷ luật mint trong crate
+//!   chặn (ngoài crate constructor `pub(crate)` chặn trực
+//!   tiếp), máy `Revoked` chưa đối chiếu và timing quét phiên
 //!   inherited vẫn còn. Chưa mã/link thật + hash + rate-limit
 //!   thật (không bịa) nên **BLOCK HTTP** sáu thao tác này tới khi
 //!   xác thực thật + hash + rate-limit đứng trước.
@@ -228,9 +234,11 @@
 //!   (remint) một scope tương đương, và khẳng định sở hữu cũng remint
 //!   được từ ID gốc nơi mint hoặc qua getter `pub(crate)` trong crate.
 //!   Ngoài crate đọc được getter nhưng constructor `pub(crate)` chặn
-//!   remint trực tiếp; tuy vậy đường vòng facade login fake vẫn cho
-//!   scope mới nếu mint khẳng định login sai (kỷ luật call-site, chưa
-//!   auth thật). Đó là clone chức năng trong tiến trình; hàng rào thật
+//!   remint trực tiếp; đường vòng facade login fake chỉ còn mở
+//!   cho mã trong crate mint khẳng định login sai (kỷ luật
+//!   call-site, chưa auth thật), ngoài crate không mint khẳng
+//!   định/phiên trực tiếp để nuôi facade nữa. Đó là clone
+//!   chức năng trong tiến trình; hàng rào thật
 //!   vẫn là kỷ luật call-site mint ở trên, không phải việc thiếu
 //!   `Clone` hay visibility.
 //! - Trần toàn cục của kho dev vẫn là điểm DoS nếu tạo tài khoản không bị
@@ -299,6 +307,29 @@
 //! use duovault_app::VerifiedSpaceOwnershipAssertion;
 //! let _assertion = VerifiedSpaceOwnershipAssertion::default();
 //! ```
+//!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với đối số hợp lệ về kiểu
+//! (`todo!()` cho kiểu phức tạp) từ crate ngoài, để chỉ
+//! privacy chặn — không gộp mint với clone. Disclaimer
+//! blindness: block xanh chỉ chứng minh ngoài crate không
+//! mint **trực tiếp** được hôm nay; không chứng minh kỷ luật
+//! call-site trong crate, facade tương lai không mint hộ từ
+//! ID/digest trần, không remint qua getter, và không chặn
+//! bypass qua endpoint/store/bundle-field `pub` hay
+//! constructor mint domain `pub`. `todo!()` cũng mù kiểu đối
+//! số: đổi kiểu tham số mà vẫn `pub(crate)` thì block vẫn
+//! xanh, chỉ pin tên + arity + privacy hôm nay. Wiring tương
+//! lai (router/facade/resolver/worker/suy digest HMAC/cấp
+//! phiên) phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
+//!
+//! ```compile_fail
+//! use duovault_app::auth_scope::AuthSessionId;
+//! let _minted = AuthSessionId::from_server_issued(todo!());
+//! ```
 
 use std::fmt;
 
@@ -309,8 +340,8 @@ use uuid::Uuid;
 
 /// Định danh bản ghi phiên đăng nhập phía server (app-layer), bọc `Uuid`.
 /// Không phải token, không cấp quyền; đường dựng duy nhất
-/// [`AuthSessionId::from_server_issued`] từ UUID server đã cấp, UUID nil
-/// bị từ chối. `Debug` che, không `Display`/`Serialize` để định danh
+/// constructor `from_server_issued` `pub(crate)` từ UUID
+/// server đã cấp, UUID nil bị từ chối. `Debug` che, không `Display`/`Serialize` để định danh
 /// không rò ra log/API. Cố ý không `Hash`: `Hash` với một `Hasher` tùy
 /// biến là kênh trích từng byte của UUID qua các lần băm, và không nơi
 /// nào cần băm định danh phiên.
@@ -324,7 +355,11 @@ impl AuthSessionId {
     /// # Errors
     ///
     /// [`AuthScopeError::InvalidAuthSessionId`] nếu `id` là UUID nil.
-    pub const fn from_server_issued(id: Uuid) -> Result<Self, AuthScopeError> {
+    // Chỉ fixture test mint hôm nay; cấp phiên (session issuance) tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_issued(id: Uuid) -> Result<Self, AuthScopeError> {
         if id.is_nil() {
             return Err(AuthScopeError::InvalidAuthSessionId);
         }

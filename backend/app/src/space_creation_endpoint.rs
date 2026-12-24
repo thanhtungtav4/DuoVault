@@ -102,6 +102,34 @@
 //! }
 //! ```
 //!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với đối số hợp lệ về kiểu
+//! (`todo!()` cho kiểu phức tạp) từ crate ngoài, để chỉ
+//! privacy chặn — không gộp mint với clone. Disclaimer
+//! blindness: block xanh chỉ chứng minh ngoài crate không
+//! mint **trực tiếp** được hôm nay; không chứng minh kỷ luật
+//! call-site trong crate, facade tương lai không mint hộ từ
+//! ID/digest trần, không remint qua getter, và không chặn
+//! bypass qua endpoint/store/bundle-field `pub` hay
+//! constructor mint domain `pub`. `todo!()` cũng mù kiểu đối
+//! số: đổi kiểu tham số mà vẫn `pub(crate)` thì block vẫn
+//! xanh, chỉ pin tên + arity + privacy hôm nay. Wiring tương
+//! lai (router/facade/resolver/worker/suy digest HMAC/cấp
+//! phiên) phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
+//!
+//! ```compile_fail
+//! use duovault_app::space_creation_endpoint::ServerResolvedSpaceCreationAssertion;
+//! let _minted = ServerResolvedSpaceCreationAssertion::from_server_resolved_space_creation(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//! );
+//! ```
+//!
 //! # Giới hạn trung thực / residual G1
 //!
 //! - Thẩm quyền là ảnh chụp tham chiếu caller resolve: plan
@@ -111,9 +139,12 @@
 //!   cũ; mint assertion sát lúc gọi, không cache. Wiring thật
 //!   cần composite khóa thứ tự bundle → dev + store cho ba
 //!   aggregate còn lại hoặc giao dịch DB — cấm tuyên bố
-//!   giao dịch/TOCTOU đã đóng. Scope/assertion/thẩm quyền đều
-//!   mint được bởi mã server: kỷ luật call-site, Security kiểm
-//!   khi nối thật; client không chạm được facade fake.
+//!   giao dịch/TOCTOU đã đóng. Constructor mint scope/assertion
+//!   `pub(crate)` sealed ngoài crate, nhưng mã trong crate mint
+//!   sai vẫn qua và thẩm quyền aggregate domain vẫn kỷ luật
+//!   call-site phía server: Security kiểm khi nối thật, resolver
+//!   tương lai mint trong lib crate này; client không chạm được
+//!   facade fake.
 //! - `ledger_fingerprint` mờ 32 byte phải ràng buộc đúng mọi
 //!   trục `SpaceCreationFingerprint` (operation/space/chủ +
 //!   thiết bị scope/cấu hình/`delete_mode`/cặp kết nối cloud/
@@ -202,7 +233,8 @@ use crate::space_creation_rate_limiter::SpaceCreationRateLimiter;
 /// trị trên mọi đường kể cả bị từ chối. Trường private, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, không getter, `Debug`
 /// che; đường dựng duy nhất
-/// [`Self::from_server_resolved_space_creation`], chỉ mint sau
+/// constructor `from_server_resolved_space_creation`
+/// `pub(crate)`, chỉ mint sau
 /// khi resolver phía server đã đọc thẩm quyền hiện hành + mint
 /// CSPRNG một lần mọi ID/fingerprint cho intent này. Assertion
 /// tự thân không chứng minh thẩm quyền còn tươi: kỷ luật
@@ -240,7 +272,11 @@ impl<'a> ServerResolvedSpaceCreationAssertion<'a> {
     /// server/gói cấp tường minh, không từ client.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_resolved_space_creation(
+    // Chỉ fixture test mint hôm nay; resolver tạo space tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_resolved_space_creation(
         operation_id: SpaceCreationOperationId,
         space_id: SpaceId,
         config: SpaceConfig,

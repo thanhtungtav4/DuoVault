@@ -40,8 +40,9 @@
 //!   riêng ([`LoginAttemptDeviceKey`],
 //!   [`LoginAttemptIpKey`]) không hoán đổi chéo được ở mức
 //!   kiểu, trường private, `Debug` che, constructor
-//!   server-named. Không lưu định danh/IP thô. Constructor
-//!   chỉ là kỷ luật call-site; digest phải
+//!   server-named `pub(crate)` sealed ngoài crate. Không lưu
+//!   định danh/IP thô. Trong crate constructor vẫn chỉ là kỷ
+//!   luật call-site; digest phải
 //!   **domain-separate** khỏi digest OTP và genesis ở cả
 //!   hai trục và lẫn nhau (chống tương quan chéo, lách
 //!   trần); thuật toán/khóa/xoay khóa chưa chốt G1/G2.
@@ -101,9 +102,11 @@
 //!   không được chạm theo cutoff của lần quét; đồng hồ quay
 //!   lui sau sweep ở mốc tương lai có thể cấp vượt trần danh
 //!   nghĩa trong cửa sổ thật (đánh đổi bounded, mirror
-//!   genesis/OTP). Ai gọi được constructor khóa với digest
-//!   tự chế thì tự chọn khóa của mình — kỷ luật call-site,
-//!   không phải bằng chứng mật mã.
+//!   genesis/OTP). Mã trong crate gọi constructor khóa với
+//!   digest tự chế thì tự chọn khóa của mình — kỷ luật
+//!   call-site, không phải bằng chứng mật mã; ngoài crate
+//!   không mint trực tiếp được, suy digest HMAC tương lai phải
+//!   trong lib crate này.
 //! - Residual timing: chặn-limiter nhanh hơn kiểm
 //!   credential là oracle thời gian; quét toàn trục lúc
 //!   đầy là oracle mạnh hơn (lộ tồn tại khóa/map đầy).
@@ -111,6 +114,25 @@
 //!   thực thật + chống lạm dụng tầng HTTP + persistence
 //!   limiter. Nếu thêm mật khẩu phía server (entropy
 //!   thấp) phải chốt lại ngân sách theo đích trước khi mở.
+//!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với digest hợp lệ
+//! `[0u8; 32]` từ crate ngoài, để chỉ privacy chặn — không
+//! gộp mint với clone. Disclaimer blindness: block xanh chỉ
+//! chứng minh ngoài crate không mint **trực tiếp** được hôm
+//! nay; không chứng minh kỷ luật call-site trong crate,
+//! facade tương lai không mint hộ từ ID/digest trần, không
+//! remint qua getter, và không chặn bypass qua
+//! endpoint/store/bundle-field `pub` hay constructor mint
+//! domain `pub`. Block digest dùng `[0u8; 32]` hợp lệ nên
+//! không còn chứng minh từ chối chuỗi trần `&str` như doctest
+//! cũ — blindness tường minh: chữ ký đổi sang chuỗi mà vẫn
+//! `pub(crate)` thì block vẫn xanh. Wiring tương lai
+//! (router/facade/resolver/worker/suy digest HMAC/cấp phiên)
+//! phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
 //!
 //! ```compile_fail
 //! use duovault_app::login_attempt_rate_limiter::{
@@ -129,9 +151,12 @@
 //!
 //! ```compile_fail
 //! use duovault_app::login_attempt_rate_limiter::LoginAttemptIpKey;
-//! fn raw_ip() {
-//!     let _ = LoginAttemptIpKey::from_server_derived_digest("203.0.113.7");
-//! }
+//! let _minted = LoginAttemptIpKey::from_server_derived_digest([0u8; 32]);
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::login_attempt_rate_limiter::LoginAttemptDeviceKey;
+//! let _minted = LoginAttemptDeviceKey::from_server_derived_digest([0u8; 32]);
 //! ```
 //!
 //! ```compile_fail
@@ -193,10 +218,15 @@ impl std::error::Error for LoginAttemptRateLimitError {}
 pub struct LoginAttemptDeviceKey([u8; 32]);
 
 impl LoginAttemptDeviceKey {
-    /// Dựng từ digest server suy ra; kỷ luật call-site, không
-    /// phải bằng chứng mật mã (doc module).
+    /// Dựng từ digest server suy ra; constructor `pub(crate)`
+    /// sealed ngoài crate, trong crate vẫn kỷ luật call-site,
+    /// không phải bằng chứng mật mã (doc module).
     #[must_use]
-    pub const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
+    // Chỉ fixture test mint hôm nay; suy digest HMAC tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
         Self(digest)
     }
 }
@@ -214,10 +244,15 @@ impl fmt::Debug for LoginAttemptDeviceKey {
 pub struct LoginAttemptIpKey([u8; 32]);
 
 impl LoginAttemptIpKey {
-    /// Dựng từ digest server suy ra; kỷ luật call-site, không
-    /// phải bằng chứng mật mã (doc module).
+    /// Dựng từ digest server suy ra; constructor `pub(crate)`
+    /// sealed ngoài crate, trong crate vẫn kỷ luật call-site,
+    /// không phải bằng chứng mật mã (doc module).
     #[must_use]
-    pub const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
+    // Chỉ fixture test mint hôm nay; suy digest HMAC tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
         Self(digest)
     }
 }

@@ -73,9 +73,11 @@
 //!   Residual trung thực: wrapper là bằng chứng kiểu qua lắp
 //!   ráp prepare bundle, không phải provenance mật mã —
 //!   module bundle vẫn trusted; domain
-//!   `AccountOperationLedger::create_genesis` và mint khẳng
-//!   định `from_server_verification` vẫn là kỷ luật call-site
-//!   phía server, ngoài phạm vi.
+//!   `AccountOperationLedger::create_genesis` vẫn `pub`/kỷ luật
+//!   call-site phía server (domain giữ nguyên), còn mint khẳng
+//!   định ceremony của app `from_server_verification` nay
+//!   `pub(crate)` sealed ngoài crate, trong crate vẫn kỷ luật
+//!   call-site.
 //!
 //! ```compile_fail
 //! use duovault_app::InMemoryDevStore;
@@ -180,6 +182,32 @@
 //! }
 //! ```
 //!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với đối số hợp lệ về kiểu
+//! (`todo!()` cho kiểu phức tạp) từ crate ngoài, để chỉ
+//! privacy chặn — không gộp mint với clone. Disclaimer
+//! blindness: block xanh chỉ chứng minh ngoài crate không
+//! mint **trực tiếp** được hôm nay; không chứng minh kỷ luật
+//! call-site trong crate, facade tương lai không mint hộ từ
+//! ID/digest trần, không remint qua getter, và không chặn
+//! bypass qua endpoint/store/bundle-field `pub` hay
+//! constructor mint domain `pub`. `todo!()` cũng mù kiểu đối
+//! số: đổi kiểu tham số mà vẫn `pub(crate)` thì block vẫn
+//! xanh, chỉ pin tên + arity + privacy hôm nay. Wiring tương
+//! lai (router/facade/resolver/worker/suy digest HMAC/cấp
+//! phiên) phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
+//!
+//! ```compile_fail
+//! use duovault_app::account_creation_endpoint::VerifiedGenesisCeremonyAssertion;
+//! let _minted = VerifiedGenesisCeremonyAssertion::from_server_verification(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(),
+//! );
+//! ```
+//!
 //! - Mọi lỗi ánh xạ vào một [`AccountCreationEndpointError`]
 //!   duy nhất, `public_code` generic
 //!   `account.creation_not_available` (khớp hằng contracts, 404
@@ -218,8 +246,9 @@
 //!   lên/ledger lúc retry. Email/backup/recovery chỉ ràng
 //!   buộc qua intent
 //!   fingerprint mờ caller tính (facade không tính lại được,
-//!   không canonical hash trong domain); ceremony mint vẫn
-//!   kỷ luật call-site. Nửa vời có sẵn từ trước facade (chỉ
+//!   không canonical hash trong domain); ceremony mint
+//!   `pub(crate)` sealed ngoài crate, trong crate vẫn kỷ luật
+//!   call-site. Nửa vời có sẵn từ trước facade (chỉ
 //!   một phía tồn tại) không được chữa lành, vẫn brick
 //!   generic. G1 transaction PostgreSQL mới giải quyết gốc.
 //! - Panic/OOM giữa hai insert vẫn để lại nửa vời + poison
@@ -230,7 +259,8 @@
 //!   **BLOCK expose HTTP genesis vẫn nguyên** tới khi có luồng
 //!   xác thực thật + chống lạm dụng tầng HTTP + persistence
 //!   limiter (một tiến trình, restart mất bộ đếm).
-//! - Fake/in-memory một tiến trình, khẳng định là kỷ luật
+//! - Fake/in-memory một tiến trình, khẳng định sealed ngoài
+//!   crate (`pub(crate)`) nhưng trong crate vẫn kỷ luật
 //!   call-site chứ không phải OTP/két thật; không tick gate,
 //!   không nâng AC, không khóa crypto, không phải bằng chứng
 //!   G1/production.
@@ -343,8 +373,9 @@ impl AccountCreationOutcome {
 /// `observed_at <= now < valid_until`, cháy theo giá trị khi
 /// tra exact-retry. Server mint tươi mỗi lần retry từ trạng
 /// thái phiên nghi thức còn sống — không chạy lại OTP/két,
-/// không mint lại khẳng định đã cháy. Mint là kỷ luật
-/// call-site như mọi khẳng định hiện có. Trường private,
+/// không mint lại khẳng định đã cháy. Constructor mint
+/// `pub(crate)` sealed ngoài crate; trong crate mint vẫn là
+/// kỷ luật call-site như mọi khẳng định hiện có. Trường private,
 /// không `Clone`/`Copy`/`Serialize`, `Debug` che.
 pub struct VerifiedGenesisCeremonyAssertion {
     account_id: AccountId,
@@ -358,7 +389,11 @@ impl VerifiedGenesisCeremonyAssertion {
     /// Mint sau khi tầng gọi xác thực phiên nghi thức genesis
     /// còn sống cho đúng account/operation/device đó.
     #[must_use]
-    pub const fn from_server_verification(
+    // Chỉ fixture test mint hôm nay; facade genesis/ceremony tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         operation_id: AccountCreationOperationId,
         device_id: DeviceId,

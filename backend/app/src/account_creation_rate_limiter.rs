@@ -29,10 +29,11 @@
 //!   [`AccountCreationIpKey`]) không hoán đổi chéo được ở mức
 //!   kiểu, trường private, `Debug` che, constructor
 //!   server-named. Không lưu định danh thiết bị/IP thô.
-//!   Trung thực: constructor chỉ là kỷ luật call-site, facade
-//!   không đối chiếu được khóa với `device_id`/IP thật của
-//!   request; ai gọi được constructor với digest tự chế thì
-//!   tự chọn khóa của mình. Digest phải **domain-separate**
+//!   Trung thực: constructor `pub(crate)` sealed ngoài crate,
+//!   trong crate vẫn chỉ là kỷ luật call-site, facade không đối
+//!   chiếu được khóa với `device_id`/IP thật của request; mã
+//!   trong crate gọi constructor với digest tự chế thì tự chọn
+//!   khóa của mình (suy digest HMAC tương lai trong lib crate). Digest phải **domain-separate**
 //!   khỏi digest OTP cùng thiết bị/IP (chống tương quan chéo
 //!   component); thuật toán/khóa/xoay khóa chưa chốt G1/G2
 //!   (không khóa crypto tại đây). Cấm digest hằng số dùng
@@ -139,6 +140,25 @@
 //!   genesis vẫn nguyên** tới khi có luồng xác thực thật +
 //!   chống lạm dụng tầng HTTP + persistence limiter.
 //!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với digest hợp lệ
+//! `[0u8; 32]` từ crate ngoài, để chỉ privacy chặn — không
+//! gộp mint với clone. Disclaimer blindness: block xanh chỉ
+//! chứng minh ngoài crate không mint **trực tiếp** được hôm
+//! nay; không chứng minh kỷ luật call-site trong crate,
+//! facade tương lai không mint hộ từ ID/digest trần, không
+//! remint qua getter, và không chặn bypass qua
+//! endpoint/store/bundle-field `pub` hay constructor mint
+//! domain `pub`. Block digest dùng `[0u8; 32]` hợp lệ nên
+//! không còn chứng minh từ chối chuỗi trần `&str` như doctest
+//! cũ — blindness tường minh: chữ ký đổi sang chuỗi mà vẫn
+//! `pub(crate)` thì block vẫn xanh. Wiring tương lai
+//! (router/facade/resolver/worker/suy digest HMAC/cấp phiên)
+//! phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
+//!
 //! ```compile_fail
 //! use duovault_app::account_creation_rate_limiter::{
 //!     AccountCreationDeviceKey, AccountCreationIpKey,
@@ -156,9 +176,12 @@
 //!
 //! ```compile_fail
 //! use duovault_app::account_creation_rate_limiter::AccountCreationIpKey;
-//! fn raw_ip() {
-//!     let _ = AccountCreationIpKey::from_server_derived_digest("203.0.113.7");
-//! }
+//! let _minted = AccountCreationIpKey::from_server_derived_digest([0u8; 32]);
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::account_creation_rate_limiter::AccountCreationDeviceKey;
+//! let _minted = AccountCreationDeviceKey::from_server_derived_digest([0u8; 32]);
 //! ```
 //!
 //! ```compile_fail
@@ -220,10 +243,15 @@ impl std::error::Error for AccountCreationRateLimitError {}
 pub struct AccountCreationDeviceKey([u8; 32]);
 
 impl AccountCreationDeviceKey {
-    /// Dựng từ digest server suy ra; kỷ luật call-site, không
-    /// phải bằng chứng mật mã (doc module).
+    /// Dựng từ digest server suy ra; constructor `pub(crate)`
+    /// sealed ngoài crate, trong crate vẫn kỷ luật call-site,
+    /// không phải bằng chứng mật mã (doc module).
     #[must_use]
-    pub const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
+    // Chỉ fixture test mint hôm nay; suy digest HMAC tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
         Self(digest)
     }
 }
@@ -241,10 +269,15 @@ impl fmt::Debug for AccountCreationDeviceKey {
 pub struct AccountCreationIpKey([u8; 32]);
 
 impl AccountCreationIpKey {
-    /// Dựng từ digest server suy ra; kỷ luật call-site, không
-    /// phải bằng chứng mật mã (doc module).
+    /// Dựng từ digest server suy ra; constructor `pub(crate)`
+    /// sealed ngoài crate, trong crate vẫn kỷ luật call-site,
+    /// không phải bằng chứng mật mã (doc module).
     #[must_use]
-    pub const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
+    // Chỉ fixture test mint hôm nay; suy digest HMAC tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_derived_digest(digest: [u8; 32]) -> Self {
         Self(digest)
     }
 }

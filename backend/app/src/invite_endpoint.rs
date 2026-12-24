@@ -105,7 +105,7 @@
 //!   trường private, `Debug` che, không
 //!   `Clone`/`Copy`/`Default`/`Serialize`, constructor
 //!   server-named duy nhất
-//!   [`ServerResolvedInviteSpace::from_server_resolved_space`],
+//!   `from_server_resolved_space` `pub(crate)`,
 //!   chứa `space_id` + chủ space + [`SpaceJoinContext`] +
 //!   [`InviteDeadlineMode`], tiêu hao theo giá trị trên **mọi**
 //!   đường kể cả scope stale/bundle lệch/store từ chối (thử lại
@@ -116,7 +116,7 @@
 //!   server-resolved bind exact invite: trường private,
 //!   `Debug` che, không `Clone`/`Copy`/`Default`/`Serialize`,
 //!   không getter, constructor server-named duy nhất
-//!   [`ServerResolvedInviteConsumeAssertion::from_server_resolved_invite_consume`]
+//!   `from_server_resolved_invite_consume` `pub(crate)`
 //!   chứa `space_id` + `invite_id` exact + tài khoản người
 //!   nhận + [`JoinAttemptId`] + [`JoinEligibility`] +
 //!   [`SpaceJoinContext`], tiêu hao theo giá trị trên **mọi**
@@ -132,7 +132,7 @@
 //!   private, `Debug` che, không
 //!   `Clone`/`Copy`/`Default`/`Serialize`, không getter,
 //!   constructor server-named duy nhất
-//!   [`ServerResolvedInviteCancelAssertion::from_server_resolved_invite_cancel`]
+//!   `from_server_resolved_invite_cancel` `pub(crate)`
 //!   chứa `space_id` + `invite_id` exact + tài khoản chủ, tiêu
 //!   hao theo giá trị trên **mọi** đường kể cả scope stale/chủ
 //!   lệch/store từ chối (thử lại phải resolve assertion tươi).
@@ -149,7 +149,7 @@
 //!   trường private, `Debug` che, không
 //!   `Clone`/`Copy`/`Default`/`Serialize`, không getter,
 //!   constructor server-named duy nhất
-//!   [`ServerResolvedInviteRejectJoinAssertion::from_server_resolved_invite_reject_join`]
+//!   `from_server_resolved_invite_reject_join` `pub(crate)`
 //!   chứa `space_id` + `invite_id` exact + tài khoản chủ +
 //!   tài khoản người nhận + [`JoinAttemptId`], tiêu hao theo
 //!   giá trị trên **mọi** đường kể cả scope stale/chủ
@@ -168,7 +168,7 @@
 //!   composite hoàn tất: trường private, `Debug` che, không
 //!   `Clone`/`Copy`/`Default`/`Serialize`, không getter,
 //!   constructor server-named duy nhất
-//!   [`ServerResolvedCompleteJoinAssertion::from_server_resolved_complete_join`]
+//!   `from_server_resolved_complete_join` `pub(crate)`
 //!   chứa `space_id` + `invite_id` exact + tài khoản chủ +
 //!   tài khoản ứng viên + [`JoinAttemptId`] + alias watermark
 //!   mờ + trạng thái tài khoản ứng viên + ảnh chụp vòng đời +
@@ -417,10 +417,11 @@
 //!
 //! # Giới hạn trung thực / residual
 //!
-//! - Mint scope/bundle/assertion vẫn là kỷ luật call-site phía
-//!   server: constructor là `pub` nên bất kỳ mã phía server
-//!   nào cũng gọi được chúng, kể cả crate phụ thuộc vào crate
-//!   này (không chỉ mã trong crate); endpoint không tự
+//! - Mint scope/bundle/assertion vẫn là kỷ luật call-site
+//!   trong crate: constructor nay `pub(crate)` sealed ngoài
+//!   crate nên crate phụ thuộc không mint trực tiếp được nữa
+//!   (resolver tương lai phải mint trong lib crate này), nhưng
+//!   mã trong crate mint sai vẫn qua; endpoint không tự
 //!   chứng minh xác thực thật đã xảy ra, bundle resolve đúng
 //!   space/chủ/context/deadline, hay assertion resolve đúng
 //!   space/lời mời exact/người nhận/attempt/eligibility/
@@ -441,12 +442,13 @@
 //!   tất). Riêng `generation`: kho không đối chiếu chủ ô với
 //!   bundle, nên bundle mint sai (khai chủ là scope nhưng
 //!   `space_id` của người khác) vẫn đọc được fence ô đó — chỉ
-//!   kỷ luật mint phía server chặn, lỗi generic không xóa
+//!   kỷ luật mint trong crate chặn (ngoài crate constructor
+//!   `pub(crate)` chặn trực tiếp), lỗi generic không xóa
 //!   oracle này nếu call-site resolve sai. Tương tự assertion
 //!   mint sai
 //!   (khai người nhận là scope nhưng exact-id của lời mời
 //!   người khác trình được) vẫn tiêu hao được lời mời đó —
-//!   chỉ kỷ luật mint phía server của resolver chặn. Riêng
+//!   chỉ kỷ luật mint trong crate của resolver chặn. Riêng
 //!   hủy không có residual tương tự: assertion mint sai khai
 //!   chủ là scope nhưng space/lời mời của người khác vẫn bị
 //!   domain từ chối không phải chủ ô thành generic, lời mời
@@ -460,7 +462,7 @@
 //!   scope trước store. Nhưng mint đúng ô của chính chủ mà
 //!   resolve sai lần thử đang chờ (đúng người nhận/attempt của
 //!   lần thử không định từ chối) thì ghi `Rejected` không đảo
-//!   ngược được — chỉ kỷ luật mint call-site phía server chặn.
+//!   ngược được — chỉ kỷ luật mint call-site trong crate chặn.
 //!   Lần thử `Pending` bị phát hành lại thay khỏi vị trí hiện
 //!   tại thì không ghi được nữa (ô chỉ giữ lời mời hiện tại,
 //!   exact-id lệch generic, kết cục cũ rời khỏi kho fake) —
@@ -566,8 +568,10 @@
 //! doctest. Chúng cũng **không** chứng minh call-site mint
 //! scope/bundle/assertion đúng, `server_now` là giờ server
 //! thật, context/deadline/eligibility/attempt resolve đúng,
-//! mã/link mời đã được xác thực, hay mã server không remint
-//! bundle/assertion tương đương qua constructor server-named;
+//! mã/link mời đã được xác thực, hay mã trong crate không
+//! remint bundle/assertion tương đương qua constructor
+//! server-named (ngoài crate constructor `pub(crate)` chặn
+//! trực tiếp, tripwire mint riêng ở cuối header này);
 //! cũng không chứng minh admission phát hành chạy đúng thứ
 //! tự/khóa trục suy từ scope, hay HTTP tương lai an toàn khi
 //! chưa rate-limit resolver/xác thực thật/hash mã mời.
@@ -1018,6 +1022,63 @@
 //!     let _ = endpoint.complete_join(todo!(), JoinOutcomeRecorder::System, todo!(), todo!());
 //! }
 //! ```
+//!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với đối số hợp lệ về kiểu
+//! (`todo!()` cho kiểu phức tạp) từ crate ngoài, để chỉ
+//! privacy chặn — không gộp mint với clone. Disclaimer
+//! blindness: block xanh chỉ chứng minh ngoài crate không
+//! mint **trực tiếp** được hôm nay; không chứng minh kỷ luật
+//! call-site trong crate, facade tương lai không mint hộ từ
+//! ID/digest trần, không remint qua getter, và không chặn
+//! bypass qua endpoint/store/bundle-field `pub` hay
+//! constructor mint domain `pub`. `todo!()` cũng mù kiểu đối
+//! số: đổi kiểu tham số mà vẫn `pub(crate)` thì block vẫn
+//! xanh, chỉ pin tên + arity + privacy hôm nay. Wiring tương
+//! lai (router/facade/resolver/worker/suy digest HMAC/cấp
+//! phiên) phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteSpace;
+//! let _minted = ServerResolvedInviteSpace::from_server_resolved_space(
+//!     todo!(), todo!(), todo!(), todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteConsumeAssertion;
+//! let _minted = ServerResolvedInviteConsumeAssertion::from_server_resolved_invite_consume(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteCancelAssertion;
+//! let _minted = ServerResolvedInviteCancelAssertion::from_server_resolved_invite_cancel(
+//!     todo!(), todo!(), todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedInviteRejectJoinAssertion;
+//! let _minted = ServerResolvedInviteRejectJoinAssertion::from_server_resolved_invite_reject_join(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::invite_endpoint::ServerResolvedCompleteJoinAssertion;
+//! let _minted = ServerResolvedCompleteJoinAssertion::from_server_resolved_complete_join(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(),
+//! );
+//! ```
 
 use std::fmt;
 
@@ -1140,7 +1201,8 @@ impl std::error::Error for InviteConsumeEndpointError {}
 /// server tự cấp từ trạng thái/chính sách phía server, không
 /// nhận từ máy khách. Trường private, `Debug` che, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, tiêu hao theo giá trị
-/// trên mọi đường của endpoint kể cả bị từ chối.
+/// trên mọi đường của endpoint kể cả bị từ chối. Constructor
+/// mint `pub(crate)` sealed ngoài crate (doc module).
 pub struct ServerResolvedInviteSpace {
     space_id: SpaceId,
     owner_account_id: AccountId,
@@ -1155,7 +1217,11 @@ impl ServerResolvedInviteSpace {
     /// mật mã (doc module). Chỉ mint theo từng thao tác, không
     /// cache qua request.
     #[must_use]
-    pub const fn from_server_resolved_space(
+    // Chỉ fixture test mint hôm nay; resolver lời mời tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_resolved_space(
         space_id: SpaceId,
         owner_account_id: AccountId,
         context: SpaceJoinContext,
@@ -1185,8 +1251,9 @@ impl fmt::Debug for ServerResolvedInviteSpace {
 /// [`InviteEndpoint::consume_invite`] kể cả bị từ chối (thử lại
 /// phải resolve assertion tươi). Constructor **không xác thực
 /// mã/link mời**: nó chỉ gói kết quả server đã resolve, kỷ luật
-/// mint call-site phía server (constructor `pub`, crate phụ
-/// thuộc cũng mint được; doc module); `invite_id` là định
+/// mint call-site trong crate (constructor `pub(crate)` sealed
+/// ngoài crate, resolver tương lai mint trong lib crate này;
+/// doc module); `invite_id` là định
 /// danh nội bộ không phải secret, cấm trả/log nó như mã mời.
 /// Assertion bind tài khoản người nhận, không bind
 /// session/device (phiên presenter vẫn do kho kiểm theo scope).
@@ -1207,7 +1274,11 @@ impl ServerResolvedInviteConsumeAssertion {
     /// được xác thực (doc module). Chỉ mint sát lúc gọi, không
     /// cache qua request.
     #[must_use]
-    pub const fn from_server_resolved_invite_consume(
+    // Chỉ fixture test mint hôm nay; resolver lời mời tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_resolved_invite_consume(
         space_id: SpaceId,
         invite_id: InviteId,
         recipient_account_id: AccountId,
@@ -1239,9 +1310,10 @@ impl fmt::Debug for ServerResolvedInviteConsumeAssertion {
 /// hao theo giá trị trên **mọi** đường của
 /// [`InviteEndpoint::cancel_invite`] kể cả bị từ chối (thử lại
 /// phải resolve assertion tươi). Kỷ luật mint call-site phía
-/// server (constructor `pub`, crate phụ thuộc cũng mint được;
-/// doc module); `invite_id` là định danh nội bộ không phải
-/// secret, cấm trả/log nó như mã mời. Assertion bind tài
+/// trong crate (constructor `pub(crate)` sealed ngoài crate,
+/// resolver tương lai mint trong lib crate này; doc module);
+/// `invite_id` là định danh nội bộ không phải secret, cấm
+/// trả/log nó như mã mời. Assertion bind tài
 /// khoản chủ, không bind session/device (phiên presenter vẫn
 /// do kho kiểm theo scope), và không mang context/deadline:
 /// hủy phải chạy được khi space không còn mời được.
@@ -1257,7 +1329,11 @@ impl ServerResolvedInviteCancelAssertion {
     /// chứng mật mã (doc module). Chỉ mint theo từng thao tác,
     /// không cache qua request.
     #[must_use]
-    pub const fn from_server_resolved_invite_cancel(
+    // Chỉ fixture test mint hôm nay; resolver lời mời tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_resolved_invite_cancel(
         space_id: SpaceId,
         invite_id: InviteId,
         owner_account_id: AccountId,
@@ -1291,8 +1367,9 @@ impl fmt::Debug for ServerResolvedInviteCancelAssertion {
 /// `Rejected` bởi chủ trong kho, không có đường ghi
 /// `Accepted`/`VerificationFailed`/`Pending` hay người ghi hệ
 /// thống qua assertion này (BLOCK doc module). Kỷ luật mint
-/// call-site phía server (constructor `pub`, crate phụ thuộc
-/// cũng mint được; doc module); `invite_id` là định danh nội
+/// call-site trong crate (constructor `pub(crate)` sealed ngoài
+/// crate, resolver tương lai mint trong lib crate này; doc
+/// module); `invite_id` là định danh nội
 /// bộ không phải secret, cấm trả/log nó như mã mời. Assertion
 /// bind tài khoản chủ/người nhận/attempt, không bind
 /// session/device (phiên presenter vẫn do kho kiểm theo
@@ -1312,7 +1389,11 @@ impl ServerResolvedInviteRejectJoinAssertion {
     /// chứng mật mã (doc module). Chỉ mint theo từng thao tác,
     /// không cache qua request.
     #[must_use]
-    pub const fn from_server_resolved_invite_reject_join(
+    // Chỉ fixture test mint hôm nay; resolver lời mời tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_resolved_invite_reject_join(
         space_id: SpaceId,
         invite_id: InviteId,
         owner_account_id: AccountId,
@@ -1351,8 +1432,9 @@ impl fmt::Debug for ServerResolvedInviteRejectJoinAssertion {
 /// hard-code `Accepted` bởi chủ trong composite kho, không có
 /// đường ghi `Accepted` trần/`VerificationFailed`/hệ thống qua
 /// assertion này (BLOCK doc module). Kỷ luật mint call-site
-/// phía server (constructor `pub`, crate phụ thuộc cũng mint
-/// được; doc module); `invite_id`/alias là định danh nội bộ
+/// trong crate (constructor `pub(crate)` sealed ngoài crate,
+/// resolver tương lai mint trong lib crate này; doc module);
+/// `invite_id`/alias là định danh nội bộ
 /// không phải secret/khóa/mã watermark thật.
 pub struct ServerResolvedCompleteJoinAssertion {
     space_id: SpaceId,
@@ -1381,7 +1463,11 @@ impl ServerResolvedCompleteJoinAssertion {
     /// intent nhưng ảnh chụp hàng rào hiện tại.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_resolved_complete_join(
+    // Chỉ fixture test mint hôm nay; resolver lời mời tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_resolved_complete_join(
         space_id: SpaceId,
         invite_id: InviteId,
         owner_account_id: AccountId,

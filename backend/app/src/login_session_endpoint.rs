@@ -117,12 +117,40 @@
 //! let _assertion = VerifiedLoginAssertion::default();
 //! ```
 //!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với đối số hợp lệ về kiểu
+//! (`todo!()` cho kiểu phức tạp) từ crate ngoài, để chỉ
+//! privacy chặn — không gộp mint với clone. Disclaimer
+//! blindness: block xanh chỉ chứng minh ngoài crate không
+//! mint **trực tiếp** được hôm nay; không chứng minh kỷ luật
+//! call-site trong crate, facade tương lai không mint hộ từ
+//! ID/digest trần, không remint qua getter, và không chặn
+//! bypass qua endpoint/store/bundle-field `pub` hay
+//! constructor mint domain `pub`. `todo!()` cũng mù kiểu đối
+//! số: đổi kiểu tham số mà vẫn `pub(crate)` thì block vẫn
+//! xanh, chỉ pin tên + arity + privacy hôm nay. Wiring tương
+//! lai (router/facade/resolver/worker/suy digest HMAC/cấp
+//! phiên) phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
+//!
+//! ```compile_fail
+//! use duovault_app::login_session_endpoint::VerifiedLoginAssertion;
+//! let _minted = VerifiedLoginAssertion::from_server_verification(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(),
+//! );
+//! ```
+//!
 //! # Giới hạn trung thực / residual G1
 //!
 //! - Fake/in-memory: chưa xác thực thật (passkey/OTP/token
-//!   issuance/transport), mint khẳng định vẫn là kỷ luật
-//!   call-site phía server — bất kỳ mã server nào cũng mint
-//!   được, cấm diễn đạt "thiết bị/tài khoản đã xác thực". Chưa
+//!   issuance/transport), mint khẳng định và cấp phiên vẫn là
+//!   kỷ luật call-site trong crate — constructor `pub(crate)`
+//!   sealed ngoài crate nên ngoài crate không mint trực tiếp
+//!   được, nhưng mã trong crate mint sai vẫn qua, cấm diễn
+//!   đạt "thiết bị/tài khoản đã xác thực". Chưa
 //!   kiểm `account_state`/`restriction`/đóng tài khoản, chưa
 //!   method/trust trong scope, chưa rate-limit/lockout/chống dò
 //!   login; máy chưa enroll vẫn có phiên nếu khẳng định được
@@ -155,11 +183,13 @@ use crate::device_registry_bundle::DeviceRegistryBundleStore;
 /// sổ `[observed_at, valid_until)`. Trường private, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che toàn bộ,
 /// tiêu hao theo giá trị kể cả khi bị chối; đường dựng duy nhất
-/// [`VerifiedLoginAssertion::from_server_verification`].
+/// constructor `from_server_verification` `pub(crate)`.
 ///
-/// Khẳng định tự thân **không phải bằng chứng mật mã**: bất kỳ mã
-/// phía server nào cũng mint được. Chỉ mint sau xác thực thật ở
-/// endpoint tương lai, không mint từ ID/mốc máy khách tự khai;
+/// Khẳng định tự thân **không phải bằng chứng mật mã**:
+/// constructor `pub(crate)` sealed ngoài crate, nhưng mã trong
+/// crate mint sai vẫn qua (kỷ luật call-site). Chỉ mint sau xác
+/// thực thật ở facade/endpoint tương lai trong lib crate
+/// này, không mint từ ID/mốc máy khách tự khai;
 /// hôm nay là fake, cấm diễn đạt "thiết bị/tài khoản đã xác
 /// thực". Không trường method/trust (passkey/OTP/recovery) trong
 /// slice này và không bind `GrantSessionBinding`/phiên cũ: nó
@@ -178,7 +208,11 @@ impl VerifiedLoginAssertion {
     /// phía server và cấp `session_id` tươi cho đúng
     /// tài khoản/thiết bị đó.
     #[must_use]
-    pub const fn from_server_verification(
+    // Chỉ fixture test mint hôm nay; facade login/xác thực tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         device_id: DeviceId,
         session_id: AuthSessionId,

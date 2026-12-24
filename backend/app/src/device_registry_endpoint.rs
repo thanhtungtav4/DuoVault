@@ -250,7 +250,7 @@
 //! - Fake/in-memory: mint scope là kỷ luật call-site, chưa xác
 //!   thực thật (passkey/token); một thao tác một request, scope
 //!   `&` dùng lại nhiều call trong tiến trình không bị kiểu ngăn;
-//!   remint scope trong crate qua getter + constructor `pub(crate)` vẫn được (ngoài crate chặn trực tiếp, đường vòng facade login fake còn mở).
+//!   remint scope trong crate qua getter + constructor `pub(crate)` vẫn được (ngoài crate chặn trực tiếp; đường vòng facade login fake chỉ còn mở cho mã trong crate mint khẳng định/phiên sai).
 //! - `session_id` được kiểm ở sáu thao tác sổ thiết bị
 //!   này (và chín thao tác đơn pub + một composite chuyển két ở endpoint riêng), đối
 //!   chiếu sổ phiên fake trong store (bind
@@ -258,7 +258,8 @@
 //!   hồi từng phiên/theo thiết bị/tất cả ở tầng store). Residual:
 //!   chưa xác thực thật (đã có facade login fake qua bundle cấp
 //!   phiên + mint scope, register giữ `pub(crate)` trên store,
-//!   mint khẳng định vẫn là kỷ luật call-site phía server, cấm
+//!   mint khẳng định `pub(crate)` sealed ngoài crate, trong
+//!   crate vẫn kỷ luật call-site, cấm
 //!   diễn đạt "thiết bị đã xác thực"), kho dev đã kiểm session ở các thao tác
 //!   kho dev scope-bound liệt kê tường minh (production `pub(crate)`:
 //!   `probe_space_creation_exact_retry`, `create_space_genesis_bound`,
@@ -324,7 +325,8 @@
 //!   thu `pub(crate)` (kho dev giữ trực tiếp aggregate,
 //!   không còn caller ngoài crate; danh sách/lý do/re-widen
 //!   protocol ở residual doc lib
-//!   domain/app), assertion constructor pub;
+//!   domain/app), assertion constructor domain vẫn `pub` (65 mint domain giữ
+//!   nguyên; mint app đã `pub(crate)` sealed ngoài crate);
 //!   `complete_promotion` private chỉ composite gọi, actor
 //!   `None` của singles effectuate/complete chỉ còn ở
 //!   private/`pub(crate)` nội bộ domain, composite enforce

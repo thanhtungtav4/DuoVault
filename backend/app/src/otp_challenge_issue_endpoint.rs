@@ -17,7 +17,8 @@
 //!   `Result`: `Rejected` là một nhánh kết cục mang hiệu ứng,
 //!   không phải lỗi tách khỏi hiệu ứng).
 //!   [`OtpIssueAccount`] là bundle server-resolved trường
-//!   private, `Debug` che, constructor server-named: tài
+//!   private, `Debug` che, constructor server-named
+//!   `pub(crate)` sealed ngoài crate: tài
 //!   khoản kỳ vọng, aggregate `&mut` caller đã
 //!   genesis/rehydrate, danh tính email đích đã ủy quyền cho
 //!   `purpose`. `None` là email không thuộc tài khoản nào
@@ -118,6 +119,10 @@
 //!
 //! # Residual G1/G2 (không khóa tại đây)
 //!
+//! Mint bundle `pub(crate)` sealed ngoài crate, nhưng trong
+//! crate vẫn kỷ luật call-site: resolver/lookup email tương
+//! lai phải mint trong lib crate này (`main.rs` chỉ
+//! `build_router`), cấm facade `pub` nhận ID trần mint hộ.
 //! Persistence/CAS/outbox thật cho aggregate + hiệu ứng +
 //! mail (xung đột CAS không phát hiệu ứng/mail của lần thua,
 //! admission đã tiêu hao xử lý thế nào là quyết định G1);
@@ -161,6 +166,29 @@
 //! use duovault_app::otp_challenge_issue_endpoint::OtpIssueAccount;
 //! fn needs_clone<T: Clone>() {}
 //! needs_clone::<OtpIssueAccount<'_>>();
+//! ```
+//!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với đối số hợp lệ về kiểu
+//! (`todo!()` cho kiểu phức tạp) từ crate ngoài, để chỉ
+//! privacy chặn — không gộp mint với clone. Disclaimer
+//! blindness: block xanh chỉ chứng minh ngoài crate không
+//! mint **trực tiếp** được hôm nay; không chứng minh kỷ luật
+//! call-site trong crate, facade tương lai không mint hộ từ
+//! ID/digest trần, không remint qua getter, và không chặn
+//! bypass qua endpoint/store/bundle-field `pub` hay
+//! constructor mint domain `pub`. `todo!()` cũng mù kiểu đối
+//! số: đổi kiểu tham số mà vẫn `pub(crate)` thì block vẫn
+//! xanh, chỉ pin tên + arity + privacy hôm nay. Wiring tương
+//! lai (router/facade/resolver/worker/suy digest HMAC/cấp
+//! phiên) phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
+//!
+//! ```compile_fail
+//! use duovault_app::otp_challenge_issue_endpoint::OtpIssueAccount;
+//! let _minted = OtpIssueAccount::from_server_resolved_account(todo!(), todo!(), todo!());
 //! ```
 
 use std::fmt;
@@ -220,10 +248,15 @@ pub struct OtpIssueAccount<'a> {
 impl<'a> OtpIssueAccount<'a> {
     /// Dựng từ kết quả server đã resolve email đích thành
     /// đúng tài khoản/danh tính này và đã genesis/rehydrate
-    /// aggregate của tài khoản đó; kỷ luật call-site, không
-    /// phải bằng chứng mật mã (doc module).
+    /// aggregate của tài khoản đó; constructor `pub(crate)`
+    /// sealed ngoài crate, trong crate vẫn kỷ luật call-site,
+    /// không phải bằng chứng mật mã (doc module).
     #[must_use]
-    pub fn from_server_resolved_account(
+    // Chỉ fixture test mint hôm nay; resolver/lookup OTP tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) fn from_server_resolved_account(
         expected_account_id: AccountId,
         defence: &'a mut AccountOtpDefence,
         email_identity: EmailIdentityId,

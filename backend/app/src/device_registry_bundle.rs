@@ -500,7 +500,8 @@
 //!   thứ 7 ngoài mẫu số `SpaceInviteSlot::from_record` đã
 //!   thu `pub(crate)` (kho dev giữ trực tiếp aggregate,
 //!   không còn caller ngoài crate), assertion constructor
-//!   pub — danh sách/lý do/re-widen
+//!   domain vẫn `pub` (65 mint domain giữ nguyên; mint app đã
+//!   `pub(crate)` sealed ngoài crate) — danh sách/lý do/re-widen
 //!   protocol ở residual doc lib domain/app),
 //!   fake/in-memory composite G1 thật chưa có, docs-sync
 //!   README/plan đã đồng bộ plan 1.23 mốc `213f21a`).
@@ -559,8 +560,9 @@
 //!   bản ghi hết hạn chưa prune vẫn hồi sinh (đã prune thì
 //!   không), chưa persistence/worker dọn nền, timing quét
 //!   tuyến tính (prune `retain` O(trần) trước quét trùng dừng
-//!   sớm) chưa xử lý. Cấm diễn đạt quá: mint scope/register
-//!   vẫn là kỷ luật call-site phía server.
+//!   sớm) chưa xử lý. Cấm diễn đạt quá: mint scope/khẳng định
+//!   login/cấp phiên `pub(crate)` sealed ngoài crate, trong
+//!   crate mint/register vẫn là kỷ luật call-site.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;

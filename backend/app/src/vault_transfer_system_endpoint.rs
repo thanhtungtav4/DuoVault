@@ -287,6 +287,56 @@
 //! }
 //! ```
 //!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với đối số hợp lệ về kiểu
+//! (`todo!()` cho kiểu phức tạp) từ crate ngoài, để chỉ
+//! privacy chặn — không gộp mint với clone. Disclaimer
+//! blindness: block xanh chỉ chứng minh ngoài crate không
+//! mint **trực tiếp** được hôm nay; không chứng minh kỷ luật
+//! call-site trong crate, facade tương lai không mint hộ từ
+//! ID/digest trần, không remint qua getter, và không chặn
+//! bypass qua endpoint/store/bundle-field `pub` hay
+//! constructor mint domain `pub`. `todo!()` cũng mù kiểu đối
+//! số: đổi kiểu tham số mà vẫn `pub(crate)` thì block vẫn
+//! xanh, chỉ pin tên + arity + privacy hôm nay. Wiring tương
+//! lai (router/facade/resolver/worker/suy digest HMAC/cấp
+//! phiên) phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VerifiedRelayCleanupWorkerAssertion;
+//! let _minted = VerifiedRelayCleanupWorkerAssertion::from_server_verification(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VerifiedVaultTransferObserveWorkerAssertion;
+//! let _minted = VerifiedVaultTransferObserveWorkerAssertion::from_server_verification(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VerifiedVaultTransferFailWorkerAssertion;
+//! let _minted = VerifiedVaultTransferFailWorkerAssertion::from_server_verification(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::vault_transfer_system_endpoint::VerifiedVaultTransferInvalidateWorkerAssertion;
+//! let _minted = VerifiedVaultTransferInvalidateWorkerAssertion::from_server_verification(
+//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(),
+//! );
+//! ```
+//!
 //! Tripwire hẹp cho effectuate sessionless: bốn doctest
 //! `compile_fail` dưới đây chỉ đỏ khi thêm inherent method
 //! đúng tên `effectuate_promotion` trên endpoint này với
@@ -329,9 +379,11 @@
 //!
 //! # Giới hạn trung thực / residual G1
 //!
-//! - Fake: mint mọi khẳng định worker (và khẳng định dọn relay)
-//!   vẫn là kỷ luật call-site phía server — bất kỳ mã server nào
-//!   cũng mint được, endpoint không tự xác thực worker/scheduler
+//! - Fake: mint khẳng định worker của app nay `pub(crate)`
+//!   sealed ngoài crate, nhưng trong crate vẫn là kỷ luật
+//!   call-site (mã trong crate mint sai vẫn qua; khẳng định dọn
+//!   relay của domain vẫn `pub`, domain giữ nguyên), endpoint
+//!   không tự xác thực worker/scheduler
 //!   nào, không tự xác minh relay đã xóa, không tự phân loại
 //!   nguyên nhân fail (`cause` là khai báo của worker lúc mint,
 //!   endpoint/domain không chứng minh nguyên nhân đúng thật) và
@@ -383,13 +435,14 @@ use crate::vault_transfer_endpoint::VaultTransferEndpointError;
 /// `[observed_at, valid_until)`. Trường private, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che toàn bộ,
 /// tiêu hao theo giá trị kể cả khi bị chối; đường dựng duy nhất
-/// [`VerifiedRelayCleanupWorkerAssertion::from_server_verification`].
+/// constructor `from_server_verification` `pub(crate)`.
 /// Không bind phiên người dùng/`AuthenticatedScope` (sessionless
 /// cố ý), không chứa credential/token/IP/danh tính worker.
 ///
 /// Khẳng định tự thân **không phải bằng chứng mật mã** và không
-/// chứng minh worker nào đã xác thực thật: bất kỳ mã phía server
-/// nào cũng mint được. Chỉ mint sau xác thực nội bộ
+/// chứng minh worker nào đã xác thực thật: constructor
+/// `pub(crate)` sealed ngoài crate, nhưng mã trong crate mint
+/// sai vẫn qua (kỷ luật call-site). Chỉ mint sau xác thực nội bộ
 /// worker/scheduler thật ở tầng gọi tương lai, không mint từ
 /// ID/mốc máy khách hay request tự khai; hôm nay là fake, cấm
 /// diễn đạt "worker đã xác thực thật". Nó cũng không thay
@@ -411,7 +464,11 @@ impl VerifiedRelayCleanupWorkerAssertion {
     /// tài khoản/chuyển/thao tác/kênh nó được phép xác nhận,
     /// với `observed_at` là giờ server xác thực.
     #[must_use]
-    pub const fn from_server_verification(
+    // Chỉ fixture test mint hôm nay; worker/scheduler tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         transfer_id: VaultTransferId,
         operation_id: VaultTransferOperationId,
@@ -442,15 +499,16 @@ impl fmt::Debug for VerifiedRelayCleanupWorkerAssertion {
 /// `[observed_at, valid_until)`. Trường private, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che toàn bộ,
 /// tiêu hao theo giá trị kể cả khi bị chối; đường dựng duy nhất
-/// [`VerifiedVaultTransferObserveWorkerAssertion::from_server_verification`].
+/// constructor `from_server_verification` `pub(crate)`.
 /// Không bind phiên người dùng/`AuthenticatedScope` (sessionless
 /// cố ý), không chứa credential/token/IP/danh tính worker, và
 /// không dùng thay được khẳng định fail/invalidate/cleanup:
 /// mỗi thao tác hệ thống có kiểu khẳng định riêng.
 ///
 /// Khẳng định tự thân **không phải bằng chứng mật mã** và không
-/// chứng minh worker nào đã xác thực thật: bất kỳ mã phía server
-/// nào cũng mint được. Chỉ mint sau xác thực nội bộ
+/// chứng minh worker nào đã xác thực thật: constructor
+/// `pub(crate)` sealed ngoài crate, nhưng mã trong crate mint
+/// sai vẫn qua (kỷ luật call-site). Chỉ mint sau xác thực nội bộ
 /// worker/scheduler thật ở tầng gọi tương lai, không mint từ
 /// ID/mốc máy khách hay request tự khai; hôm nay là fake, cấm
 /// diễn đạt "worker đã xác thực thật".
@@ -469,7 +527,11 @@ impl VerifiedVaultTransferObserveWorkerAssertion {
     /// tài khoản/chuyển/thao tác/kênh nó được phép quan sát,
     /// với `observed_at` là giờ server xác thực.
     #[must_use]
-    pub const fn from_server_verification(
+    // Chỉ fixture test mint hôm nay; worker/scheduler tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         transfer_id: VaultTransferId,
         operation_id: VaultTransferOperationId,
@@ -503,15 +565,16 @@ impl fmt::Debug for VerifiedVaultTransferObserveWorkerAssertion {
 /// Trường private, không `Clone`/`Copy`/`Default`/`Serialize`,
 /// `Debug` che toàn bộ (kể cả `cause`), tiêu hao theo giá trị
 /// kể cả khi bị chối; đường dựng duy nhất
-/// [`VerifiedVaultTransferFailWorkerAssertion::from_server_verification`].
+/// constructor `from_server_verification` `pub(crate)`.
 /// Không bind phiên/`AuthenticatedScope`, không chứa
 /// credential/token/IP/danh tính worker, không dùng thay được
 /// khẳng định observe/invalidate/cleanup.
 ///
 /// Khẳng định tự thân **không phải bằng chứng mật mã**, không
 /// chứng minh worker nào đã xác thực thật và không chứng minh
-/// `cause` đúng thật: bất kỳ mã phía server nào cũng mint được
-/// với nguyên nhân tự khai. Chỉ mint sau xác thực nội bộ
+/// `cause` đúng thật: constructor `pub(crate)` sealed ngoài
+/// crate, nhưng mã trong crate mint sai vẫn qua với nguyên
+/// nhân tự khai (kỷ luật call-site). Chỉ mint sau xác thực nội bộ
 /// worker/scheduler thật và phân loại nguyên nhân phía server ở
 /// tầng gọi tương lai, không mint từ ID/mốc/nguyên nhân máy
 /// khách hay request tự khai; hôm nay là fake.
@@ -532,7 +595,11 @@ impl VerifiedVaultTransferFailWorkerAssertion {
     /// nó được phép ghi thất bại, với `observed_at` là giờ
     /// server xác thực.
     #[must_use]
-    pub const fn from_server_verification(
+    // Chỉ fixture test mint hôm nay; worker/scheduler tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         transfer_id: VaultTransferId,
         operation_id: VaultTransferOperationId,
@@ -569,15 +636,17 @@ impl fmt::Debug for VerifiedVaultTransferFailWorkerAssertion {
 /// private, không `Clone`/`Copy`/`Default`/`Serialize`, `Debug`
 /// che toàn bộ, tiêu hao theo giá trị kể cả khi bị chối; đường
 /// dựng duy nhất
-/// [`VerifiedVaultTransferInvalidateWorkerAssertion::from_server_verification`].
+/// constructor `from_server_verification` `pub(crate)`.
 /// Không bind phiên/`AuthenticatedScope`, không chứa
 /// credential/token/IP/danh tính worker, không dùng thay được
 /// khẳng định observe/fail/cleanup.
 ///
 /// Khẳng định tự thân **không phải bằng chứng mật mã**, không
 /// chứng minh worker nào đã xác thực thật và không chứng minh
-/// máy đích đã bị thu hồi thật: bất kỳ mã phía server nào cũng
-/// mint được, và trạng thái `Revoked`/con trỏ máy chính vẫn do
+/// máy đích đã bị thu hồi thật: constructor `pub(crate)`
+/// sealed ngoài crate, nhưng mã trong crate mint sai vẫn qua
+/// (kỷ luật call-site), và trạng thái `Revoked`/con trỏ máy
+/// chính vẫn do
 /// ảnh chụp thẩm quyền server-asserted trình domain. Chỉ mint
 /// sau xác thực nội bộ worker/scheduler thật ở tầng gọi tương
 /// lai, không mint từ ID/mốc máy khách hay request tự khai; hôm
@@ -598,7 +667,11 @@ impl VerifiedVaultTransferInvalidateWorkerAssertion {
     /// tài khoản/chuyển/thao tác/kênh/máy đích nó được phép vô
     /// hiệu, với `observed_at` là giờ server xác thực.
     #[must_use]
-    pub const fn from_server_verification(
+    // Chỉ fixture test mint hôm nay; worker/scheduler tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         transfer_id: VaultTransferId,
         operation_id: VaultTransferOperationId,

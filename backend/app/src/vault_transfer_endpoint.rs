@@ -407,7 +407,8 @@
 //!   thu `pub(crate)` (kho dev giữ trực tiếp aggregate,
 //!   không còn caller ngoài crate; danh sách/lý do/re-widen
 //!   protocol ở residual doc lib
-//!   domain/app), assertion constructor vẫn pub;
+//!   domain/app), assertion constructor domain vẫn `pub` (65 mint domain giữ
+//!   nguyên; mint app đã `pub(crate)` sealed ngoài crate);
 //!   `complete_promotion` private chỉ composite gọi,
 //!   actor `None` của singles effectuate/complete chỉ còn ở
 //!   private/`pub(crate)` nội bộ domain, composite enforce

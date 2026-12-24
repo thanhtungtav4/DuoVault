@@ -116,6 +116,29 @@
 //! use duovault_app::atomic_grant::AtomicGrantLedger;
 //! let _ = AtomicGrantLedger::rehydrate(todo!(), todo!(), todo!());
 //! ```
+//!
+//! Tripwire mint `compile_fail` dưới đây: mỗi type một block
+//! riêng gọi đúng constructor mint với đối số hợp lệ về kiểu
+//! (`todo!()` cho kiểu phức tạp) từ crate ngoài, để chỉ
+//! privacy chặn — không gộp mint với clone. Disclaimer
+//! blindness: block xanh chỉ chứng minh ngoài crate không
+//! mint **trực tiếp** được hôm nay; không chứng minh kỷ luật
+//! call-site trong crate, facade tương lai không mint hộ từ
+//! ID/digest trần, không remint qua getter, và không chặn
+//! bypass qua endpoint/store/bundle-field `pub` hay
+//! constructor mint domain `pub`. `todo!()` cũng mù kiểu đối
+//! số: đổi kiểu tham số mà vẫn `pub(crate)` thì block vẫn
+//! xanh, chỉ pin tên + arity + privacy hôm nay. Wiring tương
+//! lai (router/facade/resolver/worker/suy digest HMAC/cấp
+//! phiên) phải nằm trong lib crate này, `main.rs` chỉ
+//! `build_router`; cấm nới lại `pub`, cấm shim/wrapper/
+//! `pub use` lách, cấm facade `pub` nhận ID/digest trần rồi
+//! mint hộ.
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ServerExpectedGrantBinding;
+//! let _minted = ServerExpectedGrantBinding::from_server_computation(todo!());
+//! ```
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -167,15 +190,21 @@ impl fmt::Debug for ExpectedGrantUse {
 /// **cấm** dựng từ `grant.binding()`, request hay hằng trong
 /// endpoint/store (chép từ grant thì đối chiếu tự khớp và vô
 /// nghĩa). Thuật toán digest khóa ở G2; fake không chứng minh được
-/// tính độc lập, đây là kỷ luật call-site phía server cùng lớp
-/// `server_snapshot`. `Debug` che.
+/// tính độc lập: constructor `pub(crate)` sealed ngoài crate,
+/// nhưng trong crate vẫn kỷ luật call-site phía server cùng lớp
+/// `server_snapshot` (orchestrator tương lai tính binding +
+/// mint trong lib crate này). `Debug` che.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ServerExpectedGrantBinding(SensitiveGrantBinding);
 
 impl ServerExpectedGrantBinding {
     /// Dựng từ binding server tự tính (xem hợp đồng ở doc kiểu).
     #[must_use]
-    pub const fn from_server_computation(binding: SensitiveGrantBinding) -> Self {
+    // Chỉ fixture test mint hôm nay; orchestrator tính binding tương lai mint
+    // trong lib crate (`main.rs` chỉ `build_router`).
+    // Allow scoped đúng constructor này, không module/crate.
+    #[allow(dead_code)]
+    pub(crate) const fn from_server_computation(binding: SensitiveGrantBinding) -> Self {
         Self(binding)
     }
 
