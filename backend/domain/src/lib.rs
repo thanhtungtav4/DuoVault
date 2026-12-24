@@ -1602,7 +1602,8 @@
 //!   fail-closed, `Debug` che, ra ngoài chỉ
 //!   `device.directive_not_available`, không tuyên bố AC đạt; điểm
 //!   chờ Smith trong doc của [`device_directive`].
-//! - **Mint visibility (đợt narrow 48 hàm)**: đúng 48 hàm đã thu
+//! - **Mint visibility (đợt narrow 48 hàm + seal 9 plain bind
+//!   phiên)**: đúng 48 hàm đã thu
 //!   `pub(crate)` kèm một doctest `compile_fail` path-expression mỗi hàm
 //!   gom ở doc module tương ứng (Tier A 10: ba khẳng định audit/lookup
 //!   `from_server_verification` của
@@ -1617,16 +1618,28 @@
 //!   `ConfigurationReauthenticationEvidence::new`,
 //!   `ChangedFields::from_bits`, `SpaceCloudDestination::from_ids`).
 //!   Không blanket-seal, không feature/re-export mở lại, không đổi
-//!   semantics. Grep inventory domain: hàm `from_server*` còn `pub` 65 → 28.
-//!   Residual 28 còn `pub`, không claim đóng mọi đường mint/forge: 9
-//!   plain variant yếu hơn (không bind phiên — sáu ở `device_registry`:
-//!   pending-request, pending-cancellation, primary-approval,
-//!   recovery-key-enrollment, backup-restore-promotion, vault-receipt; ba
-//!   ở `vault_transfer`: pairing, relay-stored, receipt-integrity) và 9
+//!   semantics. Đợt tiếp seal 9 plain variant yếu hơn (không bind
+//!   phiên — sáu ở `device_registry`: pending-request,
+//!   pending-cancellation, primary-approval,
+//!   recovery-key-enrollment, backup-restore-promotion,
+//!   vault-receipt; ba ở `vault_transfer`: pairing, relay-stored,
+//!   receipt-integrity) xuống `pub(crate)` kèm tripwire
+//!   path-expression từng hàm ở doc hai module đó, không đổi chữ
+//!   ký/body; app test negative fixture chuyển sang
+//!   `_with_session` bind phiên khác hẳn scope. Grep inventory
+//!   domain: hàm `from_server*` còn `pub` 65 → 28 → 19.
+//!   Residual 19 còn `pub`, không claim đóng mọi đường mint/forge: 9
 //!   biến thể `_with_session` tương ứng còn `pub` chỉ vì app test ngoài
-//!   crate gọi: production app chưa wiring/gọi cả plain lẫn
-//!   `_with_session`, nên không claim production đang dùng biến thể mạnh
-//!   hơn và plain chưa có caller production hợp lệ;
+//!   crate gọi: production app chưa wiring/gọi `_with_session`
+//!   (plain đã seal, không còn caller ngoài crate), nên không claim
+//!   production đang dùng biến thể mạnh hơn; seal plain **không**
+//!   giảm bề mặt forge — `_with_session` còn `pub` và
+//!   `GrantSessionBinding::from_server_session` còn `pub` (chỉ chặn
+//!   nil) nên caller ngoài crate vẫn mint bind phiên tùy ý được,
+//!   giá trị là forcing-function compile (ngoài crate không còn
+//!   đường mint không-bind, phải nêu phiên tường minh) + registry
+//!   inventory; aggregate `AccountDeviceRegistry` `pub` không
+//!   enforce trục phiên (enforce ở endpoint/store tầng app);
 //!   `VerifiedReauthentication::from_server_verification_with_binding_and_session`
 //!   kèm `GrantSessionBinding::from_server_session`; và 8 singleton
 //!   (`access_ticket` 2, `account_creation` 2,
@@ -1644,8 +1657,9 @@
 //!   fail-closed bản `None` (grant không bind bị từ chối ở đó), còn
 //!   endpoint không bắt buộc bind vẫn nhận bản `None` như `with_binding`
 //!   cũ. Residual `pub` caller-trusted ngoài inventory mint (Low, không
-//!   đổi ở đợt này): `ChangedFields` còn `pub` const singleton (`EMPTY`
-//!   + sáu const trường, `Copy`, `bits`/`contains`) và variant `pub`
+//!   đổi ở đợt này): `ChangedFields` còn `pub` const singleton
+//!   (`EMPTY` cộng sáu const trường, `Copy`, `bits`/`contains`) và
+//!   variant `pub`
 //!   `SpaceConfigAuditKind::ConfigurationChanged { changed_fields }`
 //!   trong `SpaceConfigEffect::RecordAudit` — `from_bits` đã seal nên
 //!   không dựng bitmask tổ hợp tùy ý, nhưng caller ngoài crate vẫn lấy
@@ -1667,7 +1681,7 @@
 //!   protocol ở doc từng module. Hợp đồng mint ở các bullet trên (chỉ
 //!   mint từ kết cục `Applied`/xác minh thật cùng giao dịch) là điều kiện
 //!   khi wiring thật re-widen có caller hợp lệ, không phải đường gọi
-//!   ngoài crate hiện tại cho 48 hàm đã thu.
+//!   ngoài crate hiện tại cho 48 + 9 hàm đã thu.
 //! - **Điểm spec chưa chốt không tự đoán**: hạn mức gói trả phí (O12;
 //!   hạn mức free 5 GiB byte canonical và TTL đặt chỗ upload đã chốt ở
 //!   [`cto_policy`], CTO-QUOTA-01), trần cửa sổ bằng chứng của vòng

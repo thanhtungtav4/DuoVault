@@ -645,6 +645,73 @@
 //!     takes_promotion(assertion);
 //! }
 //! ```
+//!
+//! # Tripwire visibility mint plain đã thu hẹp (seal plain bind phiên)
+//!
+//! Sáu bản plain `from_server_verification` (không bind phiên) của
+//! `VerifiedPendingDeviceRequestAssertion`,
+//! `VerifiedPendingDeviceCancellationAssertion`,
+//! `VerifiedPrimaryDeviceApprovalAssertion`,
+//! `VerifiedRecoveryKeyEnrollmentAssertion`,
+//! `VerifiedBackupRestorePromotionAssertion` và
+//! `VerifiedVaultReceiptAssertion` đã thu xuống `pub(crate)`:
+//! caller hợp lệ ngoài crate hiện không có (production app chưa
+//! wiring cả plain lẫn `_with_session`; app test negative fixture
+//! nay bind phiên khác hẳn scope qua `_with_session`), chỉ nội bộ
+//! domain (gồm domain test) gọi. Ngoài crate chỉ còn biến thể
+//! `from_server_verification_with_session` tương ứng còn `pub`.
+//! Không blanket-seal, không feature/re-export mở lại, không đổi
+//! chữ ký/body/`Option<GrantSessionBinding>`. Mỗi block
+//! `compile_fail` dưới đây là một path-expression đúng tên hàm đó
+//! từ crate ngoài (doctest là external crate nên bắt visibility):
+//! nếu mutation mở lại `pub`, path resolve được và block biên dịch
+//! thành công, doctest `compile_fail` sẽ đỏ. Disclaimer blindness
+//! trung thực: doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được
+//! từ ngoài đều xanh như nhau, không pin mức visibility nội bộ;
+//! tripwire không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không
+//! còn đường forge/mint nào khác. Mức thu hẹp dựa vào visibility +
+//! review + grep inventory, không dựa riêng doctest. Re-widen
+//! protocol: chỉ mở lại `pub` khi adapter wiring thật có caller
+//! hợp lệ ngoài crate, ghi rõ caller/lý do trong residual doc,
+//! gỡ/điều chỉnh tripwire tương ứng trong cùng thay đổi và
+//! cross-review; không mở vì tiện test/fixture.
+//!
+//! Residual trung thực: seal plain **không** giảm bề mặt forge —
+//! `_with_session` còn `pub` và
+//! `GrantSessionBinding::from_server_session` còn `pub` (chỉ chặn
+//! nil) nên caller ngoài crate vẫn mint bind phiên tùy ý được;
+//! giá trị là forcing-function compile (code ngoài crate không
+//! còn đường mint không-bind, phải nêu phiên tường minh) +
+//! registry inventory, không claim đóng mint/forge. Aggregate
+//! `AccountDeviceRegistry` `pub` không enforce trục phiên —
+//! enforce bind ở endpoint/store tầng app, mint đúng phiên là kỷ
+//! luật call-site.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::device_registry::VerifiedPendingDeviceRequestAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::device_registry::VerifiedPendingDeviceCancellationAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::device_registry::VerifiedPrimaryDeviceApprovalAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::device_registry::VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::device_registry::VerifiedBackupRestorePromotionAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::device_registry::VerifiedVaultReceiptAssertion::from_server_verification;
+//! ```
 
 use std::fmt;
 
@@ -880,9 +947,11 @@ pub enum PendingDeviceOutcome {
 /// begin thành công vẫn bị trần begin theo tài khoản 5/giờ +
 /// 10/ngày (hằng đóng CTO-DEVICE-01).
 /// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã
-/// che; dựng qua `from_server_verification` (không bind phiên)
-/// hoặc `from_server_verification_with_session` (bind exact phiên
-/// trình diện — endpoint sổ thiết bị bắt buộc đường này).
+/// che; ngoài crate chỉ dựng qua
+/// `from_server_verification_with_session` (bind exact phiên
+/// trình diện — endpoint sổ thiết bị bắt buộc đường này), bản
+/// plain `from_server_verification` (không bind phiên) là
+/// `pub(crate)` nội bộ/domain test.
 /// Khẳng định tiêu hao theo giá trị khi trình, kể cả khi bị từ chối.
 pub struct VerifiedPendingDeviceRequestAssertion {
     account_id: AccountId,
@@ -907,7 +976,8 @@ impl VerifiedPendingDeviceRequestAssertion {
     /// mới, còn đăng ký vẫn đòi phê duyệt máy chính/khóa khôi phục
     /// khớp exact pending này.
     #[must_use]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // plain không bind phiên đã seal pub(crate), chỉ domain test/nội bộ gọi; ngoài crate dùng _with_session, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         pending_id: PendingDeviceEnrollmentId,
         candidate_device_id: DeviceId,
@@ -926,7 +996,7 @@ impl VerifiedPendingDeviceRequestAssertion {
         )
     }
 
-    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// Như `Self::from_server_verification` nhưng bind exact phiên
     /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
@@ -1019,7 +1089,10 @@ impl VerifiedPendingDeviceRequestAssertion {
 /// chính ứng viên hủy được — aggregate kiểm lại actor trong sổ,
 /// không tin khẳng định mù quáng; hạn chế chờ đổi email vẫn cho hủy
 /// (phòng thủ). Trường riêng tư, không `Clone`, `Debug` đã che,
-/// tiêu hao theo giá trị kể cả khi bị từ chối.
+/// tiêu hao theo giá trị kể cả khi bị từ chối. Ngoài crate chỉ
+/// dựng qua `from_server_verification_with_session` (bind exact
+/// phiên trình diện); bản plain `from_server_verification`
+/// (không bind phiên) là `pub(crate)` nội bộ/domain test.
 pub struct VerifiedPendingDeviceCancellationAssertion {
     account_id: AccountId,
     pending_id: PendingDeviceEnrollmentId,
@@ -1035,11 +1108,12 @@ impl VerifiedPendingDeviceCancellationAssertion {
     /// G2). Khẳng định của tầng gọi, không phải kiểm chứng của
     /// domain: cấm dựng từ cờ máy khách/OTP/passkey. Rủi ro tồn dư
     /// như
-    /// [`VerifiedPendingDeviceRequestAssertion::from_server_verification`]:
+    /// `VerifiedPendingDeviceRequestAssertion::from_server_verification`:
     /// aggregate chỉ kiểm gắn kết, cửa sổ, slot khớp và actor là
     /// máy chính `Active` hiện tại hoặc chính ứng viên.
     #[must_use]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // plain không bind phiên đã seal pub(crate), chỉ domain test/nội bộ gọi; ngoài crate dùng _with_session, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         pending_id: PendingDeviceEnrollmentId,
         actor_device_id: DeviceId,
@@ -1056,7 +1130,7 @@ impl VerifiedPendingDeviceCancellationAssertion {
         )
     }
 
-    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// Như `Self::from_server_verification` nhưng bind exact phiên
     /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
@@ -1149,9 +1223,10 @@ impl VerifiedPendingDeviceCancellationAssertion {
 /// đó, khẳng định này chứng minh phê duyệt của máy chính.
 ///
 /// Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che;
-/// dựng qua `from_server_verification` (không bind phiên) hoặc
-/// `from_server_verification_with_session` (bind exact phiên trình
-/// diện — endpoint sổ thiết bị bắt buộc đường này).
+/// ngoài crate chỉ dựng qua `from_server_verification_with_session`
+/// (bind exact phiên trình diện — endpoint sổ thiết bị bắt buộc
+/// đường này), bản plain `from_server_verification` (không bind
+/// phiên) là `pub(crate)` nội bộ/domain test.
 /// Khẳng định tiêu hao theo giá trị khi trình, kể cả khi bị từ chối.
 pub struct VerifiedPrimaryDeviceApprovalAssertion {
     account_id: AccountId,
@@ -1177,7 +1252,8 @@ impl VerifiedPrimaryDeviceApprovalAssertion {
     /// `AddDevice` exact và cửa sổ.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // plain không bind phiên đã seal pub(crate), chỉ domain test/nội bộ gọi; ngoài crate dùng _with_session, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         operation_id: DeviceOperationId,
         approver_device_id: DeviceId,
@@ -1200,7 +1276,7 @@ impl VerifiedPrimaryDeviceApprovalAssertion {
         )
     }
 
-    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// Như `Self::from_server_verification` nhưng bind exact phiên
     /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
@@ -1313,6 +1389,10 @@ impl VerifiedPrimaryDeviceApprovalAssertion {
 /// không trình được cho chuyển máy chính và ngược lại. Dùng được kể
 /// cả khi vẫn còn thiết bị tin cậy. Trường riêng tư, không `Clone`,
 /// `Debug` đã che, tiêu hao theo giá trị kể cả khi bị từ chối.
+/// Ngoài crate chỉ dựng qua `from_server_verification_with_session`
+/// (bind exact phiên trình diện); bản plain
+/// `from_server_verification` (không bind phiên) là `pub(crate)`
+/// nội bộ/domain test.
 pub struct VerifiedRecoveryKeyEnrollmentAssertion {
     account_id: AccountId,
     operation_id: DeviceOperationId,
@@ -1330,10 +1410,11 @@ impl VerifiedRecoveryKeyEnrollmentAssertion {
     /// phục không chạm domain/log). Khẳng định của tầng gọi, không
     /// phải kiểm chứng của domain: cấm dựng từ cờ máy khách/OTP/
     /// passkey. Rủi ro tồn dư như
-    /// [`VerifiedPrimaryDeviceApprovalAssertion::from_server_verification`].
+    /// `VerifiedPrimaryDeviceApprovalAssertion::from_server_verification`.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // plain không bind phiên đã seal pub(crate), chỉ domain test/nội bộ gọi; ngoài crate dùng _with_session, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         operation_id: DeviceOperationId,
         candidate_device_id: DeviceId,
@@ -1354,7 +1435,7 @@ impl VerifiedRecoveryKeyEnrollmentAssertion {
         )
     }
 
-    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// Như `Self::from_server_verification` nhưng bind exact phiên
     /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
@@ -1466,7 +1547,10 @@ impl VerifiedRecoveryKeyEnrollmentAssertion {
 /// và khẳng định khôi phục của [`crate::vault_backup`] để các đường
 /// không dùng lẫn bằng chứng. Trường riêng tư, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che, tiêu hao
-/// theo giá trị kể cả khi bị từ chối.
+/// theo giá trị kể cả khi bị từ chối. Ngoài crate chỉ dựng qua
+/// `from_server_verification_with_session` (bind exact phiên
+/// trình diện); bản plain `from_server_verification` (không bind
+/// phiên) là `pub(crate)` nội bộ/domain test.
 pub struct VerifiedBackupRestorePromotionAssertion {
     account_id: AccountId,
     operation_id: DeviceOperationId,
@@ -1492,10 +1576,11 @@ impl VerifiedBackupRestorePromotionAssertion {
     /// định của tầng gọi, không phải kiểm chứng của domain: cấm
     /// dựng từ cờ máy khách/OTP/passkey/sinh trắc, cấm giả danh loại
     /// khóa còn lại. Rủi ro tồn dư như
-    /// [`VerifiedPrimaryDeviceApprovalAssertion::from_server_verification`].
+    /// `VerifiedPrimaryDeviceApprovalAssertion::from_server_verification`.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // plain không bind phiên đã seal pub(crate), chỉ domain test/nội bộ gọi; ngoài crate dùng _with_session, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         operation_id: DeviceOperationId,
         destination_device_id: DeviceId,
@@ -1530,7 +1615,7 @@ impl VerifiedBackupRestorePromotionAssertion {
         )
     }
 
-    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// Như `Self::from_server_verification` nhưng bind exact phiên
     /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint
@@ -1699,6 +1784,10 @@ impl VerifiedBackupRestorePromotionAssertion {
 /// lại bị chặn bởi gắn kết + fingerprint thao tác cuối + khử trùng
 /// lặp định danh tầng gọi). Trường riêng tư, không `Clone`,
 /// `Debug` đã che, tiêu hao theo giá trị kể cả khi bị từ chối.
+/// Ngoài crate chỉ dựng qua `from_server_verification_with_session`
+/// (bind exact phiên trình diện); bản plain
+/// `from_server_verification` (không bind phiên) là `pub(crate)`
+/// nội bộ/domain test.
 pub struct VerifiedVaultReceiptAssertion {
     account_id: AccountId,
     operation_id: DeviceOperationId,
@@ -1737,7 +1826,8 @@ impl VerifiedVaultReceiptAssertion {
     /// kiểm gắn kết exact và cửa sổ.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // plain không bind phiên đã seal pub(crate), chỉ domain test/nội bộ gọi; ngoài crate dùng _with_session, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         operation_id: DeviceOperationId,
         path: PrimaryTransferPath,
@@ -1778,7 +1868,7 @@ impl VerifiedVaultReceiptAssertion {
         )
     }
 
-    /// Như [`Self::from_server_verification`] nhưng bind exact phiên
+    /// Như `Self::from_server_verification` nhưng bind exact phiên
     /// đăng nhập sẽ trình diện bằng chứng: endpoint sổ thiết bị bắt
     /// buộc bind này (không bind/lệch phiên là lỗi generic duy
     /// nhất, fail-closed trước mọi ghi nhận định danh). Chỉ mint

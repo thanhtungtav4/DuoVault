@@ -327,7 +327,9 @@
 //! CAS/unique/hash mã mời/rate limit — BLOCK mở lại pub chỉ để nối DB
 //! hay tiện fixture; re-widen phải nêu caller hợp lệ, gỡ/điều chỉnh
 //! tripwire cùng thay đổi, cross-review.
-//! Assertion constructor vẫn pub, kiểu token vẫn pub
+//! Ba assertion plain bind phiên đã seal `pub(crate)` (tripwire
+//! cuối doc module; `_with_session` + dọn relay vẫn `pub`),
+//! kiểu token vẫn pub
 //! nameable chỉ không construct/obtain ngoài domain.
 //! Re-widen protocol: chỉ mở lại `pub` khi adapter wiring
 //! thật có caller hợp lệ ngoài crate, ghi rõ caller/lý do
@@ -700,6 +702,61 @@
 //! fn complete_single(transfer: &mut VaultTransfer) {
 //!     let _ = transfer.complete_promotion(todo!(), todo!(), todo!(), todo!());
 //! }
+//! ```
+//!
+//! # Tripwire visibility mint plain đã thu hẹp (seal plain bind phiên)
+//!
+//! Ba bản plain `from_server_verification` (không bind phiên) của
+//! `VerifiedVaultPairingAssertion`, `VerifiedRelayStoredAssertion`
+//! và `VerifiedVaultReceiptIntegrityAssertion` đã thu xuống
+//! `pub(crate)`: caller hợp lệ ngoài crate hiện không có
+//! (production app chưa wiring cả plain lẫn `_with_session`; app
+//! test negative fixture nay bind phiên khác hẳn scope qua
+//! `_with_session`), chỉ nội bộ domain (gồm domain test) gọi.
+//! Ngoài crate chỉ còn biến thể
+//! `from_server_verification_with_session` tương ứng còn `pub`
+//! (khẳng định dọn relay `VerifiedRelayCleanupAssertion` cố ý
+//! không bind phiên người dùng, giữ `pub` như residual riêng).
+//! Không blanket-seal, không feature/re-export mở lại, không đổi
+//! chữ ký/body/`Option<GrantSessionBinding>`. Mỗi block
+//! `compile_fail` dưới đây là một path-expression đúng tên hàm đó
+//! từ crate ngoài (doctest là external crate nên bắt visibility):
+//! nếu mutation mở lại `pub`, path resolve được và block biên dịch
+//! thành công, doctest `compile_fail` sẽ đỏ. Disclaimer blindness
+//! trung thực: doctest không phân biệt hàm vắng
+//! mặt/private/`pub(crate)`/`cfg(test)` — mọi dạng không gọi được
+//! từ ngoài đều xanh như nhau, không pin mức visibility nội bộ;
+//! tripwire không chặn rename/tên khác, `From`/free function/trait
+//! method/wrapper/re-export ở nơi khác, và không chứng minh không
+//! còn đường forge/mint nào khác. Mức thu hẹp dựa vào visibility +
+//! review + grep inventory, không dựa riêng doctest. Re-widen
+//! protocol: chỉ mở lại `pub` khi adapter wiring thật có caller
+//! hợp lệ ngoài crate, ghi rõ caller/lý do trong residual doc,
+//! gỡ/điều chỉnh tripwire tương ứng trong cùng thay đổi và
+//! cross-review; không mở vì tiện test/fixture.
+//!
+//! Residual trung thực: seal plain **không** giảm bề mặt forge —
+//! `_with_session` còn `pub` và
+//! `GrantSessionBinding::from_server_session` còn `pub` (chỉ chặn
+//! nil) nên caller ngoài crate vẫn mint bind phiên tùy ý được;
+//! giá trị là forcing-function compile (code ngoài crate không
+//! còn đường mint không-bind, phải nêu phiên tường minh) +
+//! registry inventory, không claim đóng mint/forge. Aggregate
+//! chỉ đối chiếu exact binding được trình với
+//! `expected_session_binding`, không thẩm định binding thuộc
+//! presenter nào/phiên còn sống — mint đúng phiên là kỷ luật
+//! call-site.
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::vault_transfer::VerifiedVaultPairingAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::vault_transfer::VerifiedRelayStoredAssertion::from_server_verification;
+//! ```
+//!
+//! ```compile_fail
+//! let _ = duovault_domain::vault_transfer::VerifiedVaultReceiptIntegrityAssertion::from_server_verification;
 //! ```
 
 use std::fmt;
@@ -1091,9 +1148,9 @@ impl VaultTransferSnapshot {
 /// `total_bytes`/khai báo/`manifest_digest` mờ khác 0/consent
 /// trong cửa sổ `observed_at <= now <
 /// valid_until`. Trường riêng tư, không `Clone`/`Copy`/`Serialize`,
-/// `Debug` đã che; dựng qua `from_server_verification` (không
-/// bind phiên) hoặc `from_server_verification_with_session`
-/// (bind exact phiên máy nguồn trình diện — `create`/
+/// `Debug` đã che; ngoài crate chỉ dựng qua
+/// `from_server_verification_with_session` (bind exact phiên máy
+/// nguồn trình diện — `create`/
 /// `retry_create` bắt buộc đường này, đối chiếu
 /// `expected_session_binding` trong gắn kết exact, không bind/
 /// lệch phiên là `AssertionMismatch` trước cửa sổ/ack/pha).
@@ -1101,6 +1158,8 @@ impl VaultTransferSnapshot {
 /// theo giá trị khi trình, kể cả khi bị từ chối. Binding phiên
 /// riêng tư, không getter, không vào fingerprint/bản ghi/
 /// rehydrate/CSDL/hiệu ứng/audit.
+/// Bản plain `from_server_verification` (không bind phiên) là
+/// `pub(crate)` nội bộ/domain test.
 pub struct VerifiedVaultPairingAssertion {
     account_id: AccountId,
     transfer_id: VaultTransferId,
@@ -1134,7 +1193,8 @@ impl VerifiedVaultPairingAssertion {
     /// [`Self::from_server_verification_with_session`] qua được.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // plain không bind phiên đã seal pub(crate), chỉ domain test/nội bộ gọi; ngoài crate dùng _with_session, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         transfer_id: VaultTransferId,
         operation_id: VaultTransferOperationId,
@@ -1169,7 +1229,7 @@ impl VerifiedVaultPairingAssertion {
         )
     }
 
-    /// Như [`Self::from_server_verification`] nhưng bind exact
+    /// Như `Self::from_server_verification` nhưng bind exact
     /// phiên đăng nhập của máy nguồn sẽ trình diện khẳng định:
     /// `create`/`retry_create` đối chiếu exact
     /// `expected_session_binding` suy từ scope phiên sống của
@@ -1338,16 +1398,17 @@ impl VerifiedVaultPairingAssertion {
 /// tài khoản/chuyển/thao tác/ảnh chụp két/`total_bytes` trong cửa
 /// sổ. Relay chỉ giữ ciphertext, không khóa; khẳng định không mang
 /// khóa/token/đường dẫn/tên tệp/IP. Trường riêng tư, không
-/// `Clone`/`Copy`/`Serialize`, `Debug` đã che; dựng qua
-/// `from_server_verification` (không bind phiên) hoặc
-/// `from_server_verification_with_session` (bind exact phiên
-/// máy nguồn trình diện — `mark_stored` bắt buộc đường này,
+/// `Clone`/`Copy`/`Serialize`, `Debug` đã che; ngoài crate chỉ
+/// dựng qua `from_server_verification_with_session` (bind exact
+/// phiên máy nguồn trình diện — `mark_stored` bắt buộc đường này,
 /// đối chiếu `expected_session_binding` trong gắn kết exact,
 /// không bind/lệch phiên là `AssertionMismatch` trước cửa sổ/
 /// ack `AlreadyApplied`/pha/hạn ghép cặp/tiến trình). Tiêu hao
 /// theo giá trị kể cả khi bị từ chối. Binding phiên riêng tư,
 /// không getter, không vào fingerprint/bản ghi/rehydrate/CSDL/
 /// hiệu ứng/audit.
+/// Bản plain `from_server_verification` (không bind phiên) là
+/// `pub(crate)` nội bộ/domain test.
 pub struct VerifiedRelayStoredAssertion {
     account_id: AccountId,
     transfer_id: VaultTransferId,
@@ -1371,7 +1432,8 @@ impl VerifiedRelayStoredAssertion {
     /// [`Self::from_server_verification_with_session`] qua được.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // plain không bind phiên đã seal pub(crate), chỉ domain test/nội bộ gọi; ngoài crate dùng _with_session, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         transfer_id: VaultTransferId,
         operation_id: VaultTransferOperationId,
@@ -1392,7 +1454,7 @@ impl VerifiedRelayStoredAssertion {
         )
     }
 
-    /// Như [`Self::from_server_verification`] nhưng bind exact
+    /// Như `Self::from_server_verification` nhưng bind exact
     /// phiên đăng nhập của máy nguồn sẽ trình diện khẳng định:
     /// `mark_stored` đối chiếu exact `expected_session_binding`
     /// suy từ scope phiên sống của máy nguồn (không bind/lệch
@@ -1491,16 +1553,18 @@ impl VerifiedRelayStoredAssertion {
 /// **server xác minh**, gắn chặt tài khoản/chuyển/thao tác/máy
 /// đích/ảnh chụp két/`total_bytes` trong cửa sổ. Cấm dựng từ cờ
 /// "đã tải xong" của máy khách chưa kiểm toàn vẹn. Trường riêng
-/// tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che; dựng
-/// qua `from_server_verification` (không bind phiên) hoặc
-/// `from_server_verification_with_session` (bind exact phiên
-/// máy đích trình diện — `confirm_receipt` bắt buộc đường này,
+/// tư, không `Clone`/`Copy`/`Serialize`, `Debug` đã che; ngoài
+/// crate chỉ dựng qua `from_server_verification_with_session`
+/// (bind exact phiên máy đích trình diện — `confirm_receipt` bắt
+/// buộc đường này,
 /// đối chiếu `expected_session_binding` trong gắn kết exact,
 /// không bind/lệch phiên là `AssertionMismatch` trước cửa sổ/
 /// ack `AlreadyApplied`/pha, kể cả không phát cleanup lưu tạm).
 /// Tiêu hao theo giá trị kể cả khi bị từ chối; không
 /// khóa/manifest/tên tệp. Binding phiên riêng tư, không getter,
 /// không vào fingerprint/bản ghi/rehydrate/CSDL/hiệu ứng/audit.
+/// Bản plain `from_server_verification` (không bind phiên) là
+/// `pub(crate)` nội bộ/domain test.
 pub struct VerifiedVaultReceiptIntegrityAssertion {
     account_id: AccountId,
     transfer_id: VaultTransferId,
@@ -1525,7 +1589,8 @@ impl VerifiedVaultReceiptIntegrityAssertion {
     /// [`Self::from_server_verification_with_session`] qua được.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub const fn from_server_verification(
+    #[allow(dead_code)] // plain không bind phiên đã seal pub(crate), chỉ domain test/nội bộ gọi; ngoài crate dùng _with_session, xem tripwire doc module
+    pub(crate) const fn from_server_verification(
         account_id: AccountId,
         transfer_id: VaultTransferId,
         operation_id: VaultTransferOperationId,
@@ -1548,7 +1613,7 @@ impl VerifiedVaultReceiptIntegrityAssertion {
         )
     }
 
-    /// Như [`Self::from_server_verification`] nhưng bind exact
+    /// Như `Self::from_server_verification` nhưng bind exact
     /// phiên đăng nhập của máy đích sẽ trình diện khẳng định:
     /// `confirm_receipt` đối chiếu exact
     /// `expected_session_binding` suy từ scope phiên sống của

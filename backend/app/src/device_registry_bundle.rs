@@ -499,8 +499,9 @@
 //!   trong mẫu số inventory 49 (43/49 giữ nguyên); residual
 //!   thứ 7 ngoài mẫu số `SpaceInviteSlot::from_record` đã
 //!   thu `pub(crate)` (kho dev giữ trực tiếp aggregate,
-//!   không còn caller ngoài crate), assertion constructor
-//!   domain vẫn `pub` (65 mint domain giữ nguyên; mint app đã
+//!   không còn caller ngoài crate), mint domain
+//!   `from_server*` còn `pub` 19 (9 plain bind phiên đã seal
+//!   `pub(crate)`, residual ở doc lib domain; mint app đã
 //!   `pub(crate)` sealed ngoài crate) — danh sách/lý do/re-widen
 //!   protocol ở residual doc lib domain/app),
 //!   fake/in-memory composite G1 thật chưa có, docs-sync
@@ -7065,7 +7066,8 @@ mod tests {
         let store = new_store();
         genesis_ok(&store, &f);
         let pending_id = PendingDeviceEnrollmentId::new();
-        // Begin không bind gọi thẳng store: ScopeSessionMismatch,
+        // Begin bind phiên khác hẳn scope gọi thẳng store:
+        // ScopeSessionMismatch,
         // pending_id không bị đốt.
         assert_eq!(
             store
@@ -7075,13 +7077,16 @@ mod tests {
                     test_session(&store, f.account, f.secondary),
                     1,
                     &snapshot(&f),
-                    VerifiedPendingDeviceRequestAssertion::from_server_verification(
+                    VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
                         f.account,
                         pending_id,
                         f.secondary,
                         binding(),
                         at(90),
                         at(200),
+                        AuthSessionId::from_server_issued(Uuid::new_v4())
+                            .unwrap()
+                            .session_binding(),
                     ),
                     policy(),
                     at(100),
@@ -7101,7 +7106,7 @@ mod tests {
                 at(110),
             )
             .unwrap();
-        // Cancel không bind: mismatch; bound actor: qua.
+        // Cancel bind phiên khác: mismatch; bound actor: qua.
         assert_eq!(
             store
                 .cancel_pending_device(
@@ -7110,12 +7115,13 @@ mod tests {
                     test_session(&store, f.account, f.primary),
                     2,
                     &snapshot(&f),
-                    VerifiedPendingDeviceCancellationAssertion::from_server_verification(
+                    VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
                         f.account,
                         pending_id,
                         f.primary,
                         at(140),
                         at(250),
+                        AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap().session_binding(),
                     ),
                     policy(),
                     at(150),
@@ -7135,7 +7141,7 @@ mod tests {
                 at(160),
             )
             .unwrap();
-        // Recovery enroll không bind: mismatch, operation không
+        // Recovery enroll bind phiên khác: mismatch, operation không
         // bị đốt; bound ứng viên cùng operation: qua. Phiên ứng
         // viên đã chết theo cancel nên đăng nhập lại trước.
         fresh_test_session(&store, f.account, f.secondary);
@@ -7164,7 +7170,7 @@ mod tests {
                     f.secondary,
                     &snapshot(&f),
                     EnrollmentEvidence::RecoveryKey(
-                        VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification(
+                        VerifiedRecoveryKeyEnrollmentAssertion::from_server_verification_with_session(
                             f.account,
                             operation,
                             f.secondary,
@@ -7172,6 +7178,7 @@ mod tests {
                             binding(),
                             at(240),
                             at(350),
+                            AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap().session_binding(),
                         ),
                     ),
                     policy(),

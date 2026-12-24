@@ -407,8 +407,9 @@
 //!   thu `pub(crate)` (kho dev giữ trực tiếp aggregate,
 //!   không còn caller ngoài crate; danh sách/lý do/re-widen
 //!   protocol ở residual doc lib
-//!   domain/app), assertion constructor domain vẫn `pub` (65 mint domain giữ
-//!   nguyên; mint app đã `pub(crate)` sealed ngoài crate);
+//!   domain/app), mint domain `from_server*` còn `pub` 19 (9 plain
+//!   bind phiên đã seal `pub(crate)`, residual ở doc lib domain;
+//!   mint app đã `pub(crate)` sealed ngoài crate);
 //!   `complete_promotion` private chỉ composite gọi,
 //!   actor `None` của singles effectuate/complete chỉ còn ở
 //!   private/`pub(crate)` nội bộ domain, composite enforce
@@ -1399,9 +1400,10 @@ mod tests {
         grant_at(f, actor, action, operation, session, 0)
     }
 
-    /// Khẳng định ghép cặp bind phiên cho trước (`None` =
-    /// không bind, endpoint/domain phải chối generic); kênh
-    /// tường minh cho đường lưu tạm.
+    /// Khẳng định ghép cặp bind phiên cho trước (`None` = bind
+    /// phiên tươi khác hẳn mọi scope, endpoint/domain phải chối
+    /// generic; plain không-bind đã seal `pub(crate)` ở domain);
+    /// kênh tường minh cho đường lưu tạm.
     fn pairing_channel_at(
         f: &Fx,
         transfer_id: VaultTransferId,
@@ -1429,7 +1431,7 @@ mod tests {
                 at(now + 300),
                 session.session_binding(),
             ),
-            None => VerifiedVaultPairingAssertion::from_server_verification(
+            None => VerifiedVaultPairingAssertion::from_server_verification_with_session(
                 f.account,
                 transfer_id,
                 operation,
@@ -1444,6 +1446,7 @@ mod tests {
                 false,
                 at(now),
                 at(now + 300),
+                new_session().session_binding(),
             ),
         }
     }
@@ -1505,8 +1508,9 @@ mod tests {
     }
 
     /// Khẳng định toàn vẹn nhận két bind phiên cho trước
-    /// (`None` = không bind, endpoint/domain phải chối
-    /// generic).
+    /// (`None` = bind phiên tươi khác hẳn mọi scope,
+    /// endpoint/domain phải chối generic; plain không-bind đã
+    /// seal `pub(crate)` ở domain).
     fn receipt_at(
         f: &Fx,
         transfer_id: VaultTransferId,
@@ -1529,7 +1533,7 @@ mod tests {
                     session.session_binding(),
                 )
             }
-            None => VerifiedVaultReceiptIntegrityAssertion::from_server_verification(
+            None => VerifiedVaultReceiptIntegrityAssertion::from_server_verification_with_session(
                 f.account,
                 transfer_id,
                 operation,
@@ -1538,6 +1542,7 @@ mod tests {
                 100,
                 at(now),
                 at(now + 300),
+                new_session().session_binding(),
             ),
         }
     }
@@ -1553,7 +1558,9 @@ mod tests {
     }
 
     /// Khẳng định lưu tạm relay bind phiên cho trước (`None` =
-    /// không bind, endpoint/domain phải chối generic).
+    /// bind phiên tươi khác hẳn mọi scope, endpoint/domain phải
+    /// chối generic; plain không-bind đã seal `pub(crate)` ở
+    /// domain).
     fn stored(
         f: &Fx,
         transfer_id: VaultTransferId,
@@ -1572,7 +1579,7 @@ mod tests {
                 at(300),
                 session.session_binding(),
             ),
-            None => VerifiedRelayStoredAssertion::from_server_verification(
+            None => VerifiedRelayStoredAssertion::from_server_verification_with_session(
                 f.account,
                 transfer_id,
                 operation,
@@ -1580,6 +1587,7 @@ mod tests {
                 100,
                 at(0),
                 at(300),
+                new_session().session_binding(),
             ),
         }
     }
@@ -1807,12 +1815,12 @@ mod tests {
     }
 
     #[test]
-    fn create_generic_matrix_unbound_cross_session_presenter_snapshot_stale() {
+    fn create_generic_matrix_unbound_grant_wrong_session_presenter_snapshot_stale() {
         let (store, f) = setup();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
 
         // Grant không bind / bind phiên đích, khẳng định ghép
-        // cặp không bind / bind chéo phiên đích / bind phiên lạ
+        // cặp bind phiên khác / bind chéo phiên đích / bind phiên lạ
         // (grant đúng), presenter là đích / actor ảnh chụp lệch
         // presenter / scope stale: cùng một lỗi generic, không
         // aggregate nào được tạo.
@@ -1991,7 +1999,7 @@ mod tests {
         assert_eq!(transfer.generation(), 1);
 
         // Đăng nhập lại phiên nguồn mới: grant bind phiên cũ,
-        // khẳng định ghép cặp bind phiên cũ/không bind đều
+        // khẳng định ghép cặp bind phiên cũ/bind phiên khác đều
         // không ack; cả hai tươi bind phiên mới ack exact-retry.
         let fresh = new_session();
         store
@@ -2197,7 +2205,7 @@ mod tests {
     }
 
     #[test]
-    fn confirm_generic_matrix_unbound_cross_stranger_presenter_stale_dead() {
+    fn confirm_generic_matrix_wrong_session_cross_stranger_presenter_stale_dead() {
         let (store, f) = setup();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, transfer_id, _operation, vault_snapshot) =
@@ -2214,7 +2222,7 @@ mod tests {
         let operation = VaultTransferOperationId::new();
         let stranger = new_session();
 
-        // Khẳng định không bind / bind chéo phiên nguồn / bind
+        // Khẳng định bind phiên khác / bind chéo phiên nguồn / bind
         // phiên lạ, presenter nguồn, actor ảnh chụp lệch, scope
         // đích stale: cùng một lỗi generic, aggregate nguyên
         // vẹn, định danh thao tác không cháy.
@@ -2326,7 +2334,7 @@ mod tests {
         assert_eq!(transfer.phase(), VaultTransferPhase::ReceivedVerified);
         let generation = transfer.generation();
 
-        // Thử lại exact confirm: khẳng định không bind/bind
+        // Thử lại exact confirm: khẳng định bind phiên khác/bind
         // phiên đích cũ không ack; khẳng định tươi bind phiên
         // hiện tại ack `AlreadyApplied`, trạng thái nguyên vẹn.
         for session in [None, Some(f.destination_session), Some(f.source_session)] {
@@ -2579,7 +2587,7 @@ mod tests {
         assert_eq!(transfer.retention_deadline(), Some(at(604_800)));
 
         // Đăng nhập lại phiên nguồn mới: khẳng định bind phiên
-        // cũ/không bind/bind phiên đích đều không ack generic;
+        // cũ/bind phiên khác/bind phiên đích đều không ack generic;
         // khẳng định tươi bind phiên mới ack, retention giữ
         // nguyên.
         let fresh = new_session();
@@ -2622,7 +2630,7 @@ mod tests {
     }
 
     #[test]
-    fn mark_stored_generic_matrix_unbound_cross_presenter_snapshot_stale_dead() {
+    fn mark_stored_generic_matrix_wrong_session_cross_presenter_snapshot_stale_dead() {
         let (store, f) = setup();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, transfer_id, vault_snapshot) = store_forward_transferring(&endpoint, &f);
@@ -2648,7 +2656,7 @@ mod tests {
             )
         };
 
-        // Không bind / bind chéo phiên đích / bind phiên lạ /
+        // Bind phiên khác / bind chéo phiên đích / bind phiên lạ /
         // bind phiên nguồn cũ trình ở scope phiên mới /
         // presenter đích / actor ảnh chụp lệch / ảnh chụp khác
         // tài khoản scope / aggregate khác tài khoản scope /
