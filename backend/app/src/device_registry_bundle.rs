@@ -78,16 +78,16 @@
 //!     DeviceRegistryBundle, DeviceRegistryBundleStore,
 //!     DeviceRegistryBundleStoreLimits,
 //! };
+//! use duovault_app::SessionLedger;
 //! let store = DeviceRegistryBundleStore::new(
 //!     DeviceRegistryBundleStoreLimits {
 //!         max_bundles: 1,
 //!         max_entries_per_bundle: 1,
 //!         max_refs_per_bundle: 1,
 //!         max_operation_refs_per_bundle: 1,
-//!         max_sessions_per_bundle: 1,
 //!         max_grant_consumption_records: 4096,
-
 //!     },
+//!     SessionLedger::new(1).unwrap(),
 //! )
 //! .unwrap();
 //! let _ = store.seed_bundle(DeviceRegistryBundle {
@@ -101,6 +101,7 @@
 //! use duovault_app::device_registry_bundle::{
 //!     DeviceRegistryBundleStore, DeviceRegistryBundleStoreLimits,
 //! };
+//! use duovault_app::SessionLedger;
 //! use duovault_domain::ids::{AccountId, DeviceId};
 //! use duovault_domain::invite::UnixSeconds;
 //! let store = DeviceRegistryBundleStore::new(
@@ -109,10 +110,9 @@
 //!         max_entries_per_bundle: 1,
 //!         max_refs_per_bundle: 1,
 //!         max_operation_refs_per_bundle: 1,
-//!         max_sessions_per_bundle: 1,
 //!         max_grant_consumption_records: 4096,
-
 //!     },
+//!     SessionLedger::new(1).unwrap(),
 //! )
 //! .unwrap();
 //! let _ = store.create_genesis_registry(
@@ -225,10 +225,11 @@
 //!   cancel không qua sổ; trần đầy fail-closed (ack vẫn qua),
 //!   brick chéo tài khoản + retention là residual G1/G6;
 //!   restart mất sổ cùng store, không lookup công khai.
-//! - Sổ phiên đăng nhập (append-only theo định danh, cạnh
-//!   bundle trong cùng giá trị lưu trữ/`Mutex`/lần swap, trần
-//!   tường minh `max_sessions_per_bundle`, kiểu/hàm thuần ở
-//!   [`crate::session_registry`]): sáu thao tác thiết bị
+//! - Sổ phiên đăng nhập **duy nhất dùng chung** với kho dev
+//!   ([`crate::session_registry::SessionLedger`], inject clone
+//!   cùng handle lúc dựng, một trần phiên duy nhất do sổ sở hữu,
+//!   thứ tự khóa `bundles` → sổ phiên → sổ grant, guard giữ suốt
+//!   thao tác có kiểm phiên): sáu thao tác thiết bị
 //!   (`generation`/begin/cancel/enroll/revoke/promote) đối
 //!   chiếu bộ ba (tài khoản khóa map, `session_id` của scope,
 //!   thiết bị trình diện) trong cùng critical section, ngay sau
@@ -250,13 +251,16 @@
 //!   `expires_at <= issued_at` bị chối, đầy trần là
 //!   `CapacityFull` không evict/prune. Revoke một phiên/tất
 //!   cả/theo thiết bị idempotent (tài khoản không tồn tại là
-//!   `NotFound` nội bộ). Hiệu ứng cùng một lần swap: revoke
-//!   thiết bị thành công thu hồi mọi phiên của máy đích ngay
-//!   trong swap đó (phiên actor sống); cancel pending thành
-//!   công thu hồi phiên ứng viên nếu ứng viên không phải mục
-//!   `Active`; enroll thành công giữ phiên ứng viên sống tiếp;
-//!   genesis/seed sổ phiên rỗng, mọi lần insert mang sổ phiên
-//!   qua nguyên vẹn ngoài hai hiệu ứng trên. Không
+//!   `NotFound` nội bộ). Hiệu ứng tại điểm commit: revoke thiết
+//!   bị thành công thu hồi mọi phiên của máy đích trên sổ dùng
+//!   chung sau grant commit, cùng critical section với swap
+//!   (phiên actor sống; mọi lỗi trước commit giữ phiên đích
+//!   nguyên vẹn); cancel pending thành công thu hồi phiên ứng
+//!   viên nếu ứng viên không phải mục `Active`; enroll thành
+//!   công giữ phiên ứng viên sống tiếp; genesis/seed không chạm
+//!   sổ (entry tạo lười ở register đầu, phiên register phía kho
+//!   dev trước sống tiếp), mọi lần insert giữ sổ nguyên vẹn
+//!   ngoài hai hiệu ứng trên. Không
 //!   getter/lookup phiên công khai, `Debug` che toàn bộ, quét
 //!   tuyến tính (không `Hash` cho `AuthSessionId`).
 //! - Lỗi phân biệt lý do chỉ cho nội bộ; ra ngoài chỉ
@@ -320,10 +324,10 @@
 //!   chuyển két (endpoint chuyển két giữ khóa store suốt
 //!   thao tác domain qua `with_live_presenter_session`): chưa
 //!   xác thực thật và chưa có call-site register thật (login
-//!   cấp phiên), kho dev đã kiểm session ở bảy thao tác trên sổ
-//!   phiên riêng trong slot sổ của nó (genesis bootstrap miễn
-//!   kiểm) — hai sổ phiên song song chưa dual-revoke/hợp nhất là
-//!   BLOCK nối endpoint thật, chưa logout endpoint, chưa nối
+//!   cấp phiên), kho dev đã kiểm session ở bảy thao tác trên
+//!   cùng một sổ phiên duy nhất dùng chung (genesis bootstrap
+//!   miễn kiểm; BLOCK hai sổ phiên đã gỡ, các BLOCK nối endpoint
+//!   thật còn lại nguyên vẹn), chưa logout endpoint, chưa nối
 //!   revoke-all vào flow đóng tài khoản/đổi email, chưa
 //!   persistence phiên; trần phiên đầy
 //!   là brick register phiên mới vĩnh viễn trong store tới khi
@@ -371,7 +375,7 @@ use crate::atomic_grant::{
     PreparedGrantKind, ServerExpectedGrantBinding,
 };
 use crate::auth_scope::AuthSessionId;
-use crate::session_registry::{self, RegisterSessionError, StoredAuthSession};
+use crate::session_registry::{RegisterSessionError, SessionLedger};
 
 /// Trần `generation` đầu sổ theo CHECK DB (`1..=1_000_000_000`).
 const MAX_GENERATION: i64 = 1_000_000_000;
@@ -869,12 +873,6 @@ pub struct DeviceRegistryBundleStoreLimits {
     /// thiết bị mới trong store (không evict/TTL/ghi đè); cấu
     /// hình phải đủ lớn cho vòng đời tài khoản.
     pub max_operation_refs_per_bundle: usize,
-    /// Trần sổ phiên đăng nhập (bản ghi session đã register, kể
-    /// cả đã thu hồi/hết hạn) cho một tài khoản. Đầy là
-    /// `CapacityFull` khi register phiên mới, không
-    /// evict/prune; cấu hình phải đủ lớn cho vòng đời tài khoản
-    /// tới khi có retention (residual doc module).
-    pub max_sessions_per_bundle: usize,
     /// Trần sổ tiêu thụ grant nguyên tử toàn store (khóa
     /// `(account_id, operation_id)`, revoke + enroll phê duyệt
     /// máy chính). Đầy là fail-closed không evict/TTL/ghi đè;
@@ -912,15 +910,15 @@ impl fmt::Debug for StoredDeviceOperationRef {
 }
 
 /// Giá trị lưu trữ một tài khoản: bundle gương hàng DB + sổ
-/// tham chiếu thao tác thiết bị + sổ phiên đăng nhập, cùng một
-/// `Mutex`, cùng một lần swap nguyên tử. Refs/sessions không nằm
-/// trong bundle (bundle là đầu vào seed/gương hàng DB, seed
-/// không bịa được lịch sử refs/phiên).
+/// tham chiếu thao tác thiết bị, cùng một `Mutex`, cùng một lần
+/// swap nguyên tử. Refs không nằm trong bundle (bundle là đầu
+/// vào seed/gương hàng DB, seed không bịa được lịch sử refs);
+/// sổ phiên nằm ngoài, dùng chung với kho dev
+/// ([`SessionLedger`]).
 #[derive(Clone)]
 struct StoredDeviceRegistry {
     bundle: DeviceRegistryBundle,
     operation_refs: Vec<StoredDeviceOperationRef>,
-    sessions: Vec<StoredAuthSession>,
 }
 
 impl fmt::Debug for StoredDeviceRegistry {
@@ -939,6 +937,11 @@ pub struct DeviceRegistryBundleStore {
     /// duy nhất store → ledger, mọi thao tác grant trong một
     /// critical section store.
     grant_ledger: AtomicGrantLedger,
+    /// Sổ phiên đăng nhập duy nhất dùng chung với kho dev
+    /// (inject clone cùng handle lúc dựng, cấm tự tạo nội bộ:
+    /// hai sổ trá hình). Thứ tự khóa: `bundles` → sổ phiên →
+    /// sổ grant; guard giữ suốt thao tác có kiểm phiên.
+    sessions: SessionLedger,
 }
 
 impl fmt::Debug for DeviceRegistryBundleStore {
@@ -948,15 +951,22 @@ impl fmt::Debug for DeviceRegistryBundleStore {
 }
 
 impl DeviceRegistryBundleStore {
+    /// Dựng store với trần tường minh + sổ phiên dùng chung:
+    /// `sessions` phải là clone của cùng handle inject vào kho
+    /// dev, cấm sổ riêng cho mỗi store (hai sổ trá hình, doc
+    /// [`crate::session_registry`]).
+    ///
     /// # Errors
     /// [`DeviceRegistryBundleError::InvalidLimits`] khi bất kỳ trần
     /// nào bằng 0.
-    pub fn new(limits: DeviceRegistryBundleStoreLimits) -> Result<Self, DeviceRegistryBundleError> {
+    pub fn new(
+        limits: DeviceRegistryBundleStoreLimits,
+        sessions: SessionLedger,
+    ) -> Result<Self, DeviceRegistryBundleError> {
         if limits.max_bundles == 0
             || limits.max_entries_per_bundle == 0
             || limits.max_refs_per_bundle == 0
             || limits.max_operation_refs_per_bundle == 0
-            || limits.max_sessions_per_bundle == 0
             || limits.max_grant_consumption_records == 0
         {
             return Err(DeviceRegistryBundleError::InvalidLimits);
@@ -967,6 +977,7 @@ impl DeviceRegistryBundleStore {
             limits,
             bundles: Mutex::new(HashMap::new()),
             grant_ledger,
+            sessions,
         })
     }
 
@@ -1123,7 +1134,6 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle,
                 operation_refs,
-                sessions: Vec::new(),
             },
         );
         Ok(())
@@ -1173,7 +1183,6 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs: Vec::new(),
-                sessions: Vec::new(),
             },
         );
         Ok(GenesisRegistryOutcome {
@@ -1221,28 +1230,26 @@ impl DeviceRegistryBundleStore {
         issued_at: UnixSeconds,
         expires_at: UnixSeconds,
     ) -> Result<(), DeviceRegistryBundleError> {
-        let mut bundles = self.lock()?;
+        let bundles = self.lock()?;
         let stored = bundles
-            .get_mut(&account_id)
+            .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?;
         if device_is_revoked(&stored.bundle.entries, device_id) {
             return Err(DeviceRegistryBundleError::SessionDeviceRevoked);
         }
-        session_registry::register(
-            &mut stored.sessions,
-            session_id,
-            device_id,
-            issued_at,
-            expires_at,
-            self.limits.max_sessions_per_bundle,
-        )
-        .map_err(|error| match error {
-            RegisterSessionError::InvalidWindow => DeviceRegistryBundleError::InvalidSessionWindow,
-            RegisterSessionError::DuplicateSessionId => {
-                DeviceRegistryBundleError::SessionIdAlreadyUsed
-            }
-            RegisterSessionError::CapacityFull => DeviceRegistryBundleError::CapacityFull,
-        })
+        self.sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?
+            .register(account_id, session_id, device_id, issued_at, expires_at)
+            .map_err(|error| match error {
+                RegisterSessionError::InvalidWindow => {
+                    DeviceRegistryBundleError::InvalidSessionWindow
+                }
+                RegisterSessionError::DuplicateSessionId => {
+                    DeviceRegistryBundleError::SessionIdAlreadyUsed
+                }
+                RegisterSessionError::CapacityFull => DeviceRegistryBundleError::CapacityFull,
+            })
     }
 
     /// Thu hồi một phiên theo định danh, idempotent: đã thu hồi
@@ -1260,17 +1267,21 @@ impl DeviceRegistryBundleStore {
         account_id: AccountId,
         session_id: AuthSessionId,
     ) -> Result<(), DeviceRegistryBundleError> {
-        let mut bundles = self.lock()?;
-        let stored = bundles
-            .get_mut(&account_id)
-            .ok_or(DeviceRegistryBundleError::NotFound)?;
-        session_registry::revoke(&mut stored.sessions, session_id);
+        let bundles = self.lock()?;
+        if !bundles.contains_key(&account_id) {
+            return Err(DeviceRegistryBundleError::NotFound);
+        }
+        self.sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?
+            .revoke(account_id, session_id);
         Ok(())
     }
 
     /// Thu hồi mọi phiên của tài khoản, idempotent. Chưa nối
     /// flow đóng tài khoản/đổi email (residual doc module):
-    /// hàm này tự thân không được flow nào gọi.
+    /// hàm này tự thân không được flow nào gọi. Thu hồi trên sổ
+    /// dùng chung nên phiên chết cả phía kho dev.
     ///
     /// # Errors
     /// `NotFound` nội bộ khi tài khoản không tồn tại, `Poisoned`.
@@ -1281,11 +1292,14 @@ impl DeviceRegistryBundleStore {
         &self,
         account_id: AccountId,
     ) -> Result<(), DeviceRegistryBundleError> {
-        let mut bundles = self.lock()?;
-        let stored = bundles
-            .get_mut(&account_id)
-            .ok_or(DeviceRegistryBundleError::NotFound)?;
-        session_registry::revoke_all(&mut stored.sessions);
+        let bundles = self.lock()?;
+        if !bundles.contains_key(&account_id) {
+            return Err(DeviceRegistryBundleError::NotFound);
+        }
+        self.sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?
+            .revoke_all(account_id);
         Ok(())
     }
 
@@ -1305,11 +1319,14 @@ impl DeviceRegistryBundleStore {
         account_id: AccountId,
         device_id: DeviceId,
     ) -> Result<(), DeviceRegistryBundleError> {
-        let mut bundles = self.lock()?;
-        let stored = bundles
-            .get_mut(&account_id)
-            .ok_or(DeviceRegistryBundleError::NotFound)?;
-        session_registry::revoke_for_device(&mut stored.sessions, device_id);
+        let bundles = self.lock()?;
+        if !bundles.contains_key(&account_id) {
+            return Err(DeviceRegistryBundleError::NotFound);
+        }
+        self.sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?
+            .revoke_for_device(account_id, device_id);
         Ok(())
     }
 
@@ -1321,8 +1338,10 @@ impl DeviceRegistryBundleStore {
     /// `ScopeSessionMismatch`, thiết bị trình diện đã `Revoked`
     /// trong sổ là `ScopeDeviceMismatch` (entries thô, không
     /// derivation); `operation` không chạy khi kiểm thất bại.
-    /// `operation` cấm gọi lại store (deadlock `Mutex` không
-    /// reentrant) — chỉ thao tác domain thuần.
+    /// `operation` cấm gọi lại cả hai store lẫn sổ phiên dùng
+    /// chung (deadlock `Mutex` không reentrant; guard sổ phiên
+    /// giữ suốt closure nên thu hồi phía kho dev không chen
+    /// ngang) — chỉ thao tác domain thuần.
     ///
     /// # Errors
     /// `NotFound`, `ScopeSessionMismatch`, `ScopeDeviceMismatch`,
@@ -1339,11 +1358,22 @@ impl DeviceRegistryBundleStore {
         let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?;
-        check_scope_session(&stored.sessions, scope_session_id, scope_device_id, now)?;
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?;
+        check_scope_session(
+            &sessions,
+            account_id,
+            scope_session_id,
+            scope_device_id,
+            now,
+        )?;
         if device_is_revoked(&stored.bundle.entries, scope_device_id) {
             return Err(DeviceRegistryBundleError::ScopeDeviceMismatch);
         }
         let outcome = operation();
+        drop(sessions);
         drop(bundles);
         Ok(outcome)
     }
@@ -1372,7 +1402,17 @@ impl DeviceRegistryBundleStore {
         let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?;
-        check_scope_session(&stored.sessions, scope_session_id, scope_device_id, now)?;
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?;
+        check_scope_session(
+            &sessions,
+            account_id,
+            scope_session_id,
+            scope_device_id,
+            now,
+        )?;
         if device_is_revoked(&stored.bundle.entries, scope_device_id) {
             return Err(DeviceRegistryBundleError::ScopeDeviceMismatch);
         }
@@ -1431,8 +1471,17 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
-        let sessions = stored.sessions;
-        check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?;
+        check_scope_session(
+            &sessions,
+            account_id,
+            scope_session_id,
+            scope_device_id,
+            now,
+        )?;
         if !assertion.is_bound_to_session(scope_session_id.session_binding()) {
             return Err(DeviceRegistryBundleError::ScopeSessionMismatch);
         }
@@ -1517,7 +1566,6 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
-                sessions,
             },
         );
         Ok(outcome)
@@ -1561,8 +1609,17 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
-        let sessions = stored.sessions;
-        check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?;
+        check_scope_session(
+            &sessions,
+            account_id,
+            scope_session_id,
+            scope_device_id,
+            now,
+        )?;
         if !assertion.is_bound_to_session(scope_session_id.session_binding()) {
             return Err(DeviceRegistryBundleError::ScopeSessionMismatch);
         }
@@ -1601,21 +1658,19 @@ impl DeviceRegistryBundleStore {
         // phiên tiền-enroll của ứng viên, trừ khi ứng viên đã là
         // mục `Active` trong sổ (phiên máy đang dùng không chết
         // theo một lần hủy slot).
-        let mut sessions = sessions;
         if let Some(candidate_device_id) = candidate_device_id
             && !matches!(
                 aggregate.device(candidate_device_id),
                 Some(entry) if entry.status == DeviceStatus::Active
             )
         {
-            session_registry::revoke_for_device(&mut sessions, candidate_device_id);
+            sessions.revoke_for_device(account_id, candidate_device_id);
         }
         bundles.insert(
             account_id,
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
-                sessions,
             },
         );
         Ok(outcome)
@@ -1657,8 +1712,17 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
-        let sessions = stored.sessions;
-        check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?;
+        check_scope_session(
+            &sessions,
+            account_id,
+            scope_session_id,
+            scope_device_id,
+            now,
+        )?;
         // Ma trận binding kỳ vọng fail-closed: phê duyệt máy
         // chính bắt buộc có binding server tính, khóa khôi phục
         // bắt buộc không có; lệch ma trận là lỗi generic trước
@@ -1816,7 +1880,6 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
-                sessions,
             },
         );
         Ok(outcome)
@@ -1868,8 +1931,17 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
-        let sessions = stored.sessions;
-        check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?;
+        check_scope_session(
+            &sessions,
+            account_id,
+            scope_session_id,
+            scope_device_id,
+            now,
+        )?;
         if !grant.is_bound_to_session(scope_session_id.session_binding()) {
             return Err(DeviceRegistryBundleError::ScopeSessionMismatch);
         }
@@ -1952,11 +2024,6 @@ impl DeviceRegistryBundleStore {
             target_device_id,
             now,
         )?;
-        // Hiệu ứng cùng swap: thu hồi thiết bị thành công thu
-        // hồi mọi phiên của máy đích ngay trong lần swap này;
-        // phiên của actor/thiết bị khác không đổi.
-        let mut sessions = sessions;
-        session_registry::revoke_for_device(&mut sessions, target_device_id);
         if prepared.kind() != PreparedGrantKind::WouldApply {
             return Err(DeviceRegistryBundleError::InvalidBundle);
         }
@@ -1969,12 +2036,17 @@ impl DeviceRegistryBundleStore {
                 target_device: target_device_id,
             },
         )?;
+        // Hiệu ứng tại điểm commit: grant đã commit thành công
+        // mới thu hồi mọi phiên của máy đích trên sổ dùng chung
+        // (infallible, cùng critical section với swap ngay sau);
+        // phiên của actor/thiết bị khác không đổi, mọi lỗi trước
+        // đây giữ phiên đích nguyên vẹn.
+        sessions.revoke_for_device(account_id, target_device_id);
         bundles.insert(
             account_id,
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
-                sessions,
             },
         );
         Ok(outcome)
@@ -2015,8 +2087,17 @@ impl DeviceRegistryBundleStore {
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
-        let sessions = stored.sessions;
-        check_scope_session(&sessions, scope_session_id, scope_device_id, now)?;
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| DeviceRegistryBundleError::Poisoned)?;
+        check_scope_session(
+            &sessions,
+            account_id,
+            scope_session_id,
+            scope_device_id,
+            now,
+        )?;
         let evidence_bound = match &evidence {
             PromotionEvidence::BackupRestore { assertion, receipt } => {
                 let assertion_bound =
@@ -2118,7 +2199,6 @@ impl DeviceRegistryBundleStore {
             StoredDeviceRegistry {
                 bundle: next,
                 operation_refs,
-                sessions,
             },
         );
         Ok(outcome)
@@ -2135,12 +2215,13 @@ impl DeviceRegistryBundleStore {
 /// `operation_id`/`pending_id`, không ack exact-retry cho phiên
 /// đã thu hồi/hết hạn, trạng thái không đổi.
 fn check_scope_session(
-    sessions: &[StoredAuthSession],
+    sessions: &crate::session_registry::SessionLedgerGuard<'_>,
+    account_id: AccountId,
     scope_session_id: AuthSessionId,
     scope_device_id: DeviceId,
     now: UnixSeconds,
 ) -> Result<(), DeviceRegistryBundleError> {
-    if session_registry::check(sessions, scope_session_id, scope_device_id, now) {
+    if sessions.check(account_id, scope_session_id, scope_device_id, now) {
         Ok(())
     } else {
         Err(DeviceRegistryBundleError::ScopeSessionMismatch)
@@ -3229,14 +3310,16 @@ mod tests {
     }
 
     fn new_store() -> DeviceRegistryBundleStore {
-        DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 32,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap()
     }
 
@@ -4494,26 +4577,30 @@ mod tests {
     #[test]
     fn limits_zero_and_capacity_fail_closed() {
         assert_eq!(
-            DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-                max_bundles: 0,
-                max_entries_per_bundle: 1,
-                max_refs_per_bundle: 1,
-                max_operation_refs_per_bundle: 64,
-                max_sessions_per_bundle: 4096,
-                max_grant_consumption_records: 4096,
-            })
+            DeviceRegistryBundleStore::new(
+                DeviceRegistryBundleStoreLimits {
+                    max_bundles: 0,
+                    max_entries_per_bundle: 1,
+                    max_refs_per_bundle: 1,
+                    max_operation_refs_per_bundle: 64,
+                    max_grant_consumption_records: 4096,
+                },
+                crate::session_registry::SessionLedger::new(4096).unwrap(),
+            )
             .unwrap_err(),
             DeviceRegistryBundleError::InvalidLimits
         );
         let f = fx();
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 1,
-            max_entries_per_bundle: 32,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 1,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap();
         store.seed_bundle(legacy_two_bundle(&f)).unwrap();
         let other = fx();
@@ -5439,14 +5526,16 @@ mod tests {
     #[test]
     fn enroll_capacity_full_discards_and_retry_when_full_ok() {
         let f = fx();
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 1,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 1,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap();
         let (bundle, pending_id) = plain_pending_bundle(&f);
         store.seed_bundle(bundle).unwrap();
@@ -5485,14 +5574,16 @@ mod tests {
         // Retry exact khi entries đầy vẫn AlreadyApplied (capacity
         // kiểm sau retry).
         let f = fx();
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 2,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 2,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap();
         let (bundle, pending_id) = plain_pending_bundle(&f);
         store.seed_bundle(bundle).unwrap();
@@ -6124,14 +6215,16 @@ mod tests {
         // Store rỗng sau mỗi lỗi, genesis hợp lệ sau đó thành
         // công ngay cả max_bundles = 1.
         let f = fx();
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 1,
-            max_entries_per_bundle: 1,
-            max_refs_per_bundle: 1,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 1,
+                max_entries_per_bundle: 1,
+                max_refs_per_bundle: 1,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap();
         let (request, _otp, vault) = genesis_args(&f, f.primary, 0);
         let bad_otp = VerifiedAccountEmailOtpAssertion::from_server_verification(
@@ -6276,14 +6369,16 @@ mod tests {
         // không AlreadySeeded; store đầy + khẳng định hỏng ->
         // lỗi plan, không CapacityFull.
         let f = fx();
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 1,
-            max_entries_per_bundle: 32,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 1,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap();
         genesis_ok(&store, &f);
         for target in [f, fx()] {
@@ -6316,14 +6411,16 @@ mod tests {
     #[test]
     fn genesis_capacity_full_but_existing_already_seeded() {
         let f = fx();
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 1,
-            max_entries_per_bundle: 32,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 1,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap();
         genesis_ok(&store, &f);
         let other = fx();
@@ -6391,14 +6488,16 @@ mod tests {
         );
         // Khác tài khoản, max_bundles = 1: một Ok, một CapacityFull.
         let store = Arc::new(
-            DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-                max_bundles: 1,
-                max_entries_per_bundle: 32,
-                max_refs_per_bundle: 64,
-                max_operation_refs_per_bundle: 64,
-                max_sessions_per_bundle: 4096,
-                max_grant_consumption_records: 4096,
-            })
+            DeviceRegistryBundleStore::new(
+                DeviceRegistryBundleStoreLimits {
+                    max_bundles: 1,
+                    max_entries_per_bundle: 32,
+                    max_refs_per_bundle: 64,
+                    max_operation_refs_per_bundle: 64,
+                    max_grant_consumption_records: 4096,
+                },
+                crate::session_registry::SessionLedger::new(4096).unwrap(),
+            )
             .unwrap(),
         );
         let mut handles = Vec::new();
@@ -6436,14 +6535,16 @@ mod tests {
             let f = fx();
             // Entries/refs đầy đúng trần: cancel không
             // CapacityFull vì không thêm entry/ref.
-            let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-                max_bundles: 8,
-                max_entries_per_bundle: 1,
-                max_refs_per_bundle: 1,
-                max_operation_refs_per_bundle: 64,
-                max_sessions_per_bundle: 4096,
-                max_grant_consumption_records: 4096,
-            })
+            let store = DeviceRegistryBundleStore::new(
+                DeviceRegistryBundleStoreLimits {
+                    max_bundles: 8,
+                    max_entries_per_bundle: 1,
+                    max_refs_per_bundle: 1,
+                    max_operation_refs_per_bundle: 64,
+                    max_grant_consumption_records: 4096,
+                },
+                crate::session_registry::SessionLedger::new(4096).unwrap(),
+            )
             .unwrap();
             let pending_id = genesis_and_begin(&store, &f, f.secondary);
             let actor = if actor_is_primary {
@@ -6830,14 +6931,16 @@ mod tests {
     fn revoke_secondary_vault_password_exact_reload() {
         let f = fx();
         // Entries/refs đầy đúng trần: revoke không CapacityFull.
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 2,
-            max_refs_per_bundle: 1,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 2,
+                max_refs_per_bundle: 1,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap();
         genesis_begin_enroll_secondary(&store, &f);
         let before = stored_bundle(&store, f.account);
@@ -8887,14 +8990,16 @@ mod tests {
     fn operation_refs_capacity_full_and_rejected_id_not_consumed() {
         // Trần refs = 0 là InvalidLimits.
         assert_eq!(
-            DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-                max_bundles: 1,
-                max_entries_per_bundle: 1,
-                max_refs_per_bundle: 1,
-                max_operation_refs_per_bundle: 0,
-                max_sessions_per_bundle: 4096,
-                max_grant_consumption_records: 4096,
-            })
+            DeviceRegistryBundleStore::new(
+                DeviceRegistryBundleStoreLimits {
+                    max_bundles: 1,
+                    max_entries_per_bundle: 1,
+                    max_refs_per_bundle: 1,
+                    max_operation_refs_per_bundle: 0,
+                    max_grant_consumption_records: 4096,
+                },
+                crate::session_registry::SessionLedger::new(4096).unwrap(),
+            )
             .unwrap_err(),
             DeviceRegistryBundleError::InvalidLimits
         );
@@ -8905,14 +9010,16 @@ mod tests {
         // OperationIdAlreadyUsed); lỗi domain khi đầy thắng
         // capacity.
         let f = fx();
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 32,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 1,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 1,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap();
         let pending_id = genesis_and_begin(&store, &f, f.secondary);
         let operation_a = DeviceOperationId::new();
@@ -9173,14 +9280,16 @@ mod tests {
         );
 
         let f = fx();
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 32,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 1,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 1,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap();
         store.seed_bundle(legacy_two_bundle(&f)).unwrap();
         let operation_b = DeviceOperationId::new();
@@ -9371,14 +9480,16 @@ mod tests {
     fn operation_id_concurrent_same_id_one_wins_then_aba_blocked() {
         let f = Arc::new(fx());
         let store = Arc::new(
-            DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-                max_bundles: 8,
-                max_entries_per_bundle: 32,
-                max_refs_per_bundle: 64,
-                max_operation_refs_per_bundle: 3,
-                max_sessions_per_bundle: 4096,
-                max_grant_consumption_records: 4096,
-            })
+            DeviceRegistryBundleStore::new(
+                DeviceRegistryBundleStoreLimits {
+                    max_bundles: 8,
+                    max_entries_per_bundle: 32,
+                    max_refs_per_bundle: 64,
+                    max_operation_refs_per_bundle: 3,
+                    max_grant_consumption_records: 4096,
+                },
+                crate::session_registry::SessionLedger::new(4096).unwrap(),
+            )
             .unwrap(),
         );
         genesis_begin_enroll_secondary(&store, &f);
@@ -9837,14 +9948,16 @@ mod tests {
     #[test]
     fn grant_ledger_full_fail_closed_but_ack_passes() {
         let f = fx();
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 32,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 2,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 2,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap();
         genesis_begin_enroll_secondary(&store, &f);
         let operation = DeviceOperationId::new();
@@ -10332,14 +10445,16 @@ mod tests {
     #[test]
     fn grant_ledger_capacity_prep_reject_does_not_burn_and_limit_zero_invalid() {
         assert_eq!(
-            DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-                max_bundles: 8,
-                max_entries_per_bundle: 32,
-                max_refs_per_bundle: 64,
-                max_operation_refs_per_bundle: 64,
-                max_sessions_per_bundle: 4096,
-                max_grant_consumption_records: 0,
-            })
+            DeviceRegistryBundleStore::new(
+                DeviceRegistryBundleStoreLimits {
+                    max_bundles: 8,
+                    max_entries_per_bundle: 32,
+                    max_refs_per_bundle: 64,
+                    max_operation_refs_per_bundle: 64,
+                    max_grant_consumption_records: 0,
+                },
+                crate::session_registry::SessionLedger::new(4096).unwrap(),
+            )
             .unwrap_err(),
             DeviceRegistryBundleError::InvalidLimits
         );
@@ -10347,14 +10462,16 @@ mod tests {
         // nhưng prep capacity chối, sổ không ghi, trình lại cùng
         // operation vẫn CapacityFull (không AlreadyConsumed).
         let f = fx();
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 1,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 1,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(4096).unwrap(),
+        )
         .unwrap();
         let pending_id = genesis_and_begin(&store, &f, f.secondary);
         let operation = DeviceOperationId::new();

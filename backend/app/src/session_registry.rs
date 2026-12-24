@@ -1,28 +1,58 @@
-//! Sổ phiên đăng nhập fake/in-memory ở tầng app: kiểu bản ghi +
-//! hàm thuần register/revoke/check trên `&mut Vec` của một tài
-//! khoản. Vec thật nằm ở **hai nơi song song**: giá trị lưu trữ của
+//! Sổ phiên đăng nhập fake/in-memory ở tầng app: **một sổ duy
+//! nhất** [`SessionLedger`] dùng chung cho cả
 //! [`crate::device_registry_bundle::DeviceRegistryBundleStore`]
-//! (cùng `Mutex`, cùng lần swap với bundle sổ thiết bị) và slot sổ
-//! của [`crate::in_memory_dev_store::InMemoryDevStore`] (cùng
-//! `Mutex` kho dev, ngoài trạng thái poison của bản ghi sổ); module
-//! này không giữ trạng thái, không khóa, không I/O. Hai Vec là hai
-//! bản ghi độc lập: register/revoke ở một sổ không lan sang sổ kia
-//! (residual dual-revoke/hợp nhất, BLOCK nối endpoint thật).
+//! và [`crate::in_memory_dev_store::InMemoryDevStore`]. Hai store
+//! bắt buộc nhận clone của cùng một handle lúc dựng (không
+//! `Default`, store không tự tạo sổ nội bộ — tự tạo là hai sổ trá
+//! hình); caller tạo hai ledger riêng cho hai store là miswiring
+//! quay lại hai sổ, type system không chặn được, kỷ luật
+//! constructor + doc này là hàng rào (cùng tiền lệ sổ grant).
+//! Kiểu bản ghi + hàm thuần register/revoke/check chạy trên
+//! `Vec` của một tài khoản trong ledger; khóa là
+//! (`account_id`, `session_id`) theo cấu trúc — `session_id`
+//! không bao giờ là khóa map trần, cùng `session_id` dưới hai
+//! tài khoản là hai bản ghi độc lập, thu hồi một phía không chạm
+//! phía kia. Register/revoke/check ở bất kỳ facade store nào đều
+//! thấy cùng một bản ghi: thu hồi một phía là chết ở cả hai.
 //!
 //! # Hợp đồng
 //!
+//! - Thứ tự khóa toàn cục duy nhất: mutex của store đang thao tác
+//!   (không bao giờ giữ cả hai store) → sổ phiên → sổ grant.
+//!   Guard sổ phiên ([`SessionLedgerGuard`], `pub(crate)`) được
+//!   giữ suốt critical section của mọi thao tác có kiểm phiên
+//!   (sáu thao tác bundle, `with_live_presenter_session`, bảy
+//!   thao tác kho dev) để thu hồi từ phía kia không chen giữa
+//!   kiểm phiên và domain/swap/closure. Hiệu ứng thu hồi phiên
+//!   theo thiết bị (revoke-device/cancel pending) chỉ áp lên sổ
+//!   sống tại điểm commit sau grant commit/self-check thành
+//!   công, không áp sớm: mọi lỗi giữ phiên nguyên vẹn.
+//! - Cổng tồn tại giữ nguyên từng phía và kiểm trước khi khóa
+//!   sổ: register/revoke qua bundle đòi tài khoản đã genesis ở
+//!   bundle, qua kho dev đòi slot sổ; genesis/seed không chạm
+//!   sổ, entry tạo lười ở register đầu tiên, vắng entry là sổ
+//!   rỗng, genesis phía thứ hai không xóa phiên đã register
+//!   phía đầu. Bất đối xứng còn lại: register qua kho dev không
+//!   kiểm thiết bị `Revoked` (chỉ facade bundle kiểm) — login
+//!   thật sau này bắt buộc qua facade bundle.
 //! - Bản ghi bind `session_id` với đúng một `device_id` trong
-//!   phạm vi một tài khoản (tài khoản là khóa map của store, không
-//!   nằm trong bản ghi): đối chiếu bộ ba (tài khoản của map,
+//!   phạm vi một tài khoản: đối chiếu bộ ba (tài khoản khóa map,
 //!   `session_id`, thiết bị trình diện), không quét toàn cục
 //!   chéo tài khoản. Trường private, `Debug` che toàn bộ, không
-//!   getter/lookup công khai (oracle tồn tại phiên).
+//!   getter/lookup công khai (oracle tồn tại phiên); thao tác
+//!   trên ledger/guard là `pub(crate)`, handle công khai chỉ để
+//!   clone/inject vào hai store.
 //! - `expires_at` theo từng bản ghi do server cấp lúc register
 //!   (chính sách tuổi phiên là quyết định của tầng cấp phiên,
 //!   module này không đặt hằng policy nào). Register chối
 //!   `expires_at <= issued_at` và chối `session_id` đã tồn tại ở
 //!   bất kỳ trạng thái nào (sống/đã thu hồi/hết hạn): định danh
-//!   phiên không bao giờ tái dùng trong một tài khoản.
+//!   phiên không bao giờ tái dùng trong một tài khoản. Một trần
+//!   phiên duy nhất cho một tài khoản do [`SessionLedger`] sở
+//!   hữu (chối 0 lúc dựng), đếm cả bản ghi đã thu hồi/hết hạn,
+//!   đầy là chối, không evict/prune. Bound toàn cục suy được từ
+//!   trần tài khoản của hai store nhân trần phiên vì register bị
+//!   cổng tồn tại của một trong hai store chặn.
 //! - Check hợp lệ đúng khi bản ghi tồn tại, đúng thiết bị,
 //!   `issued_at <= now < expires_at` và chưa thu hồi; so sánh
 //!   mốc trực tiếp, không phép trừ (không tràn số ở cực trị).
@@ -30,19 +60,22 @@
 //!   riêng của endpoint.
 //! - Quét tuyến tính theo `session_id`, cố ý không `Hash` cho
 //!   [`AuthSessionId`] (xem doc kiểu đó: `Hash` là kênh trích
-//!   byte). Trần số bản ghi do store truyền vào; đầy là chối,
-//!   không evict/prune (retention là residual, xem doc
-//!   [`crate::device_registry_bundle`]). Residual timing: `check`/
-//!   `register`/`revoke` dừng sớm ở bản ghi trùng `session_id`, nên
-//!   thời gian chạy phụ thuộc vị trí bản ghi, tồn tại hay không và
-//!   độ dài sổ — không constant-time, và ánh xạ lỗi generic ở
-//!   endpoint không xóa kênh này; trần mỗi tài khoản chỉ chặn độ
-//!   lớn của kênh. Khi nối thật phải đo/đánh giá kênh timing này
-//!   (trần nhỏ, cấu trúc tra cứu không qua `Hash` trích byte, hoặc
+//!   byte). Residual timing: `check`/`register`/`revoke` dừng
+//!   sớm ở bản ghi trùng `session_id`, nên thời gian chạy phụ
+//!   thuộc vị trí bản ghi, tồn tại hay không và độ dài sổ —
+//!   không constant-time, và ánh xạ lỗi generic ở endpoint
+//!   không xóa kênh này; trần mỗi tài khoản chỉ chặn độ lớn của
+//!   kênh. Khi nối thật phải đo/đánh giá kênh timing này (trần
+//!   nhỏ, cấu trúc tra cứu không qua `Hash` trích byte, hoặc
 //!   quét không dừng sớm) thay vì tuyên bố đã kín.
 //! - Revoke idempotent: thu hồi phiên không tồn tại/đã thu hồi
 //!   là no-op ở tầng hàm thuần này; store quyết lỗi tài khoản
-//!   không tồn tại.
+//!   không tồn tại. Mutex sổ poison là fail-closed
+//!   [`SessionLedgerError::Poisoned`] cho cả hai store, không hồi
+//!   phục; panic khi giữ guard (domain/closure) giết phiên cả
+//!   hai phía — đúng hướng fail-closed của một sổ. Ngược lại
+//!   poison slot kho dev vẫn không chặn register/revoke/kiểm
+//!   phiên vì sổ tách khỏi trạng thái poison của bản ghi sổ.
 //!
 //! # Giới hạn trung thực / residual G1
 //!
@@ -50,30 +83,20 @@
 //!   call-site register thật (login), chưa logout endpoint, chưa
 //!   persistence; mất khi restart. Session được kiểm ở sáu
 //!   thao tác sổ thiết bị, mười thao tác chuyển két và bảy thao
-//!   tác kho dev (genesis kho dev bootstrap miễn kiểm, seed rỗng,
-//!   BLOCK expose endpoint genesis khi chưa có luồng tạo tài
-//!   khoản/xác thực thật). Hai sổ phiên song song chưa
-//!   dual-revoke/hợp nhất là BLOCK nối endpoint thật; trần phiên
-//!   đầy là brick register mới tới khi có retention/prune. Không
-//!   phải bằng chứng G1/production/AC, không khóa crypto.
-//! - Checklist hợp nhất hai sổ: (a) `session_id` hiện chỉ duy nhất
-//!   trong `Vec` của một tài khoản (cùng `session_id` register
-//!   được dưới tài khoản khác/sổ kia), nên sổ hợp nhất hoặc ép
-//!   `session_id` duy nhất toàn cục, hoặc mọi check/revoke khóa
-//!   theo cặp (`account_id`, `session_id`) — không bao giờ
-//!   check/revoke theo `session_id` trần, kẻo thu hồi nhầm phiên
-//!   của tài khoản khác trùng định danh. (b) Dual-register (và
-//!   dual-revoke) qua hai kho/hai `Mutex` không nguyên tử: lỗi
-//!   hoặc crash giữa hai lần ghi để lại một sổ có phiên còn sổ kia
-//!   không, retry cũng không tự biết phía nào đã ghi. Vì vậy hợp
-//!   nhất về một sổ phiên duy nhất, ghi trong cùng transaction với
-//!   thao tác nghiệp vụ, được ưu tiên hơn dual-register/
-//!   dual-revoke như giải pháp lâu dài; dual-revoke chỉ là chặn
-//!   tạm trong lúc chưa hợp nhất.
+//!   tác kho dev (genesis kho dev bootstrap miễn kiểm, BLOCK
+//!   expose endpoint genesis khi chưa có luồng tạo tài
+//!   khoản/xác thực thật) — nay trên một sổ duy nhất, BLOCK hai
+//!   sổ phiên đã gỡ; các BLOCK còn lại (genesis expose,
+//!   auth/login/logout thật, nối endpoint thật, retention,
+//!   timing) nguyên vẹn. Trần phiên đầy là brick register mới
+//!   tới khi có retention/prune. Không phải bằng chứng
+//!   G1/production/AC, không khóa crypto.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use duovault_domain::ids::DeviceId;
+use duovault_domain::ids::{AccountId, DeviceId};
 use duovault_domain::invite::UnixSeconds;
 
 use crate::auth_scope::AuthSessionId;
@@ -208,6 +231,164 @@ pub(crate) fn revoke_for_device(sessions: &mut [StoredAuthSession], device_id: D
         .filter(|session| session.device_id == device_id)
     {
         session.revoked = true;
+    }
+}
+
+/// Lỗi của sổ phiên dùng chung: trần không hợp lệ lúc dựng, hoặc
+/// mutex poison fail-closed. `Debug` chỉ nhãn, không mã công khai.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SessionLedgerError {
+    /// Trần phiên bằng 0.
+    InvalidLimits,
+    /// Mutex sổ đã poison; không hồi phục dữ liệu.
+    Poisoned,
+}
+
+impl fmt::Debug for SessionLedgerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidLimits => "SessionLedgerError::InvalidLimits",
+            Self::Poisoned => "SessionLedgerError::Poisoned",
+        })
+    }
+}
+
+impl fmt::Display for SessionLedgerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidLimits => "invalid session ledger limits",
+            Self::Poisoned => "session ledger poisoned",
+        })
+    }
+}
+
+impl std::error::Error for SessionLedgerError {}
+
+/// Sổ phiên đăng nhập duy nhất dùng chung cho bundle thiết bị và
+/// kho dev (hợp đồng ở doc module). Handle clone được: hai store
+/// phải nhận clone của **cùng** một handle. Không `Default`, không
+/// getter/lookup/thao tác phiên công khai — bề mặt công khai chỉ
+/// dựng + clone để inject; `Debug` che toàn bộ.
+#[derive(Clone)]
+pub struct SessionLedger {
+    inner: Arc<Mutex<HashMap<AccountId, Vec<StoredAuthSession>>>>,
+    max_sessions_per_account: usize,
+}
+
+impl fmt::Debug for SessionLedger {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionLedger(..)")
+    }
+}
+
+impl SessionLedger {
+    /// Dựng sổ rỗng với trần bản ghi phiên cho một tài khoản
+    /// (append-only theo định danh, kể cả đã thu hồi/hết hạn;
+    /// đầy là chối, không evict/prune).
+    ///
+    /// # Errors
+    /// [`SessionLedgerError::InvalidLimits`] khi trần bằng 0.
+    pub fn new(max_sessions_per_account: usize) -> Result<Self, SessionLedgerError> {
+        if max_sessions_per_account == 0 {
+            return Err(SessionLedgerError::InvalidLimits);
+        }
+        Ok(Self {
+            inner: Arc::new(Mutex::new(HashMap::new())),
+            max_sessions_per_account,
+        })
+    }
+
+    /// Khóa sổ, trả guard giữ suốt critical section của thao tác
+    /// gọi. Thứ tự khóa: mutex store → sổ này → sổ grant; cấm
+    /// đường ngược sổ → store. Poison là fail-closed.
+    pub(crate) fn lock(&self) -> Result<SessionLedgerGuard<'_>, SessionLedgerError> {
+        self.inner
+            .lock()
+            .map(|guard| SessionLedgerGuard {
+                accounts: guard,
+                max_sessions_per_account: self.max_sessions_per_account,
+            })
+            .map_err(|_| SessionLedgerError::Poisoned)
+    }
+}
+
+/// Guard sổ phiên đang khóa: mọi thao tác phiên của hai store đi
+/// qua đây, khóa theo (`account_id`, `session_id`). Giữ guard
+/// suốt thao tác có kiểm phiên (doc module); thả guard giữa kiểm
+/// và domain/swap là vi phạm hợp đồng một sổ.
+pub(crate) struct SessionLedgerGuard<'a> {
+    accounts: MutexGuard<'a, HashMap<AccountId, Vec<StoredAuthSession>>>,
+    max_sessions_per_account: usize,
+}
+
+impl fmt::Debug for SessionLedgerGuard<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionLedgerGuard(..)")
+    }
+}
+
+impl SessionLedgerGuard<'_> {
+    /// Đối chiếu bộ ba (tài khoản, `session_id`, thiết bị) theo
+    /// `now`; vắng entry là sổ rỗng, lệch mọi nguyên nhân là
+    /// `false` gộp.
+    pub(crate) fn check(
+        &self,
+        account_id: AccountId,
+        session_id: AuthSessionId,
+        device_id: DeviceId,
+        now: UnixSeconds,
+    ) -> bool {
+        self.accounts
+            .get(&account_id)
+            .is_some_and(|sessions| check(sessions, session_id, device_id, now))
+    }
+
+    /// Register phiên mới; entry tài khoản tạo lười tại đây.
+    /// Thứ tự chối của hàm thuần: cửa sổ → trùng → trần; mọi từ
+    /// chối giữ sổ nguyên vẹn (entry rỗng vừa tạo không phải bản
+    /// ghi phiên, check vẫn `false` như vắng entry).
+    ///
+    /// # Errors
+    /// [`RegisterSessionError`] theo thứ tự trên.
+    pub(crate) fn register(
+        &mut self,
+        account_id: AccountId,
+        session_id: AuthSessionId,
+        device_id: DeviceId,
+        issued_at: UnixSeconds,
+        expires_at: UnixSeconds,
+    ) -> Result<(), RegisterSessionError> {
+        let sessions = self.accounts.entry(account_id).or_default();
+        register(
+            sessions,
+            session_id,
+            device_id,
+            issued_at,
+            expires_at,
+            self.max_sessions_per_account,
+        )
+    }
+
+    /// Thu hồi một phiên của tài khoản, idempotent.
+    pub(crate) fn revoke(&mut self, account_id: AccountId, session_id: AuthSessionId) {
+        if let Some(sessions) = self.accounts.get_mut(&account_id) {
+            revoke(sessions, session_id);
+        }
+    }
+
+    /// Thu hồi mọi phiên của tài khoản, idempotent.
+    pub(crate) fn revoke_all(&mut self, account_id: AccountId) {
+        if let Some(sessions) = self.accounts.get_mut(&account_id) {
+            revoke_all(sessions);
+        }
+    }
+
+    /// Thu hồi mọi phiên bind với một thiết bị của tài khoản,
+    /// idempotent; phiên thiết bị khác/tài khoản khác không đổi.
+    pub(crate) fn revoke_for_device(&mut self, account_id: AccountId, device_id: DeviceId) {
+        if let Some(sessions) = self.accounts.get_mut(&account_id) {
+            revoke_for_device(sessions, device_id);
+        }
     }
 }
 

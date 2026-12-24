@@ -25,11 +25,11 @@
 //!   (sổ/generation/tra cứu/ghi, tạo ô/đọc fence/phát hành/tiêu hao
 //!   lời mời; genesis kho dev là bootstrap miễn kiểm, seed sổ phiên
 //!   rỗng) theo bộ ba tài khoản/`session_id`/thiết bị, cửa sổ hiệu
-//!   lực theo bản ghi, thu hồi từng phiên. Hai sổ phiên (bundle thiết
-//!   bị và kho dev) là **hai bản ghi song song**: thu hồi một nơi
-//!   không thu hồi nơi kia, BLOCK nối endpoint thật khi chưa
-//!   dual-revoke/hợp nhất một sổ (doc
-//!   [`crate::in_memory_dev_store`]). Phần enforce thật hôm nay là
+//!   lực theo bản ghi, thu hồi từng phiên. Bundle thiết bị và kho
+//!   dev dùng chung **một sổ phiên duy nhất**
+//!   ([`crate::session_registry::SessionLedger`], inject clone
+//!   cùng handle): thu hồi một phía là chết ở cả hai. Phần enforce
+//!   thật hôm nay là
 //!   tài khoản của scope (slot sổ, actor phát hành, người nhận tiêu
 //!   hao), trình diện thiết bị/phiên ở endpoint sổ thiết bị/chuyển
 //!   két/kho dev và chủ space trong khẳng định sở hữu.
@@ -49,8 +49,8 @@
 //!   email, chưa persistence/retention phiên); đối chiếu
 //!   `session_id`/`device_id` trong cùng transaction thật (fake đã
 //!   có ở sáu thao tác sổ thiết bị + mười thao tác chuyển két + bảy
-//!   thao tác kho dev, nhưng trên hai sổ phiên song song chưa
-//!   dual-revoke/hợp nhất). **BLOCK expose endpoint genesis kho
+//!   thao tác kho dev, trên một sổ phiên duy nhất dùng chung).
+//!   **BLOCK expose endpoint genesis kho
 //!   dev** khi chưa có luồng tạo tài khoản/xác thực thật đứng trước
 //!   (bootstrap miễn kiểm phiên).
 //! - Endpoint phải gọi [`AuthenticatedScope::require_fresh`] **trước lần

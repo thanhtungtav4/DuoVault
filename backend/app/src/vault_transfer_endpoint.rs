@@ -759,14 +759,16 @@ mod tests {
             source_session: new_session(),
             destination_session: new_session(),
         };
-        let store = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 32,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 64,
-            max_grant_consumption_records: 4096,
-        })
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(64).unwrap(),
+        )
         .unwrap();
         let operation = AccountCreationOperationId::new();
         let email = EmailIdentityId::new();

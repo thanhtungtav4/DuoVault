@@ -24,10 +24,11 @@
 //!   [`SpaceInviteSlot`] của domain; kho không giữ bản ghi lời mời đã bị
 //!   thay.)
 //! - **Phiên presenter được kiểm ở 7/8 thao tác.** Bất biến: tài khoản
-//!   tồn tại trong kho dev đúng khi có slot sổ; sổ phiên đăng nhập của
-//!   tài khoản nằm trong chính slot sổ đó (cùng [`Mutex`], kiểu/hàm
-//!   thuần ở [`crate::session_registry`], trần
-//!   `max_sessions_per_account`). Bảy thao tác còn lại đối chiếu bộ ba
+//!   tồn tại trong kho dev đúng khi có slot sổ; sổ phiên đăng nhập
+//!   là sổ duy nhất dùng chung với bundle thiết bị
+//!   ([`crate::session_registry::SessionLedger`], một trần phiên
+//!   duy nhất do sổ sở hữu, thứ tự khóa `inner` → sổ phiên, guard
+//!   giữ suốt thao tác). Bảy thao tác còn lại đối chiếu bộ ba
 //!   (tài khoản khóa slot, `session_id` của scope, thiết bị trình
 //!   diện) trong cùng critical section: hợp lệ đúng khi bản ghi tồn
 //!   tại, đúng thiết bị, chưa thu hồi và
@@ -41,10 +42,12 @@
 //!   endpoint). Register/revoke phiên là `pub(crate)`, chưa có
 //!   call-site login/logout thật.
 //! - **Genesis là bootstrap miễn kiểm phiên**: trước tạo tài khoản
-//!   không tồn tại phiên nào để kiểm, slot sổ mới seed sổ phiên rỗng
-//!   và kho không tự register phiên genesis. Hệ quả: ngay sau genesis,
-//!   mọi thao tác còn lại đều `ScopeSessionMismatch` tới khi tầng
-//!   server register phiên thật. **BLOCK expose endpoint genesis**
+//!   không tồn tại phiên nào để kiểm, genesis không chạm sổ phiên
+//!   dùng chung và kho không tự register phiên genesis. Hệ quả:
+//!   ngay sau genesis, mọi thao tác còn lại đều
+//!   `ScopeSessionMismatch` tới khi tầng server register phiên
+//!   thật (trừ phiên đã register phía bundle trước genesis kho
+//!   dev: phiên đó sống tiếp trên sổ dùng chung). **BLOCK expose endpoint genesis**
 //!   khi chưa có luồng tạo tài khoản/xác thực thật đứng trước: expose
 //!   trần là cho phép chiếm tạo slot tài khoản không qua xác thực.
 //!   Oracle qua phiên chết cũng nằm **trong** BLOCK này, không phải
@@ -57,21 +60,18 @@
 //!   `ScopeSessionMismatch` gộp. Chỉ gỡ BLOCK khi luồng tạo tài
 //!   khoản/xác thực thật đứng trước và endpoint ánh xạ các lỗi trên
 //!   thành generic không phân biệt được.
-//! - **Residual hai sổ phiên song song**: sổ phiên ở đây và sổ phiên
-//!   trong [`crate::device_registry_bundle::DeviceRegistryBundleStore`]
-//!   là hai bản ghi độc lập; thu hồi ở một sổ không thu hồi ở sổ kia,
-//!   thiết bị `Revoked` trong sổ thiết bị cũng không tự chặn phiên ở
-//!   kho dev. **BLOCK nối endpoint thật** trên kho dev khi chưa
-//!   dual-revoke mọi đường thu hồi (logout/đổi email/đóng tài
-//!   khoản/thu hồi thiết bị) hoặc hợp nhất về một sổ phiên duy nhất
-//!   trong cùng transaction. Checklist hợp nhất (chi tiết ở doc
-//!   [`crate::session_registry`]): `session_id` hiện chỉ duy nhất
-//!   trong một tài khoản, nên hoặc ép duy nhất toàn cục, hoặc mọi
-//!   check/revoke phải theo cặp (`account_id`, `session_id`) chứ
-//!   không theo `session_id` trần; dual-register qua hai kho không
-//!   nguyên tử (lỗi giữa chừng để lại một sổ có phiên, sổ kia
-//!   không) nên hợp nhất một sổ trong cùng transaction được ưu tiên
-//!   hơn dual-register/dual-revoke. Residual timing: kiểm phiên
+//! - **Một sổ phiên duy nhất dùng chung** với bundle thiết bị
+//!   ([`crate::session_registry::SessionLedger`], inject clone
+//!   cùng handle lúc dựng, cấm tự tạo nội bộ): register/revoke
+//!   một phía thấy ở phía kia, revoke-device/cancel phía bundle
+//!   giết phiên ở đây tại điểm commit. Cổng tồn tại giữ nguyên
+//!   từng phía (register/revoke ở đây đòi slot sổ; thao tác lời
+//!   mời đòi presenter có slot sổ trước khi khóa sổ). Bất đối
+//!   xứng còn lại: register ở đây không kiểm thiết bị `Revoked`
+//!   trong sổ thiết bị (chỉ facade bundle kiểm) — login thật
+//!   sau này bắt buộc qua facade bundle. Caller inject hai sổ
+//!   riêng cho hai store là miswiring quay lại hai sổ. Residual
+//!   timing: kiểm phiên
 //!   quét tuyến tính và dừng sớm ở bản ghi trùng, nên thời gian phản
 //!   hồi lộ vị trí/tồn tại của bản ghi trong sổ (chặn bởi trần phiên
 //!   mỗi tài khoản, không phải constant-time); ánh xạ lỗi generic ở
@@ -190,27 +190,26 @@ use duovault_domain::sensitive_action::SensitiveAction;
 use uuid::Uuid;
 
 use crate::auth_scope::{AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion};
-use crate::session_registry::{self, RegisterSessionError, StoredAuthSession};
+use crate::session_registry::{RegisterSessionError, SessionLedger};
 
 /// Trần số slot của kho dev, tầng gọi truyền tường minh. Mọi trần phải
 /// dương và trần ô lời mời theo chủ không vượt trần ô lời mời toàn cục;
 /// không `Default` để không có trần ngầm nào tự xuất hiện. Tổng số bản
-/// ghi phiên toàn kho bị chặn bởi
-/// `max_account_operation_ledgers × max_sessions_per_account` (mỗi tài
-/// khoản trong kho có đúng một slot sổ mang sổ phiên của nó).
+/// ghi phiên toàn kho bị chặn bởi trần tài khoản của hai store
+/// nhân trần phiên của sổ dùng chung (register bị cổng tồn tại
+/// của một trong hai store chặn).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DevStoreLimits {
     max_account_operation_ledgers: usize,
     max_invite_slots: usize,
     max_invite_slots_per_owner: usize,
-    max_sessions_per_account: usize,
 }
 
 impl DevStoreLimits {
-    /// Dựng giới hạn từ bốn trần tường minh: sổ cấp tài khoản, ô lời
-    /// mời toàn cục, ô lời mời tối đa cho một chủ space (chặn một tài
-    /// khoản chiếm hết trần toàn cục), và bản ghi phiên tối đa cho một
-    /// tài khoản (append-only, không evict/prune).
+    /// Dựng giới hạn từ ba trần tường minh: sổ cấp tài khoản, ô lời
+    /// mời toàn cục, và ô lời mời tối đa cho một chủ space (chặn một
+    /// tài khoản chiếm hết trần toàn cục). Trần phiên thuộc sổ
+    /// phiên dùng chung, không nằm ở đây.
     ///
     /// # Errors
     ///
@@ -220,12 +219,10 @@ impl DevStoreLimits {
         max_account_operation_ledgers: usize,
         max_invite_slots: usize,
         max_invite_slots_per_owner: usize,
-        max_sessions_per_account: usize,
     ) -> Result<Self, StoreError> {
         if max_account_operation_ledgers == 0
             || max_invite_slots == 0
             || max_invite_slots_per_owner == 0
-            || max_sessions_per_account == 0
             || max_invite_slots_per_owner > max_invite_slots
         {
             return Err(StoreError::InvalidLimits);
@@ -234,7 +231,6 @@ impl DevStoreLimits {
             max_account_operation_ledgers,
             max_invite_slots,
             max_invite_slots_per_owner,
-            max_sessions_per_account,
         })
     }
 
@@ -251,11 +247,6 @@ impl DevStoreLimits {
     #[must_use]
     pub const fn max_invite_slots_per_owner(self) -> usize {
         self.max_invite_slots_per_owner
-    }
-
-    #[must_use]
-    pub const fn max_sessions_per_account(self) -> usize {
-        self.max_sessions_per_account
     }
 }
 
@@ -414,10 +405,6 @@ struct LedgerSlot {
     policy: AccountOperationLedgerPolicy,
     domain_generation: u64,
     state: LedgerSlotState,
-    /// Sổ phiên đăng nhập của tài khoản, cùng slot/`Mutex` với sổ thao
-    /// tác nhưng ngoài trạng thái poison của bản ghi sổ: poison sổ
-    /// không chặn register/revoke/kiểm phiên (doc module).
-    sessions: Vec<StoredAuthSession>,
 }
 
 type InviteSlotState = SlotState<InviteRecord>;
@@ -440,6 +427,11 @@ struct Inner {
 pub struct InMemoryDevStore {
     limits: DevStoreLimits,
     inner: Mutex<Inner>,
+    /// Sổ phiên đăng nhập duy nhất dùng chung với bundle thiết
+    /// bị (inject clone cùng handle lúc dựng, cấm tự tạo nội
+    /// bộ: hai sổ trá hình). Thứ tự khóa: `inner` → sổ phiên;
+    /// guard giữ suốt thao tác có kiểm phiên.
+    sessions: SessionLedger,
 }
 
 impl fmt::Debug for InMemoryDevStore {
@@ -449,12 +441,15 @@ impl fmt::Debug for InMemoryDevStore {
 }
 
 impl InMemoryDevStore {
-    /// Dựng kho rỗng với trần tường minh đã qua kiểm tra dương.
+    /// Dựng kho rỗng với trần tường minh + sổ phiên dùng chung:
+    /// `sessions` phải là clone của cùng handle inject vào bundle
+    /// thiết bị, cấm sổ riêng cho mỗi store (doc module).
     #[must_use]
-    pub fn new(limits: DevStoreLimits) -> Self {
+    pub fn new(limits: DevStoreLimits, sessions: SessionLedger) -> Self {
         Self {
             limits,
             inner: Mutex::new(Inner::default()),
+            sessions,
         }
     }
 
@@ -480,8 +475,7 @@ impl InMemoryDevStore {
     /// [`StoreError::AlreadyExists`], không ghi đè), trần kho, rồi
     /// domain; lỗi domain không tạo slot. Đây là thao tác duy nhất
     /// **miễn kiểm phiên presenter** (bootstrap: chưa có tài khoản nên
-    /// chưa có phiên; slot mới seed sổ phiên rỗng, không tự register
-    /// phiên của `scope`). Genesis trùng không phụ thuộc phiên trình
+    /// chưa có phiên; không tự register phiên của `scope`). Genesis trùng không phụ thuộc phiên trình
     /// diện, nên presenter phiên chết vẫn nhận oracle
     /// tồn tại/trần/poison (`AlreadyExists`/`CapacityFull`/
     /// `Poisoned` phân biệt được). BLOCK expose endpoint genesis khi
@@ -523,8 +517,6 @@ impl InMemoryDevStore {
             policy: ledger.policy(),
             domain_generation: ledger.generation(),
             state: LedgerSlotState::Active(Some(ledger.to_record())),
-            // Genesis bootstrap: sổ phiên seed rỗng, không tự register.
-            sessions: Vec::new(),
         };
         inner.ledgers.insert(account_id, slot);
         Ok((1, effect))
@@ -536,8 +528,9 @@ impl InMemoryDevStore {
     /// sổ), bind với `device_id`; `issued_at`/`expires_at` do server
     /// cấp theo từng bản ghi. Chỉ tầng server sau xác thực thật mới
     /// gọi (chưa có login endpoint); kho dev không kiểm thiết bị có
-    /// trong sổ thiết bị hay đã `Revoked` ở đó (hai sổ phiên song
-    /// song, residual doc module). Slot sổ đã poison vẫn register
+    /// trong sổ thiết bị hay đã `Revoked` ở đó (bất đối xứng
+    /// residual doc module; login thật bắt buộc qua facade
+    /// bundle). Slot sổ đã poison vẫn register
     /// được. Thứ tự chối của hàm thuần: cửa sổ → trùng định danh →
     /// trần.
     ///
@@ -557,24 +550,19 @@ impl InMemoryDevStore {
         issued_at: UnixSeconds,
         expires_at: UnixSeconds,
     ) -> Result<(), StoreError> {
-        let mut inner = self.lock()?;
-        let slot = inner
-            .ledgers
-            .get_mut(&account_id)
-            .ok_or(StoreError::NotFound)?;
-        session_registry::register(
-            &mut slot.sessions,
-            session_id,
-            device_id,
-            issued_at,
-            expires_at,
-            self.limits.max_sessions_per_account,
-        )
-        .map_err(|error| match error {
-            RegisterSessionError::InvalidWindow => StoreError::InvalidSessionWindow,
-            RegisterSessionError::DuplicateSessionId => StoreError::SessionIdAlreadyUsed,
-            RegisterSessionError::CapacityFull => StoreError::CapacityFull,
-        })
+        let inner = self.lock()?;
+        if !inner.ledgers.contains_key(&account_id) {
+            return Err(StoreError::NotFound);
+        }
+        self.sessions
+            .lock()
+            .map_err(|_| StoreError::Poisoned)?
+            .register(account_id, session_id, device_id, issued_at, expires_at)
+            .map_err(|error| match error {
+                RegisterSessionError::InvalidWindow => StoreError::InvalidSessionWindow,
+                RegisterSessionError::DuplicateSessionId => StoreError::SessionIdAlreadyUsed,
+                RegisterSessionError::CapacityFull => StoreError::CapacityFull,
+            })
     }
 
     /// Thu hồi một phiên theo định danh, idempotent: đã thu hồi hoặc
@@ -591,19 +579,21 @@ impl InMemoryDevStore {
         account_id: AccountId,
         session_id: AuthSessionId,
     ) -> Result<(), StoreError> {
-        let mut inner = self.lock()?;
-        let slot = inner
-            .ledgers
-            .get_mut(&account_id)
-            .ok_or(StoreError::NotFound)?;
-        session_registry::revoke(&mut slot.sessions, session_id);
+        let inner = self.lock()?;
+        if !inner.ledgers.contains_key(&account_id) {
+            return Err(StoreError::NotFound);
+        }
+        self.sessions
+            .lock()
+            .map_err(|_| StoreError::Poisoned)?
+            .revoke(account_id, session_id);
         Ok(())
     }
 
-    /// Thu hồi mọi phiên của tài khoản, idempotent khi slot sổ tồn
-    /// tại (kể cả slot đã poison). Chưa nối flow đóng tài khoản/đổi
-    /// email, và không thu hồi sổ phiên của bundle thiết bị (dual-
-    /// revoke là BLOCK nối endpoint thật, doc module).
+    /// Thu hồi mọi phiên của tài khoản trên sổ dùng chung,
+    /// idempotent khi slot sổ tồn tại (kể cả slot đã poison):
+    /// phiên chết cả phía bundle. Chưa nối flow đóng tài
+    /// khoản/đổi email.
     ///
     /// # Errors
     ///
@@ -611,12 +601,14 @@ impl InMemoryDevStore {
     /// [`StoreError::Poisoned`] khi mutex poison.
     #[allow(dead_code)] // chưa call-site thật, xem doc module
     pub(crate) fn revoke_all_sessions(&self, account_id: AccountId) -> Result<(), StoreError> {
-        let mut inner = self.lock()?;
-        let slot = inner
-            .ledgers
-            .get_mut(&account_id)
-            .ok_or(StoreError::NotFound)?;
-        session_registry::revoke_all(&mut slot.sessions);
+        let inner = self.lock()?;
+        if !inner.ledgers.contains_key(&account_id) {
+            return Err(StoreError::NotFound);
+        }
+        self.sessions
+            .lock()
+            .map_err(|_| StoreError::Poisoned)?
+            .revoke_all(account_id);
         Ok(())
     }
 
@@ -634,12 +626,14 @@ impl InMemoryDevStore {
         account_id: AccountId,
         device_id: DeviceId,
     ) -> Result<(), StoreError> {
-        let mut inner = self.lock()?;
-        let slot = inner
-            .ledgers
-            .get_mut(&account_id)
-            .ok_or(StoreError::NotFound)?;
-        session_registry::revoke_for_device(&mut slot.sessions, device_id);
+        let inner = self.lock()?;
+        if !inner.ledgers.contains_key(&account_id) {
+            return Err(StoreError::NotFound);
+        }
+        self.sessions
+            .lock()
+            .map_err(|_| StoreError::Poisoned)?
+            .revoke_for_device(account_id, device_id);
         Ok(())
     }
 
@@ -663,7 +657,7 @@ impl InMemoryDevStore {
             .ledgers
             .get(&scope.account_id())
             .ok_or(StoreError::NotFound)?;
-        check_slot_session(slot, scope, now)?;
+        let _sessions = self.check_slot_session(scope, now)?;
         slot.state.fence_if_active(slot.fence)
     }
 
@@ -699,7 +693,7 @@ impl InMemoryDevStore {
             .ledgers
             .get_mut(&account_id)
             .ok_or(StoreError::NotFound)?;
-        check_slot_session(slot, scope, now)?;
+        let _sessions = self.check_slot_session(scope, now)?;
         let ledger = take_ledger(slot, account_id)?;
         let outcome = ledger.lookup(
             operation_uuid,
@@ -742,7 +736,7 @@ impl InMemoryDevStore {
             .ledgers
             .get_mut(&account_id)
             .ok_or(StoreError::NotFound)?;
-        check_slot_session(slot, scope, now)?;
+        let _sessions = self.check_slot_session(scope, now)?;
         // checked_add trước domain: tràn fence thì poison, không gọi
         // domain dở rồi mới phát hiện không tăng fence được.
         let next_fence = cas_next_fence(slot.fence, &mut slot.state, expected_generation)?;
@@ -795,7 +789,7 @@ impl InMemoryDevStore {
             return Err(StoreError::ScopeMismatch);
         }
         let mut inner = self.lock()?;
-        check_presenter_session(&inner, scope, now)?;
+        let _sessions = self.check_presenter_session(&inner, scope, now)?;
         if let Some(slot) = inner.invites.get(&space_id) {
             // Ô đã poison: Poisoned trước AlreadyExists, không ghi đè.
             return Err(slot.state.existing_error());
@@ -840,7 +834,7 @@ impl InMemoryDevStore {
         now: UnixSeconds,
     ) -> Result<u64, StoreError> {
         let inner = self.lock()?;
-        check_presenter_session(&inner, scope, now)?;
+        let _sessions = self.check_presenter_session(&inner, scope, now)?;
         let slot = inner.invites.get(&space_id).ok_or(StoreError::NotFound)?;
         slot.state.fence_if_active(slot.fence)
     }
@@ -872,7 +866,7 @@ impl InMemoryDevStore {
         now: UnixSeconds,
     ) -> Result<(u64, Option<InviteId>), StoreError> {
         let mut inner = self.lock()?;
-        check_presenter_session(&inner, scope, now)?;
+        let _sessions = self.check_presenter_session(&inner, scope, now)?;
         let slot = inner
             .invites
             .get_mut(&space_id)
@@ -926,7 +920,7 @@ impl InMemoryDevStore {
         now: UnixSeconds,
     ) -> Result<(u64, ConsumeOutcome), StoreError> {
         let mut inner = self.lock()?;
-        check_presenter_session(&inner, scope, now)?;
+        let _sessions = self.check_presenter_session(&inner, scope, now)?;
         let slot = inner
             .invites
             .get_mut(&space_id)
@@ -947,37 +941,47 @@ impl InMemoryDevStore {
     }
 }
 
-/// Kiểm phiên presenter trong sổ phiên của chính slot sổ đã lấy được
-/// (thao tác sổ: `NotFound` của slot đã thắng trước). Mọi nguyên nhân
-/// lệch gộp [`StoreError::ScopeSessionMismatch`]; không tự register,
-/// không kiểm `verified_at`/`require_fresh`.
-fn check_slot_session(
-    slot: &LedgerSlot,
-    scope: &AuthenticatedScope,
-    now: UnixSeconds,
-) -> Result<(), StoreError> {
-    if session_registry::check(&slot.sessions, scope.session_id(), scope.device_id(), now) {
-        Ok(())
-    } else {
-        Err(StoreError::ScopeSessionMismatch)
+impl InMemoryDevStore {
+    /// Khóa sổ phiên dùng chung và kiểm phiên presenter, trả
+    /// guard để caller giữ suốt thao tác (thu hồi phía bundle
+    /// không chen giữa kiểm và domain/swap). Cổng tồn tại slot
+    /// do caller kiểm trước khi gọi (thứ tự chống oracle).
+    fn check_slot_session(
+        &self,
+        scope: &AuthenticatedScope,
+        now: UnixSeconds,
+    ) -> Result<crate::session_registry::SessionLedgerGuard<'_>, StoreError> {
+        let sessions = self.sessions.lock().map_err(|_| StoreError::Poisoned)?;
+        if sessions.check(
+            scope.account_id(),
+            scope.session_id(),
+            scope.device_id(),
+            now,
+        ) {
+            Ok(sessions)
+        } else {
+            Err(StoreError::ScopeSessionMismatch)
+        }
     }
-}
 
-/// Kiểm phiên presenter cho thao tác lời mời: presenter chưa có slot
-/// sổ (chưa genesis) và phiên chết đều là
-/// [`StoreError::ScopeSessionMismatch`] giống hệt nhau (không oracle
-/// tài khoản có tồn tại hay không). Sổ của chủ space không được kiểm
-/// ở đây; chỉ presenter của thao tác.
-fn check_presenter_session(
-    inner: &Inner,
-    scope: &AuthenticatedScope,
-    now: UnixSeconds,
-) -> Result<(), StoreError> {
-    let slot = inner
-        .ledgers
-        .get(&scope.account_id())
-        .ok_or(StoreError::ScopeSessionMismatch)?;
-    check_slot_session(slot, scope, now)
+    /// Kiểm phiên presenter cho thao tác lời mời: presenter chưa
+    /// có slot sổ (chưa genesis) và phiên chết đều là
+    /// [`StoreError::ScopeSessionMismatch`] giống hệt nhau (không
+    /// oracle tài khoản có tồn tại hay không); cổng slot kiểm
+    /// trước khi khóa sổ nên tài khoản chỉ genesis phía bundle
+    /// không qua được thao tác lời mời. Sổ của chủ space không
+    /// được kiểm ở đây; chỉ presenter của thao tác.
+    fn check_presenter_session(
+        &self,
+        inner: &Inner,
+        scope: &AuthenticatedScope,
+        now: UnixSeconds,
+    ) -> Result<crate::session_registry::SessionLedgerGuard<'_>, StoreError> {
+        if !inner.ledgers.contains_key(&scope.account_id()) {
+            return Err(StoreError::ScopeSessionMismatch);
+        }
+        self.check_slot_session(scope, now)
+    }
 }
 
 /// Lấy bản ghi sổ ra khỏi slot và dựng lại aggregate đối chiếu hàng rào
@@ -1142,7 +1146,10 @@ mod tests {
     }
 
     fn store() -> InMemoryDevStore {
-        InMemoryDevStore::new(DevStoreLimits::new(32, 32, 32, 8).unwrap())
+        InMemoryDevStore::new(
+            DevStoreLimits::new(32, 32, 32).unwrap(),
+            crate::session_registry::SessionLedger::new(8).unwrap(),
+        )
     }
 
     /// Thiết bị presenter ổn định theo tài khoản (fixture suy xác định
@@ -2026,33 +2033,36 @@ mod tests {
     #[test]
     fn capacity_and_zero_limits() {
         assert_eq!(
-            DevStoreLimits::new(0, 1, 1, 4).unwrap_err(),
+            DevStoreLimits::new(0, 1, 1).unwrap_err(),
             StoreError::InvalidLimits
         );
         assert_eq!(
-            DevStoreLimits::new(1, 0, 0, 4).unwrap_err(),
+            DevStoreLimits::new(1, 0, 0).unwrap_err(),
             StoreError::InvalidLimits
         );
         assert_eq!(
-            DevStoreLimits::new(0, 0, 0, 4).unwrap_err(),
+            DevStoreLimits::new(0, 0, 0).unwrap_err(),
             StoreError::InvalidLimits
         );
         // Trần theo chủ bằng 0 hoặc vượt trần toàn cục đều không hợp lệ.
         assert_eq!(
-            DevStoreLimits::new(1, 1, 0, 4).unwrap_err(),
+            DevStoreLimits::new(1, 1, 0).unwrap_err(),
             StoreError::InvalidLimits
         );
         assert_eq!(
-            DevStoreLimits::new(1, 1, 2, 4).unwrap_err(),
+            DevStoreLimits::new(1, 1, 2).unwrap_err(),
             StoreError::InvalidLimits
         );
-        // Trần phiên theo tài khoản bằng 0 cũng không hợp lệ.
+        // Trần phiên 0 bị sổ phiên dùng chung chối lúc dựng.
         assert_eq!(
-            DevStoreLimits::new(1, 1, 1, 0).unwrap_err(),
-            StoreError::InvalidLimits
+            crate::session_registry::SessionLedger::new(0).unwrap_err(),
+            crate::session_registry::SessionLedgerError::InvalidLimits
         );
 
-        let store = InMemoryDevStore::new(DevStoreLimits::new(1, 1, 1, 4).unwrap());
+        let store = InMemoryDevStore::new(
+            DevStoreLimits::new(1, 1, 1).unwrap(),
+            crate::session_registry::SessionLedger::new(4).unwrap(),
+        );
         let account_id = AccountId::new();
         genesis(&store, account_id, 10);
         // Đầy trần sổ: tài khoản mới CapacityFull; trùng vẫn AlreadyExists.
@@ -2470,7 +2480,8 @@ mod tests {
         // Race capacity: trần 4, 16 thread insert slot phân biệt cho cả
         // hai loại slot: đúng 4 thắng, 12 CapacityFull, không evict.
         let store = Arc::new(InMemoryDevStore::new(
-            DevStoreLimits::new(4, 4, 4, 4).unwrap(),
+            DevStoreLimits::new(4, 4, 4).unwrap(),
+            crate::session_registry::SessionLedger::new(4).unwrap(),
         ));
         let barrier = Arc::new(Barrier::new(16));
         let handles: Vec<_> = (0..16)
@@ -2553,7 +2564,8 @@ mod tests {
         // Race cùng một slot: đúng một thắng, còn lại AlreadyExists,
         // không ghi đè chủ/fence của người thắng.
         let store = Arc::new(InMemoryDevStore::new(
-            DevStoreLimits::new(4, 4, 4, 4).unwrap(),
+            DevStoreLimits::new(4, 4, 4).unwrap(),
+            crate::session_registry::SessionLedger::new(4).unwrap(),
         ));
         let account_id = AccountId::new();
         let space_id = SpaceId::new();
@@ -2947,7 +2959,10 @@ mod tests {
         // Slot poison không hồi phục qua bất kỳ đường nào và vẫn chiếm
         // trần: insert slot mới khi trần đã đầy bởi slot poison là
         // CapacityFull, không evict/thu hồi slot poison.
-        let store = InMemoryDevStore::new(DevStoreLimits::new(1, 1, 1, 4).unwrap());
+        let store = InMemoryDevStore::new(
+            DevStoreLimits::new(1, 1, 1).unwrap(),
+            crate::session_registry::SessionLedger::new(4).unwrap(),
+        );
         let account_id = AccountId::new();
         let (fence, _) = genesis(&store, account_id, 10);
         let space_id = SpaceId::new();
@@ -3301,20 +3316,21 @@ mod tests {
         // Biên trần: 1 và usize::MAX đều hợp lệ, getter/limits() trả
         // đúng giá trị đã truyền (không trần ngầm, không hoán đổi hai
         // trần cho nhau).
-        let limits = DevStoreLimits::new(1, usize::MAX, usize::MAX, 7).unwrap();
+        let limits = DevStoreLimits::new(1, usize::MAX, usize::MAX).unwrap();
         assert_eq!(limits.max_account_operation_ledgers(), 1);
         assert_eq!(limits.max_invite_slots(), usize::MAX);
         assert_eq!(limits.max_invite_slots_per_owner(), usize::MAX);
-        assert_eq!(limits.max_sessions_per_account(), 7);
-        let limits = DevStoreLimits::new(usize::MAX, 1, 1, 3).unwrap();
+        let limits = DevStoreLimits::new(usize::MAX, 1, 1).unwrap();
         assert_eq!(limits.max_account_operation_ledgers(), usize::MAX);
         assert_eq!(limits.max_invite_slots(), 1);
         assert_eq!(limits.max_invite_slots_per_owner(), 1);
-        assert_eq!(limits.max_sessions_per_account(), 3);
 
         // Hai trần độc lập: sổ đầy không chặn ô lời mời và ngược lại.
-        let store = InMemoryDevStore::new(DevStoreLimits::new(1, 2, 2, 4).unwrap());
-        assert_eq!(store.limits(), DevStoreLimits::new(1, 2, 2, 4).unwrap());
+        let store = InMemoryDevStore::new(
+            DevStoreLimits::new(1, 2, 2).unwrap(),
+            crate::session_registry::SessionLedger::new(4).unwrap(),
+        );
+        assert_eq!(store.limits(), DevStoreLimits::new(1, 2, 2).unwrap());
 
         // Genesis hỏng phía domain không tiêu trần: trần 1 vẫn tạo
         // được slot hợp lệ ngay sau đó, rồi mới đầy thật.
@@ -3964,7 +3980,7 @@ mod tests {
         };
         assert!(poisoner.join().is_err());
 
-        assert_eq!(store.limits(), DevStoreLimits::new(32, 32, 32, 8).unwrap());
+        assert_eq!(store.limits(), DevStoreLimits::new(32, 32, 32).unwrap());
         assert_eq!(
             store
                 .insert_account_operation_ledger_genesis(
@@ -4221,7 +4237,10 @@ mod tests {
     fn auth_scope_invite_slots_per_owner_cap_and_poison_counts() {
         // Trần theo chủ chạm trước trần toàn cục: A đầy 2/2 ô theo chủ
         // thì CapacityFull dù toàn cục còn chỗ, B vẫn tạo được.
-        let store = InMemoryDevStore::new(DevStoreLimits::new(4, 4, 2, 4).unwrap());
+        let store = InMemoryDevStore::new(
+            DevStoreLimits::new(4, 4, 2).unwrap(),
+            crate::session_registry::SessionLedger::new(4).unwrap(),
+        );
         let account_a = AccountId::new();
         let account_b = AccountId::new();
         for _ in 0..2 {
@@ -4235,7 +4254,10 @@ mod tests {
 
         // Ô poison vẫn chiếm trần theo chủ (không evict/thu hồi): A có
         // trần 1 ô đã poison thì không tạo thêm được, B vẫn tạo được.
-        let store = InMemoryDevStore::new(DevStoreLimits::new(4, 4, 1, 4).unwrap());
+        let store = InMemoryDevStore::new(
+            DevStoreLimits::new(4, 4, 1).unwrap(),
+            crate::session_registry::SessionLedger::new(4).unwrap(),
+        );
         let space_id = SpaceId::new();
         let fence = issued_invite(&store, space_id, account_a);
         ensure_presenter(&store, account_b);
@@ -4341,7 +4363,10 @@ mod tests {
         // scope vẫn là ScopeMismatch (không lộ trạng thái đầy qua lỗi
         // khác), giống hệt cho space mới và space đã tồn tại. Chủ thật
         // insert trùng khi đầy là AlreadyExists trước CapacityFull.
-        let store = InMemoryDevStore::new(DevStoreLimits::new(1, 1, 1, 4).unwrap());
+        let store = InMemoryDevStore::new(
+            DevStoreLimits::new(1, 1, 1).unwrap(),
+            crate::session_registry::SessionLedger::new(4).unwrap(),
+        );
         let account_a = AccountId::new();
         let account_b = AccountId::new();
         let space_b = SpaceId::new();
@@ -4378,7 +4403,10 @@ mod tests {
         // Lệch scope lặp lại không tiêu trần theo chủ của người bị
         // khẳng định lẫn trần toàn cục: B vẫn mở đủ trần theo chủ 1,
         // A mở ô còn lại của trần toàn cục 2, người thứ ba mới đầy.
-        let store = InMemoryDevStore::new(DevStoreLimits::new(4, 2, 1, 4).unwrap());
+        let store = InMemoryDevStore::new(
+            DevStoreLimits::new(4, 2, 1).unwrap(),
+            crate::session_registry::SessionLedger::new(4).unwrap(),
+        );
         for _ in 0..3 {
             assert_eq!(
                 store
@@ -4686,7 +4714,10 @@ mod tests {
 
         // Ngược lại: sổ poison, ô lời mời vẫn tạo/phát hành/tiêu hao
         // trọn vẹn.
-        let store2 = InMemoryDevStore::new(DevStoreLimits::new(4, 4, 4, 4).unwrap());
+        let store2 = InMemoryDevStore::new(
+            DevStoreLimits::new(4, 4, 4).unwrap(),
+            crate::session_registry::SessionLedger::new(4).unwrap(),
+        );
         let account_id = AccountId::new();
         genesis(&store2, account_id, 10);
         store2.corrupt_ledger_record_for_test(account_id);
@@ -5057,7 +5088,10 @@ mod tests {
         );
 
         // Đầy trần phiên: CapacityFull tái dùng, không evict phiên cũ.
-        let capped = InMemoryDevStore::new(DevStoreLimits::new(4, 4, 4, 2).unwrap());
+        let capped = InMemoryDevStore::new(
+            DevStoreLimits::new(4, 4, 4).unwrap(),
+            crate::session_registry::SessionLedger::new(2).unwrap(),
+        );
         let capped_account = AccountId::new();
         genesis(&capped, capped_account, 10);
         capped
@@ -6050,7 +6084,10 @@ mod tests {
         );
 
         // Phiên chết thắng trần đầy ở insert (không lộ CapacityFull).
-        let capped = InMemoryDevStore::new(DevStoreLimits::new(4, 1, 1, 4).unwrap());
+        let capped = InMemoryDevStore::new(
+            DevStoreLimits::new(4, 1, 1).unwrap(),
+            crate::session_registry::SessionLedger::new(4).unwrap(),
+        );
         let capped_owner = AccountId::new();
         insert_invite_slot_as_owner(&capped, SpaceId::new(), capped_owner).unwrap();
         let (dead_capped, capped_now) = dead_presenter(&capped, capped_owner, "revoked");

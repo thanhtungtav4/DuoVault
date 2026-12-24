@@ -204,9 +204,9 @@
 //!   (login cấp phiên; register là `pub(crate)` trên store, mint
 //!   scope + register vẫn là kỷ luật call-site phía server, cấm
 //!   diễn đạt "thiết bị đã xác thực"), kho dev đã kiểm session ở
-//!   bảy thao tác trên sổ phiên riêng song song với sổ ở đây
-//!   (thu hồi một nơi không lan nơi kia; BLOCK nối endpoint thật
-//!   khi chưa dual-revoke/hợp nhất), chưa logout endpoint, chưa
+//!   bảy thao tác trên cùng một sổ phiên duy nhất dùng chung với
+//!   sổ ở đây (thu hồi một phía chết cả hai), chưa logout
+//!   endpoint, chưa
 //!   nối revoke-all vào flow đóng tài khoản/đổi email, chưa
 //!   persistence phiên
 //!   (mất khi restart, một tiến trình), trần phiên đầy là brick
@@ -624,15 +624,57 @@ mod tests {
     }
 
     fn store() -> DeviceRegistryBundleStore {
-        DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 32,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 4096,
-            max_grant_consumption_records: 4096,
-        })
+        store_with_sessions(crate::session_registry::SessionLedger::new(4096).unwrap())
+    }
+
+    fn store_with_sessions(
+        sessions: crate::session_registry::SessionLedger,
+    ) -> DeviceRegistryBundleStore {
+        DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            sessions,
+        )
         .unwrap()
+    }
+
+    /// Kho dev dùng chung sổ phiên với bundle + genesis slot sổ
+    /// cho tài khoản fixture: chứng minh hiệu ứng phiên phía
+    /// bundle (revoke-device/cancel) chết/sống cả phía dev.
+    fn dev_store_sharing(
+        sessions: crate::session_registry::SessionLedger,
+        f: &Fx,
+    ) -> crate::in_memory_dev_store::InMemoryDevStore {
+        let dev = crate::in_memory_dev_store::InMemoryDevStore::new(
+            crate::in_memory_dev_store::DevStoreLimits::new(8, 8, 8).unwrap(),
+            sessions,
+        );
+        dev.insert_account_operation_ledger_genesis(
+            &scope(f, 0),
+            AccountOperationLedgerPolicy {
+                max_tracked_entries: 10,
+            },
+            Uuid::new_v4(),
+            OperationIntentFingerprint::from_bytes([0x33; 32]),
+            at(0),
+        )
+        .unwrap();
+        dev
+    }
+
+    fn dev_live(
+        dev: &crate::in_memory_dev_store::InMemoryDevStore,
+        f: &Fx,
+        device: DeviceId,
+        session: AuthSessionId,
+    ) -> bool {
+        dev.account_operation_ledger_generation(&scope_with_session(f, device, session, 10), at(10))
+            .is_ok()
     }
 
     fn genesis(store: &DeviceRegistryBundleStore, f: &Fx) {
@@ -2591,8 +2633,10 @@ mod tests {
     #[test]
     fn session_revoke_device_kills_target_sessions_actor_lives() {
         let f = fx();
-        let store = store();
+        let sessions = crate::session_registry::SessionLedger::new(4096).unwrap();
+        let store = store_with_sessions(sessions.clone());
         genesis(&store, &f);
+        let dev = dev_store_sharing(sessions, &f);
         let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
         let snap = snapshot(&f);
 
@@ -2631,8 +2675,34 @@ mod tests {
             )
             .unwrap();
 
+        // Revoke thất bại (CAS lệch): phiên máy đích vẫn sống cả
+        // hai phía (staging, không áp revoke sớm trước commit).
+        assert_generic(
+            endpoint
+                .revoke_device(
+                    &scope_as(&f, f.secondary, 290),
+                    99,
+                    DeviceOperationId::new(),
+                    f.primary,
+                    &snap,
+                    revoke_grant(&f, DeviceOperationId::new(), f.secondary, f.primary, 290),
+                    at(290),
+                    expected_grant_binding(),
+                )
+                .unwrap_err(),
+            &f,
+        );
+        assert!(dev_live(
+            &dev,
+            &f,
+            f.primary,
+            fixture_session(&f, f.primary)
+        ));
+        assert_eq!(endpoint.generation(&scope(&f, 290), at(290)).unwrap(), 3);
+
         // Revoke máy chính: mọi phiên máy đích chết ngay kể cả
-        // generation, phiên actor sống.
+        // generation, phiên actor sống, chết cả phía kho dev
+        // trên sổ dùng chung.
         let revoke_op = DeviceOperationId::new();
         endpoint
             .revoke_device(
@@ -2665,6 +2735,19 @@ mod tests {
                 .unwrap(),
             4
         );
+        assert!(!dev_live(
+            &dev,
+            &f,
+            f.primary,
+            fixture_session(&f, f.primary)
+        ));
+        assert!(!dev_live(&dev, &f, f.primary, second_primary_session));
+        assert!(dev_live(
+            &dev,
+            &f,
+            f.secondary,
+            fixture_session(&f, f.secondary)
+        ));
         // Register cho máy đã Revoked bị chối.
         assert_eq!(
             store
@@ -2711,8 +2794,10 @@ mod tests {
     #[test]
     fn session_pre_enroll_candidate_cancel_kills_enroll_lives() {
         let f = fx();
-        let store = store();
+        let sessions = crate::session_registry::SessionLedger::new(4096).unwrap();
+        let store = store_with_sessions(sessions.clone());
         genesis(&store, &f);
+        let dev = dev_store_sharing(sessions, &f);
         let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
         let snap = snapshot(&f);
 
@@ -2750,7 +2835,8 @@ mod tests {
                 at(150),
             )
             .unwrap();
-        // Cancel xong phiên ứng viên chết; phiên máy chính sống.
+        // Cancel xong phiên ứng viên chết cả phía kho dev trên sổ
+        // dùng chung; phiên máy chính sống cả hai phía.
         assert_generic(
             endpoint
                 .generation(&scope_as(&f, f.secondary, 150), at(150))
@@ -2758,6 +2844,18 @@ mod tests {
             &f,
         );
         assert_eq!(endpoint.generation(&scope(&f, 150), at(150)).unwrap(), 3);
+        assert!(!dev_live(
+            &dev,
+            &f,
+            f.secondary,
+            fixture_session(&f, f.secondary)
+        ));
+        assert!(dev_live(
+            &dev,
+            &f,
+            f.primary,
+            fixture_session(&f, f.primary)
+        ));
 
         // Register phiên tiền-enroll mới: begin + enroll-recovery
         // qua, enroll xong phiên dùng tiếp được.
@@ -2791,34 +2889,48 @@ mod tests {
                 .unwrap(),
             5
         );
+        // Enroll giữ phiên ứng viên sống tiếp cả phía kho dev.
+        assert!(dev_live(
+            &dev,
+            &f,
+            f.secondary,
+            fixture_session(&f, f.secondary)
+        ));
     }
 
     #[test]
     fn session_register_rules_duplicate_window_capacity_limits() {
-        // Trần 0 ở bất kỳ trường nào, gồm trần phiên: InvalidLimits.
+        // Trần 0 ở bất kỳ trường nào của store: InvalidLimits;
+        // trần phiên 0 bị sổ phiên dùng chung chối lúc dựng.
         for limits in [
             DeviceRegistryBundleStoreLimits {
                 max_bundles: 0,
                 max_entries_per_bundle: 1,
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 1,
-                max_sessions_per_bundle: 1,
                 max_grant_consumption_records: 4096,
             },
             DeviceRegistryBundleStoreLimits {
                 max_bundles: 1,
-                max_entries_per_bundle: 1,
+                max_entries_per_bundle: 0,
                 max_refs_per_bundle: 1,
                 max_operation_refs_per_bundle: 1,
-                max_sessions_per_bundle: 0,
                 max_grant_consumption_records: 4096,
             },
         ] {
             assert_eq!(
-                DeviceRegistryBundleStore::new(limits).unwrap_err(),
+                DeviceRegistryBundleStore::new(
+                    limits,
+                    crate::session_registry::SessionLedger::new(1).unwrap(),
+                )
+                .unwrap_err(),
                 DeviceRegistryBundleError::InvalidLimits
             );
         }
+        assert_eq!(
+            crate::session_registry::SessionLedger::new(0).unwrap_err(),
+            crate::session_registry::SessionLedgerError::InvalidLimits
+        );
 
         let f = fx();
         let store = store();
@@ -2884,14 +2996,16 @@ mod tests {
 
         // Đầy trần phiên: CapacityFull, phiên cũ nguyên vẹn.
         let f = fx();
-        let capped = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 32,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 2,
-            max_grant_consumption_records: 4096,
-        })
+        let capped = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(2).unwrap(),
+        )
         .unwrap();
         genesis(&capped, &f);
         let capped_endpoint = DeviceRegistryEndpoint::new(&capped, MAX_AGE);
@@ -3179,14 +3293,16 @@ mod tests {
         // chiếm trần (chưa retention/prune), register mới vẫn
         // CapacityFull, phiên còn lại sống.
         let f = fx();
-        let capped = DeviceRegistryBundleStore::new(DeviceRegistryBundleStoreLimits {
-            max_bundles: 8,
-            max_entries_per_bundle: 32,
-            max_refs_per_bundle: 64,
-            max_operation_refs_per_bundle: 64,
-            max_sessions_per_bundle: 2,
-            max_grant_consumption_records: 4096,
-        })
+        let capped = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+                max_grant_consumption_records: 4096,
+            },
+            crate::session_registry::SessionLedger::new(2).unwrap(),
+        )
         .unwrap();
         genesis(&capped, &f);
         let capped_endpoint = DeviceRegistryEndpoint::new(&capped, MAX_AGE);
