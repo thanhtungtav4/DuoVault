@@ -1,11 +1,12 @@
 # Toàn bộ backend trên một VPS (ADR-0005, kế hoạch §3.7). Dùng cho dev/staging/beta kín.
-#   cp .env.example .env   # rồi đặt mật khẩu
+#   cp .env.example .env   # rồi đặt hai mật khẩu
 #   docker compose up --build
+# Volume pgdata có từ trước khi tách role: xem infra/README.md, mục
+# "Role CSDL và phân mạng", trước khi `up`.
 name: duovault
 
 x-service: &service
   restart: unless-stopped
-  networks: [internal]
   environment: &service-env
     RUST_LOG: ${RUST_LOG:-info}
     BIND_ADDR: 0.0.0.0:8080
@@ -17,14 +18,27 @@ services:
     environment:
       POSTGRES_DB: duovault
       POSTGRES_USER: duovault
+      # Superuser, chỉ để quản trị; không service nào khác được nhận.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?đặt POSTGRES_PASSWORD trong .env}
+      DUETVAULT_APP_PASSWORD: ${DUETVAULT_APP_PASSWORD:?đặt DUETVAULT_APP_PASSWORD trong .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ../../backend/db/bootstrap/0000_roles.sql:/duetvault/0000_roles.sql:ro
+      # Image chỉ tự chạy script này khi khởi tạo volume mới.
+      - ./postgres/db-roles.sh:/docker-entrypoint-initdb.d/10-db-roles.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U duovault -d duovault"]
+      # Đăng nhập thật bằng login của app qua mạng (scram; 127.0.0.1 và
+      # socket trong image là trust nên không chứng minh được mật khẩu).
+      # Volume cũ thiếu role hoặc sai mật khẩu thì unhealthy, app không lên.
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$DUETVAULT_APP_PASSWORD" PGCONNECT_TIMEOUT=2
+          psql -XqAtw -h postgres -U duetvault_app -d duovault -c 'SELECT 1'
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 30s
     networks: [internal]
 
   app:
@@ -35,10 +49,12 @@ services:
       args: { PACKAGE: duovault-app }
     environment:
       <<: *service-env
-      DATABASE_URL: postgres://duovault:${POSTGRES_PASSWORD}@postgres:5432/duovault
+      # Login ít quyền do bootstrap 0000 tạo; không phải superuser duovault.
+      DATABASE_URL: postgres://duetvault_app:${DUETVAULT_APP_PASSWORD:?đặt DUETVAULT_APP_PASSWORD trong .env}@postgres:5432/duovault
     depends_on:
       postgres:
         condition: service_healthy
+    networks: [internal]
 
   # Không public: chỉ app và proxy gọi tới qua mạng nội bộ (security-rules §3).
   token-broker:
@@ -47,6 +63,7 @@ services:
       context: ../..
       dockerfile: infra/docker/backend.Dockerfile
       args: { PACKAGE: duovault-token-broker }
+    networks: [internal]
 
   proxy:
     <<: *service
@@ -54,6 +71,7 @@ services:
       context: ../..
       dockerfile: infra/docker/backend.Dockerfile
       args: { PACKAGE: duovault-proxy }
+    networks: [internal]
 
   relay:
     <<: *service
@@ -61,6 +79,7 @@ services:
       context: ../..
       dockerfile: infra/docker/backend.Dockerfile
       args: { PACKAGE: duovault-relay }
+    networks: [internal]
 
   caddy:
     image: caddy:2.11.9
