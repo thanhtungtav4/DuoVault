@@ -626,9 +626,9 @@ pub enum GrantConsumptionOutcome {
 pub struct ConsumedGrantRecord {
     pub(crate) account_id: AccountId,
     pub(crate) device_id: Option<DeviceId>,
-    // Cố ý không lưu định danh phiên presenter: snapshot kèm
-    // kèm bộ ba tài khoản/thiết bị/phiên là đủ vật liệu dựng scope
-    // giả nếu phiên còn sống. `Applied` chỉ suy ra grant đã bind
+    // Cố ý không lưu định danh phiên presenter: snapshot kèm bộ
+    // ba tài khoản/thiết bị/phiên là đủ vật liệu dựng scope giả
+    // nếu phiên còn sống. `Applied` chỉ suy ra grant đã bind
     // exact phiên presenter lúc tiêu thụ; attribution phiên thuộc
     // persistence G1 có kiểm soát truy cập riêng.
     pub(crate) operation_id: SensitiveOperationId,
