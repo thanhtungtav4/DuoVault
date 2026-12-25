@@ -272,13 +272,23 @@
 //! **BLOCK dispatch (claim/ack/drain) trên cả hai journal**
 //! (`join_effect_journal` + `space_configuration_effect_journal`):
 //! journal là bằng chứng append-only trong kho fake, không phải
-//! outbox. Drain/xóa bản ghi đã "xử lý" phá ba hàng rào đang dựa
+//! outbox. Drain/xóa bản ghi đã "xử lý" phá các hàng rào đang dựa
 //! vào journal nguyên vẹn: exact-retry tham gia đối chiếu **nhóm
 //! bốn bản ghi cuối** làm bằng chứng của chính lần join đó
-//! (thiếu/lệch là abort không ack, không heal), dedup
-//! `lifecycle_operation_id`/`operation_id` không trùng bất kỳ
-//! nhóm cũ nào (dùng lại qua depart/rejoin abort generic), và
+//! (thiếu/lệch là abort không ack, không heal), dedup phía
+//! tham gia `lifecycle_operation_id` không trùng bất kỳ nhóm
+//! cũ nào (dùng lại qua depart/rejoin abort generic — kiểm
+//! thao tác cuối vòng đời không bắt được op-id nhóm cũ), và
 //! bất biến hình nhóm kiểm ở mỗi lần take (lệch là poison).
+//! Phía cấu hình khác: dedup chính của `operation_id` là thao
+//! tác cuối cấu hình + hai sổ domain (space/tài khoản, dùng
+//! lại A-B-A là xung đột nguyên trạng), kiểm trùng trong
+//! journal cấu hình chỉ là hàng rào dự phòng chặn sớm trước
+//! grant/domain và giữ duy nhất nhóm cho bất biến — drain
+//! journal cấu hình không tự nó cho phép dùng lại
+//! `operation_id` khi hai sổ còn nguyên, nên BLOCK phía cấu
+//! hình không dựa duy nhất vào dedup journal mà chủ yếu vào các kind
+//! chưa thực thi/đã thực thi đồng bộ ở bảng dưới + bất biến.
 //! Chưa có mô hình thẩm quyền worker nào (ai được claim, lease,
 //! ack thay ai) nên cấm thêm API đọc/drain production, trường
 //! watermark/ack, hay nới trần 64 để "đỡ brick": trần 64 bản ghi
@@ -299,7 +309,7 @@
 //! | `AuditMemberJoined` (join) | Chưa thực thi, chờ đích thật | Bundle có `audit_log` nhưng lần join **không** append `SpaceAuditLog` domain; bản ghi chỉ là nhãn journal nội bộ, không phải mục audit đã xác thực |
 //! | `NotifyOwner` / `NotifyMember` (join) | Chưa thực thi, chờ đích thật | Chưa enqueue/dispatch và chưa nối vào aggregate `NotificationDelivery`: đích đúng của hai hiệu ứng Lifecycle `MemberJoined` target `Owner`/`Member` theo ma trận domain là người nhận `PushDevice`/`EmailIdentity` (ngữ cảnh `Space`, còn đủ điều kiện), nhưng bản ghi chỉ có `target_account` đã resolve (chủ/ứng viên), thiếu kênh/thiết bị/địa chỉ/nội dung và resolve người nhận thật chưa nối; hai kind này nằm ngoài năm kind thiết bị đã đóng bảng người nhận nên tập thông báo/kênh/thiết bị của chúng vẫn chờ Smith chốt, đóng fail-closed |
 //! | `NotifyMemberBeforeNextView` (cấu hình) | Chưa thực thi, chờ đích thật | Cùng trạng thái chưa-thực-thi trên, cộng cổng semantics riêng: chỉ journal fake, không enqueue; domain hiện phát ở **mọi** thay đổi thật khi đã có thành viên (đóng rộng hơn FR-04) chờ Smith chốt tập hẹp hơn, và kind này bị loại trừ tường minh khỏi `DeviceDirectiveLedger` — đích tiêu thụ chưa chốt |
-//! | `CancelInvites` (join) | Bằng-chứng-only, cố ý không thực thi | Không gọi hủy lời mời hiện tại: lời mời `Consumed Accepted` giữ nguyên làm bằng chứng exact-retry; drain rồi thực thi kind này sẽ phá chính bằng chứng đó |
+//! | `CancelInvites` (join) | Bằng-chứng-only, cố ý không thực thi | Không gọi hủy lời mời hiện tại: lời mời `Consumed Accepted` giữ nguyên làm bằng chứng exact-retry; drain rồi thực thi kind này sẽ phá chính bằng chứng đó. Phạm vi loại trừ chỉ là bản ghi journal join fake này (ô lời mời đơn của fake); không suy ra hiệu ứng `CancelInvites` domain ở sự kiện/lời mời khác ngoài fake không cần đích thực thi thật — quyết định đó thuộc wiring/outbox thật, chưa chốt tại đây |
 //! | `InvalidatePendingInvite` (cấu hình) | Đã thực thi đồng bộ cùng critical section | Ô `Active` thì `cancel_current` exact `Cancelled` ngay trong lần đổi; ô vắng/trạng thái cuối là no-op đã xử lý, bản ghi không chứng minh đã hủy lời mời cụ thể — thực thi lại từ journal là sai/thừa |
 //! | `ClearMemberCacheOnNextConnect` (cấu hình) | Đích đã có aggregate tự ack, chưa nối | Chỉ journal fake, không xóa cache thật và kho chưa ghi chỉ thị nào; đích đúng là `DeviceDirectiveLedger` của thành viên (nguồn `SpaceConfig`, nguyên nhân `CacheDisabled`, đích từng thiết bị chốt tại thời điểm sự kiện) — sổ đó tự sở hữu giao lúc kết nối/ack/purge, journal không ack thay |
 //!
@@ -315,9 +325,13 @@
 //! `Owner`/`Member`, chốt tại thời điểm sự kiện; đích tiêu thụ
 //! cho `NotifyMemberBeforeNextView` theo semantics ở (3); ghi
 //! `DeviceDirectiveLedger` cho
-//! `ClearMemberCacheOnNextConnect`; `CancelInvites` và
-//! `InvalidatePendingInvite` không vào outbox vì lần lượt là
-//! bằng-chứng-only và đã thực thi đồng bộ); (3) Smith chốt cả
+//! `ClearMemberCacheOnNextConnect`; bản ghi `CancelInvites`
+//! của journal join fake và `InvalidatePendingInvite` không
+//! vào outbox **từ journal này** vì lần lượt là
+//! bằng-chứng-only và đã thực thi đồng bộ — loại trừ
+//! `CancelInvites` chỉ trong phạm vi bản ghi fake đó, không
+//! phải quyết định cho hiệu ứng `CancelInvites` domain nói
+//! chung); (3) Smith chốt cả
 //! tập thông báo/kênh/thiết bị cho `NotifyOwner`/`NotifyMember`
 //! (ngoài năm kind thiết bị đã đóng bảng người nhận, không tự
 //! suy push/email/thiết bị nào cho hai kind này) lẫn semantics
@@ -351,10 +365,12 @@
 //! vòng đời/cấu hình/lời mời bằng `owner_id` giữ tách trong slot,
 //! thành viên vòng đời bằng thành viên hiện tại membership, mốc tham
 //! gia cấu hình bằng `joined_at` hiện tại, journal tham gia gồm
-//! các nhóm bốn bản ghi trọn vẹn đúng thứ tự/đích trong trần 64,
-//! journal cấu hình gồm các nhóm `[Notify]`/`[Notify, Clear]`/
-//! `[Invalidate]` trọn vẹn đích/thời gian trong trần 64, operation
-//! không trùng giữa các nhóm — lệch là poison
+//! các nhóm bốn bản ghi trọn vẹn đúng thứ tự kind trong
+//! nhóm/đích trong trần 64, journal cấu hình gồm các nhóm
+//! `[Notify]`/`[Notify, Clear]`/`[Invalidate]` trọn vẹn
+//! đích/thời gian trong nhóm trong trần 64, operation không
+//! trùng giữa các nhóm (bất biến không kiểm thứ tự thời gian
+//! `occurred_at` giữa các nhóm của cả hai journal) — lệch là poison
 //! slot → gọi
 //! domain trên `invite_slot` của bundle với năm thao tác cũ,
 //! composite trên cả bundle + sổ ứng viên với `complete_join_bound`,
@@ -4603,8 +4619,14 @@ fn cas_next_fence_space(slot: &mut SpaceSlot, expected_generation: u64) -> Resul
 /// đích — nhóm `[Invalidate]` có thể là effect no-op đã xử
 /// lý khi ô vắng/trạng thái cuối, không chứng minh đã hủy
 /// lời mời cụ thể, doc kiểu journal), và `operation_id` duy
-/// nhất giữa các nhóm. Kiểm ở
-/// **mỗi lần take** của mọi thao tác chạm bundle; lệch là
+/// nhất giữa các nhóm. Bất biến **không** kiểm thứ tự thời
+/// gian (`occurred_at`) giữa các nhóm của cả hai journal
+/// (chỉ cùng mốc trong nhóm tham gia và trong cặp
+/// `[Notify, Clear]`), cũng không đối chiếu mốc nhóm cũ với
+/// `joined_at`/mốc đổi cấu hình tương ứng: nhóm đảo thứ tự
+/// thời gian nhưng đúng hình/đích/duy nhất vẫn qua bất biến,
+/// nên journal không phải dòng thời gian đã kiểm chứng. Kiểm
+/// ở **mỗi lần take** của mọi thao tác chạm bundle; lệch là
 /// poison slot (không tự sửa/heal).
 fn space_bundle_invariant_holds(
     bundle: &SpaceBundle,

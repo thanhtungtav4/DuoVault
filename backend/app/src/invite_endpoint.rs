@@ -9357,8 +9357,8 @@ mod tests {
         // rejoin) thì exact-retry vẫn ack AlreadyJoined, journal
         // nguyên trạng; (3) depart lần nữa rồi join tươi ở trần
         // 16 nhóm abort generic (brick giới hạn fake đo được),
-        // lời mời giữ Pending, journal/fence không đổi, không
-        // poison.
+        // lời mời giữ Pending, journal/fence không đổi, thành
+        // viên vẫn vắng và epoch/policy không đổi, không poison.
         let (store, bundle_store, _sessions) = stores();
         let f = fx();
         setup(&store, &bundle_store, &f);
@@ -9525,6 +9525,13 @@ mod tests {
             .inspect_space_bundle_for_test(f.space, at(1200))
             .unwrap();
         assert_eq!(inspected.0, 8);
+        // Brick abort không partial: thành viên vòng đời và
+        // membership vẫn vắng sau depart, epoch/policy giữ
+        // nguyên mốc snapshot của lần join tươi bị chặn.
+        assert_eq!(inspected.1, None);
+        assert_eq!(inspected.2, None);
+        assert_eq!(inspected.6, 3);
+        assert_eq!(inspected.7, 5);
         assert_eq!(
             inspected.8,
             Some(InviteState::Consumed {
