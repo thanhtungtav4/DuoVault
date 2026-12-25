@@ -171,11 +171,13 @@
 //!   [`SPACE_CONFIGURATION_CHANGE_MAX_PER_ACCOUNT_PER_HOUR`],
 //!   [`SPACE_CONFIGURATION_CHANGE_WINDOW_SECS`] (CTO-AUTH-01 bổ
 //!   sung 25/12/2026: một trục account-chủ gác thử đổi cấu hình
-//!   space; mới chỉ hằng + doc, **chưa có limiter/endpoint tiêu
-//!   thụ** — slice wiring đích `change_configuration` chưa làm,
-//!   cấm limiter chết dựng trước; domain không sở hữu cơ chế,
-//!   không trục space/operation/device/IP/session/email/toàn
-//!   cục).
+//!   space; limiter/endpoint fake phía app đã tiêu thụ hằng —
+//!   bucket riêng, admission một lần, exact-retry đốt quota
+//!   không bypass, lỗi generic; qualifier kề claim:
+//!   fake/in-memory một tiến trình/Mutex, mất khi restart,
+//!   không bằng chứng G1/production/AC; domain không sở hữu cơ
+//!   chế, không trục
+//!   space/operation/device/IP/session/email/toàn cục).
 //!   Hằng `TICKET_*` không còn mồ côi: tiêu thụ bởi
 //!   [`crate::access_ticket::AccessTicketPolicy::cto`] +
 //!   `validate` của chính sách vé.
@@ -491,7 +493,7 @@ pub const SPACE_CREATION_MAX_PER_ACCOUNT_PER_HOUR: u32 = 10;
 /// ngày trong slice này.
 pub const SPACE_CREATION_WINDOW_SECS: i64 = SECS_PER_HOUR;
 /// Trần thử đổi cấu hình space cho một tài khoản-chủ trong cửa
-/// sổ trượt một giờ, ở tầng gọi tương lai gác
+/// sổ trượt một giờ, ở tầng gọi gác
 /// `change_configuration` (CTO-AUTH-01, CTO bổ sung
 /// 25/12/2026). Hằng riêng, không alias trần account-chủ tạo
 /// space/phát hành lời mời: trùng số hôm nay nhưng là quyết
@@ -499,11 +501,16 @@ pub const SPACE_CREATION_WINDOW_SECS: i64 = SECS_PER_HOUR;
 /// chủ, **một trục account-chủ duy nhất**, không trục
 /// space/operation/device/IP/session/email/toàn cục (xoay
 /// phiên/thiết bị/IP/space đích không lách; mọi space của cùng
-/// một chủ dùng chung quota). Chỉ hằng + doc ở slice này: chưa
-/// có limiter/endpoint nào tiêu thụ, wiring đích
-/// `change_configuration` là slice riêng chưa làm và cấm dựng
-/// limiter chết trước wiring đó. Chạm trần không phải lockout
-/// tài khoản.
+/// một chủ dùng chung quota). Limiter/endpoint fake phía app
+/// đã tiêu thụ hằng: bucket riêng, thứ tự `require_fresh` →
+/// cổng khớp chủ/khóa/email không đốt quota → admission đúng
+/// một lần → probe `TrustedPrimary` guard giữ qua bound → một
+/// lần bound, exact-retry đốt quota không bypass, admission
+/// không hoàn/reset, mọi lỗi generic
+/// `space.configuration_not_available` — qualifier kề claim:
+/// fake/in-memory một tiến trình/Mutex, mất khi restart,
+/// không bằng chứng G1/production/AC, HTTP thật vẫn BLOCK.
+/// Chạm trần không phải lockout tài khoản.
 pub const SPACE_CONFIGURATION_CHANGE_MAX_PER_ACCOUNT_PER_HOUR: u32 = 10;
 /// Độ dài cửa sổ trượt trần thử đổi cấu hình space: 3.600 giây
 /// nửa mở `(now - 3_600, now]` (CTO-AUTH-01, CTO bổ sung
@@ -511,7 +518,8 @@ pub const SPACE_CONFIGURATION_CHANGE_MAX_PER_ACCOUNT_PER_HOUR: u32 = 10;
 /// [`SPACE_CREATION_WINDOW_SECS`]/[`INVITE_ISSUE_WINDOW_SECS`]/
 /// [`OTP_ISSUE_WINDOW_SECS`]. Burst biên cửa sổ trượt tối đa 20
 /// lần thử trong một khoảng một giờ; không trần ngày trong
-/// slice này. Chưa limiter nào tiêu thụ (doc hằng trần trên).
+/// slice này. Limiter fake phía app đã tiêu thụ (doc hằng trần
+/// trên, cùng qualifier fake/in-memory).
 pub const SPACE_CONFIGURATION_CHANGE_WINDOW_SECS: i64 = SECS_PER_HOUR;
 /// TTL admission một lần kiểm mã OTP đang bay: 30 giây nửa mở
 /// (CTO-AUTH-01, CTO bổ sung 22/12/2026). Hết TTL chưa ghi kết

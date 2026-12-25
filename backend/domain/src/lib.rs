@@ -515,8 +515,9 @@
 //!   chuyển đổi tiêu hao grant
 //!   [`sensitive_action::SensitiveActionGrant::into_configuration_evidence`]
 //!   sau cổng `ChangeSpaceConfiguration` thật (máy chính + mật khẩu
-//!   két/sinh trắc, tiêu hao `SensitiveOperationId` nguyên tử ở tầng
-//!   gọi là residual wiring), cả
+//!   két/sinh trắc, tiêu hao grant nguyên tử ở wiring fake phía
+//!   app trong bound một critical section, giao dịch DB thật là
+//!   residual G1), cả
 //!   hai trong cùng giao dịch, gắn định danh thao tác + fingerprint
 //!   cấu hình đề xuất, epoch/thành viên kỳ vọng/mốc thành viên tham
 //!   gia/`policy_version` neo ở vòng đời và đối chiếu chéo ảnh chụp ↔
@@ -530,9 +531,13 @@
 //!   `validate_authorization` theo bảng phân loại
 //!   `ChangeSpaceConfiguration` trên giá trị `restriction` của ảnh
 //!   chụp, phủ đường tươi/`NoChange`/thử lại exact (không miễn vì
-//!   kết cục đã ghi); giá trị đó vẫn server-asserted, nguồn suy phía
-//!   app là residual wiring ghi trong doc [`space_config`] (ảnh chụp
-//!   không sealed, không tuyên bố đóng forge/nguồn app); domain vẫn
+//!   kết cục đã ghi); giá trị đó ở tầng domain vẫn server-asserted
+//!   (ảnh chụp domain không sealed/forgeable ngoài crate, không
+//!   tuyên bố đóng forge ở tầng domain); wiring fake phía app suy
+//!   restriction duy nhất từ aggregate khóa/email caller giữ +
+//!   suy-mint ảnh chụp/evidence/fingerprint trong bound, cấm chép
+//!   request/binding, thiếu record khóa = từ chối cấm suy
+//!   `Unlocked` (chi tiết residual dưới); domain vẫn
 //!   tự kiểm chủ/thiết bị chính/mọi trạng thái fail-closed.
 //!   Đường đổi ngoài crate duy nhất là composite **năm aggregate**
 //!   [`space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledgers`]
@@ -581,7 +586,11 @@
 //!   `ExactRetry`/`Conflict` một sổ `Unseen` hay đích còn thiếu
 //!   (heal) đều xung đột fail-closed, chỉ `Unseen` cả hai sổ mới
 //!   đi đường tươi, đồng hồ cấu hình
-//!   không lùi. Deadline/lời mời suy từ cấu
+//!   không lùi. Wiring fake phía app đã nối endpoint/limiter/
+//!   journal fake + genesis account_lock aggregate thứ chín +
+//!   grant prepare/commit hai pha trong bound — qualifier kề
+//!   claim: fake/in-memory một tiến trình/Mutex, mất khi restart,
+//!   không bằng chứng G1/production/AC. Deadline/lời mời suy từ cấu
 //!   hình qua domain, không tự cộng duration; `TimeLimited` đếm từ
 //!   tham gia mà chưa tham gia thì chưa có deadline và không cấp lease.
 //!   Đề xuất `TimeLimited` mà deadline tính được đã tới hạn (kể cả
@@ -593,14 +602,17 @@
 //!   (space/chủ/`generation`), chuyển chủ cập nhật chủ + tăng
 //!   `generation` bản ghi cùng giao dịch commit còn `policy_version`
 //!   vòng đời tự tăng ngoài cấu hình, `Debug` đã che, ra ngoài chỉ
-//!   `public_code` generic. Residual wiring còn mở rõ: đích
-//!   directive/notify, tiêu thụ grant nguyên tử, nguồn suy
-//!   account/restriction cho ảnh chụp (giá trị server-asserted;
-//!   domain đã tự re-check restriction tại consume trên giá trị
-//!   được trình, nguồn suy phía app chưa có), hằng rate-limit
-//!   endpoint đổi cấu hình, thuật toán/kỷ luật fingerprint
-//!   ý định phía tầng gọi — HTTP/wiring app vẫn BLOCK, slice này chỉ
-//!   là tiền điều kiện domain, không tick gate/nâng AC/khóa crypto.
+//!   `public_code` generic. Residual còn mở rõ: BLOCK
+//!   HTTP/router/DTO/auth thật/resolver mint assertion/main
+//!   nguyên, cấm facade `pub` nhận ID/cấu hình/binding trần mint
+//!   hộ; journal fake đã ghi nhưng không dispatch thật, không
+//!   phải outbox/audit đã xác thực, Notify/Clear không resolve
+//!   người nhận, cấm dedup theo journal thay outbox; aggregate
+//!   khóa/email caller giữ swap/drop/transplant là kỷ luật
+//!   caller, không slot account đối chiếu generation, G1 thật
+//!   một transaction + CAS; fingerprint mờ deterministic không
+//!   mật mã, domain không băm, binding mờ không chứng minh
+//!   reauth; không tick gate/nâng AC/khóa crypto.
 //! - **Sổ thiết bị tin cậy + máy chính duy nhất FR-02/FR-02a**
 //!   ([`device_registry::AccountDeviceRegistry`]): vai suy từ con trỏ
 //!   máy chính + trạng thái mục (phụ `Active`, chính `Active` đúng
