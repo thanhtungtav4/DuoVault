@@ -364,7 +364,7 @@
 //! ```compile_fail
 //! use duovault_app::atomic_grant::ConsumedGrantRecord;
 //! let _ = ConsumedGrantRecord {
-////!     account_id: todo!(),
+//!     account_id: todo!(),
 //!     device_id: todo!(),
 //!     operation_id: todo!(),
 //!     action: todo!(),
