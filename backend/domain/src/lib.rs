@@ -1154,8 +1154,7 @@
 //!   số `SpaceInviteSlot::from_record` đã đóng; residual
 //!   relay còn lại ghi ở doc module đó, không claim đóng
 //!   mọi đường forge), fake/
-//!   in-memory composite G1 thật chưa có, docs-sync
-//!   README/plan đã đồng bộ plan 1.23 mốc `213f21a`).
+//!   in-memory composite G1 thật chưa có).
 //!   Grant
 //!   `TransferVault`/`PromoteVaultTransfer` bind phiên ở domain
 //!   (`create`/`retry_create` exact phiên nguồn cho cả grant lẫn
@@ -1377,7 +1376,10 @@
 //!   bundle chín aggregate genesis exact (sổ thiết bị máy chính duy
 //!   nhất, đổi email `Idle`, đóng tài khoản `Active`, khóa tài khoản
 //!   `Unlocked`/`lock_epoch = 0` (nguồn trục Locked cho restriction
-//!   hai trục ở wiring phía app phần kế, chưa consumer derivation),
+//!   hai trục ở wiring phía app fake/in-memory đã nối — endpoint/
+//!   limiter/journal fake, derivation tại endpoint; aggregate
+//!   khóa/email vẫn caller giữ, chưa transaction CAS thật, BLOCK
+//!   HTTP nguyên, không bằng chứng G1/AC),
 //!   sao lưu
 //!   `NotConfigured` với ảnh chụp suy tại chỗ từ bundle, sổ nhật ký
 //!   bảo mật `AccountCreated` sequence 1 đã append tại chỗ, sổ

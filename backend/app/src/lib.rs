@@ -99,8 +99,10 @@
 //! CAS/unique/hash mã mời/rate limit — BLOCK mở lại pub chỉ để nối DB
 //! hay tiện fixture; re-widen phải nêu caller hợp lệ, gỡ/điều chỉnh
 //! tripwire cùng thay đổi, cross-review.
-//! Assertion domain pub (65 constructor mint domain giữ
-//! nguyên), assertion/bundle/khóa digest/cấp phiên của app
+//! Assertion domain pub (các hàm mint `from_server*` domain
+//! còn `pub`, inventory + residual ở doc lib domain, không
+//! claim đóng mọi đường forge), assertion/bundle/khóa
+//! digest/cấp phiên của app
 //! mint `pub(crate)` sealed ngoài crate (đoạn cuối doc này),
 //! token nameable. Re-widen protocol: chỉ
 //! mở lại `pub` khi adapter wiring thật có caller hợp lệ
@@ -125,8 +127,7 @@
 //! đó, không claim đóng mọi đường forge). Actor
 //! `None` của singles
 //! effectuate/complete chỉ còn ở private/`pub(crate)` nội
-//! bộ domain, composite enforce máy đích, docs-sync
-//! README/plan đã đồng bộ plan 1.23 mốc `213f21a`)),
+//! bộ domain, composite enforce máy đích)),
 //! exact-retry
 //! không ack/partial không heal, presenter nguồn/actor
 //! `None`/sessionless BLOCK chờ quyết định riêng; phiên sống
@@ -167,8 +168,9 @@
 //! **trực tiếp** được hôm nay; không chứng minh kỷ luật
 //! call-site trong crate, facade tương lai không mint hộ,
 //! không remint qua getter, và không chặn bypass qua
-//! endpoint/store/bundle-field `pub` hay 65 constructor mint
-//! domain `pub` giữ nguyên. Ba exclusion tường minh ngoài 24
+//! endpoint/store/bundle-field `pub` hay các hàm mint
+//! `from_server*` domain còn `pub`. Ba exclusion tường minh
+//! ngoài 24
 //! mint trên nay đã đóng: `caller_guard::ViewingContext::new`
 //! thu `pub(crate)` (dựng trong lib crate từ trạng thái phát
 //! phía server), cả 13 field của

@@ -72,8 +72,14 @@
 //!   đúng chỗ cho đoán mã/link là rate-limit ở resolver
 //!   tương lai **trước khi mint** assertion (component
 //!   pre-resolver [`crate::invite_consume_rate_limiter`]
-//!   hai trục thiết bị/IP đã xây **chưa nối dây**, BLOCK ở
-//!   doc [`crate::invite_endpoint`]), nên **cấm gác consume
+//!   hai trục thiết bị/IP đã nối vào composite trình mã/link
+//!   fake/in-memory [`crate::invite_presentation_endpoint`]
+//!   — admission trước resolve-seam/consume; chưa
+//!   resolver/mã/link/hash thật, chưa HTTP, gọi thẳng
+//!   `consume_invite` trong crate bypass admission, BLOCK
+//!   HTTP nguyên ở doc [`crate::invite_endpoint`], không
+//!   claim chống đoán mã/rate-limit đầy đủ), nên **cấm gác
+//!   consume
 //!   ở endpoint**; (4) `reject_join` là quyết định của chủ
 //!   về lần thử đang chờ — gác nó theo quota đọc/phát hành
 //!   nghĩa là quota cạn khóa luôn khả năng chủ từ chối, và
@@ -150,18 +156,22 @@
 //!   fence đã biết vẫn qua bucket phát hành riêng và
 //!   hủy/từ chối/hoàn tất bằng máy `Active` vẫn mở (không
 //!   gác cancel/reject/complete).
-//! - Spam các thao tác còn lại (`consume_invite`/
+//! - Spam các thao tác còn lại (direct `consume_invite`/
 //!   `cancel_invite`/`reject_join`/`complete_join`) **chưa
 //!   gác** tần suất ở endpoint (lý do trên; mỗi lần gọi vẫn
 //!   thêm derivation probe đầy đủ, chi phí khuếch đại khi
 //!   spam) và contention guard bundles cả sáu thao tác chưa
 //!   đóng: trần đọc fence chỉ chặn một nguồn spam, thao tác
 //!   không gác vẫn có thể làm đói khóa bundles. Đoán mã/link
-//!   mời ở resolver tương lai (component trình mã/link đã
-//!   xây chưa nối dây nên chưa gác gì đang chạy). **BLOCK
+//!   mời ở resolver thật tương lai (component trình mã/link
+//!   đã nối composite presentation fake/in-memory, admission
+//!   trước resolve-seam/consume; chưa resolver/mã/link/hash
+//!   thật, chưa HTTP, gọi thẳng `consume_invite` trong crate
+//!   bypass admission). **BLOCK
 //!   expose HTTP** sáu thao tác lời mời vẫn nguyên tới khi
 //!   có xác thực thật, DTO, mã/link mời thật kèm hash +
-//!   resolver nối admission trình mã/link đứng trước. Slice
+//!   resolver thật nối admission trình mã/link đứng trước.
+//!   Slice
 //!   này không tuyên bố đóng residual rate-limit chung,
 //!   component mới không đóng residual
 //!   cancel/reject/complete/consume-assertion.

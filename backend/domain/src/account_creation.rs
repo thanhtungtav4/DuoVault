@@ -11,9 +11,11 @@
 //! ([`crate::account_lock::AccountAccountLock`] `Unlocked`,
 //! `lock_epoch = 0`, aggregate thứ chín — nguồn trục Locked cho
 //! restriction hai trục `lock.restriction(pending_initiator)` ở
-//! wiring `change_configuration` phía app phần kế; phần này chưa
-//! consumer derivation phía app, chưa endpoint/limiter/journal
-//! cấu hình), sao lưu két (`NotConfigured`), sổ nhật ký
+//! wiring `change_configuration` phía app fake/in-memory đã nối
+//! (endpoint/limiter/journal fake, derivation tại endpoint;
+//! aggregate khóa/email vẫn caller giữ, chưa transaction CAS
+//! thật, BLOCK HTTP nguyên, không bằng chứng G1/AC), sao lưu
+//! két (`NotConfigured`), sổ nhật ký
 //! bảo mật cấp tài khoản ([`crate::account_audit_log::AccountAuditLog`]
 //! với entry `AccountCreated` sequence 1 đã append tại chỗ) và sổ
 //! quota lưu trữ rỗng ([`crate::quota_ledger::AccountQuotaLedger`]
@@ -1186,8 +1188,8 @@ pub fn plan_account_creation(
     // Genesis trục khóa: `Unlocked`/`lock_epoch = 0`/
     // `generation = 1` qua chính constructor `pub(crate)` của
     // aggregate khóa (không mở visibility); nguồn trục Locked
-    // cho restriction hai trục ở wiring phía app phần kế, chưa
-    // consumer derivation nào ở phần này.
+    // cho restriction hai trục ở wiring phía app fake đã nối
+    // (endpoint cấu hình derivation, aggregate vẫn caller giữ).
     let account_lock = AccountAccountLock::create(request.account_id, request.now);
     let backup_snapshot = VaultBackupSnapshot::new(
         request.account_id,
@@ -2004,8 +2006,8 @@ mod tests {
         // Genesis mang khóa tài khoản Unlocked/epoch 0/
         // generation 1 đúng tài khoản, qua cả getter bundle lẫn
         // parts sau tiêu hao; đây là nguồn trục Locked cho
-        // restriction hai trục ở wiring phía app phần kế (chưa
-        // consumer derivation ở phần này).
+        // restriction hai trục ở wiring phía app fake đã nối
+        // (endpoint cấu hình derivation, aggregate caller giữ).
         let bundle = plan_default(RecoverySetup::File);
         let account_lock = bundle.account_lock();
         assert_eq!(account_lock.account_id(), account());
