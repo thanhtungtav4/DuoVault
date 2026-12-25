@@ -27,7 +27,10 @@
 //! tử trong bộ nhớ (residual #22; handle clone inject cùng một
 //! sổ vào cả store sổ thiết bị lẫn kho dev, đã nối revoke/enroll
 //! phê duyệt phía bundle + `change_configuration` phía kho dev
-//! hai pha prepare/commit cùng critical section từng store),
+//! hai pha prepare/commit cùng critical section từng store; F2
+//! đóng ở tầng biên crate ngoài (`export_snapshot`/`len`/
+//! `is_empty` `#[cfg(test)] pub(crate)`, field record/checkpoint
+//! `pub(crate)`, residual in-crate/persistence ở doc module)),
 //! [`device_registry_bundle`] —
 //! adapter bundle sổ thiết bị fake/in-memory khóa derivation legacy
 //! pending provenance + ghi begin/cancel/enroll/revoke/promote nguyên tử dưới CAS,

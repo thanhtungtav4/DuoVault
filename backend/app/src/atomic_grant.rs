@@ -106,22 +106,41 @@
 //!   riêng cho hai store (mỗi store prepare+commit nhất quán
 //!   trên sổ của mình, token không bao giờ chéo — kỷ luật
 //!   wiring + test chéo một handle vẫn là hàng rào duy nhất).
-//! - **F2 (Low, retained-handle export oracle):** handle là
-//!   `Clone` và `export_snapshot`/`len`/`is_empty` là `pub`,
-//!   nên phía inject giữ lại một clone sau khi dựng hai store
-//!   vẫn đọc được records/checkpoint (tài khoản/thiết bị/
-//!   `operation_id`/action/method/binding digest/kết cục/
-//!   `generation`; không có định danh phiên presenter) cùng
-//!   số khóa đã chiếm — oracle trạng thái tiêu thụ cho bất kỳ
-//!   ai cầm clone giữ lại. Hai store không có getter sổ
-//!   production (kho dev chỉ `cfg(test)`), residual nằm ở
-//!   composition root/injector: chỉ nơi lắp ráp được giữ
-//!   handle, drop clone thừa sau inject nếu không cần export
-//!   persistence, cấm phát tán clone và cấm đưa handle/
-//!   snapshot ra endpoint/DTO/API/log; export chỉ cho
-//!   persistence phía server có kiểm soát truy cập. F2 không
-//!   chặn slice fake, phải xét lại trước wiring/persistence
-//!   thật.
+//! - **F2 (Low, retained-handle export oracle) đóng ở tầng
+//!   biên crate ngoài:** `export_snapshot`/`len`/`is_empty`
+//!   thu `#[cfg(test)] pub(crate)` (không caller production,
+//!   không `pub(crate)` trần), cả 12 field của
+//!   [`ConsumedGrantRecord`] và
+//!   [`ExpectedAtomicGrantBinding::last_generation`] thu
+//!   `pub(crate)`; `Clone` + `new` và các type
+//!   `AtomicGrantLedger`/`ConsumedGrantRecord`/
+//!   `ExpectedAtomicGrantBinding`/`GrantConsumptionOutcome`
+//!   (kèm re-export ở `lib.rs`) giữ `pub` để inject/nameable.
+//!   Ngoài crate, clone giữ lại sau inject không còn đọc được
+//!   records/checkpoint/số khóa qua các hàm/field trên —
+//!   qualifier: đây không phải tuyên bố hết oracle toàn hệ
+//!   thống. Cấm API `pub` tương lai trả
+//!   `ConsumedGrantRecord`/`ExpectedAtomicGrantBinding` theo
+//!   giá trị mà không review lại: cầm được giá trị kèm
+//!   `Clone`/`Copy` là sao chép được ngoài crate dù field
+//!   `pub(crate)`. Residual: code trong lib crate vẫn trusted
+//!   (`contains`/`prepare`/`commit` `pub(crate)` theo thiết
+//!   kế, test trong crate dùng export), code tương lai có thể
+//!   re-add export/getter nếu review sót; clone giữ lại vẫn là
+//!   wiring authority (transplant handle sang store khác,
+//!   split-brain bằng `new` sổ riêng) nên drop clone thừa sau
+//!   inject vẫn nên làm như defense-in-depth, chỉ là không còn
+//!   load-bearing cho read-oracle ngoài crate; cấm phát tán
+//!   clone và cấm đưa handle/snapshot ra endpoint/DTO/API/log.
+//!   Asymmetry có chủ đích: export chỉ `cfg(test)` trong khi
+//!   `rehydrate` là `pub(crate)` production (chưa caller) —
+//!   persistence thật phải reintroduce production export
+//!   trong lib crate này kèm access control, lưu checkpoint
+//!   tách khỏi records và cập nhật cùng lúc với mỗi lần chiếm
+//!   khóa, không dùng tuple records+checkpoint chung một
+//!   blob. BLOCK persistence/HTTP còn nguyên; rollback cả
+//!   records lẫn checkpoint hay thay nội dung giữ nguyên số
+//!   lượng vẫn không phát hiện được ở tầng này, chờ G1 DB thật.
 //! - Domain không tính lại digest: `param_digest`/`fence_digest`/
 //!   `audience_digest` do server tính (bảng chuẩn hóa CTO-AUTH-01 mục
 //!   4); sổ chỉ đối chiếu exact và kiểm phiên bản/digest khác 0.
@@ -196,8 +215,9 @@
 //! đây: cả 6 field của [`ExpectedGrantUse`] và
 //! `AtomicGrantLedger::consume` (arity 3) đã thu xuống
 //! `pub(crate)` — ngoài crate không tự khai kỳ vọng rồi gọi
-//! tiêu thụ standalone được nữa (`new`/`export_snapshot`/
-//! `len`/`is_empty` giữ `pub`). Mỗi block `compile_fail` là
+//! tiêu thụ standalone được nữa (`new` giữ `pub`;
+//! `export_snapshot`/`len`/`is_empty` nay `#[cfg(test)]
+//! pub(crate)`, F2 ở tripwire cuối doc này). Mỗi block `compile_fail` là
 //! một block riêng dựng struct-literal đủ 6 field, truy cập
 //! từng field của [`ExpectedGrantUse`], hoặc gọi đúng tên +
 //! arity + receiver đó từ crate ngoài bằng `todo!()` hợp lệ
@@ -285,6 +305,163 @@
 //! use duovault_app::atomic_grant::AtomicGrantLedger;
 //! let ledger: AtomicGrantLedger = todo!();
 //! let _ = ledger.consume(todo!(), todo!(), todo!());
+//! ```
+//!
+//! Tripwire visibility F2 export oracle dưới đây: 18 block
+//! `compile_fail` riêng, không gộp — 3 block receiver gọi
+//! `export_snapshot`/`len`/`is_empty` trên
+//! `let ledger: AtomicGrantLedger = todo!();`, 1 block
+//! struct-literal đủ 12 field [`ConsumedGrantRecord`] + 12
+//! block truy cập từng field, 1 block struct-literal 1 field
+//! [`ExpectedAtomicGrantBinding`] + 1 block truy cập
+//! `last_generation`, tất cả từ crate ngoài bằng `todo!()`.
+//! Disclaimer blindness tường minh: doctest từ crate ngoài
+//! không phân biệt hàm/field vắng mặt, private, `pub(crate)`
+//! hay `#[cfg(test)] pub(crate)` — mọi dạng đều không gọi/
+//! dựng/đọc được từ ngoài nên xanh như nhau; tripwire không
+//! tự pin `cfg(test)`, mức thu hẹp dựa vào visibility +
+//! review + grep inventory, không dựa riêng doctest. Block
+//! chỉ pin tên + arity + receiver/field hôm nay, `todo!()`
+//! mù kiểu đối số/field: đổi kiểu mà vẫn kín ngoài crate thì
+//! vẫn xanh. Tripwire không chặn rename/tên khác, arity
+//! khác, free function, trait method/impl, wrapper/getter-
+//! remint hay facade `pub` trả snapshot/count/record ở nơi
+//! khác, và không chứng minh kỷ luật call-site trong crate
+//! hay không còn oracle/đường đọc nào khác. Thêm/đổi tên
+//! field của hai type trên phải thêm/sửa block per-field
+//! tương ứng trong cùng thay đổi, nếu không field mới/đổi
+//! tên không bị bắt (block struct-literal cũ đỏ vì thiếu/
+//! thừa/tên lạ mà doctest vẫn xanh như khi privacy chặn).
+//! Re-widen protocol: chỉ mở lại (kể cả gỡ `cfg(test)` thành
+//! `pub(crate)` trần) khi có caller production hợp lệ trong
+//! lib crate này — persistence checkpoint lưu tách + cập
+//! nhật cùng lúc với mỗi lần chiếm khóa + access control,
+//! hoặc metrics `len` riêng — ghi rõ caller/lý do residual
+//! trong doc, gỡ/sửa tripwire tương ứng trong cùng thay
+//! đổi, giữ cặp export/`rehydrate`/record/binding cùng mức
+//! và Security cross-review; cấm mở vì tiện test/fixture,
+//! composition root ngoài crate, endpoint/DTO/log; cấm
+//! shim/wrapper/`pub use`/getter sổ trên hai store lách qua.
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::AtomicGrantLedger;
+//! let ledger: AtomicGrantLedger = todo!();
+//! let _ = ledger.export_snapshot();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::AtomicGrantLedger;
+//! let ledger: AtomicGrantLedger = todo!();
+//! let _ = ledger.len();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::AtomicGrantLedger;
+//! let ledger: AtomicGrantLedger = todo!();
+//! let _ = ledger.is_empty();
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let _ = ConsumedGrantRecord {
+////!     account_id: todo!(),
+//!     device_id: todo!(),
+//!     operation_id: todo!(),
+//!     action: todo!(),
+//!     method: todo!(),
+//!     binding: todo!(),
+//!     pending_email_change_retry: todo!(),
+//!     observed_at: todo!(),
+//!     valid_until: todo!(),
+//!     consumed_at: todo!(),
+//!     outcome: todo!(),
+//!     generation: todo!(),
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.account_id;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.device_id;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.operation_id;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.action;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.method;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.binding;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.pending_email_change_retry;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.observed_at;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.valid_until;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.consumed_at;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.outcome;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ConsumedGrantRecord;
+//! let v: ConsumedGrantRecord = todo!();
+//! let _ = v.generation;
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ExpectedAtomicGrantBinding;
+//! let _ = ExpectedAtomicGrantBinding {
+//!     last_generation: todo!(),
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::atomic_grant::ExpectedAtomicGrantBinding;
+//! let v: ExpectedAtomicGrantBinding = todo!();
+//! let _ = v.last_generation;
 //! ```
 
 use std::collections::{HashMap, HashSet};
@@ -440,29 +617,31 @@ pub enum GrantConsumptionOutcome {
     BurnedOutsideWindow,
 }
 
-/// Bản ghi tiêu thụ đã chiếm khóa, để export/rehydrate sổ dev. Trường
-/// công khai vì đây là dữ liệu lưu trữ phía server (không bí mật:
-/// digest mờ, định danh bản ghi); cấm đưa ra API/log.
+/// Bản ghi tiêu thụ đã chiếm khóa, để export/rehydrate sổ dev. Cả
+/// 12 field `pub(crate)` (F2, doc module): type giữ `pub` +
+/// `Clone`/`Copy` cho nameable/dùng trong crate, ngoài crate
+/// không dựng/đọc field được; cấm API `pub` tương lai trả giá
+/// trị này theo giá trị mà không review lại, cấm đưa ra API/log.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ConsumedGrantRecord {
-    pub account_id: AccountId,
-    pub device_id: Option<DeviceId>,
-    // Cố ý không lưu định danh phiên presenter: snapshot công khai
+    pub(crate) account_id: AccountId,
+    pub(crate) device_id: Option<DeviceId>,
+    // Cố ý không lưu định danh phiên presenter: snapshot kèm
     // kèm bộ ba tài khoản/thiết bị/phiên là đủ vật liệu dựng scope
     // giả nếu phiên còn sống. `Applied` chỉ suy ra grant đã bind
     // exact phiên presenter lúc tiêu thụ; attribution phiên thuộc
     // persistence G1 có kiểm soát truy cập riêng.
-    pub operation_id: SensitiveOperationId,
-    pub action: SensitiveAction,
-    pub method: ReauthenticationMethod,
-    pub binding: SensitiveGrantBinding,
-    pub pending_email_change_retry: bool,
-    pub observed_at: UnixSeconds,
-    pub valid_until: UnixSeconds,
-    pub consumed_at: UnixSeconds,
-    pub outcome: GrantConsumptionOutcome,
+    pub(crate) operation_id: SensitiveOperationId,
+    pub(crate) action: SensitiveAction,
+    pub(crate) method: ReauthenticationMethod,
+    pub(crate) binding: SensitiveGrantBinding,
+    pub(crate) pending_email_change_retry: bool,
+    pub(crate) observed_at: UnixSeconds,
+    pub(crate) valid_until: UnixSeconds,
+    pub(crate) consumed_at: UnixSeconds,
+    pub(crate) outcome: GrantConsumptionOutcome,
     /// Thứ tự chiếm khóa, bắt đầu từ 1, tăng đơn điệu, không tái dùng.
-    pub generation: u64,
+    pub(crate) generation: u64,
 }
 
 impl fmt::Debug for ConsumedGrantRecord {
@@ -478,10 +657,14 @@ impl fmt::Debug for ConsumedGrantRecord {
 /// thì đối chiếu tự khớp và vô nghĩa; lưu chung một blob với records
 /// cũng vô tác dụng vì cắt/rollback blob sửa cả hai). Số bản ghi
 /// nạp lại phải đúng bằng `last_generation`, lệch bất kỳ chiều nào
-/// đều [`AtomicGrantError::SnapshotMismatch`]. `Debug` che.
+/// đều [`AtomicGrantError::SnapshotMismatch`]. Field
+/// `last_generation` `pub(crate)` (F2, doc module): type giữ
+/// `pub` + `Clone`/`Copy`, ngoài crate không dựng/đọc field
+/// được; cấm API `pub` tương lai trả giá trị này theo giá trị
+/// mà không review lại. `Debug` che.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ExpectedAtomicGrantBinding {
-    pub last_generation: u64,
+    pub(crate) last_generation: u64,
 }
 
 impl fmt::Debug for ExpectedAtomicGrantBinding {
@@ -606,8 +789,10 @@ struct Inner {
 /// mỗi store (hai sổ trá hình: burn/applied phía bundle không nhìn
 /// thấy phía kho dev, replay chéo store không bị chặn). Không
 /// `Default`, không getter sổ công khai — bề mặt công khai chỉ
-/// dựng + clone để inject + `len`/`is_empty`/`export_snapshot`;
-/// `Debug` che toàn bộ.
+/// dựng (`new`) + clone để inject; `export_snapshot`/`len`/
+/// `is_empty` là `#[cfg(test)] pub(crate)` chỉ cho test trong
+/// crate, không caller production (F2, doc module); `Debug`
+/// che toàn bộ.
 #[derive(Clone)]
 pub struct AtomicGrantLedger {
     limit: usize,
@@ -938,19 +1123,22 @@ impl AtomicGrantLedger {
             .contains_key(&(account_id, operation_id)))
     }
 
-    /// Export snapshot để lưu/rehydrate: bản ghi theo thứ tự
+    /// Export snapshot cho test trong crate (`#[cfg(test)]
+    /// pub(crate)`, F2 doc module — không phải đường persistence
+    /// production, không caller production): bản ghi theo thứ tự
     /// `generation` kèm checkpoint `last_generation` tương ứng, lấy
     /// trong **một** lần khóa để hai phía không lệch nhau giữa chừng.
-    /// Tầng gọi phải lưu checkpoint độc lập với records và cập nhật
-    /// nó cùng lúc với mỗi lần `consume`; lưu chung một blob thì đối
-    /// chiếu khi rehydrate vô tác dụng (doc module). Clone handle
-    /// giữ lại sau inject gọi được hàm này là export oracle F2
-    /// (Low, doc module): cấm đưa handle/snapshot ra
-    /// endpoint/DTO/API/log.
+    /// Persistence thật phải reintroduce production export trong
+    /// lib crate này kèm access control, lưu checkpoint độc lập
+    /// với records và cập nhật nó cùng lúc với mỗi lần chiếm
+    /// khóa; không dùng tuple records+checkpoint chung một blob
+    /// (lưu chung thì đối chiếu khi rehydrate vô tác dụng, doc
+    /// module). Cấm đưa handle/snapshot ra endpoint/DTO/API/log.
     ///
     /// # Errors
     /// [`AtomicGrantError::Poisoned`] nếu mutex poison.
-    pub fn export_snapshot(
+    #[cfg(test)]
+    pub(crate) fn export_snapshot(
         &self,
     ) -> Result<(Vec<ConsumedGrantRecord>, ExpectedAtomicGrantBinding), AtomicGrantError> {
         let inner = self.lock()?;
@@ -960,19 +1148,24 @@ impl AtomicGrantLedger {
         Ok((records, ExpectedAtomicGrantBinding { last_generation }))
     }
 
-    /// Số khóa đã chiếm.
+    /// Số khóa đã chiếm (`#[cfg(test)] pub(crate)` chỉ cho test
+    /// trong crate, F2 doc module; metrics production tương lai
+    /// đi qua re-widen protocol ở doc module).
     ///
     /// # Errors
     /// [`AtomicGrantError::Poisoned`] nếu mutex poison.
-    pub fn len(&self) -> Result<usize, AtomicGrantError> {
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> Result<usize, AtomicGrantError> {
         Ok(self.lock()?.records.len())
     }
 
-    /// Sổ chưa chiếm khóa nào.
+    /// Sổ chưa chiếm khóa nào (`#[cfg(test)] pub(crate)` chỉ cho
+    /// test trong crate, F2 doc module).
     ///
     /// # Errors
     /// [`AtomicGrantError::Poisoned`] nếu mutex poison.
-    pub fn is_empty(&self) -> Result<bool, AtomicGrantError> {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> Result<bool, AtomicGrantError> {
         Ok(self.lock()?.records.is_empty())
     }
 
