@@ -12,6 +12,7 @@ người khác. Chỉ dữ liệu giả. Đây không phải executor migration 
 """
 
 import argparse
+import contextlib
 import json
 from pathlib import Path
 import platform
@@ -98,6 +99,14 @@ def check_ports(rows):
             f"service không được mở cổng: {published}")
 
 
+def require_nothing_pending(postgres):
+    with contextlib.closing(pg17.Session(postgres)) as session:
+        session.send("\n".join(pg17.runner.SESSION_SETUP_STATEMENTS))
+        plan = pg17.plan(session)
+    require(len(plan.applied) == pg17.LAST_MIGRATION and not plan.pending,
+            f"sổ migration lệch: {len(plan.applied)} đã áp, {len(plan.pending)} còn chờ")
+
+
 def check():
     dev("up")
     dev("smoke")
@@ -109,8 +118,10 @@ def check():
     wait_ready(503)
     passed("GET /v1/ready = 503 khi chưa có schema")
     postgres = rows["postgres"]["Id"]
-    pg17.run(postgres, range(1, pg17.LAST_MIGRATION + 1))
-    pg17.run(postgres, ())
+    # final=False: bỏ phần kiểm catalog/plant của fixture, vốn cần hàng seed.
+    # Ở đây /v1/ready đối chiếu dấu vân tay catalog.
+    pg17.run(postgres, range(1, pg17.LAST_MIGRATION + 1), final=False)
+    require_nothing_pending(postgres)
     passed(f"áp {pg17.LAST_MIGRATION} migration, chạy lại 0 pending")
     wait_ready(200)
     passed("GET /v1/ready = 200 sau migration, app dùng login duetvault_app")
@@ -120,7 +131,7 @@ def check():
     dev("up")
     dev("smoke")
     rows = containers()
-    pg17.run(rows["postgres"]["Id"], ())
+    require_nothing_pending(rows["postgres"]["Id"])
     wait_ready(200)
     passed("down rồi up trên cùng volume: 0 pending, smoke đạt, /v1/ready = 200")
     return rows
