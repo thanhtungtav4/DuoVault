@@ -146,14 +146,21 @@
 //!   consumer hiện tại:** sổ grant dùng chung bị mutex poison
 //!   thì mọi đường grant của hai consumer hiện tại — bundle
 //!   enroll phê duyệt/revoke kèm ack exact-retry, kho dev
-//!   `change_configuration` kèm ack exact-retry — đều
-//!   fail-closed generic, không ack, không hiệu ứng. Không
+//!   `change_configuration` kèm ack exact-retry — bắt đầu
+//!   hoặc chưa qua gate sổ sau poison đều fail-closed
+//!   generic, không ack, không hiệu ứng mới. Thao tác
+//!   in-flight đã qua peek/verify của sổ trước poison có thể
+//!   hoàn tất/ack theo linearization của chính thao tác đã
+//!   authorize đó (một số đường không recheck ở đuôi), nhưng
+//!   không sinh hiệu ứng mới ngoài thao tác ấy. Không
 //!   recovery: cấm `into_inner`/`clear_poison`/swap handle để
 //!   hồi phục; sổ brick vĩnh viễn tới restart, đánh đổi
 //!   availability có chủ đích, severity Low giữ nguyên. Ba
 //!   đường non-grant peek `contains` (enroll recovery-key,
 //!   `promote_primary`, `prepare_effectuate_promote_complete`)
-//!   cũng brick theo cùng cơ chế; đường không chạm sổ đã pin
+//!   cũng brick theo cùng cơ chế khi bắt đầu/chưa qua peek
+//!   sau poison (in-flight đã qua peek trước poison như
+//!   trên); đường không chạm sổ đã pin
 //!   bằng test — `register_session` + `generation` phía
 //!   bundle, `insert_space_slot` phía kho dev — không brick
 //!   theo cơ chế này. Residual: `commit_burn` phía kho dev
