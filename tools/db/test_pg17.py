@@ -3,8 +3,11 @@
 import base64
 import contextlib
 from pathlib import Path
+import queue
+import re
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -276,19 +279,53 @@ class Session:
     def __init__(self, cid, on_error_stop=True):
         self.proc = subprocess.Popen(psql(cid, MIGRATOR, on_error_stop),
                                      stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, encoding="utf-8")
+                                     stdout=subprocess.PIPE,
+                                     stderr=None if on_error_stop
+                                     else subprocess.PIPE,
+                                     encoding="utf-8")
+        # ERROR lines of the last send, only when errors do not
+        # stop psql; otherwise stderr is inherited as before.
+        self.errors = []
+        if self.proc.stderr is not None:
+            # Drained by a thread: a long error context must not
+            # fill the pipe and block psql before its marker.
+            self.stderr_lines = queue.SimpleQueue()
+            threading.Thread(target=self.drain_stderr, daemon=True).start()
+
+    def drain_stderr(self):
+        with self.proc.stderr as stream:
+            for raw in stream:
+                self.stderr_lines.put(raw)
+        self.stderr_lines.put(None)
 
     def send(self, query):
         marker = "dot_fixture_" + uuid.uuid4().hex
-        self.proc.stdin.write(query + "\n\\echo " + marker + "\n")
+        warn = "" if self.proc.stderr is None else "\n\\warn " + marker
+        self.proc.stdin.write(query + warn + "\n\\echo " + marker + "\n")
         self.proc.stdin.flush()
         rows = []
         for raw in self.proc.stdout:
             row = raw.rstrip("\n")
             if row == marker:
+                self.read_errors(marker)
                 return rows
             rows.append(row)
+        self.read_errors(marker)
         raise RuntimeError(f"psql stopped: {self.proc.wait()}")
+
+    def read_errors(self, marker):
+        # stdout and stderr are separate streams through docker
+        # exec with no mutual order, so stderr carries the marker
+        # too. Everything but the marker is still shown.
+        self.errors = []
+        if self.proc.stderr is None:
+            return
+        for raw in iter(self.stderr_lines.get, None):
+            if raw.rstrip("\n") == marker:
+                return
+            sys.stderr.write(raw)
+            if raw.startswith("ERROR:"):
+                self.errors.append(raw.removeprefix("ERROR:").strip())
 
     def bind(self, sql, params):
         # These command arguments are solely decimal version / runner-validated
@@ -4719,8 +4756,38 @@ def check_fixture_shape():
             "a label")
 
 
+def preflight_message(name, data):
+    # Every slice from 0019 on raises one generic message from
+    # all its preflight asserts. Read it from the migration
+    # itself so a reworded slice cannot leave a stale copy here,
+    # and fail closed if a slice carries none or several.
+    messages = set(re.findall(r"'(duetvault [^'\n]* preflight failed)'",
+                              data.decode("utf-8")))
+    require(len(messages) == 1,
+            f"{name}: expected one preflight message, found {sorted(messages)}")
+    return messages.pop()
+
+
+def send_planted_migration(s, b64):
+    # Returns (errors raised by the migration, probe rows). The
+    # errors are taken before the probe, whose own
+    # aborted-transaction error replaces them. psql's
+    # LAST_ERROR_MESSAGE is not usable: \gexec blanks it.
+    s.send(f"SELECT convert_from(decode('{b64}', 'base64'),'UTF8')\n\\gexec")
+    errors = s.errors
+    return errors, s.send("SELECT 'applied';")
+
+
+def require_preflight_rejection(version, label, expected, errors, probe):
+    require(probe == [],
+            f"{version:04d} preflight accepted plant: {label}")
+    require(errors == [expected],
+            f"{version:04d} plant rejected by something other than its "
+            f"preflight: {label}: expected {expected!r}, got {errors!r}")
+
+
 def check_admin_publication_plant(cid, s, version, label,
-                                  plant, insert, b64):
+                                  plant, insert, b64, expected):
     # The ADMIN_PLANTS entry, planted committed by the
     # disposable container admin because FOR TABLES IN
     # SCHEMA requires a superuser. It cannot roll back with
@@ -4739,7 +4806,7 @@ def check_admin_publication_plant(cid, s, version, label,
     subprocess.run(
         [*psql(cid, "postgres", on_error_stop=True),
          "-c", plant], check=True)
-    probe = None
+    errors = probe = None
     try:
         require(s.send("""SELECT
                 (SELECT count(*) FROM pg_publication
@@ -4766,8 +4833,7 @@ def check_admin_publication_plant(cid, s, version, label,
         s.bind(insert.sql, insert.parameters)
         require(s.send("SELECT 'planted';") == ["planted"],
                 f"plant itself failed: {label}")
-        s.send(f"SELECT convert_from(decode('{b64}', 'base64'),'UTF8')\n\\gexec")
-        probe = s.send("SELECT 'applied';")
+        errors, probe = send_planted_migration(s, b64)
     finally:
         try:
             s.send("ROLLBACK;")
@@ -4786,8 +4852,7 @@ def check_admin_publication_plant(cid, s, version, label,
                     == ["0|0"],
                     "admin plant cleanup left publication or "
                     "namespace row behind")
-    require(probe == [],
-            f"{version:04d} preflight accepted plant: {label}")
+    require_preflight_rejection(version, label, expected, errors, probe)
     require(s.send(
         "SELECT count(*) FROM migration.applied_migrations;")
         == [str(version - 1)],
@@ -4802,24 +4867,23 @@ def check_preflight_plants(cid, version, plants):
     require(runner.validate_file_bytes(migration.name, data)
             == source.source_sha256, migration.name)
     b64 = base64.b64encode(data).decode("ascii")
+    expected = preflight_message(migration.name, data)
     with contextlib.closing(Session(cid, on_error_stop=False)) as s:
         s.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
         for label, plant in plants:
             print(f"plant check: {label}", flush=True)
             if (version, label) in ADMIN_PLANTS:
                 check_admin_publication_plant(
-                    cid, s, version, label, plant, insert, b64)
+                    cid, s, version, label, plant, insert, b64, expected)
                 continue
             s.send("BEGIN;")
             s.send(plant)
             s.bind(insert.sql, insert.parameters)
             require(s.send("SELECT 'planted';") == ["planted"],
                     f"plant itself failed: {label}")
-            s.send(f"SELECT convert_from(decode('{b64}', 'base64'),'UTF8')\n\\gexec")
-            probe = s.send("SELECT 'applied';")
+            errors, probe = send_planted_migration(s, b64)
             s.send("ROLLBACK;")
-            require(probe == [],
-                    f"{version:04d} preflight accepted plant: {label}")
+            require_preflight_rejection(version, label, expected, errors, probe)
             require(s.send(
                 "SELECT count(*) FROM migration.applied_migrations;")
                 == [str(version - 1)],
