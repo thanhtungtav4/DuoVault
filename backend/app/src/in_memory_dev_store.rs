@@ -71,7 +71,10 @@
 //!   phải mục audit domain), sổ thao tác phía space chưa ghi
 //!   mục `MemberJoined` của lần join này (residual dedup phía
 //!   space, journal + audit + sổ ứng viên là hàng rào hiện
-//!   tại), notification enqueue/dispatch + resolve người nhận
+//!   tại — dùng lại UUID lần join cũ chỉ bị chặn chừng nào
+//!   một trong các hàng rào đó còn mang UUID; entry audit đã
+//!   purge + fingerprint bị ghi đè + journal mất là không
+//!   chặn được), notification enqueue/dispatch + resolve người nhận
 //!   thật chưa nối, persistence/outbox chưa có (journal mất khi
 //!   restart như mọi dữ liệu kho), journal không phải audit đã
 //!   xác thực và wiring thật không được dedup theo journal này
@@ -3143,14 +3146,20 @@ impl InMemoryDevStore {
     /// poison slot — chặn trước mutation) lẫn không thuộc bất
     /// kỳ nhóm journal cũ nào (dùng lại qua depart/rejoin sẽ
     /// tạo hai nhóm trùng định danh — abort generic nguyên
-    /// trạng), đích audit của composite (pha `Open`,
-    /// `tracked_count` dưới trần policy, `last_sequence >= 1`,
-    /// sequence/`generation` `checked_add`, `now` không lùi so
-    /// với mốc tạo/mốc sự kiện cuối qua bản ghi, không entry
-    /// còn theo dõi hay fingerprint thao tác cuối audit nào
-    /// mang UUID `lifecycle_operation_id` bất kỳ kind/nguồn —
-    /// đầy trần/đồng hồ lùi/pha `Deleted`/dùng lại UUID kể cả
-    /// journal đã xóa đều abort generic nguyên trạng lời mời
+    /// trạng), `generation`/`policy_version` vòng đời
+    /// `checked_add` khả thi (tràn abort generic thay vì lỗi
+    /// composite sau mutation), đích audit của composite (pha
+    /// `Open`, `tracked_count` dưới trần policy,
+    /// `last_sequence >= 1`, sequence/`generation`
+    /// `checked_add`, `now` không lùi so với mốc tạo/mốc sự
+    /// kiện cuối qua bản ghi, không entry còn theo dõi hay
+    /// fingerprint thao tác cuối audit nào mang UUID
+    /// `lifecycle_operation_id` bất kỳ kind/nguồn — đầy trần/
+    /// đồng hồ lùi/pha `Deleted`/dùng lại UUID kể cả journal
+    /// đã xóa (chừng nào entry/fingerprint còn mang UUID;
+    /// entry đã purge + fingerprint bị ghi đè + journal mất
+    /// là residual không chặn được, dedup bền phía space chờ
+    /// wiring thật) đều abort generic nguyên trạng lời mời
     /// `Pending`, không partial/poison, không tự purge/nới
     /// trần; exact-retry không qua pre-validate này nên audit
     /// đầy vẫn ack), journal hiệu ứng
@@ -3419,15 +3428,27 @@ impl InMemoryDevStore {
                 {
                     return None;
                 }
+                // Tràn generation/policy_version vòng đời:
+                // plan domain tăng cả hai checked, tiền kiểm
+                // để tràn abort generic nguyên trạng thay vì
+                // lỗi composite sau mutation (poison).
+                if !lifecycle_join_axes_prevalidated(
+                    bundle.lifecycle.generation(),
+                    bundle.lifecycle.policy_version().get(),
+                ) {
+                    return None;
+                }
                 // Đích audit của composite vòng đời + audit:
                 // pha/trần/sequence/generation/đồng hồ/danh tính
                 // UUID tiền kiểm tại đây để append sau mutation
                 // membership/Accepted không thể chối (đầy trần/
                 // đồng hồ lùi/pha Deleted/dùng lại UUID qua
-                // depart/rejoin kể cả journal đã xóa đều abort
-                // generic nguyên trạng, không poison, không tự
-                // purge/nới trần). Exact-retry không qua khối
-                // pre-validate này.
+                // depart/rejoin kể cả journal đã xóa — chừng nào
+                // entry/fingerprint audit còn mang UUID, residual
+                // purge ở doc audit_destination_prevalidated —
+                // đều abort generic nguyên trạng, không poison,
+                // không tự purge/nới trần). Exact-retry không
+                // qua khối pre-validate này.
                 if !audit_destination_prevalidated(&bundle, lifecycle_operation_id, now) {
                     return None;
                 }
@@ -4946,22 +4967,66 @@ fn audit_fingerprint_uuid(fingerprint: &SpaceAuditOperationFingerprint) -> Uuid 
     }
 }
 
+/// Trục thuần của pre-validate đích audit (tách khỏi bundle
+/// để pin pha `Deleted`/tràn sequence/`generation` ở tầng app
+/// mà không cần dựng sổ `Deleted`/cực trị qua seam — app
+/// không mint được khẳng định đóng sổ của domain và bản ghi
+/// cực trị bất khả thi ở rehydrate domain): pha `Open`, còn
+/// chỗ theo dõi dưới trần policy (kèm trần CTO của
+/// `plan_append` domain), `last_sequence >= 1`, sequence/
+/// `generation` `checked_add` khả thi, `now` không lùi so với
+/// mốc tạo/mốc sự kiện cuối, không trùng UUID thao tác.
+#[allow(clippy::too_many_arguments)]
+fn audit_destination_axes_prevalidated(
+    phase: SpaceAuditLogPhase,
+    tracked_count: u64,
+    max_tracked_entries: u64,
+    last_sequence: u64,
+    generation: u64,
+    now: UnixSeconds,
+    created_at: UnixSeconds,
+    last_occurred_at: Option<UnixSeconds>,
+    uuid_collision: bool,
+) -> bool {
+    phase == SpaceAuditLogPhase::Open
+        && tracked_count < max_tracked_entries
+        && max_tracked_entries <= duovault_domain::cto_policy::SPACE_AUDIT_MAX_ENTRIES
+        && last_sequence >= 1
+        && last_sequence.checked_add(1).is_some()
+        && generation.checked_add(1).is_some()
+        && now >= created_at
+        && last_occurred_at.is_none_or(|last| now >= last)
+        && !uuid_collision
+}
+
+/// Trục tràn của quan sát vòng đời tham gia (`plan` domain
+/// tăng `generation` + `policy_version` checked): tiền kiểm
+/// tại pre-validate để tràn là abort generic nguyên trạng
+/// thay vì lỗi composite sau mutation membership/`Accepted`
+/// (poison) hay tràn `policy_version + 1` phía app.
+fn lifecycle_join_axes_prevalidated(generation: u64, policy_version: u64) -> bool {
+    generation.checked_add(1).is_some() && policy_version.checked_add(1).is_some()
+}
+
 /// Pre-validate đích audit của lần tham gia tươi trước mọi
 /// mutation (đường `Pending` + sổ ứng viên `Unseen` của
-/// `complete_join_bound`): pha `Open`, còn chỗ theo dõi dưới
-/// trần policy (kèm trần CTO của `plan_append` domain),
-/// `last_sequence >= 1` (entry `SpaceCreated` genesis đã có,
-/// append `MemberJoined` không ở vị trí đầu), sequence/
-/// `generation` `checked_add` khả thi, `now` không lùi so với
-/// mốc tạo/mốc sự kiện cuối của sổ (đọc qua `to_record()`), và
-/// không entry còn theo dõi nào cũng không fingerprint thao
-/// tác cuối nào mang UUID `lifecycle_operation_id` (bất kỳ
-/// kind/nguồn — dùng lại qua depart/rejoin bị chặn tại đây kể
-/// cả khi journal fake đã bị xóa, hàng rào audit độc lập với
-/// hàng rào journal/thao tác cuối vòng đời). Lệch bất kỳ trục
-/// nào là `false`: caller abort restore generic nguyên trạng,
-/// lời mời giữ `Pending`, không partial, không poison, không
-/// tự purge/nới trần khi đầy. Exact-retry không qua kiểm này.
+/// `complete_join_bound`): các trục thuần ở
+/// [`audit_destination_axes_prevalidated`] (đọc qua
+/// `to_record()`), và không entry còn theo dõi nào cũng
+/// không fingerprint thao tác cuối nào mang UUID
+/// `lifecycle_operation_id` (bất kỳ kind/nguồn — dùng lại
+/// qua depart/rejoin bị chặn tại đây kể cả khi journal fake
+/// đã bị xóa, hàng rào audit độc lập với hàng rào journal/
+/// thao tác cuối vòng đời, **chừng nào entry còn theo dõi
+/// hoặc fingerprint cuối còn mang UUID đó**; residual: entry
+/// đã purge, fingerprint cuối đã bị thao tác khác ghi đè và
+/// journal cũng mất thì dùng lại UUID không còn dấu vết để
+/// chặn — dedup bền phía space, vd sổ thao tác phía space
+/// ghi mục `MemberJoined`, là việc của wiring thật). Lệch
+/// bất kỳ trục nào là `false`: caller abort restore generic
+/// nguyên trạng, lời mời giữ `Pending`, không partial,
+/// không poison, không tự purge/nới trần khi đầy.
+/// Exact-retry không qua kiểm này.
 fn audit_destination_prevalidated(
     bundle: &SpaceBundle,
     lifecycle_operation_id: LifecycleOperationId,
@@ -4969,22 +5034,24 @@ fn audit_destination_prevalidated(
 ) -> bool {
     let audit_log = &bundle.audit_log;
     let record = audit_log.to_record();
-    audit_log.phase() == SpaceAuditLogPhase::Open
-        && audit_log.tracked_count() < audit_log.policy().max_tracked_entries
-        && audit_log.policy().max_tracked_entries
-            <= duovault_domain::cto_policy::SPACE_AUDIT_MAX_ENTRIES
-        && audit_log.last_sequence() >= 1
-        && audit_log.last_sequence().checked_add(1).is_some()
-        && audit_log.generation().checked_add(1).is_some()
-        && now >= record.created_at()
-        && record.last_occurred_at().is_none_or(|last| now >= last)
-        && record
-            .entries()
-            .iter()
-            .all(|entry| audit_source_uuid(entry.source) != lifecycle_operation_id.as_uuid())
-        && record.last_operation().is_none_or(|fingerprint| {
-            audit_fingerprint_uuid(fingerprint) != lifecycle_operation_id.as_uuid()
-        })
+    let uuid_collision = record
+        .entries()
+        .iter()
+        .any(|entry| audit_source_uuid(entry.source) == lifecycle_operation_id.as_uuid())
+        || record.last_operation().is_some_and(|fingerprint| {
+            audit_fingerprint_uuid(fingerprint) == lifecycle_operation_id.as_uuid()
+        });
+    audit_destination_axes_prevalidated(
+        audit_log.phase(),
+        audit_log.tracked_count(),
+        audit_log.policy().max_tracked_entries,
+        audit_log.last_sequence(),
+        audit_log.generation(),
+        now,
+        record.created_at(),
+        record.last_occurred_at(),
+        uuid_collision,
+    )
 }
 
 /// Đối chiếu danh tính audit của lần tham gia đã ghi ở
@@ -8438,6 +8505,76 @@ mod tests {
             .unwrap();
         assert_eq!(fence, 1);
         assert_eq!(superseded, None);
+    }
+
+    #[test]
+    fn audit_destination_axes_pin_deleted_overflow_and_lifecycle_max() {
+        // Pin tầng app các trục pre-validate đích audit không
+        // dựng được qua seam bundle (pha Deleted cần khẳng
+        // định đóng sổ domain không mint ở app, sequence/
+        // generation cực trị bất khả thi ở rehydrate): trục
+        // thuần chối từng lệch, đạt ở hình genesis lành.
+        let ok = |phase, tracked, max, last_sequence, generation, now, collision| {
+            audit_destination_axes_prevalidated(
+                phase,
+                tracked,
+                max,
+                last_sequence,
+                generation,
+                now,
+                T0,
+                Some(T0),
+                collision,
+            )
+        };
+        assert!(ok(SpaceAuditLogPhase::Open, 1, 100, 1, 2, at(300), false));
+        // Pha Deleted: chối dù mọi trục còn lại lành.
+        assert!(!ok(
+            SpaceAuditLogPhase::Deleted,
+            0,
+            100,
+            2,
+            3,
+            at(300),
+            false
+        ));
+        // Tràn sequence/generation audit: chối.
+        assert!(!ok(
+            SpaceAuditLogPhase::Open,
+            1,
+            100,
+            u64::MAX,
+            2,
+            at(300),
+            false
+        ));
+        assert!(!ok(
+            SpaceAuditLogPhase::Open,
+            1,
+            100,
+            1,
+            u64::MAX,
+            at(300),
+            false
+        ));
+        // Đầy trần, chưa genesis, đồng hồ lùi, trùng UUID: chối.
+        assert!(!ok(
+            SpaceAuditLogPhase::Open,
+            100,
+            100,
+            1,
+            2,
+            at(300),
+            false
+        ));
+        assert!(!ok(SpaceAuditLogPhase::Open, 0, 100, 0, 1, at(300), false));
+        assert!(!ok(SpaceAuditLogPhase::Open, 1, 100, 1, 2, at(-1), false));
+        assert!(!ok(SpaceAuditLogPhase::Open, 1, 100, 1, 2, at(300), true));
+        // Tràn generation/policy_version vòng đời: chối từng
+        // trục, đạt ở giá trị thường.
+        assert!(lifecycle_join_axes_prevalidated(1, 1));
+        assert!(!lifecycle_join_axes_prevalidated(u64::MAX, 1));
+        assert!(!lifecycle_join_axes_prevalidated(1, u64::MAX));
     }
 
     #[test]
