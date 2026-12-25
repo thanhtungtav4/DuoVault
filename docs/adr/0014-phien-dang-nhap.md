@@ -69,7 +69,7 @@ Kẻ chiếm email có thể đăng nhập OTP rồi khai `device_id` của máy
 
 Bảng nối `identity_id` với thẻ. Tài khoản tìm qua `account_email_changes.current_identity_id` sẵn có, nên không có hai nơi cùng nói “email hiện tại là gì”, và email cũ tự hết đăng nhập được sau khi đổi.
 
-**Chủ dự án duyệt (Q5):** chỉ lưu thẻ; đổi cả địa chỉ sang chữ thường; giữ nguyên dấu chấm và phần `+tag`. Chi tiết kỹ thuật đi kèm, do người duyệt PR kiểm: bỏ khoảng trắng đầu/cuối, chỉ nhận phần trước `@` là ASCII, tên miền đưa về dạng IDNA. Mã gửi tới dạng đã chuẩn hóa. Đổi quy tắc sau khi có tài khoản thật sẽ khó. Lát thông báo bảo mật sẽ buộc xét lại B hoặc C.
+**Chủ dự án duyệt (Q5):** chỉ lưu thẻ; đổi cả địa chỉ sang chữ thường; giữ nguyên dấu chấm và phần `+tag`. Chi tiết kỹ thuật đi kèm, do người duyệt PR kiểm: ngoài đổi chữ thường, server **từ chối chứ không sửa hộ** (khoảng trắng đầu/cuối do app cắt trước khi gửi); cả hai phía `@` chỉ nhận ASCII, tên miền quốc tế phải ở dạng `xn--…`, vì đổi sang IDNA phụ thuộc phiên bản bảng Unicode. Mã gửi tới dạng đã chuẩn hóa. Đổi quy tắc sau khi có tài khoản thật sẽ khó. Lát thông báo bảo mật sẽ buộc xét lại B hoặc C.
 
 ### 6. Pepper và mã OTP trước G2
 
@@ -78,7 +78,7 @@ Bảng nối `identity_id` với thẻ. Tài khoản tìm qua `account_email_cha
 - Mọi thẻ tạo trước G2 là **dùng rồi bỏ**: khi G2 chốt, xóa phiên/challenge, tạo lại dữ liệu giả, không viết đường chuyển đổi.
 - Mã 6 chữ số chỉ xuất hiện ở mockup (màn đăng ký), không ở CTO doc hay spec. Dùng tạm như giá trị **chỉ cho dev**, đặt tên hằng nói rõ điều đó; G2 quyết. Số cần đưa vào G2: trần đã chốt cho đoán bền vững 25 lần/giờ/tài khoản, với 6 chữ số là khoảng **0,06% mỗi ngày, gần 20% mỗi năm** cho một tài khoản bị nhắm liên tục.
 
-**Đã khóa:** pepper ngoài CSDL và so sánh hằng thời gian là yêu cầu B-S3, chốt ở G2. **Chủ dự án duyệt (Q6):** hàm HMAC nằm trong `core`, chỉ server dùng, không xuất ra binding di động; nhờ vậy backend không gọi crate mật mã trực tiếp (security-rules §1.3). **Còn mở, chốt ở G2:** độ dài mã và pepper.
+**Đã khóa:** pepper ngoài CSDL và so sánh hằng thời gian là yêu cầu B-S3, chốt ở G2. **Chủ dự án duyệt (Q6):** hàm HMAC nằm trong `core` (crate riêng `core/server-digest`), chỉ server dùng, không xuất ra binding di động; nhờ vậy backend không gọi crate mật mã trực tiếp (security-rules §1.3). **Còn mở, chốt ở G2:** độ dài mã và pepper.
 
 ### 7. Giới hạn tần suất bền vững
 

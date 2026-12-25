@@ -6,7 +6,7 @@
 - **Trạng thái:** Nháp; hướng đi được chủ dự án duyệt ngày 25/12/2026, chỉ cho dev cục bộ với dữ liệu giả
 - **Liên quan:** [ADR-0014](../adr/0014-phien-dang-nhap.md) (lý do, quyết định của chủ dự án và câu còn mở); FR-01, FR-02, AC-02, AC-28, AC-51; [CTO-AUTH-01](../process/cto-decisions-2026-12-20.md)
 
-Tên bảng, route và trường dưới đây là đề xuất. Chưa có code hay migration nào kèm theo.
+Tên bảng, route và trường dưới đây là đề xuất. Phần schema đã có bản chi tiết ở design note của slice 0033 (nhánh `feat/login-schema`); chỗ nào lệch thì bản đó đúng.
 
 ## Vấn đề
 
@@ -18,14 +18,14 @@ Ngoài phạm vi: tạo tài khoản, passkey, thiết bị tin cậy, khóa thi
 
 ### Route HTTP
 
-JSON, `snake_case`, thân lỗi `{"error":{"code","message","retryable"}}` theo `backend/contracts`. Mọi phản hồi có `Cache-Control: no-store`. Không trả `Retry-After`. Trường lạ bị từ chối. Trần thân request do Tech Lead chọn ở PR 1.
+JSON, `snake_case`, thân lỗi `{"error":{"code","message","retryable"}}` theo `backend/contracts`. Mọi phản hồi có `Cache-Control: no-store`. Không trả `Retry-After`. Trường lạ bị từ chối. Trần thân: xin mã 1024 byte, kiểm mã 512 byte, hai route `/v1/session` không nhận thân. `expires_at` và `server_time` là số nguyên giây Unix (UTC).
 
 | Route | Request | Thành công | Lỗi |
 |---|---|---|---|
 | `POST /v1/auth/otp/requests` | `{"email","installation_id"}` | `202` `{"login_request","expires_in_seconds":600,"resend_after_seconds":60}` | `400`, `413`, `503` |
 | `POST /v1/auth/otp/verifications` | `{"login_request","code","installation_id"}` | `200` `{"session_token","session":{"level":"otp_only","expires_at"}}` | `404 otp.not_available`, `400`, `413`, `503` |
-| `GET /v1/session` | header `Authorization: Bearer …` | `200` `{"level":"otp_only","expires_at","server_time"}` | `404 auth.not_available`, `503` |
-| `DELETE /v1/session` | header `Authorization: Bearer …` | `204`, lặp lại vẫn `204` | `404 auth.not_available` chỉ khi thiếu/sai dạng header, `503` |
+| `GET /v1/session` | header `Authorization: Bearer …` | `200` `{"level":"otp_only","expires_at","server_time"}` | `404 auth.not_available`, `413`, `503` |
+| `DELETE /v1/session` | header `Authorization: Bearer …` | `204`, lặp lại vẫn `204` | `404 auth.not_available` chỉ khi thiếu/sai dạng header, `413`, `503` |
 
 - Mã lỗi: `400 request.invalid`, `413 request.too_large`, `503 service.unavailable`. Registry hiện tại đủ dùng, **không thêm mã**. Phiên sai trả `404`, không phải `401`, vì contracts khóa mọi `*_not_available` ở `404`.
 - `202` giống hệt nhau cho: đã gửi, email lạ, chạm trần, còn trong 60 giây, tài khoản bị khóa/đóng. UI ghi “Nếu email này có tài khoản, mã sẽ tới trong ít phút”.
@@ -35,14 +35,14 @@ JSON, `snake_case`, thân lỗi `{"error":{"code","message","retryable"}}` theo 
 
 ### Bảng cần thêm
 
-Mọi bảng có `created_at`, `updated_at` (chỉ ghi khi khác nghĩa). Mốc giờ là giờ CSDL, tròn giây. Chỉ vai trò `duetvault_app` có quyền; worker không có.
+Cả bốn bảng nằm trong một migration `0033_email_otp_login.sql`. Mốc giờ là giờ CSDL, tròn giây. Chỉ vai trò `duetvault_app` có quyền; worker không có.
 
 | Bảng | Cột chính | Khóa và ràng buộc | Lưu giữ |
 |---|---|---|---|
-| `email_identities` | `identity_id uuid`, `lookup_tag bytea(32)`, `tag_key_version int` | PK `identity_id`; UNIQUE (`tag_key_version`,`lookup_tag`); không có email rõ | Theo tài khoản; cách ly 30 ngày sau đóng (CTO-CLOSE-01) thuộc lát đóng tài khoản |
-| `otp_login_requests` | `request_tag`, `account_id?`, `challenge_id?`, `email_identity_id?`, `code_tag`, `tag_key_version`, `expires_at`, `consumed_at?` | PK `request_tag`; ba cột `?` đầu cùng có hoặc cùng trống; UNIQUE `challenge_id`; `expires_at` = tạo + 600 giây | Vô dụng sau 10 phút; hạn xóa là Q12 |
-| `account_auth_sessions` | `session_id`, `account_id`, `device_id`, `email_identity_id`, `level`, `token_tag`, `tag_key_version`, `issued_at`, `expires_at`, `revoked_at?`, `revoke_reason?` | PK `session_id`; UNIQUE `token_tag`; FK `account_id`; `level` chỉ `otp_only`; `expires_at` = `issued_at` + 7 ngày, không được sửa; hai cột thu hồi cùng có/cùng trống; chỉ được chuyển từ sống sang thu hồi | Tới `expires_at`; xóa sau đó là Q12 |
-| `auth_rate_limits` | `axis`, `key_tag`, `hits timestamptz[]` | PK (`axis`,`key_tag`); `axis` là danh sách đóng, tách trục xin mã và trục kiểm mã; số mốc không vượt trần trục | Xóa được khi mốc mới nhất quá 1 giờ |
+| `email_identities` | `identity_id uuid`, `lookup_tag bytea(32)`, `tag_key_version int` | PK `identity_id`; UNIQUE (`tag_key_version`,`lookup_tag`); phiên bản khóa ghim ở 1; không có email rõ | Theo tài khoản; cách ly 30 ngày sau đóng (CTO-CLOSE-01) thuộc lát đóng tài khoản |
+| `otp_login_requests` | `request_tag`, `account_id?`, `challenge_id?`, `email_identity_id?`, `code_tag`, `tag_key_version`, `expires_at` | PK `request_tag`; hàng bất biến, mã đã dùng hay chưa chỉ đọc từ `account_otp_defences`; ba cột `?` cùng có hoặc cùng trống; UNIQUE `challenge_id`; `expires_at` = tạo + 600 giây | Vô dụng sau 10 phút; hạn xóa là Q12 |
+| `account_auth_sessions` | `session_id`, `account_id`, `slot`, `device_id`, `email_identity_id`, `level`, `token_tag`, `tag_key_version`, `issued_at`, `expires_at`, `revoked_at?`, `revoke_reason?` | PK `session_id`; UNIQUE `token_tag`; UNIQUE (`account_id`,`slot`) trên phiên chưa thu hồi, `slot` 1–5 nên không thể có phiên thứ 6; FK `account_id`; `level` chỉ `otp_only`; `expires_at` = `issued_at` + 7 ngày, không được sửa; hai cột thu hồi cùng có/cùng trống; chỉ được chuyển từ sống sang thu hồi | Tới `expires_at`; xóa sau đó là Q12 |
+| `auth_rate_limits` | `axis`, `key_tag`, `hits timestamptz[]`, `last_hit_at` | PK (`axis`,`key_tag`); `axis` là danh sách đóng, tách trục xin mã và trục kiểm mã; số mốc không vượt trần trục | Xóa được khi mốc mới nhất quá 1 giờ |
 
 - Hàng email lạ trong `otp_login_requests` mang `code_tag` ngẫu nhiên và không lưu email.
 - `device_id` **không** có FK tới sổ thiết bị: đây là ID mới do server cấp, chưa phải thiết bị tin cậy.
@@ -53,15 +53,15 @@ Mọi bảng có `created_at`, `updated_at` (chỉ ghi khi khác nghĩa). Mốc 
 
 **Xin mã**
 1. Kiểm dạng, chuẩn hóa email, tính thẻ, không chạm CSDL.
-2. **Tx1:** khóa hàng của ba trục email/thiết bị/IP theo một thứ tự cố định, kiểm cả ba, ghi cả ba hoặc không ghi trục nào, commit. Chạm trần: trả `202`, không sang Tx2.
-3. **Tx2:** tra thẻ → danh tính → tài khoản; đọc trạng thái đóng, khóa đầu sổ khóa tài khoản rồi đầu sổ OTP (đúng thứ tự khóa đã ghi ở 0022); gọi `issue`; ghi đầu sổ, hàng ref và `otp_login_requests`; commit. Email lạ hoặc tài khoản không dùng được: chỉ ghi hàng giả.
+2. **Tx1:** khóa hàng của ba trục theo thứ tự cố định IP, thiết bị, email, kiểm cả ba, ghi cả ba hoặc không ghi trục nào, commit. Chạm trần: trả `202`, không sang Tx2.
+3. **Tx2:** tra thẻ → danh tính → tài khoản; đọc trạng thái đóng, khóa đầu sổ khóa tài khoản rồi đầu sổ OTP (đúng thứ tự khóa đã ghi ở 0022); gọi `issue`; ghi đầu sổ, hàng ref, rồi `otp_login_requests` (có khóa ngoại tới ref); commit. Email lạ hoặc tài khoản không dùng được: chỉ ghi hàng giả.
 4. Trả `202`, **rồi mới** gửi mail, và chỉ khi kết cục là `Issued`. Gửi lỗi: đếm chỉ số, không đổi phản hồi.
 
 **Kiểm mã**
 1. Đếm trần 20/giờ theo thiết bị và 60/giờ theo IP (Q7) trong giao dịch riêng, commit trước. Chạm trần: `otp.not_available`.
-2. **Tx:** khóa `otp_login_requests`, khóa tài khoản, đầu sổ OTP; `begin_verification`; so thẻ hằng thời gian (email lạ cũng so một lần); `record_outcome`.
+2. **Tx:** đọc thường `otp_login_requests` (không khóa hàng, app không có quyền `UPDATE`), khóa đầu sổ khóa tài khoản rồi đầu sổ OTP, đọc lại email hiện tại; `begin_verification`; so thẻ hằng thời gian (email lạ cũng so một lần); `record_outcome`.
 3. Mã **sai**: vẫn phải **commit** để số lần sai tăng. Rollback ở đây là lỗi bảo mật, cho đoán vô hạn.
-4. Mã đúng: cùng giao dịch, đánh dấu đã dùng, đếm phiên chưa thu hồi và chưa hết hạn so với trần 5 (dưới khóa tài khoản; xử lý khi đủ 5 chờ Q13), cấp `device_id`/`session_id`/token, ghi phiên. Bước nào lỗi thì rollback cả khối và không có token nào ra ngoài.
+4. Mã đúng: cùng giao dịch, ghi đã dùng vào đầu sổ OTP, đánh dấu `expired` các phiên quá hạn, tìm `slot` trống (dưới khóa tài khoản; xử lý khi đủ 5 chờ Q13), cấp `device_id`/`session_id`/token, ghi phiên. Bước nào lỗi thì rollback cả khối và không có token nào ra ngoài.
 
 **Request đã xác thực:** tìm phiên theo thẻ token; kiểm chưa thu hồi, còn hạn, tài khoản chưa khóa/đóng; tạo scope mang `otp_only`. Không cache, không gia hạn.
 
@@ -147,23 +147,23 @@ Mỗi PR nhắm ≤400 dòng. Route chỉ mở ở PR 12, khi mọi hàng rào �
 
 | PR | Nội dung | Cần trước |
 |---|---|---|
-| 1 | `contracts`: kiểu request/response, trần, mô tả OpenAPI, ca từ chối | — |
+| 1 | `contracts`: kiểu request/response, trần, ca từ chối. Kho chưa có tệp OpenAPI nên bảng route nằm ở tài liệu module | — |
 | 2 | Hàm HMAC/ngẫu nhiên/so sánh hằng thời gian + vector (security-rules §1.10 đòi vector qua trên Rust, iOS, Android; hàm này chỉ server dùng theo Q6, nên người duyệt bảo mật xác nhận chỉ cần vector trên Rust) | — |
 | 3 | Cấu hình đóng `APP_ENV`, nạp khóa, từ chối khởi động | 2 |
-| 4a | Trình chạy migration thật cho Compose: **đang chờ**, làm ở nhánh `feat/migration-executor`, chưa vào `main`. Không làm lại ở lát này | — |
+| 4a | Trình chạy migration thật cho Compose: làm ở nhánh `feat/migration-executor`. Không làm lại ở lát này | — |
 | 4b | Dev: mạng riêng `app`+`mailpit`, `dev.sh` nhận thêm biến khóa. Phần role `duetvault_app` đã xong ở #23 | 3 |
-| 5a–5d | Schema: `email_identities`; `otp_login_requests`; `account_auth_sessions`; `auth_rate_limits` (mỗi bảng một PR). Mỗi PR tăng `EXPECTED_MIGRATION_VERSION` và `EXPECTED_SCHEMA_SHA256` trong `backend/postgres/src/schema.rs`, nên phải merge lần lượt | — (giả định Q8) |
-| 6 | Kho rate limit PostgreSQL trong `backend/postgres`. Pool sqlx có giới hạn đã xong ở #24 | 5d |
+| 5 | Schema: bốn bảng trong một migration 0033, mẫu gọn; tăng `EXPECTED_MIGRATION_VERSION` và `EXPECTED_SCHEMA_SHA256` trong `backend/postgres/src/schema.rs` | 4a (giả định Q8) |
+| 6 | Kho rate limit PostgreSQL trong `backend/postgres`. Pool sqlx có giới hạn đã xong ở #24 | 5 |
 | 7a–7c | Kho OTP trên 0022: đọc + mở `rehydrate`; ghi đầu sổ/ref; ghi audit + thông báo OTP theo 0025 | 6 |
 | 8 | Bộ gửi mail Mailpit | 3, 4b |
-| 9 | Nghiệp vụ xin mã | 2, 5a, 5b, 7c, 8 |
-| 10 | Mức phiên trong `AuthenticatedScope`, kho phiên, đọc phiên, đăng xuất | 5c, 6 |
+| 9 | Nghiệp vụ xin mã, gồm hàm sinh mã số không lệch xác suất trong `core/server-digest` | 2, 5, 7c, 8 |
+| 10 | Mức phiên trong `AuthenticatedScope`, kho phiên, đọc phiên, đăng xuất | 5, 6 |
 | 11 | Nghiệp vụ kiểm mã + tạo phiên; lệnh seed tài khoản giả (tách 11a/11b nếu dài) | 9, 10, Q13 |
 | 12 | Route sau cờ tắt mặc định; ca CI cho image phát hành; test đầu-cuối trên Compose | 1, 4a, 11 |
 | 13 | Lõi di động: gọi API đăng nhập qua `core` (ADR-0008) | 12, S8 |
 | 14, 15 | iOS: Keychain + màn đăng nhập; Android: Keystore + màn đăng nhập | 13, S9 |
 
-**Trung thực về cỡ PR schema:** theo mẫu hiện tại thì 5a–5d **không** vừa 400 dòng. Bản nhỏ nhất từ 0020 trở đi là 0024 với 1.177 dòng SQL, chưa kể phần ghim trong `check_static.py`; riêng khối kiểm đầu tệp của 0020–0024 đã 183–196 dòng. **Giả định làm việc (Q8):** dùng mẫu gọn (CHECK + quyền + kiểm đầu tệp ngắn, ít trigger). Chủ dự án chưa được hỏi riêng câu này; nếu không đồng ý thì giữ mẫu cũ và chấp nhận PR lớn.
+**Trung thực về cỡ PR schema:** theo mẫu hiện tại thì PR 5 **không** vừa 400 dòng, kể cả khi tách mỗi bảng một PR. Bản nhỏ nhất từ 0020 trở đi là 0024 với 1.177 dòng SQL, chưa kể phần ghim trong `check_static.py`; riêng khối kiểm đầu tệp của 0020–0024 đã 183–196 dòng. **Giả định làm việc (Q8):** dùng mẫu gọn (CHECK + quyền + kiểm đầu tệp ngắn, ít trigger). Chủ dự án chưa được hỏi riêng câu này; nếu không đồng ý thì giữ mẫu cũ và chấp nhận PR lớn.
 
 Mốc trình diễn sớm nhất là PR 12, bằng `curl` + Mailpit. App chỉ có ở PR 14–15, sau backend (Q9).
 
