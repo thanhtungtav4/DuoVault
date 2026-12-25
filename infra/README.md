@@ -753,15 +753,17 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `export_snapshot`/`len`/`is_empty` của `AtomicGrantLedger` thu
   `#[cfg(test)] pub(crate)` (không caller production; BLOCK
   `pub`/`pub(crate)` trần — production build không còn code path
-  export/count), cả 12 field `ConsumedGrantRecord` +
+  `export_snapshot`/`len`/`is_empty` (count = `len`/`is_empty`; `contains`
+  `pub(crate)` in-crate vẫn còn trong production), cả 12 field `ConsumedGrantRecord` +
   `ExpectedAtomicGrantBinding::last_generation` thu `pub(crate)`;
   `Clone`/`new`/type/re-export giữ `pub` để inject/nameable, retained clone
   ngoài crate trơ về đọc (không records/checkpoint/count, `Debug` che), kèm
   18 tripwire `compile_fail` riêng (3 hàm + struct-literal đủ 12 field + 12
   per-field + literal 1 field + 1 per-field); qualifier kề claim F2: chỉ
   đóng tầng biên crate ngoài, không phải hết oracle toàn hệ thống — code
-  trong lib crate vẫn trusted (`contains`/`prepare`/`commit` `pub(crate)`
-  theo thiết kế, test trong crate dùng export, code tương lai re-add
+  trong lib crate vẫn trusted (`contains`/`prepare`/`consume`/`commit_burn`/
+  `commit_applied`/`verify_prepared` `pub(crate)` theo thiết kế, `commit`
+  private nội bộ module, test trong crate dùng export, code tương lai re-add
   export/getter nếu review sót), retained clone vẫn là wiring authority
   (transplant sang store khác/split-brain bằng `new` sổ riêng không bị type
   system chặn; drop clone thừa sau inject là defense-in-depth, cấm phát tán
