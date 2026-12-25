@@ -288,11 +288,12 @@ migration_schema_oid)` ở năm scan, chỉ an toàn vì inventory +
 ACL exact của cả hai schema đã chạy trước: object thừa trong
 `migration` fail inventory, grant lạ trong `migration` fail
 ACL, schema lạ khác vẫn nằm trong scan. Sau preflight, phần
-grant không cấp gì trên `migration`, chỉ thêm đúng bốn
+grant không cấp gì trên `migration`, chỉ thêm hai
 `ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner IN SCHEMA
-migration REVOKE ALL ON TABLES/SEQUENCES/FUNCTIONS/TYPES FROM
-PUBLIC` (0019: 24 statement, 9 default-privileges, 17 raise
-preflight); không restate revoke schema/bảng state, không đổi
+migration REVOKE ALL ON TABLES/SEQUENCES FROM PUBLIC`; hàm và
+kiểu của cả hai schema do hai câu cấp toàn cục lo (0019: 22
+statement, 7 default-privileges, 17 raise preflight);
+không restate revoke schema/bảng state, không đổi
 ma trận grant app/worker, không thu hồi `CREATE` trên database
 của owner.
 

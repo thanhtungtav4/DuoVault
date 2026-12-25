@@ -224,6 +224,12 @@ MIGRATOR = "duetvault_migrator"
 # first), and a trusted actor off the primary pointer
 # rejected by the head guard.
 LAST_MIGRATION = 32
+# Fire every queued deferred constraint trigger, then return to
+# deferred mode: a planted row must pass the validators before a
+# later check can claim to be what rejects it, and PostgreSQL
+# refuses ALTER TABLE on a table with pending trigger events.
+DRAIN_CONSTRAINTS = ("SET CONSTRAINTS ALL IMMEDIATE;\n"
+                     "SET CONSTRAINTS ALL DEFERRED;")
 FACTS = """SELECT to_regnamespace('migration') IS NOT NULL,
     to_regclass('migration.applied_migrations') IS NOT NULL,
     to_regnamespace('app') IS NOT NULL;"""
@@ -475,9 +481,9 @@ def check_append_acl(cid, s):
 
 def check_0028_catalog(s):
     """Slice 0028 audit end state: the 24 row and array types
-    carry the owner USAGE typacl entry alone (the array-type
-    half is what this fixture proves or refutes on real
-    PG17), no column ACL on the 12 tables, no sequence or
+    keep a null typacl, whose effective ACL is the built-in
+    default alone (USAGE for the owner and for PUBLIC, not
+    grantable), no column ACL on the 12 tables, no sequence or
     domain in schema app, TOAST owner with null relacl, the
     exact exploded default-privilege rows for the four
     roles, no view, materialized view, partitioned table
@@ -495,16 +501,12 @@ def check_0028_catalog(s):
     behind them."""
     types = s.send("""SELECT typname,
             typowner = 'duetvault_owner'::regrole,
-            typacl IS NOT NULL,
-            EXISTS (SELECT 1 FROM aclexplode(
-                    nullif(typacl, '{}'::aclitem[])) AS acl
-                WHERE acl.grantee = typowner
-                    AND acl.grantor = typowner
-                    AND acl.privilege_type = 'USAGE'
-                    AND NOT acl.is_grantable),
+            typacl IS NULL,
+            (SELECT count(*) FROM aclexplode(
+                acldefault('T', typowner))) = 2,
             NOT EXISTS (SELECT 1 FROM aclexplode(
-                    nullif(typacl, '{}'::aclitem[])) AS acl
-                WHERE acl.grantee <> typowner
+                    acldefault('T', typowner)) AS acl
+                WHERE acl.grantee NOT IN (0, typowner)
                     OR acl.grantor <> typowner
                     OR acl.privilege_type <> 'USAGE'
                     OR acl.is_grantable)
@@ -798,8 +800,27 @@ def check_0028_catalog(s):
             'duetvault_owner'::regrole,
             'duetvault_migrator'::regrole,
             'duetvault_app'::regrole,
-            'duetvault_worker'::regrole);""") == ["28|28"],
+            'duetvault_worker'::regrole);""") == ["2|2"],
             "0028 pg_default_acl exploded rows mismatch")
+    # What those rows are for: a function or type the owner adds
+    # later starts closed to PUBLIC, so to app and worker too.
+    s.send("BEGIN;")
+    s.send("CREATE FUNCTION app.future_function() RETURNS void "
+           "LANGUAGE plpgsql SET search_path = '' "
+           "AS $$\nBEGIN\nEND;\n$$;")
+    s.send("CREATE TYPE app.future_type AS ENUM ('planted');")
+    future = s.send("""SELECT r.rolname,
+            has_function_privilege(
+                r.oid, 'app.future_function()', 'EXECUTE'),
+            has_type_privilege(r.oid, 'app.future_type', 'USAGE')
+        FROM pg_roles AS r
+        WHERE r.rolname IN ('duetvault_app', 'duetvault_worker')
+        ORDER BY r.rolname COLLATE "C";""")
+    s.send("ROLLBACK;")
+    require(future == ["duetvault_app|f|f",
+                       "duetvault_worker|f|f"],
+            "a future owner function or type starts open: "
+            + repr(future))
 
 
 def check_0025_catalog(s):
@@ -840,7 +861,8 @@ def check_0025_catalog(s):
             ('notification_deliveries', 'kind_otp_purpose'),
             ('notification_deliveries', 'kind_otp_suppressed_burns'),
             ('notification_deliveries', 'kind_account_lock_phase'))
-        ORDER BY 1 COLLATE "C";""")
+        ORDER BY (c.relname || '.' || a.attname || ':' || ty.typname)
+            COLLATE "C";""")
     require(cols == [
         "account_audit_log_entries.account_lock_authority:text",
         "account_audit_log_entries.account_lock_reason:text",
@@ -1501,7 +1523,8 @@ def check_0027_catalog(s):
 # rollback means deferred bundle validators never fire, so
 # what is proven here is the immediate CHECK, guard and FK
 # behaviour of real rows, nothing about a committable bundle.
-_ACCOUNT_0027 = "11111111-1111-4111-8111-111111111111"
+# Not the seeded 0030 account, which stands when these run.
+_ACCOUNT_0027 = "13131313-1313-4131-8131-131313131313"
 _SPACE_0027 = "22222222-2222-4222-8222-222222222222"
 _IDENTITY_0027 = "33333333-3333-4333-8333-333333333333"
 _CANDIDATE_0027 = "44444444-4444-4444-8444-444444444444"
@@ -1982,8 +2005,8 @@ PLANTS_0029 = [
     ("validator overload planted",
      "CREATE FUNCTION "
      "app.validate_account_relay_admissions(integer) "
-     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
-     "AS $$\nBEGIN\n    RETURN NULL;\nEND;\n$$;"),
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN;\nEND;\n$$;"),
     ("ledger constraint trigger disabled",
      "ALTER TABLE app.account_relay_admission_ledgers "
      "DISABLE TRIGGER "
@@ -2023,8 +2046,8 @@ PLANTS_0029 = [
     ("meter guard overload planted",
      "CREATE FUNCTION "
      "app.guard_account_relay_admission_meters(integer) "
-     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
-     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN;\nEND;\n$$;"),
     ("worker execute on meter guard",
      "GRANT EXECUTE ON FUNCTION "
      "app.guard_account_relay_admission_meters() "
@@ -2644,8 +2667,8 @@ PLANTS_0030 = [
     ("validator overload planted",
      "CREATE FUNCTION "
      "app.validate_account_lock(integer) "
-     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
-     "AS $$\nBEGIN\n    RETURN NULL;\nEND;\n$$;"),
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN;\nEND;\n$$;"),
     ("head constraint trigger disabled",
      "ALTER TABLE app.account_locks "
      "DISABLE TRIGGER "
@@ -2685,8 +2708,8 @@ PLANTS_0030 = [
     ("head guard overload planted",
      "CREATE FUNCTION "
      "app.guard_account_locks(integer) "
-     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
-     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN;\nEND;\n$$;"),
     ("worker execute on head guard",
      "GRANT EXECUTE ON FUNCTION "
      "app.guard_account_locks() "
@@ -2794,7 +2817,10 @@ PLANTS_0030 = [
          _ACCOUNT_0030_PLANT,
          lock_instant=f"{_INSTANT_0030} "
                       "+ interval '1 second'"))
-     + "\nALTER TABLE app.account_locks "
+     # Running the deferred validators here proves the row
+     # passes them, and ALTER TABLE needs the queue empty.
+     + f"\n{DRAIN_CONSTRAINTS}\n"
+       "ALTER TABLE app.account_locks "
        "ENABLE TRIGGER trg_account_locks_guard;"),
     ("genesis account created instant null planted",
      "ALTER TABLE app.accounts "
@@ -3448,8 +3474,8 @@ PLANTS_0031 = [
     ("validator overload planted",
      "CREATE FUNCTION "
      "app.validate_account_device_registry(integer) "
-     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
-     "AS $$\nBEGIN\n    RETURN NULL;\nEND;\n$$;"),
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN;\nEND;\n$$;"),
     ("head constraint trigger disabled",
      "ALTER TABLE app.account_device_registries "
      "DISABLE TRIGGER "
@@ -3489,8 +3515,8 @@ PLANTS_0031 = [
     ("head guard overload planted",
      "CREATE FUNCTION "
      "app.guard_account_device_registries(integer) "
-     "RETURNS trigger LANGUAGE plpgsql SET search_path = '' "
-     "AS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;"),
+     "RETURNS void LANGUAGE plpgsql SET search_path = '' "
+     "AS $$\nBEGIN\n    RETURN;\nEND;\n$$;"),
     ("worker execute on head guard",
      "GRANT EXECUTE ON FUNCTION "
      "app.guard_account_device_registries() "
@@ -3653,6 +3679,9 @@ def check_0031_old_matrix_plant(cid):
         for statement in _0031_enroll_statements(
                 _ACCOUNT_0031):
             rejected.send(statement)
+        # The deferred validators accept the bundle, and
+        # ALTER TABLE needs their queue empty.
+        rejected.send(DRAIN_CONSTRAINTS)
         rejected.send(
             "ALTER TABLE app.account_device_registries "
             "ADD CONSTRAINT "
@@ -3868,6 +3897,11 @@ $$;""")
 
 
 _ACCOUNT_0032_SEED = "12121212-1212-4121-8121-121212121213"
+# Device ids are unique across accounts, and the seed stays
+# committed while later plants reuse the 0031 pair, so the seed
+# owns its own two devices.
+_PRIMARY_0032_SEED = "23232323-2323-4232-8232-232323232325"
+_SECONDARY_0032_SEED = "34343434-3434-4343-8343-343434343436"
 _ACCOUNT_0032 = "23232323-2323-4232-8232-232323232324"
 _PROMOTE_OPERATION_0032 = "34343434-3434-4343-8343-343434343435"
 _SNAPSHOT_0032 = "45454545-4545-4454-8454-454545454546"
@@ -3950,15 +3984,20 @@ def _0032_recovery_enroll_statements(account):
     return statements
 
 
-def _0032_secondary_actor_enroll_statements(account):
-    """Grandfather enroll of the secondary approved by
-    the primary, then a begin and a grandfather enroll of
-    the third device approved by the secondary: the old
-    matrix, guard and validator all admit a secondary
-    approver, the domain never does."""
-    instant = _INSTANT_0031
-    statements = _0031_enroll_statements(account)
-    statements += _0032_begin_statements(account, 4, 0)
+def _0032_secondary_actor_enroll_statements():
+    """On the committed grandfather enroll head, a begin and
+    a grandfather enroll of the third device approved by the
+    secondary: the old matrix, guard and validator all admit
+    a secondary approver, the domain never does. The seeded
+    head is the base because the old matrix rejects the
+    first begin of any new account, and the bundle stands at
+    the seeded head's own instant because that matrix ties
+    the last event to the last operation."""
+    account = _ACCOUNT_0032_SEED
+    instant = ("(SELECT last_event_at "
+               "FROM app.account_device_registries "
+               f"WHERE account_id = '{account}')")
+    statements = _0032_begin_statements(account, 4, 0)
     statements += [
         f"""UPDATE app.account_device_registries
     SET generation = 5, last_event_at = {instant},
@@ -3967,11 +4006,11 @@ def _0032_secondary_actor_enroll_statements(account):
         last_operation_kind = 'enroll',
         last_operation_recorded_at = {instant},
         last_operation_resulting_primary_device_id
-            = '{_PRIMARY_0031}',
+            = '{_PRIMARY_0032_SEED}',
         last_operation_target_device_id = '{_THIRD_0032}',
         last_operation_from_device_id = NULL,
         last_operation_actor_device_id
-            = '{_SECONDARY_0031}',
+            = '{_SECONDARY_0032_SEED}',
         last_operation_enrollment_method
             = 'trusted_device_approval',
         last_operation_reauth_method = NULL,
@@ -3989,9 +4028,12 @@ def _0032_secondary_actor_enroll_statements(account):
         _0031_ledger_entry(
             account, _SECOND_ENROLL_OPERATION_0032, 3,
             "enroll", "enrolled", 5),
-        _0031_ledger_head_update(account, 5, 3),
+        # The begin records no ledger entry, so the ledger is
+        # one generation behind the device head.
+        _0031_ledger_head_update(account, 4, 3),
     ]
-    return statements
+    return [statement.replace(_INSTANT_0031, instant)
+            for statement in statements]
 
 
 def _0032_promote_head_statement(account, reauth,
@@ -4130,13 +4172,10 @@ PLANTS_0032 = [
      "ALTER TABLE app.account_device_registries "
      "DISABLE TRIGGER trg_account_device_registries_guard;\n"
      + "\n".join(_0031_genesis_statements(_ACCOUNT_0032))
-     + f"\nUPDATE app.account_device_registries\n"
-     f"    SET generation = 2,\n"
-     f"        pending_id = '{_PENDING_0031}',\n"
-     f"        pending_candidate_device_id"
-     f" = '{_SECONDARY_0031}',\n"
-     f"        pending_status = 'pending'\n"
-     f"    WHERE account_id = '{_ACCOUNT_0032}';"),
+     # A complete pending slot, so only the null kind past
+     # genesis is wrong with this head.
+     + "\n" + "\n".join(
+         _0032_begin_statements(_ACCOUNT_0032, 2, 0))),
     ("backup vault reauth head row planted",
      "ALTER TABLE app.account_device_registries "
      "DROP CONSTRAINT "
@@ -4150,6 +4189,8 @@ PLANTS_0032 = [
      f"        last_operation_id"
      f" = '{_PROMOTE_OPERATION_0032}',\n"
      f"        last_operation_kind = 'promote',\n"
+     f"        last_operation_resulting_primary_device_id"
+     f" = '{_SECONDARY_0031}',\n"
      f"        last_operation_target_device_id"
      f" = '{_SECONDARY_0031}',\n"
      f"        last_operation_from_device_id"
@@ -4164,8 +4205,10 @@ PLANTS_0032 = [
      f" = '{_SNAPSHOT_0032}'\n"
      f"    WHERE account_id = '{_ACCOUNT_0032}';"),
     ("trusted secondary actor head row planted",
-     "\n".join(_0032_secondary_actor_enroll_statements(
-         _ACCOUNT_0032))),
+     "\n".join(_0032_secondary_actor_enroll_statements())
+     # Not only the CHECK and the guard: the deferred
+     # validators accept the secondary approver too.
+     + "\n" + DRAIN_CONSTRAINTS),
 ]
 
 
@@ -4203,7 +4246,13 @@ def seed_0032_grandfather_head(cid):
             "_last_operation_matrix;")
         for statement in _0031_enroll_statements(
                 _ACCOUNT_0032_SEED):
-            s.send(statement)
+            s.send(statement
+                   .replace(_PRIMARY_0031, _PRIMARY_0032_SEED)
+                   .replace(_SECONDARY_0031,
+                            _SECONDARY_0032_SEED))
+        # The deferred validators accept the bundle, and
+        # ALTER TABLE needs their queue empty.
+        s.send(DRAIN_CONSTRAINTS)
         s.send(
             "ALTER TABLE app.account_device_registries "
             "ADD CONSTRAINT "
@@ -4524,6 +4573,7 @@ def check_0032_row_plants(cid, s):
             for statement in statements:
                 rejected.send(statement)
             if isolate_guard:
+                rejected.send(DRAIN_CONSTRAINTS)
                 rejected.send(
                     "ALTER TABLE "
                     "app.account_device_registries "

@@ -56,15 +56,13 @@
 -- and other definition drift outside the pinned axes
 -- rests on the reviewed chain and operations, outside
 -- this audit's scope, and no claim below says otherwise.
--- The
--- array-type typacl pin (the owner USAGE entry alone on
--- each of the 12 array types) is
--- pinned by the same convention as the row types and has
--- not yet been confirmed on a real PostgreSQL 17 instance;
--- the disposable PG17 fixture plant and catalog checks are
--- what will prove or refute it, and until that fixture runs
--- green this slice must not be described as closing the
--- 0020..0024 residual gap.
+-- PostgreSQL gives a table's row type and its array type no
+-- default privileges: typacl is null, which means the
+-- built-in default, USAGE for the owner and for PUBLIC. The
+-- type pin below is therefore that effective ACL, exactly;
+-- it does not claim PUBLIC has no USAGE there. Slice 0019
+-- accepted this: app and worker cannot create anything in
+-- the database, and table data stays behind the table ACL.
 -- Audit axes, each fail-closed in the one DO block below:
 -- AA-B1 the exact executor session and roles of slice 0019
 -- (session and current user, database, encoding, replication
@@ -96,9 +94,10 @@
 -- join so no table escapes the exact array;
 -- AA-B4 the exact function ACL (the owner EXECUTE entry
 -- alone on each of the 17 functions, granted by the owner,
--- not grantable) and the exact type ACL (the owner USAGE
--- entry alone on each of the 24 row and array types), the
--- same left-join '-' rendering for an empty or null ACL;
+-- not grantable) and the exact effective type ACL (the
+-- built-in default alone, owner and PUBLIC USAGE, on each of
+-- the 24 row and array types; PUBLIC renders as '-'), an
+-- empty ACL rendering one bare '-' row through the left join;
 -- AA-B5 no column ACL anywhere on the 12 tables (attacl IS
 -- NULL on every live column) and every TOAST table of the 12
 -- owned by the owner with relacl NULL in schema pg_toast;
@@ -1449,14 +1448,16 @@ BEGIN
                 'validate_account_vault_transfers:duetvault_owner:EXECUTE:false:duetvault_owner'] THEN
         RAISE EXCEPTION 'duetvault append acl audit preflight failed';
     END IF;
-    -- The exact type ACL: the owner USAGE entry alone on each
-    -- of the 24 row and array types of the 12 tables, granted
-    -- by the owner and not grantable, no entry for the app,
-    -- worker or migrator role, PUBLIC or any other grantee,
-    -- an empty or null typacl rendering one '-' entry
-    -- through the left join. The array-type half of this pin
-    -- is convention-pinned and not yet confirmed on a real
-    -- PostgreSQL 17 instance, as the header records.
+    -- The exact effective type ACL on each of the 24 row and
+    -- array types of the 12 tables: the built-in default
+    -- alone, USAGE for PUBLIC (grantee rendering as '-') and
+    -- for the owner, granted by the owner and not grantable,
+    -- no entry for the app, worker or migrator role or any
+    -- other grantee. PostgreSQL leaves typacl null on these
+    -- types, so acldefault spells out what null grants, and a
+    -- type whose stored ACL was repaired back to the same two
+    -- entries passes too. An empty typacl renders one bare
+    -- '-' entry through the left join and fails.
     IF (SELECT array_agg(
                 t.typname || ':' || coalesce(gr.rolname, '-')
                     || ':' || coalesce(a.privilege_type, '-')
@@ -1467,7 +1468,9 @@ BEGIN
                     coalesce(a.privilege_type, '-') COLLATE "C")
             FROM pg_type AS t
             LEFT JOIN LATERAL aclexplode(
-                nullif(t.typacl, '{}'::aclitem[])) AS a
+                nullif(coalesce(t.typacl,
+                    acldefault('T', t.typowner)),
+                    '{}'::aclitem[])) AS a
                 ON true
             LEFT JOIN pg_roles AS gr ON gr.oid = a.grantee
             LEFT JOIN pg_roles AS gt ON gt.oid = a.grantor
@@ -1494,29 +1497,53 @@ BEGIN
                     'account_vault_transfer_operations',
                     'account_vault_transfers'))
             IS DISTINCT FROM ARRAY[
+                '_account_lock_operations:-:USAGE:false:duetvault_owner',
                 '_account_lock_operations:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_locks:-:USAGE:false:duetvault_owner',
                 '_account_locks:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_otp_defence_refs:-:USAGE:false:duetvault_owner',
                 '_account_otp_defence_refs:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_otp_defences:-:USAGE:false:duetvault_owner',
                 '_account_otp_defences:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_recovery_key_attempt_refs:-:USAGE:false:duetvault_owner',
                 '_account_recovery_key_attempt_refs:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_recovery_key_attempts:-:USAGE:false:duetvault_owner',
                 '_account_recovery_key_attempts:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_relay_admission_ledgers:-:USAGE:false:duetvault_owner',
                 '_account_relay_admission_ledgers:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_relay_admission_meters:-:USAGE:false:duetvault_owner',
                 '_account_relay_admission_meters:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_relay_admissions:-:USAGE:false:duetvault_owner',
                 '_account_relay_admissions:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_unlock_initiate_history:-:USAGE:false:duetvault_owner',
                 '_account_unlock_initiate_history:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_vault_transfer_operations:-:USAGE:false:duetvault_owner',
                 '_account_vault_transfer_operations:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_vault_transfers:-:USAGE:false:duetvault_owner',
                 '_account_vault_transfers:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_lock_operations:-:USAGE:false:duetvault_owner',
                 'account_lock_operations:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_locks:-:USAGE:false:duetvault_owner',
                 'account_locks:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_otp_defence_refs:-:USAGE:false:duetvault_owner',
                 'account_otp_defence_refs:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_otp_defences:-:USAGE:false:duetvault_owner',
                 'account_otp_defences:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_recovery_key_attempt_refs:-:USAGE:false:duetvault_owner',
                 'account_recovery_key_attempt_refs:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_recovery_key_attempts:-:USAGE:false:duetvault_owner',
                 'account_recovery_key_attempts:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_relay_admission_ledgers:-:USAGE:false:duetvault_owner',
                 'account_relay_admission_ledgers:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_relay_admission_meters:-:USAGE:false:duetvault_owner',
                 'account_relay_admission_meters:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_relay_admissions:-:USAGE:false:duetvault_owner',
                 'account_relay_admissions:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_unlock_initiate_history:-:USAGE:false:duetvault_owner',
                 'account_unlock_initiate_history:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_vault_transfer_operations:-:USAGE:false:duetvault_owner',
                 'account_vault_transfer_operations:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_vault_transfers:-:USAGE:false:duetvault_owner',
                 'account_vault_transfers:duetvault_owner:USAGE:false:duetvault_owner'] THEN
         RAISE EXCEPTION 'duetvault append acl audit preflight failed';
     END IF;
@@ -1596,11 +1623,12 @@ BEGIN
     END IF;
     -- The exact default-privilege rows slice 0019 left for
     -- the four roles: the owner revoke-PUBLIC set only --
-    -- tables, sequences, functions and types in schemas app
-    -- and migration, schemas globally (the global row renders
-    -- its namespace as '-') -- every exploded entry the owner
-    -- alone, granted by the owner and not grantable, and no
-    -- row at all for the migrator, app or worker role. A
+    -- types and functions, both global (a global row renders
+    -- its namespace as '-'), the only two kinds with a
+    -- built-in PUBLIC default to take away -- every exploded
+    -- entry the owner alone, granted by the owner and not
+    -- grantable, and no row at all for the migrator, app or
+    -- worker role. A
     -- default-privileges plant still present fails here
     -- beside the object ACL it may already have widened; an
     -- extra row carrying an empty ACL still renders one '-'
@@ -1630,34 +1658,8 @@ BEGIN
             WHERE d.defaclrole IN (owner_oid, migrator_oid,
                 app_oid, worker_oid))
             IS DISTINCT FROM ARRAY[
-                'duetvault_owner:-:n:duetvault_owner:CREATE:false:duetvault_owner',
-                'duetvault_owner:-:n:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:T:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:f:duetvault_owner:EXECUTE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:DELETE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:INSERT:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:MAINTAIN:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:REFERENCES:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:TRIGGER:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:TRUNCATE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:migration:T:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:migration:f:duetvault_owner:EXECUTE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:DELETE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:INSERT:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:MAINTAIN:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:REFERENCES:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:TRIGGER:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:TRUNCATE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:UPDATE:false:duetvault_owner'] THEN
+                'duetvault_owner:-:T:duetvault_owner:USAGE:false:duetvault_owner',
+                'duetvault_owner:-:f:duetvault_owner:EXECUTE:false:duetvault_owner'] THEN
         RAISE EXCEPTION 'duetvault append acl audit preflight failed';
     END IF;
 END

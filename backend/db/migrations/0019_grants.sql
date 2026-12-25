@@ -1538,8 +1538,9 @@ BEGIN
     -- the same way in the state inventory above)
     -- (the grants below are the first ones ever made; a null
     -- typacl on a table row/array type is the implicit PUBLIC
-    -- USAGE, gated by schema USAGE below and left in place,
-    -- while future types lose it by default privilege), no
+    -- USAGE, gated by schema USAGE below and left in place;
+    -- standalone types created later lose it by default
+    -- privilege, table row/array types never do), no
     -- column ACL exists, and no default-privilege row exists
     -- yet for any of the four roles in any schema.
     IF EXISTS (
@@ -1861,14 +1862,20 @@ REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA app FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.guard_fail()
     TO duetvault_app, duetvault_worker;
 
--- Future objects created by the owner in schemas app and
--- migration start with no PUBLIC access, types included (a new
--- enum/domain/composite type otherwise starts with PUBLIC
--- USAGE), and a schema the owner might create later starts
--- with no PUBLIC access either. Nothing is granted on schema
--- migration or the state table here, and the existing state
--- schema/table revokes are not restated: the preflight above
--- already asserted their ACLs carry no PUBLIC entry.
+-- Future objects created by the owner start with no PUBLIC
+-- access. PostgreSQL gives PUBLIC two built-in defaults that
+-- matter here, EXECUTE on functions and USAGE on types, and
+-- they can only be taken away globally: a per-schema default is
+-- added on top of the global one, so an IN SCHEMA ... REVOKE
+-- for functions or types succeeds and changes nothing. Those
+-- two revokes therefore carry no IN SCHEMA, and they are the
+-- only two that leave a pg_default_acl row. Tables, sequences
+-- and schemas have no built-in PUBLIC access; their revokes
+-- below restate that and leave no row.
+-- Nothing is granted on schema migration or the state table
+-- here, and the existing state schema/table revokes are not
+-- restated: the preflight above already asserted their ACLs
+-- carry no PUBLIC entry.
 -- There is deliberately no default grant to app or worker: a
 -- new table, sequence, function or type is unusable by them
 -- until a reviewed migration grants it by name and the static
@@ -1878,17 +1885,13 @@ ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
 ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
     IN SCHEMA app REVOKE ALL ON SEQUENCES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
-    IN SCHEMA app REVOKE ALL ON FUNCTIONS FROM PUBLIC;
-ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
-    IN SCHEMA app REVOKE ALL ON TYPES FROM PUBLIC;
-ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
     IN SCHEMA migration REVOKE ALL ON TABLES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
     IN SCHEMA migration REVOKE ALL ON SEQUENCES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
-    IN SCHEMA migration REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+    REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
-    IN SCHEMA migration REVOKE ALL ON TYPES FROM PUBLIC;
+    REVOKE ALL ON TYPES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner
     REVOKE ALL ON SCHEMAS FROM PUBLIC;
 

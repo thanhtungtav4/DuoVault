@@ -568,7 +568,7 @@ BEGIN
                 AND proconfig IS NOT DISTINCT FROM
                     ARRAY['search_path='
                         || pg_catalog.quote_ident('')]
-                AND md5(prosrc) = '9f2ab4cf675cc0f2cd2fc96f65dfa55d'
+                AND md5(prosrc) = '91b4f7fdba4c38d270e19247f0b37580'
                 AND proacl IS NOT NULL
                 AND NOT EXISTS (
                     SELECT 1
@@ -593,7 +593,9 @@ BEGIN
     -- as the executor state DDL left it), the relacl of the
     -- state table (the owner entries alone), the typacl of
     -- the row and array types of the three tables (the
-    -- owner USAGE entry alone on each), the proacl of
+    -- built-in default alone on each, owner and PUBLIC USAGE:
+    -- PostgreSQL stores a null typacl for them and applies no
+    -- default privilege), the proacl of
     -- guard_fail (owner, app and worker EXECUTE, the one
     -- direct-call helper slice 0019 grants) and of the two
     -- guard functions and the replaced validator (owner
@@ -722,7 +724,9 @@ BEGIN
                     coalesce(a.privilege_type, '-') COLLATE "C")
             FROM pg_type AS t
             LEFT JOIN LATERAL aclexplode(
-                nullif(t.typacl, '{}'::aclitem[])) AS a
+                nullif(coalesce(t.typacl,
+                    acldefault('T', t.typowner)),
+                    '{}'::aclitem[])) AS a
                 ON true
             LEFT JOIN pg_roles AS gr ON gr.oid = a.grantee
             LEFT JOIN pg_roles AS gt ON gt.oid = a.grantor
@@ -735,11 +739,17 @@ BEGIN
                     'account_operation_ledger_entries',
                     '_account_operation_ledger_entries'))
             IS DISTINCT FROM ARRAY[
+                '_account_device_registries:-:USAGE:false:duetvault_owner',
                 '_account_device_registries:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_devices:-:USAGE:false:duetvault_owner',
                 '_account_devices:duetvault_owner:USAGE:false:duetvault_owner',
+                '_account_operation_ledger_entries:-:USAGE:false:duetvault_owner',
                 '_account_operation_ledger_entries:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_device_registries:-:USAGE:false:duetvault_owner',
                 'account_device_registries:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_devices:-:USAGE:false:duetvault_owner',
                 'account_devices:duetvault_owner:USAGE:false:duetvault_owner',
+                'account_operation_ledger_entries:-:USAGE:false:duetvault_owner',
                 'account_operation_ledger_entries:duetvault_owner:USAGE:false:duetvault_owner']
         OR (SELECT array_agg(
                 p.proname || ':' || coalesce(gr.rolname, '-')
@@ -786,11 +796,12 @@ BEGIN
     END IF;
     -- The exact default-privilege rows slice 0019 left for
     -- the four roles: the owner revoke-PUBLIC set only --
-    -- tables, sequences, functions and types in schemas app
-    -- and migration, schemas globally (the global row renders
-    -- its namespace as '-') -- every exploded entry the owner
-    -- alone, granted by the owner and not grantable, and no
-    -- row at all for the migrator, app or worker role. A
+    -- types and functions, both global (a global row renders
+    -- its namespace as '-'), the only two kinds with a
+    -- built-in PUBLIC default to take away -- every exploded
+    -- entry the owner alone, granted by the owner and not
+    -- grantable, and no row at all for the migrator, app or
+    -- worker role. A
     -- planted ALTER DEFAULT PRIVILEGES grant to the worker
     -- role or excess app privileges in schema app is drift
     -- from the slice 0019 rows this slice stands on, past a
@@ -824,34 +835,8 @@ BEGIN
             WHERE d.defaclrole IN (owner_oid, migrator_oid,
                 app_oid, worker_oid))
             IS DISTINCT FROM ARRAY[
-                'duetvault_owner:-:n:duetvault_owner:CREATE:false:duetvault_owner',
-                'duetvault_owner:-:n:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:T:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:f:duetvault_owner:EXECUTE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:DELETE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:INSERT:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:MAINTAIN:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:REFERENCES:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:TRIGGER:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:TRUNCATE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:migration:T:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:migration:f:duetvault_owner:EXECUTE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:DELETE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:INSERT:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:MAINTAIN:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:REFERENCES:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:TRIGGER:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:TRUNCATE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:UPDATE:false:duetvault_owner'] THEN
+                'duetvault_owner:-:T:duetvault_owner:USAGE:false:duetvault_owner',
+                'duetvault_owner:-:f:duetvault_owner:EXECUTE:false:duetvault_owner'] THEN
         RAISE EXCEPTION 'duetvault device registry last operation axes preflight failed';
     END IF;
     -- The three tables by exact identity and storage shape:
@@ -1403,7 +1388,7 @@ BEGIN
                 c.relname || ':' || tg.tgname
                     || ':' || fn.nspname || '.' || p.proname
                     || ':' || tg.tgtype
-                    || ':' || tg.tgenabled
+                    || ':' || tg.tgenabled::text
                     || ':' || (tg.tgqual IS NULL)
                     || ':' || (tg.tgattr::text = '')
                     || ':' || tg.tgnargs
@@ -3383,8 +3368,8 @@ BEGIN
     END IF;
     IF head_generation - entry_count
             < revoked_count + min_promotes + ref_count
-                + CASE WHEN head_pending_status = 'cancelled'
-                    THEN 1 ELSE 0 END
+                + (CASE WHEN head_pending_status = 'cancelled'
+                    THEN 1 ELSE 0 END)
     THEN
         PERFORM app.guard_fail();
     END IF;

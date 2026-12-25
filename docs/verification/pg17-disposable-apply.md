@@ -16,6 +16,41 @@ Harness tự tạo đúng một container bằng `docker run --detach --rm --net
 
 **Đường chạy:** admin chạy riêng `bootstrap/0000_roles.sql`. Sau đó một kết nối `duetvault_migrator` qua socket cục bộ lấy advisory lock, chuyển sang `duetvault_owner`, kiểm tra catalog và state trước khi đọc ledger. Với mỗi file, insert tham số hoá bằng `psql \bind`; dữ liệu UTF‑8 đã đối chiếu checksum được gửi nguyên file bằng một simple query qua `\gexec`. BEGIN lồng của file sinh cảnh báo **đã có transaction** như hợp đồng thiết kế. COMMIT của file commit cả DDL lẫn hàng state. Lỗi SQL dừng phiên, không sửa state. Kết nối mới sau lần áp dụng đầu chạy lại inventory, đọc đủ 22 tên và checksum và không chạy lại SQL.
 
+## Chuỗi 0001–0032 áp sạch trên PG17 (25/12/2026)
+
+- **Kết quả:** `tools/db/test_pg17.py` chạy trọn, exit 0. Bootstrap 0000
+  và 32 migration commit; kết nối mới đọc đúng 32 tên/checksum, 0
+  pending. Catalog cuối: 59 bảng, 87 hàm, 162 index, 118 trigger.
+- **Plant:** 258 ca (29/27/19/33/34/38/38/40 cho 0025–0032), ca nào cũng
+  dựng được, bị từ chối bằng chính ngoại lệ preflight của file đó và
+  không để lại gì trong ledger. Mỗi file đều áp sạch ngay sau các plant của
+  nó, nên lời từ chối không phải do preflight hỏng sẵn.
+- **Lỗi thật mà lượt chạy lộ ra, đã sửa cùng đợt:**
+  - 0019: thu hồi quyền mặc định trên hàm/kiểu bằng `IN SCHEMA` không có
+    tác dụng. Chuyển thành cấp toàn cục.
+  - 0026, 0031, 0032: `CASE … THEN` không ngoặc trong điều kiện `IF` làm
+    PL/pgSQL báo lỗi cú pháp.
+  - 0029–0032: `text || tgenabled` mơ hồ toán tử, thêm `::text`.
+  - 0026–0032: pin preflight lệch catalog thật (trigger khoá ngoại nội bộ,
+    `IN` trên cột bigint, collation cột text, `pg_default_acl`, ACL của
+    kiểu hàng/mảng). Pin được suy lại từ SQL nguồn rồi mới đối chiếu
+    với catalog, không chép digest từ DB.
+  - Fixture: sáu plant overload khai hàm trigger có tham số, vài plant
+    `ALTER TABLE` khi còn trigger hoãn, trùng `device_id`/`account_id` với
+    hàng seed.
+- **Hai lỗi nghiệp vụ mà 0030 và 0031/0032 viết ra để sửa** đều tái hiện
+  được trên bản cũ và hết trên bản mới.
+- **Môi trường:** PostgreSQL 17 từ gói npm `@embedded-postgres/darwin-arm64`
+  17.12.0-beta.19, chạy trực tiếp trên macOS arm64, chỉ socket cục bộ, dữ
+  liệu giả. Docker trên máy đo bị treo nên lệnh `docker` của harness được
+  thay bằng shim trỏ tới cluster tạm này. **Chưa phải** image `postgres:17`
+  trên Linux; job PG17 của CI mới là bằng chứng cho đường đó.
+- **Không chứng minh:** executor production, quyền trên nhà cung cấp đích,
+  nâng cấp DB có dữ liệu, hay gate G0/G1. Không tick gate, không nâng AC.
+
+Các mục dưới là lịch sử tại thời điểm ghi; chỗ nào nói “chưa chạy/chưa
+proven” cho 0025–0032 thì đọc theo kết quả trên.
+
 ## Bằng chứng lịch sử PR #19 trước khi sửa preflight (nền 8cdd08e)
 
 - Nền: `8cdd08e37469822d96a8a69f066480a47fe81663`. Chạy
