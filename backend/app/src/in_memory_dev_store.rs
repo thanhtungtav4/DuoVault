@@ -19,7 +19,8 @@
 //!   (`invite_slot_generation`, `issue_invite`,
 //!   `consume_invite_bound`, `cancel_invite_bound`,
 //!   `reject_join_bound`, `complete_join_bound`) cùng
-//!   `create_space_genesis_bound` là `pub(crate)`, riêng wrapper
+//!   `create_space_genesis_bound`/`change_configuration_bound`
+//!   là `pub(crate)`, riêng wrapper
 //!   CAS `consume_invite` + seed `insert_space_slot` chỉ còn
 //!   `cfg(test)` cho fixture trong crate: ngoài crate là endpoint
 //!   fake hẹp sáu thao tác lời mời + facade genesis space
@@ -117,7 +118,8 @@
 //!   `create_space_genesis_bound` và sáu method lời mời
 //!   (`invite_slot_generation`, `issue_invite`,
 //!   `consume_invite_bound`, `cancel_invite_bound`,
-//!   `reject_join_bound`, `complete_join_bound`); `cfg(test)` gồm
+//!   `reject_join_bound`, `complete_join_bound`,
+//!   `change_configuration_bound`); `cfg(test)` gồm
 //!   `account_operation_ledger_generation`,
 //!   `lookup_account_operation`, `record_account_operation`,
 //!   `insert_space_slot`, `consume_invite`. Ngoại lệ không kiểm
@@ -196,10 +198,11 @@
 //!   [`crate::invite_endpoint`]. Caller inject hai sổ phiên
 //!   riêng hay hai sổ grant riêng cho hai store là miswiring
 //!   quay lại hai sổ (sổ grant: split-brain replay, doc
-//!   [`crate::atomic_grant`]). Kho dev chưa có consumer của sổ
-//!   grant — consumer đích `change_configuration` là slice
-//!   wiring riêng chưa làm, cấm consumer giả. Khi wiring
-//!   consumer đó: thứ tự khóa phía dev là `inner` → sổ phiên
+//!   [`crate::atomic_grant`]). Kho dev đã nối consumer sổ
+//!   grant `change_configuration_bound` fake (endpoint/limiter/
+//!   journal cấu hình + composite domain năm aggregate, doc
+//!   [`crate::space_configuration_endpoint`]): thứ tự khóa
+//!   phía dev là `inner` → sổ phiên
 //!   → sổ grant (endpoint còn giữ guard probe bundle thì
 //!   `bundles` → `inner` → sổ phiên → sổ grant), cấm mọi
 //!   đường ngược (grant → `inner`/sổ phiên, sổ phiên →
@@ -211,9 +214,15 @@
 //!   và mở cửa sổ đổi trạng thái sau phân loại token), cấm
 //!   `await`/closure tầng gọi dưới khóa như mọi thao tác kho.
 //!   F1 của sổ grant (token bind ledger identity, doc
-//!   [`crate::atomic_grant`]) đã đóng ở tầng fake nhưng wiring
-//!   vẫn BLOCK vì endpoint/limiter/journal/domain plan-commit/
-//!   nguồn snapshot chưa làm. Residual
+//!   [`crate::atomic_grant`]) đã đóng ở tầng fake và consumer
+//!   đổi cấu hình ack exact-retry qua `verify_prepared` trên
+//!   sổ của kho; BLOCK HTTP/G1 vẫn nguyên (journal hiệu ứng
+//!   cấu hình fake không phải outbox, mất khi restart, không
+//!   dispatch thông báo/xóa cache thật, hủy lời mời thật,
+//!   fingerprint ý định mờ kỷ luật call-site, snapshot tài
+//!   khoản/thiết bị suy từ genesis + phiên sống + guard probe
+//!   máy chính — G1 một transaction CAS đọc hàng thật).
+//!   Residual
 //!   timing: kiểm phiên
 //!   quét tuyến tính và dừng sớm ở bản ghi trùng, nên thời gian phản
 //!   hồi lộ vị trí/tồn tại của bản ghi trong sổ (chặn bởi trần phiên
@@ -269,16 +278,24 @@
 //! `rehydrate` → gọi domain → ghi lại `to_record`), còn slot space giữ
 //! trực tiếp bundle sáu aggregate (vòng đời/membership/cấu hình/ô lời
 //! mời/nhật ký audit/sổ thao tác phía space) + mốc tham gia cấu
-//! hình + journal hiệu ứng tham gia fake
+//! hình + journal hiệu ứng tham gia fake + journal hiệu ứng
+//! cấu hình fake riêng (thông báo/xóa cache chỉ journal, hủy
+//! lời mời thật; trần 64 fail-closed tiền-kiểm, dedup
+//! operation, không trả ra caller)
 //! (take bundle ra → đối chiếu bất biến
 //! chéo: sáu aggregate cùng `space_id` bằng khóa slot, chủ
 //! vòng đời/cấu hình/lời mời bằng `owner_id` giữ tách trong slot,
 //! thành viên vòng đời bằng thành viên hiện tại membership, mốc tham
-//! gia cấu hình bằng `joined_at` hiện tại, journal gồm các nhóm bốn
-//! bản ghi trọn vẹn đúng thứ tự/đích trong trần 64 — lệch là poison
+//! gia cấu hình bằng `joined_at` hiện tại, journal tham gia gồm
+//! các nhóm bốn bản ghi trọn vẹn đúng thứ tự/đích trong trần 64,
+//! journal cấu hình gồm các nhóm `[Notify]`/`[Notify, Clear]`/
+//! `[Invalidate]` trọn vẹn đích/thời gian trong trần 64, operation
+//! không trùng giữa các nhóm — lệch là poison
 //! slot → gọi
-//! domain trên `invite_slot` của bundle với năm thao tác cũ, hoặc
-//! composite trên cả bundle + sổ ứng viên với `complete_join_bound`
+//! domain trên `invite_slot` của bundle với năm thao tác cũ,
+//! composite trên cả bundle + sổ ứng viên với `complete_join_bound`,
+//! hoặc composite cấu hình năm aggregate + sổ tài khoản chủ +
+//! grant hai pha với `change_configuration_bound`
 //! → đặt bundle trở lại, kể cả khi domain lỗi, trước khi xét kết
 //! quả; composite giữ thứ tự khóa `inner` → sổ phiên suốt một
 //! critical section). API
@@ -298,8 +315,12 @@
 //! Fence chỉ tăng khi có thay đổi thật: ghi sổ `Applied`, phát hành lời mời thành
 //! công, tiêu hao lời mời `Consumed`, hủy lời mời `Cancelled`,
 //! từ chối lần thử đang chờ `Recorded`, hoàn tất tham gia
-//! `Joined` (fence slot space + fence sổ ứng viên cùng +1).
-//! `AlreadyApplied`, `Retry`, các kết cục `Already*` của
+//! `Joined` (fence slot space + fence sổ ứng viên cùng +1),
+//! đổi cấu hình tươi `Applied`/`NoChange` (fence slot space +
+//! fence sổ tài khoản chủ cùng +1, tiền-kiểm `checked_add`
+//! trước mutation, tràn abort generic không poison).
+//! `AlreadyApplied` (kể cả exact-retry đổi cấu hình ở fence
+//! `u64::MAX` vẫn ack), `Retry`, các kết cục `Already*` của
 //! hủy/`AlreadyRejected` của từ chối/`AlreadyJoined` của hoàn
 //! tất, tra
 //! cứu và mọi lỗi đều không tăng fence. Giao thức thử lại exact sau
@@ -538,7 +559,7 @@
 //! fake sáu thao tác lời mời ([`crate::invite_endpoint`]) +
 //! facade genesis space ([`crate::space_creation_endpoint`])
 //! là bề mặt ngoài. Disclaimer
-//! blindness, gồm **arity-blindness tường minh**: mười ba block
+//! blindness, gồm **arity-blindness tường minh**: mười bốn block
 //! dưới chỉ đỏ khi đúng tên + arity đã xét tái xuất hiện gọi
 //! được từ ngoài crate (`insert_space_slot` arity 5,
 //! `create_space_genesis_bound` arity 3,
@@ -547,6 +568,7 @@
 //! `consume_invite` arity 7, `consume_invite_bound` arity 7,
 //! `cancel_invite_bound` arity 4, `reject_join_bound` arity 6,
 //! `complete_join_bound` arity 12,
+//! `change_configuration_bound` arity 8,
 //! `lookup_account_operation` arity 8,
 //! `record_account_operation` arity 4,
 //! `account_operation_ledger_generation` arity 2,
@@ -656,6 +678,15 @@
 //!
 //! ```compile_fail
 //! use duovault_app::InMemoryDevStore;
+//! fn change_configuration_bound(store: &InMemoryDevStore) {
+//!     let _ = store.change_configuration_bound(
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     );
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::InMemoryDevStore;
 //! fn lookup(store: &InMemoryDevStore) {
 //!     let _ = store.lookup_account_operation(
 //!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
@@ -696,7 +727,7 @@ use duovault_domain::invite::{
     CancelOutcome, ConsumeOutcome, InviteDeadlineMode, InviteError, InviteState, JoinEligibility,
     JoinOutcome, JoinOutcomeRecorder, SpaceInviteSlot, SpaceJoinContext, UnixSeconds,
 };
-use duovault_domain::lease::{AccountState, PolicyVersion};
+use duovault_domain::lease::{AccountState, DeviceState, MembershipState, PolicyVersion};
 use duovault_domain::lifecycle::{
     DeleteMode, LifecycleEffect, LifecycleEventKind, LifecycleOperationKind, LifecycleSnapshot,
     NotifyTarget, OperationParameters, RecordedOutcome as LifecycleRecordedOutcome, SpaceLifecycle,
@@ -715,14 +746,20 @@ use duovault_domain::operation_ledger::{
     OperationTarget, RecordedOperationSummary, SpaceCreationOperationKind,
     SpaceCreationRecordedOutcome, VerifiedOperationRecordAssertion,
 };
+use duovault_domain::permission::DeviceContext;
 use duovault_domain::quota::{FREE_MAX_JOINED_SPACES, join_eligibility};
-#[cfg(test)]
-use duovault_domain::sensitive_action::SensitiveAction;
+use duovault_domain::sensitive_action::{
+    AccountRestriction, SensitiveAction, SensitiveActionGrant,
+};
 #[cfg(test)]
 use duovault_domain::space::Epoch;
+use duovault_domain::space::Role;
 use duovault_domain::space_audit_log::{SpaceAuditLog, SpaceAuditLogPolicy};
 use duovault_domain::space_cloud_migration::SpaceCloudStorage;
-use duovault_domain::space_config::{SpaceConfig, SpaceConfiguration};
+use duovault_domain::space_config::{
+    SpaceConfig, SpaceConfigAuditedChangeOutcome, SpaceConfigEffect, SpaceConfiguration,
+    SpaceConfigurationSnapshot,
+};
 use duovault_domain::space_creation::{
     SpaceCreationAuthority, SpaceCreationEffect, SpaceCreationError, SpaceCreationFingerprint,
     SpaceCreationRequest, plan_space_creation,
@@ -730,7 +767,9 @@ use duovault_domain::space_creation::{
 use duovault_domain::space_operation_ledger::{SpaceOperationLedger, SpaceOperationLedgerPolicy};
 use uuid::Uuid;
 
-use crate::atomic_grant::AtomicGrantLedger;
+use crate::atomic_grant::{
+    AtomicGrantLedger, ExpectedGrantUse, PreparedGrantKind, ServerExpectedGrantBinding,
+};
 #[cfg(test)]
 use crate::auth_scope::VerifiedSpaceOwnershipAssertion;
 use crate::auth_scope::{AuthSessionId, AuthenticatedScope};
@@ -1240,6 +1279,107 @@ impl JoinEffectRecord {
     }
 }
 
+/// Trần số bản ghi journal hiệu ứng đổi cấu hình fake trong
+/// một bundle: trần nội bộ của kho, không thuộc
+/// [`DevStoreLimits`], fail-closed generic khi nhóm bản ghi
+/// kế tiếp không còn chỗ (tiền-kiểm của
+/// `change_configuration_bound`, doc hàm). Trần riêng, không
+/// chung hằng/bucket với journal hiệu ứng tham gia.
+const MAX_SPACE_CONFIGURATION_EFFECT_RECORDS: usize = 64;
+
+/// Loại hiệu ứng đổi cấu hình được ghi vào journal fake của
+/// kho, đúng tập hiệu ứng còn lại của composite domain sau
+/// khi audit/advance đã thực thi trong domain: thông báo
+/// thành viên trước lần xem kế tiếp, xóa cache thành viên ở
+/// lần kết nối kế tiếp, hủy lời mời đang chờ. Đây chỉ là
+/// nhãn journal nội bộ của kho fake, không phải outbox/
+/// thông báo thật và không trả ra caller (residual doc
+/// module).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SpaceConfigurationEffectKind {
+    /// Hiệu ứng thông báo thành viên trước lần xem kế tiếp.
+    NotifyMemberBeforeNextView,
+    /// Hiệu ứng xóa cache thành viên ở lần kết nối kế tiếp.
+    ClearMemberCacheOnNextConnect,
+    /// Hiệu ứng hủy ô lời mời đang chờ (thực thi thật trên
+    /// `invite_slot` cùng critical section, doc hàm bound).
+    InvalidatePendingInvite,
+}
+
+/// Một bản ghi journal hiệu ứng đổi cấu hình fake, app-owned
+/// và private trong kho: chỉ bốn trục tối thiểu (thao tác
+/// cấu hình sinh hiệu ứng, loại hiệu ứng đóng, tài khoản
+/// đích đã resolve phía kho — thành viên cho thông báo/xóa
+/// cache, không đích cho hủy lời mời — mốc xảy ra). Không
+/// thiết bị/email/trạng thái gửi/lần thử/sequence kiểu
+/// domain; ghi journal không enqueue/dispatch thông báo,
+/// không xóa cache thật và không trả hiệu ứng ra caller
+/// (residual doc module).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SpaceConfigurationEffectRecord {
+    operation_id: SpaceConfigOperationId,
+    kind: SpaceConfigurationEffectKind,
+    target_account: Option<AccountId>,
+    occurred_at: UnixSeconds,
+}
+
+impl fmt::Debug for SpaceConfigurationEffectKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SpaceConfigurationEffectKind(..)")
+    }
+}
+
+impl fmt::Debug for SpaceConfigurationEffectRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SpaceConfigurationEffectRecord(..)")
+    }
+}
+
+#[cfg(test)]
+impl SpaceConfigurationEffectRecord {
+    /// Chỉ cho test: thao tác cấu hình sinh hiệu ứng này.
+    pub(crate) const fn operation_id(&self) -> SpaceConfigOperationId {
+        self.operation_id
+    }
+
+    /// Chỉ cho test: loại hiệu ứng đóng của bản ghi.
+    pub(crate) const fn kind(&self) -> SpaceConfigurationEffectKind {
+        self.kind
+    }
+
+    /// Chỉ cho test: tài khoản đích đã resolve (`None` cho
+    /// hủy lời mời).
+    pub(crate) const fn target_account(&self) -> Option<AccountId> {
+        self.target_account
+    }
+
+    /// Chỉ cho test: mốc hiệu ứng xảy ra.
+    pub(crate) const fn occurred_at(&self) -> UnixSeconds {
+        self.occurred_at
+    }
+}
+
+/// Kết cục phân loại của một lần đổi cấu hình qua đường bound
+/// của kho: `Applied` đổi thật tươi, `AlreadyApplied`
+/// exact-retry thao tác `Applied` đã ghi, `NoChange` đề xuất
+/// bằng cấu hình hiện tại (tươi hoặc exact-retry của lần
+/// `NoChange` đã ghi). Không mang hiệu ứng/sequence/
+/// generation/`policy_version`, không `Clone`, `Debug` che:
+/// bề mặt ngoài duy nhất là outcome của
+/// [`crate::space_configuration_endpoint`].
+#[derive(PartialEq, Eq)]
+pub(crate) enum SpaceConfigurationChangeOutcome {
+    Applied,
+    AlreadyApplied,
+    NoChange,
+}
+
+impl fmt::Debug for SpaceConfigurationChangeOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SpaceConfigurationChangeOutcome(..)")
+    }
+}
+
 /// Bundle sáu aggregate của một space giữ trực tiếp trong kho:
 /// vòng đời, tư cách thành viên, cấu hình, ô lời mời, nhật ký
 /// audit và sổ thao tác phía space (hai aggregate đích của
@@ -1267,6 +1407,7 @@ struct SpaceBundle {
     space_operation_ledger: SpaceOperationLedger,
     config_member_joined_at: Option<UnixSeconds>,
     join_effect_journal: Vec<JoinEffectRecord>,
+    space_configuration_effect_journal: Vec<SpaceConfigurationEffectRecord>,
 }
 
 /// Tombstone scan-facts tối thiểu giữ lại khi slot space poison,
@@ -1413,17 +1554,12 @@ pub struct InMemoryDevStore {
     /// bundle thiết bị (inject clone cùng handle lúc dựng, cấm
     /// tự tạo nội bộ/`Default`/getter công khai: hai sổ trá
     /// hình là split-brain replay, doc [`crate::atomic_grant`]).
-    /// Residual: kho dev **chưa có consumer** của sổ này —
-    /// consumer đích `change_configuration` thuộc slice wiring
-    /// riêng chưa làm (BLOCK wiring endpoint/limiter/journal/
-    /// domain plan-commit/nguồn snapshot còn nguyên; F1 token
-    /// bind ledger identity đã đóng, doc
-    /// [`crate::atomic_grant`]); cấm
-    /// consumer giả để lấp `dead_code`, `allow` chỉ scoped
-    /// đúng trường này. Khi wiring: thứ tự khóa `inner` → sổ
-    /// phiên → sổ grant, guard `inner` giữ suốt critical
-    /// section `prepare` → domain/prep → commit (doc module).
-    #[allow(dead_code)]
+    /// Consumer phía kho dev là `change_configuration_bound`
+    /// (prepare/commit hai pha trong cùng critical section
+    /// `inner`, thứ tự khóa `inner` → sổ phiên → sổ grant,
+    /// guard `inner` giữ suốt `prepare` → domain → commit,
+    /// doc module; F1 token bind ledger identity đã đóng, doc
+    /// [`crate::atomic_grant`]).
     grant_ledger: AtomicGrantLedger,
 }
 
@@ -2292,6 +2428,7 @@ impl InMemoryDevStore {
             space_operation_ledger: parts.space_operation_ledger,
             config_member_joined_at: None,
             join_effect_journal: Vec::new(),
+            space_configuration_effect_journal: Vec::new(),
         };
         if !axes_ok || !space_bundle_invariant_holds(&space_bundle, input.space_id, owner_id) {
             restore_ledger(
@@ -3413,6 +3550,629 @@ impl InMemoryDevStore {
         }
     }
 
+    /// Đổi cấu hình space **composite** bind exact
+    /// `space_id`/`operation_id`/`proposed`: một critical
+    /// section duy nhất (`inner` → sổ phiên → sổ grant; endpoint
+    /// còn giữ guard probe bundle phía ngoài nên thứ tự toàn
+    /// cục là `bundles` → `inner` → sổ phiên → sổ grant, cấm
+    /// mọi đường ngược) thực thi nguyên tử composite domain năm
+    /// aggregate
+    /// (`change_configuration_with_lifecycle_audit_and_ledgers`:
+    /// cấu hình + vòng đời + audit + sổ space + sổ tài khoản
+    /// chủ) + journal hiệu ứng đổi cấu hình fake + hủy lời mời
+    /// đang chờ thật + tiêu thụ grant hai pha, không compose
+    /// tuần tự qua các op đơn. Bề mặt ngoài duy nhất là
+    /// [`crate::space_configuration_endpoint::SpaceConfigurationEndpoint::change_configuration`]
+    /// (assertion server-resolved sealed trục, cổng tươi/khớp
+    /// scope + admission rate-limit + probe máy chính trước
+    /// đúng một lần gọi kho, mọi lỗi gộp
+    /// `space.configuration_not_available`). Caller không trình
+    /// snapshot/restriction/evidence/fingerprint/eligibility
+    /// qua assertion: `restriction` ở đây là giá trị endpoint
+    /// **suy trong crate** từ aggregate khóa + đổi email của
+    /// chính chủ (`lock.restriction(pending_initiator)`,
+    /// initiator từ `email_change.restriction()`; thiếu record
+    /// khóa là assertion không dựng được phía endpoint, cấm
+    /// suy `Unlocked`), snapshot/evidence/fingerprint suy/mint
+    /// trong bound này từ bundle + scope + `restriction` đó.
+    /// Aggregate khóa/email do caller giữ theo tham chiếu ở
+    /// assertion: swap/drop giữa các lần gọi là kỷ luật caller
+    /// (residual doc endpoint), G1 thật đọc hai record trong
+    /// cùng một transaction CAS với năm aggregate đích.
+    ///
+    /// Thứ tự kiểm cố định: khóa `inner` → phiên presenter
+    /// theo `now` (trước take bundle; phiên chết nguyên trạng,
+    /// không poison) → slot space tồn tại → slot đã poison →
+    /// take bundle + bất biến chéo (lệch poison slot kèm
+    /// tombstone) → claim scope đúng chủ slot (lệch restore
+    /// generic, không poison/fence, grant chưa prepare nên
+    /// không cháy) → sổ tài khoản chủ tồn tại, take + dựng lại
+    /// (vắng restore bundle generic cấm heal; bản ghi hỏng
+    /// poison sổ tài khoản, bundle restore nguyên trạng) →
+    /// tiền-kiểm đuôi infallible của đường tươi dự đoán (thao
+    /// tác cuối cấu hình khác `operation_id`): fence space
+    /// `checked_add`, journal hiệu ứng cấu hình còn chỗ cho
+    /// đúng số hiệu ứng dự đoán theo hình đóng domain
+    /// (thành viên: `Notify` + `Clear` khi tắt cache; chưa
+    /// thành viên: `Invalidate`; `NoChange`: không hiệu ứng)
+    /// trong trần nội bộ riêng + `operation_id` chưa thuộc
+    /// nhóm journal cũ nào (dedup), trạng thái ô lời mời tiền-
+    /// kiểm (có lời mời hiện tại đúng chủ theo bất biến thì
+    /// `cancel_current` sau composite không thể fail; ô trống
+    /// là không hủy gì theo ngữ nghĩa hiệu ứng "(nếu có)") —
+    /// lệch tiền-kiểm là abort restore nguyên trạng, không
+    /// poison, grant chưa prepare nên không cháy; exact-retry
+    /// dự đoán (thao tác cuối đúng `operation_id`) miễn tiền-
+    /// kiểm fence/journal nên ack được cả ở fence `u64::MAX`/
+    /// journal đầy → snapshot cấu hình + ảnh chụp vòng đời suy
+    /// trong khóa (chủ/thành viên kỳ vọng/mốc tham gia/epoch/
+    /// `policy_version` từ bundle, quyền thành viên từ cấu
+    /// hình hiện tại, tài khoản `Active` suy từ genesis + phiên
+    /// sống + probe máy chính của endpoint, membership
+    /// `Active(Owner)`, thiết bị `Active(Primary)` theo guard
+    /// probe endpoint giữ qua lần gọi này — bound `pub(crate)`
+    /// chỉ endpoint gọi, residual doc module) → mint bằng
+    /// chứng ủy quyền `lifecycle.authorize_configuration` cửa
+    /// sổ `[now, now + trần assertion)` (`None` là abort
+    /// restore generic, grant chưa cháy) → `prepare` grant
+    /// đúng một lần với kỳ vọng exact suy từ scope/space/
+    /// binding kỳ vọng server tính trong assertion (lệch
+    /// `operation_id` assertion so với UUID grant ép mismatch
+    /// để cháy qua token; binding lệch operation/space/
+    /// proposed đều cháy + generic) → phân loại token:
+    /// `BurnMismatch`/`BurnOutsideWindow` commit bản ghi cháy
+    /// rồi generic, domain không chạy; `AlreadyConsumed`
+    /// không ack-candidate hoặc không phải exact-retry dự đoán
+    /// là generic không domain (replay lệch trục không ack,
+    /// không áp dụng tươi bằng grant đã cháy);
+    /// `AlreadyConsumed` ack-candidate + exact-retry dự đoán
+    /// verify token thuộc sổ này (`verify_prepared`, F1) rồi
+    /// mới domain; `WouldApply` + exact-retry dự đoán là
+    /// generic không domain (exact-retry đòi grant ack, grant
+    /// tươi không ack thay bản ghi đã tiêu thụ); `WouldApply`
+    /// tươi mới chuyển đổi grant thành bằng chứng xác thực lại
+    /// (`into_configuration_evidence`, định danh trả kèm phải
+    /// khớp `operation_id`) + fingerprint ý định app tính
+    /// deterministic khác 0 ràng buộc siêu tập trục ý định
+    /// (cấu hình đề xuất + space/chủ/thiết bị/operation + trục
+    /// `Sensitive` họ/kind/đích/cặp nhạy cảm; một fingerprint
+    /// duy nhất cho cả hai sổ) → đúng một lần composite domain.
+    ///
+    /// Kết cục domain: lỗi là restore nguyên trạng generic,
+    /// token `WouldApply` drop không commit nên grant **không
+    /// cháy** (dùng lại được bằng grant tươi cùng trục sau khi
+    /// nguyên nhân chối hết, vd mở khóa); `Applied` tươi ghi
+    /// journal hiệu ứng cấu hình đúng thứ tự hiệu ứng domain
+    /// (thông báo/xóa cache chỉ journal fake, không dispatch/
+    /// xóa cache thật; `InvalidatePendingInvite` hủy thật
+    /// `invite_slot.cancel_current(owner, now)` cùng critical
+    /// section khi ô có lời mời hiện tại), kiểm bất biến cuối,
+    /// restore bundle + sổ tài khoản (`applied`), rồi
+    /// `commit_applied` grant là bước fallible cuối trước tăng
+    /// fence +1 — commit/restore/bất biến lệch sau mutation là
+    /// poison slot space (kèm tombstone) + generic, không ack,
+    /// không heal; `NoChange` tươi không audit/journal/hiệu
+    /// ứng, vẫn ghi cả hai sổ trong domain + commit grant +
+    /// fence +1; exact-retry `AlreadyApplied`/`NoChange` ack
+    /// sau verify token, không ghi thêm audit/sổ/journal,
+    /// không commit grant lần hai, fence giữ nguyên. Mọi lỗi
+    /// nội bộ ở đây endpoint gộp một
+    /// `space.configuration_not_available`, không phân biệt
+    /// nguyên nhân, outcome không mang hiệu ứng/sequence/
+    /// generation/`policy_version`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::ScopeSessionMismatch`],
+    /// [`StoreError::NotFound`] khi slot space/sổ tài khoản
+    /// vắng, [`StoreError::CasConflict`] cho mọi abort generic
+    /// nội bộ (claim/tiền-kiểm/evidence/grant/domain — endpoint
+    /// gộp tất cả một mã), [`StoreError::Poisoned`] khi
+    /// slot/sổ poison hoặc bất nhất nội bộ sau mutation.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn change_configuration_bound(
+        &self,
+        scope: &AuthenticatedScope,
+        space_id: SpaceId,
+        operation_id: SpaceConfigOperationId,
+        proposed: SpaceConfig,
+        grant: SensitiveActionGrant,
+        expected_binding: ServerExpectedGrantBinding,
+        restriction: AccountRestriction,
+        now: UnixSeconds,
+    ) -> Result<SpaceConfigurationChangeOutcome, StoreError> {
+        let mut inner = self.lock()?;
+        let _sessions = self.check_presenter_session(&inner, scope, now)?;
+        let slot = inner
+            .spaces
+            .get_mut(&space_id)
+            .ok_or(StoreError::NotFound)?;
+        if matches!(slot.state, SpaceSlotState::Poisoned(_)) {
+            return Err(StoreError::Poisoned);
+        }
+        let owner_id = slot.owner_id;
+        let space_fence = slot.fence;
+        let mut bundle = take_space_bundle(slot, space_id)?;
+
+        // Claim chủ slot: lệch restore generic, không
+        // poison/fence, sổ tài khoản/grant chưa bị chạm.
+        if scope.account_id() != owner_id {
+            restore_taken_space_bundle(&mut inner, space_id, bundle);
+            return Err(StoreError::CasConflict);
+        }
+        // Sổ tài khoản chủ: vắng abort restore bundle cấm heal;
+        // bản ghi hỏng poison sổ, bundle restore nguyên trạng.
+        let Some(ledger_slot) = inner.ledgers.get_mut(&owner_id) else {
+            restore_taken_space_bundle(&mut inner, space_id, bundle);
+            return Err(StoreError::NotFound);
+        };
+        let ledger_fence = ledger_slot.fence;
+        let mut ledger = match take_ledger(ledger_slot, owner_id) {
+            Ok(ledger) => ledger,
+            Err(error) => {
+                restore_taken_space_bundle(&mut inner, space_id, bundle);
+                return Err(error);
+            }
+        };
+
+        // Dự đoán đường tươi/exact-retry từ thao tác cuối cấu
+        // hình để tiền-kiểm đuôi + cổng grant ack; domain vẫn
+        // là nguồn quyết định cuối (dự đoán lệch hình domain là
+        // bất nhất nội bộ ở đuôi, không map lặng kết cục).
+        let predicted_retry = bundle
+            .config
+            .last_operation()
+            .is_some_and(|last| last.id == operation_id);
+        let predicted_effects = if predicted_retry || proposed == bundle.config.config() {
+            0
+        } else if bundle.lifecycle.member().is_some() {
+            1 + usize::from(bundle.config.config().cache_enabled() && !proposed.cache_enabled())
+        } else {
+            1
+        };
+        let mut next_fences = None;
+        if !predicted_retry {
+            let prevalidated = (|| {
+                let next = (space_fence.checked_add(1)?, ledger_fence.checked_add(1)?);
+                if bundle.space_configuration_effect_journal.len() + predicted_effects
+                    > MAX_SPACE_CONFIGURATION_EFFECT_RECORDS
+                {
+                    return None;
+                }
+                if bundle
+                    .space_configuration_effect_journal
+                    .iter()
+                    .any(|record| record.operation_id == operation_id)
+                {
+                    return None;
+                }
+                Some(next)
+            })();
+            let Some(next) = prevalidated else {
+                restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+                return Err(StoreError::CasConflict);
+            };
+            next_fences = Some(next);
+        }
+        // Tiền-kiểm ô lời mời: có lời mời hiện tại (đúng chủ
+        // theo bất biến take) thì cancel sau composite không
+        // thể fail; ô trống ghi nhận để đuôi không gọi cancel
+        // fail `NoCurrentInvite` sau commit.
+        let invite_present = bundle.invite_slot.current().is_some();
+
+        // Snapshot suy trong bound từ bundle + scope +
+        // restriction endpoint suy từ aggregate khóa/email;
+        // caller không trình trục nào trong các trục này.
+        let snapshot = SpaceConfigurationSnapshot {
+            space_id,
+            actor: owner_id,
+            device_id: scope.device_id(),
+            account: AccountState::Active,
+            membership: MembershipState::Active(Role::Owner),
+            device: DeviceState::Active(DeviceContext::Primary),
+            expected_owner: owner_id,
+            expected_member: bundle.lifecycle.member(),
+            member_joined_at: bundle.config_member_joined_at,
+            epoch: bundle.lifecycle.epoch(),
+            policy_version: bundle.lifecycle.policy_version(),
+            restriction,
+        };
+        let lifecycle_snapshot = LifecycleSnapshot {
+            space_id,
+            actor: owner_id,
+            device_id: scope.device_id(),
+            account: AccountState::Active,
+            membership: MembershipState::Active(Role::Owner),
+            member_permissions: bundle.config.config().member_permissions(),
+            device: DeviceState::Active(DeviceContext::Primary),
+            expected_owner: owner_id,
+            expected_member: bundle.lifecycle.member(),
+            epoch: bundle.lifecycle.epoch(),
+            policy_version: bundle.lifecycle.policy_version(),
+            restriction,
+        };
+        let Some(valid_until) = now
+            .get()
+            .checked_add(duovault_domain::cto_policy::AUTH_ASSERTION_WINDOW_SECS)
+            .map(UnixSeconds::new)
+        else {
+            restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+            return Err(StoreError::CasConflict);
+        };
+        let Some(evidence) = bundle.lifecycle.authorize_configuration(
+            &lifecycle_snapshot,
+            bundle.config_member_joined_at,
+            operation_id,
+            proposed,
+            now,
+            valid_until,
+            now,
+        ) else {
+            restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+            return Err(StoreError::CasConflict);
+        };
+
+        // Prepare grant đúng một lần, trước domain, trong cùng
+        // critical section `inner` (khóa sổ grant là lá: prepare/
+        // commit tự khóa sổ của nó, không đường ngược). Lệch
+        // operation assertion/grant ép mismatch qua cờ thử lại
+        // để token cháy đúng khuôn burn thay vì lách qua kỳ vọng
+        // tự khớp.
+        let operation_matches = grant.operation_id().as_uuid() == operation_id.as_uuid();
+        let expected = ExpectedGrantUse {
+            account_id: owner_id,
+            device_id: Some(scope.device_id()),
+            session_id: scope.session_id(),
+            action: SensitiveAction::ChangeSpaceConfiguration { space: space_id },
+            binding: expected_binding.binding(),
+            pending_email_change_retry: if operation_matches {
+                false
+            } else {
+                !grant.is_pending_email_change_retry()
+            },
+        };
+        let prepared = match self.grant_ledger.prepare(&grant, expected, now) {
+            Ok(prepared) => prepared,
+            Err(_) => {
+                restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+                return Err(StoreError::CasConflict);
+            }
+        };
+        let grant_ack = match prepared.kind() {
+            PreparedGrantKind::BurnMismatch | PreparedGrantKind::BurnOutsideWindow => {
+                // Cháy grant + generic, domain không chạy.
+                let _ = self.grant_ledger.commit_burn(prepared);
+                restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+                return Err(StoreError::CasConflict);
+            }
+            PreparedGrantKind::AlreadyConsumed { ack_candidate } => {
+                if !ack_candidate || !predicted_retry {
+                    restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+                    return Err(StoreError::CasConflict);
+                }
+                if self.grant_ledger.verify_prepared(&prepared).is_err() {
+                    restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+                    return Err(StoreError::CasConflict);
+                }
+                true
+            }
+            PreparedGrantKind::WouldApply => {
+                if predicted_retry {
+                    restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+                    return Err(StoreError::CasConflict);
+                }
+                false
+            }
+        };
+
+        // Bằng chứng xác thực lại mint trong bound bằng chuyển
+        // đổi tiêu hao grant; định danh trả kèm phải khớp
+        // operation assertion (lệch là bất nhất nội bộ, token
+        // drop không commit).
+        let (evidence_operation_id, reauthentication) =
+            match grant.into_configuration_evidence(space_id, proposed, now) {
+                Ok(pair) => pair,
+                Err(_) => {
+                    restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+                    return Err(StoreError::CasConflict);
+                }
+            };
+        if evidence_operation_id != operation_id {
+            restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+            return Err(StoreError::CasConflict);
+        }
+        let fingerprint = Self::space_configuration_intent_fingerprint(
+            space_id,
+            owner_id,
+            scope.device_id(),
+            operation_id,
+            proposed,
+        );
+        let domain_result = bundle
+            .config
+            .change_configuration_with_lifecycle_audit_and_ledgers(
+                &mut bundle.lifecycle,
+                &mut bundle.audit_log,
+                &mut bundle.space_operation_ledger,
+                &mut ledger,
+                operation_id,
+                &snapshot,
+                evidence,
+                reauthentication,
+                proposed,
+                fingerprint,
+                now,
+            );
+        let domain_outcome = match domain_result {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                // Domain chối: token drop, grant không cháy.
+                restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+                return Err(StoreError::CasConflict);
+            }
+        };
+
+        match domain_outcome {
+            SpaceConfigAuditedChangeOutcome::Applied { effects, .. } => {
+                if grant_ack {
+                    poison_space_and_restore_ledger(
+                        &mut inner, space_id, &bundle, owner_id, &ledger,
+                    )?;
+                    return Err(StoreError::Poisoned);
+                }
+                // Đuôi hiệu ứng infallible theo tiền-kiểm: journal
+                // đúng thứ tự domain, hủy lời mời thật cùng khóa.
+                let member = bundle.lifecycle.member();
+                let mut tail_ok = effects.len() == predicted_effects;
+                for effect in effects {
+                    match effect {
+                        SpaceConfigEffect::NotifyMemberBeforeNextView => match member {
+                            Some(member) => bundle.space_configuration_effect_journal.push(
+                                SpaceConfigurationEffectRecord {
+                                    operation_id,
+                                    kind: SpaceConfigurationEffectKind::NotifyMemberBeforeNextView,
+                                    target_account: Some(member),
+                                    occurred_at: now,
+                                },
+                            ),
+                            None => tail_ok = false,
+                        },
+                        SpaceConfigEffect::ClearMemberCacheOnNextConnect => {
+                            match member {
+                                Some(member) => bundle
+                                    .space_configuration_effect_journal
+                                    .push(SpaceConfigurationEffectRecord {
+                                    operation_id,
+                                    kind:
+                                        SpaceConfigurationEffectKind::ClearMemberCacheOnNextConnect,
+                                    target_account: Some(member),
+                                    occurred_at: now,
+                                }),
+                                None => tail_ok = false,
+                            }
+                        }
+                        SpaceConfigEffect::InvalidatePendingInvite => {
+                            bundle.space_configuration_effect_journal.push(
+                                SpaceConfigurationEffectRecord {
+                                    operation_id,
+                                    kind: SpaceConfigurationEffectKind::InvalidatePendingInvite,
+                                    target_account: None,
+                                    occurred_at: now,
+                                },
+                            );
+                            if invite_present
+                                && bundle.invite_slot.cancel_current(owner_id, now).is_err()
+                            {
+                                tail_ok = false;
+                            }
+                        }
+                        SpaceConfigEffect::RecordAudit { .. }
+                        | SpaceConfigEffect::AdvanceSpacePolicyVersion { .. } => {
+                            tail_ok = false;
+                        }
+                    }
+                }
+                if !tail_ok
+                    || bundle.space_configuration_effect_journal.len()
+                        > MAX_SPACE_CONFIGURATION_EFFECT_RECORDS
+                    || !space_bundle_invariant_holds(&bundle, space_id, owner_id)
+                {
+                    poison_space_and_restore_ledger(
+                        &mut inner, space_id, &bundle, owner_id, &ledger,
+                    )?;
+                    return Err(StoreError::Poisoned);
+                }
+                let poison_facts = SpacePoisonFacts::from_bundle(&bundle);
+                restore_taken_space_bundle(&mut inner, space_id, bundle);
+                let ledger_slot = inner
+                    .ledgers
+                    .get_mut(&owner_id)
+                    .expect("owner ledger slot present");
+                if restore_ledger(ledger_slot, &ledger, true).is_err() {
+                    poison_space_slot(
+                        inner.spaces.get_mut(&space_id).expect("space slot present"),
+                        poison_facts,
+                    );
+                    return Err(StoreError::Poisoned);
+                }
+                if self.grant_ledger.commit_applied(prepared).is_err() {
+                    poison_space_slot(
+                        inner.spaces.get_mut(&space_id).expect("space slot present"),
+                        poison_facts,
+                    );
+                    inner
+                        .ledgers
+                        .get_mut(&owner_id)
+                        .expect("owner ledger slot present")
+                        .state = LedgerSlotState::Poisoned;
+                    return Err(StoreError::Poisoned);
+                }
+                let (next_space_fence, next_ledger_fence) =
+                    next_fences.expect("fresh fences prevalidated");
+                inner
+                    .spaces
+                    .get_mut(&space_id)
+                    .expect("space slot present")
+                    .fence = next_space_fence;
+                inner
+                    .ledgers
+                    .get_mut(&owner_id)
+                    .expect("owner ledger slot present")
+                    .fence = next_ledger_fence;
+                Ok(SpaceConfigurationChangeOutcome::Applied)
+            }
+            SpaceConfigAuditedChangeOutcome::NoChange { .. } => {
+                if grant_ack {
+                    // Exact-retry NoChange ack: không ghi thêm,
+                    // không commit grant lần hai, fence nguyên.
+                    restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+                    return Ok(SpaceConfigurationChangeOutcome::NoChange);
+                }
+                if !space_bundle_invariant_holds(&bundle, space_id, owner_id) {
+                    poison_space_and_restore_ledger(
+                        &mut inner, space_id, &bundle, owner_id, &ledger,
+                    )?;
+                    return Err(StoreError::Poisoned);
+                }
+                let poison_facts = SpacePoisonFacts::from_bundle(&bundle);
+                restore_taken_space_bundle(&mut inner, space_id, bundle);
+                let ledger_slot = inner
+                    .ledgers
+                    .get_mut(&owner_id)
+                    .expect("owner ledger slot present");
+                if restore_ledger(ledger_slot, &ledger, true).is_err() {
+                    poison_space_slot(
+                        inner.spaces.get_mut(&space_id).expect("space slot present"),
+                        poison_facts,
+                    );
+                    return Err(StoreError::Poisoned);
+                }
+                if self.grant_ledger.commit_applied(prepared).is_err() {
+                    poison_space_slot(
+                        inner.spaces.get_mut(&space_id).expect("space slot present"),
+                        poison_facts,
+                    );
+                    inner
+                        .ledgers
+                        .get_mut(&owner_id)
+                        .expect("owner ledger slot present")
+                        .state = LedgerSlotState::Poisoned;
+                    return Err(StoreError::Poisoned);
+                }
+                let (next_space_fence, next_ledger_fence) =
+                    next_fences.expect("fresh fences prevalidated");
+                inner
+                    .spaces
+                    .get_mut(&space_id)
+                    .expect("space slot present")
+                    .fence = next_space_fence;
+                inner
+                    .ledgers
+                    .get_mut(&owner_id)
+                    .expect("owner ledger slot present")
+                    .fence = next_ledger_fence;
+                Ok(SpaceConfigurationChangeOutcome::NoChange)
+            }
+            SpaceConfigAuditedChangeOutcome::AlreadyApplied { .. } => {
+                if !grant_ack {
+                    poison_space_and_restore_ledger(
+                        &mut inner, space_id, &bundle, owner_id, &ledger,
+                    )?;
+                    return Err(StoreError::Poisoned);
+                }
+                restore_space_and_ledger(&mut inner, space_id, bundle, owner_id, &ledger)?;
+                Ok(SpaceConfigurationChangeOutcome::AlreadyApplied)
+            }
+        }
+    }
+
+    /// Fingerprint ý định đổi cấu hình phía app: deterministic,
+    /// khác 0, một fingerprint duy nhất dùng chung cả hai sổ
+    /// khử trùng lặp, ràng buộc siêu tập trục ý định của cả hai
+    /// sổ (cấu hình đề xuất mọi trường + space/chủ/thiết bị/
+    /// operation + họ `SpaceConfig`/`Sensitive`, kind
+    /// `Change`/`ChangeSpaceConfiguration`, đích space, cặp
+    /// nhạy cảm `ChangeSpaceConfiguration { space }`). Domain
+    /// không băm/chọn thuật toán: trộn FNV-1a 64 bốn hạt ở đây
+    /// là fingerprint mờ của fake, **không khóa crypto** —
+    /// va chạm có chủ đích và chuẩn hóa digest thật là residual
+    /// kỷ luật call-site/G2 (doc endpoint/module), cấm coi
+    /// fingerprint này là bằng chứng mật mã của cấu hình đề
+    /// xuất.
+    fn space_configuration_intent_fingerprint(
+        space_id: SpaceId,
+        owner_id: AccountId,
+        device_id: DeviceId,
+        operation_id: SpaceConfigOperationId,
+        proposed: SpaceConfig,
+    ) -> OperationIntentFingerprint {
+        use duovault_domain::lease::{AccessMode, CoOnlineRequirement};
+        use duovault_domain::lifecycle::ExpiryBehavior;
+        use duovault_domain::space_config::{ExpiryStart, UnknownDevicePolicy};
+
+        let mut axes: Vec<u8> = Vec::new();
+        axes.extend_from_slice(b"duetvault:space-configuration-change:v1");
+        axes.extend_from_slice(b":family=SpaceConfig+Sensitive");
+        axes.extend_from_slice(b":kind=Change+ChangeSpaceConfiguration");
+        axes.extend_from_slice(b":target=Space");
+        axes.extend_from_slice(b":sensitive=ChangeSpaceConfiguration");
+        axes.extend_from_slice(space_id.as_uuid().as_bytes());
+        axes.extend_from_slice(owner_id.as_uuid().as_bytes());
+        axes.extend_from_slice(device_id.as_uuid().as_bytes());
+        axes.extend_from_slice(operation_id.as_uuid().as_bytes());
+        let permissions = proposed.member_permissions();
+        axes.extend_from_slice(&[
+            u8::from(permissions.can_view),
+            u8::from(permissions.can_add),
+            u8::from(permissions.can_delete_own_items),
+            u8::from(permissions.can_delete_space),
+        ]);
+        axes.push(match proposed.access_mode() {
+            AccessMode::Free => 0,
+            AccessMode::CoOnline(CoOnlineRequirement::BothAppsOnline) => 1,
+            AccessMode::CoOnline(CoOnlineRequirement::BothInSpace) => 2,
+            AccessMode::CoOnline(CoOnlineRequirement::OwnerApprovedSession) => 3,
+            AccessMode::TimeLimited => 4,
+        });
+        match proposed.expiry() {
+            None => axes.push(0),
+            Some(expiry) => {
+                axes.push(1);
+                axes.extend_from_slice(&expiry.duration_secs().to_le_bytes());
+                axes.push(match expiry.start() {
+                    ExpiryStart::FromJoin => 0,
+                    ExpiryStart::FromCreation => 1,
+                });
+                axes.push(match expiry.behavior() {
+                    ExpiryBehavior::CeaseAccess => 0,
+                    ExpiryBehavior::DeleteSpace => 1,
+                });
+            }
+        }
+        axes.extend_from_slice(&[
+            u8::from(proposed.watermark_enabled()),
+            u8::from(proposed.cache_enabled()),
+            match proposed.unknown_device_policy() {
+                UnknownDevicePolicy::Block => 0,
+                UnknownDevicePolicy::WarnAndAllow => 1,
+            },
+        ]);
+        let mut bytes = [0_u8; 32];
+        for (index, chunk) in bytes.chunks_exact_mut(8).enumerate() {
+            let mut hash =
+                0xcbf2_9ce4_8422_2325_u64 ^ (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            for byte in &axes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            chunk.copy_from_slice(&hash.to_le_bytes());
+        }
+        if bytes == [0; 32] {
+            bytes[31] = 1;
+        }
+        OperationIntentFingerprint::from_bytes(bytes)
+    }
+
     /// Tiêu hao lời mời hiện tại bằng CAS trên fence — **chỉ còn
     /// trong build test** để test cũ trong crate giữ nguyên thứ tự
     /// precedence CAS → take; không phải đường production (đường
@@ -3694,8 +4454,15 @@ fn cas_next_fence_space(slot: &mut SpaceSlot, expected_generation: u64) -> Resul
 /// `lifecycle_operation_id` duy nhất giữa các nhóm. Journal
 /// không buộc thành viên hiện tại
 /// phải có nhóm journal (seed/genesis rỗng, thành viên đã rời
-/// vẫn giữ nhóm cũ). Kiểm ở **mỗi lần take** của mọi thao tác
-/// chạm bundle; lệch là poison slot (không tự sửa/heal).
+/// vẫn giữ nhóm cũ); journal hiệu ứng đổi cấu hình fake gồm
+/// các nhóm liên tiếp cùng `operation_id` trong trần nội bộ
+/// riêng, từng nhóm đúng một trong ba hình đóng
+/// (`[Notify]`, `[Notify, Clear]`, `[Invalidate]`) cùng mốc
+/// xảy ra, đích thông báo/xóa cache chỉ kiểm khác chủ (nhóm
+/// cũ không lưu trục thành viên của nó; hủy lời mời không
+/// đích), và `operation_id` duy nhất giữa các nhóm. Kiểm ở
+/// **mỗi lần take** của mọi thao tác chạm bundle; lệch là
+/// poison slot (không tự sửa/heal).
 fn space_bundle_invariant_holds(
     bundle: &SpaceBundle,
     space_id: SpaceId,
@@ -3732,6 +4499,59 @@ fn space_bundle_invariant_holds(
                     .is_some_and(|member| member != owner_id)
                 && group[3].target_account.is_none()
         });
+    let config_journal = &bundle.space_configuration_effect_journal;
+    let config_journal_holds = config_journal.len() <= MAX_SPACE_CONFIGURATION_EFFECT_RECORDS && {
+        // Nhóm liên tiếp cùng operation_id: hình đóng duy
+        // nhất của một lần đổi thật tươi (doc kiểu journal).
+        let mut index = 0;
+        let mut seen: Vec<SpaceConfigOperationId> = Vec::new();
+        let mut holds = true;
+        while index < config_journal.len() {
+            let first = config_journal[index];
+            if seen.contains(&first.operation_id) {
+                holds = false;
+                break;
+            }
+            seen.push(first.operation_id);
+            let group_len = match first.kind {
+                SpaceConfigurationEffectKind::InvalidatePendingInvite => {
+                    if first.target_account.is_some() {
+                        holds = false;
+                        break;
+                    }
+                    1
+                }
+                SpaceConfigurationEffectKind::NotifyMemberBeforeNextView => {
+                    if first.target_account.is_none_or(|member| member == owner_id) {
+                        holds = false;
+                        break;
+                    }
+                    match config_journal.get(index + 1) {
+                        Some(second)
+                            if second.operation_id == first.operation_id
+                                && second.kind
+                                    == SpaceConfigurationEffectKind::ClearMemberCacheOnNextConnect
+                                && second.target_account == first.target_account
+                                && second.occurred_at == first.occurred_at =>
+                        {
+                            2
+                        }
+                        Some(second) if second.operation_id == first.operation_id => {
+                            holds = false;
+                            break;
+                        }
+                        _ => 1,
+                    }
+                }
+                SpaceConfigurationEffectKind::ClearMemberCacheOnNextConnect => {
+                    holds = false;
+                    break;
+                }
+            };
+            index += group_len;
+        }
+        holds
+    };
     bundle.lifecycle.space_id() == space_id
         && bundle.membership.space_id() == space_id
         && bundle.config.space_id() == space_id
@@ -3748,6 +4568,7 @@ fn space_bundle_invariant_holds(
         && bundle.lifecycle.member() == current.map(|member| member.account)
         && bundle.config_member_joined_at == current.map(|member| member.joined_at)
         && journal_holds
+        && config_journal_holds
 }
 
 /// Lấy bundle ra khỏi slot và đối chiếu bất biến chéo với khóa
@@ -4144,6 +4965,7 @@ fn seed_space_bundle_for_test(
         space_operation_ledger: parts.space_operation_ledger,
         config_member_joined_at: None,
         join_effect_journal: Vec::new(),
+        space_configuration_effect_journal: Vec::new(),
     })
 }
 
@@ -4560,6 +5382,275 @@ impl InMemoryDevStore {
             return None;
         };
         Some(bundle.join_effect_journal.clone())
+    }
+
+    /// Chỉ cho test: quan sát trạng thái đổi cấu hình không
+    /// mutate — (fence, cấu hình hiện tại, `generation` cấu
+    /// hình, `policy_version` vòng đời, `last_sequence` audit,
+    /// `generation` sổ space, `last_sequence` sổ space, journal
+    /// hiệu ứng cấu hình, trạng thái lời mời hiện tại tại
+    /// `now`) — trả `None` khi slot vắng/poison/`Active(None)`.
+    /// `pub(crate)` trong `cfg(test)`; không phải bề mặt đọc
+    /// production và outcome endpoint không mang các trục này.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn inspect_space_configuration_for_test(
+        &self,
+        space_id: SpaceId,
+        now: UnixSeconds,
+    ) -> Option<(
+        u64,
+        SpaceConfig,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+        Vec<SpaceConfigurationEffectRecord>,
+        Option<InviteState>,
+    )> {
+        let inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get(&space_id)?;
+        let SpaceSlotState::Active(Some(bundle)) = &slot.state else {
+            return None;
+        };
+        Some((
+            slot.fence,
+            bundle.config.config(),
+            bundle.config.generation(),
+            bundle.lifecycle.policy_version().get(),
+            bundle.audit_log.last_sequence(),
+            bundle.space_operation_ledger.generation(),
+            bundle.space_operation_ledger.last_sequence(),
+            bundle.space_configuration_effect_journal.clone(),
+            bundle
+                .invite_slot
+                .current()
+                .map(|invite| invite.state_at(now)),
+        ))
+    }
+
+    /// Chỉ cho test: quan sát sổ tài khoản không mutate —
+    /// (fence, `generation` domain kỳ vọng, số mục,
+    /// `last_sequence`) — trả `None` khi slot vắng/poison.
+    /// `pub(crate)` trong `cfg(test)`.
+    pub(crate) fn inspect_account_ledger_for_test(
+        &self,
+        account_id: AccountId,
+    ) -> Option<(u64, u64, usize, u64)> {
+        let inner = self.inner.lock().unwrap();
+        let slot = inner.ledgers.get(&account_id)?;
+        let LedgerSlotState::Active(Some(record)) = &slot.state else {
+            return None;
+        };
+        Some((
+            slot.fence,
+            slot.domain_generation,
+            record.entries.len(),
+            record.entries.last().map_or(0, |entry| entry.sequence),
+        ))
+    }
+
+    /// Chỉ cho test: lấp journal hiệu ứng cấu hình tới đúng
+    /// trần nội bộ bằng các nhóm `[Notify]` hợp lệ bất biến
+    /// (đích `member`, thao tác tươi mỗi nhóm) để pin tiền-
+    /// kiểm đầy journal abort generic nguyên trạng và exact-
+    /// retry vẫn ack. Journal phải đang rỗng hoặc đúng một
+    /// nhóm của lần đổi thật trước đó tùy fixture gọi: helper
+    /// lấp tiếp tới trần từ trạng thái hiện tại.
+    pub(crate) fn fill_space_configuration_journal_to_capacity_for_test(
+        &self,
+        space_id: SpaceId,
+        member: AccountId,
+        occurred_at: UnixSeconds,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get_mut(&space_id).unwrap();
+        let SpaceSlotState::Active(Some(bundle)) = &mut slot.state else {
+            panic!("expected active space bundle");
+        };
+        while bundle.space_configuration_effect_journal.len()
+            < MAX_SPACE_CONFIGURATION_EFFECT_RECORDS
+        {
+            bundle
+                .space_configuration_effect_journal
+                .push(SpaceConfigurationEffectRecord {
+                    operation_id: SpaceConfigOperationId::new(),
+                    kind: SpaceConfigurationEffectKind::NotifyMemberBeforeNextView,
+                    target_account: Some(member),
+                    occurred_at,
+                });
+        }
+    }
+
+    /// Chỉ cho test: làm lệch đích bản ghi journal cấu hình
+    /// đầu tiên thành chủ slot để lần take kế tiếp lệch bất
+    /// biến chéo và poison slot. Journal phải không rỗng và
+    /// bản ghi đầu là thông báo/xóa cache có đích.
+    pub(crate) fn tamper_space_configuration_journal_for_test(&self, space_id: SpaceId) {
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get_mut(&space_id).unwrap();
+        let owner_id = slot.owner_id;
+        let SpaceSlotState::Active(Some(bundle)) = &mut slot.state else {
+            panic!("expected active space bundle");
+        };
+        bundle
+            .space_configuration_effect_journal
+            .first_mut()
+            .expect("space configuration journal fixture non-empty")
+            .target_account = Some(owner_id);
+    }
+
+    /// Chỉ cho test: cài thành viên hiện tại đã joined exact
+    /// (membership qua domain `complete_join` độc lập, vòng đời
+    /// thành viên + `policy_version` 2, `config_member_joined_at`
+    /// đồng bộ) mà không ghi sổ ứng viên/journal tham gia, để
+    /// pin hiệu ứng thông báo/xóa cache của đổi cấu hình khi đã
+    /// có thành viên. Ô lời mời giữ nguyên.
+    pub(crate) fn seed_space_member_for_test(
+        &self,
+        space_id: SpaceId,
+        member: AccountId,
+        joined_at: UnixSeconds,
+    ) {
+        use duovault_domain::invite::Invite;
+        use duovault_domain::lease::{DeviceState, MembershipState};
+        use duovault_domain::permission::DeviceContext;
+        use duovault_domain::sensitive_action::AccountRestriction;
+        use duovault_domain::space::{Epoch, Role};
+
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get_mut(&space_id).unwrap();
+        let owner_id = slot.owner_id;
+        let SpaceSlotState::Active(Some(bundle)) = &mut slot.state else {
+            panic!("expected active space bundle");
+        };
+        let genesis_at = bundle.membership.last_event_at();
+        let owner_device_id = DeviceId::new();
+        let invite_id = InviteId::new();
+        let attempt = JoinAttemptId::new();
+        let context = SpaceJoinContext {
+            status: duovault_domain::status::SpaceStatus::DraftOrInvited,
+            participant_count: 1,
+        };
+        let mut invite = Invite::issue(
+            invite_id,
+            space_id,
+            owner_id,
+            genesis_at,
+            InviteDeadlineMode::FromJoin,
+            context,
+        )
+        .unwrap();
+        invite
+            .consume(
+                member,
+                attempt,
+                JoinEligibility::Eligible,
+                context,
+                genesis_at,
+            )
+            .unwrap();
+        let lifecycle = SpaceLifecycle::new(
+            space_id,
+            owner_id,
+            None,
+            bundle.lifecycle.delete_mode(),
+            Epoch::INITIAL,
+            PolicyVersion::new(1),
+            genesis_at,
+        )
+        .unwrap();
+        let snapshot = LifecycleSnapshot {
+            space_id,
+            actor: owner_id,
+            device_id: owner_device_id,
+            account: AccountState::Active,
+            membership: MembershipState::Active(Role::Owner),
+            member_permissions: bundle.config.config().member_permissions(),
+            device: DeviceState::Active(DeviceContext::Primary),
+            expected_owner: owner_id,
+            expected_member: None,
+            epoch: Epoch::INITIAL,
+            policy_version: PolicyVersion::new(1),
+            restriction: AccountRestriction::None,
+        };
+        let operation_id = MembershipOperationId::new();
+        let mut membership = SpaceMembership::create(space_id, genesis_at);
+        let outcome = membership
+            .complete_join(
+                operation_id,
+                &lifecycle,
+                &snapshot,
+                member,
+                AccountState::Active,
+                JoinEligibility::Eligible,
+                &invite,
+                WatermarkAliasId::new(),
+                VerifiedMemberKeyProvisionAssertion::from_server_verification(
+                    space_id,
+                    owner_id,
+                    owner_device_id,
+                    member,
+                    invite_id,
+                    attempt,
+                    Epoch::INITIAL,
+                    PolicyVersion::new(1),
+                    operation_id,
+                    joined_at,
+                    UnixSeconds::new(joined_at.get() + 300),
+                ),
+                MembershipPolicy::cto(),
+                joined_at,
+            )
+            .unwrap();
+        assert!(matches!(outcome, MembershipOutcome::Joined { .. }));
+        bundle.membership = membership;
+        bundle.lifecycle = SpaceLifecycle::new(
+            space_id,
+            owner_id,
+            Some(member),
+            bundle.lifecycle.delete_mode(),
+            Epoch::INITIAL,
+            PolicyVersion::new(2),
+            joined_at,
+        )
+        .unwrap();
+        bundle.config_member_joined_at = Some(joined_at);
+    }
+
+    /// Chỉ cho test: phát hành lời mời `Active` hiện tại trong
+    /// ô của bundle để pin hủy thật khi đổi cấu hình chưa có
+    /// thành viên. Ô phải đang trống.
+    pub(crate) fn seed_active_invite_for_test(
+        &self,
+        space_id: SpaceId,
+        invite_id: InviteId,
+        created_at: UnixSeconds,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get_mut(&space_id).unwrap();
+        let owner_id = slot.owner_id;
+        let SpaceSlotState::Active(Some(bundle)) = &mut slot.state else {
+            panic!("expected active space bundle");
+        };
+        assert!(
+            bundle.invite_slot.current().is_none(),
+            "seed active invite fixture expects empty slot"
+        );
+        bundle
+            .invite_slot
+            .issue_new(
+                owner_id,
+                invite_id,
+                created_at,
+                InviteDeadlineMode::FromJoin,
+                SpaceJoinContext {
+                    status: duovault_domain::status::SpaceStatus::DraftOrInvited,
+                    participant_count: 1,
+                },
+                created_at,
+            )
+            .unwrap();
     }
 
     /// Chỉ cho test: quan sát hai aggregate đích trong bundle

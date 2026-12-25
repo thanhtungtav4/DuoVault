@@ -60,10 +60,10 @@
 //!   fake lúc dựng (cùng một handle, như sổ phiên): phía bundle
 //!   đã nối revoke + enroll phê duyệt máy chính, hai pha
 //!   prepare/commit trong cùng critical section store; phía kho
-//!   dev mới giữ handle, **chưa có consumer** — consumer đích
-//!   `change_configuration` là slice wiring riêng chưa làm
-//!   (BLOCK wiring endpoint/limiter/journal/domain plan-commit
-//!   còn nguyên), cấm consumer giả để lấp `dead_code`. Miswiring
+//!   dev đã nối consumer `change_configuration` fake
+//!   (endpoint/limiter/journal cấu hình + composite domain năm
+//!   aggregate, prepare/commit cùng critical section kho dev,
+//!   BLOCK HTTP/G1 còn nguyên, residual ở doc endpoint/kho). Miswiring
 //!   hai ledger riêng cho hai store (mỗi store một
 //!   `AtomicGrantLedger::new`) là split-brain replay: khóa cháy/
 //!   áp dụng phía bundle không nhìn thấy phía kho dev và ngược
@@ -100,9 +100,9 @@
 //!   token là bearer-proof phân loại của sổ đã prepare, ack
 //!   trong ngữ cảnh sổ khác bị `LedgerMismatch` fail-closed.
 //!   F1 đóng **không** tự mở wiring
-//!   consumer mới (`change_configuration` còn BLOCK
-//!   endpoint/limiter/journal/domain plan-commit/nguồn
-//!   snapshot) và không chặn split-brain inject hai ledger
+//!   consumer mới nào ngoài consumer `change_configuration`
+//!   fake đã nối theo hợp đồng verify-ack này (BLOCK HTTP/G1
+//!   còn nguyên) và không chặn split-brain inject hai ledger
 //!   riêng cho hai store (mỗi store prepare+commit nhất quán
 //!   trên sổ của mình, token không bao giờ chéo — kỷ luật
 //!   wiring + test chéo một handle vẫn là hàng rào duy nhất).

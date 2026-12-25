@@ -66,8 +66,10 @@
 //!   `generation = 1` + bảy aggregate còn lại + fingerprint
 //!   (gồm `account_lock` genesis `Unlocked`/`lock_epoch = 0` —
 //!   nguồn trục Locked cho restriction hai trục ở wiring
-//!   `change_configuration` phần kế, chưa consumer derivation
-//!   phía app/endpoint/limiter cấu hình ở phần này),
+//!   `change_configuration` — consumer derivation phía
+//!   endpoint/limiter cấu hình đã nối fake, aggregate khóa
+//!   vẫn caller giữ trình từng lần gọi, residual swap/drop ở
+//!   doc endpoint cấu hình),
 //!   `#[must_use]`, không `Clone`, `Debug` che. Effects đã
 //!   tiêu thụ trong plan, facade/kho dev cấm phát lại.
 //! - Bề mặt production không còn đường mint genesis nào khác:

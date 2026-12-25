@@ -863,8 +863,9 @@ impl PlannedOperationLedgerGenesis {
 /// dev, bảy aggregate còn lại + fingerprint trả caller (gồm
 /// `account_lock` genesis `Unlocked`/`lock_epoch = 0` — nguồn
 /// trục Locked cho restriction hai trục ở wiring
-/// `change_configuration` phần kế, chưa consumer derivation
-/// phía app ở phần này). Chỉ
+/// `change_configuration` — consumer derivation phía
+/// endpoint cấu hình đã nối fake, aggregate khóa vẫn caller
+/// giữ, residual ở doc endpoint cấu hình). Chỉ
 /// trong crate.
 pub(crate) struct AccountCreationRemainderParts {
     pub(crate) email_change: AccountEmailChange,
