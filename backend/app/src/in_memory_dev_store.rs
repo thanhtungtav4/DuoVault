@@ -287,14 +287,18 @@
 //! 1–2 bản ghi nên 32–64 nhóm tùy hình, lần đổi tươi dự đoán
 //! không còn chỗ là abort nguyên trạng), exact-retry vẫn ack khi
 //! journal đầy vì không append. Bảy kind thuộc bốn trạng thái
-//! thực thi khác nhau — một cơ chế drain đồng nhất sai cho cả
-//! bảy:
+//! thực thi khác nhau (`NotifyOwner`/`NotifyMember` và
+//! `NotifyMemberBeforeNextView` cùng trạng thái chưa-thực-thi
+//! với `AuditMemberJoined`; cổng chốt của Smith riêng của
+//! chúng nằm ở cột ghi chú/điều kiện gỡ dưới, không phải trạng
+//! thái thực thi thứ năm) — một cơ chế drain đồng nhất sai cho
+//! cả bảy:
 //!
 //! | Kind | Trạng thái thực thi | Ghi chú kiểm chứng từ code |
 //! |---|---|---|
 //! | `AuditMemberJoined` (join) | Chưa thực thi, chờ đích thật | Bundle có `audit_log` nhưng lần join **không** append `SpaceAuditLog` domain; bản ghi chỉ là nhãn journal nội bộ, không phải mục audit đã xác thực |
-//! | `NotifyOwner` / `NotifyMember` (join) | Chưa thực thi, chờ đích thật | Chưa enqueue/dispatch thông báo; bản ghi có `target_account` đã resolve (chủ/ứng viên) nhưng thiếu kênh/thiết bị/địa chỉ/nội dung và resolve người nhận thật chưa nối |
-//! | `NotifyMemberBeforeNextView` (cấu hình) | Chưa thực thi, chờ đích thật + chờ Smith chốt semantics | Chỉ journal fake, không enqueue; domain hiện phát ở **mọi** thay đổi thật khi đã có thành viên (đóng rộng hơn FR-04) chờ Smith chốt tập hẹp hơn, và kind này bị loại trừ tường minh khỏi `DeviceDirectiveLedger` — đích tiêu thụ chưa chốt |
+//! | `NotifyOwner` / `NotifyMember` (join) | Chưa thực thi, chờ đích thật | Chưa enqueue/dispatch và chưa nối vào aggregate `NotificationDelivery`: đích đúng của hai hiệu ứng Lifecycle `MemberJoined` target `Owner`/`Member` theo ma trận domain là người nhận `PushDevice`/`EmailIdentity` (ngữ cảnh `Space`, còn đủ điều kiện), nhưng bản ghi chỉ có `target_account` đã resolve (chủ/ứng viên), thiếu kênh/thiết bị/địa chỉ/nội dung và resolve người nhận thật chưa nối; hai kind này nằm ngoài năm kind thiết bị đã đóng bảng người nhận nên tập thông báo/kênh/thiết bị của chúng vẫn chờ Smith chốt, đóng fail-closed |
+//! | `NotifyMemberBeforeNextView` (cấu hình) | Chưa thực thi, chờ đích thật | Cùng trạng thái chưa-thực-thi trên, cộng cổng semantics riêng: chỉ journal fake, không enqueue; domain hiện phát ở **mọi** thay đổi thật khi đã có thành viên (đóng rộng hơn FR-04) chờ Smith chốt tập hẹp hơn, và kind này bị loại trừ tường minh khỏi `DeviceDirectiveLedger` — đích tiêu thụ chưa chốt |
 //! | `CancelInvites` (join) | Bằng-chứng-only, cố ý không thực thi | Không gọi hủy lời mời hiện tại: lời mời `Consumed Accepted` giữ nguyên làm bằng chứng exact-retry; drain rồi thực thi kind này sẽ phá chính bằng chứng đó |
 //! | `InvalidatePendingInvite` (cấu hình) | Đã thực thi đồng bộ cùng critical section | Ô `Active` thì `cancel_current` exact `Cancelled` ngay trong lần đổi; ô vắng/trạng thái cuối là no-op đã xử lý, bản ghi không chứng minh đã hủy lời mời cụ thể — thực thi lại từ journal là sai/thừa |
 //! | `ClearMemberCacheOnNextConnect` (cấu hình) | Đích đã có aggregate tự ack, chưa nối | Chỉ journal fake, không xóa cache thật và kho chưa ghi chỉ thị nào; đích đúng là `DeviceDirectiveLedger` của thành viên (nguồn `SpaceConfig`, nguyên nhân `CacheDisabled`, đích từng thiết bị chốt tại thời điểm sự kiện) — sổ đó tự sở hữu giao lúc kết nối/ack/purge, journal không ack thay |
@@ -304,14 +308,21 @@
 //! ghi outbox cùng giao dịch phát hiệu ứng, journal giữ
 //! append-only cho exact-retry/dedup/bất biến, cấm drain journal
 //! để thay outbox; (2) đích tiêu thụ thật cho từng kind (append
-//! audit domain cho `AuditMemberJoined`, enqueue thông báo với
-//! người nhận/kênh chốt tại thời điểm sự kiện cho các kind
-//! notify, ghi `DeviceDirectiveLedger` cho
+//! audit domain cho `AuditMemberJoined`; enqueue cả
+//! `NotifyOwner` lẫn `NotifyMember` vào aggregate
+//! `NotificationDelivery` với người nhận
+//! `PushDevice`/`EmailIdentity` theo ma trận Lifecycle target
+//! `Owner`/`Member`, chốt tại thời điểm sự kiện; đích tiêu thụ
+//! cho `NotifyMemberBeforeNextView` theo semantics ở (3); ghi
+//! `DeviceDirectiveLedger` cho
 //! `ClearMemberCacheOnNextConnect`; `CancelInvites` và
 //! `InvalidatePendingInvite` không vào outbox vì lần lượt là
-//! bằng-chứng-only và đã thực thi đồng bộ); (3) Smith chốt
-//! semantics `NotifyMemberBeforeNextView` (tập thay đổi phát
-//! thông báo + đích tiêu thụ); (4) persistence + worker
+//! bằng-chứng-only và đã thực thi đồng bộ); (3) Smith chốt cả
+//! tập thông báo/kênh/thiết bị cho `NotifyOwner`/`NotifyMember`
+//! (ngoài năm kind thiết bị đã đóng bảng người nhận, không tự
+//! suy push/email/thiết bị nào cho hai kind này) lẫn semantics
+//! `NotifyMemberBeforeNextView` (tập thay đổi phát thông báo +
+//! đích tiêu thụ); (4) persistence + worker
 //! identity/lease policy của G1 (thẩm quyền claim/ack, retry,
 //! dead-letter) — kho fake một tiến trình, mất dữ liệu khi
 //! restart, không phải nơi đặt các chính sách đó. Trước khi đủ
