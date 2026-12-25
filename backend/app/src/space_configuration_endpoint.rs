@@ -148,8 +148,12 @@
 //!   hỏng/phiên chết/tài khoản bị khóa sau khi thao tác đã
 //!   ghi là generic mất ack, cấm nới probe/hạn chế cho
 //!   exact-retry (ack không bằng chứng presenter hiện tại là
-//!   đường lách). Sửa trạng thái rồi thử lại exact cùng trục
-//!   intent nhận ack, không ghi thêm.
+//!   đường lách). Ack exact-retry còn đòi grant trình kèm
+//!   còn trong cửa sổ bằng chứng của nó: grant hết cửa sổ là
+//!   generic và mất ack của operation đó (không suy ack từ
+//!   sổ ngoài cửa sổ grant). Sửa trạng thái rồi thử lại
+//!   exact cùng trục intent với grant còn cửa sổ nhận ack,
+//!   không ghi thêm.
 //! - Contention guard bundles: probe derivation đầy đủ +
 //!   giữ guard qua bound serialize thao tác lời mời/đổi cấu
 //!   hình trên cùng bundle store fake; spam đổi cấu hình bị
@@ -398,15 +402,32 @@ impl fmt::Debug for SpaceConfigurationChangeOutcome {
 
 /// Suy restriction hai trục duy nhất từ aggregate khóa +
 /// đổi email: initiator chờ từ `email_change.restriction()`
-/// giao vào `lock.restriction(pending_initiator)`. Trục chờ
-/// lạ (`Locked`/`Unknown` từ aggregate email, không tới
-/// được theo construction của nó) là `None` fail-closed để
+/// giao vào `lock.restriction(pending_initiator)` qua phép
+/// hợp thuần [`compose_restriction`]. Trục chờ lạ
+/// (`Locked`/`Unknown` từ aggregate email, không tới được
+/// theo construction của nó) là `None` fail-closed để
 /// caller chối generic trước admission, cấm suy thấp hơn.
 fn derive_restriction(
     account_lock: &AccountAccountLock,
     email_change: &AccountEmailChange,
 ) -> Option<AccountRestriction> {
-    let pending_initiator = match email_change.restriction() {
+    compose_restriction(email_change.restriction(), account_lock)
+}
+
+/// Phép hợp thuần hai trục restriction: trục email
+/// `email_restriction` (từ `email_change.restriction()`)
+/// giao vào aggregate khóa. `Pending...` phải giữ nguyên
+/// initiator khi giao vào `account_lock.restriction(...)`
+/// — bỏ initiator (`restriction(None)`) là nới trục chờ
+/// thành không hạn chế phía thiết bị khởi tạo, test
+/// `compose_restriction_pending_initiator_axis_pinned` pin
+/// đúng dòng hợp này. Trục email lạ (`Locked`/`Unknown`)
+/// là `None` fail-closed, cấm suy thấp hơn.
+fn compose_restriction(
+    email_restriction: AccountRestriction,
+    account_lock: &AccountAccountLock,
+) -> Option<AccountRestriction> {
+    let pending_initiator = match email_restriction {
         AccountRestriction::None => None,
         AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator } => Some(initiator),
         AccountRestriction::Locked { .. } | AccountRestriction::Unknown => return None,
@@ -540,7 +561,9 @@ mod tests {
     use crate::atomic_grant::{AtomicGrantLedger, GrantConsumptionOutcome};
     use crate::auth_scope::{AuthSessionId, VerifiedSpaceOwnershipAssertion};
     use crate::device_registry_bundle::{
-        DeviceRegistryBundleStore, DeviceRegistryBundleStoreLimits,
+        DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleStore,
+        DeviceRegistryBundleStoreLimits, DeviceRegistryHeadRow, DeviceStatusRow,
+        EnrollmentMethodRow, LastOperationKindRow, LastOperationRow, PendingSlotRow,
     };
     use crate::in_memory_dev_store::{
         DevStoreLimits, SpaceConfigurationEffectKind, fake_space_config_for_test,
@@ -559,7 +582,7 @@ mod tests {
     use duovault_domain::email_change::EmailIdentityAvailability;
     use duovault_domain::ids::{
         AccountCreationOperationId, AccountLockId, AccountLockOperationId, DeviceId,
-        EmailIdentityId, InviteId, SensitiveOperationId, VaultBackupOperationId,
+        DeviceOperationId, EmailIdentityId, InviteId, SensitiveOperationId, VaultBackupOperationId,
     };
     use duovault_domain::invite::InviteState;
     use duovault_domain::lease::{AccessMode, AccountState, DeviceState};
@@ -570,8 +593,8 @@ mod tests {
     use duovault_domain::permission::{DeviceContext, MemberPermissions};
     use duovault_domain::quota_ledger::AccountQuotaLedgerPolicy;
     use duovault_domain::sensitive_action::{
-        AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-        SensitiveActionContext, SensitiveActionPolicy, SensitiveGrantBinding,
+        AccountRestriction, DeviceTrustState, ReauthenticationMethod, RestrictionInitiator,
+        SensitiveAction, SensitiveActionContext, SensitiveActionPolicy, SensitiveGrantBinding,
         SessionAuthentication, VerifiedReauthentication, authorize_sensitive_action,
     };
     use duovault_domain::space::Role;
@@ -693,6 +716,47 @@ mod tests {
         bundle_store
             .create_genesis_registry(request, otp, vault)
             .unwrap();
+    }
+
+    /// Bundle hai máy `Active`: `primary` chính, `secondary`
+    /// phụ enroll ở at(100), generation 2 (hình legacy hai
+    /// máy của fixture bundle, mẫu `invite_endpoint`).
+    fn two_active_bundle(
+        account: AccountId,
+        primary: DeviceId,
+        secondary: DeviceId,
+    ) -> DeviceRegistryBundle {
+        let entry = |device: DeviceId, enrolled_offset: i64| DeviceEntryRow {
+            account_id: account,
+            device_id: device,
+            status: DeviceStatusRow::Active,
+            enrolled_at: at(enrolled_offset),
+            revoked_at: None,
+        };
+        let mut entries = vec![entry(primary, 0), entry(secondary, 100)];
+        entries.sort_by_key(|row| row.device_id);
+        DeviceRegistryBundle {
+            head: DeviceRegistryHeadRow {
+                account_id: account,
+                primary_device_id: primary,
+                generation: 2,
+                created_at: at(0),
+                last_event_at: at(100),
+                last_operation: LastOperationRow {
+                    id: Some(DeviceOperationId::new()),
+                    kind: Some(LastOperationKindRow::Enroll),
+                    recorded_at: Some(at(100)),
+                    resulting_primary_device_id: Some(primary),
+                    target_device_id: Some(secondary),
+                    actor_device_id: Some(primary),
+                    enrollment_method: Some(EnrollmentMethodRow::TrustedDeviceApproval),
+                    ..LastOperationRow::empty()
+                },
+                pending_slot: PendingSlotRow::empty(),
+            },
+            entries,
+            refs: Vec::new(),
+        }
     }
 
     fn account_aggregates(f: Fx) -> (AccountAccountLock, AccountEmailChange) {
@@ -1454,6 +1518,46 @@ mod tests {
     }
 
     #[test]
+    fn secondary_presenter_valid_session_generic_one_stamp_unchanged() {
+        // Pin probe primary-only ở endpoint: presenter là
+        // secondary Active với phiên hợp lệ + grant đúng trục
+        // vẫn generic; hạ probe xuống
+        // `probe_active_presenter_device` là đổi thật qua
+        // bound nên test này phải đỏ.
+        let f = fx();
+        let (store, bundle_store) = stores(4096);
+        // Máy chính là máy khác; f.device chỉ là secondary.
+        bundle_store
+            .seed_bundle_for_test(two_active_bundle(f.owner, DeviceId::new(), f.device))
+            .unwrap();
+        ensure_presenter(&store, f, 10, 1_000_000);
+        insert_slot(&store, f, f.space);
+        let (lock, email_change) = account_aggregates(f);
+        let limiter = limiter();
+        let before = inspect(&store, f, 1000).unwrap();
+        let err = try_change(
+            &store,
+            &bundle_store,
+            &limiter,
+            f,
+            Uuid::new_v4(),
+            config_with(false, true),
+            &lock,
+            &email_change,
+            1000,
+        )
+        .unwrap_err();
+        assert_eq!(err.public_code(), "space.configuration_not_available");
+        assert_eq!(
+            limiter.stamp_count_for_test(f.owner),
+            1,
+            "admission burned exactly one stamp before probe"
+        );
+        assert_eq!(inspect(&store, f, 1000).unwrap(), before, "store unchanged");
+        assert_eq!(grant_len(&store), 0, "grant ledger unchanged");
+    }
+
+    #[test]
     fn limiter_exhausted_generic_no_new_stamp() {
         let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
         for _ in 0..10 {
@@ -1537,12 +1641,77 @@ mod tests {
     }
 
     #[test]
+    fn compose_restriction_pending_initiator_axis_pinned() {
+        // Pin dòng hợp hai trục ở endpoint: bỏ initiator khi
+        // giao vào aggregate khóa (`restriction(None)`) phải
+        // đỏ ở đây, vì aggregate email chờ không dựng được
+        // từ app để pin qua endpoint đầy đủ.
+        let f = fx();
+        let (mut lock, _email_change) = account_aggregates(f);
+        let initiator = RestrictionInitiator::Known(Some(DeviceId::new()));
+        let pending = AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator };
+        // Unlocked + Pending: giữ nguyên initiator.
+        assert_eq!(
+            compose_restriction(pending, &lock),
+            Some(AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator })
+        );
+        // Initiator Unknown cũng giữ nguyên, không mặc định.
+        assert_eq!(
+            compose_restriction(
+                AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                    initiator: RestrictionInitiator::Unknown,
+                },
+                &lock,
+            ),
+            Some(AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Unknown,
+            })
+        );
+        // Unlocked + Idle: không hạn chế.
+        assert_eq!(
+            compose_restriction(AccountRestriction::None, &lock),
+            Some(AccountRestriction::None)
+        );
+        // Trục email lạ: fail-closed None, cấm suy thấp hơn.
+        for alien in [
+            AccountRestriction::Locked {
+                pending_email_change_initiator: None,
+            },
+            AccountRestriction::Locked {
+                pending_email_change_initiator: Some(initiator),
+            },
+            AccountRestriction::Unknown,
+        ] {
+            assert_eq!(compose_restriction(alien, &lock), None);
+        }
+        lock_account(&mut lock, f, 1000);
+        // Locked + Pending: Locked kèm đúng initiator chờ.
+        assert_eq!(
+            compose_restriction(pending, &lock),
+            Some(AccountRestriction::Locked {
+                pending_email_change_initiator: Some(initiator),
+            })
+        );
+        // Locked + Idle: chỉ khóa, không initiator.
+        assert_eq!(
+            compose_restriction(AccountRestriction::None, &lock),
+            Some(AccountRestriction::Locked {
+                pending_email_change_initiator: None,
+            })
+        );
+        // Trục lạ khi khóa cũng fail-closed.
+        assert_eq!(
+            compose_restriction(AccountRestriction::Unknown, &lock),
+            None
+        );
+    }
+
+    #[test]
     fn pending_initiator_device_axis_via_bound() {
         // Aggregate chờ đổi email không dựng được từ app
         // (assertion OTP domain sealed): pin trục initiator
         // trực tiếp tại bound, endpoint suy restriction từ
         // aggregate thật ở test khóa/idle.
-        use duovault_domain::sensitive_action::RestrictionInitiator;
         let (store, _bundle_store, _limiter, f, _lock, _email) = setup(4096, 10);
         let uuid = Uuid::new_v4();
         let bound = |restriction: AccountRestriction, now_offset: i64| {
