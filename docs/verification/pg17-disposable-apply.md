@@ -1,6 +1,6 @@
 # PostgreSQL 17: thử áp dụng schema trên một cluster trắng
 
-**Phạm vi:** bootstrap 0000 và 22 migration trong một container không có mạng ngoài. Đây là bằng chứng PostgreSQL thực thi được DDL, đối chiếu lịch sử và một số quyền sau commit. Không phải executor production, đánh giá mật mã, kiểm thử mọi nghiệp vụ hay ký gate G0/G1. Không áp dụng lên DB có dữ liệu. Mỗi lần chạy dùng một cluster mới, không sửa hay backfill lịch sử cũ.
+**Phạm vi:** bootstrap 0000 và 32 migration trong một container không có mạng ngoài. Đây là bằng chứng PostgreSQL thực thi được DDL, đối chiếu lịch sử và một số quyền sau commit. Không phải executor production, đánh giá mật mã, kiểm thử mọi nghiệp vụ hay ký gate G0/G1. Không áp dụng lên DB có dữ liệu. Mỗi lần chạy dùng một cluster mới, không sửa hay backfill lịch sử cũ.
 
 ## Chạy lại
 
@@ -14,7 +14,7 @@ python3.12 -Bu backend/db/check_static.py
 
 Harness tự tạo đúng một container bằng `docker run --detach --rm --network none --tmpfs /var/lib/postgresql/data:rw,size=384m -e POSTGRES_DB=duetvault_fixture -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17`. Không nhận DSN, không mount dữ liệu host, không publish port. Trust chỉ dùng trong container dùng một lần. Harness dừng chính container nó tạo, kể cả khi SQL lỗi. Không ghi dữ liệu khách hay tạo tài khoản ứng dụng.
 
-**Đường chạy:** admin chạy riêng `bootstrap/0000_roles.sql`. Sau đó một kết nối `duetvault_migrator` qua socket cục bộ lấy advisory lock, chuyển sang `duetvault_owner`, kiểm tra catalog và state trước khi đọc ledger. Với mỗi file, insert tham số hoá bằng `psql \bind`; dữ liệu UTF‑8 đã đối chiếu checksum được gửi nguyên file bằng một simple query qua `\gexec`. BEGIN lồng của file sinh cảnh báo **đã có transaction** như hợp đồng thiết kế. COMMIT của file commit cả DDL lẫn hàng state. Lỗi SQL dừng phiên, không sửa state. Kết nối mới sau lần áp dụng đầu chạy lại inventory, đọc đủ 22 tên và checksum và không chạy lại SQL.
+**Đường chạy:** admin chạy riêng `bootstrap/0000_roles.sql`. Sau đó một kết nối `duetvault_migrator` qua socket cục bộ lấy advisory lock, chuyển sang `duetvault_owner`, kiểm tra catalog và state trước khi đọc ledger. Với mỗi file, insert tham số hoá bằng `psql \bind`; dữ liệu UTF‑8 đã đối chiếu checksum được gửi nguyên file bằng một simple query qua `\gexec`. BEGIN lồng của file sinh cảnh báo **đã có transaction** như hợp đồng thiết kế. COMMIT của file commit cả DDL lẫn hàng state. Lỗi SQL dừng phiên, không sửa state. Kết nối mới sau lần áp dụng đầu chạy lại inventory, đọc đủ 32 tên và checksum và không chạy lại SQL.
 
 ## Chuỗi 0001–0032 áp sạch trên PG17 (25/12/2026)
 
@@ -46,7 +46,8 @@ Harness tự tạo đúng một container bằng `docker run --detach --rm --net
   thay bằng shim trỏ tới cluster tạm này.
 - **CI:** job “PostgreSQL 17 fresh apply and resume” của PR #21 chạy cùng
   fixture trên image `postgres:17` (Linux) tại `a13ce7e` và đạt (run
-  51736359744).
+  51736359744). Sau khi gộp, CI push `main` tại `7001806` cũng đạt cả bốn
+  job (run 51739140838), bước áp migration chạy thật, không bị bỏ qua.
 - **Runbook 0028:** 12 kiểu lệch ACL kiểu và quyền mặc định, thử riêng trên
   cluster tạm ở mốc 0027: kiểu nào cũng bị 0028 từ chối, và lệnh sửa ghi
   trong runbook đưa DB về trạng thái 0028 chấp nhận.
