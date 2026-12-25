@@ -1,6 +1,6 @@
 # ADR-0014: Phiên đăng nhập email OTP dùng token mờ, mức OTP-only, không tin thiết bị do máy khách khai
 
-- **Trạng thái:** Đề xuất (chờ chủ dự án quyết các câu Q1–Q12; phần pepper/thẻ/entropy chỉ chốt được ở G2)
+- **Trạng thái:** Chấp nhận có điều kiện (chủ dự án, 25/12/2026) — chỉ cho dev cục bộ với dữ liệu giả; điều kiện phải viết ADR thay thế ở mục Hệ quả, câu còn mở ở mục Quyết định của chủ dự án
 - **Ngày:** 2026-12-25
 - **Liên quan:** spec §4.4, FR-01, FR-02, AC-02, AC-28, AC-51; [CTO-AUTH-01, CTO-EMAIL-01, D11](../process/cto-decisions-2026-12-20.md); TM-004; B-S3; ADR-0003, 0004, 0006, 0008, 0009; cách làm ở [design note lát dọc đăng nhập](../design-notes/login-vertical-slice.md)
 
@@ -8,28 +8,28 @@
 
 Cần lát đầu tiên chạy thật từ app tới PostgreSQL: nhập email → mã OTP → phiên → một request đã xác thực → đăng xuất. Hiện trạng đã kiểm trong repo:
 
-- Logic OTP/đăng nhập/phiên/đăng xuất chỉ chạy trong bộ nhớ ở `backend/app/src`; HTTP chỉ có `GET /v1/health`.
+- Logic OTP/đăng nhập/phiên/đăng xuất chỉ chạy trong bộ nhớ ở `backend/app/src`; HTTP chỉ có `GET /v1/health` và `GET /v1/ready`.
 - Schema có `account_otp_defences` (0022), nhưng **không** có bảng phiên, bảng thẻ mã OTP, bảng bộ đếm tần suất, hay bảng nối địa chỉ email với danh tính. `account_email_changes.current_identity_id` (0012) chỉ là UUID mờ; chú thích của 0012 ghi rõ chưa bảng nào sở hữu danh tính đó.
 - `AuthenticatedScope` không có **mức phiên**: phiên OTP và phiên thiết bị tin cậy hiện trông giống hệt nhau.
-- Code CSDL, HTTP, mail và mạng di động đều chưa có; chưa có crate băm hay CSDL nào trong workspace.
+- App đã nối PostgreSQL bằng role ít quyền `duetvault_app` qua `backend/postgres` (sqlx, PR #23, #24). Chưa có route nghiệp vụ, code gửi mail, mạng di động hay crate băm trong workspace.
 
-ADR này không đặt số chính sách mới. Chỗ thiếu số được liệt kê thành câu hỏi.
+Số chính sách mới duy nhất do ADR này ghi là tuổi phiên và trần phiên ở mục 3, theo quyết định của chủ dự án. Chỗ còn thiếu số nằm trong bảng câu còn mở.
 
-## Quyết định (đề xuất)
+## Quyết định
 
-“Đã khóa” nghĩa là quyết định CTO/tài liệu bắt buộc đã định, ADR chỉ áp dụng.
+“Đã khóa” nghĩa là quyết định CTO/tài liệu bắt buộc đã định, ADR chỉ áp dụng. “Chủ dự án duyệt” nghĩa là quyết định ngày 25/12/2026, chưa có trong CTO doc.
 
 ### 1. Dạng thông tin xác thực phiên
 
 | Phương án | Nhận xét |
 |---|---|
-| **A. Token mờ 256 bit ngẫu nhiên, server chỉ lưu thẻ HMAC (đề xuất)** | Thu hồi có hiệu lực ngay ở request kế tiếp; lộ CSDL không dùng lại được phiên; mỗi request tốn một lần đọc CSDL |
+| **A. Token mờ 256 bit ngẫu nhiên, server chỉ lưu thẻ HMAC (chọn)** | Thu hồi có hiệu lực ngay ở request kế tiếp; lộ CSDL không dùng lại được phiên; mỗi request tốn một lần đọc CSDL |
 | B. Token ký (JWT/PASETO) | Không cần đọc CSDL, nhưng muốn thu hồi ngay vẫn phải đọc; kéo quyết định thuật toán ký lên trước G1/G2 |
 | C. Cookie `__Host-` cho cả app native | Theo sát chữ của D11, nhưng thêm kho cookie và CSRF mà app native không cần |
 
 App native gửi `Authorization: Bearer <token>`; server **không** phát `Set-Cookie`. Quy tắc `__Host-`, `Secure`, `Path=/`, cấm `Domain` (D11; security-rules §5.12) chỉ có nghĩa với trình duyệt và giữ nguyên cho máy khách web nếu có. App native giữ cùng ý định bằng cách: chỉ gửi token tới đúng một host API theo môi trường, chỉ qua TLS (trừ dev cục bộ), không theo chuyển hướng, không đặt token trong URL.
 
-**Đã khóa:** lưu thẻ, không lưu token rõ (data-map mục 3, dòng session). **Chưa khóa:** D11 không nói app native có dùng cookie không; cần xác nhận (Q2).
+**Đã khóa:** lưu thẻ, không lưu token rõ (data-map mục 3, dòng session). **Chủ dự án duyệt (Q2):** app native dùng header `Authorization`, không dùng cookie; D11 không nói rõ điểm này.
 
 ### 2. Nơi giữ token trên máy
 
@@ -41,12 +41,13 @@ Không yêu cầu sinh trắc cho token OTP-only: nó không mở được két.
 
 ### 3. Thời hạn, xoay, thu hồi
 
-- Một token, một hạn tuyệt đối theo giờ server, không gia hạn khi dùng. Hết hạn thì đăng nhập lại.
+- Một token, sống **7 ngày** kể từ lúc cấp, theo giờ server. Đây là hạn tuyệt đối: dùng phiên không kéo dài hạn, và không có hạn nhàn rỗi riêng. Hết hạn thì đăng nhập lại.
+- Tối đa **5 phiên đang hoạt động mỗi tài khoản**. “Đang hoạt động” là chưa thu hồi và chưa hết hạn; kiểm trong cùng giao dịch tạo phiên, dưới khóa hàng tài khoản. `SessionLedger` trong bộ nhớ hiện đếm cả phiên đã thu hồi nhưng chưa hết hạn, nên không chép nguyên cách đếm đó.
 - Chưa làm refresh token. Xoay refresh và phát hiện dùng lại (điểm mở ở data-map) đi cùng phiên ký khóa thiết bị sau này.
 - Thu hồi trong lát này: đăng xuất đúng phiên đang trình. Bảng phải ghi được lý do thu hồi khác để lát sau nối: thu hồi thiết bị, khóa/đóng tài khoản, đổi email.
 - Phiên ghi `email_identity_id`, vì CTO-EMAIL-01 (“Sau khi đổi xong”) bắt buộc thu hồi phiên gắn email cũ.
 
-**Thiếu số:** tuổi phiên và trần phiên mỗi tài khoản **không có** trong CTO doc; code hiện từ chối tự đặt. Cấm mượn `MAX_SESSION_SECS` vì đó là phiên xem nội dung. Cấu hình bắt buộc phải khai; thiếu thì server không khởi động (Q3).
+**Chủ dự án duyệt (Q3):** hai số 7 ngày và 5 phiên là số của chủ dự án, **không** phải số trong CTO doc; cần thêm dòng CTO. Code đặt thành hằng có tên, dẫn về ADR này. Cấm mượn `MAX_SESSION_SECS` vì đó là phiên xem nội dung. **Còn mở:** lần đăng nhập thứ 6 bị từ chối hay thu hồi phiên cũ nhất (Q13).
 
 ### 4. Gắn thiết bị và giới hạn của phiên OTP-only
 
@@ -56,34 +57,34 @@ Kẻ chiếm email có thể đăng nhập OTP rồi khai `device_id` của máy
 - Phiên mang mức đóng, lát này chỉ có `otp_only`. `AuthenticatedScope` thêm mức; mọi thao tác hiện có phải từ chối `otp_only` cho tới khi được cho phép từng cái.
 - Danh sách **cho phép** trong lát này: xem tình trạng phiên của chính mình và đăng xuất. Mọi thứ khác bị từ chối, gồm: metadata space, nhật ký, thiết bị, cấp khóa, vé/lease, thao tác nhạy cảm.
 
-**Đã khóa:** OTP không đủ cho thao tác nhạy cảm/cấp khóa (CTO-AUTH-01 “Reauth”); OTP-only không xem nhật ký (CTO-LOG-01); OTP không thêm thiết bị (CTO-DEVICE-01). **Chưa khóa:** định nghĩa đầy đủ “mức thấp” (TM-004). Đề xuất trên chỉ là mức tối thiểu cho lát này, không phải định nghĩa cuối (Q4).
+**Đã khóa:** OTP không đủ cho thao tác nhạy cảm/cấp khóa (CTO-AUTH-01 “Reauth”); OTP-only không xem nhật ký (CTO-LOG-01); OTP không thêm thiết bị (CTO-DEVICE-01). **Chủ dự án duyệt (Q4):** danh sách cho phép ở trên và việc server luôn tự cấp `device_id`. Đây là mức tối thiểu cho lát này; định nghĩa đầy đủ “mức thấp” (TM-004) vẫn chưa có.
 
 ### 5. Lưu danh tính email
 
 | Phương án | Nhận xét |
 |---|---|
-| **A. Chỉ lưu thẻ HMAC của email đã chuẩn hóa (đề xuất cho lát này)** | Đăng nhập chỉ cần tra và gửi mã tới địa chỉ vừa nhập, nên chưa cần đọc lại email. Xoay khóa thẻ phải chờ người dùng đăng nhập lại |
+| **A. Chỉ lưu thẻ HMAC của email đã chuẩn hóa (chọn)** | Đăng nhập chỉ cần tra và gửi mã tới địa chỉ vừa nhập, nên chưa cần đọc lại email. Xoay khóa thẻ phải chờ người dùng đăng nhập lại |
 | B. Thẻ + email mã hóa ở cột riêng | Cần khi gửi thông báo bảo mật; thêm khóa và thuật toán trước G2 |
 | C. Email rõ, chỉ mục duy nhất | Đơn giản nhất; lộ CSDL là lộ toàn bộ danh sách email |
 
 Bảng nối `identity_id` với thẻ. Tài khoản tìm qua `account_email_changes.current_identity_id` sẵn có, nên không có hai nơi cùng nói “email hiện tại là gì”, và email cũ tự hết đăng nhập được sau khi đổi.
 
-Chuẩn hóa đề xuất: bỏ khoảng trắng đầu/cuối; chỉ nhận phần trước `@` là ASCII; đổi cả địa chỉ sang chữ thường; tên miền đưa về dạng IDNA; **không** bỏ dấu chấm hay phần `+tag`. Mã gửi tới dạng đã chuẩn hóa. Đổi quy tắc sau khi có tài khoản thật sẽ khó, nên phải chốt trước PR schema (Q5). Lát thông báo bảo mật sẽ buộc chọn B hoặc C.
+**Chủ dự án duyệt (Q5):** chỉ lưu thẻ; đổi cả địa chỉ sang chữ thường; giữ nguyên dấu chấm và phần `+tag`. Chi tiết kỹ thuật đi kèm, do người duyệt PR kiểm: bỏ khoảng trắng đầu/cuối, chỉ nhận phần trước `@` là ASCII, tên miền đưa về dạng IDNA. Mã gửi tới dạng đã chuẩn hóa. Đổi quy tắc sau khi có tài khoản thật sẽ khó. Lát thông báo bảo mật sẽ buộc xét lại B hoặc C.
 
 ### 6. Pepper và mã OTP trước G2
 
 - Thẻ OTP, token, email và khóa bộ đếm dùng HMAC-SHA-256 từ thư viện, mỗi mục đích một khóa riêng, kèm phiên bản khóa. So sánh thẻ bằng hàm thời gian hằng.
-- Khóa nằm ngoài CSDL, ngoài repo. Dev: mở rộng `infra/scripts/dev.sh` để sinh ngẫu nhiên vào `.env` (đã bị Git bỏ qua; script hiện chỉ nhận đúng một biến). Thiếu khóa, khóa ngắn, hoặc trùng nhau thì server không khởi động.
+- Khóa nằm ngoài CSDL, ngoài repo. Dev: mở rộng `infra/scripts/dev.sh` để sinh ngẫu nhiên vào `infra/compose/.env.dev` (đã bị Git bỏ qua); bộ kiểm của script chỉ nhận danh sách biến đóng nên phải thêm biến khóa vào đó. Tên biến và phiên bản khóa ghi rõ là chỉ cho dev. Thiếu khóa, khóa ngắn, hoặc trùng nhau thì server không khởi động.
 - Mọi thẻ tạo trước G2 là **dùng rồi bỏ**: khi G2 chốt, xóa phiên/challenge, tạo lại dữ liệu giả, không viết đường chuyển đổi.
-- Mã 6 chữ số chỉ xuất hiện ở mockup (màn đăng ký), không ở CTO doc hay spec. Dùng tạm cho dữ liệu giả; G2 quyết. Số cần đưa vào G2: trần đã chốt cho đoán bền vững 25 lần/giờ/tài khoản, với 6 chữ số là khoảng **0,06% mỗi ngày, gần 20% mỗi năm** cho một tài khoản bị nhắm liên tục.
+- Mã 6 chữ số chỉ xuất hiện ở mockup (màn đăng ký), không ở CTO doc hay spec. Dùng tạm như giá trị **chỉ cho dev**, đặt tên hằng nói rõ điều đó; G2 quyết. Số cần đưa vào G2: trần đã chốt cho đoán bền vững 25 lần/giờ/tài khoản, với 6 chữ số là khoảng **0,06% mỗi ngày, gần 20% mỗi năm** cho một tài khoản bị nhắm liên tục.
 
-**Đã khóa:** pepper ngoài CSDL và so sánh hằng thời gian là yêu cầu B-S3, chốt ở G2. **Vướng:** security-rules §1.3 cấm backend gọi crate mật mã trực tiếp, trong khi `core` chưa có hàm HMAC (Q6).
+**Đã khóa:** pepper ngoài CSDL và so sánh hằng thời gian là yêu cầu B-S3, chốt ở G2. **Chủ dự án duyệt (Q6):** hàm HMAC nằm trong `core`, chỉ server dùng, không xuất ra binding di động; nhờ vậy backend không gọi crate mật mã trực tiếp (security-rules §1.3). **Còn mở, chốt ở G2:** độ dài mã và pepper.
 
 ### 7. Giới hạn tần suất bền vững
 
 Lưu trên PostgreSQL, một hàng mỗi (trục, khóa) chứa các mốc còn trong cửa sổ, cập nhật dưới khóa hàng. Cách này sống qua khởi động lại và dùng chung giữa nhiều instance. **Đã khóa:** không Redis giai đoạn này (ADR-0004); phát hành OTP ≤5/giờ theo email, thiết bị, tài khoản và ≤20/giờ theo IP (CTO-AUTH-01 “OTP”). Lần đếm commit **trước** và không hoàn lại khi bước sau lỗi, giữ đúng hợp đồng hiện có.
 
-**Khoảng trống:** CTO doc nói trần đăng nhập 20/60 **không** đếm lần kiểm mã OTP, còn security-rules §5.13 đòi mọi endpoint không cần xác thực phải có rate limit. Kết quả là đường kiểm mã chưa có trần theo nguồn (Q7).
+**Khoảng trống:** CTO doc nói trần đăng nhập 20/60 **không** đếm lần kiểm mã OTP, còn security-rules §5.13 đòi mọi endpoint không cần xác thực phải có rate limit. **Chủ dự án duyệt (Q7):** kiểm mã OTP tối đa 20 lần/giờ theo thiết bị và 60 lần/giờ theo IP. Quyết định này trái chữ “không đếm” hiện có, nên cần sửa dòng CTO. Trục thiết bị dùng `installation_id` do máy khách khai, đổi được tùy ý; trần IP và trần đoán theo tài khoản mới là lớp chặn chính.
 
 ### 8. Dò email và thời gian phản hồi
 
@@ -101,34 +102,50 @@ Lưu trên PostgreSQL, một hàng mỗi (trục, khóa) chứa các mốc còn 
 - **Production:** không có bộ gửi; môi trường `production` từ chối khởi động.
 - Mã OTP không ghi vào outbox, vì outbox sẽ lưu mã rõ. App gửi từ bộ nhớ sau commit; tiến trình chết giữa chừng thì mất thư và người dùng xin lại sau 60 giây.
 
-## Câu hỏi chủ dự án cần quyết
+## Quyết định của chủ dự án
 
-| # | Câu hỏi | Đề xuất | Chặn |
+### Đã quyết ngày 25/12/2026
+
+| # | Quyết định | Ghi chú |
+|---|---|---|
+| Q1 | Được làm trước G0/G1 theo Axum + PostgreSQL, chỉ cục bộ, chỉ dữ liệu giả | Chấp nhận rủi ro: S11 chọn Laravel Rust thì viết lại lớp route. Không phải kết luận S11 |
+| Q2 | Token mờ ngẫu nhiên trong header `Authorization` | Duyệt theo gói |
+| Q3 | Phiên sống 7 ngày, tối đa 5 phiên đang hoạt động mỗi tài khoản | Số của chủ dự án; **cần dòng CTO** |
+| Q4 | Phiên OTP-only chỉ xem tình trạng của chính nó và đăng xuất; server luôn cấp `device_id` | Duyệt theo gói |
+| Q5 | Chỉ lưu thẻ có khóa của email; chữ thường; giữ dấu chấm và `+tag` | |
+| Q6 | HMAC trong `core`, chỉ server, không có trong binding di động | Duyệt theo gói |
+| Q7 | Kiểm mã tối đa 20 lần/giờ/thiết bị, 60 lần/giờ/IP | Duyệt theo gói; **cần dòng CTO** |
+| Q9 | Backend trước, app sau | Duyệt theo gói |
+
+CTO doc, spec và `gates.md` chưa được sửa theo bảng này. `gates.md` đòi ghi chấp nhận rủi ro ngay dưới ô liên quan; dòng đó cho Q1 cũng chưa có.
+
+### Còn mở
+
+| # | Câu hỏi | Trong lúc chờ | Chặn |
 |---|---|---|---|
-| Q1 | Cho làm trước G0/G1/G2 bằng dữ liệu giả, theo Axum + sqlx? | Có cho dev cục bộ, ghi chấp nhận rủi ro; không coi là kết luận S11 | Tất cả |
-| Q2 | App native dùng bearer, cookie chỉ cho web? | Có | Phiên, HTTP |
-| Q3 | Tuổi phiên OTP-only, trần phiên mỗi tài khoản? | CTO cấp số; ưu tiên ngắn | Chạy phiên |
-| Q4 | OTP-only chỉ xem tình trạng phiên và đăng xuất? | Có cho lát này | Phiên, HTTP |
-| Q5 | Chỉ lưu thẻ email; quy tắc chuẩn hóa ở mục 5? | Có | Schema email |
-| Q6 | HMAC đặt ở đâu? | Hàm hẹp trong `core`, tách khỏi binding di động | Mọi thẻ |
-| Q7 | Trần theo nguồn cho kiểm mã OTP? | Đếm chung hạng mục đăng nhập 20/60, sửa dòng CTO | Mở route |
-| Q8 | Chấp nhận PR schema vượt 400 dòng, hay dùng mẫu migration gọn? | Mẫu gọn cho bảng tạm | PR schema |
-| Q9 | Làm app iOS/Android ngay hay chờ S8/S9? | Backend trước, app sau khi S8 đạt | PR di động |
-| Q10 | Gộp IPv6 theo tiền tố nào? | CTO cấp số; dev IPv4 chưa cần | Staging |
-| Q11 | Đăng nhập máy lạ có gửi cảnh báo không? | Có, ở lát sau, trước người thử ngoài đội | Staging nhiều người |
-| Q12 | Giữ hàng phiên/yêu cầu đã hết hạn bao lâu? | CTO cấp số; dev xóa thủ công | Staging |
+| Q8 | PR schema dùng mẫu migration gọn hay mẫu cũ vượt 400 dòng? | **Giả định làm việc:** mẫu gọn. Chủ dự án chưa được hỏi riêng câu này | Không chặn; đổi ý thì nên trước PR schema đầu tiên |
+| Q10 | Gộp IPv6 theo tiền tố nào? | Dev chỉ IPv4 | Staging |
+| Q11 | Đăng nhập máy lạ có gửi cảnh báo không? | Không gửi; ghi là khoảng trống | Người thử ngoài đội |
+| Q12 | Giữ hàng phiên/yêu cầu đã hết hạn bao lâu? | Dev xóa thủ công | Staging |
+| Q13 | Đã đủ 5 phiên thì từ chối lần đăng nhập mới, hay thu hồi phiên cũ nhất? | Chưa chọn. Từ chối: người mất token (gỡ app, mất phản hồi) có thể bị kẹt tới 7 ngày, vì lát này không có cách đăng xuất phiên khác. Thu hồi: kẻ chiếm email đẩy được phiên cũ ra | PR kiểm mã + tạo phiên |
+| G2 | Độ dài mã OTP; pepper (nơi giữ, xoay) | Mã 6 chữ số và khóa sinh tại máy, ghi rõ **chỉ cho dev** | Staging, người thử ngoài đội |
 
 ## Phương án đã cân nhắc
 
 Ngoài bảng ở mục 1 và 5:
 
-- **Chờ khóa thiết bị rồi mới làm phiên:** đúng security-rules §5.1 hơn, nhưng dời toàn bộ đường HTTP–CSDL sau ADR G1/G2. Đề xuất làm phiên yếu nhưng gần như không có quyền.
+- **Chờ khóa thiết bị rồi mới làm phiên:** đúng security-rules §5.1 hơn, nhưng dời toàn bộ đường HTTP–CSDL sau ADR G1/G2. Chọn làm phiên yếu nhưng gần như không có quyền.
 - **Làm tạo tài khoản cùng lúc:** genesis cần nghi thức két và khóa thiết bị, và CTO-AUTH-01 (“Rate-limit genesis”) đang chặn mở HTTP. Lát này dùng tài khoản giả đã tạo sẵn.
 
 ## Hệ quả
 
 - Có một đường thật để kiểm kết nối, giao dịch, thu hồi và chống dò trước khi thêm quyền.
 - Người dùng đăng nhập xong gần như chưa làm được gì; đây là bằng chứng kỹ thuật, chưa phải tính năng phát hành.
-- Phiên chưa ký bằng khóa thiết bị, nên token bị lấy cắp dùng được tới khi hết hạn hoặc bị thu hồi. Chấp nhận được chỉ vì mức `otp_only` không có quyền và dữ liệu là giả.
-- Đi trước G0 (chưa ký), G1 (S8, S9, S11, staging) và G2 (B-S3). Không tick ô cổng nào và không nâng AC.
-- Xem lại khi: ADR khóa thiết bị/B-S2 chốt, S11 chọn framework, G2 chốt B-S3, có máy khách web, hoặc cần gửi mail bảo mật.
+- Phiên chưa ký bằng khóa thiết bị, nên token bị lấy cắp dùng được tới khi bị thu hồi hoặc hết hạn, tối đa 7 ngày. Chấp nhận được chỉ vì mức `otp_only` không có quyền và dữ liệu là giả.
+- Đi trước G0 (chưa ký) và G1 (S8, S9, S11, staging) theo Q1. G2 (B-S3) **không** được miễn: phần đó chỉ dùng giá trị dev. Không tick ô cổng nào và không nâng AC.
+- **Điều kiện phải viết ADR thay thế:**
+  - S11 chọn Laravel Rust: viết lại lớp route (rủi ro đã chấp nhận ở Q1) và xét lại mục 1, 7.
+  - ADR khóa thiết bị/B-S2 chốt: phiên phải ký bằng khóa thiết bị, xét lại mục 1–4.
+  - G2 chốt B-S3 khác mục 5 hoặc 6.
+  - Muốn chạy ngoài dev cục bộ, hoặc với dữ liệu không phải dữ liệu giả.
+  - Có máy khách web, hoặc cần gửi mail bảo mật (mục 1, 5).
