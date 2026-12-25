@@ -4,18 +4,33 @@
 |---|---|
 | `domain/` | Quy tắc nghiệp vụ thuần (space, quyền, epoch, lease). Không phụ thuộc framework. |
 | `contracts/` | Kiểu dùng chung: lỗi API, vé truy cập, health. |
-| `runtime/` | Khung chạy dịch vụ HTTP: tracing, `BIND_ADDR`, `/v1/health`, tắt êm khi SIGTERM. |
+| `runtime/` | Khung chạy dịch vụ HTTP: tracing, `BIND_ADDR`, `/v1/health`, `/v1/ready` (khi dịch vụ gắn), tắt êm khi SIGTERM. |
+| `postgres/` | Lớp truy cập PostgreSQL của app: pool có trần, cổng role ít quyền, readiness, kho. Chỉ `app` dùng. |
 | `app/` | API nghiệp vụ cho app di động. Khung Axum tạm; spike S11 quyết định Laravel Rust hay Axum (ADR-0003). |
 | `token-broker/` | Giữ và dùng refresh token của provider (OCI Vault). Không public ra Internet. |
 | `proxy/` | Luồng ciphertext space, range request, upload hai pha. |
 | `relay/` | Chuyển két thời gian thực, lưu tạm 7 ngày. |
 
-Hướng phụ thuộc: `app`, `token-broker`, `proxy`, `relay` → `runtime`, `domain`, `contracts`. `domain` không phụ thuộc crate nào khác trong backend.
+Hướng phụ thuộc: `app`, `token-broker`, `proxy`, `relay` → `runtime`, `domain`, `contracts`. `app` → `postgres` → `domain`. `domain` không phụ thuộc crate nào khác trong backend.
 
 ```bash
 cargo test --workspace
-BIND_ADDR=127.0.0.1:8080 cargo run -p duovault-app
-curl http://127.0.0.1:8080/v1/health
+DATABASE_URL=postgres://duetvault_app:…@127.0.0.1:5432/<db> BIND_ADDR=127.0.0.1:8080 cargo run -p duovault-app
+curl http://127.0.0.1:8080/v1/health   # process còn sống, không hỏi CSDL
+curl http://127.0.0.1:8080/v1/ready    # CSDL trả lời và đúng mức migration; không thì 503
 ```
+
+## CSDL của `app`
+
+- `DATABASE_URL` bắt buộc, phải ghi rõ user, host, database; chỉ nhận thêm `sslmode`. Bản build chưa có TLS nên `sslmode=require`/`verify-*` bị từ chối, còn mặc định là **không mã hóa**: chỉ dùng trong mạng nội bộ tin cậy.
+- App không khởi động nếu role không phải `duetvault_app`, hoặc role đó là superuser, có `BYPASSRLS`, sở hữu object, hay là thành viên role khác. Mọi kết nối mới của pool cũng qua kiểm này.
+- `duetvault_app` không đọc được `migration.applied_migrations` (0019), nên `/v1/ready` so dấu vân tay catalog của schema `app`. Nó không thấy grant, nội dung sổ migration, hay migration chỉ kiểm toán không đổi catalog.
+- Test tích hợp cần chương trình PostgreSQL 17 (không cần Docker); không có thì `cargo test` báo các test đó là `ignored`:
+
+  ```bash
+  python3 backend/postgres/tests/run_pg17.py --bindir /đường/dẫn/pg17/bin
+  ```
+
+- Thêm migration: tăng `EXPECTED_MIGRATION_VERSION` trong `postgres/src/schema.rs`, chạy lệnh trên, lần đỏ của `application_role_connects_and_the_migrated_schema_is_ready` in ra giá trị mới cho `EXPECTED_SCHEMA_SHA256`.
 
 Chạy cả cụm bằng Docker Compose: xem `infra/README.md`.

@@ -4,6 +4,7 @@
 #
 #   infra/scripts/dev.sh up          # sinh secret cục bộ nếu chưa có, build + chờ healthy
 #   infra/scripts/dev.sh smoke       # health qua Caddy, ps healthy, psql SELECT 1, thư giả Mailpit
+#   infra/scripts/dev.sh db-roles    # volume cũ thiếu role CSDL: tạo role, đặt mật khẩu app
 #   infra/scripts/dev.sh down        # dừng, giữ volume
 #   infra/scripts/dev.sh clean --yes # down -v (xóa volume của project duetvault-dev)
 #
@@ -11,6 +12,9 @@
 # máy này, không bao giờ in ra log. Không dùng giá trị mẫu trong .env.example.
 # Mọi lệnh (kể cả down/clean) đều sinh .env.dev mới nếu thiếu; mật khẩu mới
 # sẽ không khớp volume pgdata đã init bằng mật khẩu cũ (xem infra/README.md).
+# Ngoại lệ duy nhất sửa file có sẵn: .env.dev canonical từ trước khi tách
+# role CSDL (chỉ thiếu DUETVAULT_APP_PASSWORD) được nối thêm đúng dòng đó,
+# giữ nguyên mật khẩu admin đã init volume.
 # .env.dev chỉ được tin sau validate canonical (validate_env_file): đúng các
 # dòng script này sinh, không hơn. Parser của Compose rộng hơn nhiều (dòng
 # trùng lấy dòng sau, export, khoảng trắng đầu, quote, ${} expansion, CRLF),
@@ -107,7 +111,8 @@ password_entropy_ok() {
 }
 
 # Validate canonical .env.dev: chỉ chấp nhận đúng các dòng script này sinh:
-#   POSTGRES_PASSWORD=<64 ký tự hex thường>   (đúng 1 dòng, entropy đủ)
+#   POSTGRES_PASSWORD=<64 ký tự hex thường>       (đúng 1 dòng, entropy đủ)
+#   DUETVAULT_APP_PASSWORD=<64 ký tự hex thường>  (như trên, khác giá trị admin)
 #   SITE_ADDRESS=:80                          (tùy chọn, tối đa 1 dòng)
 #   RUST_LOG=info                             (tùy chọn, tối đa 1 dòng)
 # Mọi dòng khác đều bị từ chối: byte NUL bất kỳ đâu trong file, khóa lạ,
@@ -115,8 +120,12 @@ password_entropy_ok() {
 # CRLF, dòng trống/comment, thiếu newline cuối file, mật khẩu yếu/lặp chu kỳ
 # ngắn/ít 4-gram phân biệt (vd aaaa…, 0123456789 lặp), giá trị mẫu
 # .env.example (kể cả khi nhúng trong giá trị dài hơn). Không in giá trị.
+# Đối số "legacy": cho phép (và đòi) thiếu DUETVAULT_APP_PASSWORD, chỉ dùng
+# ngay trước khi ensure_env_file nối dòng đó.
 validate_env_file() {
   set +x
+  local expected_app_count=1
+  [[ "${1:-}" != "legacy" ]] || expected_app_count=0
   if [[ -L "$ENV_FILE" ]]; then
     reject_env "là symlink"
   fi
@@ -136,8 +145,8 @@ validate_env_file() {
     sample="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$ENV_EXAMPLE" | head -n 1)"
   fi
 
-  local line value
-  local password_count=0 site_count=0 rust_count=0
+  local line value admin_value="" app_value=""
+  local password_count=0 app_count=0 site_count=0 rust_count=0
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
       POSTGRES_PASSWORD=*)
@@ -151,6 +160,17 @@ validate_env_file() {
         fi
         password_entropy_ok "$value" ||
           reject_env "POSTGRES_PASSWORD entropy yếu"
+        admin_value="$value"
+        ;;
+      DUETVAULT_APP_PASSWORD=*)
+        app_count=$((app_count + 1))
+        [[ $app_count -eq 1 ]] || reject_env "DUETVAULT_APP_PASSWORD trùng dòng"
+        value="${line#DUETVAULT_APP_PASSWORD=}"
+        [[ "$value" =~ ^[0-9a-f]{64}$ ]] ||
+          reject_env "DUETVAULT_APP_PASSWORD không phải đúng 64 ký tự hex thường"
+        password_entropy_ok "$value" ||
+          reject_env "DUETVAULT_APP_PASSWORD entropy yếu"
+        app_value="$value"
         ;;
       'SITE_ADDRESS=:80')
         site_count=$((site_count + 1))
@@ -167,8 +187,30 @@ validate_env_file() {
   done <"$ENV_FILE"
 
   [[ $password_count -eq 1 ]] || reject_env "thiếu POSTGRES_PASSWORD"
+  [[ $app_count -eq $expected_app_count ]] || reject_env "thiếu DUETVAULT_APP_PASSWORD"
+  [[ "$admin_value" != "$app_value" ]] ||
+    reject_env "DUETVAULT_APP_PASSWORD trùng POSTGRES_PASSWORD"
   # Script luôn kết thúc file bằng newline; thiếu là dấu hiệu file bị sửa tay.
   [[ -z "$(tail -c 1 "$ENV_FILE")" ]] || reject_env "thiếu newline cuối file"
+}
+
+# In mật khẩu mới ra stdout; chỉ gọi trong command substitution.
+generate_password() {
+  set +x
+  local password="" attempt
+  for attempt in 1 2 3 4 5; do
+    if command -v openssl >/dev/null 2>&1; then
+      password="$(openssl rand -hex 32)"
+    else
+      password="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    fi
+    if [[ "$password" =~ ^[0-9a-f]{64}$ ]] && password_entropy_ok "$password"; then
+      printf '%s' "$password"
+      return 0
+    fi
+  done
+  echo "dev.sh: không sinh được mật khẩu ngẫu nhiên đủ mạnh" >&2
+  return 1
 }
 
 ensure_env_file() {
@@ -179,31 +221,24 @@ ensure_env_file() {
   if [[ -e "$ENV_FILE" ]]; then
     [[ -f "$ENV_FILE" ]] || reject_env "không phải file thường"
     chmod 600 "$ENV_FILE"
-  else
-    local password="" attempt
-    for attempt in 1 2 3 4 5; do
-      if command -v openssl >/dev/null 2>&1; then
-        password="$(openssl rand -hex 32)"
-      else
-        password="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-      fi
-      if [[ ! "$password" =~ ^[0-9a-f]{64}$ ]]; then
-        password=""
-        continue
-      fi
-      password_entropy_ok "$password" && break
-      password=""
-    done
-    if [[ -z "$password" ]]; then
-      echo "dev.sh: không sinh được mật khẩu ngẫu nhiên đủ mạnh" >&2
-      exit 1
+    if ! grep -q '^DUETVAULT_APP_PASSWORD=' "$ENV_FILE"; then
+      validate_env_file legacy
+      local added_password
+      added_password="$(generate_password)"
+      printf 'DUETVAULT_APP_PASSWORD=%s\n' "$added_password" >>"$ENV_FILE"
+      echo "dev.sh: đã thêm DUETVAULT_APP_PASSWORD vào $ENV_FILE (giá trị không in ra log)"
     fi
+  else
+    local admin_password app_password
+    admin_password="$(generate_password)"
+    app_password="$(generate_password)"
     # set -C (noclobber/O_EXCL): nếu file hoặc symlink xuất hiện giữa chừng
     # (race) thì ghi thất bại thay vì truncate/ghi xuyên qua symlink.
     if ! (
       umask 077
       set -C
-      printf 'POSTGRES_PASSWORD=%s\nSITE_ADDRESS=:80\nRUST_LOG=info\n' "$password" >"$ENV_FILE"
+      printf 'POSTGRES_PASSWORD=%s\nDUETVAULT_APP_PASSWORD=%s\nSITE_ADDRESS=:80\nRUST_LOG=info\n' \
+        "$admin_password" "$app_password" >"$ENV_FILE"
     ) 2>/dev/null; then
       echo "dev.sh: không tạo được $ENV_FILE (đã tồn tại hoặc race); từ chối ghi đè" >&2
       exit 1
@@ -216,7 +251,7 @@ ensure_env_file() {
 }
 
 # Biến môi trường bị loại khỏi mọi lần gọi compose (kể cả dò provider):
-# - POSTGRES_PASSWORD/SITE_ADDRESS/RUST_LOG: Compose ưu tiên biến shell hơn
+# - POSTGRES_PASSWORD/DUETVAULT_APP_PASSWORD/SITE_ADDRESS/RUST_LOG: Compose ưu tiên biến shell hơn
 #   --env-file khi nội suy; unset để .env.dev (đã validate canonical) là
 #   nguồn duy nhất, không qua mặt được kiểm tra từ chối giá trị mẫu.
 # - DOCKER_HOST/DOCKER_CONTEXT/DOCKER_CONFIG: không nhận daemon/context từ
@@ -241,7 +276,7 @@ ensure_env_file() {
 #   daemon khác (podman chưa được hỗ trợ, xem đầu file).
 COMPOSE_ENV_UNSET=(
   env
-  -u POSTGRES_PASSWORD -u SITE_ADDRESS -u RUST_LOG
+  -u POSTGRES_PASSWORD -u DUETVAULT_APP_PASSWORD -u SITE_ADDRESS -u RUST_LOG
   -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_CONFIG
   -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_TLS
   -u COMPOSE_PROJECT_NAME -u COMPOSE_FILE -u COMPOSE_ENV_FILES
@@ -365,7 +400,7 @@ verify_local_endpoint() {
 
 compose() {
   # --env-file áp cho interpolation của cả hai file (kể cả DATABASE_URL và
-  # POSTGRES_PASSWORD trong docker-compose.yml gốc); -p ghim project.
+  # hai mật khẩu CSDL trong docker-compose.yml gốc); -p ghim project.
   # COMPOSE_ENV_UNSET bắt buộc: xem chú thích ở định nghĩa của nó.
   # Ghim build local tường minh, chỉ cho lệnh compose (probe/inspect
   # không build nên chỉ cần unset): COMPOSE_BAKE=false tắt đường bake —
@@ -397,8 +432,19 @@ prepare() {
 
 cmd_up() {
   prepare
-  compose up --build --wait
+  if ! compose up --build --wait; then
+    echo "dev.sh: stack chưa lên. Nếu postgres unhealthy vì volume có từ trước khi tách role CSDL: chạy 'infra/scripts/dev.sh db-roles' (giữ nguyên dữ liệu) rồi up lại" >&2
+    exit 1
+  fi
   echo "dev.sh: stack $PROJECT đã lên; chạy 'infra/scripts/dev.sh smoke' để kiểm chứng"
+}
+
+# Volume có sẵn không chạy lại script khởi tạo của image: gọi cùng script đó
+# bằng tay. up -d trước để container nhận mount và biến môi trường mới.
+cmd_db_roles() {
+  prepare
+  compose up -d postgres
+  compose exec -T postgres bash /docker-entrypoint-initdb.d/10-db-roles.sh --wait
 }
 
 check_health_url() {
@@ -450,15 +496,17 @@ if missing or bad:
 print("smoke: ps OK - " + ", ".join(f"{s}=running/healthy" for s in sorted(expected)))
 '
 
-  # Kiểm tra kết nối DB trong container. App chưa nối DB và chưa có migration;
+  # Kiểm tra login duetvault_app qua mạng, cùng đường và mật khẩu với
+  # DATABASE_URL của app. Biến mật khẩu chỉ bung trong container. Smoke không áp migration;
   # đây KHÔNG phải bằng chứng migration đã chạy.
   local select_one
-  select_one="$(compose exec -T postgres psql -U duovault -d duovault -tAc 'SELECT 1')"
+  select_one="$(compose exec -T postgres sh -c \
+    'PGPASSWORD="$DUETVAULT_APP_PASSWORD" psql -XqAtw -h postgres -U duetvault_app -d duovault -c "SELECT 1"')"
   if [[ "$select_one" != "1" ]]; then
     echo "smoke: FAIL psql SELECT 1 trả về '$(sanitize_for_log "$select_one")'" >&2
     exit 1
   fi
-  echo "smoke: psql SELECT 1 -> 1 (kiểm tra kết nối DB; app chưa nối DB, chưa có migration)"
+  echo "smoke: psql SELECT 1 -> 1 (login duetvault_app; không kiểm tra migration)"
 
   # Thư giả qua SMTP localhost của Mailpit, đọc lại qua API localhost.
   # App chưa gửi mail: đây chỉ chứng minh hộp thư giả nhận/đọc được.
@@ -523,10 +571,11 @@ cmd_clean() {
 case "${1:-}" in
   up) cmd_up ;;
   smoke) cmd_smoke ;;
+  db-roles) cmd_db_roles ;;
   down) cmd_down ;;
   clean) cmd_clean "${2:-}" ;;
   *)
-    echo "Cách dùng: $0 up|smoke|down|clean --yes" >&2
+    echo "Cách dùng: $0 up|smoke|db-roles|down|clean --yes" >&2
     exit 2
     ;;
 esac
