@@ -71,21 +71,30 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `a885b3c` gồm `c0a9929`+`72a4814`+`a594964`+`90764ba`+`a885b3c`
-  trên nền docs 1.39 `a487508` (mốc code `a885b3c` đã push `origin/main`
-  trước commit đồng bộ docs plan 1.40 này; chưa tuyên bố Dot cross-review
-  range mới `a487508`..`a885b3c` cùng các range cũ chưa cross-review
-  (`590507d`..`91c9ec2`, `f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`, `6dfd57c`..`d64bf0a`,
+    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
+  `1feccf2` gồm `ac97ad0`+`320b73a`+`39990e8`+`1feccf2` trên nền docs 1.40
+  `a982844` (mốc code `1feccf2` đã push `origin/main` trước commit đồng bộ
+  docs plan 1.41 này; push không suy ra CI xanh; chưa tuyên bố Dot
+  cross-review range mới `ac97ad0`..`1feccf2` cùng các range cũ chưa
+  cross-review (`a487508`..`a885b3c`, `590507d`..`91c9ec2`,
+  `f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`, `6dfd57c`..`d64bf0a`,
   `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`, `ad62a0d`..`836cd29`),
   `a8eabac`..`20eca45`, `eeef797`..`87f0c18`, `886023e`..`6b7c80b`,
   `dda7117`..`3d6714f`, `14049a7`..`47156b3`, `ca01e98`..`fe9b444`,
   `4375dea`..`0d1ec8a`, `9d69b54`..mốc docs 1.37 và `6604c30`..`93d5bae`;
-  không ghi CI xanh không bằng chứng), spec giữ
-  1.21, AC 25/24/20/0, gates 5/52
-  không tick thêm; PG17 thật Dot áp `0000–0024`, ledger 24 (PR #19
-  fixture merge `4c7c2a5`; [bằng
-  chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032` đã
-  push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy lại + cross-review,
+  không ghi CI xanh không bằng chứng; đợt này gồm dọn comment `.rs` stale
+  (`ac97ad0`, comment-only 9 file `.rs`: bỏ mốc docs-sync cũ plan 1.23, bỏ
+  claim đếm constructor mint domain đã stale không ghi số thay thế, sửa
+  stale limiter invite consume + wiring `change_configuration` cho khớp
+  wiring fake/in-memory đã nối — qualifier: không đổi logic/visibility/test,
+  không bằng chứng mới, residual classifier grandfather chưa nối dây ở
+  `device_registry_bundle.rs:432` ngoài scope) và đóng F2 retained-handle
+  export oracle ở tầng biên crate ngoài (`320b73a`+`39990e8`+`1feccf2`, chi
+  tiết + qualifier đầy đủ tại hai cụm F2 dưới)), spec giữ 1.21, AC
+  25/24/20/0, gates 5/52 không tick thêm; PG17 thật Dot áp `0000–0024`,
+  ledger 24 (PR #19 fixture merge `4c7c2a5`; [bằng
+  chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032`
+  đã push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy lại + cross-review,
   finding Dot chưa đóng. Finding Dot đã sửa phía code/checker, chưa đóng tới khi
   Dot chạy lại PG17 thật + cross-review: preflight `0025–0027` derivation
   (`99beda7`+`50ab084`, bổ sung conkey first-reference + simple CASE searched
@@ -452,9 +461,11 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   tươi mỗi request/đa instance chia quota; snapshot
   `Active`/`Active(Owner)`/`Active(Primary)` suy từ
   genesis+phiên+claim+probe, không đọc hàng tài khoản/đóng tài khoản riêng;
-  F2/F3 không tuyên bố đóng; qualifier kề claim composite/restriction: composite fake/in-memory
-  domain-only, wiring fake/in-memory một tiến trình/Mutex mất khi restart
-  không bằng chứng G1/production/AC, nguyên tử năm aggregate trong domain một lần gọi
+  F2 đóng ở tầng biên crate ngoài (qualifier/residual tại cụm F2 dưới), F3
+  không tuyên bố đóng; qualifier kề claim composite/restriction: composite
+  fake/in-memory domain-only, wiring fake/in-memory một tiến trình/Mutex mất
+  khi restart không bằng chứng G1/production/AC, nguyên tử năm aggregate
+  trong domain một lần gọi
   ≠ DB transaction/CAS/crash-atomicity/G1, account-ledger cấp tài khoản không
   hấp thụ vào `SpaceBundle` nên split-brain hai sổ riêng vẫn còn; giá trị `restriction` ở tầng domain vẫn server-asserted, field snapshot
   `pub` forgeable ngoài crate, snapshot domain không sealed — wiring fake
@@ -497,11 +508,23 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   không persist/export — qualifier kề claim F1: F1 đóng chỉ ở tầng
   fake/in-memory một tiến trình, split-brain inject hai ledger riêng cho hai
   store không bị chặn (mỗi store prepare+commit nhất quán trên sổ của mình,
-  token không bao giờ chéo — kỷ luật wiring + test chéo một handle vẫn là hàng
-  rào duy nhất), F2 retained-handle export oracle nguyên (handle `Clone` giữ
-  lại sau inject vẫn đọc `export_snapshot`/`len`/`is_empty` `pub`), verify ở
-  bundle là defense-in-depth unreachable-fail trong wiring hiện tại (token vừa
-  prepare từ chính sổ của store nên verify không thể lệch trừ lỗi lắp ráp
+  token không bao giờ chéo — kỷ luật wiring + test chéo một handle vẫn là
+  hàng rào duy nhất), F2 retained-handle export oracle đóng ở tầng biên
+  crate ngoài (`320b73a`+`39990e8`+`1feccf2`:
+  `export_snapshot`/`len`/`is_empty` của `AtomicGrantLedger` thu
+  `#[cfg(test)] pub(crate)`, không caller production, BLOCK
+  `pub`/`pub(crate)` trần, 12 field `ConsumedGrantRecord` +
+  `ExpectedAtomicGrantBinding::last_generation` thu `pub(crate)`,
+  `Clone`/`new`/type/re-export giữ `pub`, retained clone ngoài crate trơ về
+  đọc, `Debug` che, 18 tripwire `compile_fail` riêng; qualifier kề claim:
+  chỉ đóng tầng biên crate ngoài, in-crate trusted, retained clone vẫn
+  wiring authority transplant/split-brain, tripwire blindness + re-widen
+  protocol, asymmetry export `cfg(test)` vs `rehydrate` `pub(crate)`,
+  persistence thật reintroduce export trong lib crate + checkpoint tách +
+  access control, cấm tuple records+checkpoint chung blob, rollback không
+  phát hiện — chi tiết đầy đủ tại cụm SEAL/F2 dưới), verify ở bundle là
+  defense-in-depth unreachable-fail trong wiring hiện tại (token vừa prepare
+  từ chính sổ của store nên verify không thể lệch trừ lỗi lắp ráp
   tương lai), identity vô nghĩa qua restart/đa tiến trình, G1 vẫn cần giao
   dịch CSDL thật (chiếm khóa + đối chiếu + hiệu ứng aggregate cùng một giao
   dịch, ràng buộc duy nhất `(account_id, operation_id)`), F1 đóng không tự mở
@@ -527,9 +550,11 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   nguyên (endpoint/limiter/journal chỉ là fake phía app, journal fake đã ghi
   nhưng không dispatch thật), PG17 `0025–0032` chưa proven chờ Dot chạy lại
   + cross-review, Docker D9 chưa đóng, Dependabot #8 HOLD/#18 chưa verdict,
-  F2/F3 không tuyên bố đóng — cấm suy ra đã có HTTP/router/DTO/auth thật,
-  dispatch thật, forge đã đóng ở tầng domain, atomic production/DB, genesis
-  nguyên tử/persistence hay evidence chứng minh reauth;   rate-limit phát hành lời mời fake
+  F2 đóng ở tầng biên crate ngoài (qualifier/residual tại cụm F2 dưới), F3
+  không tuyên bố đóng — cấm suy ra đã có HTTP/router/DTO/auth thật, dispatch
+  thật, forge đã đóng ở tầng domain, atomic production/DB, genesis nguyên
+  tử/persistence hay evidence chứng minh reauth;   rate-limit phát hành lời
+  mời fake
   (`6dfd57c`+`9574eb6`) chỉ gác `issue_invite` đúng một trục account-chủ
   ≤10/giờ, cửa sổ trượt nửa mở `(now−3_600, now]`, hằng riêng
   `INVITE_ISSUE_MAX_PER_ACCOUNT_PER_HOUR`/`INVITE_ISSUE_WINDOW_SECS` không
@@ -719,19 +744,50 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `AuthSessionId::from_server_issued`, 9 khóa rate-limit digest), đếm 2+24 mint
   và không đếm seal dưới đây thành mint; wiring tương lai phải nằm trong lib
   crate (`main.rs` chỉ `build_router`), cấm nới `pub`/shim/wrapper/`pub
-  use`/facade mint hộ ID/digest trần; SEAL: `ViewingContext::new`, cả 13 field
-  `ExpectedPresentation`, cả 6 field `ExpectedGrantUse` và
-  `AtomicGrantLedger::consume` đã thu `pub(crate)`, trong khi type/getter/derive
-  của ngữ cảnh/kỳ vọng cùng `new`/`export_snapshot`/`len`/`is_empty` của sổ
-  grant giữ `pub`, `Clone`/`Copy` của kỳ vọng giữ nguyên; qualifier F2 (Low,
-  retained-handle export oracle): handle `Clone` giữ lại sau inject vẫn gọi
-  được `export_snapshot`/`len`/`is_empty` `pub` của sổ grant — SEAL trên
-  không đóng oracle này; residual/qualifier kề claim này: mint trong crate vẫn là kỷ luật call-site (remint qua getter +
-  constructor `pub(crate)`; dựng ngữ cảnh/kỳ vọng từ trạng thái server, không
-  chép từ request/grant; PoP chạy trước đối chiếu; registry phải nhất quán mạnh
-  khi wiring thật), cấm API `pub` tương lai trả
-  `ExpectedPresentation`/`ExpectedGrantUse` theo giá trị mà không review (vì
-  `Clone`/`Copy` còn), domain mint visibility
+  use`/facade mint hộ ID/digest trần; SEAL: `ViewingContext::new`, cả 13
+  field `ExpectedPresentation`, cả 6 field `ExpectedGrantUse` và
+  `AtomicGrantLedger::consume` đã thu `pub(crate)`, trong khi
+  type/getter/derive của ngữ cảnh/kỳ vọng cùng `new` của sổ grant giữ `pub`,
+  `Clone`/`Copy` của kỳ vọng giữ nguyên; F2 (Low, retained-handle export
+  oracle) đóng ở tầng biên crate ngoài (`320b73a`+`39990e8`+`1feccf2`):
+  `export_snapshot`/`len`/`is_empty` của `AtomicGrantLedger` thu
+  `#[cfg(test)] pub(crate)` (không caller production; BLOCK
+  `pub`/`pub(crate)` trần — production build không còn code path
+  export/count), cả 12 field `ConsumedGrantRecord` +
+  `ExpectedAtomicGrantBinding::last_generation` thu `pub(crate)`;
+  `Clone`/`new`/type/re-export giữ `pub` để inject/nameable, retained clone
+  ngoài crate trơ về đọc (không records/checkpoint/count, `Debug` che), kèm
+  18 tripwire `compile_fail` riêng (3 hàm + struct-literal đủ 12 field + 12
+  per-field + literal 1 field + 1 per-field); qualifier kề claim F2: chỉ
+  đóng tầng biên crate ngoài, không phải hết oracle toàn hệ thống — code
+  trong lib crate vẫn trusted (`contains`/`prepare`/`commit` `pub(crate)`
+  theo thiết kế, test trong crate dùng export, code tương lai re-add
+  export/getter nếu review sót), retained clone vẫn là wiring authority
+  (transplant sang store khác/split-brain bằng `new` sổ riêng không bị type
+  system chặn; drop clone thừa sau inject là defense-in-depth, cấm phát tán
+  clone, cấm đưa handle/snapshot ra endpoint/DTO/API/log, cấm API `pub`
+  tương lai trả `ConsumedGrantRecord`/`ExpectedAtomicGrantBinding` theo giá
+  trị mà không review vì `Clone`/`Copy` còn), tripwire blindness (doctest
+  ngoài crate không phân biệt vắng mặt/private/`pub(crate)`/`#[cfg(test)]
+  pub(crate)`, không pin `cfg(test)`/visibility nội bộ, không chặn
+  rename/arity/wrapper/free function/trait/facade trả snapshot/count/record
+  khác; thêm/đổi tên field phải thêm/sửa block per-field cùng thay đổi) +
+  re-widen protocol (chỉ mở lại, kể cả gỡ `cfg(test)` thành `pub(crate)`
+  trần, khi có caller production hợp lệ trong lib crate, ghi rõ caller/lý do
+  residual, gỡ/sửa tripwire tương ứng cùng thay đổi, cross-review lại; không
+  mở vì tiện test/fixture), asymmetry có chủ đích export `cfg(test)` vs
+  `rehydrate` `pub(crate)` production (chưa caller) — persistence thật phải
+  reintroduce production export trong lib crate kèm checkpoint lưu tách khỏi
+  records + cập nhật cùng lúc mỗi lần chiếm khóa + access control, cấm tuple
+  records+checkpoint chung một blob, BLOCK persistence/HTTP nguyên, rollback
+  cả records+checkpoint hay thay nội dung giữ nguyên số lượng không phát
+  hiện được ở tầng này, chờ G1 DB thật; mẫu số 43/49 + 24 mint không đổi,
+  không cộng gộp; residual/qualifier kề claim này: mint trong crate vẫn là
+  kỷ luật call-site (remint qua getter + constructor `pub(crate)`; dựng ngữ
+  cảnh/kỳ vọng từ trạng thái server, không chép từ request/grant; PoP chạy
+  trước đối chiếu; registry phải nhất quán mạnh khi wiring thật), cấm API
+  `pub` tương lai trả `ExpectedPresentation`/`ExpectedGrantUse` theo giá trị
+  mà không review (vì `Clone`/`Copy` còn), domain mint visibility
   (`2655fd4`+`11c5cf7`+`3087ba0`+`87f0c18`): 48 fn domain `pub`→`pub(crate)` ở
   `2655fd4` — Tier A 10 bypass composite/genesis (3 audit/lookup assertion mint
   hợp lệ duy nhất trong genesis plan, `Invite::record_join_outcome` bypass fence
@@ -821,9 +877,11 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   app-test/`cfg(test)` seed/spike là nợ fixture nguyên, K3 grandfather nguyên),
   nhãn “non-test” = biên dịch ở build thường crate app fake/in-memory chưa
   binary/router/DB/auth thật, không phải wiring production/bằng chứng G1;
-  qualifier kề claim: seal không giảm forge (`from_server*` 19 còn `pub`, field
-  `Expected*Binding` còn `pub`, 21 constructor còn lại dựng genesis/trạng thái
-  validated từ giá trị caller tự khai, `rehydrate` không thẩm định phiên,
+  qualifier kề claim: seal không giảm forge (`from_server*` 19 còn `pub`,
+  field `Expected*Binding` phía domain còn `pub` (riêng
+  `ExpectedAtomicGrantBinding::last_generation` phía app đã thu `pub(crate)`
+  ở F2 trên), 21 constructor còn lại dựng genesis/trạng thái validated từ
+  giá trị caller tự khai, `rehydrate` không thẩm định phiên,
   `AccountDeviceRegistry::create` vẫn bypass assertion/quota/bundle của
   `plan_account_creation`), không claim sealed/đóng forge, mẫu số 43/49 và 19
   không đổi không cộng gộp; invite device cross-check complete_join
@@ -1039,11 +1097,11 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   crate là kỷ luật call-site, caller gọi thẳng domain vẫn qua, fail cause là
   khai báo worker
   không phải bằng chứng độc lập, invalidate dựa snapshot server-asserted,
-  CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm expose
-  HTTP, timing/rate-limit worker chưa xử lý, workspace 3.778 test (đo lại tại `a885b3c` bằng `cargo test --workspace
-  --locked`, cộng `passed` mọi suite gồm 2.889 test thường + 889 doctest;
-  +53 so 3.725 của plan 1.39, 0 failed). Composite thật G1 chưa
-  có (PostgreSQL CAS hai
+  CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm
+  expose HTTP, timing/rate-limit worker chưa xử lý, workspace 3.796 test (đo
+  lại tại `1feccf2` bằng `cargo test --workspace --locked`, cộng `passed`
+  mọi suite gồm 2.889 test thường + 907 doctest; +18 so 3.778 của plan 1.40,
+  0 failed). Composite thật G1 chưa có (PostgreSQL CAS hai
   hàng/audit/outbox/operation ledger/ack
   mất-response chưa có; fake chỉ là atomicity một tiến trình dưới Mutex);
   presenter nguồn + actor `None` composite chưa expose, còn BLOCK chờ quyết định
