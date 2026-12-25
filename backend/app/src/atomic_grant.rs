@@ -141,6 +141,30 @@
 //!   blob. BLOCK persistence/HTTP còn nguyên; rollback cả
 //!   records lẫn checkpoint hay thay nội dung giữ nguyên số
 //!   lượng vẫn không phát hiện được ở tầng này, chờ G1 DB thật.
+//! - **F3 (Low, finding sổ grant từ aa52192; phân biệt F3 của
+//!   spec VMK/DEK) đã pin fail-closed ở tầng fake/biên hai
+//!   consumer hiện tại:** sổ grant dùng chung bị mutex poison
+//!   thì mọi đường grant của hai consumer hiện tại — bundle
+//!   enroll phê duyệt/revoke kèm ack exact-retry, kho dev
+//!   `change_configuration` kèm ack exact-retry — đều
+//!   fail-closed generic, không ack, không hiệu ứng. Không
+//!   recovery: cấm `into_inner`/`clear_poison`/swap handle để
+//!   hồi phục; sổ brick vĩnh viễn tới restart, đánh đổi
+//!   availability có chủ đích, severity Low giữ nguyên. Ba
+//!   đường non-grant peek `contains` (enroll recovery-key,
+//!   `promote_primary`, `prepare_effectuate_promote_complete`)
+//!   cũng brick theo cùng cơ chế; đường không chạm sổ đã pin
+//!   bằng test — `register_session` + `generation` phía
+//!   bundle, `insert_space_slot` phía kho dev — không brick
+//!   theo cơ chế này. Residual: `commit_burn` phía kho dev
+//!   nuốt lỗi nên trong cửa sổ race-poison kết cục vẫn
+//!   generic/không hiệu ứng nhưng khóa có thể chưa cháy;
+//!   admission limiter của endpoint chạy trước bound nên lần
+//!   gọi gặp poison/exact-retry vẫn đốt quota; poison chỉ
+//!   sinh từ panic khi giữ lock, không tuyên bố điều đó không
+//!   thể xảy ra; consumer grant tương lai bắt buộc đi qua
+//!   prepare/verify/commit kèm test poison riêng; G1 thay
+//!   bằng giao dịch CSDL thật.
 //! - Domain không tính lại digest: `param_digest`/`fence_digest`/
 //!   `audience_digest` do server tính (bảng chuẩn hóa CTO-AUTH-01 mục
 //!   4); sổ chỉ đối chiếu exact và kiểm phiên bản/digest khác 0.
@@ -1004,17 +1028,23 @@ impl AtomicGrantLedger {
 
     /// F1 đường ack: token ack-candidate không đi qua commit,
     /// nên caller ack `AlreadyApplied` phải verify token thuộc
-    /// sổ của mình trước khi ack (xem doc module). Không ghi
-    /// sổ, không tiêu hao token.
+    /// sổ của mình trước khi ack (xem doc module). F3: sau
+    /// identity, sổ poison cũng fail-closed không ack —
+    /// identity kiểm trước poison nên token sai sổ trên sổ
+    /// poison vẫn `LedgerMismatch`, không probe được trạng
+    /// thái sổ nhận. Không ghi sổ, không tiêu hao token.
     ///
     /// # Errors
     /// [`AtomicGrantError::LedgerMismatch`] nếu token prepare
-    /// từ sổ khác instance.
+    /// từ sổ khác instance; [`AtomicGrantError::Poisoned`] nếu
+    /// mutex sổ poison.
     pub(crate) fn verify_prepared(
         &self,
         prepared: &PreparedGrantConsumption,
     ) -> Result<(), AtomicGrantError> {
-        self.check_ledger_identity(prepared)
+        self.check_ledger_identity(prepared)?;
+        drop(self.lock()?);
+        Ok(())
     }
 
     /// F1: token phải thuộc exact allocation của sổ này (clone
@@ -1167,6 +1197,21 @@ impl AtomicGrantLedger {
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> Result<bool, AtomicGrantError> {
         Ok(self.lock()?.records.is_empty())
+    }
+
+    /// Poison mutex sổ cho test F3 (`#[cfg(test)]` duy nhất,
+    /// không caller production): thread panic khi giữ guard
+    /// nội bộ, join phải lỗi. Không trả guard, không mở
+    /// `lock` ra ngoài.
+    #[cfg(test)]
+    pub(crate) fn poison_for_test(&self) {
+        let inner = Arc::clone(&self.inner);
+        let joined = std::thread::spawn(move || {
+            let _guard = inner.lock().unwrap();
+            panic!("poison grant ledger for test");
+        })
+        .join();
+        assert!(joined.is_err());
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Inner>, AtomicGrantError> {
@@ -1957,6 +2002,91 @@ mod tests {
         a.commit_burn(prepared).unwrap();
         assert_eq!(a.len().unwrap(), 1);
         assert_eq!(b.len().unwrap(), 0);
+    }
+
+    #[test]
+    fn poisoned_ledger_every_path_fails_closed_clone_no_recovery() {
+        // F3: chuẩn bị mọi loại token trước poison, rồi một sự
+        // kiện poison duy nhất brick toàn sổ: prepare/commit
+        // hai loại/consume/contains/export/len/is_empty đều
+        // Poisoned generic, gọi lặp và clone cùng handle vẫn
+        // Poisoned (không recovery).
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        ledger.consume(grant(1), expected(), now()).unwrap();
+        let would_apply = ledger.prepare(&grant(2), expected(), now()).unwrap();
+        assert_eq!(would_apply.kind(), PreparedGrantKind::WouldApply);
+        let mut wrong = expected();
+        wrong.session_id = other_session();
+        let burn = ledger.prepare(&grant(3), wrong, now()).unwrap();
+        assert_eq!(burn.kind(), PreparedGrantKind::BurnMismatch);
+        let clone = ledger.clone();
+        ledger.poison_for_test();
+
+        let errors = [
+            ledger.prepare(&grant(4), expected(), now()).unwrap_err(),
+            ledger.commit_burn(burn).unwrap_err(),
+            ledger.commit_applied(would_apply).unwrap_err(),
+            ledger.consume(grant(5), expected(), now()).unwrap_err(),
+            ledger.contains(account(), operation(1)).unwrap_err(),
+            ledger.export_snapshot().unwrap_err(),
+            ledger.len().unwrap_err(),
+            ledger.is_empty().unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(error, AtomicGrantError::Poisoned);
+            assert_eq!(error.public_code(), "sensitive_action.not_available");
+        }
+        // Không recovery: gọi lặp trên cả handle gốc lẫn clone
+        // cùng sổ vẫn Poisoned, không heal theo lần gọi.
+        for _ in 0..2 {
+            assert_eq!(
+                ledger.prepare(&grant(6), expected(), now()).unwrap_err(),
+                AtomicGrantError::Poisoned
+            );
+            assert_eq!(
+                clone.contains(account(), operation(1)).unwrap_err(),
+                AtomicGrantError::Poisoned
+            );
+            assert_eq!(clone.len().unwrap_err(), AtomicGrantError::Poisoned);
+            assert_eq!(
+                clone.consume(grant(7), expected(), now()).unwrap_err(),
+                AtomicGrantError::Poisoned
+            );
+        }
+    }
+
+    #[test]
+    fn verify_prepared_poison_after_identity_no_ack() {
+        // F3 đường ack: token ack-candidate prepare trước
+        // poison, verify sau poison là Poisoned (không ack);
+        // token sổ khác verify trên sổ poison vẫn
+        // LedgerMismatch vì identity kiểm trước poison.
+        let ledger = AtomicGrantLedger::new(10).unwrap();
+        ledger.consume(grant(1), expected(), now()).unwrap();
+        let ack_candidate = ledger.prepare(&grant(1), expected(), now()).unwrap();
+        assert_eq!(
+            ack_candidate.kind(),
+            PreparedGrantKind::AlreadyConsumed {
+                ack_candidate: true
+            }
+        );
+        ledger.verify_prepared(&ack_candidate).unwrap();
+        let other = AtomicGrantLedger::new(10).unwrap();
+        let foreign = other.prepare(&grant(2), expected(), now()).unwrap();
+        ledger.poison_for_test();
+        let error = ledger.verify_prepared(&ack_candidate).unwrap_err();
+        assert_eq!(error, AtomicGrantError::Poisoned);
+        assert_eq!(error.public_code(), "sensitive_action.not_available");
+        // Gọi lặp/clone vẫn Poisoned; token sai sổ không bị
+        // mask thành Poisoned.
+        assert_eq!(
+            ledger.clone().verify_prepared(&ack_candidate).unwrap_err(),
+            AtomicGrantError::Poisoned
+        );
+        assert_eq!(
+            ledger.verify_prepared(&foreign).unwrap_err(),
+            AtomicGrantError::LedgerMismatch
+        );
     }
 
     #[test]

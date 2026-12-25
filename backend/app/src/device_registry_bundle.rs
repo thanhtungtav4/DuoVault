@@ -12567,6 +12567,418 @@ mod tests {
     }
 
     #[test]
+    fn grant_ledger_poison_fail_closed_both_stores_same_handle() {
+        // F3: pair hai store inject clone cùng một handle sổ
+        // grant (mẫu
+        // `grant_burn_and_applied_visible_through_dev_store_same_handle`).
+        // Setup trước poison: enroll phê duyệt Applied phía
+        // bundle + đổi cấu hình Applied phía kho dev (gọi thẳng
+        // `change_configuration_bound`, fixture test-only).
+        // Một sự kiện poison duy nhất sau đó brick mọi đường
+        // grant + ba đường non-grant peek `contains` của hai
+        // consumer, không ack/không hiệu ứng; đường không chạm
+        // sổ đã pin vẫn sống; len/contains vẫn Poisoned.
+        use crate::auth_scope::{AuthenticatedScope, VerifiedSpaceOwnershipAssertion};
+        use duovault_domain::ids::{SpaceConfigOperationId, SpaceId};
+        use duovault_domain::lease::AccessMode;
+        use duovault_domain::lifecycle::DeleteMode;
+        use duovault_domain::permission::MemberPermissions;
+        use duovault_domain::space_config::{SpaceConfig, UnknownDevicePolicy};
+
+        let f = fx();
+        let sessions = crate::session_registry::SessionLedger::new(4096).unwrap();
+        let grant_ledger = crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap();
+        let store = DeviceRegistryBundleStore::new(
+            DeviceRegistryBundleStoreLimits {
+                max_bundles: 8,
+                max_entries_per_bundle: 32,
+                max_refs_per_bundle: 64,
+                max_operation_refs_per_bundle: 64,
+            },
+            sessions.clone(),
+            grant_ledger.clone(),
+        )
+        .unwrap();
+        let dev = crate::in_memory_dev_store::InMemoryDevStore::new(
+            crate::in_memory_dev_store::DevStoreLimits::new(8, 8, 8).unwrap(),
+            sessions,
+            grant_ledger.clone(),
+        );
+
+        // Setup bundle: genesis + begin + enroll phê duyệt máy
+        // phụ Applied tại 200 (gen 3), giữ operation/pending
+        // cho exact-retry ack sau poison.
+        let pending_id = genesis_and_begin(&store, &f, f.secondary);
+        let enroll_operation = DeviceOperationId::new();
+        let outcome = store
+            .enroll_device(
+                f.account,
+                f.primary,
+                test_session(&store, f.account, f.primary),
+                2,
+                enroll_operation,
+                f.secondary,
+                &snapshot(&f),
+                trusted_evidence(&f, enroll_operation, f.secondary, pending_id, 200),
+                policy(),
+                at(200),
+                Some(expected_grant_binding()),
+            )
+            .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Enrolled { .. }));
+
+        // Setup kho dev trực tiếp: sổ tài khoản + slot space +
+        // đổi cấu hình Applied tại 300 qua bound.
+        let primary_session = test_session(&store, f.account, f.primary);
+        let space = SpaceId::new();
+        let dev_scope = |verified_offset: i64| {
+            AuthenticatedScope::from_server_verification(
+                f.account,
+                f.primary,
+                primary_session,
+                at(verified_offset),
+            )
+        };
+        dev.insert_account_operation_ledger_genesis(
+            &dev_scope(0),
+            AccountOperationLedgerPolicy {
+                max_tracked_entries: 10,
+            },
+            Uuid::new_v4(),
+            OperationIntentFingerprint::from_bytes([0x11; 32]),
+            at(0),
+        )
+        .unwrap();
+        dev.insert_space_slot(
+            &dev_scope(0),
+            VerifiedSpaceOwnershipAssertion::from_server_verification(space, f.account),
+            crate::in_memory_dev_store::fake_space_config_for_test(),
+            DeleteMode::Recovery24h,
+            at(0),
+        )
+        .unwrap();
+        let config_with = |watermark: bool, cache: bool| {
+            SpaceConfig::new(
+                MemberPermissions {
+                    can_view: true,
+                    can_add: true,
+                    can_delete_own_items: true,
+                    can_delete_space: false,
+                },
+                AccessMode::Free,
+                None,
+                watermark,
+                cache,
+                UnknownDevicePolicy::Block,
+            )
+            .unwrap()
+        };
+        let change_configuration = |uuid: Uuid, proposed: SpaceConfig, now_offset: i64| {
+            let action = SensitiveAction::ChangeSpaceConfiguration { space };
+            let grant = authorize_sensitive_action(
+                SensitiveActionContext {
+                    account_id: f.account,
+                    account_state: AccountState::Active,
+                    device_id: Some(f.primary),
+                    device_trust: DeviceTrustState::TrustedPrimary,
+                    session_authentication: SessionAuthentication::TrustedDevice,
+                    restriction: AccountRestriction::None,
+                },
+                action,
+                Some(
+                    VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                        f.account,
+                        Some(f.primary),
+                        SensitiveOperationId::from_uuid(uuid).unwrap(),
+                        action,
+                        ReauthenticationMethod::VaultPassword,
+                        at(now_offset - 10),
+                        at(now_offset + 290),
+                        SensitiveGrantBinding {
+                            param_digest: [1; 32],
+                            fence_digest: [2; 32],
+                            audience_digest: [3; 32],
+                            digest_version: 1,
+                        },
+                        primary_session.session_binding(),
+                    ),
+                ),
+                SensitiveActionPolicy {
+                    max_reauthentication_window_secs: 300,
+                },
+                at(now_offset),
+            )
+            .unwrap();
+            dev.change_configuration_bound(
+                &dev_scope(now_offset - 10),
+                space,
+                SpaceConfigOperationId::from_uuid(uuid).unwrap(),
+                proposed,
+                grant,
+                expected_grant_binding(),
+                AccountRestriction::None,
+                at(now_offset),
+            )
+        };
+        let config_uuid = Uuid::new_v4();
+        assert_eq!(
+            change_configuration(config_uuid, config_with(false, true), 300).unwrap(),
+            crate::in_memory_dev_store::SpaceConfigurationChangeOutcome::Applied
+        );
+        assert_eq!(grant_ledger.len().unwrap(), 2);
+        let bundle_before = stored_bundle(&store, f.account);
+        let dev_before = dev
+            .inspect_space_configuration_for_test(space, at(300))
+            .unwrap();
+
+        // Sự kiện poison duy nhất của test.
+        grant_ledger.poison_for_test();
+
+        // (d) Bundle grant tươi revoke: GrantConsumption
+        // (Poisoned) generic, generation/bundle không đổi,
+        // máy đích không bị revoke.
+        let revoke_operation = DeviceOperationId::new();
+        let error = store
+            .revoke_device(
+                f.account,
+                f.primary,
+                test_session(&store, f.account, f.primary),
+                3,
+                revoke_operation,
+                f.secondary,
+                &snapshot(&f),
+                revoke_grant(
+                    &f,
+                    revoke_operation,
+                    f.primary,
+                    f.secondary,
+                    ReauthenticationMethod::VaultPassword,
+                    400,
+                ),
+                policy(),
+                at(400),
+                expected_grant_binding(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::Poisoned)
+        );
+        assert_eq!(error.public_code(), "device_registry.not_available");
+        assert_eq!(
+            store
+                .generation(f.account, f.primary, primary_session, at(400))
+                .unwrap(),
+            3
+        );
+        assert_eq!(stored_bundle(&store, f.account), bundle_before);
+        let aggregate = store
+            .load_registry(f.account, &expected(&f, 3), at(400))
+            .unwrap();
+        assert_eq!(
+            aggregate.device(f.secondary).unwrap().status,
+            DeviceStatus::Active
+        );
+
+        // (e) Bundle exact-retry ack enroll phê duyệt: lỗi
+        // generic Poisoned, không AlreadyApplied.
+        let error = store
+            .enroll_device(
+                f.account,
+                f.primary,
+                test_session(&store, f.account, f.primary),
+                3,
+                enroll_operation,
+                f.secondary,
+                &snapshot(&f),
+                trusted_evidence(&f, enroll_operation, f.secondary, pending_id, 450),
+                policy(),
+                at(450),
+                Some(expected_grant_binding()),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::Poisoned)
+        );
+        assert_eq!(error.public_code(), "device_registry.not_available");
+        assert_eq!(stored_bundle(&store, f.account), bundle_before);
+
+        // (f) Kho dev đổi cấu hình tươi: CasConflict generic,
+        // cấu hình/journal/fence (toàn tuple inspect) không
+        // đổi. (g) Exact-retry ack cùng operation/cấu hình
+        // setup: CasConflict, không ack.
+        assert_eq!(
+            change_configuration(Uuid::new_v4(), config_with(false, false), 500).unwrap_err(),
+            crate::in_memory_dev_store::StoreError::CasConflict
+        );
+        assert_eq!(
+            dev.inspect_space_configuration_for_test(space, at(300))
+                .unwrap(),
+            dev_before
+        );
+        assert_eq!(
+            change_configuration(config_uuid, config_with(false, true), 600).unwrap_err(),
+            crate::in_memory_dev_store::StoreError::CasConflict
+        );
+        assert_eq!(
+            dev.inspect_space_configuration_for_test(space, at(300))
+                .unwrap(),
+            dev_before
+        );
+
+        // (h) Ba đường non-grant peek `contains` đều
+        // GrantConsumption(Poisoned): enroll recovery-key,
+        // promote_primary, prepare_effectuate_promote_complete.
+        let recovery_operation = DeviceOperationId::new();
+        let recovery_pending = PendingDeviceEnrollmentId::new();
+        assert_eq!(
+            store
+                .enroll_device(
+                    f.account,
+                    f.third,
+                    test_session(&store, f.account, f.third),
+                    3,
+                    recovery_operation,
+                    f.third,
+                    &snapshot(&f),
+                    recovery_evidence(&f, recovery_operation, f.third, recovery_pending, 700),
+                    policy(),
+                    at(700),
+                    None,
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::Poisoned)
+        );
+        let promote_operation = DeviceOperationId::new();
+        let promote_snapshot_id = VaultSnapshotId::new();
+        let promote_begin = VaultBackupOperationId::new();
+        let promote_complete = VaultBackupOperationId::new();
+        assert_eq!(
+            store
+                .promote_primary(
+                    f.account,
+                    f.secondary,
+                    test_session(&store, f.account, f.secondary),
+                    3,
+                    promote_operation,
+                    f.secondary,
+                    &snapshot(&f),
+                    PromotionEvidence::BackupRestore {
+                        assertion:
+                            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                                f.account,
+                                promote_operation,
+                                f.secondary,
+                                promote_snapshot_id,
+                                1,
+                                ReauthenticationMethod::RecoveryKey,
+                                promote_begin,
+                                promote_complete,
+                                [5; 32],
+                                1,
+                                false,
+                                false,
+                                at(790),
+                                at(900),
+                                fixture_session_id(f.account, f.secondary).session_binding(),
+                            ),
+                        receipt: VerifiedVaultReceiptAssertion::from_server_verification_with_session(
+                            f.account,
+                            promote_operation,
+                            PrimaryTransferPath::BackupRestore,
+                            f.primary,
+                            f.secondary,
+                            promote_snapshot_id,
+                            Some(1),
+                            Some(ReauthenticationMethod::RecoveryKey),
+                            Some(promote_begin),
+                            Some(promote_complete),
+                            Some([5; 32]),
+                            Some(at(350)),
+                            Some(1),
+                            Some(false),
+                            Some(false),
+                            at(790),
+                            at(900),
+                            fixture_session_id(f.account, f.secondary).session_binding(),
+                        ),
+                    },
+                    policy(),
+                    at(800),
+                )
+                .unwrap_err(),
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::Poisoned)
+        );
+        assert_eq!(
+            prepare_direct_composite(
+                &store,
+                &f,
+                f.secondary,
+                test_session(&store, f.account, f.secondary),
+                3,
+                VaultTransferOperationId::new(),
+                DeviceOperationId::new(),
+                VaultTransferOperationId::new(),
+                900,
+            )
+            .unwrap_err(),
+            DeviceRegistryBundleError::GrantConsumption(AtomicGrantError::Poisoned)
+        );
+        assert_eq!(stored_bundle(&store, f.account), bundle_before);
+
+        // (i) Đường không chạm sổ đã pin vẫn sống sau poison:
+        // register_session + generation phía bundle,
+        // insert_space_slot phía kho dev.
+        let fresh_session = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
+        store
+            .register_session(f.account, f.primary, fresh_session, at(1_000), at(2_000))
+            .unwrap();
+        assert_eq!(
+            store
+                .generation(f.account, f.primary, fresh_session, at(1_100))
+                .unwrap(),
+            3
+        );
+        let extra_space = SpaceId::new();
+        dev.insert_space_slot(
+            &dev_scope(1_000),
+            VerifiedSpaceOwnershipAssertion::from_server_verification(extra_space, f.account),
+            crate::in_memory_dev_store::fake_space_config_for_test(),
+            DeleteMode::Recovery24h,
+            at(1_000),
+        )
+        .unwrap();
+        assert!(
+            dev.inspect_space_configuration_for_test(extra_space, at(1_000))
+                .is_some()
+        );
+
+        // (j) Sau poison (và sau các đường sống ở trên)
+        // len/contains đều Poisoned; chỉ assert lỗi + không
+        // hiệu ứng ở hai store, không assert nội dung sổ.
+        assert_eq!(
+            dev.grant_ledger_for_test().len().unwrap_err(),
+            AtomicGrantError::Poisoned
+        );
+        assert_eq!(
+            grant_ledger
+                .contains(
+                    f.account,
+                    SensitiveOperationId::from_uuid(enroll_operation.as_uuid()).unwrap(),
+                )
+                .unwrap_err(),
+            AtomicGrantError::Poisoned
+        );
+        assert_eq!(stored_bundle(&store, f.account), bundle_before);
+        assert_eq!(
+            dev.inspect_space_configuration_for_test(space, at(300))
+                .unwrap(),
+            dev_before
+        );
+    }
+
+    #[test]
     fn grant_ledger_recovery_enroll_cannot_reuse_burned_operation() {
         let f = fx();
         let store = new_store();
