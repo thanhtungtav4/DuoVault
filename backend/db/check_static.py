@@ -21473,10 +21473,10 @@ EXPECTED_HASHES_0025 = {'alter-add-column:account_audit_log_entries': '32449187b
  'function:guard_notification_deliveries': 'c4e3af7ab490c27a',
  'function:validate_account_audit_log': 'b62bdeca259de26b',
  'index:uq_notification_deliveries_dedupe': '0961774d14d4e7a3',
- 'migration:normalized': '57cfad2ceb2323d2',
+ 'migration:normalized': 'db4e810c5cc90805',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': 'e97e14c1fbd952af',
+ 'statement:do:0': '9deb3504cfb12f37',
  'statement:revoke:0': '20cf8deacfe7e812',
  'statement:revoke:1': 'fa4f01b8a78a8467',
  'statement:revoke:2': '616937762104aa42',
@@ -21840,14 +21840,19 @@ EXPECTED_REVOKES_0025 = {
 # off): a check constraint's conkey is the expression's
 # referenced columns in first-reference order (the
 # second real PG17 run proved 16/64 records differ from
-# attnum order, and the operation-matrix simple CASE
-# deparses searched), a foreign key's
+# attnum order), a foreign key's
 # conindid is the referenced primary-key/unique index (parsed
 # from the frozen chain, exactly one match asserted), and the
 # deparse casts a bigint operand to numeric beside an
 # EXTRACT(EPOCH ...) numeric operand, so the derived
 # expression inserts that ::numeric by type rule and a manual
 # ::numeric in the frozen source fails instead of passing.
+# The same parser coercions on integer literals (::numeric
+# beside a numeric operand, ::bigint as a bigint % divisor or
+# a GREATEST/LEAST/COALESCE argument), NOT over IS DISTINCT
+# FROM, and simple CASE kept as written are derived the way
+# the third real PG17 run printed them (1/64 records off, the
+# operation matrix).
 # Token order, operators,
 # identifiers and literals stay pinned; a regrouping that
 # preserves the exact token stream is the one form not
@@ -22103,59 +22108,53 @@ def _check_conkey(expr: str, columns: list) -> str:
     return ",".join(referenced) if referenced else "-"
 
 
-def _expand_simple_case(expr: str, columns: list) -> str:
-    """Expand the one simple-CASE shape the frozen sources
-    carry to the searched form the PG17 deparse showed for
-    ck_notification_deliveries_operation_matrix (the real
-    run's expression digest differed on exactly that
-    constraint): CASE <bigint column> WHEN <integer>
-    THEN ... ELSE ... END becomes CASE WHEN <column> =
-    <integer> THEN ... . Any other simple-CASE shape is
-    unsupported and fails the derivation closed, so a
-    planted or future shape is never silently treated as
-    equivalent to a searched CASE."""
+def _deparse_analyzed_forms(expr: str, columns: list) -> str:
+    """Respell the two source forms whose analyzed tree
+    PostgreSQL deparses differently or that need a proven
+    shape, as the real PG17 run printed them for
+    ck_notification_deliveries_operation_matrix:
+    a IS NOT DISTINCT FROM b is analyzed to NOT over
+    IS DISTINCT FROM, so it becomes NOT a IS DISTINCT FROM b;
+    a simple CASE is deparsed as a simple CASE and stays
+    unchanged (never searched). Only the shapes that run
+    proved are accepted -- a single column left of IS NOT
+    DISTINCT FROM, and CASE <bigint column> WHEN <integer>
+    THEN -- and any other shape fails the derivation closed
+    instead of guessing a pin."""
     col_types = {name: kind for name, kind, _not_null
                  in columns}
     tokens = _0025_EXPR_TOKEN.findall(expr)
+    boundary = ("(", ",", "and", "or", "when", "then",
+                "else", "case")
     out: list[str] = []
+    cases: list[bool] = []
     i = 0
     while i < len(tokens):
-        if tokens[i] != "case" or (
-                i + 1 < len(tokens)
-                and tokens[i + 1] == "when"):
-            out.append(tokens[i])
-            i += 1
+        token = tokens[i]
+        if tokens[i:i + 4] == ["is", "not", "distinct",
+                               "from"]:
+            assert out and out[-1] in col_types and (
+                len(out) == 1 or out[-2] in boundary), expr
+            out[-1:] = ["not", out[-1], "is", "distinct",
+                        "from"]
+            i += 4
             continue
-        assert i + 2 < len(tokens) \
-            and col_types.get(tokens[i + 1]) == "bigint" \
-            and tokens[i + 2] == "when", expr
-        operand = tokens[i + 1]
-        out.append("case")
-        i += 2
-        nested = 0
-        while i < len(tokens):
-            token = tokens[i]
-            if token == "case":
-                assert i + 1 < len(tokens) \
-                    and tokens[i + 1] == "when", expr
-                nested += 1
-            elif token == "end":
-                if nested == 0:
-                    out.append(token)
-                    i += 1
-                    break
-                nested -= 1
-            elif token == "when" and nested == 0:
-                assert i + 2 < len(tokens) \
-                    and tokens[i + 1].isdigit() \
-                    and tokens[i + 2] == "then", expr
-                out += ["when", operand, "="]
-                i += 1
-                continue
-            out.append(token)
-            i += 1
-        else:
-            raise AssertionError(expr)
+        if token == "case":
+            simple = tokens[i + 1:i + 2] != ["when"]
+            assert not simple or (
+                col_types.get(tokens[i + 1]) == "bigint"
+                and tokens[i + 2] == "when"), expr
+            cases.append(simple)
+        elif token == "when":
+            assert cases and (not cases[-1] or (
+                tokens[i + 1].isdigit()
+                and tokens[i + 2] == "then")), expr
+        elif token == "end":
+            assert cases, expr
+            cases.pop()
+        out.append(token)
+        i += 1
+    assert not cases, expr
     return " ".join(out)
 
 
@@ -22261,11 +22260,15 @@ def _derived_check_expr(expr: str, columns: list) -> str:
     is a plant and fails here: the cast is derived, never
     authored, so it cannot be smuggled into the source to
     make a planted definition hash like the frozen one.
-    The simple CASE over a bigint column with integer WHEN
-    values (ck_notification_deliveries_operation_matrix)
-    is expanded to its searched deparse form first; any
-    other simple-CASE shape fails closed."""
-    text = _expand_simple_case(
+    Integer literals follow the same parser coercion: beside
+    a numeric operand the deparse shows ::numeric on the
+    literal (none when it exceeds bigint), as the divisor of
+    a bigint % it shows ::bigint, and as an argument of a GREATEST / LEAST /
+    COALESCE over bigint columns it shows ::bigint. IS NOT
+    DISTINCT FROM and simple CASE are respelled first by
+    _deparse_analyzed_forms, which fails closed on any shape
+    the real PG17 run has not proven."""
+    text = _deparse_analyzed_forms(
         _0025_expand_between(expr.lower()), columns)
     assert not re.search(
         r"(?:[a-z_][a-z0-9_]*|\))\s*::\s*numeric\b", text), expr
@@ -22339,8 +22342,13 @@ def _derived_check_expr(expr: str, columns: list) -> str:
             return None
         if words[j] == ")":
             start = matching_open(j)
+            # A keyword before the group is not a function
+            # name: AND (...) > n compares the group alone.
             if start > 0 and re.fullmatch(
-                    r"[a-z_][a-z0-9_]*", words[start - 1]):
+                    r"[a-z_][a-z0-9_]*", words[start - 1]) \
+                    and words[start - 1] not in (
+                        "and", "or", "not", "when", "then",
+                        "else", "case"):
                 start -= 1
             return start, j
         if (re.fullmatch(r"[a-z_][a-z0-9_]*", words[j])
@@ -22364,10 +22372,32 @@ def _derived_check_expr(expr: str, columns: list) -> str:
             return j, j
         return j, j
 
-    inserts = set()
+    inserts: dict[int, str] = {}
+
+    def cast(position: int, kind: str) -> None:
+        assert inserts.get(position, kind) == kind, expr
+        inserts[position] = kind
+
     for index, word in enumerate(words):
-        if word not in ("+", "-", "*", "/", "=", "<>", "<",
-                        ">", "<=", ">="):
+        # A bare integer argument of a bigint GREATEST /
+        # LEAST / COALESCE is coerced to bigint.
+        if (word in ("greatest", "least", "coalesce")
+                and words[index + 1:index + 2] == ["("]):
+            end = matching_close(index + 1)
+            if span_type(index, end) == "bigint":
+                depth = 0
+                for j in range(index + 1, end):
+                    if words[j] == "(":
+                        depth += 1
+                    elif words[j] == ")":
+                        depth -= 1
+                    elif (depth == 1 and words[j].isdigit()
+                            and words[j - 1] in ("(", ",")
+                            and words[j + 1] in (")", ",")):
+                        cast(tokens[j][2], "bigint")
+            continue
+        if word not in ("+", "-", "*", "/", "%", "=", "<>",
+                        "<", ">", "<=", ">="):
             continue
         if word == "-" and (index == 0 or words[index - 1] in (
                 "(", ",", "=", "<>", "<", ">", "<=", ">=", "+",
@@ -22379,13 +22409,32 @@ def _derived_check_expr(expr: str, columns: list) -> str:
             continue
         left_type = span_type(*left)
         right_type = span_type(*right)
-        if left_type == "numeric" and right_type == "bigint":
-            inserts.add(tokens[right[1]][2])
-        elif right_type == "numeric" and left_type == "bigint":
-            inserts.add(tokens[left[1]][2])
+        if word == "%":
+            # Integer modulo has no bigint/integer cross-type
+            # operator, so the literal divisor is coerced.
+            if left_type == "bigint" and right_type == "literal":
+                assert words[right[0]].isdigit(), expr
+                cast(tokens[right[1]][2], "bigint")
+            continue
+        if "numeric" not in (left_type, right_type):
+            continue
+        for (start, end), kind in ((left, left_type),
+                                   (right, right_type)):
+            if kind == "literal":
+                # A signed or quoted literal deparses in a
+                # form no real run has proven: fail closed.
+                assert start == end \
+                    and words[start].isdigit(), expr
+                # Beyond bigint the constant is lexed as
+                # numeric already and shows no cast.
+                if int(words[start]) > 2**63 - 1:
+                    continue
+            if kind in ("bigint", "literal"):
+                cast(tokens[end][2], "numeric")
     derived = text
     for position in sorted(inserts, reverse=True):
-        derived = (derived[:position] + "::numeric"
+        derived = (derived[:position] + "::"
+                   + inserts[position]
                    + derived[position:])
     return _0025_canonical_expr(derived)
 
@@ -22934,7 +22983,8 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
               "(date_part('epoch'::text, "
               "last_operation_at) + "
               "GREATEST(COALESCE("
-              "last_failure_retry_after_seconds, 0), "
+              "last_failure_retry_after_seconds, "
+              "(0)::bigint), "
               "last_applied_backoff_seconds + "
               "last_jitter_seconds)::numeric)")
           and _derived_check_expr(
@@ -22984,20 +23034,48 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
               notification_columns)
           == canonical(
               "policy_initial_backoff_seconds * "
-              "(CASE WHEN last_attempt = 1 THEN 1 WHEN "
-              "last_attempt = 2 THEN 2 ELSE 128 END) > 0")
+              "(CASE last_attempt WHEN 1 THEN 1 WHEN 2 "
+              "THEN 2 ELSE 128 END) > 0")
+          and _derived_check_expr(
+              "state_kind = 'expired' AND "
+              "failure_retry_after_seconds IS NOT DISTINCT "
+              "FROM last_failure_retry_after_seconds",
+              notification_columns)
+          == canonical(
+              "(state_kind = 'expired'::text) AND (NOT "
+              "(failure_retry_after_seconds IS DISTINCT "
+              "FROM last_failure_retry_after_seconds))")
+          and _derived_check_expr(
+              "state_kind = 'expired' AND "
+              "(EXTRACT(EPOCH FROM last_operation_at) + "
+              "last_jitter_seconds) > 253402300799",
+              notification_columns)
+          == canonical(
+              "(state_kind = 'expired'::text) AND "
+              "((EXTRACT(epoch FROM last_operation_at) + "
+              "(last_jitter_seconds)::numeric) > "
+              "('253402300799'::bigint)::numeric)")
+          and _derived_check_expr(
+              "last_attempt % 2 = 1", notification_columns)
+          == canonical("(last_attempt % (2)::bigint) = 1")
           and plant_rejected(
               "CASE state_kind WHEN 'pending' THEN 1 "
               "ELSE 2 END = 1")
+          and plant_rejected(
+              "last_attempt + 1 IS NOT DISTINCT FROM "
+              "attempt_count")
+          and plant_rejected(
+              "EXTRACT(EPOCH FROM created_at) > -1")
           and _fk_conindid(
               "account_devices",
               ["account_id", "device_id"], 25)
           == "pk_account_devices",
           "0025 constraint records carry the SQL record's "
           "22 fields, check conkey in first-reference order ignoring "
-          "literals, simple CASE over a bigint column "
-          "expanded to its searched deparse form and any "
-          "other simple-CASE shape rejected, foreign-key "
+          "literals, simple CASE over a bigint column kept "
+          "as deparsed, IS NOT DISTINCT FROM and integer "
+          "literal coercions respelled, every unproven shape "
+          "rejected, foreign-key "
           "conindid the referenced primary-key index")
     check(_uq_for_pk_plant_rejected(
               definition_hashes["_constraint_rows"]),
@@ -26938,10 +27016,10 @@ EXPECTED_HASHES_0027 = {'alter-add-column:notification_deliveries': 'a2553389c39
  'function-body:guard_notification_deliveries': '4494b72f08228312',
  'function:guard_notification_deliveries': '29d304833f8c6957',
  'index:uq_notification_deliveries_dedupe': 'bb3b6ac40a957c2d',
- 'migration:normalized': '7b3af066d1268da2',
+ 'migration:normalized': '8cab30b8701afcd8',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': '84c8da62887d89de',
+ 'statement:do:0': '2f0faf4bf3f69cae',
  'statement:revoke:0': '9093a09802e3eb60'}
 EXPECTED_KINDS_0027 = [
     'begin', 'do', 'alter-add-column', 'alter', 'alter',
@@ -29264,10 +29342,10 @@ EXPECTED_HASHES_0029 = {
         '886c4be7e0a7b44d',
     'function:validate_account_relay_admissions':
         'b358efc775c67027',
-    'migration:normalized': '8d448fe421b2c530',
+    'migration:normalized': '9c1740229ed14107',
     'statement:begin': 'e6f07d43b5c21db0',
     'statement:commit': '9505cacb7c710ed1',
-    'statement:do:0': '2cb77bf912154da5',
+    'statement:do:0': '346c2ba3b7b6cd5a',
     'statement:revoke:0': 'c37dd61689258bcc'}
 EXPECTED_KINDS_0029 = [
     'begin', 'do', 'function-replace', 'revoke', 'commit']
@@ -30642,13 +30720,13 @@ EXPECTED_HASHES_0030 = {
     'function:validate_account_lock':
         '3bb220fb914731f2',
     'migration:normalized':
-        '8b208d3f5e7787cb',
+        '4e2afc6a3db51641',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        'ce1de94ecfbaa8d8',
+        'adea529e537f4196',
     'statement:revoke:0':
         '2cdc031bf3285918'}
 EXPECTED_KINDS_0030 = [
@@ -31984,13 +32062,13 @@ EXPECTED_HASHES_0031 = {
     'function:validate_account_device_registry':
         '2049414b3f80cdb7',
     'migration:normalized':
-        '0d3cf957daf8c9c1',
+        '8a9935c32c8effc2',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        '66b32c3d90468cd3',
+        '3c386251a3796dac',
     'statement:revoke:0':
         '2b73b2ae5e2fa104'}
 EXPECTED_KINDS_0031 = [
@@ -33569,13 +33647,13 @@ EXPECTED_HASHES_0032 = {
     'function:validate_account_device_registry':
         '0d644d89a4d4e63b',
     'migration:normalized':
-        '139a7706956d26b8',
+        '2832c888c5328f60',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        'd90ea4c986e1dfc7',
+        '27546597dcbd62b1',
     'statement:revoke:0':
         '08b2ba0992029c9e',
     'statement:revoke:1':

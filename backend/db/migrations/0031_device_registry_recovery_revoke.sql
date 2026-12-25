@@ -1084,7 +1084,7 @@ BEGIN
                     'account_devices',
                     'account_operation_ledger_entries')), ''),
             'UTF8')), 'hex')
-            <> '3a0edd5ebedce65d54afb8d46697e8fee54aa7df92d490f458c762d2b3bb57eb'
+            <> '2c4656c91a8ff49d53b610f6e89f17202e85f5651faae422da271206b1eb138f'
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(
                 ic.relname || ':'

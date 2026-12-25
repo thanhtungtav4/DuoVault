@@ -2248,7 +2248,10 @@ thêm, cast chỉ sau string literal/hằng nguyên cạnh cast
 text/kiểu cột qualify namespace, và chứng minh canonicalizer
 nguồn↔deparse khớp mà cast cột bị reject, derivation
 conkey thứ tự tham chiếu đầu tiên (PG17 thật: 16/64 record
-lệch attnum) + simple CASE cột bigint deparse dạng searched,
+lệch attnum) + simple CASE cột bigint giữ nguyên dạng simple,
+`IS NOT DISTINCT FROM` deparse thành `NOT ... IS DISTINCT
+FROM`, hằng nguyên bị ép `::numeric`/`::bigint` theo rule kiểu
+(PG17 thật lần ba: 1/64 record lệch),
 shape khác fail closed/danh tính constraint FK tham chiếu
 (contype/conkey/conindid, plant PK→UNIQUE cùng cột/cùng
 tên `pk_` bị reject)/`::numeric` cạnh EXTRACT(EPOCH)

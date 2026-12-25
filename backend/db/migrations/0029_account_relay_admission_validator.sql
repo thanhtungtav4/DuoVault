@@ -1046,7 +1046,7 @@ BEGIN
                     'account_relay_admission_meters',
                     'account_relay_admissions')), ''),
             'UTF8')), 'hex')
-            <> 'e486a7864d701283271ffef3a48da38ce856c0a46c1362af02275d6af3f5f522'
+            <> '5aafc78e45bab21362fe295b6cf69a257a22d60d72c4839b4b5d23866d1e2e8c'
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(
                 ic.relname || ':'

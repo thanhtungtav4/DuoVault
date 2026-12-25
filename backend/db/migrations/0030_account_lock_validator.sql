@@ -1103,7 +1103,7 @@ BEGIN
                     'account_lock_operations',
                     'account_unlock_initiate_history')), ''),
             'UTF8')), 'hex')
-            <> 'a0eac640d0bf2ad198dd6316c206f8ab2cb850f682858cede4799b9fec214aef'
+            <> '4be73dfb926fd155aae173d0e97c8db97632d54ea971f2526fd5b5e0db5f27e3'
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(
                 ic.relname || ':'
