@@ -191,7 +191,7 @@ jobs:
       - name: DB static check
         run: python3 backend/db/check_static.py
       - name: DB migration runner tests
-        run: python3 backend/db/test_migration_runner.py
+        run: python3 -m unittest discover -s backend/db -p 'test_migration_*.py'
 
   android:
     name: Android
