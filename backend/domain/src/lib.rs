@@ -1362,8 +1362,11 @@
 //!   0, năm UUID đôi một khác nhau) → gắn kết exact trước cửa sổ →
 //!   cửa sổ chứa `now`/không
 //!   vượt trần → khả dụng danh tính email chỉ `Available` → dựng
-//!   bundle tám aggregate genesis exact (sổ thiết bị máy chính duy
-//!   nhất, đổi email `Idle`, đóng tài khoản `Active`, sao lưu
+//!   bundle chín aggregate genesis exact (sổ thiết bị máy chính duy
+//!   nhất, đổi email `Idle`, đóng tài khoản `Active`, khóa tài khoản
+//!   `Unlocked`/`lock_epoch = 0` (nguồn trục Locked cho restriction
+//!   hai trục ở wiring phía app phần kế, chưa consumer derivation),
+//!   sao lưu
 //!   `NotConfigured` với ảnh chụp suy tại chỗ từ bundle, sổ nhật ký
 //!   bảo mật `AccountCreated` sequence 1 đã append tại chỗ, sổ
 //!   quota rỗng, sổ khử trùng lặp thao tác mục genesis sequence 1
@@ -1375,7 +1378,7 @@
 //!   `OperationRecorded { sequence: 1 }`, không
 //!   phiên/passkey/gói/space/cloud/thông báo. Một giao dịch duy
 //!   nhất ở tầng gọi: kiểm khả dụng trong chỉ mục duy nhất email
-//!   chuẩn hóa + ghi tám bản ghi + đặt chỗ danh tính (A-B-A khóa
+//!   chuẩn hóa + ghi chín bản ghi + đặt chỗ danh tính (A-B-A khóa
 //!   `(account_id, operation UUID)` của sổ khử trùng lặp, UUID
 //!   không tái dùng trong mọi không gian định danh thao tác của tài
 //!   khoản sau genesis), lỗi rollback toàn bộ; thử

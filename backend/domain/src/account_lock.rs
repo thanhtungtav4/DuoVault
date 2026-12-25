@@ -169,7 +169,10 @@
 //! # Tripwire visibility constructor aggregate đã thu hẹp
 //!
 //! `AccountAccountLock::create` đã thu xuống `pub(crate)`: caller hợp lệ ngoài
-//! crate hiện không có; chỉ nội bộ domain (gồm domain test) gọi.
+//! crate hiện không có; chỉ nội bộ domain gọi — caller production
+//! duy nhất là genesis
+//! [`crate::account_creation::plan_account_creation`] (aggregate
+//! thứ chín của bundle tạo tài khoản), cộng domain test.
 //! Không blanket-seal, không shim/wrapper/`pub use`/facade mint hộ,
 //! không feature/re-export mở lại. Block `compile_fail` dưới đây là
 //! một path-expression đúng tên hàm đó từ crate ngoài (doctest là
@@ -184,8 +187,10 @@
 //! khác. Mức thu hẹp dựa vào visibility + review + grep inventory,
 //! không dựa riêng doctest. Re-widen protocol: chỉ mở lại `pub` khi
 //! wiring thật có caller hợp lệ ngoài crate, ghi rõ caller/lý do
-//! trong residual doc, gỡ tripwire + `#[allow(dead_code)]` tương ứng
+//! trong residual doc, gỡ tripwire tương ứng
 //! trong cùng thay đổi và cross-review; cấm mở vì tiện test/fixture.
+//! (`#[allow(dead_code)]` cũ đã gỡ khi genesis nội bộ gọi thật;
+//! tripwire giữ nguyên vì visibility không đổi.)
 //!
 //! ```compile_fail
 //! let _ = duovault_domain::account_lock::AccountAccountLock::create;
@@ -789,11 +794,14 @@ const fn pending_initiator(restriction: AccountRestriction) -> Option<Restrictio
 
 impl AccountAccountLock {
     /// Genesis trong bundle tạo tài khoản: `Unlocked`,
-    /// `lock_epoch = 0`, `generation = 1`. Tài khoản cũ thiếu
-    /// bản ghi không gọi hàm này để suy `Unlocked`; migration
-    /// tường minh fail-closed phía tầng gọi.
+    /// `lock_epoch = 0`, `generation = 1`. Caller production nội
+    /// bộ duy nhất là
+    /// [`crate::account_creation::plan_account_creation`] (kiểm
+    /// genesis-exact tại đó); vẫn `pub(crate)`, không mở
+    /// visibility. Tài khoản cũ thiếu bản ghi không gọi hàm này
+    /// để suy `Unlocked`; migration tường minh fail-closed phía
+    /// tầng gọi.
     #[must_use]
-    #[allow(dead_code)] // chỉ domain test gọi, chưa wiring ngoài crate; gỡ khi có caller production nội bộ hoặc re-widen theo tripwire doc module
     pub(crate) fn create(account_id: AccountId, now: UnixSeconds) -> Self {
         Self {
             state: State {

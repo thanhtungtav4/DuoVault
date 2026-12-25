@@ -7,7 +7,13 @@
 //! két trên thiết bị đầu tiên đã hoàn tất), xét điều kiện theo thứ tự
 //! kiểm cố định, rồi dựng một bundle genesis nhất quán gồm sổ thiết bị
 //! (thiết bị đầu tiên là máy chính), vòng đời đổi email (`Idle`), đóng
-//! tài khoản (`Active`), sao lưu két (`NotConfigured`), sổ nhật ký
+//! tài khoản (`Active`), khóa tài khoản
+//! ([`crate::account_lock::AccountAccountLock`] `Unlocked`,
+//! `lock_epoch = 0`, aggregate thứ chín — nguồn trục Locked cho
+//! restriction hai trục `lock.restriction(pending_initiator)` ở
+//! wiring `change_configuration` phía app phần kế; phần này chưa
+//! consumer derivation phía app, chưa endpoint/limiter/journal
+//! cấu hình), sao lưu két (`NotConfigured`), sổ nhật ký
 //! bảo mật cấp tài khoản ([`crate::account_audit_log::AccountAuditLog`]
 //! với entry `AccountCreated` sequence 1 đã append tại chỗ) và sổ
 //! quota lưu trữ rỗng ([`crate::quota_ledger::AccountQuotaLedger`]
@@ -99,7 +105,9 @@
 //!    `Unavailable`/`Unknown` từ chối generic, không dựng gì, không
 //!    lộ email có tồn tại hay không (§4.4).
 //! 5. **Dựng bundle** bằng chính constructor genesis hiện có, cùng
-//!    `account_id`/`now`: sổ thiết bị, đổi email, đóng tài khoản, rồi
+//!    `account_id`/`now`: sổ thiết bị, đổi email, đóng tài khoản,
+//!    khóa tài khoản (`Unlocked`/`lock_epoch = 0`/`generation = 1`,
+//!    kiểm genesis-exact như đổi email/đóng tài khoản), rồi
 //!    sao lưu với ảnh chụp suy tại chỗ từ bundle vừa dựng (trạng thái
 //!    tài khoản từ đóng tài khoản, độ tin cậy qua sổ thiết bị genesis
 //!    phải là máy chính tin cậy, hạn chế từ đổi email phải là không
@@ -111,8 +119,8 @@
 //!    Lỗi sao lưu (chính sách hỏng) hay append genesis làm cả kế
 //!    hoạch thất bại, không trả bundle một phần.
 //!
-//! Bất biến bundle trả ra: tám aggregate cùng `account_id`,
-//! `created_at = now`, sáu aggregate `generation = 1` (gồm sổ
+//! Bất biến bundle trả ra: chín aggregate cùng `account_id`,
+//! `created_at = now`, bảy aggregate `generation = 1` (gồm sổ
 //! quota rỗng pha `Open`, chưa mục/marker/thao tác cuối, và sổ chỉ
 //! thị thiết bị rỗng chưa mục) và sổ nhật ký/sổ khử trùng lặp
 //! `generation = 2`; sổ thiết
@@ -120,7 +128,9 @@
 //! `Active` là máy chính `enrolled_at = now`, chưa thao tác cuối; đổi
 //! email `Idle`, danh tính hiện tại đúng danh tính genesis, hạn chế
 //! không, chưa thao tác cuối; đóng tài khoản `Active`, không nghĩa
-//! vụ/kết nối, chưa thao tác cuối; sao lưu `NotConfigured`, chưa cấu
+//! vụ/kết nối, chưa thao tác cuối; khóa tài khoản `Unlocked`,
+//! `lock_epoch = 0`, lịch sử khởi tạo mở rỗng, chưa thao tác cuối;
+//! sao lưu `NotConfigured`, chưa cấu
 //! hình/ảnh chụp/pin, sequence kế 1, watermark 0, thao tác cuối đúng
 //! thao tác sao lưu genesis loại `Create { device_id }`; sổ nhật ký
 //! `Open` đúng một entry `AccountCreated` sequence 1 (nguồn thao tác
@@ -134,7 +144,8 @@
 //! genesis `AuditEntryRecorded { sequence: 1 }` +
 //! `OperationRecorded { sequence: 1 }` đã tiêu thụ tại chỗ. Sau genesis, mọi
 //! đường thường vẫn đi qua aggregate hiện có (đăng ký thiết bị phụ,
-//! đổi email, cấu hình sao lưu, tạo space, đóng tài khoản) — kế hoạch
+//! đổi email, cấu hình sao lưu, tạo space, đóng tài khoản, khóa/mở
+//! khóa tài khoản) — kế hoạch
 //! không mở đường tắt nào. Bundle không `Clone`; tầng gọi truy cập
 //! qua getter hoặc tiêu hao theo giá trị
 //! ([`AccountCreationBundle::into_parts`]), không cache bundle/yêu
@@ -187,7 +198,7 @@
 //! khoản đã ghi vào sổ khử trùng lặp của bundle tại chỗ (qua kết
 //! cục của chính hai sổ đó), nghĩa vụ audit/khử trùng lặp genesis
 //! tiêu thụ tại chỗ và không phát lại cho tầng gọi thực thi lần
-//! hai; nghĩa vụ ghi tám bản ghi là hợp đồng giao dịch của
+//! hai; nghĩa vụ ghi chín bản ghi là hợp đồng giao dịch của
 //! tầng gọi, không ngụy trang thành hiệu ứng rời rạc có thể thực thi
 //! một phần. Đích lưu/retention/người xem của nhật ký cấp tài khoản
 //! là [`crate::account_audit_log`] (trần/retention tham số hóa,
@@ -211,15 +222,18 @@
 //!
 //! Một giao dịch duy nhất: kiểm khả dụng danh tính email trong chỉ
 //! mục duy nhất (chuẩn hóa email một hàm canonical duy nhất dùng
-//! chung đăng ký/đổi/đăng nhập/lời mời) + ghi tám bản ghi genesis
-//! (gồm sổ quota rỗng `generation = 1`, sổ nhật ký `generation = 2`
-//! entry sequence 1, sổ khử trùng lặp `generation = 2` mục
-//! sequence 1 khóa `(account_id, operation UUID)` A-B-A và sổ chỉ
+//! chung đăng ký/đổi/đăng nhập/lời mời) + ghi chín bản ghi genesis
+//! (gồm khóa tài khoản `Unlocked`/`lock_epoch = 0`/
+//! `generation = 1`, sổ quota rỗng `generation = 1`, sổ nhật ký
+//! `generation = 2` entry sequence 1, sổ khử trùng lặp
+//! `generation = 2` mục sequence 1 khóa
+//! `(account_id, operation UUID)` A-B-A và sổ chỉ
 //! thị thiết bị rỗng `generation = 1`) + đặt chỗ
 //! danh tính email cho đúng tài khoản; lỗi
 //! bất kỳ bước nào rollback toàn bộ, không để tài khoản nửa vời (có
-//! sổ thiết bị mà không có đổi email/đóng tài khoản/sao lưu/sổ nhật
-//! ký/sổ quota/sổ khử trùng lặp/sổ chỉ thị thiết bị, hoặc danh tính
+//! sổ thiết bị mà không có đổi email/đóng tài khoản/khóa tài khoản/
+//! sao lưu/sổ nhật ký/sổ quota/sổ khử trùng lặp/sổ chỉ thị thiết bị,
+//! hoặc danh tính
 //! email bị giữ bởi tài khoản không tồn tại). Ràng buộc duy nhất
 //! vĩnh viễn: `account_id`,
 //! `email_identity` (mỗi địa chỉ chuẩn hóa đúng một danh tính toàn
@@ -425,6 +439,7 @@ use crate::account_audit_log::{
     VerifiedAccountAuditAppendAssertion,
 };
 use crate::account_closure::{AccountClosure, AccountClosureState};
+use crate::account_lock::{AccountAccountLock, AccountLockState};
 use crate::device_directive::{
     DeviceDirectiveLedger, DeviceDirectiveLedgerError, DeviceDirectivePolicy,
 };
@@ -820,7 +835,7 @@ pub enum AccountCreationEffect {
     OperationRecorded { sequence: u64 },
 }
 
-/// Bundle genesis của một tài khoản mới tạo: tám aggregate nhất quán
+/// Bundle genesis của một tài khoản mới tạo: chín aggregate nhất quán
 /// kèm fingerprint ý định và hiệu ứng đóng, sở hữu theo giá trị. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, không cache qua request:
 /// tầng gọi ghi bản ghi từng aggregate + fingerprint + hiệu ứng trong
@@ -830,6 +845,7 @@ pub struct AccountCreationBundle {
     device_registry: AccountDeviceRegistry,
     email_change: AccountEmailChange,
     account_closure: AccountClosure,
+    account_lock: AccountAccountLock,
     vault_backup: AccountVaultBackup,
     audit_log: AccountAuditLog,
     quota_ledger: AccountQuotaLedger,
@@ -844,6 +860,7 @@ field_getters!(
     device_registry: AccountDeviceRegistry,
     email_change: AccountEmailChange,
     account_closure: AccountClosure,
+    account_lock: AccountAccountLock,
     vault_backup: AccountVaultBackup,
     audit_log: AccountAuditLog,
     quota_ledger: AccountQuotaLedger,
@@ -871,6 +888,7 @@ impl AccountCreationBundle {
             device_registry: self.device_registry,
             email_change: self.email_change,
             account_closure: self.account_closure,
+            account_lock: self.account_lock,
             vault_backup: self.vault_backup,
             audit_log: self.audit_log,
             quota_ledger: self.quota_ledger,
@@ -889,6 +907,7 @@ pub struct AccountCreationParts {
     pub device_registry: AccountDeviceRegistry,
     pub email_change: AccountEmailChange,
     pub account_closure: AccountClosure,
+    pub account_lock: AccountAccountLock,
     pub vault_backup: AccountVaultBackup,
     pub audit_log: AccountAuditLog,
     pub quota_ledger: AccountQuotaLedger,
@@ -1164,6 +1183,12 @@ pub fn plan_account_creation(
     let email_change =
         AccountEmailChange::create(request.account_id, request.email_identity, request.now);
     let account_closure = AccountClosure::create(request.account_id, request.now);
+    // Genesis trục khóa: `Unlocked`/`lock_epoch = 0`/
+    // `generation = 1` qua chính constructor `pub(crate)` của
+    // aggregate khóa (không mở visibility); nguồn trục Locked
+    // cho restriction hai trục ở wiring phía app phần kế, chưa
+    // consumer derivation nào ở phần này.
+    let account_lock = AccountAccountLock::create(request.account_id, request.now);
     let backup_snapshot = VaultBackupSnapshot::new(
         request.account_id,
         account_closure.account_state(),
@@ -1233,12 +1258,13 @@ pub fn plan_account_creation(
 
     // Bất biến bundle genesis exact, kiểm lại trên chính aggregate đã
     // dựng trước khi trả, phủ mọi trục genesis công khai qua getter/
-    // bản ghi: tám aggregate cùng tài khoản/mốc tạo, sáu aggregate
+    // bản ghi: chín aggregate cùng tài khoản/mốc tạo, bảy aggregate
     // `generation` 1 (gồm sổ quota rỗng và sổ chỉ thị thiết bị
     // rỗng) và sổ nhật ký/sổ khử trùng lặp `generation` 2,
     // thiết bị đầu tiên là máy chính `Active` duy nhất, đổi email
     // `Idle` đúng danh tính không hạn chế, đóng tài khoản `Active`
-    // không nghĩa vụ/kết nối, sao lưu `NotConfigured` chưa cấu
+    // không nghĩa vụ/kết nối, khóa tài khoản `Unlocked`
+    // `lock_epoch` 0 chưa thao tác cuối, sao lưu `NotConfigured` chưa cấu
     // hình/ảnh chụp/pin với thao tác cuối genesis exact, sổ nhật ký
     // `Open` đúng entry `AccountCreated` sequence 1, sổ khử trùng
     // lặp đúng mục genesis sequence 1, fingerprint khớp mọi trục ý
@@ -1247,6 +1273,7 @@ pub fn plan_account_creation(
     let genesis_exact = device_registry_genesis_exact(&device_registry, &request)
         && email_change_genesis_exact(&email_change, &request)
         && account_closure_genesis_exact(&account_closure, &request)
+        && account_lock_genesis_exact(&account_lock, &request)
         && vault_backup_genesis_exact(&vault_backup, &request)
         && audit_log_genesis_exact(&audit_log, &request)
         && quota_ledger_genesis_exact(&quota_ledger, &request)
@@ -1266,6 +1293,7 @@ pub fn plan_account_creation(
         device_registry,
         email_change,
         account_closure,
+        account_lock,
         vault_backup,
         audit_log,
         quota_ledger,
@@ -1367,6 +1395,34 @@ fn account_closure_genesis_exact(
         && account_closure.created_at() == request.now
         && account_closure.last_event_at() == request.now
         && account_closure.last_operation().is_none()
+}
+
+/// Khóa tài khoản genesis exact: đúng tài khoản yêu cầu,
+/// `Unlocked`, `lock_epoch` 0, `generation` 1, lịch sử khởi tạo
+/// mở rỗng, chưa thao tác cuối/deadline, mốc tạo/mốc sự kiện
+/// cuối đúng `now` qua bản ghi. Aggregate lệch tài khoản/mốc
+/// (vd dựng cho tài khoản khác) bị chối fail-closed như mọi
+/// aggregate genesis còn lại.
+fn account_lock_genesis_exact(
+    account_lock: &AccountAccountLock,
+    request: &AccountCreationRequest,
+) -> bool {
+    let record = account_lock.to_record();
+    account_lock.account_id() == request.account_id
+        && account_lock.state() == AccountLockState::Unlocked
+        && account_lock.lock_epoch() == 0
+        && account_lock.generation() == 1
+        && account_lock.unlock_initiate_history().is_empty()
+        && account_lock.last_operation().is_none()
+        && account_lock.unlock_deadline().is_none()
+        && record.account_id == request.account_id
+        && record.state == AccountLockState::Unlocked
+        && record.unlock_initiate_history.is_empty()
+        && record.lock_epoch == 0
+        && record.last_operation.is_none()
+        && record.created_at == request.now
+        && record.last_event_at == request.now
+        && record.generation == 1
 }
 
 fn vault_backup_genesis_exact(
@@ -1764,6 +1820,24 @@ mod tests {
         assert_eq!(closure.last_event_at(), at(0));
         assert_eq!(closure.last_operation(), None);
 
+        let account_lock = bundle.account_lock();
+        assert_eq!(account_lock.account_id(), account());
+        assert_eq!(account_lock.state(), AccountLockState::Unlocked);
+        assert_eq!(account_lock.lock_epoch(), 0);
+        assert_eq!(account_lock.generation(), 1);
+        assert!(account_lock.unlock_initiate_history().is_empty());
+        assert_eq!(account_lock.last_operation(), None);
+        assert_eq!(account_lock.unlock_deadline(), None);
+        let lock_record = account_lock.to_record();
+        assert_eq!(lock_record.account_id, account());
+        assert_eq!(lock_record.state, AccountLockState::Unlocked);
+        assert!(lock_record.unlock_initiate_history.is_empty());
+        assert_eq!(lock_record.lock_epoch, 0);
+        assert_eq!(lock_record.last_operation, None);
+        assert_eq!(lock_record.created_at, at(0));
+        assert_eq!(lock_record.last_event_at, at(0));
+        assert_eq!(lock_record.generation, 1);
+
         let backup = bundle.vault_backup();
         assert_eq!(backup.account_id(), account());
         assert_eq!(backup.state(), VaultBackupState::NotConfigured);
@@ -1897,6 +1971,10 @@ mod tests {
         assert_eq!(parts.device_registry.account_id(), account());
         assert_eq!(parts.email_change.current_email_identity(), email());
         assert_eq!(parts.account_closure.state(), AccountClosureState::Active);
+        assert_eq!(parts.account_lock.account_id(), account());
+        assert_eq!(parts.account_lock.state(), AccountLockState::Unlocked);
+        assert_eq!(parts.account_lock.lock_epoch(), 0);
+        assert_eq!(parts.account_lock.generation(), 1);
         assert_eq!(parts.vault_backup.state(), VaultBackupState::NotConfigured);
         assert_eq!(parts.audit_log.generation(), 2);
         assert_eq!(parts.audit_log.last_sequence(), 1);
@@ -1919,6 +1997,44 @@ mod tests {
                 AccountCreationEffect::OperationRecorded { sequence: 1 },
             ]
         );
+    }
+
+    #[test]
+    fn genesis_account_lock_unlocked_epoch_zero_and_exact_check_rejects_mismatch() {
+        // Genesis mang khóa tài khoản Unlocked/epoch 0/
+        // generation 1 đúng tài khoản, qua cả getter bundle lẫn
+        // parts sau tiêu hao; đây là nguồn trục Locked cho
+        // restriction hai trục ở wiring phía app phần kế (chưa
+        // consumer derivation ở phần này).
+        let bundle = plan_default(RecoverySetup::File);
+        let account_lock = bundle.account_lock();
+        assert_eq!(account_lock.account_id(), account());
+        assert_eq!(account_lock.state(), AccountLockState::Unlocked);
+        assert_eq!(account_lock.lock_epoch(), 0);
+        assert_eq!(account_lock.generation(), 1);
+        assert!(account_lock_genesis_exact(account_lock, &request()));
+        let parts = bundle.into_parts();
+        assert_eq!(parts.account_lock.account_id(), account());
+        assert_eq!(parts.account_lock.state(), AccountLockState::Unlocked);
+        assert_eq!(parts.account_lock.lock_epoch(), 0);
+        assert_eq!(parts.account_lock.generation(), 1);
+        assert!(account_lock_genesis_exact(&parts.account_lock, &request()));
+
+        // Genesis-exact chối aggregate lệch tài khoản và lệch
+        // mốc tạo, theo khuôn email_change/closure: khóa dựng
+        // cho tài khoản khác hoặc mốc khác không qua được kiểm
+        // của yêu cầu này.
+        let foreign = AccountAccountLock::create(other_account(), at(0));
+        assert!(!account_lock_genesis_exact(&foreign, &request()));
+        let shifted = AccountAccountLock::create(account(), at(60));
+        assert!(!account_lock_genesis_exact(&shifted, &request()));
+        let mut later_request = request();
+        later_request.now = at(60);
+        assert!(account_lock_genesis_exact(&shifted, &later_request));
+        assert!(!account_lock_genesis_exact(
+            &parts.account_lock,
+            &later_request
+        ));
     }
 
     #[test]
@@ -3603,7 +3719,7 @@ mod tests {
     fn qa_account_creation_then_space_creation_ledger_genesis_cap_two() {
         // Hồi quy ghép aggregate nguồn: genesis tài khoản -> kết
         // nối cloud -> kế hoạch tạo space với trần sổ space đúng 2
-        // (đầy exact ngay sau hai mục genesis), bundle tám
+        // (đầy exact ngay sau hai mục genesis), bundle chín
         // aggregate nhất quán, không đổi hành vi phía tài khoản.
         let parts = plan_default(RecoverySetup::File).into_parts();
         let cloud_operation = id(2300, CloudConnectionOperationId::from_uuid);
@@ -4194,6 +4310,18 @@ mod tests {
         assert_eq!(
             a.account_closure().created_at(),
             b.account_closure().created_at()
+        );
+        assert_eq!(a.account_lock().account_id(), b.account_lock().account_id());
+        assert_eq!(a.account_lock().state(), b.account_lock().state());
+        assert_eq!(a.account_lock().lock_epoch(), b.account_lock().lock_epoch());
+        assert_eq!(a.account_lock().generation(), b.account_lock().generation());
+        assert_eq!(
+            a.account_lock().unlock_initiate_history(),
+            b.account_lock().unlock_initiate_history()
+        );
+        assert_eq!(
+            a.account_lock().last_operation(),
+            b.account_lock().last_operation()
         );
         assert_eq!(a.vault_backup().state(), b.vault_backup().state());
         assert_eq!(a.vault_backup().settings(), b.vault_backup().settings());
@@ -4836,7 +4964,7 @@ mod tests {
 
     #[test]
     fn qa_recovery_setup_and_determinism_only_fingerprint_differs() {
-        // Hai RecoverySetup: tám aggregate + hiệu ứng giống hệt,
+        // Hai RecoverySetup: chín aggregate + hiệu ứng giống hệt,
         // fingerprint chỉ khác trục recovery_setup.
         let file = plan_default(RecoverySetup::File);
         let phrase = plan_default(RecoverySetup::Phrase);

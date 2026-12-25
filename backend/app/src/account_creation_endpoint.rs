@@ -63,7 +63,11 @@
 //!   sink private giam trong module kho dev — không trả bản
 //!   sao cho caller (tránh hai nguồn sự thật/transplant, kể
 //!   cả cùng tài khoản khác operation). Outcome trả
-//!   `generation = 1` + sáu aggregate còn lại + fingerprint,
+//!   `generation = 1` + bảy aggregate còn lại + fingerprint
+//!   (gồm `account_lock` genesis `Unlocked`/`lock_epoch = 0` —
+//!   nguồn trục Locked cho restriction hai trục ở wiring
+//!   `change_configuration` phần kế, chưa consumer derivation
+//!   phía app/endpoint/limiter cấu hình ở phần này),
 //!   `#[must_use]`, không `Clone`, `Debug` che. Effects đã
 //!   tiêu thụ trong plan, facade/kho dev cấm phát lại.
 //! - Bề mặt production không còn đường mint genesis nào khác:
@@ -150,7 +154,7 @@
 //!   operation không ack) + entry thiết bị ceremony (bất kỳ
 //!   trạng thái) và mục sổ sequence 1 exact mọi trục + outcome
 //!   `Created`. Receipt chỉ account/operation/sequence 1/
-//!   `recorded_at` — không sáu aggregate (không lưu ở store
+//!   `recorded_at` — không bảy aggregate (không lưu ở store
 //!   nào, không bịa lại), không generation/fence hiện tại.
 //!   Nửa vời mọi chiều vẫn generic, không chữa lành.
 //!
@@ -228,16 +232,16 @@
 //!
 //! # Giới hạn trung thực / residual G1
 //!
-//! - Nguyên tử chỉ ở **hai store**, không phải tám aggregate:
-//!   caller drop sáu aggregate outcome là genesis nửa vời cấp
+//! - Nguyên tử chỉ ở **hai store**, không phải chín aggregate:
+//!   caller drop bảy aggregate outcome là genesis nửa vời cấp
 //!   tài khoản (sổ thiết bị + sổ khử trùng lặp đã persist).
-//!   Cấm diễn đạt "tạo tài khoản nguyên tử". G1 thật ghi tám
+//!   Cấm diễn đạt "tạo tài khoản nguyên tử". G1 thật ghi chín
 //!   bản ghi + đặt chỗ email trong một transaction PostgreSQL.
 //! - Không duy nhất toàn cục `email_identity`/`device_id`/
 //!   `operation_id` (hai store khóa theo `account_id`,
 //!   availability là snapshot caller đưa): cùng email, hai
 //!   `account_id` khác nhau vẫn genesis cả hai được.
-//! - Exact-retry chỉ là biên nhận đã commit: caller mất sáu
+//! - Exact-retry chỉ là biên nhận đã commit: caller mất bảy
 //!   aggregate thì ack không chữa lành, tài khoản vẫn brick;
 //!   ack đủ cho trường hợp caller đã persist mà response thất
 //!   lạc. Ack chứng minh bundle genesis cùng operation với
@@ -277,6 +281,7 @@ use duovault_domain::account_creation::{
     AccountCreationFingerprint, AccountCreationRequest, VerifiedAccountEmailOtpAssertion,
     VerifiedVaultGenesisAssertion,
 };
+use duovault_domain::account_lock::AccountAccountLock;
 use duovault_domain::device_directive::DeviceDirectiveLedger;
 use duovault_domain::email_change::AccountEmailChange;
 use duovault_domain::ids::{AccountCreationOperationId, AccountId, DeviceId};
@@ -323,7 +328,7 @@ impl fmt::Display for AccountCreationEndpointError {
 impl std::error::Error for AccountCreationEndpointError {}
 
 /// Kết quả genesis thành công qua facade: `generation` sổ
-/// thiết bị đã insert (luôn 1) + sáu aggregate caller phải
+/// thiết bị đã insert (luôn 1) + bảy aggregate caller phải
 /// persist + fingerprint. Không chứa `operation_ledger` (đã
 /// move vào kho dev) và không effects (đã tiêu thụ trong
 /// plan). Trường private, getter tham chiếu, không `Clone`,
@@ -333,6 +338,7 @@ pub struct AccountCreationOutcome {
     generation: i64,
     email_change: AccountEmailChange,
     account_closure: AccountClosure,
+    account_lock: AccountAccountLock,
     vault_backup: AccountVaultBackup,
     audit_log: AccountAuditLog,
     quota_ledger: AccountQuotaLedger,
@@ -364,6 +370,7 @@ impl AccountCreationOutcome {
     outcome_getters!(
         email_change: AccountEmailChange,
         account_closure: AccountClosure,
+        account_lock: AccountAccountLock,
         vault_backup: AccountVaultBackup,
         audit_log: AccountAuditLog,
         quota_ledger: AccountQuotaLedger,
@@ -442,7 +449,7 @@ impl fmt::Debug for AccountCreationRetryRequest {
 
 /// Biên nhận exact-retry: genesis đã commit cả hai phía với
 /// đúng ý định trình lại. Chỉ account/operation/sequence 1/
-/// `recorded_at` từ mục sổ — không sáu aggregate (không lưu
+/// `recorded_at` từ mục sổ — không bảy aggregate (không lưu
 /// ở store nào), không generation/fence hiện tại, không
 /// phiên/scope. Trường private, chỉ facade dựng, không
 /// `Clone`/`Copy`/`Serialize`, `Debug` che.
@@ -548,7 +555,7 @@ impl<'a> AccountCreationEndpoint<'a> {
         // Pha 2: khóa dev inner (thứ tự bundle → dev) + kiểm
         // slot/capacity/hình genesis, chưa insert. Lỗi ở đây
         // drop cả hai prepared: bundle không insert, ledger và
-        // sáu aggregate còn lại drop theo.
+        // bảy aggregate còn lại drop theo.
         // Đối chiếu rẻ tiền cả hai trục: sealed wrapper phải
         // cùng tài khoản và cùng operation với fingerprint
         // bundle (plan + construction bind bảo đảm; lệch là
@@ -574,6 +581,7 @@ impl<'a> AccountCreationEndpoint<'a> {
             generation,
             email_change: parts.email_change,
             account_closure: parts.account_closure,
+            account_lock: parts.account_lock,
             vault_backup: parts.vault_backup,
             audit_log: parts.audit_log,
             quota_ledger: parts.quota_ledger,
@@ -851,6 +859,15 @@ mod tests {
         assert_eq!(outcome.audit_log().account_id(), f.account);
         assert_eq!(outcome.quota_ledger().account_id(), f.account);
         assert_eq!(outcome.device_directive_ledger().account_id(), f.account);
+        // Outcome mang đúng aggregate khóa genesis: Unlocked,
+        // epoch 0, generation 1, đúng tài khoản.
+        assert_eq!(outcome.account_lock().account_id(), f.account);
+        assert_eq!(
+            outcome.account_lock().state(),
+            duovault_domain::account_lock::AccountLockState::Unlocked
+        );
+        assert_eq!(outcome.account_lock().lock_epoch(), 0);
+        assert_eq!(outcome.account_lock().generation(), 1);
 
         // Chưa login: không phiên/scope nào được mint, thao tác
         // bind phiên phía dev vẫn mismatch.

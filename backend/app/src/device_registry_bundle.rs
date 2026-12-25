@@ -69,11 +69,11 @@
 //!   thuộc facade tra cả hai phía trong phiên nghi thức
 //!   genesis đã xác thực, phía bundle chỉ đóng góp bind
 //!   operation genesis + entry thiết bị ceremony qua probe. Pha chuẩn bị trả prepared + remainder tách
-//!   phần gồm bảy aggregate còn lại và fingerprint (facade
+//!   phần gồm tám aggregate còn lại và fingerprint (facade
 //!   move `operation_ledger` — sealed wrapper
 //!   `PlannedOperationLedgerGenesis` bind `operation_id` chép
 //!   từ fingerprint, chỉ dựng ở bước lắp `Ok` cuối của pha
-//!   chuẩn bị này — vào kho dev, trả sáu aggregate +
+//!   chuẩn bị này — vào kho dev, trả bảy aggregate +
 //!   fingerprint; không bản sao sổ thiết bị, không effects —
 //!   đã tiêu thụ tại chỗ trong bundle). Wrapper là bằng chứng
 //!   kiểu ledger đã qua lắp ráp prepare bundle, không phải
@@ -546,7 +546,7 @@
 //!   `operation_id` (store khóa theo `account_id`, khả dụng
 //!   email là snapshot caller đưa, không email index), không
 //!   chứng minh OTP/két thật (khẳng định là khẳng định tầng gọi
-//!   sau xác minh server). G1 thật ghi tám bản ghi + đặt chỗ
+//!   sau xác minh server). G1 thật ghi chín bản ghi + đặt chỗ
 //!   email trong một transaction.
 //! - Cột text DB dùng enum hàng đóng riêng (bảng map ở từng enum);
 //!   text lạ không biểu diễn được ở fake, parser
@@ -605,6 +605,7 @@ use duovault_domain::account_creation::{
     AccountCreationRequest, VerifiedAccountEmailOtpAssertion, VerifiedVaultGenesisAssertion,
     plan_account_creation,
 };
+use duovault_domain::account_lock::AccountAccountLock;
 use duovault_domain::device_directive::DeviceDirectiveLedger;
 use duovault_domain::device_registry::{
     AccountDeviceRegistry, AccountDeviceRegistryRecord, DeviceEntry, DeviceLastOperation,
@@ -769,7 +770,7 @@ impl From<DeviceRegistryBundleError> for GenesisRegistryError {
     }
 }
 
-/// Bảy aggregate genesis còn lại + fingerprint, chỉ cho seed
+/// Tám aggregate genesis còn lại + fingerprint, chỉ cho seed
 /// một phía trong build test: production facade tách phần qua
 /// `AccountCreationRemainderParts`, không trả remainder này.
 /// Trường private, getter tham chiếu, không `Clone`.
@@ -777,6 +778,7 @@ impl From<DeviceRegistryBundleError> for GenesisRegistryError {
 pub(crate) struct AccountCreationRemainder {
     email_change: AccountEmailChange,
     account_closure: AccountClosure,
+    account_lock: AccountAccountLock,
     vault_backup: AccountVaultBackup,
     audit_log: AccountAuditLog,
     quota_ledger: AccountQuotaLedger,
@@ -858,11 +860,16 @@ impl PlannedOperationLedgerGenesis {
 
 /// Các phần remainder tách theo giá trị cho facade genesis:
 /// `operation_ledger` (sealed wrapper đã plan) move vào kho
-/// dev, sáu aggregate còn lại + fingerprint trả caller. Chỉ
+/// dev, bảy aggregate còn lại + fingerprint trả caller (gồm
+/// `account_lock` genesis `Unlocked`/`lock_epoch = 0` — nguồn
+/// trục Locked cho restriction hai trục ở wiring
+/// `change_configuration` phần kế, chưa consumer derivation
+/// phía app ở phần này). Chỉ
 /// trong crate.
 pub(crate) struct AccountCreationRemainderParts {
     pub(crate) email_change: AccountEmailChange,
     pub(crate) account_closure: AccountClosure,
+    pub(crate) account_lock: AccountAccountLock,
     pub(crate) vault_backup: AccountVaultBackup,
     pub(crate) audit_log: AccountAuditLog,
     pub(crate) quota_ledger: AccountQuotaLedger,
@@ -876,6 +883,7 @@ impl AccountCreationRemainder {
     remainder_getters!(
         email_change: AccountEmailChange,
         account_closure: AccountClosure,
+        account_lock: AccountAccountLock,
         vault_backup: AccountVaultBackup,
         audit_log: AccountAuditLog,
         quota_ledger: AccountQuotaLedger,
@@ -1776,6 +1784,7 @@ impl DeviceRegistryBundleStore {
             AccountCreationRemainderParts {
                 email_change: parts.email_change,
                 account_closure: parts.account_closure,
+                account_lock: parts.account_lock,
                 vault_backup: parts.vault_backup,
                 audit_log: parts.audit_log,
                 quota_ledger: parts.quota_ledger,
@@ -1979,6 +1988,7 @@ impl DeviceRegistryBundleStore {
             remainder: AccountCreationRemainder {
                 email_change: parts.email_change,
                 account_closure: parts.account_closure,
+                account_lock: parts.account_lock,
                 vault_backup: parts.vault_backup,
                 audit_log: parts.audit_log,
                 quota_ledger: parts.quota_ledger,
@@ -7630,7 +7640,7 @@ mod tests {
         let store = new_store();
         let outcome = genesis_ok(&store, &f);
         assert_eq!(outcome.generation(), 1);
-        // Remainder: bảy aggregate cùng tài khoản/mốc genesis,
+        // Remainder: tám aggregate cùng tài khoản/mốc genesis,
         // generation 6x1 + audit/operation 2, fingerprint exact.
         let remainder = outcome.remainder();
         assert_eq!(remainder.email_change().account_id(), f.account);
@@ -7639,6 +7649,13 @@ mod tests {
         assert_eq!(remainder.account_closure().account_id(), f.account);
         assert_eq!(remainder.account_closure().generation(), 1);
         assert_eq!(remainder.account_closure().created_at(), at(0));
+        assert_eq!(remainder.account_lock().account_id(), f.account);
+        assert_eq!(
+            remainder.account_lock().state(),
+            duovault_domain::account_lock::AccountLockState::Unlocked
+        );
+        assert_eq!(remainder.account_lock().lock_epoch(), 0);
+        assert_eq!(remainder.account_lock().generation(), 1);
         assert_eq!(remainder.vault_backup().account_id(), f.account);
         assert_eq!(remainder.vault_backup().generation(), 1);
         assert_eq!(remainder.vault_backup().created_at(), at(0));
