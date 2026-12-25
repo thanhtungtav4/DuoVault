@@ -549,7 +549,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `AlreadyApplied`; sai sổ `LedgerMismatch` không probe trạng thái sổ nhận), còn
   lại pin test `lock()` sẵn có đủ 8 đường+gọi lặp/clone vẫn `Poisoned`, helper
   `poison_for_test` `cfg(test)` `pub(crate)`, không biến thể
-  lỗi/`public_code`/API mới; qualifier kề claim: thao tác in-flight đã qua
+  lỗi/`public_code`/API công khai mới ngoài helper; qualifier kề claim: thao tác in-flight đã qua
   peek/verify trước poison có thể hoàn tất/ack theo linearization của chính thao
   tác đã authorize, không hiệu ứng ngoài thao tác đó; không recovery
   `into_inner`/`clear_poison`/swap handle, brick tới restart là đánh đổi
