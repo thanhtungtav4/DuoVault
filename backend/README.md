@@ -3,7 +3,7 @@
 | Crate | Vai trò |
 |---|---|
 | `domain/` | Quy tắc nghiệp vụ thuần (space, quyền, epoch, lease). Không phụ thuộc framework. |
-| `contracts/` | Kiểu dùng chung: lỗi API, vé truy cập, health. |
+| `contracts/` | Kiểu dùng chung: lỗi API, vé truy cập, health, request/response đăng nhập OTP. |
 | `runtime/` | Khung chạy dịch vụ HTTP: tracing, `BIND_ADDR`, `/v1/health`, `/v1/ready` (khi dịch vụ gắn), tắt êm khi SIGTERM. |
 | `postgres/` | Lớp truy cập PostgreSQL của app: pool có trần, cổng role ít quyền, readiness, kho. Chỉ `app` dùng. |
 | `app/` | API nghiệp vụ cho app di động. Khung Axum tạm; spike S11 quyết định Laravel Rust hay Axum (ADR-0003). |

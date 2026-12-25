@@ -37,6 +37,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uniffi = "0.29"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+zeroize = "1.9"
 
 duovault-contracts = { path = "backend/contracts" }
 duovault-domain = { path = "backend/domain" }
