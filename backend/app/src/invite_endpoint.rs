@@ -633,14 +633,19 @@
 //!   membership/vòng đời trong kho fake theo trần free, không sổ
 //!   quota/
 //!   gói trả phí). Hiệu ứng audit/notify/hủy lời mời của vòng
-//!   đời kiểm đúng hình/thứ tự trong khóa rồi ghi đúng bốn bản
-//!   ghi journal fake trong kho (đích chủ/ứng viên đã resolve,
-//!   audit/hủy lời mời không đích) và không trả hiệu ứng ra
-//!   caller: **không** append `SpaceAuditLog` domain (audit
-//!   domain thật chưa nối; aggregate audit genesis nằm ở
-//!   remainder trả caller lúc tạo space, drop remainder là mất
-//!   vĩnh viễn và lần join không append vào aggregate đó),
-//!   **không** enqueue/dispatch notification và chưa resolve
+//!   đời kiểm đúng hình/thứ tự trong khóa: hiệu ứng audit
+//!   append đồng bộ một entry `MemberJoined` (actor ứng viên)
+//!   vào `SpaceAuditLog` domain trong bundle của kho qua
+//!   composite vòng đời + audit (đích audit pre-validate trước
+//!   mutation — đầy trần/đồng hồ lùi/pha `Deleted`/trùng UUID
+//!   abort generic nguyên trạng không poison; exact-retry đối
+//!   chiếu danh tính audit, entry vắng do purge vẫn ack,
+//!   outcome không mang audit sequence, sổ thao tác phía
+//!   space chưa ghi mục `MemberJoined` — residual), rồi ghi
+//!   đúng bốn bản ghi journal fake trong kho (đích chủ/ứng
+//!   viên đã resolve, audit/hủy lời mời không đích) và không
+//!   trả hiệu ứng ra caller; **không** enqueue/dispatch
+//!   notification và chưa resolve
 //!   người nhận thật (thiết bị/email/trạng thái gửi), hiệu ứng
 //!   hủy lời mời chỉ là bản ghi journal thứ tư (lời mời hiện
 //!   tại giữ `Consumed Accepted` làm bằng chứng exact-retry,
@@ -2001,9 +2006,11 @@ impl fmt::Debug for InviteRejectJoinOutcome {
 /// `Joined`, giữ nguyên khi exact-retry `AlreadyJoined`) và
 /// phân loại kết cục của kho. `Ok` chứa outcome này không tự nó
 /// là thông báo cho ứng viên và không mang hiệu ứng
-/// audit/notify/suất/journal nào (lần `Joined` chỉ ghi bốn bản
-/// ghi journal fake trong kho, không append audit domain,
-/// không enqueue/dispatch notification, residual doc module):
+/// audit/notify/suất/journal nào và không mang audit sequence
+/// (lần `Joined` append một entry audit `MemberJoined` vào
+/// sổ domain trong bundle + ghi bốn bản ghi journal fake
+/// trong kho, không enqueue/dispatch notification, residual
+/// doc module):
 /// caller phải match phân loại, cấm serialize/log outcome.
 /// Trường private, `Debug` che, không
 /// `Clone`/`Copy`/`Default`/`Serialize`.
@@ -2449,11 +2456,13 @@ impl<'a> InviteEndpoint<'a> {
     /// exact trong assertion, chủ là tài khoản của `scope`,
     /// không `expected_generation` và không tham số
     /// eligibility/kết cục/người ghi: composite kho thực thi
-    /// nguyên tử membership + ghi `Accepted` bởi chủ + quan sát
-    /// vòng đời + ghi bốn bản ghi journal hiệu ứng tham gia fake
-    /// trong kho (không append audit domain, không
-    /// enqueue/dispatch notification, không trả hiệu ứng ra
-    /// outcome) + đồng bộ mốc tham gia của cấu hình + ghi sổ
+    /// nguyên tử membership + ghi `Accepted` bởi chủ + composite
+    /// vòng đời + audit (quan sát tham gia + append entry
+    /// `MemberJoined` actor ứng viên) + ghi bốn bản ghi journal
+    /// hiệu ứng tham gia fake trong kho (không
+    /// enqueue/dispatch notification, không trả hiệu ứng/audit
+    /// sequence ra outcome) + đồng bộ mốc tham gia của cấu
+    /// hình + ghi sổ
     /// ứng viên trong một critical section (thứ tự/pre-validate/
     /// poison ở doc kho), eligibility suy trong khóa từ số
     /// space ứng viên đang là thành viên hiện tại theo trần
@@ -2606,7 +2615,7 @@ mod tests {
         AccessMode, AccountState, CoOnlineRequirement, DeviceState, MembershipState, PolicyVersion,
     };
     use duovault_domain::lifecycle::LifecycleSnapshot;
-    use duovault_domain::lifecycle::{DeleteMode, ExpiryBehavior};
+    use duovault_domain::lifecycle::{DeleteMode, ExpiryBehavior, LifecycleEventKind};
     use duovault_domain::membership::MembershipRecordedOutcome;
     use duovault_domain::membership::VerifiedMemberKeyProvisionAssertion;
     use duovault_domain::operation_ledger::{
@@ -2618,6 +2627,9 @@ mod tests {
     use duovault_domain::quota_ledger::AccountQuotaLedgerPolicy;
     use duovault_domain::sensitive_action::AccountRestriction;
     use duovault_domain::space::{Epoch, Role};
+    use duovault_domain::space_audit_log::{
+        SpaceAuditActor, SpaceAuditKind, SpaceAuditLogPolicy, SpaceAuditSource,
+    };
     use duovault_domain::space_config::{ExpiryStart, SpaceConfig, SpaceExpiry};
     use duovault_domain::status::SpaceStatus;
     use duovault_domain::vault_backup::VaultBackupPolicy;
@@ -3411,6 +3423,35 @@ mod tests {
         space: SpaceId,
     ) -> (InviteId, JoinAttemptId) {
         insert_slot(store, owner, space);
+        pending_join(endpoint, owner, space, recipient_fx)
+    }
+
+    /// Như [`pending_space`] nhưng seed bundle với trần audit
+    /// genesis nhỏ tường minh (pin audit đầy qua genesis thật,
+    /// không tamper lấp entry).
+    fn pending_space_with_audit_policy(
+        store: &InMemoryDevStore,
+        endpoint: &InviteEndpoint<'_>,
+        owner: &Fx,
+        recipient_fx: &Fx,
+        space: SpaceId,
+        max_tracked_entries: u64,
+    ) -> (InviteId, JoinAttemptId) {
+        assert_eq!(
+            store
+                .insert_space_slot_with_audit_policy_for_test(
+                    &scope_at(owner, 0),
+                    VerifiedSpaceOwnershipAssertion::from_server_verification(space, owner.owner),
+                    fake_space_config_for_test(),
+                    DeleteMode::Recovery24h,
+                    SpaceAuditLogPolicy {
+                        max_tracked_entries,
+                    },
+                    at(0),
+                )
+                .unwrap(),
+            0
+        );
         pending_join(endpoint, owner, space, recipient_fx)
     }
 
@@ -8968,6 +9009,562 @@ mod tests {
         assert_eq!(
             store.inspect_join_effect_journal_for_test(f.space),
             Some(journal)
+        );
+    }
+
+    #[test]
+    fn complete_join_appends_audit_member_joined_exact_and_journal_four() {
+        // Join tươi append đúng một entry audit domain
+        // MemberJoined sequence+1 exact mọi trục (nguồn
+        // Lifecycle(lifecycle_operation_id), actor ứng viên,
+        // không item/deadline, occurred_at = mốc join) đồng bộ
+        // cùng critical section, journal giữ nguyên bốn bản
+        // ghi, sổ thao tác phía space không ghi mục
+        // MemberJoined (generation/last_sequence genesis giữ
+        // nguyên), outcome không mang audit sequence;
+        // exact-retry ack không append thêm.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let r = recipient(&store, &bundle_store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let before = store.inspect_space_audit_entries_for_test(f.space).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].0, 1);
+        assert_eq!(before[0].3, SpaceAuditActor::Account(f.owner));
+        assert_eq!(before[0].6, at(0));
+        let ledger_before = store.inspect_space_audit_ledger_for_test(f.space).unwrap();
+        let intent = join_intent(0x41);
+        let outcome = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            invite_id,
+            r.owner,
+            attempt,
+            intent,
+            owner_snapshot(&f, f.space, None, 1, 1),
+            300,
+        )
+        .unwrap();
+        assert_eq!(outcome.outcome(), CompleteJoinOutcome::Joined);
+        assert_eq!(outcome.generation(), 3);
+        let entries = store.inspect_space_audit_entries_for_test(f.space).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0], before[0]);
+        assert_eq!(
+            entries[1],
+            (
+                2,
+                SpaceAuditSource::Lifecycle(intent.lifecycle_operation_id),
+                SpaceAuditKind::Lifecycle(LifecycleEventKind::MemberJoined),
+                SpaceAuditActor::Account(r.owner),
+                None,
+                None,
+                at(300),
+            )
+        );
+        assert_eq!(
+            store
+                .inspect_join_effect_journal_for_test(f.space)
+                .unwrap()
+                .len(),
+            4
+        );
+        // Sổ thao tác phía space không ghi MemberJoined:
+        // generation/last_sequence giữ nguyên genesis, chỉ
+        // last_sequence audit tăng đúng 1.
+        let ledger_after = store.inspect_space_audit_ledger_for_test(f.space).unwrap();
+        assert_eq!(ledger_after.1, ledger_before.1 + 1);
+        assert_eq!(ledger_after.3, ledger_before.3);
+        assert_eq!(ledger_after.4, ledger_before.4);
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            invite_id,
+            r.owner,
+            attempt,
+            intent,
+            owner_snapshot(&f, f.space, Some(r.owner), 1, 2),
+            400,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        assert_eq!(
+            store.inspect_space_audit_entries_for_test(f.space),
+            Some(entries)
+        );
+    }
+
+    #[test]
+    fn complete_join_audit_full_aborts_and_exact_retry_at_full_acks() {
+        // Trần audit đầy dựng qua policy genesis nhỏ: trần 1
+        // (SpaceCreated lấp trần) join tươi abort generic lời
+        // mời Pending/fence/journal nguyên trạng, không
+        // poison (đích audit lành lại thì cùng intent Joined);
+        // trần 2 join tươi lấp đúng trần, exact-retry audit
+        // đầy vẫn AlreadyJoined không append (không qua
+        // pre-validate đích).
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let r = recipient(&store, &bundle_store);
+
+        let full_space = SpaceId::new();
+        let (full_invite, full_attempt) =
+            pending_space_with_audit_policy(&store, &endpoint, &f, &r, full_space, 1);
+        let intent = join_intent(0x42);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                full_space,
+                full_invite,
+                r.owner,
+                full_attempt,
+                intent,
+                owner_snapshot(&f, full_space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(full_space, at(300))
+            .unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(inspected.1, None);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt: full_attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        assert_eq!(
+            store.inspect_join_effect_journal_for_test(full_space),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            store
+                .inspect_space_audit_entries_for_test(full_space)
+                .unwrap()
+                .len(),
+            1
+        );
+        // Không poison/partial: đích audit genesis lành (trần
+        // seed mặc định) thì cùng intent vẫn Joined.
+        store.replace_space_audit_log_for_test(full_space, at(0), None);
+        let joined = try_complete(
+            &endpoint,
+            &f,
+            full_space,
+            full_invite,
+            r.owner,
+            full_attempt,
+            intent,
+            owner_snapshot(&f, full_space, None, 1, 1),
+            300,
+        )
+        .unwrap();
+        assert_eq!(joined.outcome(), CompleteJoinOutcome::Joined);
+
+        let retry_space = SpaceId::new();
+        let (retry_invite, retry_attempt) =
+            pending_space_with_audit_policy(&store, &endpoint, &f, &r, retry_space, 2);
+        let retry_intent = join_pending_space(
+            &endpoint,
+            &f,
+            &r,
+            retry_space,
+            retry_invite,
+            retry_attempt,
+            0x43,
+        );
+        let entries = store
+            .inspect_space_audit_entries_for_test(retry_space)
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            retry_space,
+            retry_invite,
+            r.owner,
+            retry_attempt,
+            retry_intent,
+            owner_snapshot(&f, retry_space, Some(r.owner), 1, 2),
+            400,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        assert_eq!(retry.generation(), 3);
+        assert_eq!(
+            store.inspect_space_audit_entries_for_test(retry_space),
+            Some(entries)
+        );
+    }
+
+    #[test]
+    fn complete_join_audit_clock_rollback_aborts_without_partial() {
+        // Đích audit đồng hồ lùi (genesis audit mốc muộn hơn
+        // mốc join qua seam cùng space): abort generic lời mời
+        // Pending/fence/journal nguyên trạng, không poison;
+        // đích lành lại thì cùng intent Joined entry sequence 2.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let r = recipient(&store, &bundle_store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        store.replace_space_audit_log_for_test(f.space, at(1_000), None);
+        let intent = join_intent(0x44);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                intent,
+                owner_snapshot(&f, f.space, None, 1, 1),
+                300,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(300))
+            .unwrap();
+        assert_eq!(inspected.0, 2);
+        assert_eq!(inspected.1, None);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        assert_eq!(
+            store.inspect_join_effect_journal_for_test(f.space),
+            Some(Vec::new())
+        );
+        store.replace_space_audit_log_for_test(f.space, at(0), None);
+        let joined = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            invite_id,
+            r.owner,
+            attempt,
+            intent,
+            owner_snapshot(&f, f.space, None, 1, 1),
+            300,
+        )
+        .unwrap();
+        assert_eq!(joined.outcome(), CompleteJoinOutcome::Joined);
+        let entries = store.inspect_space_audit_entries_for_test(f.space).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].0, 2);
+        assert_eq!(entries[1].6, at(300));
+    }
+
+    #[test]
+    fn complete_join_exact_retry_audit_entry_mismatch_aborts_absent_acks() {
+        // Exact-retry đối chiếu danh tính audit: entry còn
+        // theo dõi lệch actor (tamper cùng space/op/mốc) abort
+        // generic không ack, không heal (entry lệch giữ
+        // nguyên), không poison (entry exact lại thì ack);
+        // entry vắng mô phỏng đã purge vẫn ack không append bù.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let r = recipient(&store, &bundle_store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let intent = join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x45);
+        let wrong_actor = AccountId::new();
+        store.replace_space_audit_log_for_test(
+            f.space,
+            at(0),
+            Some((intent.lifecycle_operation_id, wrong_actor, at(300))),
+        );
+        let tampered = store.inspect_space_audit_entries_for_test(f.space).unwrap();
+        assert_eq!(tampered.len(), 2);
+        assert_eq!(tampered[1].3, SpaceAuditActor::Account(wrong_actor));
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                intent,
+                owner_snapshot(&f, f.space, Some(r.owner), 1, 2),
+                400,
+            )
+            .unwrap_err(),
+        );
+        // Không heal/không poison: entry lệch + journal +
+        // fence + lời mời Accepted nguyên trạng.
+        assert_eq!(
+            store.inspect_space_audit_entries_for_test(f.space),
+            Some(tampered)
+        );
+        assert_eq!(
+            store
+                .inspect_join_effect_journal_for_test(f.space)
+                .unwrap()
+                .len(),
+            4
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(400))
+            .unwrap();
+        assert_eq!(inspected.0, 3);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt,
+                outcome: JoinOutcome::Accepted,
+            })
+        );
+        // Entry exact trở lại: ack như thường.
+        store.replace_space_audit_log_for_test(
+            f.space,
+            at(0),
+            Some((intent.lifecycle_operation_id, r.owner, at(300))),
+        );
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            invite_id,
+            r.owner,
+            attempt,
+            intent,
+            owner_snapshot(&f, f.space, Some(r.owner), 1, 2),
+            400,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        // Entry vắng (purge): vẫn ack, không append bù/heal.
+        store.replace_space_audit_log_for_test(f.space, at(0), None);
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            invite_id,
+            r.owner,
+            attempt,
+            intent,
+            owner_snapshot(&f, f.space, Some(r.owner), 1, 2),
+            500,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        assert_eq!(
+            store
+                .inspect_space_audit_entries_for_test(f.space)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn complete_join_reuse_lifecycle_op_after_depart_audit_barrier_and_second_entry() {
+        // Depart/rejoin: dùng lại lifecycle_operation_id lần
+        // join trước abort generic (journal bắt), xóa journal
+        // qua seam vẫn abort (hàng rào audit entry/fingerprint
+        // bắt độc lập), op tươi Joined với entry audit thứ hai
+        // sequence 3 exact + exact-retry ack.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let r = recipient(&store, &bundle_store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let first = join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x46);
+        assert_eq!(
+            store
+                .inspect_space_audit_entries_for_test(f.space)
+                .unwrap()
+                .len(),
+            2
+        );
+        store.simulate_member_departure_for_test(f.space, r.device, at(450));
+        let issued = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(f.space, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                3,
+                at(500),
+            )
+            .unwrap();
+        assert_eq!(issued.generation(), 4);
+        let rejoin_attempt = JoinAttemptId::new();
+        let consumed = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued.invite_id(), &r, rejoin_attempt),
+                at(600),
+            )
+            .unwrap();
+        assert_eq!(consumed.generation(), 5);
+        let mut reused = join_intent(0x47);
+        reused.lifecycle_operation_id = first.lifecycle_operation_id;
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                issued.invite_id(),
+                r.owner,
+                rejoin_attempt,
+                reused,
+                owner_snapshot(&f, f.space, None, 2, 3),
+                700,
+            )
+            .unwrap_err(),
+        );
+        // Xóa journal: hàng rào audit vẫn bắt reuse, abort
+        // nguyên trạng lời mời Pending/fence/entry cũ.
+        store.clear_join_effect_journal_for_test(f.space);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                issued.invite_id(),
+                r.owner,
+                rejoin_attempt,
+                reused,
+                owner_snapshot(&f, f.space, None, 2, 3),
+                700,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(700))
+            .unwrap();
+        assert_eq!(inspected.0, 5);
+        assert_eq!(inspected.1, None);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt: rejoin_attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        assert_eq!(
+            store
+                .inspect_space_audit_entries_for_test(f.space)
+                .unwrap()
+                .len(),
+            2
+        );
+        // Op tươi: entry audit thứ hai của thành viên,
+        // sequence 3, journal nhóm mới bốn bản ghi.
+        let rejoin = join_intent(0x48);
+        let joined = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            issued.invite_id(),
+            r.owner,
+            rejoin_attempt,
+            rejoin,
+            owner_snapshot(&f, f.space, None, 2, 3),
+            700,
+        )
+        .unwrap();
+        assert_eq!(joined.outcome(), CompleteJoinOutcome::Joined);
+        assert_eq!(joined.generation(), 6);
+        let entries = store.inspect_space_audit_entries_for_test(f.space).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries[2],
+            (
+                3,
+                SpaceAuditSource::Lifecycle(rejoin.lifecycle_operation_id),
+                SpaceAuditKind::Lifecycle(LifecycleEventKind::MemberJoined),
+                SpaceAuditActor::Account(r.owner),
+                None,
+                None,
+                at(700),
+            )
+        );
+        assert_eq!(
+            store
+                .inspect_join_effect_journal_for_test(f.space)
+                .unwrap()
+                .len(),
+            4
+        );
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            issued.invite_id(),
+            r.owner,
+            rejoin_attempt,
+            rejoin,
+            owner_snapshot(&f, f.space, Some(r.owner), 2, 4),
+            800,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        assert_eq!(
+            store.inspect_space_audit_entries_for_test(f.space),
+            Some(entries)
         );
     }
 

@@ -91,7 +91,18 @@
 //! hoạch cấu hình đã kiểm thẩm quyền (nguồn/actor/`occurred_at` suy
 //! từ aggregate), lập kế hoạch append qua `plan_append`
 //! (`pub(crate)`) cùng kế hoạch mọi đích rồi commit tất cả; tầng gọi
-//! không mint khẳng định cấu hình nữa.
+//! không mint khẳng định cấu hình nữa. Thành viên tham gia qua
+//! composite hai aggregate
+//! [`crate::lifecycle::SpaceLifecycle::observe_member_joined_with_audit`]
+//! cũng tự mint khẳng định `MemberJoined` trong domain (nguồn
+//! `Lifecycle(operation_id)`, actor ứng viên vừa tham gia,
+//! `occurred_at` mốc tham gia, không item/deadline/sự kiện),
+//! lập kế hoạch append trước quan sát vòng đời và chỉ commit khi
+//! quan sát `Applied` đúng bốn hiệu ứng exact; kế hoạch thử lại
+//! exact/quan sát không `Applied` là xung đột không commit/
+//! không ack lặng, tầng gọi không mint khẳng định/không append
+//! trực tiếp cho lần tham gia và kết cục không mang audit
+//! sequence.
 //! Domain tự đối chiếu chéo mọi trục trình bày: space khớp aggregate,
 //! biến thể nguồn khớp biến thể kind, sự kiện tệp/upload đính kèm khớp
 //! space/actor/`item_id`/kind/`occurred_at`/`recovery_deadline` (nguồn
@@ -245,9 +256,11 @@
 //! quan sát được (G2, hiện không hash-chain, actor `System` chỉ là
 //! trục trình bày của khẳng định); giá trị + chặn trên trần entry theo
 //! dõi (hiện tầng gọi cấp, đầy là fail-closed không bỏ entry); actor
-//! của kind vòng đời/chuyển cloud suy từ kết cục nguồn (hiện không
-//! tự suy bảng actor theo kind, chỉ cấu hình/upload bắt buộc tài
-//! khoản); định danh nguồn cho `create` cấu hình và các đường hệ
+//! của kind vòng đời/chuyển cloud suy từ kết cục nguồn (ngoại lệ
+//! `MemberJoined` đã chốt actor ứng viên trong composite vòng đời
+//! và audit; các kind còn lại hiện không tự suy bảng actor theo
+//! kind, chỉ cấu hình/upload bắt buộc tài khoản); định danh
+//! nguồn cho `create` cấu hình và các đường hệ
 //! thống không mang operation id (hiện tầng gọi mint như trên); tập
 //! người nhận/nội dung thông báo đi kèm sự kiện (thuộc aggregate
 //! nguồn/outbox, sổ này không phát thông báo); lưu bằng chứng xóa

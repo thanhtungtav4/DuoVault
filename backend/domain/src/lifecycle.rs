@@ -79,9 +79,14 @@
 //! - Tư cách thành viên ([`crate::membership::SpaceMembership`]) là
 //!   aggregate riêng không lưu chủ: chủ/epoch/`policy_version` lấy từ
 //!   aggregate này + ảnh chụp tại mỗi thao tác, lệch là
-//!   `SnapshotMismatch` phía tư cách thành viên. Hoàn tất tham gia/thu
-//!   hồi/tự rời phát hiệu ứng áp dụng
-//!   [`SpaceLifecycle::observe_member_joined`]/
+//!   `SnapshotMismatch` phía tư cách thành viên. Hoàn tất tham gia
+//!   đi qua composite
+//!   [`SpaceLifecycle::observe_member_joined_with_audit`] (quan sát
+//!   tham gia + append audit `MemberJoined` actor ứng viên nguyên
+//!   tử hai aggregate, kế hoạch append trước quan sát, chỉ commit
+//!   khi `Applied` đúng bốn hiệu ứng exact; quan sát trần
+//!   [`SpaceLifecycle::observe_member_joined`] không append audit),
+//!   thu hồi/tự rời phát hiệu ứng áp dụng
 //!   [`SpaceLifecycle::observe_member_departure`] để tầng gọi gọi
 //!   **cùng giao dịch**, sau khi đã rút tệp khi rời (nếu chọn) trên
 //!   vòng đời tiền rời, và kiểm hàng rào kết quả đúng kỳ vọng đã ghi
@@ -335,6 +340,10 @@ use crate::sensitive_action::{
     lifecycle_restriction_action,
 };
 use crate::space::{Epoch, Role};
+use crate::space_audit_log::{
+    SpaceAuditActor, SpaceAuditKind, SpaceAuditLog, SpaceAuditLogError, SpaceAuditSource,
+    VerifiedSpaceAuditAppendAssertion,
+};
 use crate::space_config::{ConfigureAuthorizationEvidence, SpaceConfig};
 use crate::status::{LockReason, SpaceStatus, effective_status};
 
@@ -4340,6 +4349,124 @@ impl SpaceLifecycle {
         ))
     }
 
+    /// Composite quan sát thành viên tham gia + append audit
+    /// `MemberJoined` nguyên tử hai aggregate (khuôn
+    /// [`crate::space_config::SpaceConfiguration::change_configuration_with_lifecycle_audit_and_ledgers`]):
+    /// aggregate nguồn vòng đời tự mint khẳng định append trong
+    /// domain, tầng gọi không mint khẳng định/không append trực
+    /// tiếp và mint/plan/commit của sổ audit giữ `pub(crate)`.
+    /// Mọi trục entry suy trong domain: `space_id` từ vòng đời
+    /// đối chiếu `audit_log.space_id()` (lệch là
+    /// [`LifecycleError::SnapshotMismatch`] trước mọi kiểm khác),
+    /// nguồn `Lifecycle(operation_id)`, kind
+    /// `Lifecycle(MemberJoined)`, actor `Account(member)` (ứng
+    /// viên vừa tham gia), không `item_id`/`recovery_deadline`/
+    /// sự kiện đính kèm, `occurred_at = now`.
+    ///
+    /// Thứ tự cứng: lập kế hoạch append audit **trước**
+    /// (`plan_append`, toàn bộ kiểm đích: pha `Open`, trần theo
+    /// dõi, đồng hồ, sequence/`generation` checked, khử trùng
+    /// lặp `(UUID, kind)`) → quan sát tham gia phải `Applied`
+    /// đúng bốn hiệu ứng exact (audit/notify chủ/notify thành
+    /// viên/hủy lời mời) → mới commit append. Kế hoạch audit
+    /// thử lại exact (`AlreadyApplied`, entry đã có sẵn) hoặc
+    /// quan sát trả `AlreadyApplied`/`NoChange`/lỗi đều là
+    /// [`LifecycleError::OperationConflict`]: không commit
+    /// audit, không ack lặng kết cục đã ghi của một phía khi
+    /// phía kia chưa chứng minh cùng lần tham gia — exact-retry
+    /// của lần tham gia đã hoàn tất thuộc tầng gọi đối chiếu
+    /// bằng chứng của chính nó, composite này chỉ cho lần tham
+    /// gia tươi. Lỗi kế hoạch audit giữ phân biệt nội bộ
+    /// (đồng hồ lùi/xung đột/pha/tràn; đầy trần gộp xung đột
+    /// đích) và cả hai aggregate nguyên trạng; lỗi quan sát
+    /// cũng nguyên trạng cả hai vì audit chưa commit. Kết cục
+    /// không mang audit sequence: hiệu ứng trả về là đúng bốn
+    /// hiệu ứng vòng đời của quan sát trần.
+    ///
+    /// # Errors
+    ///
+    /// [`LifecycleError::SnapshotMismatch`] khi sổ audit khác
+    /// space; lỗi đích audit ánh xạ như trên;
+    /// [`LifecycleError::OperationConflict`] khi kế hoạch audit
+    /// đã áp dụng trước đó hoặc quan sát không `Applied` đúng
+    /// bốn hiệu ứng exact. Mọi biến thể cùng một `public_code`
+    /// generic.
+    pub fn observe_member_joined_with_audit(
+        &mut self,
+        audit_log: &mut SpaceAuditLog,
+        operation_id: LifecycleOperationId,
+        member: AccountId,
+        now: UnixSeconds,
+    ) -> Result<TransitionOutcome, LifecycleError> {
+        if audit_log.space_id() != self.space_id {
+            return Err(LifecycleError::SnapshotMismatch);
+        }
+        // Kế hoạch audit trước mọi mutation vòng đời: đích đầy/
+        // đồng hồ lùi/pha Deleted/trùng UUID đều chối tại đây,
+        // vòng đời nguyên trạng, không partial.
+        let audit_plan = audit_log
+            .plan_append(
+                VerifiedSpaceAuditAppendAssertion::from_server_verification(
+                    self.space_id,
+                    SpaceAuditSource::Lifecycle(operation_id),
+                    SpaceAuditKind::Lifecycle(LifecycleEventKind::MemberJoined),
+                    SpaceAuditActor::Account(member),
+                    None,
+                    None,
+                    now,
+                    None,
+                    None,
+                ),
+                now,
+            )
+            .map_err(|error| match error {
+                SpaceAuditLogError::ClockRollback => LifecycleError::ClockRollback,
+                SpaceAuditLogError::InvalidPhase => LifecycleError::InvalidPhase,
+                SpaceAuditLogError::SequenceExhausted | SpaceAuditLogError::GenerationExhausted => {
+                    LifecycleError::Overflow
+                }
+                SpaceAuditLogError::SnapshotMismatch
+                | SpaceAuditLogError::AssertionMismatch
+                | SpaceAuditLogError::InvalidPolicy
+                | SpaceAuditLogError::InvalidRecord => LifecycleError::SnapshotMismatch,
+                // Đầy trần/xung đột danh tính và mọi từ chối đích
+                // còn lại: xung đột fail-closed, không tự purge/
+                // nới trần để lấy chỗ.
+                _ => LifecycleError::OperationConflict,
+            })?;
+        // Entry exact đã có sẵn (kế hoạch không sequence) nghĩa
+        // là UUID này đã append trước đó mà vòng đời chưa ghi
+        // lần tham gia tương ứng trong composite này: xung đột,
+        // không ack/heal bằng cách quan sát tiếp.
+        if audit_plan.sequence().is_none() {
+            return Err(LifecycleError::OperationConflict);
+        }
+        let outcome = self
+            .observe_member_joined(operation_id, member, now)
+            .map_err(|_| LifecycleError::OperationConflict)?;
+        let expected_effects = [
+            LifecycleEffect::Audit(LifecycleEventKind::MemberJoined),
+            LifecycleEffect::Notify {
+                target: NotifyTarget::Owner,
+                kind: LifecycleEventKind::MemberJoined,
+            },
+            LifecycleEffect::Notify {
+                target: NotifyTarget::Member,
+                kind: LifecycleEventKind::MemberJoined,
+            },
+            LifecycleEffect::CancelInvites,
+        ];
+        match outcome {
+            TransitionOutcome::Applied { effects } if effects.as_slice() == expected_effects => {
+                audit_log.commit_append(audit_plan);
+                Ok(TransitionOutcome::Applied { effects })
+            }
+            // AlreadyApplied/NoChange/hình hiệu ứng lệch: không
+            // commit audit, không ack lặng.
+            _ => Err(LifecycleError::OperationConflict),
+        }
+    }
+
     /// Hệ thống quan sát thành viên rời/bị thu hồi: epoch xoay, hủy
     /// chuyển chủ tự nguyện nếu người nhận ra đi, recovery hold ghi thành
     /// viên không còn, chờ chuyển chủ do đóng tài khoản giữ tới deadline,
@@ -5601,6 +5728,40 @@ mod tests {
 
     fn agg_solo(f: &Fx, mode: DeleteMode) -> SpaceLifecycle {
         agg_with_member(f, mode, None)
+    }
+
+    /// Sổ audit genesis cùng space với entry `SpaceCreated`
+    /// sequence 1 tại `at(genesis_offset)` (actor chủ), trần
+    /// theo dõi tường minh, cho composite tham gia + audit.
+    fn audit_log(f: &Fx, max_tracked_entries: u64, genesis_offset: i64) -> SpaceAuditLog {
+        use crate::ids::SpaceConfigOperationId;
+        use crate::space_audit_log::SpaceAuditLogPolicy;
+        use crate::space_config::SpaceConfigAuditKind;
+
+        let mut log = SpaceAuditLog::create(
+            f.space,
+            SpaceAuditLogPolicy {
+                max_tracked_entries,
+            },
+            at(genesis_offset),
+        )
+        .unwrap();
+        log.append(
+            VerifiedSpaceAuditAppendAssertion::from_server_verification(
+                f.space,
+                SpaceAuditSource::Config(SpaceConfigOperationId::new()),
+                SpaceAuditKind::Config(SpaceConfigAuditKind::SpaceCreated),
+                SpaceAuditActor::Account(f.owner),
+                None,
+                None,
+                at(genesis_offset),
+                None,
+                None,
+            ),
+            at(genesis_offset),
+        )
+        .unwrap();
+        log
     }
 
     fn snap(f: &Fx, lc: &SpaceLifecycle, actor: AccountId) -> LifecycleSnapshot {
@@ -15777,6 +15938,167 @@ mod tests {
             );
         }
         round_trip(&lc, at(1800));
+    }
+
+    #[test]
+    fn observe_member_joined_with_audit_fresh_appends_exact_entry() {
+        // Composite tươi: Applied đúng bốn hiệu ứng vòng đời,
+        // đúng một entry audit mới sequence 2 exact mọi trục
+        // (nguồn Lifecycle(op), kind MemberJoined, actor ứng
+        // viên, không item/deadline, occurred_at = now), vòng
+        // đời thành viên/policy +1/epoch nguyên.
+        let f = fx();
+        let mut lc = agg_solo(&f, DeleteMode::Recovery24h);
+        let mut log = audit_log(&f, 10, 0);
+        let operation = op();
+        let fx1 = effects(
+            lc.observe_member_joined_with_audit(&mut log, operation, f.member, at(100))
+                .unwrap(),
+        );
+        assert_eq!(
+            fx1,
+            vec![
+                LifecycleEffect::Audit(LifecycleEventKind::MemberJoined),
+                LifecycleEffect::Notify {
+                    target: NotifyTarget::Owner,
+                    kind: LifecycleEventKind::MemberJoined,
+                },
+                LifecycleEffect::Notify {
+                    target: NotifyTarget::Member,
+                    kind: LifecycleEventKind::MemberJoined,
+                },
+                LifecycleEffect::CancelInvites,
+            ]
+        );
+        assert_eq!(lc.member(), Some(f.member));
+        assert_eq!(lc.policy_version(), PolicyVersion::new(2));
+        assert_eq!(lc.epoch(), Epoch::INITIAL);
+        let record = log.to_record();
+        assert_eq!(record.entries().len(), 2);
+        let entry = &record.entries()[1];
+        assert_eq!(entry.sequence, 2);
+        assert_eq!(entry.source, SpaceAuditSource::Lifecycle(operation));
+        assert_eq!(
+            entry.kind,
+            SpaceAuditKind::Lifecycle(LifecycleEventKind::MemberJoined)
+        );
+        assert_eq!(entry.actor, SpaceAuditActor::Account(f.member));
+        assert_eq!(entry.item_id, None);
+        assert_eq!(entry.recovery_deadline, None);
+        assert_eq!(entry.occurred_at, at(100));
+        assert_eq!(log.last_sequence(), 2);
+        assert_eq!(log.tracked_count(), 2);
+    }
+
+    #[test]
+    fn observe_member_joined_with_audit_conflicts_write_no_audit() {
+        // Mọi đường xung đột của composite không ghi audit,
+        // không ack lặng, vòng đời nguyên trạng: pha audit
+        // Deleted, kế hoạch append AlreadyApplied (entry exact
+        // đã có từ lần join trước, thành viên đã rời), quan sát
+        // lỗi (đã có thành viên), audit đầy trần, đồng hồ audit
+        // lùi, sổ audit khác space.
+        let f = fx();
+
+        // Pha Deleted: đóng sổ bằng entry SpaceDeleted rồi
+        // composite chối, vòng đời vẫn solo, sổ giữ tombstone.
+        let mut lc = agg_solo(&f, DeleteMode::Recovery24h);
+        let mut log = audit_log(&f, 10, 0);
+        log.close_with_final_entry(
+            VerifiedSpaceAuditAppendAssertion::from_server_verification(
+                f.space,
+                SpaceAuditSource::Lifecycle(op()),
+                SpaceAuditKind::Lifecycle(LifecycleEventKind::SpaceDeleted),
+                SpaceAuditActor::Account(f.owner),
+                None,
+                None,
+                at(10),
+                None,
+                None,
+            ),
+            at(10),
+        )
+        .unwrap();
+        assert_eq!(
+            lc.observe_member_joined_with_audit(&mut log, op(), f.member, at(100))
+                .err(),
+            Some(LifecycleError::InvalidPhase)
+        );
+        assert_eq!(lc.member(), None);
+        assert_eq!(log.last_sequence(), 2);
+        assert_eq!(log.tracked_count(), 0);
+
+        // Kế hoạch AlreadyApplied: join qua composite, rời qua
+        // quan sát trần, trình lại đúng op/thành viên/mốc cũ —
+        // entry exact đã có nên xung đột, không quan sát tiếp,
+        // không entry thứ hai.
+        let mut lc = agg_solo(&f, DeleteMode::Recovery24h);
+        let mut log = audit_log(&f, 10, 0);
+        let operation = op();
+        lc.observe_member_joined_with_audit(&mut log, operation, f.member, at(100))
+            .unwrap();
+        lc.observe_member_departure(op(), f.member, at(200))
+            .unwrap();
+        assert_eq!(
+            lc.observe_member_joined_with_audit(&mut log, operation, f.member, at(100))
+                .err(),
+            Some(LifecycleError::OperationConflict)
+        );
+        assert_eq!(lc.member(), None);
+        assert_eq!(log.tracked_count(), 2);
+        assert_eq!(log.last_sequence(), 2);
+
+        // Quan sát lỗi: đã có thành viên, kế hoạch audit qua
+        // nhưng quan sát chối — audit không commit.
+        let mut lc = agg(&f, DeleteMode::Recovery24h);
+        let mut log = audit_log(&f, 10, 0);
+        assert_eq!(
+            lc.observe_member_joined_with_audit(&mut log, op(), account(3), at(100))
+                .err(),
+            Some(LifecycleError::OperationConflict)
+        );
+        assert_eq!(lc.member(), Some(f.member));
+        assert_eq!(log.tracked_count(), 1);
+        assert_eq!(log.last_sequence(), 1);
+
+        // Audit đầy trần genesis nhỏ (SpaceCreated lấp trần 1):
+        // fail-closed, không tự purge/nới trần.
+        let mut lc = agg_solo(&f, DeleteMode::Recovery24h);
+        let mut log = audit_log(&f, 1, 0);
+        assert_eq!(
+            lc.observe_member_joined_with_audit(&mut log, op(), f.member, at(100))
+                .err(),
+            Some(LifecycleError::OperationConflict)
+        );
+        assert_eq!(lc.member(), None);
+        assert_eq!(log.tracked_count(), 1);
+
+        // Đồng hồ audit lùi: genesis audit tại at(100), join
+        // tại at(50).
+        let mut lc = agg_solo(&f, DeleteMode::Recovery24h);
+        let mut log = audit_log(&f, 10, 100);
+        assert_eq!(
+            lc.observe_member_joined_with_audit(&mut log, op(), f.member, at(50))
+                .err(),
+            Some(LifecycleError::ClockRollback)
+        );
+        assert_eq!(lc.member(), None);
+        assert_eq!(log.tracked_count(), 1);
+
+        // Sổ audit khác space: lệch cấu trúc trước mọi kiểm.
+        let mut lc = agg_solo(&f, DeleteMode::Recovery24h);
+        let other = Fx {
+            space: SpaceId::new(),
+            ..fx()
+        };
+        let mut log = audit_log(&other, 10, 0);
+        assert_eq!(
+            lc.observe_member_joined_with_audit(&mut log, op(), f.member, at(100))
+                .err(),
+            Some(LifecycleError::SnapshotMismatch)
+        );
+        assert_eq!(lc.member(), None);
+        assert_eq!(log.tracked_count(), 1);
     }
 
     #[test]
