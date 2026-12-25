@@ -497,7 +497,7 @@ print("smoke: ps OK - " + ", ".join(f"{s}=running/healthy" for s in sorted(expec
 '
 
   # Kiểm tra login duetvault_app qua mạng, cùng đường và mật khẩu với
-  # DATABASE_URL của app. Biến mật khẩu chỉ bung trong container. App chưa nối DB và chưa có migration;
+  # DATABASE_URL của app. Biến mật khẩu chỉ bung trong container. Smoke không áp migration;
   # đây KHÔNG phải bằng chứng migration đã chạy.
   local select_one
   select_one="$(compose exec -T postgres sh -c \
@@ -506,7 +506,7 @@ print("smoke: ps OK - " + ", ".join(f"{s}=running/healthy" for s in sorted(expec
     echo "smoke: FAIL psql SELECT 1 trả về '$(sanitize_for_log "$select_one")'" >&2
     exit 1
   fi
-  echo "smoke: psql SELECT 1 -> 1 (login duetvault_app; app chưa nối DB, chưa có migration)"
+  echo "smoke: psql SELECT 1 -> 1 (login duetvault_app; không kiểm tra migration)"
 
   # Thư giả qua SMTP localhost của Mailpit, đọc lại qua API localhost.
   # App chưa gửi mail: đây chỉ chứng minh hộp thư giả nhận/đọc được.
