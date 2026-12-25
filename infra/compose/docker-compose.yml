@@ -3,6 +3,13 @@
 #   docker compose up --build
 # Volume pgdata có từ trước khi tách role: xem infra/README.md, mục
 # "Role CSDL và phân mạng", trước khi `up`.
+#
+# Mạng: service chỉ tới được nhau khi chung ít nhất một mạng.
+#   edge   caddy → app/proxy/relay
+#   broker app/proxy → token-broker
+#   db     app → postgres (internal: không có đường ra Internet)
+# edge và broker là bridge thường nên năm service còn lại vẫn gọi ra ngoài
+# được (ACME, provider cloud, OCI Vault).
 name: duovault
 
 x-service: &service
@@ -39,7 +46,7 @@ services:
       timeout: 3s
       retries: 10
       start_period: 30s
-    networks: [internal]
+    networks: [db]
 
   app:
     <<: *service
@@ -54,16 +61,16 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    networks: [internal]
+    networks: [edge, broker, db]
 
-  # Không public: chỉ app và proxy gọi tới qua mạng nội bộ (security-rules §3).
+  # Không public: chỉ app và proxy gọi tới, qua mạng broker (security-rules §3).
   token-broker:
     <<: *service
     build:
       context: ../..
       dockerfile: infra/docker/backend.Dockerfile
       args: { PACKAGE: duovault-token-broker }
-    networks: [internal]
+    networks: [broker]
 
   proxy:
     <<: *service
@@ -71,7 +78,7 @@ services:
       context: ../..
       dockerfile: infra/docker/backend.Dockerfile
       args: { PACKAGE: duovault-proxy }
-    networks: [internal]
+    networks: [edge, broker]
 
   relay:
     <<: *service
@@ -79,7 +86,7 @@ services:
       context: ../..
       dockerfile: infra/docker/backend.Dockerfile
       args: { PACKAGE: duovault-relay }
-    networks: [internal]
+    networks: [edge]
 
   caddy:
     image: caddy:2.11.9
@@ -93,11 +100,14 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
     depends_on: [app, proxy, relay]
-    networks: [internal]
+    networks: [edge]
 
 volumes:
   pgdata:
   caddy_data:
 
 networks:
-  internal:
+  edge:
+  broker:
+  db:
+    internal: true
