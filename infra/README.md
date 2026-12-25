@@ -71,26 +71,20 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
-  `1feccf2` gồm `ac97ad0`+`320b73a`+`39990e8`+`1feccf2` trên nền docs 1.40
-  `a982844` (mốc code `1feccf2` đã push `origin/main` trước commit đồng bộ
-  docs plan 1.41 này; push không suy ra CI xanh; chưa tuyên bố Dot
-  cross-review range mới `ac97ad0`..`1feccf2` cùng các range cũ chưa
-  cross-review (`a487508`..`a885b3c`, `590507d`..`91c9ec2`,
+    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `7064580` gồm `7c67a3c`+`7064580` trên nền docs 1.41 `23edecd` (mốc
+  code `7064580` đã push `origin/main` trước commit đồng bộ docs plan 1.42 này;
+  push không suy ra CI xanh; chưa tuyên bố Dot cross-review range mới
+  `23edecd`..`7064580` cùng các range cũ chưa cross-review
+  (`ac97ad0`..`1feccf2`, `a487508`..`a885b3c`, `590507d`..`91c9ec2`,
   `f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`, `6dfd57c`..`d64bf0a`,
   `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`, `ad62a0d`..`836cd29`),
   `a8eabac`..`20eca45`, `eeef797`..`87f0c18`, `886023e`..`6b7c80b`,
   `dda7117`..`3d6714f`, `14049a7`..`47156b3`, `ca01e98`..`fe9b444`,
   `4375dea`..`0d1ec8a`, `9d69b54`..mốc docs 1.37 và `6604c30`..`93d5bae`;
-  không ghi CI xanh không bằng chứng; đợt này gồm dọn comment `.rs` stale
-  (`ac97ad0`, comment-only 9 file `.rs`: bỏ mốc docs-sync cũ plan 1.23, bỏ
-  claim đếm constructor mint domain đã stale không ghi số thay thế, sửa
-  stale limiter invite consume + wiring `change_configuration` cho khớp
-  wiring fake/in-memory đã nối — qualifier: không đổi logic/visibility/test,
-  không bằng chứng mới, residual classifier grandfather chưa nối dây ở
-  `device_registry_bundle.rs:432` ngoài scope) và đóng F2 retained-handle
-  export oracle ở tầng biên crate ngoài (`320b73a`+`39990e8`+`1feccf2`, chi
-  tiết + qualifier đầy đủ tại hai cụm F2 dưới)), spec giữ 1.21, AC
+  không ghi CI xanh không bằng chứng; đợt này gồm pin F3 (Low, finding sổ grant từ `aa52192`, phân biệt F3 spec
+  VMK/DEK) fail-closed ở tầng fake/biên hai consumer hiện tại
+  (`7c67a3c`+`7064580`, chi tiết + qualifier đầy đủ tại cụm F3 dưới; qualifier
+  cũ F2/comment stale plan 1.41 giữ nguyên tại các cụm dưới)), spec giữ 1.21, AC
   25/24/20/0, gates 5/52 không tick thêm; PG17 thật Dot áp `0000–0024`,
   ledger 24 (PR #19 fixture merge `4c7c2a5`; [bằng
   chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032`
@@ -461,8 +455,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   tươi mỗi request/đa instance chia quota; snapshot
   `Active`/`Active(Owner)`/`Active(Primary)` suy từ
   genesis+phiên+claim+probe, không đọc hàng tài khoản/đóng tài khoản riêng;
-  F2 đóng ở tầng biên crate ngoài (qualifier/residual tại cụm F2 dưới), F3
-  không tuyên bố đóng; qualifier kề claim composite/restriction: composite
+  F2 đóng ở tầng biên crate ngoài (qualifier/residual tại cụm F2 dưới), F3 (Low,
+  finding sổ grant từ `aa52192`, phân biệt F3 spec VMK/DEK) đã pin fail-closed ở
+  tầng fake/biên hai consumer hiện tại (qualifier/residual tại cụm F3 dưới,
+  không tuyên bố đóng toàn hệ thống); qualifier kề claim composite/restriction: composite
   fake/in-memory domain-only, wiring fake/in-memory một tiến trình/Mutex mất
   khi restart không bằng chứng G1/production/AC, nguyên tử năm aggregate
   trong domain một lần gọi
@@ -542,16 +538,41 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   bằng chứng G1/production/AC; thứ tự khóa bound
   bundles→inner→sessions→grant (kho dev inner→sổ phiên→sổ grant), cấm khóa
   ngược/thả inner giữa prepare/commit — chân sổ grant đã nối thật ở consumer
-  grant phía kho dev trong bound `change_configuration`; F3 mutex poison sổ
-  grant dùng chung: consumer grant phía kho dev đã nối nên poison
-  fail-closed đường grant ở cả hai store, đường non-grant không brick, không
-  recovery giả, không nâng/hạ severity, F3 không tuyên bố đóng; residual giữ
+  grant phía kho dev trong bound `change_configuration`; F3 mutex poison sổ grant dùng chung (`7c67a3c`+`7064580` trên nền docs 1.41
+  `23edecd`; F3 Low, finding sổ grant từ `aa52192`, phân biệt F3 spec VMK/DEK)
+  đã pin fail-closed ở tầng fake/biên hai consumer hiện tại, không tuyên bố đóng
+  toàn hệ thống, không nâng/hạ severity: sổ dùng chung mutex poison thì mọi
+  đường grant hai consumer hiện tại (bundle enroll phê duyệt/revoke+ack, kho dev
+  `change_configuration`+ack) bắt đầu/chưa qua gate sổ sau poison đều
+  fail-closed generic, không ack/hiệu ứng mới; logic duy nhất đổi là
+  `verify_prepared` kiểm identity trước poison (đúng sổ `Poisoned` không ack
+  `AlreadyApplied`; sai sổ `LedgerMismatch` không probe trạng thái sổ nhận), còn
+  lại pin test `lock()` sẵn có đủ 8 đường+gọi lặp/clone vẫn `Poisoned`, helper
+  `poison_for_test` `cfg(test)` `pub(crate)`, không biến thể
+  lỗi/`public_code`/API mới; qualifier kề claim: thao tác in-flight đã qua
+  peek/verify trước poison có thể hoàn tất/ack theo linearization của chính thao
+  tác đã authorize, không hiệu ứng ngoài thao tác đó; không recovery
+  `into_inner`/`clear_poison`/swap handle, brick tới restart là đánh đổi
+  availability Low; ba peek `contains` enroll
+  recovery-key/`promote_primary`/`prepare_effectuate_promote_complete` cũng
+  brick; chỉ `register_session`+`generation` bundle và `insert_space_slot` kho
+  dev đã pin không brick, cấm generalize đường non-grant không brick;
+  `commit_burn` kho dev nuốt lỗi generic nhưng race-poison khóa có thể chưa
+  cháy, retry vẫn bị chặn; admission limiter trước bound vẫn đốt quota; brick
+  phụ sổ tài khoản/space khi `commit_applied` lỗi sau restore; chỉ cùng một
+  handle dùng chung, split-brain/retained clone là kỷ luật wiring; poison chỉ
+  sinh từ panic khi giữ lock; consumer grant tương lai bắt buộc qua
+  prepare/verify/commit kèm test poison riêng; fake/in-memory một tiến
+  trình/Mutex mất khi restart, G1 thay bằng giao dịch CSDL thật, không
+  production/HTTP/persistence; residual giữ
   nguyên: BLOCK HTTP/router/DTO/auth thật/resolver mint assertion/main
   nguyên (endpoint/limiter/journal chỉ là fake phía app, journal fake đã ghi
   nhưng không dispatch thật), PG17 `0025–0032` chưa proven chờ Dot chạy lại
   + cross-review, Docker D9 chưa đóng, Dependabot #8 HOLD/#18 chưa verdict,
-  F2 đóng ở tầng biên crate ngoài (qualifier/residual tại cụm F2 dưới), F3
-  không tuyên bố đóng — cấm suy ra đã có HTTP/router/DTO/auth thật, dispatch
+  F2 đóng ở tầng biên crate ngoài (qualifier/residual tại cụm F2 dưới), F3 (Low,
+  finding sổ grant từ `aa52192`, phân biệt F3 spec VMK/DEK) đã pin fail-closed ở
+  tầng fake/biên hai consumer hiện tại (qualifier/residual tại cụm F3 dưới,
+  không tuyên bố đóng toàn hệ thống) — cấm suy ra đã có HTTP/router/DTO/auth thật, dispatch
   thật, forge đã đóng ở tầng domain, atomic production/DB, genesis nguyên
   tử/persistence hay evidence chứng minh reauth;   rate-limit phát hành lời
   mời fake
@@ -1100,10 +1121,9 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   khai báo worker
   không phải bằng chứng độc lập, invalidate dựa snapshot server-asserted,
   CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm
-  expose HTTP, timing/rate-limit worker chưa xử lý, workspace 3.796 test (đo
-  lại tại `1feccf2` bằng `cargo test --workspace --locked`, cộng `passed`
-  mọi suite gồm 2.889 test thường + 907 doctest; +18 so 3.778 của plan 1.40,
-  0 failed). Composite thật G1 chưa có (PostgreSQL CAS hai
+  expose HTTP, timing/rate-limit worker chưa xử lý, workspace 3.799 test (đo lại tại `7064580` bằng `cargo test --workspace
+  --locked`, cộng `passed` mọi suite gồm 2.892 test thường + 907 doctest; +3 so
+  3.796 của plan 1.41, 0 failed). Composite thật G1 chưa có (PostgreSQL CAS hai
   hàng/audit/outbox/operation ledger/ack
   mất-response chưa có; fake chỉ là atomicity một tiến trình dưới Mutex);
   presenter nguồn + actor `None` composite chưa expose, còn BLOCK chờ quyết định
