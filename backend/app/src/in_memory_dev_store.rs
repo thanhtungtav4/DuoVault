@@ -267,6 +267,59 @@
 //!   không bao giờ bị xóa nên tài khoản không register nữa giữ
 //!   bản ghi phiên tới register kế hoặc restart.
 //!
+//! # Journal hiệu ứng fake: bằng chứng append-only, không phải outbox
+//!
+//! **BLOCK dispatch (claim/ack/drain) trên cả hai journal**
+//! (`join_effect_journal` + `space_configuration_effect_journal`):
+//! journal là bằng chứng append-only trong kho fake, không phải
+//! outbox. Drain/xóa bản ghi đã "xử lý" phá ba hàng rào đang dựa
+//! vào journal nguyên vẹn: exact-retry tham gia đối chiếu **nhóm
+//! bốn bản ghi cuối** làm bằng chứng của chính lần join đó
+//! (thiếu/lệch là abort không ack, không heal), dedup
+//! `lifecycle_operation_id`/`operation_id` không trùng bất kỳ
+//! nhóm cũ nào (dùng lại qua depart/rejoin abort generic), và
+//! bất biến hình nhóm kiểm ở mỗi lần take (lệch là poison).
+//! Chưa có mô hình thẩm quyền worker nào (ai được claim, lease,
+//! ack thay ai) nên cấm thêm API đọc/drain production, trường
+//! watermark/ack, hay nới trần 64 để "đỡ brick": trần 64 bản ghi
+//! mỗi journal là giới hạn fake có chủ đích, fail-closed generic
+//! khi đầy (tham gia: tối đa 16 nhóm bốn bản ghi; cấu hình: nhóm
+//! 1–2 bản ghi nên 32–64 nhóm tùy hình, lần đổi tươi dự đoán
+//! không còn chỗ là abort nguyên trạng), exact-retry vẫn ack khi
+//! journal đầy vì không append. Bảy kind thuộc bốn trạng thái
+//! thực thi khác nhau — một cơ chế drain đồng nhất sai cho cả
+//! bảy:
+//!
+//! | Kind | Trạng thái thực thi | Ghi chú kiểm chứng từ code |
+//! |---|---|---|
+//! | `AuditMemberJoined` (join) | Chưa thực thi, chờ đích thật | Bundle có `audit_log` nhưng lần join **không** append `SpaceAuditLog` domain; bản ghi chỉ là nhãn journal nội bộ, không phải mục audit đã xác thực |
+//! | `NotifyOwner` / `NotifyMember` (join) | Chưa thực thi, chờ đích thật | Chưa enqueue/dispatch thông báo; bản ghi có `target_account` đã resolve (chủ/ứng viên) nhưng thiếu kênh/thiết bị/địa chỉ/nội dung và resolve người nhận thật chưa nối |
+//! | `NotifyMemberBeforeNextView` (cấu hình) | Chưa thực thi, chờ đích thật + chờ Smith chốt semantics | Chỉ journal fake, không enqueue; domain hiện phát ở **mọi** thay đổi thật khi đã có thành viên (đóng rộng hơn FR-04) chờ Smith chốt tập hẹp hơn, và kind này bị loại trừ tường minh khỏi `DeviceDirectiveLedger` — đích tiêu thụ chưa chốt |
+//! | `CancelInvites` (join) | Bằng-chứng-only, cố ý không thực thi | Không gọi hủy lời mời hiện tại: lời mời `Consumed Accepted` giữ nguyên làm bằng chứng exact-retry; drain rồi thực thi kind này sẽ phá chính bằng chứng đó |
+//! | `InvalidatePendingInvite` (cấu hình) | Đã thực thi đồng bộ cùng critical section | Ô `Active` thì `cancel_current` exact `Cancelled` ngay trong lần đổi; ô vắng/trạng thái cuối là no-op đã xử lý, bản ghi không chứng minh đã hủy lời mời cụ thể — thực thi lại từ journal là sai/thừa |
+//! | `ClearMemberCacheOnNextConnect` (cấu hình) | Đích đã có aggregate tự ack, chưa nối | Chỉ journal fake, không xóa cache thật và kho chưa ghi chỉ thị nào; đích đúng là `DeviceDirectiveLedger` của thành viên (nguồn `SpaceConfig`, nguyên nhân `CacheDisabled`, đích từng thiết bị chốt tại thời điểm sự kiện) — sổ đó tự sở hữu giao lúc kết nối/ack/purge, journal không ack thay |
+//!
+//! Điều kiện gỡ BLOCK dispatch (cả bốn, không điều kiện nào tự
+//! nó đủ): (1) outbox thật **tách khỏi** journal bằng chứng —
+//! ghi outbox cùng giao dịch phát hiệu ứng, journal giữ
+//! append-only cho exact-retry/dedup/bất biến, cấm drain journal
+//! để thay outbox; (2) đích tiêu thụ thật cho từng kind (append
+//! audit domain cho `AuditMemberJoined`, enqueue thông báo với
+//! người nhận/kênh chốt tại thời điểm sự kiện cho các kind
+//! notify, ghi `DeviceDirectiveLedger` cho
+//! `ClearMemberCacheOnNextConnect`; `CancelInvites` và
+//! `InvalidatePendingInvite` không vào outbox vì lần lượt là
+//! bằng-chứng-only và đã thực thi đồng bộ); (3) Smith chốt
+//! semantics `NotifyMemberBeforeNextView` (tập thay đổi phát
+//! thông báo + đích tiêu thụ); (4) persistence + worker
+//! identity/lease policy của G1 (thẩm quyền claim/ack, retry,
+//! dead-letter) — kho fake một tiến trình, mất dữ liệu khi
+//! restart, không phải nơi đặt các chính sách đó. Trước khi đủ
+//! bốn điều kiện: không API đọc/drain production, không
+//! watermark/ack field trên bản ghi journal, không nới trần 64,
+//! và wiring thật không dedup theo journal này thay
+//! outbox/audit domain.
+//!
 //! # Mô hình đồng thời và CAS
 //!
 //! Mỗi slot giữ một `generation` rào (fence) của kho, **tách khỏi dữ
@@ -5806,8 +5859,11 @@ impl InMemoryDevStore {
     /// đúng trần nội bộ bằng các nhóm bốn bản ghi hợp lệ bất
     /// biến (đích thông báo chủ/thành viên `member`, mốc
     /// `occurred_at`, thao tác vòng đời tươi mỗi nhóm) để pin
-    /// pre-validate đầy journal abort generic nguyên trạng.
-    /// Journal phải đang rỗng để hình lấp xác định.
+    /// pre-validate đầy journal abort generic nguyên trạng và
+    /// exact-retry vẫn ack khi journal đầy. Nhóm đệm chèn
+    /// **trước** các nhóm hiện có để nhóm cuối (bằng chứng
+    /// exact-retry của lần join thật) giữ nguyên vị trí cuối;
+    /// journal rỗng thì kết quả như lấp từ đầu.
     pub(crate) fn fill_join_effect_journal_to_capacity_for_test(
         &self,
         space_id: SpaceId,
@@ -5821,12 +5877,14 @@ impl InMemoryDevStore {
             panic!("expected active space bundle");
         };
         assert!(
-            bundle.join_effect_journal.is_empty(),
-            "fill journal fixture expects empty journal"
+            bundle.join_effect_journal.len().is_multiple_of(4)
+                && bundle.join_effect_journal.len() <= MAX_JOIN_EFFECT_RECORDS,
+            "fill journal fixture expects whole groups within capacity"
         );
-        while bundle.join_effect_journal.len() < MAX_JOIN_EFFECT_RECORDS {
+        let mut filler = Vec::new();
+        while filler.len() + bundle.join_effect_journal.len() < MAX_JOIN_EFFECT_RECORDS {
             let lifecycle_operation_id = LifecycleOperationId::new();
-            bundle.join_effect_journal.extend([
+            filler.extend([
                 JoinEffectRecord {
                     lifecycle_operation_id,
                     kind: JoinEffectKind::AuditMemberJoined,
@@ -5853,6 +5911,8 @@ impl InMemoryDevStore {
                 },
             ]);
         }
+        filler.append(&mut bundle.join_effect_journal);
+        bundle.join_effect_journal = filler;
     }
 
     /// Chỉ cho test: làm lệch đích thông báo chủ của nhóm

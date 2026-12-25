@@ -9346,6 +9346,200 @@ mod tests {
     }
 
     #[test]
+    fn complete_join_journal_reuse_after_depart_retry_at_capacity_and_group_brick() {
+        // Characterization trần journal tham gia fake (BLOCK
+        // dispatch: journal là bằng chứng append-only, không
+        // drain): (1) depart thật rồi rejoin trình lại đúng
+        // lifecycle_operation_id của nhóm journal lần join trước
+        // abort generic nguyên trạng, op-id tươi vẫn Joined;
+        // (2) journal lấp tới trần 64 = đúng 16 nhóm bốn bản ghi
+        // (nhóm đệm chèn trước, nhóm cuối là bằng chứng lần
+        // rejoin) thì exact-retry vẫn ack AlreadyJoined, journal
+        // nguyên trạng; (3) depart lần nữa rồi join tươi ở trần
+        // 16 nhóm abort generic (brick giới hạn fake đo được),
+        // lời mời giữ Pending, journal/fence không đổi, không
+        // poison.
+        let (store, bundle_store, _sessions) = stores();
+        let f = fx();
+        setup(&store, &bundle_store, &f);
+        let limiter = limiter();
+        let generation_limiter = gen_limiter();
+        let endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let r = recipient(&store, &bundle_store);
+        let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        let first = join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x3A);
+        assert_eq!(
+            store
+                .inspect_join_effect_journal_for_test(f.space)
+                .unwrap()
+                .len(),
+            4
+        );
+        store.simulate_member_departure_for_test(f.space, r.device, at(450));
+
+        // Lời mời mới: fence 3 -> phát hành 4 -> tiêu hao
+        // Pending 5; vòng đời epoch 2/policy 3 sau depart.
+        let issued = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(f.space, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                3,
+                at(500),
+            )
+            .unwrap();
+        assert_eq!(issued.generation(), 4);
+        let rejoin_attempt = JoinAttemptId::new();
+        let consumed = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued.invite_id(), &r, rejoin_attempt),
+                at(600),
+            )
+            .unwrap();
+        assert_eq!(consumed.generation(), 5);
+        // Reuse op-id nhóm journal cũ qua depart/rejoin: intent
+        // tươi mọi trục còn lại, chỉ lifecycle_operation_id cũ.
+        let mut reused = join_intent(0x3B);
+        reused.lifecycle_operation_id = first.lifecycle_operation_id;
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                issued.invite_id(),
+                r.owner,
+                rejoin_attempt,
+                reused,
+                owner_snapshot(&f, f.space, None, 2, 3),
+                700,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(700))
+            .unwrap();
+        assert_eq!(inspected.0, 5);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt: rejoin_attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        assert_eq!(
+            store
+                .inspect_join_effect_journal_for_test(f.space)
+                .unwrap()
+                .len(),
+            4
+        );
+        // Op-id tươi vẫn Joined: abort trên không poison/partial.
+        let rejoin = join_intent(0x3C);
+        let joined = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            issued.invite_id(),
+            r.owner,
+            rejoin_attempt,
+            rejoin,
+            owner_snapshot(&f, f.space, None, 2, 3),
+            700,
+        )
+        .unwrap();
+        assert_eq!(joined.outcome(), CompleteJoinOutcome::Joined);
+        assert_eq!(joined.generation(), 6);
+
+        // Lấp tới trần: đúng 16 nhóm, nhóm cuối vẫn là nhóm của
+        // lần rejoin; exact-retry journal đầy vẫn ack.
+        store.fill_join_effect_journal_to_capacity_for_test(f.space, r.owner, at(250));
+        let full_journal = store.inspect_join_effect_journal_for_test(f.space).unwrap();
+        assert_eq!(full_journal.len(), 64);
+        assert_eq!(full_journal.len() / 4, 16);
+        assert_eq!(
+            full_journal[60].lifecycle_operation_id(),
+            rejoin.lifecycle_operation_id
+        );
+        let retry = try_complete(
+            &endpoint,
+            &f,
+            f.space,
+            issued.invite_id(),
+            r.owner,
+            rejoin_attempt,
+            rejoin,
+            owner_snapshot(&f, f.space, Some(r.owner), 2, 4),
+            800,
+        )
+        .unwrap();
+        assert_eq!(retry.outcome(), CompleteJoinOutcome::AlreadyJoined);
+        assert_eq!(retry.generation(), 6);
+        assert_eq!(
+            store.inspect_join_effect_journal_for_test(f.space),
+            Some(full_journal.clone())
+        );
+
+        // Brick đo được: depart rồi join tươi ở trần 16 nhóm
+        // abort generic nguyên trạng, không partial/poison.
+        store.simulate_member_departure_for_test(f.space, r.device, at(900));
+        let issued = endpoint
+            .issue_invite(
+                &scope_at(&f, 0),
+                bundle_for(f.space, f.owner, invitable(), InviteDeadlineMode::FromJoin),
+                6,
+                at(1000),
+            )
+            .unwrap();
+        assert_eq!(issued.generation(), 7);
+        let brick_attempt = JoinAttemptId::new();
+        let consumed = endpoint
+            .consume_invite(
+                &scope_at(&r, 0),
+                assertion(f.space, issued.invite_id(), &r, brick_attempt),
+                at(1100),
+            )
+            .unwrap();
+        assert_eq!(consumed.generation(), 8);
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                issued.invite_id(),
+                r.owner,
+                brick_attempt,
+                join_intent(0x3D),
+                owner_snapshot(&f, f.space, None, 3, 5),
+                1200,
+            )
+            .unwrap_err(),
+        );
+        let inspected = store
+            .inspect_space_bundle_for_test(f.space, at(1200))
+            .unwrap();
+        assert_eq!(inspected.0, 8);
+        assert_eq!(
+            inspected.8,
+            Some(InviteState::Consumed {
+                by: r.owner,
+                attempt: brick_attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        assert_eq!(
+            store.inspect_join_effect_journal_for_test(f.space),
+            Some(full_journal)
+        );
+    }
+
+    #[test]
     fn complete_join_gates_stale_owner_snapshot_key_and_session() {
         // Cổng endpoint: stale scope, chủ assertion lệch,
         // snapshot actor/device/space/expected_owner lệch, mọi
