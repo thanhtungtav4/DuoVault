@@ -71,20 +71,52 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code `7064580` gồm `7c67a3c`+`7064580` trên nền docs 1.41 `23edecd` (mốc
-  code `7064580` đã push `origin/main` trước commit đồng bộ docs plan 1.42 này;
-  push không suy ra CI xanh; chưa tuyên bố Dot cross-review range mới
-  `23edecd`..`7064580` cùng các range cũ chưa cross-review
-  (`ac97ad0`..`1feccf2`, `a487508`..`a885b3c`, `590507d`..`91c9ec2`,
-  `f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`, `6dfd57c`..`d64bf0a`,
-  `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`, `ad62a0d`..`836cd29`),
-  `a8eabac`..`20eca45`, `eeef797`..`87f0c18`, `886023e`..`6b7c80b`,
-  `dda7117`..`3d6714f`, `14049a7`..`47156b3`, `ca01e98`..`fe9b444`,
-  `4375dea`..`0d1ec8a`, `9d69b54`..mốc docs 1.37 và `6604c30`..`93d5bae`;
-  không ghi CI xanh không bằng chứng; đợt này gồm pin F3 (Low, finding sổ grant từ `aa52192`, phân biệt F3 spec
-  VMK/DEK) fail-closed ở tầng fake/biên hai consumer hiện tại
-  (`7c67a3c`+`7064580`, chi tiết + qualifier đầy đủ tại cụm F3 dưới; qualifier
-  cũ F2/comment stale plan 1.41 giữ nguyên tại các cụm dưới)), spec giữ 1.21, AC
+    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
+  `b4eb721` gồm `b6369ce`+`47ab308`+`ea61c0d`+`ed0acf9`+`b4eb721` trên nền
+  docs `fd3793b` (mốc code `b4eb721` đã push `origin/main` trước commit đồng
+  bộ docs plan 1.43 này; push không suy ra CI xanh; chưa tuyên bố Dot
+  cross-review range mới `fd3793b`..`b4eb721` cùng các range cũ chưa
+  cross-review (`ac97ad0`..`1feccf2`, `a487508`..`a885b3c`,
+  `590507d`..`91c9ec2`, `f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`,
+  `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`,
+  `ad62a0d`..`836cd29`), `a8eabac`..`20eca45`, `eeef797`..`87f0c18`,
+  `886023e`..`6b7c80b`, `dda7117`..`3d6714f`, `14049a7`..`47156b3`,
+  `ca01e98`..`fe9b444`, `4375dea`..`0d1ec8a`, `9d69b54`..mốc docs 1.37 và
+  `6604c30`..`93d5bae`, `23edecd`..`fd3793b`; không ghi CI xanh không bằng
+  chứng; đợt này gồm hai phần: (i) dọn wording grandfather classifier stale
+  comment/doc-only ở đúng 3 file (`backend/app/src/device_registry_bundle.rs`,
+  `backend/db/README.md`,
+  `docs/design-notes/postgres-schema-device-registry.md`;
+  `b6369ce`+`47ab308`): “không có grandfather classifier nào dùng để duyệt;
+  preflight SQL/evaluator thuần ở (b) chưa có executor nối dây nên không phải
+  đường duyệt/heal” — qualifier kề claim: đây không phải bằng chứng mới, không
+  đổi logic/evaluator/adapter; residual grandfather chưa đóng còn mở tới G1 và
+  chỉ đóng khi implement + chứng minh trên PostgreSQL thật/quần thể thật,
+  adapter grandfather-unsupported fail-closed, exact-retry không
+  `AlreadyApplied`/ack, không backfill/heal; qualifier “dùng để duyệt” là bắt
+  buộc vì phân biệt grandfather nội bộ để fail-closed/đếm vẫn tồn tại, không
+  tuyên bố grandfather/classifier không còn tồn tại; (ii) audit journal
+  dispatch fake (`ea61c0d`+`ed0acf9`+`b4eb721`): claim/ack/drain BLOCK, không
+  triển khai; đã làm chỉ doc module kho dev với bảng 7 kind
+  (`AuditMemberJoined`, `NotifyOwner`, `NotifyMember`,
+  `NotifyMemberBeforeNextView`, `CancelInvites`, `InvalidatePendingInvite`,
+  `ClearMemberCacheOnNextConnect`) thuộc 4 trạng thái thực thi (chưa thực thi
+  chờ đích thật; bằng-chứng-only; đã thực thi đồng bộ cùng critical section;
+  đích đã có aggregate tự ack nhưng chưa nối) + 1 test characterization
+  `complete_join_journal_reuse_after_depart_retry_at_capacity_and_group_brick`
+  + seam `cfg(test)`, không đổi hành vi production — qualifier kề claim: hai
+  journal là bằng chứng append-only fake, không phải outbox/audit đã xác thực;
+  cấm API đọc/drain production, watermark/ack field và nới trần 64; bốn điều
+  kiện gỡ BLOCK dispatch (cả bốn, không điều kiện nào tự đủ): (1) outbox thật
+  tách bằng chứng tại điểm ghi (ghi outbox cùng giao dịch phát hiệu ứng,
+  journal giữ append-only, cấm drain journal thay outbox); (2) đích tiêu thụ
+  thật từng kind (`CancelInvites`/`InvalidatePendingInvite` không vào outbox
+  từ journal này; loại trừ `CancelInvites` chỉ áp cho bản ghi journal join
+  fake, không suy ra hiệu ứng domain khác); (3) Smith chốt tập/kênh
+  `NotifyOwner`/`NotifyMember` + semantics/đích `NotifyMemberBeforeNextView`;
+  (4) persistence + worker identity/lease/retry/dead-letter của G1; không
+  tuyên bố đã hoàn tất dispatch/notify/audit; qualifier cũ F2/F3, BLOCK
+  HTTP/persistence và các cụm dưới giữ nguyên)), spec giữ 1.21, AC
   25/24/20/0, gates 5/52 không tick thêm; PG17 thật Dot áp `0000–0024`,
   ledger 24 (PR #19 fixture merge `4c7c2a5`; [bằng
   chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032`
@@ -538,8 +570,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   bằng chứng G1/production/AC; thứ tự khóa bound
   bundles→inner→sessions→grant (kho dev inner→sổ phiên→sổ grant), cấm khóa
   ngược/thả inner giữa prepare/commit — chân sổ grant đã nối thật ở consumer
-  grant phía kho dev trong bound `change_configuration`; F3 mutex poison sổ grant dùng chung (`7c67a3c`+`7064580` trên nền docs 1.41
-  `23edecd`; F3 Low, finding sổ grant từ `aa52192`, phân biệt F3 spec VMK/DEK)
+  grant phía kho dev trong bound `change_configuration`; F3 mutex poison sổ grant dùng chung (F3 Low, finding sổ grant từ `aa52192`, phân biệt F3 spec VMK/DEK)
   đã pin fail-closed ở tầng fake/biên hai consumer hiện tại, không tuyên bố đóng
   toàn hệ thống, không nâng/hạ severity: sổ dùng chung mutex poison thì mọi
   đường grant hai consumer hiện tại (bundle enroll phê duyệt/revoke+ack, kho dev
@@ -1121,9 +1152,9 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   khai báo worker
   không phải bằng chứng độc lập, invalidate dựa snapshot server-asserted,
   CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm
-  expose HTTP, timing/rate-limit worker chưa xử lý, workspace 3.799 test (đo lại tại `7064580` bằng `cargo test --workspace
-  --locked`, cộng `passed` mọi suite gồm 2.892 test thường + 907 doctest; +3 so
-  3.796 của plan 1.41, 0 failed). Composite thật G1 chưa có (PostgreSQL CAS hai
+  expose HTTP, timing/rate-limit worker chưa xử lý, workspace 3.800 test (đo lại tại `b4eb721` bằng `cargo test --workspace
+  --locked`, cộng `passed` mọi suite gồm 2.893 test thường + 907 doctest; +1 test
+  characterization so mốc trước, 0 failed). Composite thật G1 chưa có (PostgreSQL CAS hai
   hàng/audit/outbox/operation ledger/ack
   mất-response chưa có; fake chỉ là atomicity một tiến trình dưới Mutex);
   presenter nguồn + actor `None` composite chưa expose, còn BLOCK chờ quyết định
