@@ -6,14 +6,14 @@
 # - Chỉ publish cổng trên 127.0.0.1; không 0.0.0.0, không 443, không TLS,
 #   không tên miền thật (SITE_ADDRESS=:80). Chỉ dữ liệu giả.
 # - token-broker không publish cổng nào, kể cả localhost. Lưu ý giới hạn:
-#   không publish ≠ không tới được — container cùng mạng internal gọi được
-#   token-broker, và từ host có thể tới qua IP bridge của container tùy cấu
+#   không publish ≠ không tới được — container cùng mạng broker (app, proxy)
+#   gọi được token-broker, và từ host có thể tới qua IP bridge của container tùy cấu
 #   hình Docker. Dev chỉ dữ liệu giả nên chấp nhận; xem evidence.
 # - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail,
-#   không có luồng OTP-mail nào chạy qua đây. Mailpit KHÔNG ở mạng internal
-#   (không khai networks nên vào mạng default riêng của project): nó không
-#   gọi được token-broker/postgres và ngược lại. Khi app gửi mail thật sẽ
-#   tạo mạng riêng chỉ app+mailpit, không đưa mailpit vào internal.
+#   không có luồng OTP-mail nào chạy qua đây. Mailpit KHÔNG ở mạng nào
+#   của bản gốc (không khai networks nên vào mạng default riêng của project):
+#   nó không gọi được token-broker/postgres và ngược lại. Khi app gửi mail
+#   thật sẽ tạo mạng riêng chỉ app+mailpit, không dùng edge/broker/db.
 name: duetvault-dev
 
 x-backend-healthcheck: &backend-healthcheck
@@ -83,9 +83,9 @@ services:
       # Không publish ra interface nào khác ngoài 127.0.0.1.
       - "127.0.0.1:11025:1025"
     # Không khai networks: mailpit ở mạng default riêng của project, tách
-    # khỏi mạng internal của 6 service còn lại (postgres/app/token-broker/
+    # khỏi edge/broker/db của 6 service còn lại (postgres/app/token-broker/
     # proxy/relay/caddy) nên không tới được token-broker/postgres. Khi app
-    # gửi mail thật: tạo mạng riêng chỉ app+mailpit, không dùng internal.
+    # gửi mail thật: tạo mạng riêng chỉ app+mailpit.
     healthcheck:
       test: ["CMD", "/mailpit", "readyz"]
       interval: 5s
