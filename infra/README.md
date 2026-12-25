@@ -72,18 +72,45 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
     (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
-  `b4eb721` gồm `b6369ce`+`47ab308`+`ea61c0d`+`ed0acf9`+`b4eb721` trên nền
-  docs 1.42 `fd3793b` (mốc code `b4eb721` đã push `origin/main` trước commit đồng
-  bộ docs plan 1.43 này; push không suy ra CI xanh; chưa tuyên bố Dot
-  cross-review range mới `fd3793b`..`b4eb721` cùng các range cũ chưa
-  cross-review (`ac97ad0`..`1feccf2`, `a487508`..`a885b3c`,
+  `27f93a5` gồm `83480ed`+`27f93a5` trên nền docs 1.43 `e4cc80e` (mốc code
+  `27f93a5` đã push `origin/main` trước commit đồng bộ docs plan 1.44 này;
+  CI push tại `27f93a5` FAIL: job Docs/Rust/Android đạt, job PostgreSQL 17
+  dừng ở preflight `0025`; chưa tuyên bố Dot cross-review range mới
+  `e4cc80e`..`27f93a5` cùng các range cũ chưa cross-review
+  (`ac97ad0`..`1feccf2`, `a487508`..`a885b3c`,
   `590507d`..`91c9ec2`, `f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`,
   `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`,
   `ad62a0d`..`836cd29`), `a8eabac`..`20eca45`, `eeef797`..`87f0c18`,
   `886023e`..`6b7c80b`, `dda7117`..`3d6714f`, `14049a7`..`47156b3`,
   `ca01e98`..`fe9b444`, `4375dea`..`0d1ec8a`, `9d69b54`..mốc docs 1.37 và
-  `6604c30`..`93d5bae`, `23edecd`..`fd3793b`; không ghi CI xanh không bằng
-  chứng; đợt này gồm hai phần: (i) dọn wording grandfather classifier stale
+  `6604c30`..`93d5bae`, `23edecd`..`fd3793b`, `fd3793b`..`b4eb721`; không
+  ghi CI xanh không bằng chứng; đợt plan 1.44 nối audit domain
+  `MemberJoined` vào lần tham gia ở tầng fake (`83480ed`+`27f93a5`):
+  composite domain `observe_member_joined_with_audit` lập kế hoạch append
+  audit trước, quan sát vòng đời phải `Applied` đúng bốn hiệu ứng rồi mới
+  commit đúng một entry actor ứng viên; `complete_join` fake pre-validate
+  đích audit trước mutation (pha `Open`, trần, đồng hồ,
+  sequence/`generation`/`policy_version` checked, trùng UUID) nên lệch là
+  abort generic nguyên trạng, không poison, không tự purge/nới trần;
+  exact-retry đối chiếu danh tính audit, entry vắng do purge vẫn ack,
+  không heal; kind `AuditMemberJoined` chuyển sang trạng thái đã thực thi
+  đồng bộ cùng critical section, journal vẫn bốn bản ghi mỗi lần
+  `Joined`/trần 64 — qualifier kề claim: chỉ in-memory một tiến trình,
+  không persistence, không API đọc audit production, BLOCK dispatch
+  (claim/ack/drain) và bốn điều kiện gỡ giữ nguyên, notify chưa
+  enqueue/dispatch; residual: sổ thao tác phía space chưa ghi mục
+  `MemberJoined`, nên khi entry audit đã purge, fingerprint cuối bị ghi đè
+  và journal mất thì không chặn được dùng lại UUID thao tác cũ; PostgreSQL
+  17 `0025–0032` không chỉ chưa proven mà đang FAIL: Dot chạy cục bộ tại
+  `c170fc2` (24/12) và CI tại `27f93a5` cùng dừng ở preflight `0025` trên
+  schema `0024` sạch (migration và fixture không đổi giữa hai mốc); đối
+  chiếu của Dot thấy lệch đúng 1/64 constraint,
+  `ck_notification_deliveries_operation_matrix`, do biểu thức checker tĩnh
+  suy ra khác bản PG17 in lại (`IS NOT DISTINCT FROM`, `CASE` đơn, cast
+  của hằng), nên hash pin sai; hệ quả: 29 plant `0025` bị từ chối chưa
+  phải bằng chứng vì preflight từ chối cả schema sạch, và `0026–0032` chưa
+  được chạy tới; đợt plan 1.43 trước đó gồm hai phần: (i)
+  dọn wording grandfather classifier stale
   comment/doc-only ở đúng 3 file (`backend/app/src/device_registry_bundle.rs`,
   `backend/db/README.md`,
   `docs/design-notes/postgres-schema-device-registry.md`;
@@ -120,7 +147,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   25/24/20/0, gates 5/52 không tick thêm; PG17 thật Dot áp `0000–0024`,
   ledger 24 (PR #19 fixture merge `4c7c2a5`; [bằng
   chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032`
-  đã push nhưng CHƯA proven trên PG17 thật, chờ Dot chạy lại + cross-review,
+  đã push nhưng CHƯA proven trên PG17 thật (đang FAIL ở preflight `0025`,
+  chi tiết ở đầu trạng thái), chờ sửa pin + chạy lại + cross-review,
   finding Dot chưa đóng. Finding Dot đã sửa phía code/checker, chưa đóng tới khi
   Dot chạy lại PG17 thật + cross-review: preflight `0025–0027` derivation
   (`99beda7`+`50ab084`, bổ sung conkey first-reference + simple CASE searched
@@ -281,10 +309,13 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   nhóm cuối thì exact-retry abort không ack (không poison, không append bù),
   tách riêng poison: bất biến chéo/invariant sau mutation lệch thì poison slot
   generic; `lifecycle_operation_id` duy nhất giữa các nhóm, chặn reuse
-  nhóm cũ; qualifier kề claim: KHÔNG dispatch, KHÔNG append `SpaceAuditLog`,
+  nhóm cũ; qualifier kề claim: KHÔNG dispatch, KHÔNG append
+  `SpaceAuditLog` (tại mốc đó; từ `83480ed` lần join append đồng bộ một
+  entry `MemberJoined`),
   KHÔNG enqueue notification, `CancelInvites` chỉ là record không gọi
-  `cancel_current` (record này không hủy lời mời nào), audit domain chưa nối,
-  recipient chưa resolve, persistence/outbox chưa có, trần 64 là trần fake,
+  `cancel_current` (record này không hủy lời mời nào), audit domain chưa
+  nối tại mốc đó, recipient
+  chưa resolve, persistence/outbox chưa có, trần 64 là trần fake,
   journal không phải audit đã xác thực; residual complete: mint
   snapshot/candidate-state/key/alias/fingerprint trong crate kỷ luật call-site,
   đối chiếu device chủ `TrustedPrimary` qua probe bundle (chi tiết đoạn invite
@@ -599,8 +630,9 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   production/HTTP/persistence; residual giữ
   nguyên: BLOCK HTTP/router/DTO/auth thật/resolver mint assertion/main
   nguyên (endpoint/limiter/journal chỉ là fake phía app, journal fake đã ghi
-  nhưng không dispatch thật), PG17 `0025–0032` chưa proven chờ Dot chạy lại
-  + cross-review, Docker D9 chưa đóng, Dependabot #8 HOLD/#18 chưa verdict,
+  nhưng không dispatch thật), PG17 `0025–0032` chưa proven, đang FAIL ở
+  preflight `0025` (chi tiết ở đầu trạng thái), chờ sửa pin + chạy lại +
+  cross-review, Docker D9 chưa đóng, Dependabot #8 HOLD/#18 chưa verdict,
   F2 đóng ở tầng biên crate ngoài (qualifier/residual tại cụm F2 dưới), F3 (Low,
   finding sổ grant từ `aa52192`, phân biệt F3 spec VMK/DEK) đã pin fail-closed ở
   tầng fake/biên hai consumer hiện tại (qualifier/residual tại cụm F3 dưới,
@@ -780,7 +812,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `AlreadyCreated`; toàn bộ fake/in-memory một tiến trình/Mutex, mất khi
   restart, BLOCK expose HTTP nguyên (tạo space/lời mời/genesis/login tới auth
   thật + DTO + meter probe tầng HTTP + persistence limiter như các đoạn dưới),
-  PG17 `0025–0032` chưa proven chờ Dot chạy lại + cross-review, Docker PASS chỉ
+  PG17 `0025–0032` chưa proven, đang FAIL ở preflight `0025` (chi tiết ở
+  đầu trạng thái), chờ sửa pin + chạy lại + cross-review, Docker PASS chỉ
       mức báo cáo chưa đóng D9, G0 chưa ký, crypto chưa khóa, family khác là kỷ
   luật mint trong crate; mint/seal visibility app
   (`8275667`+`368709c`+`d812db6`+`7fa4fdf`+`5a394f0`+`20eca45`; enumeration
@@ -1153,9 +1186,10 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   khai báo worker
   không phải bằng chứng độc lập, invalidate dựa snapshot server-asserted,
   CAS/audit/outbox là nghĩa vụ caller, NoChange/AlreadyApplied nội bộ cấm
-  expose HTTP, timing/rate-limit worker chưa xử lý, workspace 3.800 test (đo lại tại `b4eb721` bằng `cargo test --workspace
-  --locked`, cộng `passed` mọi suite gồm 2.893 test thường + 907 doctest; +1 test
-  characterization so mốc trước, 0 failed). Composite thật G1 chưa có (PostgreSQL CAS hai
+  expose HTTP, timing/rate-limit worker chưa xử lý, workspace 3.808 test
+  (đọc từ log job Rust của CI push tại `27f93a5`, `cargo test --workspace
+  --locked`, cộng `passed` mọi suite gồm 2.901 test thường + 907 doctest;
+  +8 test so 3.800 của plan 1.43, 0 failed). Composite thật G1 chưa có (PostgreSQL CAS hai
   hàng/audit/outbox/operation ledger/ack
   mất-response chưa có; fake chỉ là atomicity một tiến trình dưới Mutex);
   presenter nguồn + actor `None` composite chưa expose, còn BLOCK chờ quyết định
