@@ -57,6 +57,9 @@ services:
     environment:
       <<: *service-env
       # Login ít quyền do bootstrap 0000 tạo; không phải superuser duovault.
+      # App không chạy nếu thiếu APP_ENV. Bản gốc mặc định về môi trường chặt
+      # nhất; staging đặt APP_ENV=staging trong .env. Bản dev ghi đè thành dev.
+      APP_ENV: ${APP_ENV:-production}
       DATABASE_URL: postgres://duetvault_app:${DUETVAULT_APP_PASSWORD:?đặt DUETVAULT_APP_PASSWORD trong .env}@postgres:5432/duovault
     depends_on:
       postgres:

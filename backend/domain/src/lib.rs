@@ -1859,6 +1859,7 @@ pub mod invite;
 pub mod item_deletion;
 pub mod lease;
 pub mod lifecycle;
+pub mod login_policy;
 pub mod membership;
 pub mod notification_delivery;
 pub mod operation_ledger;

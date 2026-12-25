@@ -15,10 +15,22 @@ Hướng phụ thuộc: `app`, `token-broker`, `proxy`, `relay` → `runtime`, `
 
 ```bash
 cargo test --workspace
-DATABASE_URL=postgres://duetvault_app:…@127.0.0.1:5432/<db> BIND_ADDR=127.0.0.1:8080 cargo run -p duovault-app
+APP_ENV=dev DATABASE_URL=postgres://duetvault_app:…@127.0.0.1:5432/<db> BIND_ADDR=127.0.0.1:8080 cargo run -p duovault-app
 curl http://127.0.0.1:8080/v1/health   # process còn sống, không hỏi CSDL
 curl http://127.0.0.1:8080/v1/ready    # CSDL trả lời và đúng mức migration; không thì 503
 ```
+
+## Môi trường và đăng nhập của `app`
+
+App đọc các biến này một lần lúc khởi động; sai thì thoát, thông báo chỉ nêu tên biến.
+
+| Biến | Giá trị |
+|---|---|
+| `APP_ENV` | Bắt buộc: `dev`, `staging` hoặc `production`. Compose gốc mặc định `production`, bản dev ghi `dev`. |
+| `LOGIN_ENABLED` | `true` hoặc `false`; không đặt là `false`. `staging` và `production` từ chối `true` (ADR-0014). |
+| `DEV_DIGEST_KEY_EMAIL_LOOKUP`, `DEV_DIGEST_KEY_OTP_CODE`, `DEV_DIGEST_KEY_SESSION_TOKEN`, `DEV_DIGEST_KEY_LOGIN_REQUEST`, `DEV_DIGEST_KEY_RATE_LIMIT` | Chỉ đọc, và bắt buộc đủ năm, khi đăng nhập bật. Dạng `<phiên bản>:<64 ký tự hex>`, ví dụ phần sau sinh bằng `openssl rand -hex 32`. Không được trùng nhau. |
+
+Hiện **chưa có route đăng nhập nào**: bật cờ chỉ làm app kiểm khóa lúc khởi động.
 
 ## CSDL của `app`
 
