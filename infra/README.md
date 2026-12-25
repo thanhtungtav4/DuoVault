@@ -6,6 +6,7 @@
 | `compose/` | Docker Compose cho một VPS: PostgreSQL, app, token-broker, proxy, relay, Caddy. |
 | `compose/docker-compose.dev.yml` | Override DEV cục bộ (D9): project `duetvault-dev`, chỉ publish `127.0.0.1`, thêm Mailpit (hộp thư giả). |
 | `compose/postgres/db-roles.sh` | Chạy trong container postgres: tạo role từ bootstrap 0000, đặt mật khẩu login của app. |
+| `scripts/db-migrate.sh` | Xem hoặc áp migration cho stack đang chạy (lệnh một lần, mục "Áp migration"). |
 | `scripts/dev.sh` | Lệnh dev cục bộ: `up` / `smoke` / `db-roles` / `down` / `clean --yes`. |
 | `terraform/` | Hạ tầng OCI (chưa có). |
 
@@ -1334,7 +1335,8 @@ image sẽ build sẵn trong CI cho `linux/arm64` thay vì build tại chỗ.
 |---|---|---|
 | `duovault` (`POSTGRES_USER`, superuser) | Chỉ quản trị trong container postgres | `POSTGRES_PASSWORD` |
 | `duetvault_app` | `DATABASE_URL` của app | `DUETVAULT_APP_PASSWORD` |
-| `duetvault_migrator`, `duetvault_worker` | Chưa service nào dùng | Không đặt, nên không đăng nhập được qua mạng |
+| `duetvault_migrator` | Chỉ `scripts/db-migrate.sh`, qua socket trong container postgres | Không đặt, nên không đăng nhập được qua mạng |
+| `duetvault_worker` | Chưa service nào dùng | Không đặt, như trên |
 | `duetvault_owner` | Sở hữu schema, `NOLOGIN` | Không có |
 
 Sinh từng mật khẩu bằng `openssl rand -hex 32`. Thiếu hoặc để trống một trong
@@ -1369,15 +1371,9 @@ admin bằng `\password duovault` trong `psql` rồi cập nhật `.env`.
 đúng ba lệnh trên. Lần khởi tạo volume mới bị dừng vì mật khẩu không đạt cũng
 sửa theo cách này.
 
-**Migration:** Compose không áp migration, và app không được tự áp:
-`duetvault_app` không có quyền tạo schema. Repo chưa có executor (việc G1, xem
-[design note](../docs/design-notes/postgres-migration-runner.md)), nên stack
-chạy với database chưa có schema `app`. Không chạy tay các file bằng `psql`:
-0019 cố ý từ chối. Xem danh sách sẽ áp, không kết nối database:
-
-```bash
-python3 backend/db/migration_runner.py plan
-```
+**Migration:** `up` không áp migration và app không được tự áp:
+`duetvault_app` không có quyền tạo schema. Volume mới vì vậy chưa có schema
+`app` cho tới khi chạy lệnh ở mục "Áp migration".
 
 **Mạng:** hai service chỉ gọi được nhau khi chung ít nhất một mạng.
 
@@ -1393,3 +1389,37 @@ tạo lại, xóa nó bằng `docker network rm duovault_internal` (bản dev:
 
 `infra/scripts/test_infra_guards.py` render cả hai bản bằng `docker compose
 config` và báo lỗi nếu app quay lại superuser hoặc phân mạng bị nới.
+
+## Áp migration
+
+Lệnh một lần, chạy tay trên máy chứa stack (cần Docker và `python3`), sau khi
+postgres `healthy`:
+
+```bash
+infra/scripts/db-migrate.sh duetvault-dev         # chỉ xem: đã áp gì, còn gì
+infra/scripts/db-migrate.sh duetvault-dev apply   # áp mọi file đang chờ
+```
+
+Stack của bản compose gốc thì thay `duetvault-dev` bằng `duovault`; sao lưu
+database trước khi `apply`. Chạy lại khi không còn gì để áp là vô hại. Không
+có tùy chọn ép, bỏ qua, baseline, sửa sổ hay lùi. Đừng chạy tay từng file bằng
+`psql`: 0019 cố ý từ chối.
+
+Script chạy `backend/db/migration_executor.py`: `psql` trong container
+postgres, qua socket, đăng nhập `duetvault_migrator`. Không cần mật khẩu nào vì
+login này không có mật khẩu và image chỉ `trust` socket; ai chạy được lệnh này
+thì đã có quyền Docker, tức đã có quyền cao hơn. Không container nào khác nhận
+thêm quyền.
+
+| Mã thoát | Nghĩa | Việc cần làm |
+|---|---|---|
+| 0 | Xong, hoặc chỉ xem | |
+| 2, 4, 5 | Sai cú pháp lệnh / không đọc được thư mục / file migration sai dạng | Sửa rồi chạy lại |
+| 3 | Sổ migration hoặc catalog lệch với file | Dừng, tìm nguyên nhân; không sửa sổ bằng tay |
+| 6 | PostgreSQL hoặc một kiểm tra từ chối; file lỗi đã rollback, file trước đó giữ nguyên | Đọc thông báo và log postgres |
+| 7 | Mất kết nối; thông báo cho biết sổ đang ở đâu, hoặc `UNKNOWN` nếu không đọc lại được | Xem lại bằng lệnh không có `apply` trước |
+
+`advisory lock is held` nghĩa là một lượt khác đang chạy. Lỗi có thể chứa dữ
+liệu trong hàng thì chỉ in mã SQLSTATE; chi tiết nằm ở log postgres.
+Mã 6 kèm `is committed, but its warnings differ` là ngoại lệ: file đó đã commit,
+chỉ các file sau bị dừng để người xem cảnh báo.
