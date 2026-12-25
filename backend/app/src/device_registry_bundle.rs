@@ -369,10 +369,14 @@
 //!   ngoài hai hiệu ứng trên. Không
 //!   getter/lookup phiên công khai, `Debug` che toàn bộ, quét
 //!   tuyến tính (không `Hash` cho `AuthSessionId`).
-//! - Probe thiết bị presenter cho lời mời (hai method
-//!   `pub(crate)`, caller duy nhất [`crate::invite_endpoint`]):
-//!   `probe_owner_primary_device` cho `complete_join` đòi
-//!   `TrustedPrimary` hiện tại; `probe_active_presenter_device`
+//! - Probe thiết bị presenter (hai method `pub(crate)`):
+//!   `probe_owner_primary_device` đòi `TrustedPrimary` hiện
+//!   tại cho `complete_join` phía [`crate::invite_endpoint`]
+//!   **và** `change_configuration` phía
+//!   [`crate::space_configuration_endpoint`] (hai consumer,
+//!   cùng khuôn guard giữ qua đúng một lần gọi kho dev bound,
+//!   thứ tự khóa `bundles` → dev `inner` → sổ phiên → sổ
+//!   grant ở consumer đổi cấu hình); `probe_active_presenter_device`
 //!   cho năm thao tác còn lại
 //!   (`generation`/`issue_invite`/`consume_invite`/
 //!   `cancel_invite`/`reject_join`) đòi trust ∈
@@ -1496,9 +1500,10 @@ impl GenesisBundleProbe<'_> {
     }
 }
 
-/// Guard probe thiết bị presenter phía lời mời (dùng chung
-/// probe primary của `complete_join` và probe `Active` của
-/// năm thao tác còn lại): guard khóa `bundles` còn giữ suốt
+/// Guard probe thiết bị presenter (dùng chung probe primary
+/// của `complete_join`/`change_configuration` và probe
+/// `Active` của năm thao tác lời mời còn lại): guard khóa
+/// `bundles` còn giữ suốt
 /// lúc endpoint gọi kho dev, để trạng thái trust/`Revoked`
 /// đã đối chiếu không đổi chen ngang giữa probe và lần gọi
 /// bound. Không getter/nội dung bundle: tồn tại của probe là
@@ -1844,15 +1849,20 @@ impl DeviceRegistryBundleStore {
     }
 
     /// Probe thiết bị trình diện là thiết bị chính `Active`
-    /// hiện tại của `account_id`, chỉ cho `complete_join` phía
-    /// lời mời ([`crate::invite_endpoint`]) gọi sau cổng tươi +
-    /// claim khớp, trước đúng một lần gọi kho dev composite
-    /// trong lúc giữ guard probe trả về. Derivation đầy đủ +
-    /// đòi `TrustedPrimary` qua helper dùng chung
-    /// `probe_presenter_device` (hợp đồng đầy đủ ở đó);
-    /// secondary/`Revoked` kể cả head còn trỏ máy đã thu hồi/
-    /// unknown đều chối. Cấm nới probe này xuống máy `Active`
-    /// bất kỳ: hoàn tất tham gia đòi primary hiện tại.
+    /// hiện tại của `account_id`, cho hai consumer phía app:
+    /// `complete_join` phía lời mời
+    /// ([`crate::invite_endpoint`]) và `change_configuration`
+    /// phía đổi cấu hình
+    /// ([`crate::space_configuration_endpoint`]), cả hai gọi
+    /// sau cổng tươi + khớp scope/claim (consumer đổi cấu
+    /// hình còn sau admission rate-limit của nó), trước đúng
+    /// một lần gọi kho dev bound trong lúc giữ guard probe trả
+    /// về. Derivation đầy đủ + đòi `TrustedPrimary` qua helper
+    /// dùng chung `probe_presenter_device` (hợp đồng đầy đủ ở
+    /// đó); secondary/`Revoked` kể cả head còn trỏ máy đã thu
+    /// hồi/unknown đều chối. Cấm nới probe này xuống máy
+    /// `Active` bất kỳ: hoàn tất tham gia và đổi cấu hình đều
+    /// đòi primary hiện tại.
     ///
     /// # Errors
     /// `NotFound` khi bundle vắng, `ScopeDeviceMismatch` khi
@@ -1860,7 +1870,9 @@ impl DeviceRegistryBundleStore {
     /// derivation (`InvalidBundle`/`SnapshotMismatch`/
     /// `UnsupportedLastOperationAxes`/`Domain(..)`) khi bundle
     /// corrupt/grandfather, `Poisoned`. Endpoint lời mời gộp
-    /// mọi lỗi thành `invite.invalid`, cấm pass-through.
+    /// mọi lỗi thành `invite.invalid`, endpoint đổi cấu hình
+    /// gộp thành `space.configuration_not_available`, cấm
+    /// pass-through.
     pub(crate) fn probe_owner_primary_device(
         &self,
         account_id: AccountId,
@@ -1908,7 +1920,9 @@ impl DeviceRegistryBundleStore {
         self.probe_presenter_device(account_id, device_id, now, false)
     }
 
-    /// Helper probe dùng chung hai probe lời mời trên, private:
+    /// Helper probe dùng chung hai probe presenter trên (probe
+    /// primary còn consumer đổi cấu hình, doc
+    /// [`Self::probe_owner_primary_device`]), private:
     /// trong một critical section `bundles`: bundle vắng là
     /// lỗi; binding kỳ vọng suy từ chính đầu sổ đã lưu (tài
     /// khoản trình lên, `generation` qua

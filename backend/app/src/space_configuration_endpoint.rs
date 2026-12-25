@@ -96,15 +96,32 @@
 //!   mọi trục (ack-candidate) + verify token thuộc sổ của
 //!   kho + domain nhận diện exact-retry — cấm commit hai
 //!   lần, replay lệch trục không ack và không áp dụng tươi.
+//! - Ô lời mời phân loại tại `now` trong bound **trước**
+//!   grant `prepare`/domain: `Consumed { Pending }` (ứng
+//!   viên đã tiêu hao, đang chờ chủ xác nhận) chặn mọi lần
+//!   gọi này — abort generic `space.configuration_not_available`
+//!   nguyên trạng (grant không cháy, cấu hình/audit/hai sổ/
+//!   journal/lời mời không đổi; quota admission đã đốt như
+//!   mọi abort tiền-kiểm), chủ phải `reject_join` riêng
+//!   trước khi đổi cấu hình; lần thử đang chờ không sống qua
+//!   điều khoản cấu hình mới. Chặn cả `NoChange`/exact-retry
+//!   ack fail-closed (ack-loss dưới).
 //! - Hiệu ứng: thông báo thành viên/xóa cache chỉ ghi
 //!   journal cấu hình fake riêng trong bundle kho (trần
 //!   fail-closed tiền-kiểm, dedup `operation_id`,
 //!   exact-retry/`NoChange` không ghi thêm, không trả ra
-//!   caller); hủy lời mời đang chờ thực thi thật
+//!   caller); hủy lời mời chỉ thực thi thật
 //!   `invite_slot.cancel_current(owner, now)` cùng critical
-//!   section khi ô có lời mời hiện tại (tiền-kiểm trạng thái
-//!   ô trước composite nên cancel không fail sau commit; ô
-//!   trống là không hủy gì). Audit + cả hai sổ khử trùng lặp
+//!   section khi tiền-kiểm ô là `Active` (chưa thành viên,
+//!   hiệu ứng domain `InvalidatePendingInvite`) và kết cục
+//!   đuôi phải exact `Cancelled` — khác là bất nhất nội bộ
+//!   poison fail-closed, tiền-kiểm bảo đảm không xảy ra sau
+//!   domain commit. Ô vắng/trạng thái cuối
+//!   (`Cancelled`/`Superseded`/`Expired`/`Consumed` kết cục
+//!   cuối): effect đã xử lý no-op, vẫn ghi bản ghi journal
+//!   `InvalidatePendingInvite` theo hình đóng domain
+//!   "(nếu có)" nhưng không gọi cancel và bản ghi **không**
+//!   chứng minh đã hủy lời mời nào. Audit + cả hai sổ khử trùng lặp
 //!   ghi trong domain composite, advance `policy_version`
 //!   vòng đời thực thi trong domain.
 //! - Outcome đúng ba phân loại
@@ -143,16 +160,24 @@
 //!   thao tác đã qua cổng §4.4 (binding grant mờ cũng vậy:
 //!   server tính độc lập, fake không chứng minh được tính độc
 //!   lập của binding kỳ vọng trong assertion).
-//! - Ack-loss: probe máy chính + kiểm phiên + hạn chế xét
-//!   trước phân loại exact-retry nên máy bị revoke/bundle
-//!   hỏng/phiên chết/tài khoản bị khóa sau khi thao tác đã
-//!   ghi là generic mất ack, cấm nới probe/hạn chế cho
-//!   exact-retry (ack không bằng chứng presenter hiện tại là
-//!   đường lách). Ack exact-retry còn đòi grant trình kèm
-//!   còn trong cửa sổ bằng chứng của nó: grant hết cửa sổ là
-//!   generic và mất ack của operation đó (không suy ack từ
-//!   sổ ngoài cửa sổ grant). Sửa trạng thái rồi thử lại
-//!   exact cùng trục intent với grant còn cửa sổ nhận ack,
+//! - Ack-loss: probe máy chính + kiểm phiên + hạn chế +
+//!   phân loại ô lời mời xét trước phân loại exact-retry nên
+//!   máy bị revoke/bundle hỏng/phiên chết/tài khoản bị khóa/
+//!   ô lời mời thành `Consumed { Pending }` sau khi thao tác
+//!   đã ghi là generic mất ack, cấm nới probe/hạn chế/chặn
+//!   pending cho exact-retry (ack không bằng chứng presenter
+//!   hiện tại là đường lách). Ack exact-retry còn đòi grant
+//!   trình kèm còn trong cửa sổ bằng chứng của nó **và cùng
+//!   phương thức xác thực lại (reauth method) với bản ghi
+//!   grant `Applied` đã tiêu thụ** — ack-candidate của sổ
+//!   grant so exact `method` của grant tươi với bản ghi cũ,
+//!   đổi phương thức (vd mật khẩu két → sinh trắc) là generic
+//!   mất ack dù mọi trục intent khác khớp: grant hết cửa sổ
+//!   hay lệch reauth method đều generic và mất ack của
+//!   operation đó (không suy ack từ sổ ngoài cửa sổ grant/
+//!   khác phương thức). Sửa trạng thái (gồm `reject_join`
+//!   lần thử pending) rồi thử lại exact cùng trục intent,
+//!   cùng reauth method, với grant còn cửa sổ nhận ack,
 //!   không ghi thêm.
 //! - Contention guard bundles: probe derivation đầy đủ +
 //!   giữ guard qua bound serialize thao tác lời mời/đổi cấu
@@ -486,7 +511,10 @@ impl<'a> SpaceConfigurationEndpoint<'a> {
     /// phía bundle (chối generic, kho dev không chạm, quota
     /// đã đốt) → đúng một lần gọi kho bound trong lúc giữ
     /// guard probe (kho kiểm phiên presenter, claim chủ,
-    /// tiền-kiểm fence/journal/ô lời mời, snapshot/evidence/
+    /// phân loại ô lời mời tại `now` — `Consumed { Pending }`
+    /// abort generic nguyên trạng trước grant, chủ
+    /// `reject_join` riêng trước — tiền-kiểm fence/journal,
+    /// snapshot/evidence/
     /// fingerprint suy-mint trong khóa, grant prepare/commit
     /// cùng critical section, composite domain năm aggregate,
     /// journal hiệu ứng + hủy lời mời thật). Assertion/grant
@@ -568,6 +596,14 @@ mod tests {
     use crate::in_memory_dev_store::{
         DevStoreLimits, SpaceConfigurationEffectKind, fake_space_config_for_test,
     };
+    use crate::invite_endpoint::{
+        InviteEndpoint, ServerResolvedInviteConsumeAssertion,
+        ServerResolvedInviteRejectJoinAssertion,
+    };
+    use crate::invite_generation_rate_limiter::{
+        InviteGenerationRateLimiter, InviteGenerationRateLimiterLimits,
+    };
+    use crate::invite_issue_rate_limiter::{InviteIssueRateLimiter, InviteIssueRateLimiterLimits};
     use crate::session_registry::SessionLedger;
     use crate::space_configuration_change_rate_limiter::SpaceConfigurationChangeRateLimiterLimits;
     use duovault_domain::account_audit_log::AccountAuditLogPolicy;
@@ -582,9 +618,12 @@ mod tests {
     use duovault_domain::email_change::EmailIdentityAvailability;
     use duovault_domain::ids::{
         AccountCreationOperationId, AccountLockId, AccountLockOperationId, DeviceId,
-        DeviceOperationId, EmailIdentityId, InviteId, SensitiveOperationId, VaultBackupOperationId,
+        DeviceOperationId, EmailIdentityId, InviteId, JoinAttemptId, SensitiveOperationId,
+        VaultBackupOperationId,
     };
-    use duovault_domain::invite::InviteState;
+    use duovault_domain::invite::{
+        ConsumeOutcome, InviteState, JoinEligibility, JoinOutcome, SpaceJoinContext,
+    };
     use duovault_domain::lease::{AccessMode, AccountState, DeviceState};
     use duovault_domain::lifecycle::DeleteMode;
     use duovault_domain::operation_ledger::{
@@ -1170,7 +1209,10 @@ mod tests {
     }
 
     #[test]
-    fn applied_fresh_no_member_no_invite_succeeds() {
+    fn applied_fresh_no_member_no_invite_journal_noop_record() {
+        // Ô vắng: effect Invalidate đã xử lý no-op vẫn ghi bản
+        // ghi journal theo hình đóng "(nếu có)"; bản ghi không
+        // chứng minh đã hủy lời mời nào (doc module).
         let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
         let outcome = try_change(
             &store,
@@ -1192,6 +1234,188 @@ mod tests {
             SpaceConfigurationEffectKind::InvalidatePendingInvite
         );
         assert_eq!(after.8, None);
+    }
+
+    #[test]
+    fn consumed_pending_invite_blocks_change_unchanged_grant_reusable_after_reject() {
+        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let invite_id = InviteId::new();
+        store.seed_active_invite_for_test(f.space, invite_id, at(10));
+        // Ứng viên tiêu hao thật qua InviteEndpoint thành
+        // Consumed { Pending }.
+        let candidate = fx();
+        genesis_bundle(&bundle_store, candidate);
+        ensure_presenter(&store, candidate, 10, 1_000_000);
+        let issue_limiter =
+            InviteIssueRateLimiter::new(InviteIssueRateLimiterLimits::new(4096).unwrap());
+        let generation_limiter =
+            InviteGenerationRateLimiter::new(InviteGenerationRateLimiterLimits::new(4096).unwrap());
+        let invite_endpoint = InviteEndpoint::new(
+            &store,
+            &bundle_store,
+            &issue_limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let attempt = JoinAttemptId::new();
+        let consumed = invite_endpoint
+            .consume_invite(
+                &scope(candidate, 90),
+                ServerResolvedInviteConsumeAssertion::from_server_resolved_invite_consume(
+                    f.space,
+                    invite_id,
+                    candidate.owner,
+                    attempt,
+                    JoinEligibility::Eligible,
+                    SpaceJoinContext {
+                        status: SpaceStatus::DraftOrInvited,
+                        participant_count: 1,
+                    },
+                ),
+                at(100),
+            )
+            .unwrap();
+        assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+        let pending = InviteState::Consumed {
+            by: candidate.owner,
+            attempt,
+            outcome: JoinOutcome::Pending,
+        };
+        let before = inspect(&store, f, 1000).unwrap();
+        assert_eq!(before.8, Some(pending));
+        let account_ledger_before = store.inspect_account_ledger_for_test(f.owner).unwrap();
+        assert_eq!(grant_len(&store), 0);
+        // Đổi cấu hình thật khi Pending: generic nguyên trạng,
+        // grant không cháy, quota admission đã đốt.
+        let uuid = Uuid::new_v4();
+        let proposed = config_with(false, true);
+        let blocked = try_change(
+            &store,
+            &bundle_store,
+            &limiter,
+            f,
+            uuid,
+            proposed,
+            &lock,
+            &email_change,
+            1000,
+        )
+        .unwrap_err();
+        assert_eq!(blocked.public_code(), "space.configuration_not_available");
+        assert_eq!(
+            inspect(&store, f, 1000).unwrap(),
+            before,
+            "config/audit/space ledger/journal/invite unchanged"
+        );
+        assert_eq!(
+            store.inspect_account_ledger_for_test(f.owner).unwrap(),
+            account_ledger_before,
+            "account ledger unchanged"
+        );
+        assert_eq!(grant_len(&store), 0, "grant not burned");
+        assert_eq!(limiter.stamp_count_for_test(f.owner), 1, "quota burned");
+        // Chặn cả NoChange fail-closed (doc module).
+        assert!(
+            try_change(
+                &store,
+                &bundle_store,
+                &limiter,
+                f,
+                Uuid::new_v4(),
+                fake_space_config_for_test(),
+                &lock,
+                &email_change,
+                1500,
+            )
+            .is_err()
+        );
+        assert_eq!(inspect(&store, f, 1500).unwrap(), before);
+        assert_eq!(grant_len(&store), 0);
+        assert_eq!(limiter.stamp_count_for_test(f.owner), 2);
+        // Chủ reject_join riêng qua InviteEndpoint, rồi cùng
+        // operation/grant trục đổi thành công (grant dùng lại
+        // được vì chưa cháy).
+        let rejected = invite_endpoint
+            .reject_join(
+                &scope(f, 1990),
+                ServerResolvedInviteRejectJoinAssertion::from_server_resolved_invite_reject_join(
+                    f.space,
+                    invite_id,
+                    f.owner,
+                    candidate.owner,
+                    attempt,
+                ),
+                at(2000),
+            )
+            .unwrap();
+        assert_eq!(
+            rejected.outcome(),
+            crate::in_memory_dev_store::RejectJoinOutcome::Recorded
+        );
+        let outcome = try_change(
+            &store,
+            &bundle_store,
+            &limiter,
+            f,
+            uuid,
+            proposed,
+            &lock,
+            &email_change,
+            3000,
+        )
+        .unwrap();
+        assert_eq!(outcome, SpaceConfigurationChangeOutcome::Applied);
+        let after = inspect(&store, f, 3000).unwrap();
+        assert_eq!(after.1, proposed);
+        // Trạng thái cuối Consumed { Rejected }: bản ghi
+        // Invalidate là effect no-op đã xử lý, lời mời giữ
+        // nguyên kết cục cuối, không hủy gì thêm.
+        assert_eq!(after.7.len(), 1);
+        assert_eq!(
+            after.7[0].kind(),
+            SpaceConfigurationEffectKind::InvalidatePendingInvite
+        );
+        assert_eq!(
+            after.8,
+            Some(InviteState::Consumed {
+                by: candidate.owner,
+                attempt,
+                outcome: JoinOutcome::Rejected,
+            })
+        );
+        assert_eq!(grant_len(&store), 1);
+        assert_eq!(limiter.stamp_count_for_test(f.owner), 3);
+    }
+
+    #[test]
+    fn applied_fresh_expired_invite_journal_noop_record_invite_unchanged() {
+        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        store.seed_active_invite_for_test(f.space, InviteId::new(), at(10));
+        // Quá 72 giờ: trạng thái cuối Expired tại now.
+        let now_offset = 10 + 72 * 60 * 60;
+        let before = inspect(&store, f, now_offset).unwrap();
+        assert_eq!(before.8, Some(InviteState::Expired));
+        let outcome = try_change(
+            &store,
+            &bundle_store,
+            &limiter,
+            f,
+            Uuid::new_v4(),
+            config_with(false, true),
+            &lock,
+            &email_change,
+            now_offset,
+        )
+        .unwrap();
+        assert_eq!(outcome, SpaceConfigurationChangeOutcome::Applied);
+        let after = inspect(&store, f, now_offset).unwrap();
+        assert_eq!(after.7.len(), 1);
+        assert_eq!(
+            after.7[0].kind(),
+            SpaceConfigurationEffectKind::InvalidatePendingInvite,
+            "terminal no-op processed record, not a real cancel"
+        );
+        assert_eq!(after.8, Some(InviteState::Expired), "invite unchanged");
     }
 
     #[test]

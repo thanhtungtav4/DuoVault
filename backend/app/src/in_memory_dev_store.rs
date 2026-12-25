@@ -1301,8 +1301,13 @@ pub(crate) enum SpaceConfigurationEffectKind {
     NotifyMemberBeforeNextView,
     /// Hiệu ứng xóa cache thành viên ở lần kết nối kế tiếp.
     ClearMemberCacheOnNextConnect,
-    /// Hiệu ứng hủy ô lời mời đang chờ (thực thi thật trên
-    /// `invite_slot` cùng critical section, doc hàm bound).
+    /// Hiệu ứng hủy ô lời mời đang chờ đã xử lý cùng critical
+    /// section (doc hàm bound): bản ghi này tự thân **không**
+    /// chứng minh đã hủy một lời mời cụ thể — hủy thật chỉ khi
+    /// tiền-kiểm ô là `Active` và đuôi `cancel_current` trả
+    /// exact `Cancelled`; ô vắng/trạng thái cuối là effect đã
+    /// xử lý no-op (không còn pending để hủy) vẫn ghi bản ghi
+    /// theo hình đóng hiệu ứng domain "(nếu có)".
     InvalidatePendingInvite,
 }
 
@@ -3586,7 +3591,17 @@ impl InMemoryDevStore {
     /// take bundle + bất biến chéo (lệch poison slot kèm
     /// tombstone) → claim scope đúng chủ slot (lệch restore
     /// generic, không poison/fence, grant chưa prepare nên
-    /// không cháy) → sổ tài khoản chủ tồn tại, take + dựng lại
+    /// không cháy) → phân loại trạng thái ô lời mời tại `now`
+    /// (`state_at(now)`, trước grant `prepare`/domain):
+    /// `Consumed { outcome: Pending }` là abort restore bundle
+    /// nguyên trạng generic (grant chưa prepare nên không
+    /// cháy, cấu hình/audit/hai sổ/journal/lời mời không đổi;
+    /// quota admission endpoint đã đốt như mọi abort tiền-
+    /// kiểm; chủ phải `reject_join` riêng trước khi đổi cấu
+    /// hình — lần thử đang chờ không được sống qua điều khoản
+    /// cấu hình mới, và chặn cả `NoChange`/exact-retry ack
+    /// fail-closed như probe/hạn chế, doc endpoint) → sổ tài
+    /// khoản chủ tồn tại, take + dựng lại
     /// (vắng restore bundle generic cấm heal; bản ghi hỏng
     /// poison sổ tài khoản, bundle restore nguyên trạng) →
     /// tiền-kiểm đuôi infallible của đường tươi dự đoán (thao
@@ -3596,10 +3611,17 @@ impl InMemoryDevStore {
     /// (thành viên: `Notify` + `Clear` khi tắt cache; chưa
     /// thành viên: `Invalidate`; `NoChange`: không hiệu ứng)
     /// trong trần nội bộ riêng + `operation_id` chưa thuộc
-    /// nhóm journal cũ nào (dedup), trạng thái ô lời mời tiền-
-    /// kiểm (có lời mời hiện tại đúng chủ theo bất biến thì
-    /// `cancel_current` sau composite không thể fail; ô trống
-    /// là không hủy gì theo ngữ nghĩa hiệu ứng "(nếu có)") —
+    /// nhóm journal cũ nào (dedup); phân loại ô lời mời ở trên
+    /// bảo đảm đuôi hủy: chỉ `Active` mới hủy thật và
+    /// `cancel_current(owner, now)` sau composite phải trả
+    /// exact `Cancelled` (khác là bất nhất nội bộ, poison
+    /// fail-closed ở đuôi — tiền-kiểm phải bảo đảm không xảy
+    /// ra sau domain commit), ô vắng/trạng thái cuối
+    /// (`Cancelled`/`Superseded`/`Expired`/`Consumed` kết cục
+    /// cuối) là effect `InvalidatePendingInvite` đã xử lý
+    /// no-op: vẫn ghi bản ghi journal theo hình đóng domain
+    /// "(nếu có)" nhưng không gọi cancel và bản ghi không
+    /// chứng minh đã hủy lời mời nào —
     /// lệch tiền-kiểm là abort restore nguyên trạng, không
     /// poison, grant chưa prepare nên không cháy; exact-retry
     /// dự đoán (thao tác cuối đúng `operation_id`) miễn tiền-
@@ -3644,9 +3666,13 @@ impl InMemoryDevStore {
     /// nguyên nhân chối hết, vd mở khóa); `Applied` tươi ghi
     /// journal hiệu ứng cấu hình đúng thứ tự hiệu ứng domain
     /// (thông báo/xóa cache chỉ journal fake, không dispatch/
-    /// xóa cache thật; `InvalidatePendingInvite` hủy thật
+    /// xóa cache thật; `InvalidatePendingInvite` chỉ hủy thật
     /// `invite_slot.cancel_current(owner, now)` cùng critical
-    /// section khi ô có lời mời hiện tại), kiểm bất biến cuối,
+    /// section khi tiền-kiểm ô là `Active` và kết cục phải
+    /// exact `Cancelled`, ô vắng/trạng thái cuối ghi bản ghi
+    /// journal no-op đã xử lý không gọi cancel,
+    /// `Consumed { Pending }` tới được đuôi là bất nhất nội bộ
+    /// poison vì đã abort tiền-kiểm), kiểm bất biến cuối,
     /// restore bundle + sổ tài khoản (`applied`), rồi
     /// `commit_applied` grant là bước fallible cuối trước tăng
     /// fence +1 — commit/restore/bất biến lệch sau mutation là
@@ -3697,6 +3723,28 @@ impl InMemoryDevStore {
         // Claim chủ slot: lệch restore generic, không
         // poison/fence, sổ tài khoản/grant chưa bị chạm.
         if scope.account_id() != owner_id {
+            restore_taken_space_bundle(&mut inner, space_id, bundle);
+            return Err(StoreError::CasConflict);
+        }
+        // Phân loại ô lời mời tại `now` TRƯỚC grant prepare/
+        // domain (và trước take sổ tài khoản): lần thử đang chờ
+        // `Consumed { Pending }` chặn mọi lần gọi này — abort
+        // restore bundle nguyên trạng, grant chưa prepare nên
+        // không cháy, không ghi cấu hình/audit/hai sổ/journal,
+        // lời mời giữ `Pending`; chủ phải `reject_join` riêng
+        // trước. Chỉ `Active` ở đuôi mới hủy thật exact
+        // `Cancelled`; vắng/trạng thái cuối là no-op đã xử lý.
+        let invite_state_at_now = bundle
+            .invite_slot
+            .current()
+            .map(|invite| invite.state_at(now));
+        if matches!(
+            invite_state_at_now,
+            Some(InviteState::Consumed {
+                outcome: JoinOutcome::Pending,
+                ..
+            })
+        ) {
             restore_taken_space_bundle(&mut inner, space_id, bundle);
             return Err(StoreError::CasConflict);
         }
@@ -3754,12 +3802,6 @@ impl InMemoryDevStore {
             };
             next_fences = Some(next);
         }
-        // Tiền-kiểm ô lời mời: có lời mời hiện tại (đúng chủ
-        // theo bất biến take) thì cancel sau composite không
-        // thể fail; ô trống ghi nhận để đuôi không gọi cancel
-        // fail `NoCurrentInvite` sau commit.
-        let invite_present = bundle.invite_slot.current().is_some();
-
         // Snapshot suy trong bound từ bundle + scope +
         // restriction endpoint suy từ aggregate khóa/email;
         // caller không trình trục nào trong các trục này.
@@ -3952,18 +3994,52 @@ impl InMemoryDevStore {
                             }
                         }
                         SpaceConfigEffect::InvalidatePendingInvite => {
-                            bundle.space_configuration_effect_journal.push(
-                                SpaceConfigurationEffectRecord {
-                                    operation_id,
-                                    kind: SpaceConfigurationEffectKind::InvalidatePendingInvite,
-                                    target_account: None,
-                                    occurred_at: now,
-                                },
-                            );
-                            if invite_present
-                                && bundle.invite_slot.cancel_current(owner_id, now).is_err()
-                            {
-                                tail_ok = false;
+                            // Hủy thật chỉ khi tiền-kiểm `Active`
+                            // và đuôi phải exact `Cancelled`:
+                            // `Ok(Already*)`/lỗi đều là bất nhất
+                            // nội bộ fail-closed (poison ở dưới),
+                            // cấm chỉ kiểm `is_err` — `AlreadyConsumed`
+                            // từng để lần thử `Pending` sống qua
+                            // đổi cấu hình. Vắng/trạng thái cuối:
+                            // effect đã xử lý no-op, ghi bản ghi
+                            // journal theo hình đóng "(nếu có)",
+                            // không gọi cancel, bản ghi không
+                            // chứng minh đã hủy lời mời nào.
+                            // `Consumed { Pending }` tới đây là
+                            // bất nhất (đã abort tiền-kiểm).
+                            match invite_state_at_now {
+                                Some(InviteState::Active) => {
+                                    if bundle.invite_slot.cancel_current(owner_id, now)
+                                        != Ok(CancelOutcome::Cancelled)
+                                    {
+                                        tail_ok = false;
+                                    } else {
+                                        bundle.space_configuration_effect_journal.push(
+                                            SpaceConfigurationEffectRecord {
+                                                operation_id,
+                                                kind: SpaceConfigurationEffectKind::InvalidatePendingInvite,
+                                                target_account: None,
+                                                occurred_at: now,
+                                            },
+                                        );
+                                    }
+                                }
+                                Some(InviteState::Consumed {
+                                    outcome: JoinOutcome::Pending,
+                                    ..
+                                }) => {
+                                    tail_ok = false;
+                                }
+                                Some(_) | None => {
+                                    bundle
+                                        .space_configuration_effect_journal
+                                        .push(SpaceConfigurationEffectRecord {
+                                        operation_id,
+                                        kind: SpaceConfigurationEffectKind::InvalidatePendingInvite,
+                                        target_account: None,
+                                        occurred_at: now,
+                                    });
+                                }
                             }
                         }
                         SpaceConfigEffect::RecordAudit { .. }
@@ -4460,7 +4536,10 @@ fn cas_next_fence_space(slot: &mut SpaceSlot, expected_generation: u64) -> Resul
 /// (`[Notify]`, `[Notify, Clear]`, `[Invalidate]`) cùng mốc
 /// xảy ra, đích thông báo/xóa cache chỉ kiểm khác chủ (nhóm
 /// cũ không lưu trục thành viên của nó; hủy lời mời không
-/// đích), và `operation_id` duy nhất giữa các nhóm. Kiểm ở
+/// đích — nhóm `[Invalidate]` có thể là effect no-op đã xử
+/// lý khi ô vắng/trạng thái cuối, không chứng minh đã hủy
+/// lời mời cụ thể, doc kiểu journal), và `operation_id` duy
+/// nhất giữa các nhóm. Kiểm ở
 /// **mỗi lần take** của mọi thao tác chạm bundle; lệch là
 /// poison slot (không tự sửa/heal).
 fn space_bundle_invariant_holds(
