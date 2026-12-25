@@ -43,8 +43,13 @@ Harness tự tạo đúng một container bằng `docker run --detach --rm --net
 - **Môi trường:** PostgreSQL 17 từ gói npm `@embedded-postgres/darwin-arm64`
   17.12.0-beta.19, chạy trực tiếp trên macOS arm64, chỉ socket cục bộ, dữ
   liệu giả. Docker trên máy đo bị treo nên lệnh `docker` của harness được
-  thay bằng shim trỏ tới cluster tạm này. **Chưa phải** image `postgres:17`
-  trên Linux; job PG17 của CI mới là bằng chứng cho đường đó.
+  thay bằng shim trỏ tới cluster tạm này.
+- **CI:** job “PostgreSQL 17 fresh apply and resume” của PR #21 chạy cùng
+  fixture trên image `postgres:17` (Linux) tại `a13ce7e` và đạt (run
+  51736359744).
+- **Runbook 0028:** 12 kiểu lệch ACL kiểu và quyền mặc định, thử riêng trên
+  cluster tạm ở mốc 0027: kiểu nào cũng bị 0028 từ chối, và lệnh sửa ghi
+  trong runbook đưa DB về trạng thái 0028 chấp nhận.
 - **Không chứng minh:** executor production, quyền trên nhà cung cấp đích,
   nâng cấp DB có dữ liệu, hay gate G0/G1. Không tick gate, không nâng AC.
 
