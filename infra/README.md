@@ -20,6 +20,16 @@ infra/scripts/dev.sh down    # dừng, giữ volume
 infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvault-dev
 ```
 
+`dev.sh up`, `db-roles`, `down`, `clean` và `g0_stack_check.py` dùng chung khóa độc quyền
+cho project `duetvault-dev`. Khi checker đang chạy, lệnh thay đổi stack khác
+bị từ chối rõ ràng; chạy lại sau khi checker kết thúc. Kernel tự nhả khóa khi mọi FD giữ khóa
+đóng, kể cả nếu checker bị dừng đột ngột. Checker chỉ tự dọn khi đã giữ khóa từ lúc xác nhận
+project trống; nếu lượt trước chết giữa chừng, lượt sau giữ nguyên tài nguyên,
+báo chúng còn lại và chỉ cách dọn bằng `infra/scripts/dev.sh clean --yes`
+sau khi xác nhận đúng context và không có phiên khác đang dùng stack. Checker ghim đúng daemon
+local từ lúc kiểm kê; nếu context đổi thì từ chối thao tác thay vì dọn daemon khác.
+Lệnh `docker compose` gọi tay không đi qua khóa; không chạy song song với checker.
+
 - Cổng chỉ trên `127.0.0.1`: Caddy `18080` (app `/v1/health`, proxy
   `/proxy/v1/health`, relay `/relay/v1/health`), Mailpit UI/API `18025`,
   Mailpit SMTP `11025`. Không publish `0.0.0.0`, không `443`/TLS/tên miền
