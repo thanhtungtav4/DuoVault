@@ -904,9 +904,11 @@ tick gate, không nâng AC): không backfill/heal ở adapter
 mọi biến thể — không nguồn provenance exact (sổ thao tác
 chỉ digest mờ, slot `consumed` không phải provenance,
 vault-backup không giữ trục freshness lịch sử), sealed
-wrapper hoặc vòng tròn hoặc cửa heal, classifier chưa
-nối dây không phải đường duyệt. Doctest `compile_fail` ở
-header bundle chỉ là tripwire hẹp cho đúng tên
+wrapper hoặc vòng tròn hoặc cửa heal;
+không có grandfather classifier nào; preflight SQL/evaluator
+thuần ở (b) chưa có executor nối dây nên không phải đường
+duyệt/heal. Doctest `compile_fail` ở header bundle chỉ là
+tripwire hẹp cho đúng tên
 `backfill_last_operation_axes`, không chứng minh vắng mặt
 API backfill; BLOCK trigger grandfather canonical ở
 header bundle và preflight (b) exact canonical ở header
