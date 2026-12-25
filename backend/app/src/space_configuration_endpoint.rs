@@ -1094,6 +1094,95 @@ mod tests {
         store.inspect_space_configuration_for_test(f.space, at(now_offset))
     }
 
+    /// Ứng viên giả tiêu hao lời mời đã seed thành
+    /// `Consumed { Pending }` qua `InviteEndpoint` thật trên
+    /// cùng handle store/bundle. Limiter issue/generation
+    /// tươi chỉ để dựng endpoint: consume/reject không
+    /// admission qua hai limiter đó.
+    fn consume_seeded_invite_to_pending(
+        store: &InMemoryDevStore,
+        bundle_store: &DeviceRegistryBundleStore,
+        space: SpaceId,
+        invite_id: InviteId,
+        now_offset: i64,
+    ) -> (Fx, JoinAttemptId) {
+        let candidate = fx();
+        genesis_bundle(bundle_store, candidate);
+        ensure_presenter(store, candidate, 10, 1_000_000);
+        let issue_limiter =
+            InviteIssueRateLimiter::new(InviteIssueRateLimiterLimits::new(4096).unwrap());
+        let generation_limiter =
+            InviteGenerationRateLimiter::new(InviteGenerationRateLimiterLimits::new(4096).unwrap());
+        let invite_endpoint = InviteEndpoint::new(
+            store,
+            bundle_store,
+            &issue_limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let attempt = JoinAttemptId::new();
+        let consumed = invite_endpoint
+            .consume_invite(
+                &scope(candidate, now_offset - 10),
+                ServerResolvedInviteConsumeAssertion::from_server_resolved_invite_consume(
+                    space,
+                    invite_id,
+                    candidate.owner,
+                    attempt,
+                    JoinEligibility::Eligible,
+                    SpaceJoinContext {
+                        status: SpaceStatus::DraftOrInvited,
+                        participant_count: 1,
+                    },
+                ),
+                at(now_offset),
+            )
+            .unwrap();
+        assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+        (candidate, attempt)
+    }
+
+    /// Chủ `reject_join` lần thử đang `Pending` qua
+    /// `InviteEndpoint` thật, kết cục phải `Recorded`.
+    fn reject_pending_join(
+        store: &InMemoryDevStore,
+        bundle_store: &DeviceRegistryBundleStore,
+        f: Fx,
+        invite_id: InviteId,
+        candidate: Fx,
+        attempt: JoinAttemptId,
+        now_offset: i64,
+    ) {
+        let issue_limiter =
+            InviteIssueRateLimiter::new(InviteIssueRateLimiterLimits::new(4096).unwrap());
+        let generation_limiter =
+            InviteGenerationRateLimiter::new(InviteGenerationRateLimiterLimits::new(4096).unwrap());
+        let invite_endpoint = InviteEndpoint::new(
+            store,
+            bundle_store,
+            &issue_limiter,
+            &generation_limiter,
+            MAX_AGE,
+        );
+        let rejected = invite_endpoint
+            .reject_join(
+                &scope(f, now_offset - 10),
+                ServerResolvedInviteRejectJoinAssertion::from_server_resolved_invite_reject_join(
+                    f.space,
+                    invite_id,
+                    f.owner,
+                    candidate.owner,
+                    attempt,
+                ),
+                at(now_offset),
+            )
+            .unwrap();
+        assert_eq!(
+            rejected.outcome(),
+            crate::in_memory_dev_store::RejectJoinOutcome::Recorded
+        );
+    }
+
     #[test]
     fn applied_fresh_with_member_cache_off_journal_notify_clear_all_advance() {
         let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
@@ -1243,39 +1332,8 @@ mod tests {
         store.seed_active_invite_for_test(f.space, invite_id, at(10));
         // Ứng viên tiêu hao thật qua InviteEndpoint thành
         // Consumed { Pending }.
-        let candidate = fx();
-        genesis_bundle(&bundle_store, candidate);
-        ensure_presenter(&store, candidate, 10, 1_000_000);
-        let issue_limiter =
-            InviteIssueRateLimiter::new(InviteIssueRateLimiterLimits::new(4096).unwrap());
-        let generation_limiter =
-            InviteGenerationRateLimiter::new(InviteGenerationRateLimiterLimits::new(4096).unwrap());
-        let invite_endpoint = InviteEndpoint::new(
-            &store,
-            &bundle_store,
-            &issue_limiter,
-            &generation_limiter,
-            MAX_AGE,
-        );
-        let attempt = JoinAttemptId::new();
-        let consumed = invite_endpoint
-            .consume_invite(
-                &scope(candidate, 90),
-                ServerResolvedInviteConsumeAssertion::from_server_resolved_invite_consume(
-                    f.space,
-                    invite_id,
-                    candidate.owner,
-                    attempt,
-                    JoinEligibility::Eligible,
-                    SpaceJoinContext {
-                        status: SpaceStatus::DraftOrInvited,
-                        participant_count: 1,
-                    },
-                ),
-                at(100),
-            )
-            .unwrap();
-        assert_eq!(consumed.outcome(), ConsumeOutcome::Consumed);
+        let (candidate, attempt) =
+            consume_seeded_invite_to_pending(&store, &bundle_store, f.space, invite_id, 100);
         let pending = InviteState::Consumed {
             by: candidate.owner,
             attempt,
@@ -1335,22 +1393,14 @@ mod tests {
         // Chủ reject_join riêng qua InviteEndpoint, rồi cùng
         // operation/grant trục đổi thành công (grant dùng lại
         // được vì chưa cháy).
-        let rejected = invite_endpoint
-            .reject_join(
-                &scope(f, 1990),
-                ServerResolvedInviteRejectJoinAssertion::from_server_resolved_invite_reject_join(
-                    f.space,
-                    invite_id,
-                    f.owner,
-                    candidate.owner,
-                    attempt,
-                ),
-                at(2000),
-            )
-            .unwrap();
-        assert_eq!(
-            rejected.outcome(),
-            crate::in_memory_dev_store::RejectJoinOutcome::Recorded
+        reject_pending_join(
+            &store,
+            &bundle_store,
+            f,
+            invite_id,
+            candidate,
+            attempt,
+            2000,
         );
         let outcome = try_change(
             &store,
@@ -1384,6 +1434,117 @@ mod tests {
             })
         );
         assert_eq!(grant_len(&store), 1);
+        assert_eq!(limiter.stamp_count_for_test(f.owner), 3);
+    }
+
+    #[test]
+    fn exact_retry_blocked_while_join_pending_acks_after_reject() {
+        // Pin ack-loss fail-closed (doc module): thao tác đã
+        // ghi, ô lời mời thành Consumed { Pending } sau đó
+        // thì exact-retry không ack — generic nguyên trạng,
+        // quota đốt, grant không commit hai lần. Chủ
+        // reject_join xong, exact-retry cùng trục intent +
+        // cùng reauth method + grant còn cửa sổ nhận ack
+        // AlreadyApplied, không ghi thêm.
+        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let uuid = Uuid::new_v4();
+        let proposed = config_with(false, true);
+        let outcome = try_change(
+            &store,
+            &bundle_store,
+            &limiter,
+            f,
+            uuid,
+            proposed,
+            &lock,
+            &email_change,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(outcome, SpaceConfigurationChangeOutcome::Applied);
+        assert_eq!(grant_len(&store), 1);
+        // Lời mời mới phát hành sau thao tác, ứng viên tiêu
+        // hao thành Consumed { Pending }.
+        let invite_id = InviteId::new();
+        store.seed_active_invite_for_test(f.space, invite_id, at(1100));
+        let (candidate, attempt) =
+            consume_seeded_invite_to_pending(&store, &bundle_store, f.space, invite_id, 1200);
+        let before = inspect(&store, f, 2000).unwrap();
+        assert_eq!(
+            before.8,
+            Some(InviteState::Consumed {
+                by: candidate.owner,
+                attempt,
+                outcome: JoinOutcome::Pending,
+            })
+        );
+        let account_ledger_before = store.inspect_account_ledger_for_test(f.owner).unwrap();
+        // Exact-retry khi Pending: chặn trước grant/domain,
+        // không ack AlreadyApplied.
+        let blocked = try_change(
+            &store,
+            &bundle_store,
+            &limiter,
+            f,
+            uuid,
+            proposed,
+            &lock,
+            &email_change,
+            2000,
+        )
+        .unwrap_err();
+        assert_eq!(blocked.public_code(), "space.configuration_not_available");
+        assert_eq!(
+            inspect(&store, f, 2000).unwrap(),
+            before,
+            "config/audit/space ledger/journal/invite unchanged"
+        );
+        assert_eq!(
+            store.inspect_account_ledger_for_test(f.owner).unwrap(),
+            account_ledger_before,
+            "account ledger unchanged"
+        );
+        assert_eq!(grant_len(&store), 1, "no double commit");
+        assert_eq!(limiter.stamp_count_for_test(f.owner), 2, "quota burned");
+        // Reject riêng, rồi exact-retry nhận ack, không ghi
+        // thêm ngoài kết cục lời mời đã Reject.
+        reject_pending_join(
+            &store,
+            &bundle_store,
+            f,
+            invite_id,
+            candidate,
+            attempt,
+            3000,
+        );
+        let after_reject = inspect(&store, f, 4000).unwrap();
+        assert_eq!(
+            after_reject.8,
+            Some(InviteState::Consumed {
+                by: candidate.owner,
+                attempt,
+                outcome: JoinOutcome::Rejected,
+            })
+        );
+        let outcome = try_change(
+            &store,
+            &bundle_store,
+            &limiter,
+            f,
+            uuid,
+            proposed,
+            &lock,
+            &email_change,
+            4000,
+        )
+        .unwrap();
+        assert_eq!(outcome, SpaceConfigurationChangeOutcome::AlreadyApplied);
+        assert_eq!(
+            inspect(&store, f, 4000).unwrap(),
+            after_reject,
+            "ack writes nothing"
+        );
+        assert_eq!(grant_len(&store), 1, "no double commit");
         assert_eq!(limiter.stamp_count_for_test(f.owner), 3);
     }
 
