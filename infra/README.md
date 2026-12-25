@@ -5,7 +5,8 @@
 | `docker/backend.Dockerfile` | Image cho mỗi dịch vụ backend (`--build-arg PACKAGE=duovault-app`…), chạy distroless, không root. |
 | `compose/` | Docker Compose cho một VPS: PostgreSQL, app, token-broker, proxy, relay, Caddy. |
 | `compose/docker-compose.dev.yml` | Override DEV cục bộ (D9): project `duetvault-dev`, chỉ publish `127.0.0.1`, thêm Mailpit (hộp thư giả). |
-| `scripts/dev.sh` | Lệnh dev cục bộ: `up` / `smoke` / `down` / `clean --yes`. |
+| `compose/postgres/db-roles.sh` | Chạy trong container postgres: tạo role từ bootstrap 0000, đặt mật khẩu login của app. |
+| `scripts/dev.sh` | Lệnh dev cục bộ: `up` / `smoke` / `db-roles` / `down` / `clean --yes`. |
 | `terraform/` | Hạ tầng OCI (chưa có). |
 
 ## Dev cục bộ (D9, chỉ dữ liệu giả)
@@ -13,6 +14,7 @@
 ```bash
 infra/scripts/dev.sh up      # sinh infra/compose/.env.dev nếu chưa có, build, chờ healthy
 infra/scripts/dev.sh smoke   # health app/proxy/relay, ps healthy, psql SELECT 1, thư giả Mailpit
+infra/scripts/dev.sh db-roles # volume cũ thiếu role CSDL (mục "Role CSDL và phân mạng")
 infra/scripts/dev.sh down    # dừng, giữ volume
 infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvault-dev
 ```
@@ -21,22 +23,21 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `/proxy/v1/health`, relay `/relay/v1/health`), Mailpit UI/API `18025`,
   Mailpit SMTP `11025`. Không publish `0.0.0.0`, không `443`/TLS/tên miền
   thật ở dev (`SITE_ADDRESS=:80`). `token-broker` không publish cổng nào —
-  nhưng không publish ≠ không tới được: container cùng mạng `internal`
-  gọi được nó, và từ host có thể tới qua IP bridge của container tùy cấu
+  nhưng không publish ≠ không tới được: container cùng mạng `broker`
+  (app, proxy) gọi được nó, và từ host có thể tới qua IP bridge của container tùy cấu
   hình Docker. Dev chỉ dữ liệu giả nên chấp nhận giới hạn này.
-- Mailpit không ở mạng `internal`: nó vào mạng `default` riêng của project
-  nên không gọi được `token-broker`/`postgres` (và ngược lại), chỉ nhận/gửi
-  qua cổng localhost ở trên. Khi app gửi mail thật sẽ tạo mạng riêng chỉ
-  app+mailpit, không đưa mailpit vào `internal`. Lưu ý egress: cả
-  `default` lẫn `internal` đều là bridge thường (`internal` chỉ là tên
-  mạng, chưa đặt `internal: true`), nên mailpit/mọi service vẫn có thể gọi
-  ra Internet/LAN; dev dữ liệu giả nên chấp nhận, cân nhắc `internal: true`
-  khi có máy Docker đo thật (evidence mục 5.1).
+- Mailpit không ở mạng nào của bản gốc: nó vào mạng `default` riêng của
+  project nên không gọi được `token-broker`/`postgres` (và ngược lại), chỉ
+  nhận/gửi qua cổng localhost ở trên. Khi app gửi mail thật sẽ tạo mạng
+  riêng chỉ app+mailpit. Lưu ý egress: `default`, `edge` và `broker` là
+  bridge thường nên mọi service trừ postgres vẫn gọi ra Internet/LAN được;
+  dev dữ liệu giả nên chấp nhận.
 - Secret dev nằm ở `infra/compose/.env.dev` (đã gitignore, `chmod 600`),
   `dev.sh` sinh ngẫu nhiên tại máy. Không commit, không in ra log (kể cả
   khi chạy `bash -x`: script tắt xtrace ngay từ đầu). Trước mọi lệnh
   compose, script validate canonical `.env.dev`: chỉ đúng các dòng script
-  sinh (`POSTGRES_PASSWORD=` + 64 hex thường, đúng 1 dòng, entropy đủ —
+  sinh (`POSTGRES_PASSWORD=` và `DUETVAULT_APP_PASSWORD=`, hai giá trị khác
+  nhau, mỗi khóa 64 hex thường, đúng 1 dòng, entropy đủ —
   ≥10 ký tự phân biệt, không lặp chu kỳ ≤16, ≥40/61 4-gram phân biệt;
   `SITE_ADDRESS=:80` và `RUST_LOG=info` tùy chọn, tối đa 1 dòng mỗi khóa).
   Byte NUL bất kỳ đâu (kiểm tra ở mức byte trước khi đọc dòng), dòng trùng,
@@ -46,7 +47,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   không ghi đè/truncate khi race. Chỉ sau validate đó, `.env.dev` mới là
   nguồn duy nhất: script truyền `--env-file .env.dev` và `-p duetvault-dev`
   cho mọi lệnh compose, đồng thời unset khỏi môi trường shell
-  `POSTGRES_PASSWORD`/`SITE_ADDRESS`/`RUST_LOG` (biến shell thắng
+  `POSTGRES_PASSWORD`/`DUETVAULT_APP_PASSWORD`/`SITE_ADDRESS`/`RUST_LOG` (biến shell thắng
   `--env-file` khi nội suy), `DOCKER_HOST`/`DOCKER_CONTEXT`/`DOCKER_CONFIG`
   (không nhận daemon/context từ biến môi trường; endpoint lấy từ context
   đang chọn, verify local rồi ghim `-H` — xem mục provider dưới),
@@ -72,11 +73,12 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
     (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
-  `27f93a5` gồm `83480ed`+`27f93a5` trên nền docs 1.43 `e4cc80e` (mốc code
-  `27f93a5` đã push `origin/main` trước commit đồng bộ docs plan 1.44 này;
-  CI push tại `27f93a5` FAIL: job Docs/Rust/Android đạt, job PostgreSQL 17
-  dừng ở preflight `0025`; chưa tuyên bố Dot cross-review range mới
-  `e4cc80e`..`27f93a5` cùng các range cũ chưa cross-review
+  `7001806` gồm docs 1.44 `e98066d` (PR #20) và bản sửa chuỗi migration PG17
+  (PR #21) trên nền `27f93a5` (CI push `main` tại `7001806` đạt cả bốn job
+  Docs/Rust/Android/PostgreSQL 17, run 51739140838; PR #20 và #21 vào `main`
+  theo ngoại lệ Smith duyệt trực tiếp 25/12/2026, CHƯA cross-review, ngoại
+  lệ chỉ cho hai PR này; chưa tuyên bố Dot cross-review range mới
+  `e4cc80e`..`7001806` cùng các range cũ chưa cross-review
   (`ac97ad0`..`1feccf2`, `a487508`..`a885b3c`,
   `590507d`..`91c9ec2`, `f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`,
   `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`,
@@ -84,7 +86,16 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `886023e`..`6b7c80b`, `dda7117`..`3d6714f`, `14049a7`..`47156b3`,
   `ca01e98`..`fe9b444`, `4375dea`..`0d1ec8a`, `9d69b54`..mốc docs 1.37 và
   `6604c30`..`93d5bae`, `23edecd`..`fd3793b`, `fd3793b`..`b4eb721`; không
-  ghi CI xanh không bằng chứng; đợt plan 1.44 nối audit domain
+  ghi CI xanh không bằng chứng; đợt plan 1.45 ghi kết quả PostgreSQL 17:
+  `0000–0032` áp sạch trên DB tạm, kết nối lại 0 pending, 258 plant của
+  `0025–0032` đều bị chính preflight của file đó từ chối, chạy trên máy Mac
+  và trên CI `postgres:17` (`docs/verification/pg17-disposable-apply.md`);
+  đã sửa pin/cú pháp của `0025–0032` và quyền mặc định ở `0019` (thu hồi
+  `EXECUTE`/`USAGE` của PUBLIC phải ở cấp toàn cục, bản cũ không có tác
+  dụng) — qualifier kề claim: chỉ DB tạm với dữ liệu giả, chưa triển khai ở
+  đâu, không chứng minh executor production, quyền trên nhà cung cấp đích
+  hay nâng cấp DB có dữ liệu, không tick gate, không nâng AC; đợt plan 1.44
+  trước đó nối audit domain
   `MemberJoined` vào lần tham gia ở tầng fake (`83480ed`+`27f93a5`):
   composite domain `observe_member_joined_with_audit` lập kế hoạch append
   audit trước, quan sát vòng đời phải `Applied` đúng bốn hiệu ứng rồi mới
@@ -100,16 +111,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   (claim/ack/drain) và bốn điều kiện gỡ giữ nguyên, notify chưa
   enqueue/dispatch; residual: sổ thao tác phía space chưa ghi mục
   `MemberJoined`, nên khi entry audit đã purge, fingerprint cuối bị ghi đè
-  và journal mất thì không chặn được dùng lại UUID thao tác cũ; PostgreSQL
-  17 `0025–0032` không chỉ chưa proven mà đang FAIL: Dot chạy cục bộ tại
-  `c170fc2` (24/12) và CI tại `27f93a5` cùng dừng ở preflight `0025` trên
-  schema `0024` sạch (migration và fixture không đổi giữa hai mốc); đối
-  chiếu của Dot thấy lệch đúng 1/64 constraint,
-  `ck_notification_deliveries_operation_matrix`, do biểu thức checker tĩnh
-  suy ra khác bản PG17 in lại (`IS NOT DISTINCT FROM`, `CASE` đơn, cast
-  của hằng), nên hash pin sai; hệ quả: 29 plant `0025` bị từ chối chưa
-  phải bằng chứng vì preflight từ chối cả schema sạch, và `0026–0032` chưa
-  được chạy tới; đợt plan 1.43 trước đó gồm hai phần: (i)
+  và journal mất thì không chặn được dùng lại UUID thao tác cũ; đợt plan
+  1.43 trước đó gồm hai phần: (i)
   dọn wording grandfather classifier stale
   comment/doc-only ở đúng 3 file (`backend/app/src/device_registry_bundle.rs`,
   `backend/db/README.md`,
@@ -147,13 +150,14 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   25/24/20/0, gates 5/52 không tick thêm; PG17 thật Dot áp `0000–0024`,
   ledger 24 (PR #19 fixture merge `4c7c2a5`; [bằng
   chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032`
-  đã push nhưng CHƯA proven trên PG17 thật (đang FAIL ở preflight `0025`,
-  chi tiết ở đầu trạng thái), chờ sửa pin + chạy lại + cross-review,
-  finding Dot chưa đóng. Finding Dot đã sửa phía code/checker, chưa đóng tới khi
-  Dot chạy lại PG17 thật + cross-review: preflight `0025–0027` derivation
+  đã áp sạch trên PG17 tạm từ PR #21 (chi tiết ở đầu trạng thái), chờ
+  cross-review, finding Dot chưa đóng. Finding Dot đã sửa phía code/checker,
+  chưa đóng tới khi Dot chạy lại PG17 thật + cross-review (Claude và CI đã
+  chạy lại đạt, Dot chưa): preflight `0025–0027` derivation
   (`99beda7`+`50ab084`, bổ sung conkey first-reference + simple CASE searched
-  theo quan sát PG17 thật `c170fc2` — sửa theo quan sát không phải đã
-  áp/proven), BLOCK `0024` COMMIT genesis→slice `0029`, account-lock
+  theo quan sát PG17 thật `c170fc2` — bản sửa này vẫn bị PG17 từ chối ở
+  `0025`, PR #21 mới sửa xong), BLOCK `0024` COMMIT genesis→slice `0029`,
+  account-lock
   validator→`0030`, fixture publication admin disposable (`afb125d`/`489836b`),
   legacy pending provenance domain `45af141` (không slice SQL),
   recovery-revoke→`0031`, trục thao tác cuối + begin đầu tiên→`0032`
@@ -630,9 +634,9 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   production/HTTP/persistence; residual giữ
   nguyên: BLOCK HTTP/router/DTO/auth thật/resolver mint assertion/main
   nguyên (endpoint/limiter/journal chỉ là fake phía app, journal fake đã ghi
-  nhưng không dispatch thật), PG17 `0025–0032` chưa proven, đang FAIL ở
-  preflight `0025` (chi tiết ở đầu trạng thái), chờ sửa pin + chạy lại +
-  cross-review, Docker D9 chưa đóng, Dependabot #8 HOLD/#18 chưa verdict,
+  nhưng không dispatch thật), PG17 `0025–0032` đã áp sạch trên DB tạm (chi
+  tiết ở đầu trạng thái), chờ cross-review, Docker D9 chưa đóng, Dependabot
+  #8 HOLD/#18 chưa verdict,
   F2 đóng ở tầng biên crate ngoài (qualifier/residual tại cụm F2 dưới), F3 (Low,
   finding sổ grant từ `aa52192`, phân biệt F3 spec VMK/DEK) đã pin fail-closed ở
   tầng fake/biên hai consumer hiện tại (qualifier/residual tại cụm F3 dưới,
@@ -812,8 +816,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `AlreadyCreated`; toàn bộ fake/in-memory một tiến trình/Mutex, mất khi
   restart, BLOCK expose HTTP nguyên (tạo space/lời mời/genesis/login tới auth
   thật + DTO + meter probe tầng HTTP + persistence limiter như các đoạn dưới),
-  PG17 `0025–0032` chưa proven, đang FAIL ở preflight `0025` (chi tiết ở
-  đầu trạng thái), chờ sửa pin + chạy lại + cross-review, Docker PASS chỉ
+  PG17 `0025–0032` đã áp sạch trên DB tạm (chi tiết ở đầu trạng thái), chờ
+  cross-review, Docker PASS chỉ
       mức báo cáo chưa đóng D9, G0 chưa ký, crypto chưa khóa, family khác là kỷ
   luật mint trong crate; mint/seal visibility app
   (`8275667`+`368709c`+`d812db6`+`7fa4fdf`+`5a394f0`+`20eca45`; enumeration
@@ -1312,7 +1316,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
 
 ```bash
 cd infra/compose
-cp .env.example .env   # đặt POSTGRES_PASSWORD
+cp .env.example .env   # đặt POSTGRES_PASSWORD và DUETVAULT_APP_PASSWORD (hai giá trị khác nhau)
 docker compose up --build
 curl http://localhost/v1/health          # app
 curl http://localhost/proxy/v1/health    # proxy
@@ -1321,3 +1325,71 @@ curl http://localhost/proxy/v1/health    # proxy
 Bản gốc publish `80`/`443` và dùng cho VPS/staging; **không** dùng bản gốc
 làm dev cục bộ — dev luôn qua `scripts/dev.sh` với override ở trên. Trên VPS,
 image sẽ build sẵn trong CI cho `linux/arm64` thay vì build tại chỗ.
+
+## Role CSDL và phân mạng
+
+Áp dụng cho cả bản gốc và bản dev.
+
+| Tài khoản | Dùng cho | Mật khẩu |
+|---|---|---|
+| `duovault` (`POSTGRES_USER`, superuser) | Chỉ quản trị trong container postgres | `POSTGRES_PASSWORD` |
+| `duetvault_app` | `DATABASE_URL` của app | `DUETVAULT_APP_PASSWORD` |
+| `duetvault_migrator`, `duetvault_worker` | Chưa service nào dùng | Không đặt, nên không đăng nhập được qua mạng |
+| `duetvault_owner` | Sở hữu schema, `NOLOGIN` | Không có |
+
+Sinh từng mật khẩu bằng `openssl rand -hex 32`. Thiếu hoặc để trống một trong
+hai thì Compose dừng trước khi tạo container. `compose/postgres/db-roles.sh`
+từ chối mật khẩu app ngắn hơn 32 ký tự, có ký tự ngoài `[A-Za-z0-9_-]`, hoặc
+trùng mật khẩu admin.
+
+**Volume mới:** image postgres tự chạy `db-roles.sh` một lần: chạy
+`backend/db/bootstrap/0000_roles.sql` rồi đặt mật khẩu `duetvault_app`.
+Healthcheck đăng nhập thật bằng `duetvault_app`, nên thiếu role hay sai mật
+khẩu thì postgres `unhealthy` và app không khởi động.
+
+**Volume có từ trước khi tách role:** image không chạy lại script khởi tạo.
+Không cần xóa volume; sao lưu, thêm `DUETVAULT_APP_PASSWORD` vào `.env` (giữ
+nguyên `POSTGRES_PASSWORD`), rồi:
+
+```bash
+cd infra/compose
+docker compose up -d postgres
+docker compose exec postgres bash /docker-entrypoint-initdb.d/10-db-roles.sh --wait
+docker compose up --build -d
+```
+
+Bản dev: `infra/scripts/dev.sh db-roles` rồi `up`; `dev.sh` tự thêm
+`DUETVAULT_APP_PASSWORD` vào `.env.dev` cũ. Nếu bootstrap báo `preflight
+failed` thì database không còn trống (ví dụ đã có schema `app`): transaction
+đã rollback, dữ liệu còn nguyên, admin đối soát tay chứ không sửa bootstrap.
+Nếu volume cũ được tạo bằng mật khẩu mẫu `change-me`, đổi luôn mật khẩu
+admin bằng `\password duovault` trong `psql` rồi cập nhật `.env`.
+
+**Xoay mật khẩu app:** đổi `DUETVAULT_APP_PASSWORD` trong `.env` rồi chạy lại
+đúng ba lệnh trên. Lần khởi tạo volume mới bị dừng vì mật khẩu không đạt cũng
+sửa theo cách này.
+
+**Migration:** Compose không áp migration, và app không được tự áp:
+`duetvault_app` không có quyền tạo schema. Repo chưa có executor (việc G1, xem
+[design note](../docs/design-notes/postgres-migration-runner.md)), nên stack
+chạy với database chưa có schema `app`. Không chạy tay các file bằng `psql`:
+0019 cố ý từ chối. Xem danh sách sẽ áp, không kết nối database:
+
+```bash
+python3 backend/db/migration_runner.py plan
+```
+
+**Mạng:** hai service chỉ gọi được nhau khi chung ít nhất một mạng.
+
+| Mạng | Service | Ra Internet |
+|---|---|---|
+| `edge` | caddy, app, proxy, relay | Có |
+| `broker` | app, proxy, token-broker | Có (token-broker cần gọi provider và OCI Vault) |
+| `db` | app, postgres | Không (`internal: true`) |
+
+Mạng `internal` chung trước đây không còn dùng. Sau khi mọi container đã được
+tạo lại, xóa nó bằng `docker network rm duovault_internal` (bản dev:
+`duetvault-dev_internal`); lệnh này không chạm volume.
+
+`infra/scripts/test_infra_guards.py` render cả hai bản bằng `docker compose
+config` và báo lỗi nếu app quay lại superuser hoặc phân mạng bị nới.

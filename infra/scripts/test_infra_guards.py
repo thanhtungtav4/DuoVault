@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Guard tests cho infra/scripts/dev.sh và .dockerignore (P0/P1).
+"""Guard tests cho infra/scripts/dev.sh, compose và .dockerignore (P0/P1).
 
-Hoàn toàn fake: dev.sh được copy vào cây tạm, docker/docker-compose là
+Phần dev.sh hoàn toàn fake: dev.sh được copy vào cây tạm, docker/docker-compose là
 script giả ghi log argv và trả endpoint theo biến môi trường, PATH là
 symlink farm không chứa docker thật. Không daemon nào bị chạm, không
-lệnh dọn thật nào chạy.
+lệnh dọn thật nào chạy. Phần compose dùng `docker compose config` thật,
+lệnh chỉ render phía client, không cần daemon.
 """
 
 import json
@@ -16,6 +17,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parents[2]
 DEV_SH = REPO / "infra" / "scripts" / "dev.sh"
@@ -39,6 +41,8 @@ POISON_ENV = {
     "CONTAINER_HOST": "ssh://poison.invalid",
     "CONTAINER_CONNECTION": "poison",
     "PODMAN_COMPOSE_PROVIDER": "poison",
+    "POSTGRES_PASSWORD": "poison",
+    "DUETVAULT_APP_PASSWORD": "poison",
 }
 
 # Giá trị dev.sh phải ghim tường minh cho mọi lệnh compose (build local).
@@ -395,6 +399,299 @@ class ProviderClassificationTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("podman", result.stderr.lower())
         self.assertFalse(tree.env_file.exists())
+
+
+class EnvFileTest(unittest.TestCase):
+    """.env.dev phải có hai mật khẩu CSDL khác nhau, không bao giờ in ra."""
+
+    ADMIN = "0f1e2d3c4b5a69788796a5b4c3d2e1f0123456789abcdef00fedcba987654321"
+
+    @staticmethod
+    def values(tree):
+        return dict(line.split("=", 1) for line in
+                    tree.env_file.read_text().splitlines())
+
+    def test_generated_passwords_distinct_and_not_logged(self):
+        tree = Tree(self)
+        result = tree.run(["up"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values = self.values(tree)
+        passwords = [values["POSTGRES_PASSWORD"],
+                     values["DUETVAULT_APP_PASSWORD"]]
+        self.assertEqual(len(set(passwords)), 2)
+        self.assertEqual(tree.env_file.stat().st_mode & 0o777, 0o600)
+        for password in passwords:
+            self.assertRegex(password, r"^[0-9a-f]{64}$")
+            self.assertNotIn(password, result.stdout + result.stderr)
+
+    def test_env_file_from_before_role_split_is_upgraded(self):
+        tree = Tree(self)
+        old = f"POSTGRES_PASSWORD={self.ADMIN}\nSITE_ADDRESS=:80\nRUST_LOG=info\n"
+        tree.env_file.write_text(old)
+        self.assertEqual(tree.run(["down"]).returncode, 0)
+        upgraded = tree.env_file.read_text()
+        self.assertTrue(upgraded.startswith(old), "giữ nguyên mật khẩu admin")
+        self.assertRegex(upgraded[len(old):],
+                         r"^DUETVAULT_APP_PASSWORD=[0-9a-f]{64}\n$")
+        self.assertEqual(tree.run(["down"]).returncode, 0)
+        self.assertEqual(tree.env_file.read_text(), upgraded)
+
+    def test_bad_app_password_rejected_before_compose(self):
+        admin = f"POSTGRES_PASSWORD={self.ADMIN}\n"
+        for label, line in [
+            ("same-as-admin", f"DUETVAULT_APP_PASSWORD={self.ADMIN}\n"),
+            ("empty", "DUETVAULT_APP_PASSWORD=\n"),
+            ("weak", f"DUETVAULT_APP_PASSWORD={'a' * 64}\n"),
+            ("duplicate", f"DUETVAULT_APP_PASSWORD={self.ADMIN[::-1]}\n" * 2),
+        ]:
+            with self.subTest(case=label):
+                tree = Tree(self)
+                tree.env_file.write_text(admin + line)
+                self.assertNotEqual(tree.run(["up"]).returncode, 0)
+                self.assertEqual(compose_entries(tree.entries()), [])
+
+    def test_db_roles_runs_script_in_postgres_container(self):
+        tree = Tree(self)
+        result = tree.run(["db-roles"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [e["args"] for e in compose_entries(tree.entries())]
+        self.assertEqual(calls[0][-3:], ["up", "-d", "postgres"])
+        self.assertEqual(calls[1][-6:],
+                         ["exec", "-T", "postgres", "bash",
+                          ROLE_SCRIPT_TARGET, "--wait"])
+
+
+ROLE_SCRIPT_TARGET = "/docker-entrypoint-initdb.d/10-db-roles.sh"
+COMPOSE_DIR = REPO / "infra" / "compose"
+BASE = ("docker-compose.yml",)
+DEV = ("docker-compose.yml", "docker-compose.dev.yml")
+ADMIN_PASSWORD = "sentinel-admin-password"
+APP_PASSWORD = "sentinel-app-password"
+
+# Ai được tới service nhạy cảm (chung ít nhất một mạng).
+ALLOWED_PEERS = {
+    "token-broker": {"app", "proxy"},
+    "postgres": {"app"},
+}
+# Cần ra Internet: ACME (caddy), provider cloud/OCI Vault/email (còn lại).
+NEEDS_EGRESS = ("app", "token-broker", "proxy", "relay", "caddy")
+
+
+def compose_config(files, directory=COMPOSE_DIR, **values):
+    """Chạy `docker compose config` thật; không chạm daemon."""
+    argv = ["docker", "compose", "--project-directory", str(directory),
+            "--env-file", os.devnull]
+    for name in files:
+        argv += ["-f", str(directory / name)]
+    env = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
+    return subprocess.run([*argv, "config", "--format", "json"],
+                          env={**env, **values},
+                          capture_output=True, text=True, timeout=60)
+
+
+def network_peers(config, target):
+    """Service chung mạng với target, hoặc mượn network namespace."""
+    services = config["services"]
+    nets = set(services[target].get("networks") or {})
+    return {name for name, service in services.items() if name != target
+            and (nets & set(service.get("networks") or {})
+                 or service.get("network_mode"))}
+
+
+def database_role_violations(config):
+    found = []
+    services = config["services"]
+    admin = services["postgres"]["environment"]["POSTGRES_USER"]
+    for name, service in services.items():
+        if name == "postgres":
+            continue
+        for key, value in (service.get("environment") or {}).items():
+            if ADMIN_PASSWORD in str(value):
+                found.append(f"{name}.{key} chứa mật khẩu admin")
+            if "://" in str(value) and urlsplit(str(value)).username == admin:
+                found.append(f"{name}.{key} đăng nhập bằng superuser")
+    url = urlsplit(services["app"]["environment"].get("DATABASE_URL", ""))
+    if (url.username, url.password) != ("duetvault_app", APP_PASSWORD):
+        found.append("app.DATABASE_URL không dùng login duetvault_app "
+                     "với mật khẩu riêng")
+    return found
+
+
+def network_violations(config):
+    found = []
+    services = config["services"]
+    for target, allowed in ALLOWED_PEERS.items():
+        peers = network_peers(config, target)
+        if peers != allowed:
+            found.append(f"{target}: tới được từ {sorted(peers)}, "
+                         f"chỉ cho {sorted(allowed)}")
+        if services[target].get("ports"):
+            found.append(f"{target}: publish cổng ra host")
+    for name in ("app", "proxy", "relay"):
+        if "caddy" not in network_peers(config, name):
+            found.append(f"caddy không tới được {name}")
+    for name in NEEDS_EGRESS:
+        nets = services[name].get("networks") or {}
+        if all(config["networks"][net].get("internal") for net in nets):
+            found.append(f"{name}: không có đường ra Internet")
+    return found
+
+
+class ComposeGuardTest(unittest.TestCase):
+    """App dùng login ít quyền; caddy/relay không tới broker/postgres."""
+
+    @classmethod
+    def setUpClass(cls):
+        probe = shutil.which("docker") and subprocess.run(
+            ["docker", "compose", "version"], capture_output=True, timeout=60)
+        if not probe or probe.returncode != 0:
+            # CI phải có Compose: bỏ qua lặng lẽ là mất guard.
+            if os.environ.get("CI"):
+                raise RuntimeError("CI thiếu docker compose")
+            raise unittest.SkipTest("không có docker compose để render")
+
+    def render(self, files, directory=COMPOSE_DIR):
+        result = compose_config(files, directory,
+                                POSTGRES_PASSWORD=ADMIN_PASSWORD,
+                                DUETVAULT_APP_PASSWORD=APP_PASSWORD)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def render_mutated(self, replacements):
+        """Render bản copy của compose gốc sau khi thay chuỗi."""
+        directory = Path(tempfile.mkdtemp(prefix="duetvault-compose-guard-"))
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        text = (COMPOSE_DIR / BASE[0]).read_text(encoding="utf-8")
+        for old, new in replacements:
+            self.assertIn(old, text, "chuỗi cần đột biến không còn")
+            text = text.replace(old, new)
+        (directory / BASE[0]).write_text(text, encoding="utf-8")
+        return self.render(BASE, directory)
+
+    def test_app_uses_least_privilege_login(self):
+        for files in (BASE, DEV):
+            with self.subTest(files=files):
+                self.assertEqual(
+                    database_role_violations(self.render(files)), [])
+
+    def test_networks_isolate_broker_and_postgres(self):
+        for files in (BASE, DEV):
+            with self.subTest(files=files):
+                config = self.render(files)
+                self.assertEqual(network_violations(config), [])
+                self.assertTrue(config["networks"]["db"].get("internal"))
+
+    def test_role_check_catches_superuser_url(self):
+        app_url = "duetvault_app:${DUETVAULT_APP_PASSWORD:?đặt " \
+            "DUETVAULT_APP_PASSWORD trong .env}@"
+        for label, url in [
+            ("old-config", "duovault:${POSTGRES_PASSWORD}@"),
+            ("shared-password", "duetvault_app:${POSTGRES_PASSWORD}@"),
+        ]:
+            with self.subTest(case=label):
+                config = self.render_mutated([(app_url, url)])
+                self.assertTrue(database_role_violations(config))
+
+    def test_network_check_catches_regressions(self):
+        one_network = [(f"networks: [{nets}]", "networks: [edge]")
+                       for nets in ("db", "edge, broker, db", "edge, broker",
+                                    "broker")]
+        cases = [
+            ("old-config-one-network", one_network,
+             ["token-broker", "postgres"]),
+            ("relay-on-broker",
+             [("PACKAGE: duovault-relay }\n    networks: [edge]",
+               "PACKAGE: duovault-relay }\n    networks: [edge, broker]")],
+             ["token-broker"]),
+            ("broker-without-egress",
+             [("  broker:\n  db:", "  broker:\n    internal: true\n  db:")],
+             ["token-broker"]),
+        ]
+        for label, replacements, expected in cases:
+            with self.subTest(case=label):
+                found = network_violations(self.render_mutated(replacements))
+                self.assertEqual([v.split(":")[0] for v in found], expected,
+                                 found)
+
+    def test_missing_or_empty_password_fails(self):
+        both = {"POSTGRES_PASSWORD": ADMIN_PASSWORD,
+                "DUETVAULT_APP_PASSWORD": APP_PASSWORD}
+        for name in both:
+            for label, values in [
+                ("missing", {k: v for k, v in both.items() if k != name}),
+                ("empty", {**both, name: ""}),
+            ]:
+                with self.subTest(name=name, case=label):
+                    result = compose_config(BASE, **values)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(name, result.stderr)
+
+    def test_postgres_mounts_bootstrap_and_role_script(self):
+        for files in (BASE, DEV):
+            with self.subTest(files=files):
+                mounts = {m["target"]: m for m in
+                          self.render(files)["services"]["postgres"]["volumes"]}
+                for target in ("/duetvault/0000_roles.sql", ROLE_SCRIPT_TARGET):
+                    self.assertTrue(Path(mounts[target]["source"]).is_file())
+                    self.assertTrue(mounts[target]["read_only"])
+
+
+class EnvExampleTest(unittest.TestCase):
+    def test_passwords_are_present_and_empty(self):
+        lines = (COMPOSE_DIR / ".env.example").read_text().splitlines()
+        for name in ("POSTGRES_PASSWORD", "DUETVAULT_APP_PASSWORD"):
+            self.assertIn(f"{name}=", lines,
+                          f"{name} phải có và để trống để Compose báo lỗi")
+
+
+class RoleScriptTest(unittest.TestCase):
+    """db-roles.sh với psql giả ghi argv/stdin; không có PostgreSQL thật."""
+
+    ADMIN = "a" * 40
+    APP = "b" * 40
+
+    def run_script(self, roles="0", app=APP):
+        root = Path(tempfile.mkdtemp(prefix="duetvault-role-guard-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        psql = root / "psql"
+        psql.write_text(
+            '#!/bin/sh\necho "$@" >>"$FAKE_LOG"\n'
+            'case "$*" in *count*) echo "$FAKE_ROLES";; *-f*) ;;'
+            ' *) cat >>"$FAKE_LOG";; esac\n')
+        psql.chmod(0o755)
+        log = root / "log"
+        result = subprocess.run(
+            [BASH, str(COMPOSE_DIR / "postgres" / "db-roles.sh")],
+            env={"PATH": f"{root}:/usr/bin:/bin", "FAKE_LOG": str(log),
+                 "FAKE_ROLES": roles, "POSTGRES_USER": "admin",
+                 "POSTGRES_DB": "db", "POSTGRES_PASSWORD": self.ADMIN,
+                 "DUETVAULT_APP_PASSWORD": app},
+            capture_output=True, text=True, timeout=60)
+        seen = log.read_text() if log.exists() else ""
+        for secret in (self.ADMIN, self.APP):
+            self.assertNotIn(secret, seen + result.stdout + result.stderr)
+        return result.returncode, seen
+
+    def test_bootstrap_only_when_no_role_exists(self):
+        for roles, bootstrapped in (("0", True), ("4", False)):
+            with self.subTest(roles=roles):
+                code, seen = self.run_script(roles)
+                self.assertEqual(code, 0)
+                self.assertEqual("0000_roles.sql" in seen, bootstrapped)
+                self.assertIn("ALTER ROLE duetvault_app PASSWORD", seen)
+
+    def test_partial_roles_refused(self):
+        code, seen = self.run_script("3")
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("ALTER ROLE", seen)
+        self.assertNotIn("0000_roles.sql", seen)
+
+    def test_bad_app_password_refused_before_psql(self):
+        for app in ("", "change-me", self.ADMIN, "x" * 40 + "@host"):
+            with self.subTest(app=app):
+                code, seen = self.run_script(app=app)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(seen, "")
 
 
 class LogInjectionTest(unittest.TestCase):
