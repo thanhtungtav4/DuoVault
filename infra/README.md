@@ -73,7 +73,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
     (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
   `b4eb721` gồm `b6369ce`+`47ab308`+`ea61c0d`+`ed0acf9`+`b4eb721` trên nền
-  docs `fd3793b` (mốc code `b4eb721` đã push `origin/main` trước commit đồng
+  docs 1.42 `fd3793b` (mốc code `b4eb721` đã push `origin/main` trước commit đồng
   bộ docs plan 1.43 này; push không suy ra CI xanh; chưa tuyên bố Dot
   cross-review range mới `fd3793b`..`b4eb721` cùng các range cũ chưa
   cross-review (`ac97ad0`..`1feccf2`, `a487508`..`a885b3c`,
@@ -570,7 +570,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   bằng chứng G1/production/AC; thứ tự khóa bound
   bundles→inner→sessions→grant (kho dev inner→sổ phiên→sổ grant), cấm khóa
   ngược/thả inner giữa prepare/commit — chân sổ grant đã nối thật ở consumer
-  grant phía kho dev trong bound `change_configuration`; F3 mutex poison sổ grant dùng chung (F3 Low, finding sổ grant từ `aa52192`, phân biệt F3 spec VMK/DEK)
+  grant phía kho dev trong bound `change_configuration`; F3 mutex poison sổ grant dùng chung (`7c67a3c`+`7064580` trên nền docs 1.41
+  `23edecd`; F3 Low, finding sổ grant từ `aa52192`, phân biệt F3 spec VMK/DEK)
   đã pin fail-closed ở tầng fake/biên hai consumer hiện tại, không tuyên bố đóng
   toàn hệ thống, không nâng/hạ severity: sổ dùng chung mutex poison thì mọi
   đường grant hai consumer hiện tại (bundle enroll phê duyệt/revoke+ack, kho dev
