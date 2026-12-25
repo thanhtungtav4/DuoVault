@@ -336,11 +336,12 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `SensitiveRecordedOutcome::NoChangeRecorded` chỉ đúng cặp
   `ChangeSpaceConfiguration` ở cả `record` lẫn rehydrate, ba kind `Sensitive`
   còn lại mang `NoChangeRecorded` và `resulting_generation=Some` đều bị chối;
-  nguyên tử năm aggregate: `account_id` sổ tài khoản phải bằng chủ space trước
-  mọi lookup, thẩm quyền cấu hình (snapshot + hai evidence) xét trước lookup
-  hai sổ nên đầy trần/xung đột đích không thắng lỗi thẩm quyền, cross-check
-  `space_id` năm aggregate + snapshot (cộng chủ/thành viên kỳ
-  vọng/epoch/`policy_version` vòng đời ↔ snapshot) fail-closed, mọi plan
+  nguyên tử năm aggregate: cross-check `space_id` năm aggregate + snapshot
+  (gồm `account_id` sổ tài khoản bằng chủ space, cộng chủ/thành viên kỳ vọng/
+  epoch/`policy_version` vòng đời ↔ snapshot) fail-closed trước mọi
+  lookup/plan, rồi plan cấu hình (thẩm quyền snapshot + hai evidence) xét
+  trước lookup hai sổ nên đầy trần/xung đột đích không thắng lỗi thẩm quyền,
+  mọi plan
   (audit→sổ space→sổ tài khoản) xong trước mutation đầu tiên, commit tất cả vô
   điều kiện, lỗi là nguyên trạng cả năm aggregate; divergence hai sổ là
   `OperationConflict` cấm heal đích còn thiếu; exact-retry (kể cả retry
@@ -375,7 +376,9 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   (có/không pending) và restriction `Unknown` chặn mọi presenter fail-closed;
   deny gộp `NotAuthorized`, `public_code` generic
   `space.configuration_not_available` không đổi, không variant lỗi mới, không
-  oracle; clock-rollback thắng tất cả, cửa sổ bằng chứng thắng restriction
+  oracle; cross-check cấu trúc thắng clock-rollback, trong plan
+  clock-rollback thắng retry-identity rồi thẩm quyền, cửa sổ bằng chứng
+  thắng restriction
   deny; slice snapshot server fake phía app BLOCK đứng riêng (chưa có nguồn
   account/restriction phía app; derivation trước wiring là consumer
   giả/`dead_code`, buộc hard-code `Active`/`None` hoặc `Unknown` vĩnh viễn —
