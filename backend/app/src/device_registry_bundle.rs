@@ -429,11 +429,12 @@
 //!   provenance exact (sổ thao tác chỉ digest mờ, slot
 //!   `consumed` không phải provenance, vault-backup không giữ
 //!   trục freshness lịch sử), sealed wrapper hoặc vòng tròn
-//!   hoặc cửa heal; không có grandfather classifier nào;
-//!   preflight SQL/evaluator thuần ở (b) chưa có executor
-//!   nối dây nên không phải đường duyệt/heal. (a) Quần thể
-//!   grandfather hiện rỗng theo cấu trúc: seed chỉ
-//!   `cfg(test)`, store in-memory, chưa user thật.
+//!   hoặc cửa heal; không có grandfather classifier nào
+//!   dùng để duyệt; preflight SQL/evaluator thuần ở (b)
+//!   chưa có executor nối dây nên không phải đường
+//!   duyệt/heal. (a) Quần thể grandfather hiện rỗng theo
+//!   cấu trúc: seed chỉ `cfg(test)`, store in-memory, chưa
+//!   user thật.
 //!   (b) Preflight G1 (canonical tại đây và
 //!   `backend/db/README.md`; design-note chỉ trỏ tới) đếm
 //!   hai nhánh grandfather-unsupported, tổng > 0 là
