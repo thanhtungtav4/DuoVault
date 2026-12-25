@@ -1,0 +1,33 @@
+//! Lớp truy cập PostgreSQL của app nghiệp vụ (ADR-0003, ADR-0004).
+//!
+//! Hướng phụ thuộc: `app` → `duovault-postgres` → `duovault-domain`; crate
+//! `domain` không biết gì về CSDL. Mọi SQL của app nằm ở đây, là chuỗi tĩnh,
+//! tham số luôn bind.
+//!
+//! - [`DatabaseConfig`]: đọc `DATABASE_URL` một lần lúc khởi động, không bao
+//!   giờ in lại giá trị.
+//! - [`PgStore`]: pool có trần và timeout; mọi kết nối vật lý đều phải qua
+//!   cổng role ít quyền ([`RoleRefusal`]) trước khi vào pool.
+//! - [`PgStore::check_ready`]: CSDL trả lời và schema `app` đúng mức
+//!   [`EXPECTED_MIGRATION_VERSION`].
+//! - [`StoreTransaction`]: giao dịch có cờ lỗi, và thao tác kho đầu tiên là
+//!   genesis sổ thao tác tài khoản.
+//!
+//! Lỗi của crate chỉ mang phân loại đóng và tối đa mã SQLSTATE: thông điệp
+//! của server/driver có thể chứa định danh, giá trị hàng hoặc chuỗi kết nối
+//! nên không bao giờ được chuyển tiếp (security-rules §4).
+#![forbid(unsafe_code)]
+
+mod account_ledger;
+mod config;
+mod error;
+mod pool;
+mod role;
+mod schema;
+
+pub use account_ledger::LedgerGenesisOutcome;
+pub use config::{ConfigError, DATABASE_URL_VAR, DatabaseConfig};
+pub use error::{SqlState, StoreError};
+pub use pool::{ConnectError, PgStore, StoreTransaction};
+pub use role::{APP_ROLE, RoleRefusal};
+pub use schema::{EXPECTED_MIGRATION_VERSION, EXPECTED_SCHEMA_SHA256, NotReady};
