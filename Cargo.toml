@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "core",
+    "core/server-digest",
     "core/uniffi-bindgen",
     "backend/domain",
     "backend/contracts",
@@ -23,12 +24,16 @@ publish = false
 
 [workspace.dependencies]
 axum = "0.8"
+getrandom = "0.4"
+hmac = "0.12"
 http-body-util = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 # TLS cố ý chưa bật: backend TLS của sqlx kéo thêm thư viện mật mã cần ADR
 # (security-rules §1.1), nên sslmode đòi TLS bị từ chối lúc khởi động.
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "uuid"] }
+subtle = "2.6"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tower = { version = "0.5", features = ["util"] }
@@ -43,6 +48,7 @@ duovault-contracts = { path = "backend/contracts" }
 duovault-domain = { path = "backend/domain" }
 duovault-postgres = { path = "backend/postgres" }
 duovault-runtime = { path = "backend/runtime" }
+duovault-server-digest = { path = "core/server-digest" }
 
 [workspace.lints.rust]
 unused_must_use = "deny"

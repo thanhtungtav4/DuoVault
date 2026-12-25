@@ -1852,6 +1852,7 @@ pub mod cloud_connection;
 pub mod cto_policy;
 pub mod device_directive;
 pub mod device_registry;
+pub mod email_address;
 pub mod email_change;
 pub mod ids;
 pub mod invite;
