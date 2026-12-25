@@ -9,8 +9,10 @@ publish.workspace = true
 [dependencies]
 duovault-contracts.workspace = true
 duovault-domain.workspace = true
+duovault-postgres.workspace = true
 duovault-runtime.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

@@ -380,11 +380,13 @@ dependencies = [
  "axum",
  "duovault-contracts",
  "duovault-domain",
+ "duovault-postgres",
  "duovault-runtime",
  "http-body-util",
  "serde_json",
  "tokio",
  "tower",
+ "tracing",
  "uuid",
 ]
 
