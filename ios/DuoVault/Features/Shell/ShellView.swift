@@ -4,12 +4,43 @@ import SwiftUI
 /// Điều hướng hoàn toàn bằng trạng thái của ShellViewModel.
 struct ShellView: View {
     @StateObject private var model: ShellViewModel
+    @StateObject private var shield: PrivacyShieldModel
+    @Environment(\.scenePhase) private var scenePhase
 
-    init(model: @autoclosure @escaping () -> ShellViewModel) {
+    init(
+        model: @autoclosure @escaping () -> ShellViewModel,
+        shield: @autoclosure @escaping () -> PrivacyShieldModel
+    ) {
         _model = StateObject(wrappedValue: model())
+        _shield = StateObject(wrappedValue: shield())
     }
 
     var body: some View {
+        let cover = shield.cover(scenePhase: scenePhase, isUnlocked: !model.state.isLocked)
+        ZStack {
+            shell
+                .accessibilityHidden(cover != nil)
+            if let cover {
+                // Không hiệu ứng: ảnh app switcher không được bắt lúc lớp che còn mờ.
+                PrivacyCoverView(cover: cover, onAcknowledgeScreenshot: shield.acknowledgeScreenshot)
+                    .transition(.identity)
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            model.scenePhaseChanged(to: phase)
+            shield.refreshCaptureState()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
+            shield.refreshCaptureState()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: UIApplication.userDidTakeScreenshotNotification)
+        ) { _ in
+            shield.screenshotTaken(isUnlocked: !model.state.isLocked)
+        }
+    }
+
+    private var shell: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
             if model.state.isLocked {
@@ -137,6 +168,6 @@ struct ShellView: View {
 }
 
 #Preview {
-    ShellView(model: ShellViewModel())
+    ShellView(model: ShellViewModel(), shield: PrivacyShieldModel(readIsCaptured: { false }))
         .preferredColorScheme(.dark)
 }
