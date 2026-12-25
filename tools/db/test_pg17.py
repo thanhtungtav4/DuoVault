@@ -15,6 +15,7 @@ DB = Path(__file__).resolve().parents[2] / "backend" / "db"
 sys.path.insert(0, str(DB))
 import executor_checks  # noqa: E402
 import login_checks  # noqa: E402
+import lock_privilege_checks  # noqa: E402
 import migration_runner as runner  # noqa: E402
 
 DATABASE = "duetvault_fixture"
@@ -230,8 +231,9 @@ MIGRATOR = "duetvault_migrator"
 # rejected by the head guard.
 # Slice 0033 (email OTP login) adds four tables, one
 # function, twelve indexes and one trigger; its plants and row
-# checks are in login_checks.py.
-LAST_MIGRATION = 33
+# checks are in login_checks.py. Slice 0034 replaces six
+# functions in place, no inventory or ACL changes.
+LAST_MIGRATION = 34
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -281,8 +283,8 @@ def psql(cid, user, on_error_stop=True):
 
 
 class Session:
-    def __init__(self, cid, on_error_stop=True):
-        self.proc = subprocess.Popen(psql(cid, MIGRATOR, on_error_stop),
+    def __init__(self, cid, on_error_stop=True, user=MIGRATOR):
+        self.proc = subprocess.Popen(psql(cid, user, on_error_stop),
                                      stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE,
                                      stderr=None if on_error_stop
@@ -436,7 +438,7 @@ def run(cid, expected_pending, final=True):
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
             == ["174|119"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
-        print("catalog: 63 app tables; 88 functions; 174 indexes; 119 user triggers; 0020-0032 ACL/catalog exact; state schema private",
+        print("catalog: 63 app tables; 88 functions; 174 indexes; 119 user triggers; 0020-0032 ACL/catalog exact; 0034 unchanged totals; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -4678,6 +4680,37 @@ $$;""")
           "rolled back", flush=True)
 
 
+def check_0034_null_reauth(cid):
+    """0032 head CHECK admits NULL but the real registry validator rejects it."""
+    for null in (False, True):
+        statements = _0031_enroll_statements(_ACCOUNT_0032, with_axes=True)
+        if null:
+            original = statements[-4]
+            statements[-4] = original.replace(
+                "last_operation_reauth_method = 'vault_password',",
+                "last_operation_reauth_method = NULL,")
+            require(statements[-4] != original, "0034 null reauth plant did not mutate")
+        with contextlib.closing(Session(cid, on_error_stop=False, user="postgres")) as s:
+            lock_privilege_checks.checked(s, "\\set VERBOSITY verbose")
+            lock_privilege_checks.checked(s,
+                "BEGIN; SET LOCAL ROLE duetvault_app; SET LOCAL search_path = '';")
+            for stmt in statements:
+                lock_privilege_checks.checked(s, stmt)
+            # Every row including the altered head was accepted; the
+            # validator, not an immediate CHECK or guard, must refuse.
+            s.send("SET CONSTRAINTS app.trg_account_device_registries_valid, "
+                   "app.trg_account_devices_valid, "
+                   "app.trg_account_pending_device_begin_refs_valid IMMEDIATE;")
+            if null:
+                require(any("55000" in err for err in s.errors),
+                        "0034 actual null reauth bundle passed registry validators")
+            else:
+                require(not s.errors, "0034 valid trusted enroll control rejected")
+            lock_privilege_checks.checked(s, "ROLLBACK;")
+    print("0034 null reauth: head accepts; registry validator rejects, control passes",
+          flush=True)
+
+
 def check_fixture_shape():
     # Fail closed before Docker starts if the fixture lags the
     # migration chain again (it sat at 22 while 0023-0025
@@ -4709,7 +4742,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 33,
+    require(files[-1].version == LAST_MIGRATION == 34,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -4756,6 +4789,9 @@ def check_fixture_shape():
     labels = [label for label, _plant in login_checks.PLANTS_0033]
     require(len(labels) == 7 and len(set(labels)) == 7,
             "0033 plant inventory shrank or duplicated a label")
+    labels = [label for label, _plant in lock_privilege_checks.PLANTS_0034]
+    require(len(labels) == 5 and len(set(labels)) == 5,
+            "0034 plant inventory shrank or duplicated a label")
     labels = [label for label, _insert
               in ROW_PLANTS_0027_ACCEPTED
               + ROW_PLANTS_0027_REJECTED]
@@ -4950,10 +4986,22 @@ def main():
         check_preflight_plants(cid, 32, PLANTS_0032)
         run(cid, [32], final=False)
         check_preflight_plants(cid, 33, login_checks.PLANTS_0033)
+        run(cid, [33], final=False)
+        check_0034_null_reauth(cid)
+        def role_session():
+            return Session(cid, on_error_stop=False, user="postgres")
+        lock_privilege_checks.check_roles(role_session, _0031_genesis_statements, before=True)
+        lock_privilege_checks.check_worker(role_session, _0031_genesis_statements, before=True)
+        check_preflight_plants(cid, 34, lock_privilege_checks.PLANTS_0034)
         run(cid, [LAST_MIGRATION])
+        lock_privilege_checks.check_roles(role_session, _0031_genesis_statements, before=False)
+        lock_privilege_checks.check_worker(role_session, _0031_genesis_statements, before=False)
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
         executor_checks.check_seeded(cid, DATABASE)
+        # Real COMMIT cases leave fake rows by design. Run after the older
+        # fixture's exact row-count assertions and before disposable teardown.
+        lock_privilege_checks.check_notification_xmin(role_session, _0031_genesis_statements)
     # The product executor, from an empty cluster of its own.
     with fixture() as cid:
         executor_checks.check(cid, DATABASE, psql(cid, "postgres"))
