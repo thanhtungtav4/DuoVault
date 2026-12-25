@@ -199,7 +199,8 @@
 //! marker. Promote sao lưu kiểm lại độ tươi cùng giao dịch promote
 //! (trục freshness ở [`crate::device_registry`]): tầng gọi mint ba
 //! trục từ [`AccountVaultBackup::restore_promotion_freshness`] trên
-//! chính aggregate này trong cùng giao dịch promote, không chép từ
+//! chính aggregate này trong cùng giao dịch promote, chỉ mint khi
+//! helper trả Ok (chính sequence không có marker), không chép từ
 //! request/biên nhận cũ; còn bản `Writing` hoặc bản `Complete` mới
 //! hơn chưa marker thì promote bị chặn, fallback hợp lệ (mọi bản
 //! mới hơn đã marker, không `Writing`) vẫn promote được.
@@ -867,6 +868,7 @@ impl VaultRestorePin {
 /// [`AccountVaultBackup::restore_promotion_freshness`]: tầng gọi
 /// mint ba trục này vào khẳng định/biên nhận promote sao lưu của
 /// [`crate::device_registry`] **trong cùng giao dịch promote**,
+/// chỉ mint từ kết quả Ok (chính sequence không còn marker),
 /// không tự chế và không chép từ request/biên nhận cũ — bản
 /// `Writing` complete sau `complete_restore` nhưng trước promote
 /// đổi `latest_complete_sequence`/`writing_present` và chặn
@@ -1722,6 +1724,9 @@ pub enum VaultBackupError {
     /// rollback (CTO D4), pin không ghim.
     #[error("vault backup not available")]
     RestoreSnapshotSuperseded,
+    /// Chính sequence định promote còn marker không dùng được.
+    #[error("vault backup not available")]
+    RestoreSnapshotUnusable,
     #[error("vault backup not available")]
     RestoreDataMissing,
     #[error("vault backup not available")]
@@ -2084,22 +2089,44 @@ impl AccountVaultBackup {
     /// [`RestorePromotionFreshness`]): sequence bản `Complete` mới
     /// nhất (0 khi chưa có), còn bản `Writing` không, và mọi bản
     /// `Complete` cao hơn `sequence` đã marker không dùng được
-    /// chưa. Helper thuần đọc: không kiểm `sequence` có tồn tại
-    /// hay là bản `Complete` — cổng promote đòi thêm
-    /// `latest >= sequence > 0` và chuỗi exact D5.
-    #[must_use]
-    pub fn restore_promotion_freshness(&self, sequence: u64) -> RestorePromotionFreshness {
-        RestorePromotionFreshness {
+    /// chưa. Không mint được nếu chính sequence còn marker, dù nó
+    /// là bản mới nhất. Không thay nghĩa ba trục lưu trữ.
+    /// Helper không kiểm sequence có tồn tại hay là bản Complete;
+    /// cổng promote đòi thêm latest >= sequence > 0 và chuỗi D5.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultBackupError::RestoreSnapshotUnusable`] nếu chính
+    /// sequence còn marker; caller phải từ chối promote, không
+    /// tự điền trục hoặc dùng lại snapshot freshness cũ.
+    pub fn restore_promotion_freshness(
+        &self,
+        sequence: u64,
+    ) -> Result<RestorePromotionFreshness, VaultBackupError> {
+        if self
+            .restore_unusable_sequences
+            .binary_search(&sequence)
+            .is_ok()
+        {
+            return Err(VaultBackupError::RestoreSnapshotUnusable);
+        }
+        Ok(RestorePromotionFreshness {
             latest_complete_sequence: self.latest_complete().map_or(0, |entry| entry.sequence),
             writing_present: self.has_writing(),
-            newer_complete_all_unusable: self.snapshots.iter().all(|candidate| {
-                !candidate.is_complete()
-                    || candidate.sequence <= sequence
-                    || self
-                        .restore_unusable_sequences
-                        .contains(&candidate.sequence)
-            }),
-        }
+            newer_complete_all_unusable: self.newer_complete_all_unusable(sequence),
+        })
+    }
+
+    // CTO D4: independent of a marker on the candidate itself.
+    // begin/complete_restore must still allow re-verifying that candidate.
+    fn newer_complete_all_unusable(&self, sequence: u64) -> bool {
+        self.snapshots.iter().all(|candidate| {
+            !candidate.is_complete()
+                || candidate.sequence <= sequence
+                || self
+                    .restore_unusable_sequences
+                    .contains(&candidate.sequence)
+        })
     }
 
     /// Đã từng có bất kỳ ảnh chụp nào chưa (kể cả đã dọn/prune hết):
@@ -2188,10 +2215,7 @@ impl AccountVaultBackup {
     /// mọi `Complete` mới hơn đã marker không dùng được. Vị trí
     /// gọi giữ nguyên thứ tự kiểm riêng của từng đường.
     fn check_restore_freshness(&self, sequence: u64) -> Result<(), VaultBackupError> {
-        if !self
-            .restore_promotion_freshness(sequence)
-            .newer_complete_all_unusable
-        {
+        if !self.newer_complete_all_unusable(sequence) {
             return Err(VaultBackupError::RestoreSnapshotSuperseded);
         }
         Ok(())
@@ -7682,6 +7706,7 @@ mod tests {
             VaultBackupError::RestorePinActive,
             VaultBackupError::RestorePrimaryStillActive,
             VaultBackupError::RestoreSnapshotSuperseded,
+            VaultBackupError::RestoreSnapshotUnusable,
             VaultBackupError::RestoreDataMissing,
             VaultBackupError::RestoreIntegrityMismatch,
             VaultBackupError::RestoreKeyUnavailable,
@@ -18644,7 +18669,7 @@ mod tests {
                 at(1060),
             )
             .unwrap();
-        let freshness = backup.restore_promotion_freshness(2);
+        let freshness = backup.restore_promotion_freshness(2).unwrap();
         assert_eq!(freshness.latest_complete_sequence(), 2);
         assert!(freshness.writing_present());
         assert!(freshness.newer_complete_all_unusable());
@@ -18680,7 +18705,7 @@ mod tests {
                 at(1080),
             )
             .unwrap();
-        let freshness = backup.restore_promotion_freshness(2);
+        let freshness = backup.restore_promotion_freshness(2).unwrap();
         assert_eq!(freshness.latest_complete_sequence(), 3);
         assert!(!freshness.writing_present());
         assert!(!freshness.newer_complete_all_unusable());
@@ -18759,7 +18784,7 @@ mod tests {
                 at(1120),
             )
             .unwrap();
-        let freshness = backup.restore_promotion_freshness(2);
+        let freshness = backup.restore_promotion_freshness(2).unwrap();
         assert_eq!(freshness.latest_complete_sequence(), 3);
         assert!(!freshness.writing_present());
         assert!(freshness.newer_complete_all_unusable());
@@ -18841,6 +18866,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(backup.restore_unusable_sequences(), [3]);
+        assert_eq!(
+            backup.restore_promotion_freshness(3),
+            Err(VaultBackupError::RestoreSnapshotUnusable)
+        );
         let assertion = restore_assertion(
             &backup,
             op(22),
@@ -18871,6 +18900,12 @@ mod tests {
             .unwrap();
         assert!(backup.restore_pin().is_none());
         assert!(backup.restore_unusable_sequences().is_empty());
+        assert!(
+            backup
+                .restore_promotion_freshness(3)
+                .unwrap()
+                .allows_promotion_of(3)
+        );
         rehydrate_ok(&backup, backup_policy);
         // Marker đã xóa: bản 2 không còn fallback qua bản 3.
         let assertion = restore_assertion(
@@ -19525,7 +19560,7 @@ mod tests {
         ));
         assert!(backup.restore_pin().is_none());
         assert_eq!(backup.restore_unusable_sequences(), [2, 3]);
-        let freshness = backup.restore_promotion_freshness(1);
+        let freshness = backup.restore_promotion_freshness(1).unwrap();
         assert_eq!(freshness.latest_complete_sequence(), 3);
         assert!(!freshness.writing_present());
         assert!(freshness.newer_complete_all_unusable());
@@ -19535,6 +19570,7 @@ mod tests {
         assert!(
             rehydrated
                 .restore_promotion_freshness(1)
+                .unwrap()
                 .allows_promotion_of(1)
         );
         // Exact-retry complete sau TTL pin rất lâu: không kiểm lại
@@ -19591,7 +19627,7 @@ mod tests {
                 at(1070),
             )
             .unwrap();
-        let freshness = backup.restore_promotion_freshness(2);
+        let freshness = backup.restore_promotion_freshness(2).unwrap();
         assert_eq!(freshness.latest_complete_sequence(), 2);
         assert!(freshness.writing_present());
         assert!(!freshness.allows_promotion_of(2));
@@ -19605,7 +19641,7 @@ mod tests {
                 at(1080),
             )
             .unwrap();
-        let freshness = backup.restore_promotion_freshness(2);
+        let freshness = backup.restore_promotion_freshness(2).unwrap();
         assert_eq!(freshness.latest_complete_sequence(), 2);
         assert!(!freshness.writing_present());
         assert!(freshness.newer_complete_all_unusable());
