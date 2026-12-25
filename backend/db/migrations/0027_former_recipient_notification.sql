@@ -834,7 +834,7 @@ BEGIN
             WHERE c.relnamespace = app_schema_oid
                 AND c.relname = 'notification_deliveries'), ''),
             'UTF8')), 'hex')
-            <> 'ad26d16b15881c50b231e91803a6692690a273ffb731cad93dae71d28649d49c'
+            <> 'bb0ca6fb5a94d5bd0c6bdf633ee9ade3c25f427929f8eb728b59ba2a27df6bc3'
         OR encode(sha256(convert_to(coalesce((
             SELECT string_agg(
                 ic.relname || ':'
@@ -1143,11 +1143,12 @@ BEGIN
     END IF;
     -- The exact default-privilege rows slice 0019 left for
     -- the four roles: the owner revoke-PUBLIC set only --
-    -- tables, sequences, functions and types in schemas app
-    -- and migration, schemas globally (the global row renders
-    -- its namespace as '-') -- every exploded entry the owner
-    -- alone, granted by the owner and not grantable, and no
-    -- row at all for the migrator, app or worker role. A
+    -- types and functions, both global (a global row renders
+    -- its namespace as '-'), the only two kinds with a
+    -- built-in PUBLIC default to take away -- every exploded
+    -- entry the owner alone, granted by the owner and not
+    -- grantable, and no row at all for the migrator, app or
+    -- worker role. A
     -- planted ALTER DEFAULT PRIVILEGES grant to the worker
     -- role or excess app privileges in schema app is drift
     -- from the slice 0019 rows this slice stands on, past a
@@ -1181,34 +1182,8 @@ BEGIN
             WHERE d.defaclrole IN (owner_oid, migrator_oid,
                 app_oid, worker_oid))
             IS DISTINCT FROM ARRAY[
-                'duetvault_owner:-:n:duetvault_owner:CREATE:false:duetvault_owner',
-                'duetvault_owner:-:n:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:T:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:f:duetvault_owner:EXECUTE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:DELETE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:INSERT:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:MAINTAIN:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:REFERENCES:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:TRIGGER:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:TRUNCATE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:migration:T:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:migration:f:duetvault_owner:EXECUTE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:DELETE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:INSERT:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:MAINTAIN:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:REFERENCES:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:TRIGGER:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:TRUNCATE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:UPDATE:false:duetvault_owner'] THEN
+                'duetvault_owner:-:T:duetvault_owner:USAGE:false:duetvault_owner',
+                'duetvault_owner:-:f:duetvault_owner:EXECUTE:false:duetvault_owner'] THEN
         RAISE EXCEPTION 'duetvault former recipient notification preflight failed';
     END IF;
     -- No rewrite rule on the target table (a rule could

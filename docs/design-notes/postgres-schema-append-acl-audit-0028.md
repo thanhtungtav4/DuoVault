@@ -66,15 +66,21 @@ The DO block asserts, fail-closed with one generic error:
   or any other grantee. An empty or null ACL renders one `-` row
   through the left join, so no object escapes the exact array.
 - AA-B4 the exact function ACL (owner EXECUTE alone on each of the
-  17 guard/validator functions) and type ACL (owner USAGE alone on
-  each of the 24 row and array types), same `-` rendering.
+  17 guard/validator functions) and the exact effective type ACL on
+  each of the 24 row and array types: the built-in default alone,
+  USAGE for the owner and for PUBLIC (rendered `-`). PostgreSQL
+  applies no default privileges to a table's row and array types and
+  leaves `typacl` null, so the pin reads
+  `coalesce(typacl, acldefault('T', typowner))`; an empty `{}` still
+  renders a bare `-` row and fails.
 - AA-B5 no column ACL anywhere on the 12 tables (`attacl IS NULL`
   on every live column) and every TOAST table behind them owned by
   the owner with `relacl` NULL in schema `pg_toast`.
 - AA-B6 the exact schema `app` ACL and the exact
   default-privilege rows slice 0019 left for the four roles (the
-  owner revoke-PUBLIC set only, 28 exploded entries, no row at all
-  for the migrator, app or worker role), the same array slices
+  owner revoke-PUBLIC set only: two global rows, functions and types,
+  one owner entry each, no row at all for the migrator, app or
+  worker role), the same array slices
   0026/0027 pin.
 - AA-B7 inventory ban and exact name inventories: no view,
   materialized view, partitioned table or partitioned index,
@@ -179,13 +185,11 @@ The DO block asserts, fail-closed with one generic error:
   one. A plant granted, used and revoked before 0028 runs is
   invisible here; only audit logs and the investigation below speak
   to that.
-- Array-type `typacl` unconfirmed: the owner-USAGE-alone pin on the
-  12 array types follows the row-type convention and has not been
-  confirmed on a real PostgreSQL 17 instance. The disposable PG17
-  fixture (`tools/db/test_pg17.py`, `check_0028_catalog` plus the 33
-  `PLANTS_0028` cases) is what will prove or refute it. Until that
-  fixture runs green, this slice must not be described as closing
-  the 0020-0024 residual gap.
+- PUBLIC keeps USAGE on the row and array types. The first draft
+  pinned the owner entry alone; the real PG17 run of 25/12/2026
+  refuted that for the row and the array half alike. Slice 0019
+  accepted the implicit USAGE: app and worker hold no CREATE
+  anywhere, and reading a table needs the table ACL.
 - Function-body replacement and full-profile recreation
   residuals: a guard or validator body replaced in place by
   `CREATE OR REPLACE` (same name, zero arguments, owner, ACL,
@@ -288,18 +292,21 @@ statement and its output in the incident record.
    legitimate owner entry of the exact 0019 set revoked (a
    missing exploded row in the audit array) is re-granted
    exactly, one statement per missing entry, after establishing
-   who revoked it — schema-scoped rows as in
-   `ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner IN SCHEMA
-   app GRANT SELECT ON TABLES TO duetvault_owner;`, the global
-   schemas row without `IN SCHEMA` as in
-   `ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner GRANT
-   CREATE, USAGE ON SCHEMAS TO duetvault_owner;` — never a
-   blanket re-grant of the whole set, which would mask which
-   entries were touched.
+   who revoked it. The set has two rows, both global, so neither
+   repair carries `IN SCHEMA`:
+   `ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner GRANT EXECUTE
+   ON FUNCTIONS TO duetvault_owner;` and
+   `ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner GRANT USAGE
+   ON TYPES TO duetvault_owner;`. If a whole row is missing, PUBLIC
+   got its built-in default back: restore it with the slice 0019
+   statement, `… REVOKE ALL ON FUNCTIONS FROM PUBLIC;` or
+   `… REVOKE ALL ON TYPES FROM PUBLIC;`.
 3. Revoke the object ACL back to the owner alone, exactly these 12
    tables, 17 functions and 12 row types, from PUBLIC, worker,
    migrator and app (app is revoked too and re-granted in step 4,
-   so a grantable or excess app entry cannot survive). The 12 array
+   so a grantable or excess app entry cannot survive). The row types
+   keep their PUBLIC USAGE entry, which is the built-in default the
+   audit pins, so their revokes do not name PUBLIC. The 12 array
    types are deliberately absent from this list: PostgreSQL forbids
    setting privileges on array types, so `GRANT`/`REVOKE ... ON
    TYPE app._<table>` errors out and an array type's `typacl` is
@@ -341,18 +348,18 @@ REVOKE ALL ON FUNCTION app.guard_account_relay_admission_ledgers() FROM PUBLIC, 
 REVOKE ALL ON FUNCTION app.guard_account_relay_admissions() FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
 REVOKE ALL ON FUNCTION app.guard_account_relay_admission_meters() FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
 REVOKE ALL ON FUNCTION app.validate_account_relay_admissions() FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_lock_operations FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_locks FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_otp_defence_refs FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_otp_defences FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_recovery_key_attempt_refs FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_recovery_key_attempts FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_relay_admission_ledgers FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_relay_admission_meters FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_relay_admissions FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_unlock_initiate_history FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_vault_transfer_operations FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
-REVOKE ALL ON TYPE app.account_vault_transfers FROM PUBLIC, duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_lock_operations FROM duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_locks FROM duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_otp_defence_refs FROM duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_otp_defences FROM duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_recovery_key_attempt_refs FROM duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_recovery_key_attempts FROM duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_relay_admission_ledgers FROM duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_relay_admission_meters FROM duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_relay_admissions FROM duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_unlock_initiate_history FROM duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_vault_transfer_operations FROM duetvault_worker, duetvault_migrator, duetvault_app;
+REVOKE ALL ON TYPE app.account_vault_transfers FROM duetvault_worker, duetvault_migrator, duetvault_app;
 ```
 
    An unknown grantee found in step 1 (for example
@@ -377,8 +384,10 @@ GRANT SELECT, INSERT ON TABLE app.account_relay_admissions TO duetvault_app;
 GRANT SELECT, INSERT, DELETE ON TABLE app.account_unlock_initiate_history TO duetvault_app;
 ```
 
-   Functions and row types get no re-grant: the owner EXECUTE /
-   USAGE entry alone is the target state. Array types get no
+   Functions get no re-grant: the owner EXECUTE entry alone is the
+   target state. A row type needs one only if its PUBLIC entry is
+   missing: `GRANT USAGE ON TYPE app.<table> TO PUBLIC;` (an explicit
+   ACL equal to the default passes the audit). Array types get no
    re-grant either — none is possible (see step 3); their access
    follows the row type.
 5. Column ACL, column by column: for every column of the 12 tables
@@ -689,8 +698,7 @@ GRANT CREATE, USAGE ON SCHEMA app TO duetvault_owner;
   rows for schema `app` before checking rejection and the
   27-row ledger. It does not roll
   back with the other 32 plants.
-  The fixture itself has not run in this slice (no Docker/PG17 on
-  the authoring VM); that run is the residual proof, array-type
-  typacl included.
+  Run on real PostgreSQL 17 on 25/12/2026; see
+  `docs/verification/pg17-disposable-apply.md`.
 - `backend/db/test_migration_runner.py`: contiguous chain assert
   extended to 0028.

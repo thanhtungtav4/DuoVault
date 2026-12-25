@@ -963,7 +963,7 @@ BEGIN
                         WHERE relnamespace = app_schema_oid
                             AND relname IN ('account_device_registries', 'account_devices')))),
             ''), 'UTF8')), 'hex')
-            <> '6178f3b3458695c09382fb413fca449c780c7b43ef3007be31bc6f4988e84e74'
+            <> '03f7237f8f3a7fc9e7ad08727ab3157142e83ed6da4deec5fb67457b8b1ab3d8'
         OR EXISTS (
             SELECT 1 FROM pg_trigger AS tg
             JOIN pg_class AS t ON t.oid = tg.tgrelid
@@ -1133,11 +1133,12 @@ BEGIN
     END IF;
     -- The exact default-privilege rows slice 0019 left for
     -- the four roles: the owner revoke-PUBLIC set only --
-    -- tables, sequences, functions and types in schemas app
-    -- and migration, schemas globally (the global row renders
-    -- its namespace as '-') -- every exploded entry the owner
-    -- alone, granted by the owner and not grantable, and no
-    -- row at all for the migrator, app or worker role. A
+    -- types and functions, both global (a global row renders
+    -- its namespace as '-'), the only two kinds with a
+    -- built-in PUBLIC default to take away -- every exploded
+    -- entry the owner alone, granted by the owner and not
+    -- grantable, and no row at all for the migrator, app or
+    -- worker role. A
     -- planted ALTER DEFAULT PRIVILEGES grant to the worker
     -- role or excess app privileges in schema app would
     -- otherwise auto-apply to the begin references and the
@@ -1171,34 +1172,8 @@ BEGIN
             WHERE d.defaclrole IN (owner_oid, migrator_oid,
                 app_oid, worker_oid))
             IS DISTINCT FROM ARRAY[
-                'duetvault_owner:-:n:duetvault_owner:CREATE:false:duetvault_owner',
-                'duetvault_owner:-:n:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:app:S:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:T:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:app:f:duetvault_owner:EXECUTE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:DELETE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:INSERT:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:MAINTAIN:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:REFERENCES:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:TRIGGER:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:TRUNCATE:false:duetvault_owner',
-                'duetvault_owner:app:r:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:UPDATE:false:duetvault_owner',
-                'duetvault_owner:migration:S:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:migration:T:duetvault_owner:USAGE:false:duetvault_owner',
-                'duetvault_owner:migration:f:duetvault_owner:EXECUTE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:DELETE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:INSERT:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:MAINTAIN:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:REFERENCES:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:SELECT:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:TRIGGER:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:TRUNCATE:false:duetvault_owner',
-                'duetvault_owner:migration:r:duetvault_owner:UPDATE:false:duetvault_owner'] THEN
+                'duetvault_owner:-:T:duetvault_owner:USAGE:false:duetvault_owner',
+                'duetvault_owner:-:f:duetvault_owner:EXECUTE:false:duetvault_owner'] THEN
         RAISE EXCEPTION 'duetvault pending device preflight failed';
     END IF;
     -- No rewrite rule on a target table (a rule could rewrite
@@ -2381,8 +2356,8 @@ BEGIN
     END IF;
     IF head_generation - entry_count
             < revoked_count + min_promotes + ref_count
-                + CASE WHEN head_pending_status = 'cancelled'
-                    THEN 1 ELSE 0 END
+                + (CASE WHEN head_pending_status = 'cancelled'
+                    THEN 1 ELSE 0 END)
     THEN
         PERFORM app.guard_fail();
     END IF;

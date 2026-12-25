@@ -20,9 +20,10 @@ mười, function-replace repair một body), slice 0030
 mười một, function-replace repair một body) và slice 0031
 (thu hồi máy chính bằng khóa khôi phục, append-after-grants
 thứ mười hai, ALTER ma trận cộng function-replace validator)
-là nháp chưa
-áp dụng trên PostgreSQL 17 thật, chưa parser-verified.
-Fixture PG17 đã bump `LAST_MIGRATION` 22→31
+là nháp, chưa triển khai ở đâu. Ngày 25/12/2026 cả chuỗi
+0001–0032 đã áp sạch trên một PostgreSQL 17 tạm, 258 plant đều
+bị preflight từ chối; phạm vi và giới hạn ở link cuối đoạn này.
+Fixture PG17 đã bump `LAST_MIGRATION` 22→32
 kèm assert ledger/catalog exact và plant-test preflight 0025
 (29 plant trên bốn bảng đích, gồm plant PK bảng tham chiếu ngoài target bị thay bằng UNIQUE cùng cột/cùng tên `pk_`), 0026 (27 plant trên hai
 bảng đích, function pin, bảng begin-refs có sẵn và hai plant
@@ -125,8 +126,7 @@ tên reject, transaction rollback),
 đòi reject, rollback từng plant (riêng publication 0028 do
 admin disposable của container trồng committed rồi drop
 trong `finally`, vì `FOR TABLES IN SCHEMA` cần superuser
-mà migrator/owner NOSUPERUSER); lượt chạy thật của
-fixture mới còn residual. Kind
+mà migrator/owner NOSUPERUSER). Kind
 audit pending vẫn ngoài scope 0027, chờ quyết domain riêng;
 consumer `SendFormerMemberNotice`, fan-out và endpoint chưa
 có. Gap 0020–0024 (năm slice đó tạo bảng/function mới mà không
@@ -137,10 +137,10 @@ lúc 0026 chạy, không hồi tố chứng minh ACL 0020–0024) nay có
 slice 0028 audit-only đối chiếu exact ACL 12 bảng/17
 function/24 type row+array của 0020–0024, schema `app`,
 `pg_default_acl`, attacl/TOAST, fail-closed không auto-revoke
-(repair theo runbook ops trong design note) — nhưng 0028 là
-nháp chưa chạy PostgreSQL 17 thật, pin `typacl` array type
-chưa được xác nhận trên PG17 thật, nên chưa tuyên bố đóng
-gap trước khi fixture PG17 chạy thật xanh.
+(repair theo runbook ops trong design note). 0028 đã áp sạch
+trên PG17 tạm; pin ACL kiểu được sửa theo thực tế: kiểu hàng và
+kiểu mảng của bảng luôn giữ quyền mặc định, PUBLIC có `USAGE`.
+Gap chỉ đóng trên một DB cụ thể khi 0028 chạy qua ở chính DB đó.
 [Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
 Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
 Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
@@ -891,9 +891,10 @@ là trạng thái lịch sử ở thời điểm viết slice.
   EXECUTE chỉ `app.guard_fail()` cho app/worker, không grant
   sequence, không TRUNCATE/REFERENCES/TRIGGER/MAINTAIN/CREATE/GRANT
   OPTION trong ma trận, không grant nào trên `migration`; default
-  privileges FOR ROLE owner chỉ thu hồi PUBLIC trên
-  TABLES/SEQUENCES/FUNCTIONS/TYPES trong `app` và `migration` và
-  SCHEMAS (9 câu, 24 statement toàn 0019), không auto-grant,
+  privileges FOR ROLE owner chỉ thu hồi PUBLIC: TABLES/SEQUENCES
+  trong `app` và `migration`, FUNCTIONS/TYPES/SCHEMAS toàn cục (hàm
+  và kiểu không thu hồi được theo schema; 7 câu, 22 statement toàn
+  0019), không auto-grant,
   không restate revoke state — object mới phải grant tường minh
   + cập nhật ma trận checker cùng review.
   RLS hoãn có chủ đích (GUC không tin cậy với credential app tập
@@ -1398,9 +1399,8 @@ là trạng thái lịch sử ở thời điểm viết slice.
   điều tra, repair FK retarget/drop bảng giả cùng tên,
   internal RI trigger bị disable là break-glass/superuser,
   áp lại 0028). Residual:
-  `typacl` array type pin theo convention, chưa xác nhận trên
-  PostgreSQL 17 thật, fixture PG17 (33 plant + catalog) sẽ
-  chứng minh; chưa tuyên bố đóng gap 0020–0024. Thiết kế:
+  PUBLIC giữ `USAGE` trên kiểu hàng/mảng của bảng (mặc định của
+  PostgreSQL, 0019 đã chấp nhận). Thiết kế:
   `docs/design-notes/postgres-schema-append-acl-audit-0028.md`.
 - `migrations/0029_account_relay_admission_validator.sql` —
   slice sửa validator nhận phiên relay, append-after-grants
@@ -1453,10 +1453,9 @@ là trạng thái lịch sử ở thời điểm viết slice.
   không bundle ghi đầu sổ/record/meter nào commit qua
   được snapshot đầu sổ, và tính rỗng đó được assert trong
   preflight chứ không chỉ ghi trong header. Residual:
-  nháp chưa áp dụng, chưa chứng minh trên PostgreSQL 17
-  thật, fixture PG17 (34 plant preflight + plant hàng
-  genesis/bundle hợp lệ/thiếu meter) mới là bằng chứng
-  đóng defect. Thiết kế:
+  nháp chưa áp dụng ở đâu; defect tái hiện và hết trên PG17
+  tạm ngày 25/12/2026 (34 plant preflight + plant hàng
+  genesis/bundle hợp lệ/thiếu meter). Thiết kế:
   `docs/design-notes/postgres-schema-account-relay-admission.md`.
 - `migrations/0030_account_lock_validator.sql` —
   slice sửa validator khóa tài khoản, append-after-grants
@@ -1661,8 +1660,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   vẫn `UnsupportedLastOperationAxes` (không hạ cấp),
   legacy axes null là `LegacyEnroll`, một phần/thừa/
   sai bound là `InvalidBundle`. Residual: nháp chưa áp
-  dụng, chưa proven trên PostgreSQL 17 thật (PG17 thật
-  mới proven tới 0024; 0025–0032 chưa proven), fixture
+  dụng ở đâu; đã áp sạch trên PG17 tạm ngày 25/12/2026, fixture
   PG17 (seed grandfather enroll commit trước khi áp,
   plant lỗi begin đầu tiên trên ma trận cũ, 40 plant
   preflight gồm enroll tin cậy do máy phụ duyệt, plant
@@ -2248,7 +2246,10 @@ thêm, cast chỉ sau string literal/hằng nguyên cạnh cast
 text/kiểu cột qualify namespace, và chứng minh canonicalizer
 nguồn↔deparse khớp mà cast cột bị reject, derivation
 conkey thứ tự tham chiếu đầu tiên (PG17 thật: 16/64 record
-lệch attnum) + simple CASE cột bigint deparse dạng searched,
+lệch attnum) + simple CASE cột bigint giữ nguyên dạng simple,
+`IS NOT DISTINCT FROM` deparse thành `NOT ... IS DISTINCT
+FROM`, hằng nguyên bị ép `::numeric`/`::bigint` theo rule kiểu
+(PG17 thật lần ba: 1/64 record lệch),
 shape khác fail closed/danh tính constraint FK tham chiếu
 (contype/conkey/conindid, plant PK→UNIQUE cùng cột/cùng
 tên `pk_` bị reject)/`::numeric` cạnh EXTRACT(EPOCH)

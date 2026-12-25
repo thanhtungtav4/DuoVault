@@ -21473,10 +21473,10 @@ EXPECTED_HASHES_0025 = {'alter-add-column:account_audit_log_entries': '32449187b
  'function:guard_notification_deliveries': 'c4e3af7ab490c27a',
  'function:validate_account_audit_log': 'b62bdeca259de26b',
  'index:uq_notification_deliveries_dedupe': '0961774d14d4e7a3',
- 'migration:normalized': '57cfad2ceb2323d2',
+ 'migration:normalized': 'db4e810c5cc90805',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': 'e97e14c1fbd952af',
+ 'statement:do:0': '9deb3504cfb12f37',
  'statement:revoke:0': '20cf8deacfe7e812',
  'statement:revoke:1': 'fa4f01b8a78a8467',
  'statement:revoke:2': '616937762104aa42',
@@ -21840,14 +21840,19 @@ EXPECTED_REVOKES_0025 = {
 # off): a check constraint's conkey is the expression's
 # referenced columns in first-reference order (the
 # second real PG17 run proved 16/64 records differ from
-# attnum order, and the operation-matrix simple CASE
-# deparses searched), a foreign key's
+# attnum order), a foreign key's
 # conindid is the referenced primary-key/unique index (parsed
 # from the frozen chain, exactly one match asserted), and the
 # deparse casts a bigint operand to numeric beside an
 # EXTRACT(EPOCH ...) numeric operand, so the derived
 # expression inserts that ::numeric by type rule and a manual
 # ::numeric in the frozen source fails instead of passing.
+# The same parser coercions on integer literals (::numeric
+# beside a numeric operand, ::bigint as a bigint % divisor or
+# a GREATEST/LEAST/COALESCE argument), NOT over IS DISTINCT
+# FROM, and simple CASE kept as written are derived the way
+# the third real PG17 run printed them (1/64 records off, the
+# operation matrix).
 # Token order, operators,
 # identifiers and literals stay pinned; a regrouping that
 # preserves the exact token stream is the one form not
@@ -22103,59 +22108,53 @@ def _check_conkey(expr: str, columns: list) -> str:
     return ",".join(referenced) if referenced else "-"
 
 
-def _expand_simple_case(expr: str, columns: list) -> str:
-    """Expand the one simple-CASE shape the frozen sources
-    carry to the searched form the PG17 deparse showed for
-    ck_notification_deliveries_operation_matrix (the real
-    run's expression digest differed on exactly that
-    constraint): CASE <bigint column> WHEN <integer>
-    THEN ... ELSE ... END becomes CASE WHEN <column> =
-    <integer> THEN ... . Any other simple-CASE shape is
-    unsupported and fails the derivation closed, so a
-    planted or future shape is never silently treated as
-    equivalent to a searched CASE."""
+def _deparse_analyzed_forms(expr: str, columns: list) -> str:
+    """Respell the two source forms whose analyzed tree
+    PostgreSQL deparses differently or that need a proven
+    shape, as the real PG17 run printed them for
+    ck_notification_deliveries_operation_matrix:
+    a IS NOT DISTINCT FROM b is analyzed to NOT over
+    IS DISTINCT FROM, so it becomes NOT a IS DISTINCT FROM b;
+    a simple CASE is deparsed as a simple CASE and stays
+    unchanged (never searched). Only the shapes that run
+    proved are accepted -- a single column left of IS NOT
+    DISTINCT FROM, and CASE <bigint column> WHEN <integer>
+    THEN -- and any other shape fails the derivation closed
+    instead of guessing a pin."""
     col_types = {name: kind for name, kind, _not_null
                  in columns}
     tokens = _0025_EXPR_TOKEN.findall(expr)
+    boundary = ("(", ",", "and", "or", "when", "then",
+                "else", "case")
     out: list[str] = []
+    cases: list[bool] = []
     i = 0
     while i < len(tokens):
-        if tokens[i] != "case" or (
-                i + 1 < len(tokens)
-                and tokens[i + 1] == "when"):
-            out.append(tokens[i])
-            i += 1
+        token = tokens[i]
+        if tokens[i:i + 4] == ["is", "not", "distinct",
+                               "from"]:
+            assert out and out[-1] in col_types and (
+                len(out) == 1 or out[-2] in boundary), expr
+            out[-1:] = ["not", out[-1], "is", "distinct",
+                        "from"]
+            i += 4
             continue
-        assert i + 2 < len(tokens) \
-            and col_types.get(tokens[i + 1]) == "bigint" \
-            and tokens[i + 2] == "when", expr
-        operand = tokens[i + 1]
-        out.append("case")
-        i += 2
-        nested = 0
-        while i < len(tokens):
-            token = tokens[i]
-            if token == "case":
-                assert i + 1 < len(tokens) \
-                    and tokens[i + 1] == "when", expr
-                nested += 1
-            elif token == "end":
-                if nested == 0:
-                    out.append(token)
-                    i += 1
-                    break
-                nested -= 1
-            elif token == "when" and nested == 0:
-                assert i + 2 < len(tokens) \
-                    and tokens[i + 1].isdigit() \
-                    and tokens[i + 2] == "then", expr
-                out += ["when", operand, "="]
-                i += 1
-                continue
-            out.append(token)
-            i += 1
-        else:
-            raise AssertionError(expr)
+        if token == "case":
+            simple = tokens[i + 1:i + 2] != ["when"]
+            assert not simple or (
+                col_types.get(tokens[i + 1]) == "bigint"
+                and tokens[i + 2] == "when"), expr
+            cases.append(simple)
+        elif token == "when":
+            assert cases and (not cases[-1] or (
+                tokens[i + 1].isdigit()
+                and tokens[i + 2] == "then")), expr
+        elif token == "end":
+            assert cases, expr
+            cases.pop()
+        out.append(token)
+        i += 1
+    assert not cases, expr
     return " ".join(out)
 
 
@@ -22261,11 +22260,16 @@ def _derived_check_expr(expr: str, columns: list) -> str:
     is a plant and fails here: the cast is derived, never
     authored, so it cannot be smuggled into the source to
     make a planted definition hash like the frozen one.
-    The simple CASE over a bigint column with integer WHEN
-    values (ck_notification_deliveries_operation_matrix)
-    is expanded to its searched deparse form first; any
-    other simple-CASE shape fails closed."""
-    text = _expand_simple_case(
+    Integer literals follow the same parser coercion: beside
+    a numeric operand the deparse shows ::numeric on the
+    literal (none when it exceeds bigint), as the divisor of
+    a bigint % it shows ::bigint, and as an argument of a
+    GREATEST / LEAST / COALESCE over bigint columns or in an
+    IN list beside a bigint column it shows ::bigint. IS NOT
+    DISTINCT FROM and simple CASE are respelled first by
+    _deparse_analyzed_forms, which fails closed on any shape
+    the real PG17 run has not proven."""
+    text = _deparse_analyzed_forms(
         _0025_expand_between(expr.lower()), columns)
     assert not re.search(
         r"(?:[a-z_][a-z0-9_]*|\))\s*::\s*numeric\b", text), expr
@@ -22339,8 +22343,13 @@ def _derived_check_expr(expr: str, columns: list) -> str:
             return None
         if words[j] == ")":
             start = matching_open(j)
+            # A keyword before the group is not a function
+            # name: AND (...) > n compares the group alone.
             if start > 0 and re.fullmatch(
-                    r"[a-z_][a-z0-9_]*", words[start - 1]):
+                    r"[a-z_][a-z0-9_]*", words[start - 1]) \
+                    and words[start - 1] not in (
+                        "and", "or", "not", "when", "then",
+                        "else", "case"):
                 start -= 1
             return start, j
         if (re.fullmatch(r"[a-z_][a-z0-9_]*", words[j])
@@ -22364,10 +22373,55 @@ def _derived_check_expr(expr: str, columns: list) -> str:
             return j, j
         return j, j
 
-    inserts = set()
+    inserts: dict[int, str] = {}
+
+    def cast(position: int, kind: str) -> None:
+        assert inserts.get(position, kind) == kind, expr
+        inserts[position] = kind
+
     for index, word in enumerate(words):
-        if word not in ("+", "-", "*", "/", "=", "<>", "<",
-                        ">", "<=", ">="):
+        # A bare integer argument of a bigint GREATEST /
+        # LEAST / COALESCE is coerced to bigint.
+        if (word in ("greatest", "least", "coalesce")
+                and words[index + 1:index + 2] == ["("]):
+            end = matching_close(index + 1)
+            if span_type(index, end) == "bigint":
+                depth = 0
+                for j in range(index + 1, end):
+                    if words[j] == "(":
+                        depth += 1
+                    elif words[j] == ")":
+                        depth -= 1
+                    elif (depth == 1 and words[j].isdigit()
+                            and words[j - 1] in ("(", ",")
+                            and words[j + 1] in (")", ",")):
+                        cast(tokens[j][2], "bigint")
+            continue
+        if word == "in" and words[index + 1:index + 2] == ["("]:
+            # An IN list is one array of the common type, so
+            # beside a bigint column every integer literal is
+            # coerced to bigint.
+            end = matching_close(index + 1)
+            digits = [j for j in range(index + 2, end)
+                      if words[j].isdigit()]
+            if not digits:
+                continue
+            left = left_operand(index)
+            if left and words[left[0]] == "num_nonnulls":
+                # num_nonnulls returns integer: no coercion.
+                continue
+            # Beyond that, only a bigint column beside plain
+            # int4 literals has been proven on a real run:
+            # fail closed.
+            assert left and span_type(*left) == "bigint" \
+                and digits == list(range(index + 2, end, 2)) \
+                and all(int(words[j]) < 2**31
+                        for j in digits), expr
+            for j in digits:
+                cast(tokens[j][2], "bigint")
+            continue
+        if word not in ("+", "-", "*", "/", "%", "=", "<>",
+                        "<", ">", "<=", ">="):
             continue
         if word == "-" and (index == 0 or words[index - 1] in (
                 "(", ",", "=", "<>", "<", ">", "<=", ">=", "+",
@@ -22379,13 +22433,32 @@ def _derived_check_expr(expr: str, columns: list) -> str:
             continue
         left_type = span_type(*left)
         right_type = span_type(*right)
-        if left_type == "numeric" and right_type == "bigint":
-            inserts.add(tokens[right[1]][2])
-        elif right_type == "numeric" and left_type == "bigint":
-            inserts.add(tokens[left[1]][2])
+        if word == "%":
+            # Integer modulo has no bigint/integer cross-type
+            # operator, so the literal divisor is coerced.
+            if left_type == "bigint" and right_type == "literal":
+                assert words[right[0]].isdigit(), expr
+                cast(tokens[right[1]][2], "bigint")
+            continue
+        if "numeric" not in (left_type, right_type):
+            continue
+        for (start, end), kind in ((left, left_type),
+                                   (right, right_type)):
+            if kind == "literal":
+                # A signed or quoted literal deparses in a
+                # form no real run has proven: fail closed.
+                assert start == end \
+                    and words[start].isdigit(), expr
+                # Beyond bigint the constant is lexed as
+                # numeric already and shows no cast.
+                if int(words[start]) > 2**63 - 1:
+                    continue
+            if kind in ("bigint", "literal"):
+                cast(tokens[end][2], "numeric")
     derived = text
     for position in sorted(inserts, reverse=True):
-        derived = (derived[:position] + "::numeric"
+        derived = (derived[:position] + "::"
+                   + inserts[position]
                    + derived[position:])
     return _0025_canonical_expr(derived)
 
@@ -22934,7 +23007,8 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
               "(date_part('epoch'::text, "
               "last_operation_at) + "
               "GREATEST(COALESCE("
-              "last_failure_retry_after_seconds, 0), "
+              "last_failure_retry_after_seconds, "
+              "(0)::bigint), "
               "last_applied_backoff_seconds + "
               "last_jitter_seconds)::numeric)")
           and _derived_check_expr(
@@ -22984,20 +23058,48 @@ def validate_0025(sql: str) -> tuple[int, list[str]]:
               notification_columns)
           == canonical(
               "policy_initial_backoff_seconds * "
-              "(CASE WHEN last_attempt = 1 THEN 1 WHEN "
-              "last_attempt = 2 THEN 2 ELSE 128 END) > 0")
+              "(CASE last_attempt WHEN 1 THEN 1 WHEN 2 "
+              "THEN 2 ELSE 128 END) > 0")
+          and _derived_check_expr(
+              "state_kind = 'expired' AND "
+              "failure_retry_after_seconds IS NOT DISTINCT "
+              "FROM last_failure_retry_after_seconds",
+              notification_columns)
+          == canonical(
+              "(state_kind = 'expired'::text) AND (NOT "
+              "(failure_retry_after_seconds IS DISTINCT "
+              "FROM last_failure_retry_after_seconds))")
+          and _derived_check_expr(
+              "state_kind = 'expired' AND "
+              "(EXTRACT(EPOCH FROM last_operation_at) + "
+              "last_jitter_seconds) > 253402300799",
+              notification_columns)
+          == canonical(
+              "(state_kind = 'expired'::text) AND "
+              "((EXTRACT(epoch FROM last_operation_at) + "
+              "(last_jitter_seconds)::numeric) > "
+              "('253402300799'::bigint)::numeric)")
+          and _derived_check_expr(
+              "last_attempt % 2 = 1", notification_columns)
+          == canonical("(last_attempt % (2)::bigint) = 1")
           and plant_rejected(
               "CASE state_kind WHEN 'pending' THEN 1 "
               "ELSE 2 END = 1")
+          and plant_rejected(
+              "last_attempt + 1 IS NOT DISTINCT FROM "
+              "attempt_count")
+          and plant_rejected(
+              "EXTRACT(EPOCH FROM created_at) > -1")
           and _fk_conindid(
               "account_devices",
               ["account_id", "device_id"], 25)
           == "pk_account_devices",
           "0025 constraint records carry the SQL record's "
           "22 fields, check conkey in first-reference order ignoring "
-          "literals, simple CASE over a bigint column "
-          "expanded to its searched deparse form and any "
-          "other simple-CASE shape rejected, foreign-key "
+          "literals, simple CASE over a bigint column kept "
+          "as deparsed, IS NOT DISTINCT FROM and integer "
+          "literal coercions respelled, every unproven shape "
+          "rejected, foreign-key "
           "conindid the referenced primary-key index")
     check(_uq_for_pk_plant_rejected(
               definition_hashes["_constraint_rows"]),
@@ -23675,7 +23777,7 @@ EXPECTED_HASHES_BOOTSTRAP = {'file:normalized': 'dc4dcabc9cb307aa',
  'statement:7': '560d214b394512d1',
  'statement:8': '7c512a703c4c4cc9',
  'statement:9': '89e93966821ebdba'}
-EXPECTED_HASHES_0019 = {'file:normalized': 'd3af71c0ba9f5a9e',
+EXPECTED_HASHES_0019 = {'file:normalized': '8aa78068c19eabbd',
  'statement:0': 'e6f07d43b5c21db0',
  'statement:1': 'e31aa5b3b5bfe592',
  'statement:10': '0c0107bc63729b96',
@@ -23684,14 +23786,12 @@ EXPECTED_HASHES_0019 = {'file:normalized': 'd3af71c0ba9f5a9e',
  'statement:13': 'a96be6152dffe973',
  'statement:14': 'd04549004718dc47',
  'statement:15': '46a815e5cc82dfaf',
- 'statement:16': 'd4b9ec19e0c82bcb',
- 'statement:17': '117df6f8d1983b7d',
- 'statement:18': '7d01688b6e2b6ee0',
- 'statement:19': 'b57d6482702de2dd',
- 'statement:20': '858fdede10574501',
- 'statement:21': 'febf7a7bd6610144',
- 'statement:22': 'a897d2491a29f571',
- 'statement:23': '9505cacb7c710ed1',
+ 'statement:16': '7d01688b6e2b6ee0',
+ 'statement:17': 'b57d6482702de2dd',
+ 'statement:18': '4f61d298f71a64c6',
+ 'statement:19': 'af9f4ce1519d8a98',
+ 'statement:20': 'a897d2491a29f571',
+ 'statement:21': '9505cacb7c710ed1',
  'statement:2': '8b5eb8140f6b158d',
  'statement:3': '6e152d08013e669e',
  'statement:4': '4735886992c11b8c',
@@ -24035,7 +24135,6 @@ def validate_0019(sql: str) -> tuple[int, list[str]]:
                     "grant", "grant", "grant", "grant",
                     "grant", "grant",
                     "revoke", "grant",
-                    "default-privileges", "default-privileges",
                     "default-privileges", "default-privileges",
                     "default-privileges", "default-privileges",
                     "default-privileges", "default-privileges",
@@ -24404,23 +24503,19 @@ def validate_0019(sql: str) -> tuple[int, list[str]]:
         "alter default privileges for role duetvault_owner "
         "in schema app revoke all on sequences from public",
         "alter default privileges for role duetvault_owner "
-        "in schema app revoke all on functions from public",
-        "alter default privileges for role duetvault_owner "
-        "in schema app revoke all on types from public",
-        "alter default privileges for role duetvault_owner "
         "in schema migration revoke all on tables from public",
         "alter default privileges for role duetvault_owner "
         "in schema migration revoke all on sequences "
         "from public",
         "alter default privileges for role duetvault_owner "
-        "in schema migration revoke all on functions "
-        "from public",
+        "revoke all on functions from public",
         "alter default privileges for role duetvault_owner "
-        "in schema migration revoke all on types from public",
+        "revoke all on types from public",
         "alter default privileges for role duetvault_owner "
         "revoke all on schemas from public"],
-        f"0019 default privileges revoke-only exact, app and "
-        f"migration types and schemas included ({defaults})")
+        f"0019 default privileges revoke-only exact, functions "
+        f"and types global (IN SCHEMA has no effect there) "
+        f"({defaults})")
     check(len(re.findall(r"\bexecute\b", scan)) == 2,
           "0019 EXECUTE appears only in the revoke/grant pair")
     _check_statement_hashes(check, statements,
@@ -24820,7 +24915,7 @@ def mutation_fixtures_0019(sql: str):
               "TABLES TO duetvault_app;"), True),
         ("0019 default privileges dropped rejected",
          once("ALTER DEFAULT PRIVILEGES FOR ROLE "
-              "duetvault_owner\n    IN SCHEMA app REVOKE ALL ON "
+              "duetvault_owner\n    REVOKE ALL ON "
               "FUNCTIONS FROM PUBLIC;\n", ""), True),
         ("0019 ENABLE ROW LEVEL SECURITY rejected",
          add("ALTER TABLE app.accounts "
@@ -25071,15 +25166,15 @@ def mutation_fixtures_0019(sql: str):
               "                AND (a.grantee = owner_oid"), True),
         ("0019 default TYPES dropped rejected",
          once("ALTER DEFAULT PRIVILEGES FOR ROLE "
-              "duetvault_owner\n    IN SCHEMA app REVOKE ALL ON "
+              "duetvault_owner\n    REVOKE ALL ON "
               "TYPES FROM PUBLIC;\n", ""), True),
         ("0019 default SCHEMAS dropped rejected",
          once("ALTER DEFAULT PRIVILEGES FOR ROLE "
               "duetvault_owner\n    REVOKE ALL ON SCHEMAS FROM "
               "PUBLIC;\n", ""), True),
         ("0019 default TYPES auto-grant to app rejected",
-         once("IN SCHEMA app REVOKE ALL ON TYPES FROM PUBLIC;",
-              "IN SCHEMA app GRANT USAGE ON TYPES TO "
+         once("    REVOKE ALL ON TYPES FROM PUBLIC;",
+              "    IN SCHEMA app GRANT USAGE ON TYPES TO "
               "duetvault_app;"), True),
         ("0019 preflight owner search_path count weakened "
          "rejected",
@@ -25534,16 +25629,16 @@ def mutation_fixtures_0019(sql: str):
               "duetvault_owner\n"
               "    IN SCHEMA migration REVOKE ALL ON SEQUENCES "
               "FROM PUBLIC;\n", ""), True),
-        ("0019 default migration functions dropped rejected",
-         once("ALTER DEFAULT PRIVILEGES FOR ROLE "
-              "duetvault_owner\n"
-              "    IN SCHEMA migration REVOKE ALL ON FUNCTIONS "
-              "FROM PUBLIC;\n", ""), True),
-        ("0019 default migration types dropped rejected",
-         once("ALTER DEFAULT PRIVILEGES FOR ROLE "
-              "duetvault_owner\n"
-              "    IN SCHEMA migration REVOKE ALL ON TYPES "
-              "FROM PUBLIC;\n", ""), True),
+        ("0019 default functions narrowed to schema app rejected "
+         "(no effect on PostgreSQL 17)",
+         once("    REVOKE ALL ON FUNCTIONS FROM PUBLIC;",
+              "    IN SCHEMA app REVOKE ALL ON FUNCTIONS "
+              "FROM PUBLIC;"), True),
+        ("0019 default types narrowed to schema app rejected "
+         "(no effect on PostgreSQL 17)",
+         once("    REVOKE ALL ON TYPES FROM PUBLIC;",
+              "    IN SCHEMA app REVOKE ALL ON TYPES "
+              "FROM PUBLIC;"), True),
         ("0019 insert into migration rejected",
          add("INSERT INTO migration.applied_migrations "
              "(version, name, sha256) VALUES (20, "
@@ -25769,16 +25864,16 @@ EXPECTED_HASHES_0026 = {'alter-add-column:account_device_registries': 'b90446393
  'function-body:guard_account_device_registries': 'a7de03b56a5204db',
  'function-body:guard_account_devices': '37cf9266f97592e6',
  'function-body:guard_account_pending_device_begin_refs': 'a4d370eeed71c849',
- 'function-body:validate_account_device_registry': '743a82b5b1489d8f',
+ 'function-body:validate_account_device_registry': 'fe11ae88934bb8f7',
  'function:guard_account_device_registries': '03342b72486bbbb9',
  'function:guard_account_devices': '33423881944a79ab',
  'function:guard_account_pending_device_begin_refs': '369b3eb67a3e607e',
- 'function:validate_account_device_registry': '9df8c0115c15e09c',
+ 'function:validate_account_device_registry': '30600cbe33e35739',
  'index:ix_account_pending_device_begin_refs_begun': '4913affe3a5850b4',
- 'migration:normalized': '5187fd2b5d87e2d7',
+ 'migration:normalized': '0776ccd1a2ab6d17',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': '001cce6a3524f47d',
+ 'statement:do:0': '8e8fa040ff33453b',
  'statement:grant:0': '7aabfaf481c09ef0',
  'statement:revoke:0': 'f8be0c36017dd8de',
  'statement:revoke:1': '08b2ba0992029c9e',
@@ -26084,29 +26179,26 @@ EXPECTED_FUNCTION_RETURNS_0026 = sorted(
      for name in EXPECTED_PINNED_FUNCTIONS_0026]
     + ["guard_fail:pg_catalog.void"])
 # The exact pg_default_acl rows the 0026 preflight pins: the
-# slice 0019 owner revoke-PUBLIC set (tables, sequences,
-# functions and types in schemas app and migration, schemas
-# globally, the global namespace rendering as '-'), exploded
-# to the owner entry alone per row, granted by the owner and
-# not grantable, and no row for the migrator, app or worker
-# role. Derived here from the per-object-type owner privilege
-# sets, never copied from 0026, so a planted auto-grant row
-# or a weakened assert in either direction fails.
+# slice 0019 owner revoke-PUBLIC set, exploded to the owner
+# entry alone per row, granted by the owner and not grantable,
+# and no row for the migrator, app or worker role. PostgreSQL
+# keeps a row only where the revoke changed a built-in default,
+# and only functions (PUBLIC EXECUTE) and types (PUBLIC USAGE)
+# have one, both global (namespace rendering as '-'); the
+# tables, sequences and schemas revokes leave no row. Derived
+# here from the per-object-type owner privilege sets, never
+# copied from 0026, so a planted auto-grant row or a weakened
+# assert in either direction fails.
 _0026_DEFAULT_ACL_PRIVILEGES = {
-    "r": _0026_OWNER_TABLE_PRIVILEGES,
-    "S": ["SELECT", "UPDATE", "USAGE"],
     "f": ["EXECUTE"],
     "T": ["USAGE"],
-    "n": ["CREATE", "USAGE"],
 }
 EXPECTED_DEFAULT_ACL_0026 = [
     f"duetvault_owner:{namespace}:{objtype}:duetvault_owner:"
     f"{privilege}:false:duetvault_owner"
     for namespace, objtype, privilege in sorted(
         (namespace, objtype, privilege)
-        for namespace, objtypes in (
-            ("-", "n"), ("app", "STfr"),
-            ("migration", "STfr"))
+        for namespace, objtypes in (("-", "Tf"),)
         for objtype in objtypes
         for privilege in _0026_DEFAULT_ACL_PRIVILEGES[objtype])]
 _0026_TYPE_NAMESPACE = {
@@ -26126,6 +26218,54 @@ for _table in _0026_TARGET_TABLES:
 _0026_DEFINITION_CACHE: dict = {}
 
 
+def _foreign_keys_touching(targets, below: int) -> list:
+    """Every foreign key the slices below ``below`` declare, in
+    a CREATE TABLE or by ALTER, whose table or referenced table
+    is a target. PostgreSQL puts two internal RI triggers on
+    each side of a foreign key, so a scan of the target tables'
+    own slices alone would miss the triggers that later slices
+    hung on a target."""
+    foreign_keys = []
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        if int(path.name[:4]) >= below:
+            continue
+        verbatim = strip_sql(path.read_text(encoding="utf-8"),
+                             strip_strings=False)
+        parsed, failures, *_rest = classify(verbatim)
+        assert all(
+            failure.startswith(
+                "unclassified statement: "
+                "'ALTER DEFAULT PRIVILEGES")
+            for failure in failures), (path, failures[:3])
+        for key, segment in parsed.items():
+            low = norm(segment).lower()
+            if "foreign key" not in low:
+                continue
+            if key.startswith("constraint:"):
+                table, name = key[
+                    len("constraint:"):].split(".", 1)
+                match = re.search(
+                    r"foreign key \(([^)]*)\) references "
+                    r"app\.(\w+) \(([^)]*)\)", low)
+                assert match, (key, low)
+                if (table in targets
+                        or match.group(2) in targets):
+                    foreign_keys.append(
+                        (name, table, match.group(2)))
+            elif key.startswith("alter:"):
+                match = re.match(
+                    r"alter table app\.(\w+) add constraint "
+                    r"(\w+) foreign key \(([^)]*)\) "
+                    r"references app\.(\w+) \(([^)]*)\)", low)
+                if match and (
+                        match.group(1) in targets
+                        or match.group(4) in targets):
+                    foreign_keys.append((
+                        match.group(2), match.group(1),
+                        match.group(4)))
+    return foreign_keys
+
+
 def _0026_definition_hashes() -> dict:
     """(count, sha256) per definition row set plus the
     guard_fail and three replaced function body md5s, derived
@@ -26138,7 +26278,6 @@ def _0026_definition_hashes() -> dict:
     objects: dict[str, str] = {}
     index_statements: dict[str, str] = {}
     frozen_bodies: dict[str, str] = {}
-    alter_objects: dict[str, str] = {}
     for path in (MIGRATION, MIGRATION_0002):
         verbatim = strip_sql(path.read_text(encoding="utf-8"),
                              strip_strings=False)
@@ -26148,10 +26287,6 @@ def _0026_definition_hashes() -> dict:
         objects.update(parsed)
         index_statements.update(indexes)
         frozen_bodies.update(bodies)
-        if path == MIGRATION_0002:
-            alter_objects = {
-                key: stmt for key, stmt in parsed.items()
-                if key.startswith("alter:")}
 
     def md5(text: str) -> str:
         return hashlib.md5(text.encode()).hexdigest()
@@ -26161,7 +26296,6 @@ def _0026_definition_hashes() -> dict:
                 if col.strip()]
 
     constraint_rows = []
-    foreign_keys = []
     for table in _0026_TARGET_TABLES:
         for key, segment in objects.items():
             if not key.startswith(f"constraint:{table}."):
@@ -26204,7 +26338,6 @@ def _0026_definition_hashes() -> dict:
                 cols = split_cols(match.group(1))
                 ref_table = match.group(2)
                 ref_cols = split_cols(match.group(3))
-                foreign_keys.append((name, table, ref_table))
                 row = ":".join([
                     table, name, "f", "true", "false", "false",
                     "true", "true", "0", "app", ",".join(cols),
@@ -26242,20 +26375,10 @@ def _0026_definition_hashes() -> dict:
                 "true", "true", "0", "app", "-", "-", "-", "-",
                 "-", "-", "-", "-", "-", "-", "-", "-"])))
     constraint_rows.sort(key=lambda item: (item[0], item[1]))
-    # The two composite foreign keys slice 0002 added by ALTER
-    # to leases and owner_approval_consumptions touch
-    # account_devices, so their internal RI triggers stand on
-    # a target table and are pinned with the rest.
-    for key, stmt in alter_objects.items():
-        name = key.split(":", 1)[1]
-        match = re.match(
-            r"alter table app\.(\w+) add constraint \w+ "
-            r"foreign key \(([^)]*)\) references "
-            r"app\.(\w+) \(([^)]*)\)",
-            norm(stmt).lower())
-        assert match, stmt
-        foreign_keys.append(
-            (name, match.group(1), match.group(3)))
+    # Every foreign key of the whole chain below this slice that
+    # stands on or points at a target table: slices up to 0025
+    # reference account_devices and the registry head too.
+    foreign_keys = _foreign_keys_touching(_0026_TARGET_TABLES, 26)
 
     opclasses = {
         "uuid": "pg_catalog.uuid_ops",
@@ -26528,13 +26651,13 @@ def validate_0026(sql: str) -> tuple[int, list[str]]:
             ("constraint", "constraint", 18),
             ("index", "index", 5),
             ("trigger", "trigger", 4),
-            ("internal RI trigger", "internal", 16),
+            ("internal RI trigger", "internal", 64),
             ("column", "column", 22)):
         count, digest_hex = definition_hashes[key]
         check(count == expected_count
               and flat.count(f"'{digest_hex}'") == 1,
               f"0026 preflight {label} definition hash exact "
-              f"({count} rows derived from slice 0002)")
+              f"({count} rows derived from the chain below 0026)")
     check(_constraint_rows_well_formed(
               definition_hashes["_constraint_rows"])
           and _fk_conindid(
@@ -26851,9 +26974,9 @@ def mutation_fixtures_0026(sql: str) -> list[tuple[str, str, bool]]:
               "WHERE false)"), True),
         ("0026 preflight default acl worker row allowed "
          "rejected",
-         once("'duetvault_owner:app:r:duetvault_owner:SELECT:"
+         once("'duetvault_owner:-:f:duetvault_owner:EXECUTE:"
               "false:duetvault_owner'",
-              "'duetvault_owner:app:r:duetvault_worker:SELECT:"
+              "'duetvault_owner:-:f:duetvault_worker:EXECUTE:"
               "false:duetvault_owner'"), True),
         ("0026 refs worker revoke dropped rejected",
          once("FROM PUBLIC, duetvault_worker, duetvault_app;",
@@ -26938,10 +27061,10 @@ EXPECTED_HASHES_0027 = {'alter-add-column:notification_deliveries': 'a2553389c39
  'function-body:guard_notification_deliveries': '4494b72f08228312',
  'function:guard_notification_deliveries': '29d304833f8c6957',
  'index:uq_notification_deliveries_dedupe': 'bb3b6ac40a957c2d',
- 'migration:normalized': '7b3af066d1268da2',
+ 'migration:normalized': 'a0f6b60abb7045cb',
  'statement:begin': 'e6f07d43b5c21db0',
  'statement:commit': '9505cacb7c710ed1',
- 'statement:do:0': '84c8da62887d89de',
+ 'statement:do:0': '25f4c03d541737dc',
  'statement:revoke:0': '9093a09802e3eb60'}
 EXPECTED_KINDS_0027 = [
     'begin', 'do', 'alter-add-column', 'alter', 'alter',
@@ -28217,9 +28340,9 @@ def mutation_fixtures_0027(sql: str) -> list[tuple[str, str, bool]]:
               "WHERE false)"), True),
         ("0027 preflight default acl worker row allowed "
          "rejected",
-         once("'duetvault_owner:app:r:duetvault_owner:SELECT:"
+         once("'duetvault_owner:-:f:duetvault_owner:EXECUTE:"
               "false:duetvault_owner'",
-              "'duetvault_owner:app:r:duetvault_worker:SELECT:"
+              "'duetvault_owner:-:f:duetvault_worker:EXECUTE:"
               "false:duetvault_owner'"), True),
         ("0027 preflight literal-only cast strip widened to "
          "column casts rejected",
@@ -28616,10 +28739,10 @@ EXPECTED_FUNCTION_NAMES_0028 = ['guard_account_access_ticket_entries', 'guard_ac
 EXPECTED_INDEX_NAMES_0028 = ['ix_account_access_ticket_entries_issued_at', 'ix_account_access_ticket_entries_outstanding', 'ix_account_audit_log_entries_actor_device', 'ix_account_audit_log_entries_subject_device', 'ix_account_cloud_connections_owner', 'ix_account_device_directive_entries_delivery', 'ix_account_device_directive_entries_device', 'ix_account_device_directive_entries_purge', 'ix_account_device_directive_entries_space', 'ix_account_devices_active', 'ix_account_devices_enrolled', 'ix_account_email_changes_pending_effective', 'ix_account_locks_unlock_deadline', 'ix_account_pending_device_begin_refs_begun', 'ix_account_quota_ledger_entries_released', 'ix_account_quota_ledger_entries_space_state', 'ix_account_quota_ledger_markers_space', 'ix_account_relay_admissions_account_admitted', 'ix_account_unlock_initiate_history_initiated', 'ix_account_vault_transfers_pairing_deadline', 'ix_account_vault_transfers_received_deadline', 'ix_account_vault_transfers_relay_deadline', 'ix_account_vault_transfers_retention_deadline', 'ix_lease_lineage_lease', 'ix_leases_account_device', 'ix_leases_account_history', 'ix_leases_active_by_account', 'ix_leases_active_by_device', 'ix_leases_active_by_space', 'ix_leases_session_history', 'ix_leases_space_history', 'ix_notification_deliveries_claim_expiry', 'ix_notification_deliveries_due', 'ix_notification_deliveries_terminal_purge', 'ix_outbox_events_aggregate', 'ix_outbox_events_pending', 'ix_outbox_events_recipient_account', 'ix_outbox_events_recipient_pending', 'ix_owner_approval_consumptions_account', 'ix_owner_approval_consumptions_account_device', 'ix_owner_approval_consumptions_approver', 'ix_owner_approval_consumptions_first_lease', 'ix_owner_approval_consumptions_space', 'ix_space_audit_log_entries_actor_account', 'ix_space_audit_log_entries_item', 'ix_space_invite_slots_owner_account', 'ix_space_invites_consumed_by', 'ix_space_invites_owner_account', 'ix_space_invites_space_history', 'ix_space_item_deletions_hold_deadline', 'ix_space_item_deletions_pending_event', 'ix_space_item_uploads_reserved_deadline', 'ix_space_memberships_current_account', 'ix_spaces_owner_account', 'ix_tombstones_retain_until', 'pk_account_access_ticket_entries', 'pk_account_access_ticket_mark_charges', 'pk_account_access_ticket_mark_served', 'pk_account_access_ticket_revocation_marks', 'pk_account_access_tickets', 'pk_account_audit_log_entries', 'pk_account_audit_logs', 'pk_account_closure_connections', 'pk_account_closures', 'pk_account_cloud_connections', 'pk_account_device_directive_entries', 'pk_account_device_directive_ledgers', 'pk_account_device_registries', 'pk_account_devices', 'pk_account_email_changes', 'pk_account_lock_operations', 'pk_account_locks', 'pk_account_operation_ledger_entries', 'pk_account_operation_ledgers', 'pk_account_otp_defence_refs', 'pk_account_otp_defences', 'pk_account_pending_device_begin_refs', 'pk_account_quota_ledger_entries', 'pk_account_quota_ledger_markers', 'pk_account_quota_ledgers', 'pk_account_recovery_key_attempt_refs', 'pk_account_recovery_key_attempts', 'pk_account_relay_admission_ledgers', 'pk_account_relay_admission_meters', 'pk_account_relay_admissions', 'pk_account_unlock_initiate_history', 'pk_account_vault_backup_pruned_marks', 'pk_account_vault_backup_snapshots', 'pk_account_vault_backups', 'pk_account_vault_transfer_operations', 'pk_account_vault_transfers', 'pk_accounts', 'pk_lease_lineage', 'pk_leases', 'pk_notification_deliveries', 'pk_outbox_events', 'pk_owner_approval_consumptions', 'pk_space_audit_log_entries', 'pk_space_audit_logs', 'pk_space_cloud_storages', 'pk_space_configurations', 'pk_space_invite_slots', 'pk_space_invites', 'pk_space_item_deletions', 'pk_space_item_uploads', 'pk_space_lifecycles', 'pk_space_memberships', 'pk_space_operation_ledger_entries', 'pk_space_operation_ledgers', 'pk_spaces', 'pk_tombstones', 'uq_account_access_ticket_entries_consume_operation', 'uq_account_access_ticket_entries_device_challenge', 'uq_account_access_ticket_entries_finish_operation', 'uq_account_access_ticket_entries_issue_operation', 'uq_account_access_ticket_entries_ticket', 'uq_account_access_ticket_refs_operation', 'uq_account_access_ticket_refs_ticket', 'uq_account_access_ticket_revocation_marks_operation', 'uq_account_audit_log_entries_account_closed', 'uq_account_audit_log_entries_deletion_finished', 'uq_account_audit_log_entries_source_operation', 'uq_account_closure_obligations_backup', 'uq_account_closure_obligations_space', 'uq_account_closure_obligations_transfer', 'uq_account_cloud_connections_effective', 'uq_account_cloud_connections_storage', 'uq_account_device_directive_entries_directive', 'uq_account_device_directive_entries_pending_axis', 'uq_account_device_directive_entries_source_tuple', 'uq_account_devices_device_id', 'uq_account_email_changes_current', 'uq_account_email_changes_pending_to', 'uq_account_operation_ledger_entries_sequence', 'uq_account_pending_device_begin_refs_generation', 'uq_account_quota_ledger_entries_held_space', 'uq_account_quota_ledger_entries_reserve_op', 'uq_account_quota_ledger_entries_upload', 'uq_account_quota_ledger_markers_transfer', 'uq_account_relay_admission_meters_transfer', 'uq_account_relay_admissions_transfer', 'uq_account_vault_backup_snapshots_snapshot', 'uq_account_vault_transfers_one_active', 'uq_account_vault_transfers_transfer', 'uq_lease_lineage_session_position', 'uq_leases_lease_session', 'uq_leases_one_active_per_session', 'uq_notification_deliveries_dedupe', 'uq_notification_delivery_undeleted_refs_key', 'uq_outbox_events_dedupe_key', 'uq_owner_approval_consumptions_session', 'uq_space_audit_log_entries_source_operation', 'uq_space_invite_slots_current_invite', 'uq_space_invites_active_code_digest', 'uq_space_invites_invite_space_owner', 'uq_space_invites_one_active_per_space', 'uq_space_item_uploads_committed_item', 'uq_space_item_uploads_space_reserve_operation', 'uq_space_memberships_current_invite', 'uq_space_memberships_last_departure_invite', 'uq_space_operation_ledger_entries_sequence', 'uq_spaces_space_owner']
 EXPECTED_TRIGGER_NAMES_0028 = ['account_access_ticket_entries:trg_account_access_ticket_entries_guard', 'account_access_ticket_entries:trg_account_access_ticket_entries_valid', 'account_access_ticket_mark_charges:trg_account_access_ticket_mark_charges_guard', 'account_access_ticket_mark_charges:trg_account_access_ticket_mark_charges_valid', 'account_access_ticket_mark_served:trg_account_access_ticket_mark_served_guard', 'account_access_ticket_mark_served:trg_account_access_ticket_mark_served_valid', 'account_access_ticket_refs:trg_account_access_ticket_refs_guard', 'account_access_ticket_refs:trg_account_access_ticket_refs_valid', 'account_access_ticket_revocation_marks:trg_account_access_ticket_revocation_marks_guard', 'account_access_ticket_revocation_marks:trg_account_access_ticket_revocation_marks_valid', 'account_access_tickets:trg_account_access_tickets_guard', 'account_access_tickets:trg_account_access_tickets_valid', 'account_audit_log_entries:trg_account_audit_log_entries_guard', 'account_audit_log_entries:trg_account_audit_log_entries_valid', 'account_audit_logs:trg_account_audit_logs_guard', 'account_audit_logs:trg_account_audit_logs_valid', 'account_closure_connections:trg_account_closure_connections_guard', 'account_closure_connections:trg_account_closure_connections_valid', 'account_closure_obligations:trg_account_closure_obligations_guard', 'account_closure_obligations:trg_account_closure_obligations_valid', 'account_closures:trg_account_closures_guard', 'account_closures:trg_account_closures_valid', 'account_cloud_connections:trg_account_cloud_connections_guard', 'account_cloud_connections:trg_account_cloud_connections_valid', 'account_device_directive_entries:trg_account_device_directive_entries_guard', 'account_device_directive_entries:trg_account_device_directive_entries_valid', 'account_device_directive_ledgers:trg_account_device_directive_ledgers_guard', 'account_device_directive_ledgers:trg_account_device_directive_ledgers_valid', 'account_device_registries:trg_account_device_registries_guard', 'account_device_registries:trg_account_device_registries_valid', 'account_devices:trg_account_devices_guard', 'account_devices:trg_account_devices_valid', 'account_email_changes:trg_account_email_changes_guard', 'account_email_changes:trg_account_email_changes_valid', 'account_lock_operations:trg_account_lock_operations_guard', 'account_lock_operations:trg_account_lock_operations_valid', 'account_locks:trg_account_locks_guard', 'account_locks:trg_account_locks_valid', 'account_operation_ledger_entries:trg_account_operation_ledger_entries_guard', 'account_operation_ledger_entries:trg_account_operation_ledger_entries_immutable', 'account_operation_ledger_entries:trg_account_operation_ledger_entries_valid', 'account_operation_ledgers:trg_account_operation_ledgers_guard', 'account_operation_ledgers:trg_account_operation_ledgers_valid', 'account_otp_defence_refs:trg_account_otp_defence_refs_guard', 'account_otp_defence_refs:trg_account_otp_defence_refs_valid', 'account_otp_defences:trg_account_otp_defences_guard', 'account_otp_defences:trg_account_otp_defences_valid', 'account_pending_device_begin_refs:trg_account_pending_device_begin_refs_guard', 'account_pending_device_begin_refs:trg_account_pending_device_begin_refs_valid', 'account_quota_ledger_entries:trg_account_quota_ledger_entries_guard', 'account_quota_ledger_entries:trg_account_quota_ledger_entries_valid', 'account_quota_ledger_markers:trg_account_quota_ledger_markers_guard', 'account_quota_ledger_markers:trg_account_quota_ledger_markers_valid', 'account_quota_ledgers:trg_account_quota_ledgers_guard', 'account_quota_ledgers:trg_account_quota_ledgers_valid', 'account_recovery_key_attempt_refs:trg_account_recovery_key_attempt_refs_guard', 'account_recovery_key_attempt_refs:trg_account_recovery_key_attempt_refs_valid', 'account_recovery_key_attempts:trg_account_recovery_key_attempts_guard', 'account_recovery_key_attempts:trg_account_recovery_key_attempts_valid', 'account_relay_admission_ledgers:trg_account_relay_admission_ledgers_guard', 'account_relay_admission_ledgers:trg_account_relay_admission_ledgers_valid', 'account_relay_admission_meters:trg_account_relay_admission_meters_guard', 'account_relay_admission_meters:trg_account_relay_admission_meters_valid', 'account_relay_admissions:trg_account_relay_admissions_guard', 'account_relay_admissions:trg_account_relay_admissions_valid', 'account_unlock_initiate_history:trg_account_unlock_initiate_history_guard', 'account_unlock_initiate_history:trg_account_unlock_initiate_history_valid', 'account_vault_backup_pruned_marks:trg_account_vault_backup_pruned_marks_guard', 'account_vault_backup_pruned_marks:trg_account_vault_backup_pruned_marks_valid', 'account_vault_backup_snapshots:trg_account_vault_backup_snapshots_guard', 'account_vault_backup_snapshots:trg_account_vault_backup_snapshots_valid', 'account_vault_backups:trg_account_vault_backups_guard', 'account_vault_backups:trg_account_vault_backups_valid', 'account_vault_transfer_operations:trg_account_vault_transfer_operations_guard', 'account_vault_transfer_operations:trg_account_vault_transfer_operations_valid', 'account_vault_transfers:trg_account_vault_transfers_guard', 'account_vault_transfers:trg_account_vault_transfers_valid', 'accounts:trg_accounts_guard', 'accounts:trg_accounts_ledger_valid', 'lease_lineage:trg_lease_lineage_guard', 'lease_lineage:trg_lease_lineage_session_valid', 'leases:trg_leases_guard', 'leases:trg_leases_session_valid', 'notification_deliveries:trg_notification_deliveries_guard', 'notification_deliveries:trg_notification_deliveries_valid', 'notification_delivery_undeleted_refs:trg_notification_delivery_undeleted_refs_guard', 'notification_delivery_undeleted_refs:trg_notification_delivery_undeleted_refs_valid', 'outbox_events:trg_outbox_events_guard', 'owner_approval_consumptions:trg_owner_approval_consumptions_guard', 'space_audit_log_entries:trg_space_audit_log_entries_guard', 'space_audit_log_entries:trg_space_audit_log_entries_valid', 'space_audit_logs:trg_space_audit_logs_guard', 'space_audit_logs:trg_space_audit_logs_valid', 'space_cloud_storages:trg_space_cloud_storages_guard', 'space_cloud_storages:trg_space_cloud_storages_valid', 'space_configurations:trg_space_configurations_guard', 'space_configurations:trg_space_configurations_valid', 'space_invite_slots:trg_space_invite_slots_guard', 'space_invite_slots:trg_space_invite_slots_valid', 'space_invites:trg_space_invites_guard', 'space_invites:trg_space_invites_slot_valid', 'space_item_deletions:trg_space_item_deletions_guard', 'space_item_deletions:trg_space_item_deletions_valid', 'space_item_uploads:trg_space_item_uploads_guard', 'space_item_uploads:trg_space_item_uploads_valid', 'space_lifecycles:trg_space_lifecycles_guard', 'space_lifecycles:trg_space_lifecycles_valid', 'space_memberships:trg_space_memberships_guard', 'space_memberships:trg_space_memberships_valid', 'space_operation_ledger_entries:trg_space_operation_ledger_entries_guard', 'space_operation_ledger_entries:trg_space_operation_ledger_entries_immutable', 'space_operation_ledger_entries:trg_space_operation_ledger_entries_valid', 'space_operation_ledgers:trg_space_operation_ledgers_guard', 'space_operation_ledgers:trg_space_operation_ledgers_valid', 'spaces:trg_spaces_guard', 'spaces:trg_spaces_invite_slot_valid', 'spaces:trg_spaces_ledger_valid', 'tombstones:trg_tombstones_guard']
 EXPECTED_HASHES_0028 = {
-    'migration:normalized': 'bd5297e64abc64d9',
+    'migration:normalized': '1556905bfb6df00b',
     'statement:begin': 'e6f07d43b5c21db0',
     'statement:commit': '9505cacb7c710ed1',
-    'statement:do:0': 'b9d41ad60fb6f5e1'}
+    'statement:do:0': 'bf7b6f8ea3bf4392'}
 EXPECTED_KINDS_0028 = ['begin', 'do', 'commit']
 # Audit-only: every base forbidden word stays forbidden,
 # grant, revoke, alter and drop included, so an auto-repair
@@ -28758,9 +28881,14 @@ EXPECTED_RELACL_0028 = [
 EXPECTED_FUNCTION_ACL_0028 = sorted(
     f"{name}:duetvault_owner:EXECUTE:false:duetvault_owner"
     for name in EXPECTED_FUNCTIONS_0028)
+# The effective type ACL PostgreSQL gives every table row type
+# and its array type: typacl stays null, no default privilege
+# applies, and null means USAGE for the owner and for PUBLIC
+# (grantee rendering as '-'). Slice 0019 accepted that default.
 EXPECTED_TYPE_ACL_0028 = sorted(
-    f"{name}:duetvault_owner:USAGE:false:duetvault_owner"
-    for name in EXPECTED_TYPES_0028)
+    f"{name}:{grantee}:USAGE:false:duetvault_owner"
+    for name in EXPECTED_TYPES_0028
+    for grantee in ("-", "duetvault_owner"))
 EXPECTED_SCHEMA_ACL_0028 = EXPECTED_SCHEMA_ACL_0026
 EXPECTED_DEFAULT_ACL_0028 = EXPECTED_DEFAULT_ACL_0026
 
@@ -28790,10 +28918,13 @@ def validate_0028(sql: str) -> tuple[int, list[str]]:
           and "manual ops runbook" in lower,
           "0028 header blocks auto-revoke, repair is the "
           "manual ops runbook")
-    check("array-type typacl pin" in lower
-          and "not yet been confirmed on a real" in lower,
-          "0028 header records the array-type typacl "
-          "residual as unconfirmed on real PostgreSQL 17")
+    check("typacl is null, which means the\n"
+          "-- built-in default, usage for the owner and for public"
+          in lower
+          and "it does not claim public has no usage there"
+          in lower,
+          "0028 header states the implicit PUBLIC USAGE on row "
+          "and array types")
     check("replaced in place" in lower
           and "not caught by" in lower
           and "this audit's" in lower,
@@ -29003,6 +29134,13 @@ def mutation_fixtures_0028(sql: str) -> list[tuple[str, str, bool]]:
               "duetvault_owner'",
               "'account_locks:duetvault_worker:USAGE:false:"
               "duetvault_owner'"), True),
+        ("0028 type acl PUBLIC default row dropped rejected",
+         once("'account_locks:-:USAGE:false:"
+              "duetvault_owner',\n", ""), True),
+        ("0028 type acl effective default dropped rejected",
+         once("coalesce(t.typacl,\n"
+              "                    acldefault('T', t.typowner))",
+              "t.typacl"), True),
         ("0028 attacl pin dropped rejected",
          once("a.attacl IS NOT NULL", "a.attacl IS NULL"),
          True),
@@ -29016,10 +29154,10 @@ def mutation_fixtures_0028(sql: str) -> list[tuple[str, str, bool]]:
               "migrator_oid,", "WHERE true OR d.defaclrole "
               "IN (owner_oid, migrator_oid,"), True),
         ("0028 default acl row widened rejected",
-         once("'duetvault_owner:app:r:duetvault_owner:"
-              "SELECT:false:duetvault_owner'",
-              "'duetvault_owner:app:r:duetvault_worker:"
-              "SELECT:false:duetvault_owner'"), True),
+         once("'duetvault_owner:-:f:duetvault_owner:"
+              "EXECUTE:false:duetvault_owner'",
+              "'duetvault_owner:-:f:duetvault_worker:"
+              "EXECUTE:false:duetvault_owner'"), True),
         ("0028 schema acl widened rejected",
          once("'duetvault_worker:USAGE:false:"
               "duetvault_owner'",
@@ -29264,10 +29402,10 @@ EXPECTED_HASHES_0029 = {
         '886c4be7e0a7b44d',
     'function:validate_account_relay_admissions':
         'b358efc775c67027',
-    'migration:normalized': '8d448fe421b2c530',
+    'migration:normalized': '973921114e4b8ccd',
     'statement:begin': 'e6f07d43b5c21db0',
     'statement:commit': '9505cacb7c710ed1',
-    'statement:do:0': '2cb77bf912154da5',
+    'statement:do:0': '05d26c7754e8e65b',
     'statement:revoke:0': 'c37dd61689258bcc'}
 EXPECTED_KINDS_0029 = [
     'begin', 'do', 'function-replace', 'revoke', 'commit']
@@ -29474,11 +29612,12 @@ EXPECTED_STATE_RELACL_0029 = [
     ":false:duetvault_owner"
     for privilege in sorted(_0026_OWNER_TABLE_PRIVILEGES)]
 EXPECTED_TYPE_ACL_0029 = sorted(
-    f"{name}:duetvault_owner:USAGE:false:duetvault_owner"
+    f"{name}:{grantee}:USAGE:false:duetvault_owner"
     for table in ("account_relay_admission_ledgers",
                   "account_relay_admission_meters",
                   "account_relay_admissions")
-    for name in (table, f"_{table}"))
+    for name in (table, f"_{table}")
+    for grantee in ("-", "duetvault_owner"))
 EXPECTED_TABLE_SHAPE_0029 = [
     "account_relay_admission_ledgers:4:4",
     "account_relay_admission_meters:4:3",
@@ -30349,9 +30488,9 @@ def mutation_fixtures_0029(sql: str) -> list[tuple[str, str, bool]]:
          True),
         ("0029 preflight default acl worker row allowed "
          "rejected",
-         once("'duetvault_owner:app:r:duetvault_owner:SELECT:"
+         once("'duetvault_owner:-:f:duetvault_owner:EXECUTE:"
               "false:duetvault_owner'",
-              "'duetvault_owner:app:r:duetvault_worker:SELECT:"
+              "'duetvault_owner:-:f:duetvault_worker:EXECUTE:"
               "false:duetvault_owner'"), True),
         # Guard triggers, tables and definition pins.
         ("0029 preflight guard trigger tgtype row changed "
@@ -30642,13 +30781,13 @@ EXPECTED_HASHES_0030 = {
     'function:validate_account_lock':
         '3bb220fb914731f2',
     'migration:normalized':
-        '8b208d3f5e7787cb',
+        '6c1da050a3502eb8',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        'ce1de94ecfbaa8d8',
+        '5e4aa38abf4a63d5',
     'statement:revoke:0':
         '2cdc031bf3285918'}
 EXPECTED_KINDS_0030 = [
@@ -30889,11 +31028,12 @@ EXPECTED_STATE_RELACL_0030 = [
     ":false:duetvault_owner"
     for privilege in sorted(_0026_OWNER_TABLE_PRIVILEGES)]
 EXPECTED_TYPE_ACL_0030 = sorted(
-    f"{name}:duetvault_owner:USAGE:false:duetvault_owner"
+    f"{name}:{grantee}:USAGE:false:duetvault_owner"
     for table in ("account_lock_operations",
                   "account_locks",
                   "account_unlock_initiate_history")
-    for name in (table, f"_{table}"))
+    for name in (table, f"_{table}")
+    for grantee in ("-", "duetvault_owner"))
 EXPECTED_TABLE_SHAPE_0030 = [
     "account_lock_operations:11:9",
     "account_locks:21:14",
@@ -31201,10 +31341,12 @@ def _0030_definition_hashes() -> dict:
 
     column_rows = []
     for table in sorted(EXPECTED_COLUMNS_0020):
-        for column, _kind, _not_null in \
+        for column, kind, _not_null in \
                 EXPECTED_COLUMNS_0020[table]:
+            collation = ("pg_catalog.default:d:true"
+                         if kind == "text" else "-")
             column_rows.append(
-                f"{table}.{column}:-:true:-1")
+                f"{table}.{column}:{collation}:true:-1")
 
     def row_hash(rows: list[str]) -> tuple[int, str]:
         return len(rows), _definition_hash(rows)
@@ -31633,9 +31775,9 @@ def mutation_fixtures_0030(sql: str) -> list[tuple[str, str, bool]]:
          True),
         ("0030 preflight default acl worker row allowed "
          "rejected",
-         once("'duetvault_owner:app:r:duetvault_owner:SELECT:"
+         once("'duetvault_owner:-:f:duetvault_owner:EXECUTE:"
               "false:duetvault_owner'",
-              "'duetvault_owner:app:r:duetvault_worker:SELECT:"
+              "'duetvault_owner:-:f:duetvault_worker:EXECUTE:"
               "false:duetvault_owner'"), True),
         # Guard triggers, tables and definition pins.
         ("0030 preflight guard trigger tgtype row changed "
@@ -31980,17 +32122,17 @@ EXPECTED_HASHES_0031 = {
     'alter-validate-constraint:ck_account_device_registries_last_operation_matrix_0031':
         '70c8262e4333f07f',
     'function-body:validate_account_device_registry':
-        '0e6d9d2d25cde9ad',
+        'af53601e927a01e3',
     'function:validate_account_device_registry':
-        '2049414b3f80cdb7',
+        'a51375e7063347e1',
     'migration:normalized':
-        '0d3cf957daf8c9c1',
+        '42c56c489633e058',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        '66b32c3d90468cd3',
+        '5f077844ced22fd3',
     'statement:revoke:0':
         '2b73b2ae5e2fa104'}
 EXPECTED_KINDS_0031 = [
@@ -32224,9 +32366,10 @@ EXPECTED_STATE_RELACL_0031 = [
     ":false:duetvault_owner"
     for privilege in sorted(_0026_OWNER_TABLE_PRIVILEGES)]
 EXPECTED_TYPE_ACL_0031 = sorted(
-    f"{name}:duetvault_owner:USAGE:false:duetvault_owner"
+    f"{name}:{grantee}:USAGE:false:duetvault_owner"
     for table in _0031_TARGET_TABLES
-    for name in (table, f"_{table}"))
+    for name in (table, f"_{table}")
+    for grantee in ("-", "duetvault_owner"))
 _0031_COLUMNS = {
     "account_device_registries": (
         EXPECTED_COLUMNS_0002["account_device_registries"]
@@ -32487,46 +32630,8 @@ def _0031_definition_hashes() -> dict:
     constraint_rows.sort(key=lambda item: (item[0], item[1]))
     assert matrix_md5s, "frozen matrix segment missing"
 
-    foreign_keys = []
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:4]) >= 31:
-            continue
-        verbatim = strip_sql(path.read_text(encoding="utf-8"),
-                             strip_strings=False)
-        parsed, failures, *_rest = classify(verbatim)
-        assert all(
-            failure.startswith(
-                "unclassified statement: "
-                "'ALTER DEFAULT PRIVILEGES")
-            for failure in failures), (path, failures[:3])
-        for key, segment in parsed.items():
-            low = norm(segment).lower()
-            if "foreign key" not in low:
-                continue
-            if key.startswith("constraint:"):
-                table, name = key[
-                    len("constraint:"):].split(".", 1)
-                match = re.search(
-                    r"foreign key \(([^)]*)\) references "
-                    r"app\.(\w+) \(([^)]*)\)", low)
-                assert match, (key, low)
-                if (table in _0031_TARGET_TABLES
-                        or match.group(2)
-                        in _0031_TARGET_TABLES):
-                    foreign_keys.append(
-                        (name, table, match.group(2)))
-            elif key.startswith("alter:"):
-                match = re.match(
-                    r"alter table app\.(\w+) add constraint "
-                    r"(\w+) foreign key \(([^)]*)\) "
-                    r"references app\.(\w+) \(([^)]*)\)", low)
-                if match and (
-                        match.group(1) in _0031_TARGET_TABLES
-                        or match.group(4)
-                        in _0031_TARGET_TABLES):
-                    foreign_keys.append((
-                        match.group(2), match.group(1),
-                        match.group(4)))
+    foreign_keys = _foreign_keys_touching(
+        _0031_TARGET_TABLES, 31)
 
     opclasses = {
         "uuid": "pg_catalog.uuid_ops",
@@ -33269,9 +33374,9 @@ def mutation_fixtures_0031(sql: str) -> list[tuple[str, str, bool]]:
          True),
         ("0031 preflight default acl worker row allowed "
          "rejected",
-         once("'duetvault_owner:app:r:duetvault_owner:SELECT:"
+         once("'duetvault_owner:-:f:duetvault_owner:EXECUTE:"
               "false:duetvault_owner'",
-              "'duetvault_owner:app:r:duetvault_worker:SELECT:"
+              "'duetvault_owner:-:f:duetvault_worker:EXECUTE:"
               "false:duetvault_owner'"), True),
         ("0031 preflight guard trigger tgtype row changed "
          "rejected",
@@ -33563,19 +33668,19 @@ EXPECTED_HASHES_0032 = {
     'function-body:guard_account_device_registries':
         'e823d6a31fbf271b',
     'function-body:validate_account_device_registry':
-        'd884877763e1163b',
+        '9f100700cf8d5b97',
     'function:guard_account_device_registries':
         '3529eb39e523421d',
     'function:validate_account_device_registry':
-        '0d644d89a4d4e63b',
+        'e23c74fbcda91bd5',
     'migration:normalized':
-        '139a7706956d26b8',
+        '87bf7e4259294ac9',
     'statement:begin':
         'e6f07d43b5c21db0',
     'statement:commit':
         '9505cacb7c710ed1',
     'statement:do:0':
-        'd90ea4c986e1dfc7',
+        '9b291147532375ac',
     'statement:revoke:0':
         '08b2ba0992029c9e',
     'statement:revoke:1':
@@ -33898,9 +34003,10 @@ EXPECTED_STATE_RELACL_0032 = [
     ":false:duetvault_owner"
     for privilege in sorted(_0026_OWNER_TABLE_PRIVILEGES)]
 EXPECTED_TYPE_ACL_0032 = sorted(
-    f"{name}:duetvault_owner:USAGE:false:duetvault_owner"
+    f"{name}:{grantee}:USAGE:false:duetvault_owner"
     for table in _0032_TARGET_TABLES
-    for name in (table, f"_{table}"))
+    for name in (table, f"_{table}")
+    for grantee in ("-", "duetvault_owner"))
 _0032_COLUMNS = {
     "account_device_registries": (
         EXPECTED_COLUMNS_0002["account_device_registries"]
@@ -34242,46 +34348,8 @@ def _0032_definition_hashes() -> dict:
     constraint_rows.sort(key=lambda item: (item[0], item[1]))
     assert matrix_md5s, "frozen matrix segment missing"
 
-    foreign_keys = []
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if int(path.name[:4]) >= 31:
-            continue
-        verbatim = strip_sql(path.read_text(encoding="utf-8"),
-                             strip_strings=False)
-        parsed, failures, *_rest = classify(verbatim)
-        assert all(
-            failure.startswith(
-                "unclassified statement: "
-                "'ALTER DEFAULT PRIVILEGES")
-            for failure in failures), (path, failures[:3])
-        for key, segment in parsed.items():
-            low = norm(segment).lower()
-            if "foreign key" not in low:
-                continue
-            if key.startswith("constraint:"):
-                table, name = key[
-                    len("constraint:"):].split(".", 1)
-                match = re.search(
-                    r"foreign key \(([^)]*)\) references "
-                    r"app\.(\w+) \(([^)]*)\)", low)
-                assert match, (key, low)
-                if (table in _0032_TARGET_TABLES
-                        or match.group(2)
-                        in _0032_TARGET_TABLES):
-                    foreign_keys.append(
-                        (name, table, match.group(2)))
-            elif key.startswith("alter:"):
-                match = re.match(
-                    r"alter table app\.(\w+) add constraint "
-                    r"(\w+) foreign key \(([^)]*)\) "
-                    r"references app\.(\w+) \(([^)]*)\)", low)
-                if match and (
-                        match.group(1) in _0032_TARGET_TABLES
-                        or match.group(4)
-                        in _0032_TARGET_TABLES):
-                    foreign_keys.append((
-                        match.group(2), match.group(1),
-                        match.group(4)))
+    foreign_keys = _foreign_keys_touching(
+        _0032_TARGET_TABLES, 32)
 
     opclasses = {
         "uuid": "pg_catalog.uuid_ops",
@@ -35073,9 +35141,9 @@ def mutation_fixtures_0032(sql: str) -> list[tuple[str, str, bool]]:
          True),
         ("0032 preflight default acl worker row allowed "
          "rejected",
-         once("'duetvault_owner:app:r:duetvault_owner:SELECT:"
+         once("'duetvault_owner:-:f:duetvault_owner:EXECUTE:"
               "false:duetvault_owner'",
-              "'duetvault_owner:app:r:duetvault_worker:SELECT:"
+              "'duetvault_owner:-:f:duetvault_worker:EXECUTE:"
               "false:duetvault_owner'"), True),
         ("0032 preflight guard trigger tgtype row changed "
          "rejected",

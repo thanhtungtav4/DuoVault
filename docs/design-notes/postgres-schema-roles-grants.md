@@ -428,8 +428,9 @@ failed`, không lộ giá trị hàng) khi bất kỳ điều nào sau đây sai
 - Không drift grant có sẵn: ACL schema/bảng/function/type trong
   `app` không có entry cho ai ngoài owner (`typacl` gồm trong đó;
   `typacl` null của row/array type là `PUBLIC USAGE` ngầm, được
-  gác bởi `USAGE` trên schema và để nguyên, type tương lai mất nó
-  theo default privileges), không column ACL, không dòng
+  gác bởi `USAGE` trên schema và để nguyên; enum/domain/composite
+  tương lai mất nó theo default privileges, kiểu hàng/mảng của bảng
+  thì không), không column ACL, không dòng
   default-privileges nào cho 4 role ở bất kỳ schema nào. Các grant
   của 0019 là grant đầu tiên từng được cấp; chạy lại 0019 sẽ fail
   ở đây, đúng như mọi migration khác trong chuỗi không idempotent.
@@ -507,19 +508,29 @@ trong `app` — gồm cả `EXECUTE` mặc định của function), rồi mới 
 - Không grant sequence nào (không có sequence; định danh là uuid
   do tầng gọi sinh). Không `TRUNCATE`, `REFERENCES`, `TRIGGER`,
   `MAINTAIN`, `CREATE` hay `GRANT OPTION` ở bất kỳ đâu.
-- Default privileges: `ALTER DEFAULT PRIVILEGES FOR ROLE
-  duetvault_owner IN SCHEMA app REVOKE ALL ON
-  TABLES/SEQUENCES/FUNCTIONS/TYPES FROM PUBLIC`, đúng bốn câu
-  tương tự `IN SCHEMA migration` cho
-  TABLES/SEQUENCES/FUNCTIONS/TYPES, cộng `ALTER DEFAULT
-  PRIVILEGES FOR ROLE duetvault_owner REVOKE ALL ON SCHEMAS
-  FROM PUBLIC` — tổng 9 default-privileges, 24 statement toàn
-  0019. Phần grant không cấp gì trên `migration` và không
-  restate revoke schema/bảng state; ma trận app/worker không
-  đổi. Type là trục dễ quên nhất: enum/domain/
-  composite type mới mặc định có `PUBLIC USAGE`, nên không thu hồi
-  thì app/worker (đã có `USAGE` schema `app`) dùng được type tương
-  lai trước mọi grant tường minh. Chỉ thu hồi, **không** auto-grant
+- Default privileges, bảy câu, chỉ thu hồi khỏi PUBLIC:
+  - `ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner REVOKE ALL
+    ON FUNCTIONS FROM PUBLIC` và câu tương tự cho `TYPES`, **không**
+    `IN SCHEMA`. PostgreSQL cấp sẵn cho PUBLIC quyền `EXECUTE` trên
+    hàm mới và `USAGE` trên kiểu mới. Quyền mặc định theo schema chỉ
+    cộng thêm vào quyền mặc định toàn cục, nên bản nháp trước dùng
+    `IN SCHEMA app/migration` cho hai loại này chạy không lỗi nhưng
+    không thu hồi gì. Lượt chạy PG17 ngày 25/12/2026 lộ ra điều đó:
+    `pg_default_acl` rỗng sau 0019, hàm mới trong `app` vẫn gọi
+    được bởi PUBLIC. Bản sửa chỉ siết thêm.
+  - `IN SCHEMA app` và `IN SCHEMA migration` cho `TABLES/SEQUENCES`,
+    cộng `SCHEMAS` toàn cục: PUBLIC vốn không có quyền mặc định ở ba
+    loại này, năm câu chỉ nói rõ ý định và không để lại hàng nào.
+  - `pg_default_acl` sau 0019 vì vậy có đúng hai hàng, đều toàn cục
+    (`f` và `T`), mỗi hàng chỉ còn quyền của owner. 0026–0032 ghim
+    đúng hai hàng này.
+
+  Toàn 0019 có 22 statement. Phần grant không cấp gì trên `migration`
+  và không restate revoke schema/bảng state; ma trận app/worker không
+  đổi. Kiểu hàng và kiểu mảng đi kèm một bảng là ngoại lệ: PostgreSQL
+  không áp quyền mặc định cho chúng, `typacl` luôn null, nghĩa là
+  owner và PUBLIC có `USAGE`. App/worker không có `CREATE` ở đâu nên
+  không dùng được quyền đó để tạo object. Chỉ thu hồi, **không** auto-grant
   cho app/worker: object tương lai do owner tạo bắt đầu ở trạng
   thái không ai dùng được cho tới khi migration cấp tên.
 
@@ -816,8 +827,8 @@ và grant tường minh sau đó dùng được.
   `sha256`/`convert_to`/`format_type`/`string_agg`, constraint
   trigger ghi trong `pg_constraint` với `contype = 't'` và
   `conname` bằng tên trigger, `attgenerated`/`attidentity` rỗng,
-  `ALTER DEFAULT PRIVILEGES ... ON TYPES/SCHEMAS`) chờ G1 xác
-  minh, kể cả hành vi `SET ROLE` với role setting của owner, TOAST
+  hiệu lực của `ALTER DEFAULT PRIVILEGES` trên bản phân phối đích)
+  chờ G1 xác minh, kể cả hành vi `SET ROLE` với role setting của owner, TOAST
   ownership/row type/array type, ACL mặc định materialize
   của `datdba`/`pg_database_owner`, `prosrc` nguyên văn LF/UTF8
   qua runner, collation mặc định của cột text, và việc không entry
