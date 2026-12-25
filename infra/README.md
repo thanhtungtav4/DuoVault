@@ -305,7 +305,7 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   cửa sổ ≤300s — residual kề claim mint: `proposed` do caller trình, binding
   mờ của grant không chứng minh cấu hình đề xuất là cấu hình đã qua reauth;
   caller phải trình đúng cấu hình đã qua cổng reauth; wiring fake phía app đối
-  chiếu binding tại commit tiêu thụ grant nguyên tử trong bound (chi tiết
+  chiếu binding tại prepare trong bound (chi tiết
   dưới), giao dịch DB thật vẫn là việc G1; `authorize_configuration` nhận
   `operation_id`/`proposed`/cửa sổ do caller trình ở tầng domain, snapshot
   domain là server-asserted và không chứng minh snapshot tươi (wiring fake
