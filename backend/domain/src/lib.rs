@@ -1100,13 +1100,16 @@
 //!   mẫu số inventory 49 chỉ đếm hàm mang tên
 //!   `rehydrate`/`from_storage` (gồm biến thể
 //!   `rehydrate_with_legacy_provenance`) ở domain/app:
-//!   43/49 đã thu `pub(crate)` kèm tripwire `compile_fail`
+//!   42/49 đã thu `pub(crate)` kèm tripwire `compile_fail`
 //!   từng hàm + disclaimer blindness ở doc module tương
-//!   ứng, còn 6 hàm pub trong mẫu số —
+//!   ứng, còn 7 hàm pub trong mẫu số —
 //!   `AccountDeviceRegistryRecord::from_storage`,
 //!   `AccountDeviceRegistry::rehydrate`,
 //!   `AccountDeviceRegistry::rehydrate_with_legacy_provenance`
 //!   (caller bundle app sổ thiết bị ngoài crate),
+//!   `AccountOtpDefence::rehydrate` (caller kho PostgreSQL 0022,
+//!   decode dưới khóa hàng, validate đối tượng kỳ vọng; được re-widen
+//!   với adapter thật, tripwire tương ứng bỏ),
 //!   `AccountOperationLedger::rehydrate` (caller
 //!   `in_memory_dev_store` app), `VaultTransfer::rehydrate`
 //!   (caller endpoint app) và
@@ -1115,14 +1118,14 @@
 //!   `SpaceInviteSlot::from_record` đã thu `pub(crate)` cùng
 //!   `Invite::rehydrate` khi kho dev app chuyển sang giữ trực tiếp
 //!   aggregate `SpaceInviteSlot` thay bản ghi lời mời (không còn caller
-//!   ngoài crate; mẫu số giữ nguyên 43/49, 6 hàm pub trong mẫu số không
+//!   ngoài crate; mẫu số giữ nguyên 42/49, 7 hàm pub trong mẫu số không
 //!   đổi, không cộng vào mẫu số). Không claim đóng mọi đường forge:
 //!   residual invite còn lại chỉ là đường phát hành tươi pub
 //!   (`SpaceInviteSlot::new`/`issue_new`/`replace`, `Invite::issue`);
 //!   `InviteRecord` (cả 6 field)/`Invite::to_record` đã thu
 //!   `pub(crate)` cùng cặp `Invite::rehydrate`/
 //!   `SpaceInviteSlot::from_record` vì không còn caller ngoài crate
-//!   (ngoài mẫu số, 43/49 giữ nguyên); kho dev không còn exercise
+//!   (ngoài mẫu số, 42/49 giữ nguyên); kho dev không còn exercise
 //!   record round-trip/corrupt-record poison của lời mời, wiring
 //!   persistence thật bắt buộc reintroduce rehydrate validation +
 //!   poison, quyết lại visibility cả bộ bốn
@@ -1149,7 +1152,7 @@
 //!   `RelayAdmissionLedger::rehydrate` (crate relay) đã
 //!   thu `pub(crate)` kèm tripwire `compile_fail` +
 //!   disclaimer blindness ở doc module admission của crate
-//!   relay (không đổi 43/49, không cộng mẫu số; 6 hàm pub
+//!   relay (không đổi 42/49, không cộng mẫu số; 7 hàm pub
 //!   trong mẫu số giữ nguyên, residual thứ 7 ngoài mẫu
 //!   số `SpaceInviteSlot::from_record` đã đóng; residual
 //!   relay còn lại ghi ở doc module đó, không claim đóng
@@ -1827,7 +1830,7 @@
 //!   thái đã validate từ giá trị caller tự khai, và `rehydrate`
 //!   không thẩm định phiên tồn tại/còn sống/thuộc presenter; giá
 //!   trị là forcing-function compile + registry inventory, không
-//!   claim đóng forge. Mẫu số `rehydrate`/`from_storage` 43/49 và
+//!   claim đóng forge. Mẫu số `rehydrate`/`from_storage` 42/49 và
 //!   số `from_server*` 19 không đổi ở đợt này, không cộng gộp với
 //!   registry 25 → 21. Re-widen protocol cho 4 hàm đã seal ở doc
 //!   từng module: chỉ mở khi wiring thật có caller hợp lệ ngoài
