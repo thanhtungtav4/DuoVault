@@ -1319,19 +1319,16 @@ impl AccountAuthority {
     }
 
     #[cfg(not(test))]
-    fn pending_email_restriction(
-        &self,
-        pending: Option<duovault_domain::sensitive_action::RestrictionInitiator>,
-    ) -> Option<duovault_domain::sensitive_action::RestrictionInitiator> {
-        pending
+    fn email_restriction(&self) -> AccountRestriction {
+        self.email_change.restriction()
     }
 
     #[cfg(test)]
-    fn pending_email_restriction(
-        &self,
-        pending: Option<duovault_domain::sensitive_action::RestrictionInitiator>,
-    ) -> Option<duovault_domain::sensitive_action::RestrictionInitiator> {
-        self.pending_email_test_seam.or(pending)
+    fn email_restriction(&self) -> AccountRestriction {
+        match self.pending_email_test_seam {
+            Some(initiator) => AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator },
+            None => self.email_change.restriction(),
+        }
     }
 }
 
@@ -1346,6 +1343,20 @@ impl std::ops::Deref for StoredDeviceRegistry {
     fn deref(&self) -> &Self::Target {
         &self.rows
     }
+}
+
+/// Compose both restriction axes from the saved account aggregate. Unknown or
+/// alien email axis fails closed, preserving the pending initiator exactly.
+pub(crate) fn compose_account_restriction(
+    email: AccountRestriction,
+    lock: &AccountAccountLock,
+) -> Option<AccountRestriction> {
+    let pending = match email {
+        AccountRestriction::None => None,
+        AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator } => Some(initiator),
+        _ => return None,
+    };
+    Some(lock.restriction(pending))
 }
 
 /// Derive current authority under the owning bundle lock. The row mirror is
@@ -1373,12 +1384,6 @@ fn resolve_authority(
         },
         now,
     )?;
-    let pending = match authority.email_change.restriction() {
-        AccountRestriction::None => None,
-        AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator } => Some(initiator),
-        _ => return Err(DeviceRegistryBundleError::InvalidBundle),
-    };
-    let pending = authority.pending_email_restriction(pending);
     let account_state = match authority.account_closure.state() {
         AccountClosureState::Active => AccountState::Active,
         AccountClosureState::Closed { .. } => AccountState::Inactive,
@@ -1386,7 +1391,11 @@ fn resolve_authority(
     let snapshot = DeviceRegistrySnapshot {
         account_id,
         account_state,
-        restriction: authority.account_lock.restriction(pending),
+        restriction: compose_account_restriction(
+            authority.email_restriction(),
+            &authority.account_lock,
+        )
+        .ok_or(DeviceRegistryBundleError::InvalidBundle)?,
         primary_device_id: registry.primary_device_id(),
     };
     Ok((registry, snapshot))
@@ -1670,6 +1679,7 @@ impl GenesisBundleProbe<'_> {
 pub(crate) struct PresenterDeviceProbe<'a> {
     _bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
     authority: DeviceRegistrySnapshot,
+    generation: u64,
 }
 
 /// Sealed read-only join facts tied to the live primary probe guard.
@@ -1701,6 +1711,10 @@ impl ResolvedJoinAuthority<'_> {
 }
 
 impl PresenterDeviceProbe<'_> {
+    pub(crate) const fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(crate) const fn restriction(&self) -> AccountRestriction {
         self.authority.restriction
     }
@@ -1731,6 +1745,28 @@ impl PresenterDeviceProbe<'_> {
 impl fmt::Debug for PresenterDeviceProbe<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PresenterDeviceProbe(..)")
+    }
+}
+
+/// Scoped authority for the space-creation domain plan. Fields are private;
+/// only the canonical resolver constructs it while the bundle lock is held.
+pub(crate) struct ResolvedSpaceCreationAuthority<'a> {
+    registry: &'a AccountDeviceRegistry,
+    closure: &'a AccountClosure,
+    email: &'a AccountEmailChange,
+}
+
+impl ResolvedSpaceCreationAuthority<'_> {
+    pub(crate) fn for_plan<'a>(
+        &'a self,
+        cloud: &'a duovault_domain::cloud_connection::AccountCloudConnection,
+    ) -> duovault_domain::space_creation::SpaceCreationAuthority<'a> {
+        duovault_domain::space_creation::SpaceCreationAuthority {
+            device_registry: self.registry,
+            account_closure: self.closure,
+            email_change: self.email,
+            cloud_connection: cloud,
+        }
     }
 }
 
@@ -2193,6 +2229,7 @@ impl DeviceRegistryBundleStore {
         Ok(PresenterDeviceProbe {
             _bundles: bundles,
             authority,
+            generation: aggregate.generation(),
         })
     }
 
@@ -2214,6 +2251,17 @@ impl DeviceRegistryBundleStore {
     }
 
     #[cfg(test)]
+    pub(crate) fn mutate_account_lock_for_test(
+        &self,
+        account_id: AccountId,
+        mutate: impl FnOnce(&mut AccountAccountLock, &AccountEmailChange),
+    ) {
+        let mut bundles = self.lock().unwrap();
+        let authority = &mut bundles.get_mut(&account_id).unwrap().authority;
+        mutate(&mut authority.account_lock, &authority.email_change);
+    }
+
+    #[cfg(test)]
     pub(crate) fn inspect_account_lock_for_test(
         &self,
         account_id: AccountId,
@@ -2221,6 +2269,36 @@ impl DeviceRegistryBundleStore {
     ) {
         let bundles = self.lock().unwrap();
         inspect(&bundles.get(&account_id).unwrap().authority.account_lock);
+    }
+
+    /// Resolve account creation authority under the same bundle lock. Never
+    /// call back into bundles/sessions inside the closure; dev store acquires
+    /// its own inner and session locks in the established forward order.
+    pub(crate) fn with_space_creation_authority<T>(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        expected_generation: u64,
+        now: UnixSeconds,
+        use_authority: impl FnOnce(ResolvedSpaceCreationAuthority<'_>) -> T,
+    ) -> Result<T, DeviceRegistryBundleError> {
+        let bundles = self.lock()?;
+        let stored = bundles
+            .get(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?;
+        let (registry, authority) = resolve_authority(stored, account_id, now)?;
+        if registry.generation() != expected_generation
+            || registry.trust_state(Some(device_id)) != DeviceTrustState::TrustedPrimary
+            || authority.account_state != AccountState::Active
+            || authority.restriction != AccountRestriction::None
+        {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        Ok(use_authority(ResolvedSpaceCreationAuthority {
+            registry: &registry,
+            closure: &stored.authority.account_closure,
+            email: &stored.authority.email_change,
+        }))
     }
 
     /// Seed genesis một phía cho fixture test trong crate: qua

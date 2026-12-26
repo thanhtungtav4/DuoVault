@@ -5928,6 +5928,385 @@ mod tests {
     }
 
     #[test]
+    fn d3_transfer_commit_must_rebind_invite_slot() {
+        // Commit chuyển chủ: thành viên thành chủ, epoch/policy +1.
+        let cause = SystemDepartureCause::OwnershipTransferCommitted;
+        let mut membership = membership_joined();
+        let mut lifecycle = system_lifecycle(cause);
+        let mut invite_slot = crate::invite::SpaceInviteSlot::new(space(), owner());
+        membership
+            .observe_system_departure(
+                op(111),
+                &lifecycle,
+                &system_snapshot(cause),
+                cause,
+                LeaveChoice::KeepItems,
+                policy(),
+                at(1000),
+            )
+            .unwrap();
+        let commit_operation = LifecycleOperationId::from_uuid(Uuid::from_u128(2010)).unwrap();
+        let commit_evidence = SensitiveOperationEvidence {
+            actor: member(),
+            device_id: device(MEMBER_DEVICE),
+            space_id: space(),
+            operation_id: commit_operation,
+            kind: SensitiveOperationKind::CommitTransfer,
+            observed_at: at(1000),
+            valid_until: at(1100),
+        };
+        let outcome = lifecycle
+            .commit_transfer_with_invite(
+                &mut invite_slot,
+                &member_snapshot(DeviceContext::Primary),
+                commit_operation,
+                &commit_evidence,
+                &CopyVerification::Complete {
+                    space_id: space(),
+                    transfer_id: transfer().id,
+                    total: ByteCount::ZERO,
+                    verified: ByteCount::ZERO,
+                    destination_still_connected: true,
+                    observed_at: at(1000),
+                    valid_until: at(1100),
+                },
+                &RecipientCapacityEvidence {
+                    space_id: space(),
+                    recipient: member(),
+                    used_after: ByteCount::ZERO,
+                    limit: ByteCount::new(100),
+                    observed_at: at(1000),
+                    valid_until: at(1100),
+                },
+                &RecipientOwnershipEvidence {
+                    space_id: space(),
+                    recipient: member(),
+                    owned_spaces_before_transfer: 0,
+                    max_owned_spaces: 1,
+                    observed_at: at(1000),
+                    valid_until: at(1100),
+                },
+                at(1000),
+            )
+            .unwrap();
+        assert_eq!(lifecycle.owner(), member());
+        assert_eq!(lifecycle.member(), None);
+        assert_eq!(lifecycle.epoch(), epoch(6));
+        assert_eq!(lifecycle.policy_version(), PolicyVersion::new(8));
+
+        assert_eq!(invite_slot.owner_id(), lifecycle.owner());
+        let (transition, terminal, audit) = outcome.into_parts();
+        assert!(matches!(transition, TransitionOutcome::Applied { .. }));
+        assert!(terminal.is_none() && audit.is_none());
+    }
+
+    fn d3_commit_fixture(
+        lifecycle: &mut SpaceLifecycle,
+        invite_slot: &mut crate::invite::SpaceInviteSlot,
+        snapshot: &LifecycleSnapshot,
+        connected: bool,
+    ) -> Result<
+        crate::lifecycle::OwnershipTransferWithInviteOutcome,
+        crate::lifecycle::LifecycleError,
+    > {
+        let commit_operation = LifecycleOperationId::from_uuid(Uuid::from_u128(2010)).unwrap();
+        let commit_evidence = SensitiveOperationEvidence {
+            actor: member(),
+            device_id: device(MEMBER_DEVICE),
+            space_id: space(),
+            operation_id: commit_operation,
+            kind: SensitiveOperationKind::CommitTransfer,
+            observed_at: at(1000),
+            valid_until: at(1100),
+        };
+        lifecycle.commit_transfer_with_invite(
+            invite_slot,
+            snapshot,
+            commit_operation,
+            &commit_evidence,
+            &CopyVerification::Complete {
+                space_id: space(),
+                transfer_id: transfer().id,
+                total: ByteCount::ZERO,
+                verified: ByteCount::ZERO,
+                destination_still_connected: connected,
+                observed_at: at(1000),
+                valid_until: at(1100),
+            },
+            &RecipientCapacityEvidence {
+                space_id: space(),
+                recipient: member(),
+                used_after: ByteCount::ZERO,
+                limit: ByteCount::new(100),
+                observed_at: at(1000),
+                valid_until: at(1100),
+            },
+            &RecipientOwnershipEvidence {
+                space_id: space(),
+                recipient: member(),
+                owned_spaces_before_transfer: 0,
+                max_owned_spaces: 1,
+                observed_at: at(1000),
+                valid_until: at(1100),
+            },
+            at(1000),
+        )
+    }
+
+    fn d3_invite_slot(
+        state: InviteState,
+        expiry: i64,
+        created: i64,
+    ) -> crate::invite::SpaceInviteSlot {
+        crate::invite::SpaceInviteSlot::from_record(
+            space(),
+            owner(),
+            Some(InviteRecord {
+                id: invite_id(),
+                space_id: space(),
+                owner_id: owner(),
+                created_at: at(created),
+                expires_at: at(expiry),
+                state,
+            }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn d3_transfer_invite_terminal_matrix_and_new_owner() {
+        use crate::invite::OwnershipTransferInviteAuditKind::{
+            ActiveCancelledOnOwnershipTransfer, PendingRejectedOnOwnershipTransfer,
+        };
+        let consumed = |outcome| InviteState::Consumed {
+            by: member(),
+            attempt: attempt_id(),
+            outcome,
+        };
+        let cases = [
+            (
+                InviteState::Active,
+                2000,
+                InviteState::Cancelled,
+                Some(ActiveCancelledOnOwnershipTransfer),
+            ),
+            (InviteState::Active, 1000, InviteState::Expired, None),
+            (
+                consumed(JoinOutcome::Pending),
+                2000,
+                consumed(JoinOutcome::Rejected),
+                Some(PendingRejectedOnOwnershipTransfer),
+            ),
+            (
+                consumed(JoinOutcome::Accepted),
+                2000,
+                consumed(JoinOutcome::Accepted),
+                None,
+            ),
+            (
+                consumed(JoinOutcome::Rejected),
+                2000,
+                consumed(JoinOutcome::Rejected),
+                None,
+            ),
+            (
+                consumed(JoinOutcome::VerificationFailed),
+                2000,
+                consumed(JoinOutcome::VerificationFailed),
+                None,
+            ),
+            (InviteState::Cancelled, 2000, InviteState::Cancelled, None),
+            (InviteState::Superseded, 2000, InviteState::Superseded, None),
+            (InviteState::Expired, 1000, InviteState::Expired, None),
+        ];
+        for (initial, expiry, expected, expected_audit) in cases {
+            let mut lifecycle = system_lifecycle(SystemDepartureCause::OwnershipTransferCommitted);
+            let mut slot = d3_invite_slot(initial, expiry, 800);
+            let (transition, terminal, audit) = d3_commit_fixture(
+                &mut lifecycle,
+                &mut slot,
+                &member_snapshot(DeviceContext::Primary),
+                true,
+            )
+            .unwrap()
+            .into_parts();
+            assert!(matches!(transition, TransitionOutcome::Applied { .. }));
+            let terminal = terminal.unwrap();
+            assert_eq!(terminal.owner_id(), owner());
+            assert_eq!(terminal.id(), invite_id());
+            assert_eq!(terminal.space_id(), space());
+            assert_eq!(terminal.state_at(at(1000)), expected);
+            assert_eq!(
+                terminal.to_record().state,
+                expected,
+                "persist terminal, including time-derived expiry"
+            );
+            assert_eq!(audit, expected_audit);
+            assert_eq!(slot.owner_id(), member());
+            assert_eq!(lifecycle.owner(), member());
+            assert_eq!(lifecycle.epoch(), epoch(6));
+            assert_eq!(lifecycle.policy_version(), PolicyVersion::new(8));
+            assert!(slot.current().is_none());
+            assert!(crate::invite::SpaceInviteSlot::from_record(space(), member(), None).is_ok());
+            assert!(
+                crate::invite::SpaceInviteSlot::from_record(
+                    space(),
+                    member(),
+                    Some(terminal.to_record())
+                )
+                .is_err(),
+                "historical invite must not be relabelled as new owner"
+            );
+            let context = SpaceJoinContext {
+                status: SpaceStatus::DraftOrInvited,
+                participant_count: 1,
+            };
+            let next_id = InviteId::new();
+            assert_eq!(
+                slot.issue_new(
+                    owner(),
+                    next_id,
+                    at(1010),
+                    InviteDeadlineMode::FromJoin,
+                    context,
+                    at(1010)
+                ),
+                Err(crate::invite::InviteError::NotOwner)
+            );
+            slot.issue_new(
+                member(),
+                next_id,
+                at(1010),
+                InviteDeadlineMode::FromJoin,
+                context,
+                at(1010),
+            )
+            .unwrap();
+            assert_eq!(slot.current().unwrap().owner_id(), member());
+            assert_eq!(slot.current().unwrap().id(), next_id);
+            let record = slot.current().unwrap().to_record();
+            assert!(
+                crate::invite::SpaceInviteSlot::from_record(space(), member(), Some(record))
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn d3_transfer_failures_leave_both_aggregates_intact() {
+        use crate::invite::SpaceInviteSlot;
+        let slots = [
+            SpaceInviteSlot::new(SpaceId::new(), owner()),
+            SpaceInviteSlot::new(space(), other()),
+            d3_invite_slot(InviteState::Active, 2000, 1001),
+            d3_invite_slot(
+                InviteState::Consumed {
+                    by: member(),
+                    attempt: attempt_id(),
+                    outcome: JoinOutcome::Pending,
+                },
+                2000,
+                800,
+            ),
+        ];
+        for (index, mut slot) in slots.into_iter().enumerate() {
+            let mut lifecycle = system_lifecycle(SystemDepartureCause::OwnershipTransferCommitted);
+            let before = (
+                lifecycle.owner(),
+                lifecycle.member(),
+                lifecycle.epoch(),
+                lifecycle.policy_version(),
+                lifecycle.generation(),
+                lifecycle.phase(),
+                lifecycle.last_event_at(),
+                lifecycle.to_record().last_operation(),
+            );
+            let invite_before = (
+                slot.space_id(),
+                slot.owner_id(),
+                slot.current().map(Invite::to_record),
+            );
+            assert!(
+                d3_commit_fixture(
+                    &mut lifecycle,
+                    &mut slot,
+                    &member_snapshot(DeviceContext::Primary),
+                    index != 3
+                )
+                .is_err()
+            );
+            assert_eq!(
+                (
+                    lifecycle.owner(),
+                    lifecycle.member(),
+                    lifecycle.epoch(),
+                    lifecycle.policy_version(),
+                    lifecycle.generation(),
+                    lifecycle.phase(),
+                    lifecycle.last_event_at(),
+                    lifecycle.to_record().last_operation()
+                ),
+                before
+            );
+            assert_eq!(
+                (
+                    slot.space_id(),
+                    slot.owner_id(),
+                    slot.current().map(Invite::to_record)
+                ),
+                invite_before
+            );
+        }
+    }
+
+    #[test]
+    fn d3_transfer_exact_retry_preserves_new_owner_invite() {
+        let mut lifecycle = system_lifecycle(SystemDepartureCause::OwnershipTransferCommitted);
+        let mut slot = d3_invite_slot(InviteState::Active, 2000, 800);
+        let first = d3_commit_fixture(
+            &mut lifecycle,
+            &mut slot,
+            &member_snapshot(DeviceContext::Primary),
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            first.transition(),
+            TransitionOutcome::Applied { .. }
+        ));
+        let context = SpaceJoinContext {
+            status: SpaceStatus::DraftOrInvited,
+            participant_count: 1,
+        };
+        let new_invite = InviteId::new();
+        slot.issue_new(
+            member(),
+            new_invite,
+            at(1000),
+            InviteDeadlineMode::FromJoin,
+            context,
+            at(1000),
+        )
+        .unwrap();
+        let before = slot.current().unwrap().to_record();
+        let generation = lifecycle.generation();
+        let mut retry = member_snapshot(DeviceContext::Primary);
+        retry.expected_owner = member();
+        retry.expected_member = None;
+        retry.membership = MembershipState::Active(Role::Owner);
+        retry.epoch = lifecycle.epoch();
+        retry.policy_version = lifecycle.policy_version();
+        let (transition, terminal, audit) =
+            d3_commit_fixture(&mut lifecycle, &mut slot, &retry, true)
+                .unwrap()
+                .into_parts();
+        assert_eq!(transition, TransitionOutcome::AlreadyApplied);
+        assert!(terminal.is_none() && audit.is_none());
+        assert_eq!(slot.current().unwrap().to_record(), before);
+        assert_eq!(lifecycle.generation(), generation);
+    }
+
+    #[test]
     fn integration_system_recover_commit_and_space_deleted() {
         // Khôi phục sau yêu cầu xóa của thành viên.
         let cause = SystemDepartureCause::SpaceRecoveredAfterDeletion;
@@ -5990,8 +6369,10 @@ mod tests {
             observed_at: at(1000),
             valid_until: at(1100),
         };
-        lifecycle
-            .commit_transfer(
+        let mut slot = crate::invite::SpaceInviteSlot::new(space(), owner());
+        let transfer_outcome = lifecycle
+            .commit_transfer_with_invite(
+                &mut slot,
                 &member_snapshot(DeviceContext::Primary),
                 commit_operation,
                 &commit_evidence,
@@ -6027,6 +6408,11 @@ mod tests {
         assert_eq!(lifecycle.member(), None);
         assert_eq!(lifecycle.epoch(), epoch(6));
         assert_eq!(lifecycle.policy_version(), PolicyVersion::new(8));
+        assert_eq!(slot.owner_id(), lifecycle.owner());
+        assert!(matches!(
+            transfer_outcome.transition(),
+            TransitionOutcome::Applied { .. }
+        ));
 
         // Space sắp Deleted: quan sát rời rồi xác nhận xóa provider.
         let cause = SystemDepartureCause::SpaceDeleted;

@@ -2400,8 +2400,10 @@ mod tests {
             )
             .unwrap();
         let commit_op = lc_op(12);
-        space
-            .commit_transfer(
+        let mut invite_slot = crate::invite::SpaceInviteSlot::new(f.space, f.owner);
+        let transfer_outcome = space
+            .commit_transfer_with_invite(
+                &mut invite_slot,
                 &snap(f, space, f.member),
                 commit_op,
                 &sensitive(
@@ -2439,6 +2441,11 @@ mod tests {
                 at(3),
             )
             .unwrap();
+        assert_eq!(invite_slot.owner_id(), space.owner());
+        assert!(matches!(
+            transfer_outcome.transition(),
+            crate::lifecycle::TransitionOutcome::Applied { .. }
+        ));
         assert_eq!(space.owner(), f.member);
         assert_eq!(space.member(), None);
     }
