@@ -538,7 +538,7 @@ impl<'a> AccountCreationEndpoint<'a> {
             .map_err(|_| AccountCreationEndpointError)?;
         // Pha 1: khóa bundle + plan + mọi kiểm fallible phía
         // bundle, chưa insert. Lỗi ở đây chưa chạm kho dev.
-        let (mut prepared_bundle, parts) = self
+        let (prepared_bundle, parts) = self
             .bundle_store
             .prepare_genesis_registry(request, otp, vault)
             .map_err(|_| AccountCreationEndpointError)?;
@@ -556,17 +556,21 @@ impl<'a> AccountCreationEndpoint<'a> {
         {
             return Err(AccountCreationEndpointError);
         }
-        let mut prepared_dev = self
+        let prepared_dev = self
             .dev_store
             .prepare_account_operation_ledger_genesis(parts.operation_ledger)
             .map_err(|_| AccountCreationEndpointError)?;
         // Pha 3: hai insert infallible, không bước fallible
-        // chen giữa; cả hai guard còn giữ trong prepared tới
-        // khi outcome dựng xong rồi mới drop cùng lúc, nên
+        // chen giữa; cả hai guard chuyển vào committed handle tới
+        // khi cả hai insert xong rồi mới drop, nên
         // không observer nào thấy genesis một phía giữa hai
         // insert lúc chạy bình thường.
-        let generation = prepared_bundle.commit();
-        let _fence = prepared_dev.commit();
+        let committed_bundle = prepared_bundle.commit();
+        let committed_dev = prepared_dev.commit();
+        let generation = committed_bundle.generation();
+        let _fence = committed_dev.fence();
+        drop(committed_dev);
+        drop(committed_bundle);
         Ok(AccountCreationOutcome {
             generation,
             vault_backup: parts.vault_backup,
