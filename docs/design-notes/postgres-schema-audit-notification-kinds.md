@@ -5,7 +5,7 @@
   thông báo (slice 0014) sau domain
 - **Tác giả:** Dev (phần schema audit/notification kinds)
 - **Người duyệt:** Tech Lead (đã chốt slice 0025 theo verdict
-  NARROW; quyết CTO: 0004/0014/0019 bất biến, slice sau 0019
+  NARROW; quyết CTO: 0004/0014/0019 không sửa để thêm bảng/grant (ngoại lệ 25/12/2026 tại backend/db/README.md), slice sau 0019
   tự mang preflight + bump inventory state theo mẫu
   append-after-grants); Reviewer / Security Bug Hunter /
   Tester duyệt tiếp trong vòng vai
@@ -77,7 +77,7 @@ Slice chạy sau 0001–0024 trong session executor đã pin
 (migrator `SET ROLE` owner, `search_path=''`, advisory lock,
 `session_replication_role='origin'`), là slice
 append-after-grants thứ sáu và slice `ALTER` đầu tiên của
-chuỗi. 0004/0014/0019 bất biến: không sửa file của chúng,
+chuỗi. 0004/0014/0019 không sửa để thêm bảng/grant (ngoại lệ 25/12/2026 tại backend/db/README.md): không sửa file của chúng,
 không khẳng định lại inventory/ma trận grant 0019. Preflight
 fail-closed: session/role/membership/`search_path` exact,
 đúng **25 hàng state** `1:0001_foundation.sql` …

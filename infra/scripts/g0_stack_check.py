@@ -3,19 +3,27 @@
 
     python3 infra/scripts/g0_stack_check.py [--summary FILE]
 
+Giữ khóa độc quyền xuyên suốt lượt chạy; dev.sh up/down/clean/db-roles khác sẽ bị từ
+chối. Kernel nhả khóa khi mọi FD giữ khóa đóng, kể cả sau SIGKILL. Chỉ lượt đã
+giữ khóa từ lúc xác nhận project trống mới được dọn; nếu chết bất ngờ, lượt
+sau dừng lại và hướng dẫn dọn thủ công sau khi kiểm tra.
+
 Thứ tự: up từ volume trống, smoke, /v1/ready phải là 503 khi chưa có schema,
 áp migration, /v1/ready phải là 200, down rồi up lại trên cùng volume, mọi
 thứ vẫn đúng. Cuối cùng xóa project duetvault-dev do chính lượt này tạo.
 
-Từ chối chạy nếu project đã có container hoặc volume: không xóa dữ liệu của
-người khác. Chỉ dữ liệu giả. Đây không phải executor migration production.
+Từ chối chạy nếu project đã có container, volume hoặc network: không xóa dữ liệu của
+người khác. Chỉ dữ liệu giả. Migration được xem và áp bằng đúng lệnh vận hành
+db-migrate.sh; sổ migration được đọc lại bằng đường riêng của fixture PG17.
 """
 
 import argparse
 import contextlib
 import json
+import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -24,14 +32,16 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 DEV = str(ROOT / "infra" / "scripts" / "dev.sh")
+MIGRATE = str(ROOT / "infra" / "scripts" / "db-migrate.sh")
 PROJECT = "duetvault-dev"
 READY = "http://127.0.0.1:18080/v1/ready"
 SERVICES = {"postgres", "app", "token-broker", "proxy", "relay", "caddy", "mailpit"}
 
 sys.path.insert(0, str(ROOT / "tools" / "db"))
 import test_pg17 as pg17  # noqa: E402
+import g0_stack_lock  # noqa: E402
 
-# Cùng đường áp migration với fixture PG17, nhưng trên CSDL của Compose.
+# Đọc sổ migration bằng Session/plan của fixture PG17, trên CSDL của Compose.
 pg17.DATABASE = "duovault"
 
 results = []
@@ -51,14 +61,60 @@ def out(*args):
     return subprocess.run(args, check=True, capture_output=True, text=True, cwd=ROOT).stdout.strip()
 
 
+def pin_daemon():
+    # Đồng bộ với COMPOSE_ENV_UNSET của dev.sh. Ghim DOCKER_HOST cho cả
+    # lệnh docker trực tiếp, diagnostics và Session PG17 (cũng gọi docker).
+    for name in (
+        "POSTGRES_PASSWORD", "DUETVAULT_APP_PASSWORD", "SITE_ADDRESS", "RUST_LOG",
+        "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG",
+        "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_TLS",
+        "COMPOSE_PROJECT_NAME", "COMPOSE_FILE", "COMPOSE_ENV_FILES",
+        "COMPOSE_DISABLE_ENV_FILE", "COMPOSE_PROFILES", "COMPOSE_PATH_SEPARATOR",
+        "BUILDX_BUILDER", "BUILDX_CONFIG", "BUILDKIT_HOST", "COMPOSE_BAKE",
+        "CONTAINER_HOST", "CONTAINER_CONNECTION", "PODMAN_COMPOSE_PROVIDER",
+        "DUETVAULT_STACK_EXPECTED_ENDPOINT",
+    ):
+        os.environ.pop(name, None)
+    # db-migrate.sh chỉ hỗ trợ unix socket; từ chối trước up nếu không thể
+    # kiểm tra hết luồng. Không strip khoảng trắng của endpoint ngoài newline.
+    endpoint = subprocess.run(
+        ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+        check=True, capture_output=True, text=True, cwd=ROOT,
+    ).stdout.rstrip("\n")
+    require(re.fullmatch(r"unix:///[^\x00-\x1f\x7f ](?:[^\x00-\x1f\x7f]*[^\x00-\x1f\x7f ])?", endpoint),
+            "docker context đang chọn không phải unix socket local")
+    os.environ["DOCKER_HOST"] = endpoint
+    # dev.sh/db-migrate.sh tự kiểm và ghim context; chỉ cho đi tiếp khi
+    # khớp endpoint này. Context đổi giữa chừng => fail closed, không clean nhầm.
+    os.environ["DUETVAULT_STACK_EXPECTED_ENDPOINT"] = endpoint
+
+
 def dev(*args):
-    subprocess.run(["bash", DEV, *args], check=True, cwd=ROOT)
+    env = os.environ.copy()
+    env.pop("DUETVAULT_STACK_LOCK_INTERNAL", None)
+    env["DUETVAULT_STACK_LOCK_FD"] = str(_run_lock.fileno())
+    subprocess.run(["bash", DEV, *args], check=True, cwd=ROOT, env=env,
+                   pass_fds=(_run_lock.fileno(),))
+
+
+def migrate(command, applied, pending):
+    # Không giữ stderr: lý do từ chối phải hiện ra log.
+    text = subprocess.run(["bash", MIGRATE, PROJECT, command], check=True, cwd=ROOT,
+                          stdout=subprocess.PIPE, text=True).stdout.strip()
+    print(text, flush=True)
+    expected = f"migration-executor: applied={applied} pending={pending}"
+    require(text.splitlines()[-1] == expected, f"db-migrate {command}: cần '{expected}'")
 
 
 def project_objects(kind):
     label = f"label=com.docker.compose.project={PROJECT}"
     args = ["docker", kind, "ls", "-q", "--filter", label]
     return out(*(args + ["-a"] if kind == "container" else args)).split()
+
+
+def project_inventory():
+    return [item for kind in ("container", "volume", "network")
+            for item in project_objects(kind)]
 
 
 def containers():
@@ -118,11 +174,12 @@ def check():
     wait_ready(503)
     passed("GET /v1/ready = 503 khi chưa có schema")
     postgres = rows["postgres"]["Id"]
-    # final=False: bỏ phần kiểm catalog/plant của fixture, vốn cần hàng seed.
-    # Ở đây /v1/ready đối chiếu dấu vân tay catalog.
-    pg17.run(postgres, range(1, pg17.LAST_MIGRATION + 1), final=False)
+    last = pg17.LAST_MIGRATION
+    migrate("plan", 0, last)
+    migrate("apply", last, 0)
+    migrate("apply", last, 0)
     require_nothing_pending(postgres)
-    passed(f"áp {pg17.LAST_MIGRATION} migration, chạy lại 0 pending")
+    passed(f"db-migrate.sh: plan báo {last} đang chờ, áp {last} migration, chạy lại 0 pending")
     wait_ready(200)
     passed("GET /v1/ready = 200 sau migration, app dùng login duetvault_app")
 
@@ -151,27 +208,75 @@ def facts(rows):
     ]
 
 
+_run_lock = None
+
+
+def cleanup_owned():
+    """Dọn chỉ khi lượt này đã giữ khóa từ project trống tới thời điểm này."""
+    try:
+        project_inventory()
+    except Exception as error:
+        raise RuntimeError("không kiểm kê được tài nguyên còn lại; không gọi clean. "
+                           f"Sau khi kiểm tra không có phiên khác, chạy '{DEV} clean --yes'") from error
+    # Project ban đầu rỗng và khóa chưa từng nhả; mọi lệnh dev.sh tạo tài
+    # nguyên trong đoạn này đều thuộc lượt checker. Phải kiểm kê thành công
+    # trước khi gọi lệnh xóa; không dùng ID làm bằng chứng ownership.
+    result = subprocess.run(["bash", DEV, "clean", "--yes"], cwd=ROOT,
+                            env={**{key: value for key, value in os.environ.items()
+                                    if key != "DUETVAULT_STACK_LOCK_INTERNAL"},
+                                 "DUETVAULT_STACK_LOCK_FD": str(_run_lock.fileno())},
+                            pass_fds=(_run_lock.fileno(),), check=False)
+    try:
+        leftovers = project_inventory()
+    except Exception:
+        leftovers = ["không kiểm kê được sau clean"]
+    if result.returncode or leftovers:
+        raise RuntimeError(f"không dọn được tài nguyên còn lại: {leftovers}; "
+                           f"sau khi xác nhận không có phiên khác, chạy '{DEV} clean --yes'")
+    passed("clean xóa hết container, volume và network do lượt này tạo")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--summary", type=Path, help="ghi thêm bản tóm tắt Markdown vào file này")
     args = parser.parse_args()
 
-    if project_objects("container") or project_objects("volume"):
-        sys.exit(f"g0: project {PROJECT} đã có container hoặc volume; tự kiểm tra rồi chạy "
-                 "'infra/scripts/dev.sh clean --yes' nếu không cần nữa")
-    started = time.monotonic()
+    global _run_lock
     try:
-        lines = facts(check())
-    except BaseException:
-        label = f"label=com.docker.compose.project={PROJECT}"
-        subprocess.run(["docker", "ps", "-a", "--filter", label], check=False)
-        for cid in project_objects("container"):
-            subprocess.run(["docker", "logs", "--tail", "40", cid], check=False)
-        raise
-    finally:
-        dev("clean", "--yes")
-    require(not project_objects("container") and not project_objects("volume"), "clean còn sót")
-    passed("clean xóa hết container và volume của project")
+        _run_lock = g0_stack_lock.acquire()
+    except g0_stack_lock.LockBusy:
+        sys.exit("g0: project duetvault-dev đang được phiên khác sử dụng; "
+                 "không dọn gì; tài nguyên chưa được kiểm kê. Đợi phiên đó xong, "
+                 f"kiểm tra rồi chạy '{DEV} clean --yes' nếu cần dọn.")
+    with _run_lock:
+        try:
+            pin_daemon()
+            existing = project_inventory()
+        except Exception as error:
+            sys.exit(f"g0: không kiểm kê được tài nguyên của {PROJECT}; không dọn gì. "
+                     f"Kiểm tra rồi chạy '{DEV} clean --yes' nếu cần dọn. ({error})")
+        if existing:
+            sys.exit(f"g0: project {PROJECT} đã có tài nguyên {existing}; "
+                     "không dọn vì quyền sở hữu chưa được chứng minh. Sau khi "
+                     f"kiểm tra không có phiên khác, chạy '{DEV} clean --yes' nếu cần.")
+        started = time.monotonic()
+        try:
+            lines = facts(check())
+        except BaseException:
+            label = f"label=com.docker.compose.project={PROJECT}"
+            try:
+                subprocess.run(["docker", "ps", "-a", "--filter", label], check=False)
+                for cid in project_objects("container"):
+                    subprocess.run(["docker", "logs", "--tail", "40", cid], check=False)
+            except BaseException as inventory_error:
+                print(f"g0: không kiểm kê được container còn lại: {inventory_error}",
+                      file=sys.stderr, flush=True)
+            try:
+                cleanup_owned()
+            except BaseException as cleanup_error:
+                print(f"g0: {cleanup_error}", file=sys.stderr, flush=True)
+            raise
+        cleanup_owned()
 
     lines.append(f"thời gian: {time.monotonic() - started:.0f} giây")
     report = "\n".join(["### G0: toàn backend bằng Docker Compose", "",

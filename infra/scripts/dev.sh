@@ -48,6 +48,18 @@ set -euo pipefail
 # bật lại, để mật khẩu sinh/đọc trong script không lọt ra log.
 case "$-" in *x*) set +x ;; esac
 
+# Các lệnh đổi stack chia khóa với g0_stack_check.py. Khóa kernel tự nhả khi
+# tiến trình chết, kể cả SIGKILL; caller đang giữ khóa truyền FD kế thừa.
+if [[ "${1:-}" == up || "${1:-}" == down || "${1:-}" == clean || "${1:-}" == db-roles ]]; then
+  if [[ "${DUETVAULT_STACK_LOCK_INTERNAL:-}" == "1" ]]; then
+    # Không tin riêng cờ nội bộ: FD phải thực sự giữ khóa của stack.
+    python3 "$(dirname "${BASH_SOURCE[0]}")/g0_stack_lock.py" --verify-inherited
+  else
+    exec python3 "$(dirname "${BASH_SOURCE[0]}")/g0_stack_lock.py" --run \
+      "$BASH" "${BASH_SOURCE[0]}" "$@"
+  fi
+fi
+
 PROJECT="duetvault-dev"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_DIR="$(cd "$SCRIPT_DIR/../compose" && pwd)"
@@ -388,6 +400,15 @@ verify_local_endpoint() {
   fi
   if [[ $local_ok -ne 1 ]]; then
     echo "dev.sh: endpoint của docker context '$shown_name' (scheme: $scheme) không phải local unix/npipe; từ chối chạy, không gọi compose. Chuyển sang context local: docker context use <context-local> rồi chạy lại" >&2
+    exit 1
+  fi
+
+  # Checker đã kiểm kê một daemon cụ thể. Nếu context đổi từ đó, từ
+  # chối thay vì thao tác trên daemon mới; biến nội bộ chỉ có thể từ chối,
+  # không thể chọn endpoint khác với context đã kiểm ở trên.
+  if [[ -n "${DUETVAULT_STACK_EXPECTED_ENDPOINT:-}" &&
+        "$endpoint" != "$DUETVAULT_STACK_EXPECTED_ENDPOINT" ]]; then
+    echo "dev.sh: docker context đã đổi trong lượt checker; từ chối chạy, không gọi compose" >&2
     exit 1
   fi
 
