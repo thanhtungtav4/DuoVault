@@ -1834,10 +1834,12 @@ pub enum SpaceCloudMigrationOutcome {
 }
 
 /// Trục riêng của từng loại thao tác trong fingerprint thao tác cuối:
-/// mọi trục trình bày của thao tác, gồm trục bằng chứng (tổng kiểm
-/// kê, dung lượng trống, byte quota, provider/trạng thái phục vụ hai
-/// phía), để thử lại khác bất kỳ trục nào là xung đột. Cửa sổ khẳng
-/// định không nằm trong fingerprint: thử lại trình khẳng định tươi.
+/// trục ý định và bằng chứng lịch sử (tổng kiểm kê đóng băng, dung lượng
+/// trống, byte quota, provider/trạng thái phục vụ). Bằng chứng lưu vẫn
+/// đối chiếu đầy đủ khi dựng lại. So retry theo ý định Begin/Commit:
+/// không so các quan sát phục vụ, free space và quota nhất thời;
+/// vẫn so định danh/kết nối/provider/OAuth/hàng rào/tổng kiểm kê.
+/// Cửa sổ khẳng định không nằm trong fingerprint: thử lại trình khẳng định tươi.
 #[derive(PartialEq, Eq)]
 pub enum SpaceCloudMigrationFingerprintKind {
     Genesis {
@@ -1966,6 +1968,141 @@ pub enum SpaceCloudMigrationFingerprintKind {
         epoch: Epoch,
         policy_version: PolicyVersion,
     },
+}
+
+impl SpaceCloudMigrationFingerprintKind {
+    /// Compare immutable retry intent, retaining full structural Eq for the
+    /// stored audit/rehydration evidence. Availability changes do not initiate
+    /// a second migration or rewrite the previously admitted operation.
+    fn matches_retry_intent(&self, presented: &Self) -> bool {
+        match (self, presented) {
+            (
+                Self::Begin {
+                    migration_id,
+                    mode,
+                    owner,
+                    actor,
+                    device_id,
+                    method,
+                    from,
+                    to,
+                    source_owner,
+                    destination_owner,
+                    source_provider,
+                    destination_provider,
+                    source_provider_account_ref,
+                    destination_provider_account_ref,
+                    source_oauth_scope_binding,
+                    destination_oauth_scope_binding,
+                    epoch,
+                    policy_version,
+                    total_objects,
+                    total_bytes,
+                    source_serving: _,
+                    destination_serving: _,
+                    free_space: _,
+                    quota_used_bytes: _,
+                    quota_reserved_bytes: _,
+                    quota_limit_bytes: _,
+                },
+                Self::Begin {
+                    migration_id: other_migration_id,
+                    mode: other_mode,
+                    owner: other_owner,
+                    actor: other_actor,
+                    device_id: other_device_id,
+                    method: other_method,
+                    from: other_from,
+                    to: other_to,
+                    source_owner: other_source_owner,
+                    destination_owner: other_destination_owner,
+                    source_provider: other_source_provider,
+                    destination_provider: other_destination_provider,
+                    source_provider_account_ref: other_source_provider_account_ref,
+                    destination_provider_account_ref: other_destination_provider_account_ref,
+                    source_oauth_scope_binding: other_source_oauth_scope_binding,
+                    destination_oauth_scope_binding: other_destination_oauth_scope_binding,
+                    epoch: other_epoch,
+                    policy_version: other_policy_version,
+                    total_objects: other_total_objects,
+                    total_bytes: other_total_bytes,
+                    source_serving: _,
+                    destination_serving: _,
+                    free_space: _,
+                    quota_used_bytes: _,
+                    quota_reserved_bytes: _,
+                    quota_limit_bytes: _,
+                },
+            ) => {
+                migration_id == other_migration_id
+                    && mode == other_mode
+                    && owner == other_owner
+                    && actor == other_actor
+                    && device_id == other_device_id
+                    && method == other_method
+                    && from == other_from
+                    && to == other_to
+                    && source_owner == other_source_owner
+                    && destination_owner == other_destination_owner
+                    && source_provider == other_source_provider
+                    && destination_provider == other_destination_provider
+                    && source_provider_account_ref == other_source_provider_account_ref
+                    && destination_provider_account_ref == other_destination_provider_account_ref
+                    && source_oauth_scope_binding == other_source_oauth_scope_binding
+                    && destination_oauth_scope_binding == other_destination_oauth_scope_binding
+                    && epoch == other_epoch
+                    && policy_version == other_policy_version
+                    && total_objects == other_total_objects
+                    && total_bytes == other_total_bytes
+            }
+            (
+                Self::Commit {
+                    migration_id,
+                    owner,
+                    actor,
+                    device_id,
+                    from,
+                    to,
+                    destination_owner,
+                    destination_provider,
+                    destination_provider_account_ref,
+                    destination_oauth_scope_binding,
+                    epoch,
+                    policy_version,
+                    destination_serving: _,
+                },
+                Self::Commit {
+                    migration_id: other_migration_id,
+                    owner: other_owner,
+                    actor: other_actor,
+                    device_id: other_device_id,
+                    from: other_from,
+                    to: other_to,
+                    destination_owner: other_destination_owner,
+                    destination_provider: other_destination_provider,
+                    destination_provider_account_ref: other_destination_provider_account_ref,
+                    destination_oauth_scope_binding: other_destination_oauth_scope_binding,
+                    epoch: other_epoch,
+                    policy_version: other_policy_version,
+                    destination_serving: _,
+                },
+            ) => {
+                migration_id == other_migration_id
+                    && owner == other_owner
+                    && actor == other_actor
+                    && device_id == other_device_id
+                    && from == other_from
+                    && to == other_to
+                    && destination_owner == other_destination_owner
+                    && destination_provider == other_destination_provider
+                    && destination_provider_account_ref == other_destination_provider_account_ref
+                    && destination_oauth_scope_binding == other_destination_oauth_scope_binding
+                    && epoch == other_epoch
+                    && policy_version == other_policy_version
+            }
+            _ => self == presented,
+        }
+    }
 }
 
 /// Fingerprint đóng của thao tác cuối đã ghi, cho thử lại/xung đột và
@@ -2662,7 +2799,12 @@ impl SpaceCloudStorage {
         if self.last_operation.id != operation_id {
             return Ok(false);
         }
-        if &self.last_operation.fingerprint.kind == kind {
+        if self
+            .last_operation
+            .fingerprint
+            .kind
+            .matches_retry_intent(kind)
+        {
             Ok(true)
         } else {
             Err(SpaceCloudMigrationError::OperationConflict)
@@ -7230,6 +7372,78 @@ mod tests {
     }
 
     #[test]
+    fn migration_begin_retry_ignores_fresh_environment_but_retains_record_and_intent() {
+        let (mut agg, source, dest) = copying();
+        let before = copy_last_operation(agg.last_operation());
+        let generation = agg.generation();
+        let source_lost = auth_lost(source_conn());
+        let dest_lost = auth_lost(dest_conn());
+        let mut parts = begin_parts(op(1), &source, &dest, 1012);
+        // Availability and quota may change after commit: the repeat must
+        // acknowledge only, not attempt a new copy or overwrite the evidence.
+        parts.free.free_space = DestinationFreeSpace::Unknown;
+        parts.quota = quota(pair(&dest), 1000, 1, 1000);
+        assert_eq!(
+            begin_with_parts(
+                &mut agg,
+                op(1),
+                mig(1),
+                &manual_snap(),
+                parts,
+                &source_lost,
+                &dest_lost,
+                1012
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::AlreadyApplied
+        );
+        assert_eq!(agg.last_operation(), &before);
+        assert_eq!(agg.generation(), generation);
+        assert_eq!(agg.migration_copied(), Some((0, 0)));
+        rehydrate_round_trip(&agg);
+        let mut changed = begin_parts(op(1), &source, &dest, 1012);
+        changed.inventory.total_bytes = 999;
+        assert_eq!(
+            begin_with_parts(
+                &mut agg,
+                op(1),
+                mig(1),
+                &manual_snap(),
+                changed,
+                &source,
+                &dest,
+                1012
+            )
+            .unwrap_err(),
+            SpaceCloudMigrationError::OperationConflict
+        );
+        assert_eq!(agg.last_operation(), &before);
+    }
+
+    #[test]
+    fn migration_commit_retry_ignores_serving_observation_but_retains_record() {
+        let (mut agg, _source, _dest) = committed();
+        let original = copy_last_operation(agg.last_operation());
+        let generation = agg.generation();
+        let unavailable = auth_lost(dest_conn());
+        assert_eq!(
+            agg.commit(
+                op(4),
+                mig(1),
+                &system_snap(),
+                &unavailable,
+                policy(),
+                at(1041)
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::AlreadyApplied
+        );
+        assert_eq!(agg.last_operation(), &original);
+        assert_eq!(agg.generation(), generation);
+        rehydrate_round_trip(&agg);
+    }
+
+    #[test]
     fn idempotency_exact_retry_every_mutation_and_conflicts() {
         let (mut agg, source, dest) = genesis();
         // Begin + thử lại exact + xung đột khác trục cùng định danh.
@@ -9687,8 +9901,8 @@ mod tests {
             E::OperationConflict
         );
 
-        // Begin tự động + thử lại exact; quota/free/phương thức đổi
-        // cùng định danh begin thủ công là xung đột.
+        // Begin tự động + thử lại exact; quota/free là quan sát
+        // môi trường, đổi phương thức xác thực vẫn là xung đột.
         let (mut agg, source, dest) = genesis();
         let degraded_source = degraded(source_conn());
         let begin_auto = |agg: &mut SpaceCloudStorage, now: i64| {
@@ -9724,13 +9938,11 @@ mod tests {
         let _ = source;
 
         let (mut agg, source, dest) = copying();
+        let original = copy_last_operation(agg.last_operation());
         for mutate in [
             (|parts: &mut BeginParts| parts.quota.limit_bytes = 1001) as fn(&mut BeginParts),
             |parts: &mut BeginParts| {
                 parts.free.free_space = DestinationFreeSpace::Known { free_bytes: 1001 }
-            },
-            |parts: &mut BeginParts| {
-                parts.reauth.method = ReauthenticationMethod::BiometricCurrentSet
             },
         ] {
             let mut parts = begin_parts(op(1), &source, &dest, 1012);
@@ -9744,12 +9956,29 @@ mod tests {
                     parts,
                     &source,
                     &dest,
-                    1012,
+                    1012
                 )
-                .unwrap_err(),
-                E::OperationConflict
+                .unwrap(),
+                SpaceCloudMigrationOutcome::AlreadyApplied
             );
+            assert_eq!(agg.last_operation(), &original);
         }
+        let mut parts = begin_parts(op(1), &source, &dest, 1012);
+        parts.reauth.method = ReauthenticationMethod::BiometricCurrentSet;
+        assert_eq!(
+            begin_with_parts(
+                &mut agg,
+                op(1),
+                mig(1),
+                &manual_snap(),
+                parts,
+                &source,
+                &dest,
+                1012
+            )
+            .unwrap_err(),
+            E::OperationConflict
+        );
 
         // Thử lại exact sau rehydrate: begin, cleanup terminal,
         // observe chuyển chủ.
