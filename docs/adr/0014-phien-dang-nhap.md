@@ -47,7 +47,7 @@ Không yêu cầu sinh trắc cho token OTP-only: nó không mở được két.
 - Thu hồi trong lát này: đăng xuất đúng phiên đang trình. Bảng phải ghi được lý do thu hồi khác để lát sau nối: thu hồi thiết bị, khóa/đóng tài khoản, đổi email.
 - Phiên ghi `email_identity_id`, vì CTO-EMAIL-01 (“Sau khi đổi xong”) bắt buộc thu hồi phiên gắn email cũ.
 
-**Chủ dự án duyệt (Q3):** hai số 7 ngày và 5 phiên là số của chủ dự án, **không** phải số trong CTO doc; cần thêm dòng CTO. Code đặt thành hằng có tên, dẫn về ADR này. Cấm mượn `MAX_SESSION_SECS` vì đó là phiên xem nội dung. **Còn mở:** lần đăng nhập thứ 6 bị từ chối hay thu hồi phiên cũ nhất (Q13).
+**Chủ dự án duyệt (Q3):** hai số 7 ngày và 5 phiên là số của chủ dự án, **không** phải số trong CTO doc; cần thêm dòng CTO. Code đặt thành hằng có tên, dẫn về ADR này. Cấm mượn `MAX_SESSION_SECS` vì đó là phiên xem nội dung. **Chủ dự án duyệt (Q13, 26/12/2026):** đủ 5 phiên thì lần đăng nhập đúng mã kế tiếp thu hồi phiên đang hoạt động có `issued_at` sớm nhất (trùng giờ thì `session_id` nhỏ nhất), lý do `session_limit`, trong cùng giao dịch tạo phiên mới. Mã sai không bao giờ thu hồi phiên nào. Rủi ro chấp nhận: kẻ chiếm được email đẩy được phiên của chủ ra; phải xét lại khi phiên có quyền hơn `otp_only`.
 
 ### 4. Gắn thiết bị và giới hạn của phiên OTP-only
 
@@ -104,7 +104,7 @@ Lưu trên PostgreSQL, một hàng mỗi (trục, khóa) chứa các mốc còn 
 
 ## Quyết định của chủ dự án
 
-### Đã quyết ngày 25/12/2026
+### Đã quyết ngày 25/12/2026 (Q13: 26/12/2026)
 
 | # | Quyết định | Ghi chú |
 |---|---|---|
@@ -116,6 +116,7 @@ Lưu trên PostgreSQL, một hàng mỗi (trục, khóa) chứa các mốc còn 
 | Q6 | HMAC trong `core`, chỉ server, không có trong binding di động | Duyệt theo gói |
 | Q7 | Kiểm mã tối đa 20 lần/giờ/thiết bị, 60 lần/giờ/IP | Duyệt theo gói; **cần dòng CTO** |
 | Q9 | Backend trước, app sau | Duyệt theo gói |
+| Q13 | Đã đủ 5 phiên thì **đăng xuất phiên cũ nhất** rồi cho đăng nhập mới | Chủ dự án chọn ngày 26/12/2026; **cần dòng CTO** |
 
 CTO doc, spec và `gates.md` chưa được sửa theo bảng này. `gates.md` đòi ghi chấp nhận rủi ro ngay dưới ô liên quan; dòng đó cho Q1 cũng chưa có.
 
@@ -127,7 +128,6 @@ CTO doc, spec và `gates.md` chưa được sửa theo bảng này. `gates.md` �
 | Q10 | Gộp IPv6 theo tiền tố nào? | Dev chỉ IPv4 | Staging |
 | Q11 | Đăng nhập máy lạ có gửi cảnh báo không? | Không gửi; ghi là khoảng trống | Người thử ngoài đội |
 | Q12 | Giữ hàng phiên/yêu cầu đã hết hạn bao lâu? | Dev xóa thủ công | Staging |
-| Q13 | Đã đủ 5 phiên thì từ chối lần đăng nhập mới, hay thu hồi phiên cũ nhất? | Chưa chọn. Từ chối: người mất token (gỡ app, mất phản hồi) có thể bị kẹt tới 7 ngày, vì lát này không có cách đăng xuất phiên khác. Thu hồi: kẻ chiếm email đẩy được phiên cũ ra | PR kiểm mã + tạo phiên |
 | G2 | Độ dài mã OTP; pepper (nơi giữ, xoay) | Mã 6 chữ số và khóa sinh tại máy, ghi rõ **chỉ cho dev** | Staging, người thử ngoài đội |
 
 ## Phương án đã cân nhắc

@@ -31,7 +31,7 @@ JSON, `snake_case`, thân lỗi `{"error":{"code","message","retryable"}}` theo 
 - `202` giống hệt nhau cho: đã gửi, email lạ, chạm trần, còn trong 60 giây, tài khoản bị khóa/đóng. UI ghi “Nếu email này có tài khoản, mã sẽ tới trong ít phút”.
 - `login_request` là chuỗi ngẫu nhiên mờ 256 bit, **không** phải `challenge_id`: hợp đồng ở `otp_challenge_issue_endpoint.rs` cấm trả hay nhận `challenge_id` từ máy khách.
 - `installation_id` là UUID ngẫu nhiên app tự sinh, chỉ dùng cho trục “thiết bị” của cả xin mã và kiểm mã (Q7). Thiếu thì `400`; cấm thay bằng giá trị chung.
-- Hai lời gọi xin mã là hai lần đếm. Mất phản hồi của bước kiểm mã thì mã đã dùng; người dùng xin mã mới, phiên mồ côi vẫn chiếm một trong 5 chỗ tới khi hết hạn sau 7 ngày (liên quan Q13).
+- Hai lời gọi xin mã là hai lần đếm. Mất phản hồi của bước kiểm mã thì mã đã dùng; người dùng xin mã mới, phiên mồ côi vẫn chiếm một trong 5 chỗ tới khi hết hạn sau 7 ngày hoặc bị đẩy ra vì là phiên cũ nhất (Q13).
 
 ### Bảng cần thêm
 
@@ -61,7 +61,7 @@ Cả bốn bảng nằm trong một migration `0033_email_otp_login.sql`. Mốc 
 1. Đếm trần 20/giờ theo thiết bị và 60/giờ theo IP (Q7) trong giao dịch riêng, commit trước. Chạm trần: `otp.not_available`.
 2. **Tx:** đọc thường `otp_login_requests` (không khóa hàng, app không có quyền `UPDATE`), khóa đầu sổ khóa tài khoản rồi đầu sổ OTP, đọc lại email hiện tại; `begin_verification`; so thẻ hằng thời gian (email lạ cũng so một lần); `record_outcome`.
 3. Mã **sai**: vẫn phải **commit** để số lần sai tăng. Rollback ở đây là lỗi bảo mật, cho đoán vô hạn.
-4. Mã đúng: cùng giao dịch, ghi đã dùng vào đầu sổ OTP, đánh dấu `expired` các phiên quá hạn, tìm `slot` trống (dưới khóa tài khoản; xử lý khi đủ 5 chờ Q13), cấp `device_id`/`session_id`/token, ghi phiên. Bước nào lỗi thì rollback cả khối và không có token nào ra ngoài.
+4. Mã đúng: cùng giao dịch, ghi đã dùng vào đầu sổ OTP, đánh dấu `expired` các phiên quá hạn, tìm `slot` trống (dưới khóa tài khoản; đủ 5 thì thu hồi phiên cũ nhất với lý do `session_limit`, theo Q13), cấp `device_id`/`session_id`/token, ghi phiên. Bước nào lỗi thì rollback cả khối và không có token nào ra ngoài.
 
 **Request đã xác thực:** tìm phiên theo thẻ token; kiểm chưa thu hồi, còn hạn, tài khoản chưa khóa/đóng; tạo scope mang `otp_only`. Không cache, không gia hạn.
 
@@ -158,7 +158,7 @@ Mỗi PR nhắm ≤400 dòng. Route chỉ mở ở PR 12, khi mọi hàng rào �
 | 8 | Bộ gửi mail Mailpit | 3, 4b |
 | 9 | Nghiệp vụ xin mã, gồm hàm sinh mã số không lệch xác suất trong `core/server-digest` | 2, 5, 7c, 8 |
 | 10 | Mức phiên trong `AuthenticatedScope`, kho phiên, đọc phiên, đăng xuất | 5, 6 |
-| 11 | Nghiệp vụ kiểm mã + tạo phiên; lệnh seed tài khoản giả (tách 11a/11b nếu dài) | 9, 10, Q13 |
+| 11 | Nghiệp vụ kiểm mã + tạo phiên; lệnh seed tài khoản giả (tách 11a/11b nếu dài) | 9, 10 |
 | 12 | Route sau cờ tắt mặc định; ca CI cho image phát hành; test đầu-cuối trên Compose | 1, 4a, 11 |
 | 13 | Lõi di động: gọi API đăng nhập qua `core` (ADR-0008) | 12, S8 |
 | 14, 15 | iOS: Keychain + màn đăng nhập; Android: Keystore + màn đăng nhập | 13, S9 |
