@@ -10,8 +10,9 @@ and there is no force / skip / baseline / repair / down path anywhere
 in this module: every inconsistency fails closed with a distinct
 error instead of producing a plan.
 
-What lives here is the pure-logic contract a future executor (G1,
-with a real PostgreSQL and a chosen driver) must follow:
+What lives here is the pure-logic contract the executor
+(``migration_executor.py``, which drives psql) must follow; the
+"future G1 executor" in the comments below is that module:
 
 * ``discover_migrations`` reads exactly one directory, non-recursively,
   and accepts only ``NNNN_name.sql`` files forming the contiguous
@@ -48,9 +49,9 @@ The state schema/table in ``STATE_SCHEMA_DDL`` is expected exactly
 by migration 0019's preflight (one table, its PK index, four
 columns, four constraints, owner-only ACL, and the 19 applied rows
 1..19 including 0019's own row, which the executor inserts in the
-same transaction before sending the file).  The future G1 executor
--- still not written here; no executor, apply path or driver exists
-in this module -- must follow this order on one pinned session:
+same transaction before sending the file).  The executor
+(``migration_executor.py``; no apply path or driver exists in this
+module) must follow this order on one pinned session:
 connect as ``duetvault_migrator``, ``SET ROLE duetvault_owner``,
 pin ``search_path=''``, take the advisory lock, then read the
 three catalog presence facts (``migration_schema_exists``,

@@ -33,6 +33,8 @@ Chính sách dưới đây đã được CTO chọn 20/12/2026 (CTO-BS2-01); **�
 - **Broker/proxy:** broker tự kiểm chủ/space/đối tượng/thao tác/đích từng vé, không tin client; vé đọc qua proxy không thành quyền xóa.
 - Thu hồi không lấy lại được plaintext/ciphertext và khóa đã sao chép (TM-003, spec §4.1); xoay epoch chỉ bảo vệ nội dung thêm sau thu hồi.
 
+Điều kiện G1 (Ember, 26/12/2026): contract snapshot ở endpoint mới chỉ giữ định danh và generation kỳ vọng; authority luôn suy từ aggregate lưu trữ cùng giao dịch. `other_active_transfer` phải suy từ aggregate lượt chuyển trong cùng transaction; cloud connection cũng cần nguồn lưu trữ canonical trong giao dịch tạo space. Không coi guard fake in-memory là bằng chứng G1.
+
 ## Điểm mở bắt buộc B-S1; B-S2 chính sách đã chọn, định dạng chờ ADR G1
 
 ### B-S1 — Manifest rollback / split-view / đầu độc phiên bản (chốt bắt buộc ở G2, liên hệ AC-52)

@@ -2268,7 +2268,7 @@ mod tests {
                 .unwrap(),
             5
         );
-        let mut prepared = prepare_direct_composite(
+        let prepared = prepare_direct_composite(
             &store,
             &f,
             f.secondary,
@@ -2280,8 +2280,8 @@ mod tests {
             300,
         )
         .unwrap();
-        let (_outcome, transfer) = prepared.commit_promoted();
-        drop(prepared);
+        let (_outcome, transfer, committed) = prepared.commit_promoted();
+        drop(committed);
         assert_eq!(
             transfer.phase(),
             duovault_domain::vault_transfer::VaultTransferPhase::Completed
@@ -2397,7 +2397,7 @@ mod tests {
                 .unwrap(),
             3
         );
-        let mut prepared = prepare_direct_composite(
+        let prepared = prepare_direct_composite(
             &store,
             &f,
             f.secondary,
@@ -2409,8 +2409,8 @@ mod tests {
             300,
         )
         .unwrap();
-        let (_outcome, _transfer) = prepared.commit_promoted();
-        drop(prepared);
+        let (_outcome, _transfer, committed) = prepared.commit_promoted();
+        drop(committed);
         assert_eq!(
             endpoint
                 .generation(&scope_as(&f, f.secondary, 360), at(360))
@@ -2458,7 +2458,7 @@ mod tests {
                 .unwrap(),
             3
         );
-        let mut prepared = prepare_direct_composite(
+        let prepared = prepare_direct_composite(
             &store,
             &f,
             f.secondary,
@@ -2470,8 +2470,8 @@ mod tests {
             300,
         )
         .unwrap();
-        let (_outcome, _transfer) = prepared.commit_promoted();
-        drop(prepared);
+        let (_outcome, _transfer, committed) = prepared.commit_promoted();
+        drop(committed);
         assert_eq!(
             endpoint
                 .generation(&scope_as(&f, f.secondary, 360), at(360))

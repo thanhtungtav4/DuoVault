@@ -4,7 +4,7 @@
   phiên relay (`relay admission`, residual §16#17)
 - **Tác giả:** Dev (phần schema account relay admission)
 - **Người duyệt:** Tech Lead (đã chốt slice 0024 theo verdict
-  NARROW GO; quyết CTO: 0019 bất biến, slice sau 0019 tự mang
+  NARROW GO; quyết CTO: 0019 không sửa để thêm bảng/grant (ngoại lệ 25/12/2026 tại backend/db/README.md), slice sau 0019 tự mang
   ACL/grant bảng mình + bump inventory state theo mẫu
   append-after-grants); Reviewer / Security Bug Hunter /
   Tester duyệt tiếp trong vòng vai

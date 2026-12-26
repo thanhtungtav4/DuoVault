@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// Tab chính của khung ứng dụng. Điều hướng tự viết bằng trạng thái, không dùng thư viện.
 enum ShellTab: Equatable, Sendable {
@@ -53,6 +53,12 @@ final class ShellViewModel: ObservableObject {
     func lock() {
         guard !state.isLocked else { return }
         state = .initial
+    }
+
+    /// FR-02, FR-09: khóa ngay khi vào nền; tiếp tục phải mở két lại. Spec không nêu
+    /// thời gian ân hạn nên không có. `.inactive` (Control Center, cuộc gọi) chỉ che, không khóa.
+    func scenePhaseChanged(to phase: ScenePhase) {
+        if phase == .background { lock() }
     }
 
     /// Chọn tab; rời màn chi tiết và trạng thái rỗng/lỗi của tab trước.

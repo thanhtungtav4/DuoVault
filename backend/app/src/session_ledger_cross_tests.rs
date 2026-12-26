@@ -203,7 +203,7 @@ fn register_one_side_live_both_revoke_one_side_dead_both() {
     assert!(dev_live(&pair, account, secondary, via_dev));
     assert!(bundle_live(&pair, account, secondary, via_dev));
     pair.bundle
-        .with_live_presenter_session(account, secondary, via_dev, at(10), || ())
+        .with_live_presenter_session(account, secondary, via_dev, at(10), |_, _| ())
         .unwrap();
 
     // Revoke một phiên phía dev: chết cả phía bundle.
@@ -433,7 +433,7 @@ fn revoke_cannot_interleave_with_live_presenter_closure() {
     let bundle = pair.bundle;
     let worker = std::thread::spawn(move || {
         bundle
-            .with_live_presenter_session(account, primary, session, at(10), move || {
+            .with_live_presenter_session(account, primary, session, at(10), move |_, _| {
                 entered_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
             })
@@ -547,3 +547,5 @@ fn full_cap_expired_register_one_side_live_both_prune_scoped_per_account() {
             .is_ok()
     );
 }
+
+pub(crate) mod join_review;

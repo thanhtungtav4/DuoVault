@@ -15,7 +15,7 @@ Hướng phụ thuộc: `app`, `token-broker`, `proxy`, `relay` → `runtime`, `
 
 ```bash
 cargo test --workspace
-APP_ENV=dev DATABASE_URL=postgres://duetvault_app:…@127.0.0.1:5432/<db> BIND_ADDR=127.0.0.1:8080 cargo run -p duovault-app
+APP_ENV=dev DATABASE_URL='postgres://duetvault_app:…@127.0.0.1:5432/<db>?sslmode=disable' BIND_ADDR=127.0.0.1:8080 cargo run -p duovault-app
 curl http://127.0.0.1:8080/v1/health   # process còn sống, không hỏi CSDL
 curl http://127.0.0.1:8080/v1/ready    # CSDL trả lời và đúng mức migration; không thì 503
 ```
@@ -49,15 +49,16 @@ Hiện **chưa có route đăng nhập nào**: bật cờ chỉ làm app kiểm 
 
 ## CSDL của `app`
 
-- `DATABASE_URL` bắt buộc, phải ghi rõ user, host, database; chỉ nhận thêm `sslmode`. Bản build chưa có TLS nên `sslmode=require`/`verify-*` bị từ chối, còn mặc định là **không mã hóa**: chỉ dùng trong mạng nội bộ tin cậy.
-- App không khởi động nếu role không phải `duetvault_app`, hoặc role đó là superuser, có `BYPASSRLS`, sở hữu object, hay là thành viên role khác. Mọi kết nối mới của pool cũng qua kiểm này.
-- `duetvault_app` không đọc được `migration.applied_migrations` (0019), nên `/v1/ready` so dấu vân tay catalog của schema `app`. Nó không thấy grant, nội dung sổ migration, hay migration chỉ kiểm toán không đổi catalog.
+- `DATABASE_URL` bắt buộc, phải ghi rõ user, host, database; chỉ nhận thêm `sslmode`. Bản build chưa có TLS, bắt buộc ghi rõ `?sslmode=disable` **chỉ trong mạng dev nội bộ tin cậy**. Thiếu mode, `allow`/`prefer`, mode trùng hoặc `require`/`verify-*` đều bị từ chối; không fallback plaintext. TLS thật vẫn là phần việc trước môi trường ngoài mạng dev.
+- App không khởi động nếu role không phải `duetvault_app`, hoặc role đó là superuser, có `BYPASSRLS`, sở hữu object, là thành viên role khác, có CREATE/TEMP database, CREATE schema hay USAGE schema ngoài app (trừ schema hệ thống). Mọi kết nối mới và readiness trên kết nối đã mở kiểm lại role. Không ép đúng migration ngay lúc connect.
+- `duetvault_app` không đọc được `migration.applied_migrations` (0019), nên `/v1/ready` so fingerprint cấu trúc app cùng ACL database/schema/relation/column/function/type ở namespace ngoài hệ thống, default ACL và RLS policy (kể cả đang tắt RLS). Dùng role names và quyền chuẩn hóa, không OID hay tên DB. Hàng sổ migration và migration audit-only không đổi catalog vẫn ngoài phạm vi. ACL drift chi tiết làm readiness 503, không ép schema đúng phiên bản lúc startup.
 - Test tích hợp cần chương trình PostgreSQL 17 (không cần Docker); không có thì `cargo test` báo các test đó là `ignored`:
 
   ```bash
   python3 backend/postgres/tests/run_pg17.py --bindir /đường/dẫn/pg17/bin
   ```
 
+- Nếu máy không có PG17 native, `python3 tools/db/test_pg17.py --postgres-tests` chạy integration Rust bằng PG17 disposable, bind cổng localhost ngẫu nhiên có SCRAM fake và tự dọn, không cổng host 5432. `--ready-drift-only` chỉ chạy ca drift HTTP. Runner mặc định không có host port; integration dùng cluster chung nên chạy tuần tự để ACL plant không ảnh hưởng ca khác.
 - Thêm migration: tăng `EXPECTED_MIGRATION_VERSION` trong `postgres/src/schema.rs`, chạy lệnh trên, lần đỏ của `application_role_connects_and_the_migrated_schema_is_ready` in ra giá trị mới cho `EXPECTED_SCHEMA_SHA256`.
 
 Chạy cả cụm bằng Docker Compose: xem `infra/README.md`.

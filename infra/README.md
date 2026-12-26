@@ -6,6 +6,7 @@
 | `compose/` | Docker Compose cho một VPS: PostgreSQL, app, token-broker, proxy, relay, Caddy. |
 | `compose/docker-compose.dev.yml` | Override DEV cục bộ (D9): project `duetvault-dev`, chỉ publish `127.0.0.1`, thêm Mailpit (hộp thư giả). |
 | `compose/postgres/db-roles.sh` | Chạy trong container postgres: tạo role từ bootstrap 0000, đặt mật khẩu login của app. |
+| `scripts/db-migrate.sh` | Xem hoặc áp migration cho stack đang chạy (lệnh một lần, mục "Áp migration"). |
 | `scripts/dev.sh` | Lệnh dev cục bộ: `up` / `smoke` / `db-roles` / `down` / `clean --yes`. |
 | `terraform/` | Hạ tầng OCI (chưa có). |
 
@@ -18,6 +19,16 @@ infra/scripts/dev.sh db-roles # volume cũ thiếu role CSDL (mục "Role CSDL v
 infra/scripts/dev.sh down    # dừng, giữ volume
 infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvault-dev
 ```
+
+`dev.sh up`, `db-roles`, `down`, `clean` và `g0_stack_check.py` dùng chung khóa độc quyền
+cho project `duetvault-dev`. Khi checker đang chạy, lệnh thay đổi stack khác
+bị từ chối rõ ràng; chạy lại sau khi checker kết thúc. Kernel tự nhả khóa khi mọi FD giữ khóa
+đóng, kể cả nếu checker bị dừng đột ngột. Checker chỉ tự dọn khi đã giữ khóa từ lúc xác nhận
+project trống; nếu lượt trước chết giữa chừng, lượt sau giữ nguyên tài nguyên,
+báo chúng còn lại và chỉ cách dọn bằng `infra/scripts/dev.sh clean --yes`
+sau khi xác nhận đúng context và không có phiên khác đang dùng stack. Checker ghim đúng daemon
+local từ lúc kiểm kê; nếu context đổi thì từ chối thao tác thay vì dọn daemon khác.
+Lệnh `docker compose` gọi tay không đi qua khóa; không chạy song song với checker.
 
 - Cổng chỉ trên `127.0.0.1`: Caddy `18080` (app `/v1/health`, proxy
   `/proxy/v1/health`, relay `/relay/v1/health`), Mailpit UI/API `18025`,
@@ -72,13 +83,21 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   `clean --yes` để xóa volume rồi `up` từ đầu.
 - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
   luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
-    (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
-  `7001806` gồm docs 1.44 `e98066d` (PR #20) và bản sửa chuỗi migration PG17
+  (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
+  `9dc17f5` gồm PR #22 (docs 1.45), #23 (app dùng login CSDL ít quyền), #24
+  (app nối PostgreSQL, `GET /v1/ready`) và #26 (kiểm tra G0 bằng Docker
+  Compose) trên nền `7001806` (CI push `main` tại `9dc17f5` đạt cả bốn job,
+  run 51751593088, và workflow `g0-stack` đạt, run 51751593092; bốn PR vào
+  `main` theo ngoại lệ Smith duyệt trực tiếp 25/12/2026, CHƯA cross-review,
+  ngoại lệ chỉ cho bốn PR này; ô G0 Monorepo/CI/Docker (D9) đã tick ngày
+  25/12/2026 theo quyết định của Smith, bằng chứng ở
+  `docs/process/g0-docker-evidence-2026-12-20.md` mục 11); `7001806` gồm
+  docs 1.44 `e98066d` (PR #20) và bản sửa chuỗi migration PG17
   (PR #21) trên nền `27f93a5` (CI push `main` tại `7001806` đạt cả bốn job
   Docs/Rust/Android/PostgreSQL 17, run 51739140838; PR #20 và #21 vào `main`
   theo ngoại lệ Smith duyệt trực tiếp 25/12/2026, CHƯA cross-review, ngoại
   lệ chỉ cho hai PR này; chưa tuyên bố Dot cross-review range mới
-  `e4cc80e`..`7001806` cùng các range cũ chưa cross-review
+  `e4cc80e`..`9dc17f5` cùng các range cũ chưa cross-review
   (`ac97ad0`..`1feccf2`, `a487508`..`a885b3c`,
   `590507d`..`91c9ec2`, `f507ecc`..`0984a15`, `ccda72e`..`f0d6fe0`,
   `6dfd57c`..`d64bf0a`, `0e6cef4`..`3c61281`, `9128bab`..`fbe072a`,
@@ -147,7 +166,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   (4) persistence + worker identity/lease/retry/dead-letter của G1; không
   tuyên bố đã hoàn tất dispatch/notify/audit; qualifier cũ F2/F3, BLOCK
   HTTP/persistence và các cụm dưới giữ nguyên)), spec giữ 1.21, AC
-  25/24/20/0, gates 5/52 không tick thêm; PG17 thật Dot áp `0000–0024`,
+  25/24/20/0, gates 6/52 (thêm ô G0 Docker/CI); PG17 thật Dot áp
+  `0000–0024`,
   ledger 24 (PR #19 fixture merge `4c7c2a5`; [bằng
   chứng](../docs/verification/pg17-disposable-apply.md)); schema `0025–0032`
   đã áp sạch trên PG17 tạm từ PR #21 (chi tiết ở đầu trạng thái), chờ
@@ -635,7 +655,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   nguyên: BLOCK HTTP/router/DTO/auth thật/resolver mint assertion/main
   nguyên (endpoint/limiter/journal chỉ là fake phía app, journal fake đã ghi
   nhưng không dispatch thật), PG17 `0025–0032` đã áp sạch trên DB tạm (chi
-  tiết ở đầu trạng thái), chờ cross-review, Docker D9 chưa đóng, Dependabot
+  tiết ở đầu trạng thái), chờ cross-review, Docker D9 đã đạt (chi tiết ở đầu
+  trạng thái), Dependabot
   #8 HOLD/#18 chưa verdict,
   F2 đóng ở tầng biên crate ngoài (qualifier/residual tại cụm F2 dưới), F3 (Low,
   finding sổ grant từ `aa52192`, phân biệt F3 spec VMK/DEK) đã pin fail-closed ở
@@ -817,8 +838,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   restart, BLOCK expose HTTP nguyên (tạo space/lời mời/genesis/login tới auth
   thật + DTO + meter probe tầng HTTP + persistence limiter như các đoạn dưới),
   PG17 `0025–0032` đã áp sạch trên DB tạm (chi tiết ở đầu trạng thái), chờ
-  cross-review, Docker PASS chỉ
-      mức báo cáo chưa đóng D9, G0 chưa ký, crypto chưa khóa, family khác là kỷ
+  cross-review, Docker D9 đã đạt (chi tiết ở đầu trạng thái), G0 chưa ký,
+  crypto chưa khóa, family khác là kỷ
   luật mint trong crate; mint/seal visibility app
   (`8275667`+`368709c`+`d812db6`+`7fa4fdf`+`5a394f0`+`20eca45`; enumeration
   ngoại lệ không kiểm presenter của `a8eabac` nêu tên production `pub(crate)`
@@ -1034,7 +1055,8 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   visibility nội bộ/`cfg(test)`, không chặn rename/wrapper/free
   function/trait/API `pub` mới — mức thu hẹp dựa visibility + review + grep; ba
   hàm sổ `cfg(test)` ở trên, summary lookup ≠ ack, fake/in-memory một tiến
-  trình/Mutex/mất khi restart, Docker PASS mức báo cáo chưa đóng D9, G0 chưa ký,
+  trình/Mutex/mất khi restart, Docker D9 đã đạt (chi tiết ở đầu trạng thái),
+  G0 chưa ký,
   crypto chưa khóa, Dependabot #8 HOLD/#18 chưa verdict vẫn nguyên như các đoạn
   kề;
   rate-limit tạo space fake (fake/in-memory một tiến trình/Mutex, mất khi
@@ -1235,32 +1257,27 @@ infra/scripts/dev.sh clean --yes   # down -v: xóa volume của project duetvaul
   function/trait/impl/receiver/type/wrapper khác, không phân biệt method vắng
   mặt/private/`pub(crate)`/`cfg(test)`, visibility nội bộ dựa review, tripwire
   không chứng minh không còn đường token khác; không suy ra HTTP/router/DB
-  thật. (3) Toàn bộ fake/in-memory một tiến trình/Mutex, mất khi restart: app
-  chưa nối DB, `dev.sh` smoke không tự áp schema, chưa
+  thật. (3) Toàn bộ fake/in-memory một tiến trình/Mutex, mất khi restart:
+  app đã nối PostgreSQL nhưng chưa có route nghiệp vụ nào dùng, `dev.sh`
+  smoke không tự áp schema, chưa
   HTTP/DTO/credential/token/cookie thật, executor production chưa có, crypto
   chưa khóa, G0 chưa ký, không tick gate. PR #17 đã merge (`6f96c50`; chỉ
   ghi nhận đã merge, không suy ra CI xanh/kết quả thiết bị); Dependabot #8 đang
   HOLD và #18 (Gradle) chưa có verdict; fix P0 Docker/P1
   `dev.sh`/planner/closure-audit purge/CI PG17 đã vào main, chờ Dot
   cross-review; residual G1/G2 còn nguyên.
-  Parent báo Dot chạy Docker Compose
-  trên Mac PASS 24/12/2026, nhưng repo chưa có chi tiết mốc
-  code/provider/lệnh/output, chưa phải bằng chứng cross-review, chưa đóng D9/ô
-  G0.
+  Docker Compose toàn backend đã chạy thật 25/12/2026 trên Mac và GitHub
+  Actions, D9 đã đạt; G0 chưa ký.
   Smoke không in raw
   body health (body từ mạng có thể chứa ký tự điều khiển/newline giả mạo
   log): validate `status`/`service` trước, chỉ in dạng canonical tự dựng,
   body không khớp chỉ báo FAIL chung không kèm nội dung.
-- Provider docker-compose mới đo ở mức render tĩnh bằng binary
-  `docker-compose` standalone (qua `DUETVAULT_COMPOSE`); chưa có daemon
-  nào chạy stack thật trên máy đo, nên chưa tuyên bố Docker Desktop/
-  OrbStack/Colima/Docker Engine đã chạy được. Podman/podman-compose chưa
+- Stack đã chạy thật 25/12/2026 với Docker Desktop trên Mac arm64 và Docker
+  Engine trên runner `ubuntu-24.04-arm` (evidence mục 11). OrbStack/Colima
+  và binary `docker-compose` standalone chưa chạy thật.
+  Podman/podman-compose chưa
   được hỗ trợ: `dev.sh` không tự dò chúng và từ chối dạng
-  `DUETVAULT_COMPOSE` trỏ tới chúng. Bổ sung 24/12/2026 (mức báo cáo):
-  parent báo Dot chạy Docker Compose trên Mac PASS, nhưng repo chưa có
-  chi tiết mốc code/provider/lệnh/output của lượt chạy đó, nên vẫn chưa
-  tuyên bố provider cụ thể nào đã chạy được; báo cáo này chưa phải bằng
-  chứng cross-review, chưa đóng D9/ô G0 (evidence mục 10).
+  `DUETVAULT_COMPOSE` trỏ tới chúng.
 - Endpoint local là bắt buộc. Trước mọi lệnh compose chạm daemon — và
   trước cả khi sinh `.env.dev` — `dev.sh` đọc endpoint của docker context
   đang chọn (`docker context inspect`) và chỉ chấp nhận
@@ -1334,7 +1351,8 @@ image sẽ build sẵn trong CI cho `linux/arm64` thay vì build tại chỗ.
 |---|---|---|
 | `duovault` (`POSTGRES_USER`, superuser) | Chỉ quản trị trong container postgres | `POSTGRES_PASSWORD` |
 | `duetvault_app` | `DATABASE_URL` của app | `DUETVAULT_APP_PASSWORD` |
-| `duetvault_migrator`, `duetvault_worker` | Chưa service nào dùng | Không đặt, nên không đăng nhập được qua mạng |
+| `duetvault_migrator` | Chỉ `scripts/db-migrate.sh`, qua socket trong container postgres | Không đặt, nên không đăng nhập được qua mạng |
+| `duetvault_worker` | Chưa service nào dùng | Không đặt, như trên |
 | `duetvault_owner` | Sở hữu schema, `NOLOGIN` | Không có |
 
 Sinh từng mật khẩu bằng `openssl rand -hex 32`. Thiếu hoặc để trống một trong
@@ -1365,19 +1383,21 @@ failed` thì database không còn trống (ví dụ đã có schema `app`): tran
 Nếu volume cũ được tạo bằng mật khẩu mẫu `change-me`, đổi luôn mật khẩu
 admin bằng `\password duovault` trong `psql` rồi cập nhật `.env`.
 
+**Kết nối dev và healthcheck:** URL app khai rõ `sslmode=disable` cho mạng DB nội bộ của stack dev; không có fallback TLS → plaintext. Healthcheck và `dev.sh smoke` dùng cùng script `postgres/db-healthcheck.sh`, xác thực login app thật qua mạng; mật khẩu chỉ truyền nội bộ qua môi trường tiến trình `psql`, không nằm trong argv/command healthcheck, không in log. Môi trường dev vẫn có bí mật `.env`/container env, tiến trình có quyền đọc môi trường có thể truy cập; secret store và TLS thật cho môi trường khác vẫn cần hoàn tất.
+
 **Xoay mật khẩu app:** đổi `DUETVAULT_APP_PASSWORD` trong `.env` rồi chạy lại
 đúng ba lệnh trên. Lần khởi tạo volume mới bị dừng vì mật khẩu không đạt cũng
-sửa theo cách này.
+sửa theo cách này. Bốn role tồn tại ở cluster **không** chứng minh DB đang
+kết nối đã bootstrap. Trước đổi password, script chỉ đọc và đối soát exact
+thuộc tính/membership/search_path của bốn role, ACL DB, schema public/app/
+migration theo giai đoạn migration (app+worker USAGE chỉ sau 0019).
+DB thứ hai chưa bootstrap hoặc bất kỳ drift nào bị từ chối trước ALTER ROLE,
+không tự cấp/thu quyền hay bootstrap lại; admin phải đối soát DB mục tiêu.
+Kiểm thử disposable PG17: `python3 tools/db/test_pg17.py --db-roles-only`.
 
-**Migration:** Compose không áp migration, và app không được tự áp:
-`duetvault_app` không có quyền tạo schema. Repo chưa có executor (việc G1, xem
-[design note](../docs/design-notes/postgres-migration-runner.md)), nên stack
-chạy với database chưa có schema `app`. Không chạy tay các file bằng `psql`:
-0019 cố ý từ chối. Xem danh sách sẽ áp, không kết nối database:
-
-```bash
-python3 backend/db/migration_runner.py plan
-```
+**Migration:** `up` không áp migration và app không được tự áp:
+`duetvault_app` không có quyền tạo schema. Volume mới vì vậy chưa có schema
+`app` cho tới khi chạy lệnh ở mục "Áp migration".
 
 **Mạng:** hai service chỉ gọi được nhau khi chung ít nhất một mạng.
 
@@ -1393,3 +1413,37 @@ tạo lại, xóa nó bằng `docker network rm duovault_internal` (bản dev:
 
 `infra/scripts/test_infra_guards.py` render cả hai bản bằng `docker compose
 config` và báo lỗi nếu app quay lại superuser hoặc phân mạng bị nới.
+
+## Áp migration
+
+Lệnh một lần, chạy tay trên máy chứa stack (cần Docker và `python3`), sau khi
+postgres `healthy`:
+
+```bash
+infra/scripts/db-migrate.sh duetvault-dev         # chỉ xem: đã áp gì, còn gì
+infra/scripts/db-migrate.sh duetvault-dev apply   # áp mọi file đang chờ
+```
+
+Stack của bản compose gốc thì thay `duetvault-dev` bằng `duovault`; sao lưu
+database trước khi `apply`. Chạy lại khi không còn gì để áp là vô hại. Không
+có tùy chọn ép, bỏ qua, baseline, sửa sổ hay lùi. Đừng chạy tay từng file bằng
+`psql`: 0019 cố ý từ chối.
+
+Script chạy `backend/db/migration_executor.py`: `psql` trong container
+postgres, qua socket, đăng nhập `duetvault_migrator`. Không cần mật khẩu nào vì
+login này không có mật khẩu và image chỉ `trust` socket; ai chạy được lệnh này
+thì đã có quyền Docker, tức đã có quyền cao hơn. Không container nào khác nhận
+thêm quyền.
+
+| Mã thoát | Nghĩa | Việc cần làm |
+|---|---|---|
+| 0 | Xong, hoặc chỉ xem | |
+| 2, 4, 5 | Sai cú pháp lệnh / không đọc được thư mục / file migration sai dạng | Sửa rồi chạy lại |
+| 3 | Sổ migration hoặc catalog lệch với file | Dừng, tìm nguyên nhân; không sửa sổ bằng tay |
+| 6 | PostgreSQL hoặc một kiểm tra từ chối; file lỗi đã rollback, file trước đó giữ nguyên | Đọc thông báo và log postgres |
+| 7 | Mất kết nối; thông báo cho biết sổ đang ở đâu, hoặc `UNKNOWN` nếu không đọc lại được | Xem lại bằng lệnh không có `apply` trước |
+
+`advisory lock is held` nghĩa là một lượt khác đang chạy. Lỗi có thể chứa dữ
+liệu trong hàng thì chỉ in mã SQLSTATE; chi tiết nằm ở log postgres.
+Mã 6 kèm `is committed, but its warnings differ` là ngoại lệ: file đó đã commit,
+chỉ các file sau bị dừng để người xem cảnh báo.

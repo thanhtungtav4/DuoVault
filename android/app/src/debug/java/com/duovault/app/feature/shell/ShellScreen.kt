@@ -51,6 +51,18 @@ import com.duovault.app.ui.theme.DuoVaultTheme
 @Composable
 fun ShellScreen(model: ShellViewModel = viewModel()) {
     val state by model.state.collectAsState()
+    val covered by model.privacyCovered.collectAsState()
+    // The covered branch never composes vault content or unlock controls.
+    // FLAG_SECURE still protects platform screenshots and Recents snapshots.
+    if (covered) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(DuoVaultColors.Background),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(stringResource(R.string.app_name), color = DuoVaultColors.Text)
+        }
+        return
+    }
 
     if (state.isLocked) {
         LockGateScreen(onUnlock = model::unlockDemo)
@@ -236,6 +248,6 @@ private fun TabButton(
 @Composable
 private fun ShellScreenPreview() {
     DuoVaultTheme {
-        ShellScreen(ShellViewModel())
+        ShellScreen(ShellViewModel().apply { onActivityResumed() })
     }
 }

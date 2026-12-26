@@ -123,7 +123,8 @@
 //!   Cùng `approval_id` không được kéo dài/thay đổi `valid_until` hay người
 //!   phê duyệt khi hàng rào không đổi — đó là trôi lệch cấu hình, bị từ
 //!   chối và kết thúc lease (xem [`Lease::renew`]). Phê duyệt mới
-//!   (`approval_id` khác lease đang giữ) phải đi kèm tăng `policy_version`
+//!   (lease đang giữ không có approval, hoặc `approval_id` khác) phải
+//!   đi kèm tăng `policy_version`
 //!   **riêng**: epoch tiến mà `policy_version` không đổi vẫn là trôi lệch
 //!   ([`LeaseDenial::ConfigurationDrift`]) và kết thúc lease, áp dụng ở cả
 //!   [`Lease::renew`] lẫn [`authorize_lease_request`] — ở request, trường
@@ -1787,7 +1788,7 @@ impl Lease {
     /// `policy_version` lùi là rollback; hàng rào không đổi mà chế độ truy
     /// cập, hạn space, phê duyệt (định danh/`valid_until`/người phê duyệt)
     /// hay tài khoản phía kia khác lease là cấu hình trôi lệch (đổi thiết
-    /// bị phía kia thì không). Riêng `approval_id` đổi yêu cầu
+    /// bị phía kia thì không). Riêng nhận approval mới (kể cả None → Some) yêu cầu
     /// `policy_version` tiến: epoch tiến một mình không đủ, vẫn là trôi
     /// lệch. Cả hai đều là denial kết thúc lease. Ngoài ngoại lệ phê duyệt
     /// mới đó, hàng rào tiến thì các thay đổi trên hợp lệ (đi kèm tăng
@@ -1803,11 +1804,12 @@ impl Lease {
         // trước quy tắc hàng rào chung để epoch tiến không che được nó.
         let held_approval = self.presence.owner_approval();
         let fresh_approval = snapshot.presence.owner_approval();
-        let approval_id_changed = matches!(
-            (held_approval, fresh_approval),
-            (Some(held), Some(fresh)) if held.approval_id != fresh.approval_id
-        );
-        if approval_id_changed && snapshot.policy_version == self.policy_version {
+        let approval_is_new = match (held_approval, fresh_approval) {
+            (None, Some(_)) => true,
+            (Some(held), Some(fresh)) => held.approval_id != fresh.approval_id,
+            _ => false,
+        };
+        if approval_is_new && snapshot.policy_version == self.policy_version {
             return Some(LeaseDenial::ConfigurationDrift);
         }
         if snapshot.epoch == self.epoch && snapshot.policy_version == self.policy_version {
@@ -5521,6 +5523,68 @@ mod tests {
             LeaseState::Revoked(RevocationReason::AuthorizationWithdrawn)
         );
         assert!(!lease.is_usable_at(at(140)));
+    }
+
+    #[test]
+    fn d2_new_approval_after_free_requires_policy_advance() {
+        // CoOnline A -> Free (epoch 2, policy 1) -> CoOnline B
+        // (epoch 3, policy 1) must not bypass the policy fence.
+        let epoch2 = Epoch::INITIAL.next().unwrap();
+        let epoch3 = epoch2.next().unwrap();
+        let held = qa_approved_snapshot(approval_id(), approver_account_id(), at(0), at(300));
+        let other_approval = OwnerApprovalId::from_uuid(Uuid::from_u128(91)).unwrap();
+        let free = LeaseAuthorizationSnapshot {
+            epoch: epoch2,
+            ..snapshot()
+        };
+        let mut fresh =
+            qa_approved_snapshot(other_approval, approver_account_id(), at(120), at(420));
+        fresh.epoch = epoch3;
+        let mut first = issue_ok(held);
+        let mut middle = first.renew(lease_id(2), free, policy(), at(100)).unwrap();
+        assert_eq!(middle.policy_version(), PolicyVersion::new(1));
+        assert_eq!(middle.epoch(), epoch2);
+        assert_eq!(middle.access_mode(), AccessMode::Free);
+        assert_eq!(
+            middle.renew(lease_id(3), fresh, policy(), at(120)),
+            Err(LeaseRenewError::Denied(LeaseDenial::ConfigurationDrift))
+        );
+        assert_eq!(
+            middle.state(),
+            LeaseState::Revoked(RevocationReason::AuthorizationWithdrawn)
+        );
+        assert!(!middle.is_usable_at(at(120)));
+
+        // Request uses the same drift check, cannot leave lease Active
+        // awaiting a renewal in the invalid None -> Some transition.
+        let mut first = issue_ok(held);
+        let mut middle = first.renew(lease_id(2), free, policy(), at(100)).unwrap();
+        assert_eq!(
+            authorize_lease_request(&mut middle, &fresh, session_id(), at(120)),
+            Err(LeaseRequestError::Denied(LeaseDenial::ConfigurationDrift))
+        );
+        assert_eq!(
+            middle.state(),
+            LeaseState::Revoked(RevocationReason::AuthorizationWithdrawn)
+        );
+        assert_eq!(middle.generation(), 3);
+        assert!(!middle.is_usable_at(at(120)));
+
+        // Control: policy_version progresses independently of epoch.
+        let mut first = issue_ok(held);
+        let mut middle = first.renew(lease_id(2), free, policy(), at(100)).unwrap();
+        fresh.policy_version = PolicyVersion::new(2);
+        assert_eq!(
+            authorize_lease_request(&mut middle, &fresh, session_id(), at(120)),
+            Err(LeaseRequestError::FenceChanged)
+        );
+        assert_eq!(middle.state(), LeaseState::Active);
+        let mut last = middle.renew(lease_id(3), fresh, policy(), at(120)).unwrap();
+        assert_eq!(last.policy_version(), PolicyVersion::new(2));
+        assert_eq!(
+            authorize_lease_request(&mut last, &fresh, session_id(), at(120)),
+            Ok(())
+        );
     }
 
     #[test]

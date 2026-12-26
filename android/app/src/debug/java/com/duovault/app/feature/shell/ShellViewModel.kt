@@ -41,10 +41,16 @@ data class ShellState(
 class ShellViewModel : ViewModel() {
     private val _state = MutableStateFlow(ShellState.INITIAL)
     val state: StateFlow<ShellState> = _state.asStateFlow()
+    private val _privacyCovered = MutableStateFlow(true)
+    val privacyCovered: StateFlow<Boolean> = _privacyCovered.asStateFlow()
+
+    fun onActivityResumed() { _privacyCovered.value = false }
+    fun onActivityPaused() { _privacyCovered.value = true }
+
 
     /** Mở két demo từ cổng khóa; luôn vào tab Két với nội dung mẫu. */
     fun unlockDemo() {
-        if (!_state.value.isLocked) return
+        if (_privacyCovered.value || !_state.value.isLocked) return
         _state.value = ShellState(
             isLocked = false,
             tab = ShellTab.VAULT,
@@ -57,6 +63,16 @@ class ShellViewModel : ViewModel() {
     fun lock() {
         if (_state.value.isLocked) return
         _state.value = ShellState.INITIAL
+    }
+
+    /**
+     * FR-02, FR-09: khóa ngay khi app rời màn hình; tiếp tục phải mở két lại.
+     * Spec không nêu thời gian ân hạn nên không có. Đổi cấu hình (ví dụ xoay máy)
+     * cũng dừng Activity nhưng app không rời màn hình, nên giữ nguyên.
+     */
+    fun onActivityStopped(isChangingConfigurations: Boolean) {
+        onActivityPaused()
+        if (!isChangingConfigurations) lock()
     }
 
     /** Chọn tab; rời màn chi tiết và trạng thái rỗng/lỗi của tab trước. */

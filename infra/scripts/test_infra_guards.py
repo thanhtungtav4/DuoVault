@@ -16,11 +16,16 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import g0_stack_lock
+
 REPO = Path(__file__).resolve().parents[2]
 DEV_SH = REPO / "infra" / "scripts" / "dev.sh"
+MIGRATE_SH = REPO / "infra" / "scripts" / "db-migrate.sh"
+STACK_LOCK_PY = REPO / "infra" / "scripts" / "g0_stack_lock.py"
 BASH = shutil.which("bash") or "/bin/bash"
 
 UNIX_ENDPOINT = "unix:///tmp/duetvault-fake/docker.sock"
@@ -118,7 +123,7 @@ else:
 # Công cụ hệ thống dev.sh cần trên PATH (farm symlink, loại docker thật).
 FARM_TOOLS = [
     "env", "dirname", "tr", "cmp", "sed", "head", "tail", "chmod",
-    "openssl", "od", "grep", "python3", "basename", "cat",
+    "openssl", "od", "grep", "python3", "basename", "cat", "bash",
 ]
 
 
@@ -135,6 +140,13 @@ class Tree:
         compose_dir.mkdir(parents=True)
         self.script = scripts / "dev.sh"
         shutil.copyfile(DEV_SH, self.script)
+        # Chỉ thay đường dẫn trong bản sao test, tuyệt đối không khóa stack thật.
+        self.lock_file = self.root / "stack.lock"
+        lock_source = STACK_LOCK_PY.read_text()
+        original = 'LOCK_FILE = Path(f"/tmp/duetvault-dev-stack-{os.getuid()}.lock")'
+        assert lock_source.count(original) == 1
+        (scripts / "g0_stack_lock.py").write_text(
+            lock_source.replace(original, f"LOCK_FILE = Path({str(self.lock_file)!r})"))
         (compose_dir / "docker-compose.yml").write_text("services: {}\n")
         (compose_dir / "docker-compose.dev.yml").write_text("services: {}\n")
         self.env_file = compose_dir / ".env.dev"
@@ -172,7 +184,7 @@ class Tree:
         """Fake provider ở thư mục riêng (cho DUETVAULT_COMPOSE dạng path)."""
         return self._write_fake(self.root / "bin2" / name)
 
-    def run(self, args, endpoint=UNIX_ENDPOINT, path_dirs=None, **env_extra):
+    def environment(self, endpoint=UNIX_ENDPOINT, path_dirs=None, **env_extra):
         if path_dirs is None:
             path_dirs = [self.fakebin, self.pathbin]
         env = {
@@ -184,9 +196,13 @@ class Tree:
             **POISON_ENV,
         }
         env.update(env_extra)
+        return env
+
+    def run(self, args, endpoint=UNIX_ENDPOINT, path_dirs=None, **env_extra):
         return subprocess.run(
             [BASH, str(self.script), *args],
-            env=env, capture_output=True, text=True, timeout=60,
+            env=self.environment(endpoint, path_dirs, **env_extra),
+            capture_output=True, text=True, timeout=60,
         )
 
     def entries(self):
@@ -302,6 +318,20 @@ class EndpointGuardTest(unittest.TestCase):
                     self.assertEqual(result2.returncode, 0,
                                      result2.stdout + result2.stderr)
                     self.assert_pinned(tree2.entries(), endpoint, "plugin")
+
+
+class StackConcurrencyGuardTest(unittest.TestCase):
+    def test_second_dev_up_after_checker_lock_is_refused_without_cleanup(self):
+        tree = Tree(self)
+        with mock.patch.object(g0_stack_lock, "LOCK_FILE", tree.lock_file):
+            with g0_stack_lock.acquire():
+                result = tree.run(["up"])
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("đang được một lượt khác sử dụng", result.stderr)
+        entries = tree.entries()
+        self.assertEqual(compose_entries(entries), [],
+                         f"up/clean/down -v không được tới Compose: {entries}")
 
 
 class ProviderClassificationTest(unittest.TestCase):
@@ -461,6 +491,76 @@ class EnvFileTest(unittest.TestCase):
                           ROLE_SCRIPT_TARGET, "--wait"])
 
 
+class DbMigrateTest(unittest.TestCase):
+    """db-migrate.sh chỉ chọn container rồi giao cho executor."""
+
+    FAKE = """#!/bin/bash
+printf '%s\\n' "${0##*/} host=${DOCKER_HOST:-} $*" >>"$FAKE_LOG"
+case "$1" in
+  context) printf '%s\\n' "$FAKE_ENDPOINT" ;;
+  ps) printf '%b' "$FAKE_PS" ;;
+esac
+"""
+
+    def run_script(self, *args, endpoint=UNIX_ENDPOINT, ps="abc123\\n", **env_extra):
+        root = Path(tempfile.mkdtemp(prefix="duetvault-migrate-guard-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        for name in ("docker", "python3"):
+            (root / name).write_text(self.FAKE)
+            (root / name).chmod(0o755)
+        (root / "dirname").symlink_to(shutil.which("dirname"))
+        log = root / "log"
+        log.touch()
+        result = subprocess.run(
+            [BASH, str(MIGRATE_SH), *args], capture_output=True, text=True,
+            timeout=60, env={"PATH": str(root), "FAKE_LOG": str(log),
+                             "FAKE_ENDPOINT": endpoint, "FAKE_PS": ps,
+                             **POISON_ENV, **env_extra})
+        calls = log.read_text().splitlines()
+        return result, [c for c in calls if c.startswith("docker")], \
+            [c for c in calls if c.startswith("python3")]
+
+    def test_hands_the_healthy_postgres_container_to_the_executor(self):
+        for args, command in ((["duetvault-dev"], "plan"),
+                              (["duovault", "plan"], "plan"),
+                              (["duovault", "apply"], "apply")):
+            with self.subTest(args=args):
+                result, docker, executor = self.run_script(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(docker[0].startswith("docker host= context"))
+                self.assertIn(f"compose.project={args[0]} ", docker[1])
+                self.assertIn("compose.service=postgres", docker[1])
+                self.assertIn("health=healthy", docker[1])
+                self.assertEqual(len(executor), 1)
+                self.assertTrue(executor[0].startswith(
+                    f"python3 host={UNIX_ENDPOINT} "))
+                self.assertTrue(executor[0].endswith(
+                    f"/backend/db/migration_executor.py {command} "
+                    "--container abc123 --database duovault"), executor[0])
+
+    def test_checker_context_mismatch_refuses_before_ps(self):
+        result, docker, executor = self.run_script(
+            "duetvault-dev", "apply", DUETVAULT_STACK_EXPECTED_ENDPOINT="unix:///other.sock")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(docker), 1)
+        self.assertIn("context inspect", docker[0])
+        self.assertEqual(executor, [])
+
+    def test_refusals_never_reach_the_executor(self):
+        for args, options in (
+                ([], {}), (["other"], {}), (["duovault", "down"], {}),
+                (["duovault", "apply", "--force"], {}),
+                (["duovault"], {"endpoint": "ssh://root@remote.invalid"}),
+                (["duovault"], {"endpoint": "tcp://127.0.0.1:2375"}),
+                (["duovault"], {"ps": ""}),
+                (["duovault"], {"ps": "abc\\ndef\\n"})):
+            with self.subTest(args=args, options=options):
+                result, _docker, executor = self.run_script(*args, **options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(executor, [])
+                self.assertNotIn("remote.invalid", result.stderr)
+
+
 ROLE_SCRIPT_TARGET = "/docker-entrypoint-initdb.d/10-db-roles.sh"
 COMPOSE_DIR = REPO / "infra" / "compose"
 BASE = ("docker-compose.yml",)
@@ -514,6 +614,8 @@ def database_role_violations(config):
     if (url.username, url.password) != ("duetvault_app", APP_PASSWORD):
         found.append("app.DATABASE_URL không dùng login duetvault_app "
                      "với mật khẩu riêng")
+    if url.query != "sslmode=disable":
+        found.append("app.DATABASE_URL phải khai sslmode=disable rõ ràng cho dev hiện tại")
     return found
 
 
@@ -581,6 +683,16 @@ class ComposeGuardTest(unittest.TestCase):
                 self.assertEqual(network_violations(config), [])
                 self.assertTrue(config["networks"]["db"].get("internal"))
 
+    def test_healthcheck_command_has_no_password_material(self):
+        config = self.render_mutated([])
+        postgres = config["services"]["postgres"]
+        self.assertEqual(postgres["healthcheck"]["test"], ["CMD", "/duetvault/db-healthcheck.sh"])
+        mounts = postgres["volumes"]
+        self.assertTrue(any(v.get("target") == "/duetvault/db-healthcheck.sh" and v.get("read_only") for v in mounts))
+        for mode in ("prefer", "allow", "require"):
+            with self.subTest(mode=mode):
+                self.assertTrue(database_role_violations(self.render_mutated([("sslmode=disable", f"sslmode={mode}")])))
+
     def test_role_check_catches_superuser_url(self):
         app_url = "duetvault_app:${DUETVAULT_APP_PASSWORD:?đặt " \
             "DUETVAULT_APP_PASSWORD trong .env}@"
@@ -644,6 +756,32 @@ class EnvExampleTest(unittest.TestCase):
                           f"{name} phải có và để trống để Compose báo lỗi")
 
 
+class HealthcheckScriptTest(unittest.TestCase):
+    def test_fake_psql_receives_password_in_environment_only(self):
+        script = REPO / "infra/compose/postgres/db-healthcheck.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            psql = Path(directory) / "psql"
+            psql.write_text("#!" + shutil.which("python3") + "\n" + 'import os, sys\nexpected = os.environ["EXPECTED_TEST_PASSWORD"]\nassert os.environ["PGPASSWORD"] == expected\nassert os.environ["PGCONNECT_TIMEOUT"] == "2"\nassert os.environ["PGSSLMODE"] == "disable"\nassert sys.argv[1:] == ["-XqAtw", "-h", "postgres", "-U", "duetvault_app", "-d", "duovault", "-c", "SELECT 1"]\nassert all(expected not in arg for arg in sys.argv)\nprint("1")\n', encoding="utf-8")
+            psql.chmod(0o755)
+            env = {"PATH": directory + os.pathsep + os.environ["PATH"],
+                   "DUETVAULT_APP_PASSWORD": APP_PASSWORD,
+                   "EXPECTED_TEST_PASSWORD": APP_PASSWORD}
+            result = subprocess.run([str(script)], env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "1\n")
+            self.assertNotIn(APP_PASSWORD, result.stdout + result.stderr)
+            env.pop("DUETVAULT_APP_PASSWORD")
+            missing = subprocess.run([str(script)], env=env, text=True, capture_output=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertNotIn(APP_PASSWORD, missing.stdout + missing.stderr)
+
+    def test_g0_paths_follow_workspace_build_inputs_on_pr_and_push(self):
+        workflow = (REPO / ".github/workflows/g0-stack.yml").read_text()
+        on = workflow.split("workflow_dispatch:", 1)[0]
+        for path in ("Cargo.toml", "Cargo.lock", "core/**", "spikes/**", ".cargo/**", "rust-toolchain.toml", "backend/**", "infra/**", "tools/db/**"):
+            self.assertEqual(on.count(f"- '{path}'"), 2, path)
+
+
 class RoleScriptTest(unittest.TestCase):
     """db-roles.sh với psql giả ghi argv/stdin; không có PostgreSQL thật."""
 
@@ -679,6 +817,19 @@ class RoleScriptTest(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual("0000_roles.sql" in seen, bootstrapped)
                 self.assertIn("ALTER ROLE duetvault_app PASSWORD", seen)
+
+    def test_existing_roles_read_only_catalog_checks_before_password(self):
+        code, seen = self.run_script("4")
+        self.assertEqual(code, 0)
+        alter = seen.index("ALTER ROLE duetvault_app PASSWORD")
+        for marker in ("pg_catalog.pg_database", "pg_catalog.pg_namespace",
+                       "pg_catalog.pg_db_role_setting", "pg_catalog.pg_auth_members",
+                       "duetvault bootstrap role/settings mismatch",
+                       "duetvault bootstrap database ACL mismatch",
+                       "duetvault bootstrap schema ACL mismatch"):
+            self.assertIn(marker, seen)
+            self.assertLess(seen.index(marker), alter)
+        self.assertNotIn("0000_roles.sql", seen)
 
     def test_partial_roles_refused(self):
         code, seen = self.run_script("3")
