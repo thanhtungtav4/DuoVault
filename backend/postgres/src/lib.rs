@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 mod account_ledger;
+mod auth_session;
 mod config;
 mod error;
 mod pool;
@@ -26,6 +27,7 @@ mod role;
 mod schema;
 
 pub use account_ledger::LedgerGenesisOutcome;
+pub use auth_session::OtpSession;
 pub use config::{ConfigError, DATABASE_URL_VAR, DatabaseConfig};
 pub use error::{SqlState, StoreError};
 pub use pool::{ConnectError, PgStore, StoreTransaction};

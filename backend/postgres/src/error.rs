@@ -60,6 +60,9 @@ pub enum StoreError {
     /// Tài khoản đã có genesis khác ý định đang trình.
     #[error("account already exists")]
     AlreadyExists,
+    /// OTP-only session creation lacked a current valid proof.
+    #[error("invalid OTP session proof")]
+    InvalidOtpSessionProof,
     /// Hàng đã lưu không đúng hình mà schema bảo đảm.
     #[error("stored state is not valid")]
     InvalidStoredState,
