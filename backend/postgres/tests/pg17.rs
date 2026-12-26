@@ -24,6 +24,9 @@ use tower::ServiceExt;
 use url::Url;
 use uuid::Uuid;
 
+#[path = "pg17/otp_effects.rs"]
+mod otp_effects;
+
 #[path = "pg17/otp_write.rs"]
 mod otp_write;
 

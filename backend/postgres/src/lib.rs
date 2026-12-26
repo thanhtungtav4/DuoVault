@@ -21,6 +21,7 @@
 mod account_ledger;
 mod config;
 mod error;
+mod otp_effects;
 mod otp_read;
 mod otp_write;
 mod pool;
@@ -32,7 +33,7 @@ pub use config::{ConfigError, DATABASE_URL_VAR, DatabaseConfig};
 pub use error::{SqlState, StoreError};
 pub use otp_read::{OtpLoginBinding, StoredOtpLoginRequest};
 pub use otp_write::{
-    OtpAdmissionTicket, OtpIssueWriteOutcome, OtpRejectedWriteOutcome, OtpRequestTags,
+    OtpAdmissionTicket, OtpIssueWriteOutcome, OtpRequestTags, OtpVerificationWriteOutcome,
 };
 pub use pool::{ConnectError, PgStore, StoreTransaction};
 pub use role::{APP_ROLE, RoleRefusal};

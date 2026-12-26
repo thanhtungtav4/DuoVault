@@ -63,9 +63,9 @@ pub enum StoreError {
     /// Hàng đã lưu không đúng hình mà schema bảo đảm.
     #[error("stored state is not valid")]
     InvalidStoredState,
-    /// Trạng thái OTP phát hiệu ứng chưa có writer; không commit một phần.
-    #[error("OTP effects not yet persisted")]
-    OtpEffectsPending,
+    /// Tx2 không còn đủ dung lượng audit; admission đã commit phải tồn tại.
+    #[error("OTP audit unavailable")]
+    OtpAuditUnavailable,
 }
 
 impl From<sqlx::Error> for StoreError {
