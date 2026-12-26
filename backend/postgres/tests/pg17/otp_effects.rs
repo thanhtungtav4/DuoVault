@@ -1,0 +1,850 @@
+//! Fake PG17 integration tests for atomic OTP effects and authority boundaries.
+use super::otp_write::{
+    random_tag, seed_login_account, seed_login_account_at, seed_login_account_with_policy,
+};
+use super::*;
+use duovault_domain::ids::{EmailIdentityId, OtpChallengeId};
+use duovault_postgres::{OtpIssueWriteOutcome, OtpRequestTags, OtpVerificationWriteOutcome};
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_fifth_failed_tx2_rolls_back_but_expired_admission_burns_and_records_witness() {
+    use duovault_postgres::OtpVerificationWriteOutcome;
+    let store = store().await;
+    let (account, identity) = seed_login_account(&store, 100).await;
+    let challenge = OtpChallengeId::new();
+    let tag = random_tag();
+    let code = random_tag();
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            account,
+            identity,
+            challenge,
+            OtpRequestTags::new(&tag, &code, 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::Issued
+    );
+    tx.commit().await.unwrap();
+    for _ in 0..4 {
+        let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+        let mut tx = store.begin().await.unwrap();
+        assert!(matches!(
+            tx.complete_otp_login(ticket, |stored, version| {
+                assert_eq!(stored, &code);
+                assert_eq!(version, 1);
+                Ok(false)
+            })
+            .await
+            .unwrap(),
+            OtpVerificationWriteOutcome::Failed
+        ));
+        tx.commit().await.unwrap();
+    }
+    let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+    let attempt = ticket.attempt_id();
+    let mut tx = store.begin().await.unwrap();
+    let called = std::sync::atomic::AtomicUsize::new(0);
+    assert!(matches!(
+        tx.complete_otp_login(ticket, |_, _| {
+            called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(false)
+        })
+        .await
+        .unwrap(),
+        OtpVerificationWriteOutcome::Failed
+    ));
+    assert_eq!(called.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // A real existing store rejection poisons Tx2 after comparison/effects;
+    // no schema/ACL change or fault switch is installed.
+    assert_eq!(
+        tx.insert_account_ledger_genesis(&ledger(account, Uuid::new_v4(), 1, now()))
+            .await,
+        Err(StoreError::AlreadyExists)
+    );
+    assert_eq!(tx.commit().await, Err(StoreError::TransactionFailed));
+    let mut tx = store.begin().await.unwrap();
+    let record = tx
+        .lock_otp_defence(account)
+        .await
+        .unwrap()
+        .unwrap()
+        .to_record();
+    assert_eq!(record.challenges[0].failed_attempts, 4);
+    assert_eq!(record.challenges[0].in_flight_attempt_id, Some(attempt));
+    tx.commit().await.unwrap();
+    assert_eq!(otp_effect_counts(account).await, (0, 0, 0));
+    // Actual DB time, not fabricated application timestamps.
+    tokio::time::sleep(Duration::from_secs(
+        u64::try_from(duovault_domain::cto_policy::OTP_VERIFICATION_ADMISSION_TTL_SECS + 1)
+            .unwrap(),
+    ))
+    .await;
+    assert!(store.begin_otp_login_attempt(&tag).await.unwrap().is_none());
+    let mut tx = store.begin().await.unwrap();
+    let record = tx
+        .lock_otp_defence(account)
+        .await
+        .unwrap()
+        .unwrap()
+        .to_record();
+    assert!(record.challenges.is_empty());
+    assert_eq!(record.last_terminal_challenge_id, Some(challenge));
+    assert_eq!(record.last_attempt_id, Some(attempt));
+    assert_eq!(record.last_attempt_challenge_id, Some(challenge));
+    assert_eq!(
+        record.last_attempt_outcome,
+        Some(duovault_domain::otp_passkey_defence::OtpRecordedOutcome::Failed)
+    );
+    let witness_at = record
+        .last_burn_witness_at
+        .expect("durable witness timestamp");
+    assert_eq!(witness_at, record.last_event_at);
+    assert_eq!(record.suppressed_burns, 0);
+    tx.commit().await.unwrap();
+    let actor:(String,bool,i64)=sqlx::query_as("SELECT actor_kind,otp_attempt_expired,otp_suppressed_burns FROM app.account_audit_log_entries WHERE account_id=$1 AND source_kind='otp_attempt' AND source_operation_id=$2 AND kind='otp_challenge_burned'")
+        .bind(account.as_uuid()).bind(attempt.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(actor, ("system".into(), true, 0));
+    let recipients:Vec<(String,Option<Uuid>,Option<Uuid>)>=sqlx::query_as("SELECT recipient_kind,recipient_device_id,recipient_identity_id FROM app.notification_deliveries WHERE recipient_account_id=$1 AND source_kind='otp_attempt' AND source_operation_id=$2 ORDER BY recipient_kind")
+        .bind(account.as_uuid()).bind(attempt.as_uuid()).fetch_all(&mut admin().await).await.unwrap();
+    assert_eq!(recipients.len(), 2);
+    assert_eq!(
+        recipients[0],
+        ("email_identity".into(), None, Some(identity.as_uuid()))
+    );
+    assert_eq!(recipients[1].0, "push_device");
+    assert!(recipients[1].1.is_some());
+    assert!(recipients[1].2.is_none());
+    assert_eq!(otp_effect_counts(account).await, (1, 2, 0));
+    // Used/burned remains unavailable, witness cannot be duplicated.
+    assert!(store.begin_otp_login_attempt(&tag).await.unwrap().is_none());
+    assert_eq!(otp_effect_counts(account).await, (1, 2, 0));
+    // A second real burn during witness window persists suppression without
+    // generating another audit/notification. Wait only remaining real 60s
+    // resend cooldown (the expiry above already waited 31s).
+    tokio::time::sleep(Duration::from_secs(
+        u64::try_from(
+            duovault_domain::cto_policy::OTP_RESEND_COOLDOWN_SECS
+                - duovault_domain::cto_policy::OTP_VERIFICATION_ADMISSION_TTL_SECS
+                + 1,
+        )
+        .unwrap(),
+    ))
+    .await;
+    let next_challenge = OtpChallengeId::new();
+    let next_tag = random_tag();
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            account,
+            identity,
+            next_challenge,
+            OtpRequestTags::new(&next_tag, &random_tag(), 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::Issued
+    );
+    tx.commit().await.unwrap();
+    let mut next_attempt = None;
+    for _ in 0..5 {
+        let ticket = store
+            .begin_otp_login_attempt(&next_tag)
+            .await
+            .unwrap()
+            .unwrap();
+        next_attempt = Some(ticket.attempt_id());
+        let mut tx = store.begin().await.unwrap();
+        assert!(matches!(
+            tx.complete_otp_login(ticket, |_, _| Ok(false))
+                .await
+                .unwrap(),
+            OtpVerificationWriteOutcome::Failed
+        ));
+        tx.commit().await.unwrap();
+    }
+    store.close().await;
+    let reopened = super::store().await;
+    let mut tx = reopened.begin().await.unwrap();
+    let record = tx
+        .lock_otp_defence(account)
+        .await
+        .unwrap()
+        .unwrap()
+        .to_record();
+    assert!(record.challenges.is_empty());
+    assert_eq!(record.last_terminal_challenge_id, Some(next_challenge));
+    assert_eq!(record.last_attempt_challenge_id, Some(next_challenge));
+    assert_eq!(record.last_attempt_id, next_attempt);
+    assert_eq!(record.last_burn_witness_at, Some(witness_at));
+    assert_eq!(record.suppressed_burns, 1);
+    tx.commit().await.unwrap();
+    assert_eq!(otp_effect_counts(account).await, (1, 2, 0));
+}
+
+async fn otp_effect_counts(account: AccountId) -> (i64, i64, i64) {
+    sqlx::query_as("SELECT (SELECT count(*) FROM app.account_audit_log_entries WHERE account_id=$1 AND source_kind='otp_attempt'),(SELECT count(*) FROM app.notification_deliveries WHERE recipient_account_id=$1 AND source_kind='otp_attempt'),(SELECT count(*) FROM app.account_auth_sessions WHERE account_id=$1)")
+        .bind(account.as_uuid()).fetch_one(&mut admin().await).await.unwrap()
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_correct_tx2_poison_leaves_pending_no_session_and_success_after_failure_audits() {
+    use duovault_postgres::OtpVerificationWriteOutcome;
+    let store = store().await;
+    for poison in [true, false] {
+        let (account, identity) = seed_login_account(&store, 100).await;
+        let challenge = OtpChallengeId::new();
+        let tag = random_tag();
+        let code = random_tag();
+        let mut tx = store.begin().await.unwrap();
+        assert_eq!(
+            tx.issue_sign_in_otp(
+                account,
+                identity,
+                challenge,
+                OtpRequestTags::new(&tag, &code, 1)
+            )
+            .await
+            .unwrap(),
+            OtpIssueWriteOutcome::Issued
+        );
+        tx.commit().await.unwrap();
+        let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+        let mut tx = store.begin().await.unwrap();
+        assert!(matches!(
+            tx.complete_otp_login(ticket, |_, _| Ok(false))
+                .await
+                .unwrap(),
+            OtpVerificationWriteOutcome::Failed
+        ));
+        tx.commit().await.unwrap();
+        let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+        let attempt = ticket.attempt_id();
+        let mut tx = store.begin().await.unwrap();
+        let invoked = std::sync::atomic::AtomicUsize::new(0);
+        let outcome = tx
+            .complete_otp_login(ticket, |stored, version| {
+                assert_eq!(stored, &code);
+                assert_eq!(version, 1);
+                invoked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(true)
+            })
+            .await
+            .unwrap();
+        assert_eq!(invoked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let OtpVerificationWriteOutcome::Verified { assertion } = outcome else {
+            panic!("expected verified assertion");
+        };
+        assert_eq!(assertion.account_id(), account);
+        assert_eq!(assertion.email_identity(), identity);
+        assert_eq!(assertion.challenge_id(), challenge);
+        assert_eq!(
+            assertion.purpose(),
+            duovault_domain::otp_passkey_defence::OtpPurpose::SignIn
+        );
+        if poison {
+            assert_eq!(
+                tx.insert_account_ledger_genesis(&ledger(account, Uuid::new_v4(), 1, now()))
+                    .await,
+                Err(StoreError::AlreadyExists)
+            );
+            assert_eq!(tx.commit().await, Err(StoreError::TransactionFailed));
+            let mut tx = store.begin().await.unwrap();
+            let head = tx
+                .lock_otp_defence(account)
+                .await
+                .unwrap()
+                .unwrap()
+                .to_record();
+            assert_eq!(head.challenges[0].in_flight_attempt_id, Some(attempt));
+            assert_eq!(head.challenges[0].failed_attempts, 1);
+            tx.commit().await.unwrap();
+            assert!(store.begin_otp_login_attempt(&tag).await.unwrap().is_none());
+            assert_eq!(otp_effect_counts(account).await, (0, 0, 0));
+        } else {
+            tx.commit().await.unwrap();
+            let axes:(String,i64)=sqlx::query_as("SELECT actor_kind,otp_previous_failed_attempts FROM app.account_audit_log_entries WHERE account_id=$1 AND source_operation_id=$2 AND kind='otp_verified_after_failures'")
+                .bind(account.as_uuid()).bind(attempt.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+            assert_eq!(axes, ("account".into(), 1));
+            assert_eq!(otp_effect_counts(account).await, (1, 0, 0)); // L6 creates sessions, not 7c.
+            assert!(store.begin_otp_login_attempt(&tag).await.unwrap().is_none());
+        }
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_second_issue_after_real_cooldown_supersedes_unexpired_and_failed() {
+    use duovault_postgres::OtpVerificationWriteOutcome;
+    let store = store().await;
+    let mut cases = Vec::new();
+    for failed in [false, true] {
+        let (account, identity) = seed_login_account(&store, 100).await;
+        let challenge = OtpChallengeId::new();
+        let tag = random_tag();
+        let code = random_tag();
+        let mut tx = store.begin().await.unwrap();
+        assert_eq!(
+            tx.issue_sign_in_otp(
+                account,
+                identity,
+                challenge,
+                OtpRequestTags::new(&tag, &code, 1)
+            )
+            .await
+            .unwrap(),
+            OtpIssueWriteOutcome::Issued
+        );
+        tx.commit().await.unwrap();
+        let last = if failed {
+            let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+            let attempt = ticket.attempt_id();
+            let mut tx = store.begin().await.unwrap();
+            assert!(matches!(
+                tx.complete_otp_login(ticket, |_, _| Ok(false))
+                    .await
+                    .unwrap(),
+                OtpVerificationWriteOutcome::Failed
+            ));
+            tx.commit().await.unwrap();
+            Some(attempt)
+        } else {
+            None
+        };
+        cases.push((account, identity, challenge, tag, code, last));
+    }
+    tokio::time::sleep(Duration::from_secs(
+        u64::try_from(duovault_domain::cto_policy::OTP_RESEND_COOLDOWN_SECS + 1).unwrap(),
+    ))
+    .await;
+    for (account, identity, challenge, tag, code, last) in cases {
+        let new_challenge = OtpChallengeId::new();
+        let new_tag = random_tag();
+        let new_code = random_tag();
+        let mut tx = store.begin().await.unwrap();
+        let old_record = tx
+            .lock_otp_defence(account)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_record();
+        assert_eq!(old_record.challenges[0].challenge_id, challenge);
+        assert!(old_record.challenges[0].expires_at.get() > now());
+        assert_eq!(
+            old_record.challenges[0].failed_attempts,
+            u32::from(last.is_some())
+        );
+        tx.commit().await.unwrap();
+        let mut tx = store.begin().await.unwrap();
+        assert_eq!(
+            tx.issue_sign_in_otp(
+                account,
+                identity,
+                new_challenge,
+                OtpRequestTags::new(&new_tag, &new_code, 1)
+            )
+            .await
+            .unwrap(),
+            OtpIssueWriteOutcome::Issued
+        );
+        tx.commit().await.unwrap();
+        let mut tx = store.begin().await.unwrap();
+        let record = tx
+            .lock_otp_defence(account)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_record();
+        assert_eq!(record.challenges.len(), 1);
+        assert_eq!(record.challenges[0].challenge_id, new_challenge);
+        assert_eq!(record.challenges[0].failed_attempts, 0);
+        assert_eq!(record.last_terminal_challenge_id, Some(challenge));
+        assert_eq!(record.last_attempt_id, last);
+        assert_eq!(record.issues.len(), 2);
+        let old_request = tx.read_otp_login_request(&tag).await.unwrap().unwrap();
+        let new_request = tx.read_otp_login_request(&new_tag).await.unwrap().unwrap();
+        assert_eq!(old_request.code_tag(), &code);
+        assert_eq!(old_request.binding().unwrap().challenge_id, challenge);
+        assert_eq!(new_request.binding().unwrap().challenge_id, new_challenge);
+        assert_eq!(new_request.code_tag(), &new_code);
+        tx.commit().await.unwrap();
+        assert!(store.begin_otp_login_attempt(&tag).await.unwrap().is_none());
+        assert!(
+            store
+                .begin_otp_login_attempt(&new_tag)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(otp_effect_counts(account).await, (0, 0, 0));
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_second_issue_after_real_challenge_expiry() {
+    use duovault_domain::otp_passkey_defence::{AccountOtpDefence, OtpIssueOutcome, OtpPurpose};
+    // Construct a fake historical aggregate through ordinary domain and SQL
+    // guards within the permitted 300-second event window; no clock changes.
+    // The remaining ~311s elapse on actual PG17 time, allowing 10s setup
+    // margin inside the guard window rather than relying on host clock skew.
+    let store = store().await;
+    let mut conn = admin().await;
+    let at: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint-290",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let (account, identity) = seed_login_account_at(&store, 100, at).await;
+    let challenge = OtpChallengeId::new();
+    let tag = random_tag();
+    let code = random_tag();
+    let mut expected = AccountOtpDefence::genesis(account, UnixSeconds::new(at));
+    assert!(matches!(
+        expected.issue(
+            challenge,
+            OtpPurpose::SignIn,
+            identity,
+            UnixSeconds::new(at)
+        ),
+        OtpIssueOutcome::Issued { .. }
+    ));
+    let mut fixture = conn.begin().await.unwrap();
+    sqlx::query("INSERT INTO app.account_otp_defences(account_id,suppressed_burns,last_event_at,generation) VALUES($1,0,to_timestamp($2),1)")
+        .bind(account.as_uuid()).bind(at).execute(&mut *fixture).await.unwrap();
+    sqlx::query("UPDATE app.account_otp_defences SET sign_in_challenge_id=$2,sign_in_email_identity_id=$3,sign_in_issued_at=to_timestamp($4),sign_in_expires_at=to_timestamp($4+600),sign_in_failed_attempts=0,issue_1_purpose='sign_in',issue_1_email_identity_id=$3,issue_1_issued_at=to_timestamp($4),generation=2,last_mutation_kind='challenge_issued',last_mutation_id=$2 WHERE account_id=$1")
+        .bind(account.as_uuid()).bind(challenge.as_uuid()).bind(identity.as_uuid()).bind(at).execute(&mut *fixture).await.unwrap();
+    sqlx::query("INSERT INTO app.account_otp_defence_refs(account_id,identifier,identifier_kind,purpose,email_identity_id,recorded_at,resulting_generation) VALUES($1,$2,'challenge','sign_in',$3,to_timestamp($4),2)")
+        .bind(account.as_uuid()).bind(challenge.as_uuid()).bind(identity.as_uuid()).bind(at).execute(&mut *fixture).await.unwrap();
+    sqlx::query("INSERT INTO app.otp_login_requests(request_tag,account_id,challenge_id,email_identity_id,code_tag,tag_key_version,created_at,expires_at) VALUES($1,$2,$3,$4,$5,1,to_timestamp($6),to_timestamp($6+600))")
+        .bind(tag.as_slice()).bind(account.as_uuid()).bind(challenge.as_uuid()).bind(identity.as_uuid()).bind(code.as_slice()).bind(at).execute(&mut *fixture).await.unwrap();
+    fixture.commit().await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.lock_otp_defence(account)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_record(),
+        expected.to_record()
+    );
+    tx.commit().await.unwrap();
+    let remaining: i64 = sqlx::query_scalar("SELECT GREATEST(0,$1-extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint+1)")
+        .bind(at + duovault_domain::cto_policy::OTP_CHALLENGE_TTL_SECS).fetch_one(&mut conn).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(u64::try_from(remaining).unwrap())).await;
+    let expired: bool = sqlx::query_scalar(
+        "SELECT expires_at <= clock_timestamp() FROM app.otp_login_requests WHERE request_tag=$1",
+    )
+    .bind(tag.as_slice())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(expired);
+    let new_challenge = OtpChallengeId::new();
+    let new_tag = random_tag();
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            account,
+            identity,
+            new_challenge,
+            OtpRequestTags::new(&new_tag, &random_tag(), 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::Issued
+    );
+    tx.commit().await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+    let record = tx
+        .lock_otp_defence(account)
+        .await
+        .unwrap()
+        .unwrap()
+        .to_record();
+    assert_eq!(record.challenges.len(), 1);
+    assert_eq!(record.challenges[0].challenge_id, new_challenge);
+    assert_eq!(record.challenges[0].failed_attempts, 0);
+    assert_eq!(record.last_terminal_challenge_id, Some(challenge));
+    assert_eq!(record.issues.len(), 2);
+    assert!(record.last_attempt_id.is_none());
+    tx.commit().await.unwrap();
+    assert!(store.begin_otp_login_attempt(&tag).await.unwrap().is_none());
+    assert!(
+        store
+            .begin_otp_login_attempt(&new_tag)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(otp_effect_counts(account).await, (0, 0, 0));
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_stale_tickets_and_abandoned_fifth_each_count_once_without_comparison() {
+    let store = store().await;
+    let mut stale = Vec::new();
+    for failed in [0, 0, 4] {
+        let (account, identity) = seed_login_account(&store, 100).await;
+        let challenge = OtpChallengeId::new();
+        let tag = random_tag();
+        let mut tx = store.begin().await.unwrap();
+        assert_eq!(
+            tx.issue_sign_in_otp(
+                account,
+                identity,
+                challenge,
+                OtpRequestTags::new(&tag, &random_tag(), 1)
+            )
+            .await
+            .unwrap(),
+            OtpIssueWriteOutcome::Issued
+        );
+        tx.commit().await.unwrap();
+        for _ in 0..failed {
+            let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+            let mut tx = store.begin().await.unwrap();
+            assert!(matches!(
+                tx.complete_otp_login(ticket, |_, _| Ok(false))
+                    .await
+                    .unwrap(),
+                OtpVerificationWriteOutcome::Failed
+            ));
+            tx.commit().await.unwrap();
+        }
+        let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+        let attempt = ticket.attempt_id();
+        // Last ticket intentionally discarded: real abandoned Tx1, no comparator.
+        stale.push((
+            account,
+            tag,
+            challenge,
+            attempt,
+            if failed == 4 { None } else { Some(ticket) },
+        ));
+    }
+    tokio::time::sleep(Duration::from_secs(
+        u64::try_from(duovault_domain::cto_policy::OTP_VERIFICATION_ADMISSION_TTL_SECS + 1)
+            .unwrap(),
+    ))
+    .await;
+    for (index, (account, tag, challenge, attempt, ticket)) in stale.into_iter().enumerate() {
+        let called = std::sync::atomic::AtomicUsize::new(0);
+        let new_ticket = if index == 0 {
+            // Observation + next admission are one CAS transition.
+            let new = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+            let mut tx = store.begin().await.unwrap();
+            let record = tx
+                .lock_otp_defence(account)
+                .await
+                .unwrap()
+                .unwrap()
+                .to_record();
+            assert_eq!(record.generation, 4);
+            assert_eq!(record.challenges[0].failed_attempts, 1);
+            assert_eq!(
+                record.challenges[0].in_flight_attempt_id,
+                Some(new.attempt_id())
+            );
+            assert_eq!(record.last_attempt_id, Some(attempt));
+            tx.commit().await.unwrap();
+            Some(new)
+        } else {
+            None
+        };
+        if let Some(old) = ticket {
+            let mut tx = store.begin().await.unwrap();
+            assert!(matches!(
+                tx.complete_otp_login(old, |_, _| {
+                    called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(true)
+                })
+                .await
+                .unwrap(),
+                OtpVerificationWriteOutcome::NotAvailable
+            ));
+            tx.commit().await.unwrap();
+            assert_eq!(called.load(std::sync::atomic::Ordering::SeqCst), 0);
+            let mut tx = store.begin().await.unwrap();
+            let record = tx
+                .lock_otp_defence(account)
+                .await
+                .unwrap()
+                .unwrap()
+                .to_record();
+            assert_eq!(record.generation, 4);
+            assert_eq!(record.challenges[0].failed_attempts, 1);
+            assert_eq!(record.last_attempt_id, Some(attempt));
+            assert_eq!(
+                record.challenges[0].in_flight_attempt_id,
+                new_ticket.as_ref().map(|t| t.attempt_id())
+            );
+            tx.commit().await.unwrap();
+            assert_eq!(otp_effect_counts(account).await, (0, 0, 0));
+        } else {
+            assert!(store.begin_otp_login_attempt(&tag).await.unwrap().is_none());
+            let mut tx = store.begin().await.unwrap();
+            let record = tx
+                .lock_otp_defence(account)
+                .await
+                .unwrap()
+                .unwrap()
+                .to_record();
+            assert_eq!(record.generation, 12);
+            assert!(record.challenges.is_empty());
+            assert_eq!(record.last_terminal_challenge_id, Some(challenge));
+            assert_eq!(record.last_attempt_id, Some(attempt));
+            assert!(record.last_burn_witness_at.is_some());
+            tx.commit().await.unwrap();
+            assert_eq!(otp_effect_counts(account).await, (1, 2, 0));
+            assert!(store.begin_otp_login_attempt(&tag).await.unwrap().is_none());
+            assert_eq!(otp_effect_counts(account).await, (1, 2, 0));
+        }
+    }
+}
+
+// Produce a valid fake domain transition and ledger append through unmodified
+// schema guards. These are fixture bundles, not bypasses or new public APIs.
+async fn fixture_ledger_append(
+    conn: &mut PgConnection,
+    account: AccountId,
+    op: Uuid,
+    family: &str,
+    kind: &str,
+    outcome: &str,
+    at: i64,
+) {
+    sqlx::query("INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,2,$3,$4,$5,$6,2,to_timestamp($7))")
+       .bind(account.as_uuid()).bind(op).bind(random_tag().as_slice()).bind(family).bind(kind).bind(outcome).bind(at).execute(&mut *conn).await.unwrap();
+    sqlx::query("UPDATE app.account_operation_ledgers SET generation=generation+1,entry_count=entry_count+1,next_sequence=next_sequence+1,updated_at=to_timestamp($2) WHERE account_id=$1")
+        .bind(account.as_uuid()).bind(at).execute(conn).await.unwrap();
+}
+
+async fn fixture_change_authority(account: AccountId, identity: EmailIdentityId, action: &str) {
+    let mut conn = admin().await;
+    let mut fixture = conn.begin().await.unwrap();
+    let at: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint",
+    )
+    .fetch_one(&mut *fixture)
+    .await
+    .unwrap();
+    let op = Uuid::new_v4();
+    let device: Uuid = sqlx::query_scalar(
+        "SELECT primary_device_id FROM app.account_device_registries WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut *fixture)
+    .await
+    .unwrap();
+    match action {
+        "lock" => {
+            let lock = Uuid::new_v4();
+            sqlx::query("UPDATE app.account_locks SET state_kind='locked',lock_id=$2,locked_at=to_timestamp($3),lock_reason='precautionary',lock_authority='recovery_key',lock_epoch=1,generation=2,last_event_at=to_timestamp($3),last_operation_id=$4,last_operation_kind='locked',last_operation_lock_id=$2,last_operation_reason='precautionary',last_operation_authority='recovery_key' WHERE account_id=$1")
+                .bind(account.as_uuid()).bind(lock).bind(at).bind(op).execute(&mut *fixture).await.unwrap();
+            sqlx::query("INSERT INTO app.account_lock_operations(account_id,operation_id,operation_kind,lock_id,reason,authority,occurred_at,resulting_state_kind,resulting_lock_epoch,resulting_generation) VALUES($1,$2,'locked',$3,'precautionary','recovery_key',to_timestamp($4),'locked',1,2)")
+                .bind(account.as_uuid()).bind(op).bind(lock).bind(at).execute(&mut *fixture).await.unwrap();
+        }
+        "close" => {
+            fixture_ledger_append(
+                &mut fixture,
+                account,
+                op,
+                "account_closure",
+                "confirm_closure",
+                "closed",
+                at,
+            )
+            .await;
+            sqlx::query("UPDATE app.account_closures SET state_kind='closed',closure_id=$2,closed_at=to_timestamp($3),deletion_deadline=to_timestamp($3+2592000),generation=2,last_event_at=to_timestamp($3),last_operation_id=$4,last_operation_kind='confirm_closure',last_operation_device_id=$5,last_operation_method='vault_password',last_operation_contact_identity_id=$6 WHERE account_id=$1")
+                .bind(account.as_uuid()).bind(Uuid::new_v4()).bind(at).bind(op).bind(device).bind(identity.as_uuid()).execute(&mut *fixture).await.unwrap();
+            sqlx::query("INSERT INTO app.account_closure_obligations(account_id,item_kind,backup_disposition,status_kind,completed_kind) VALUES($1,'backup','no_backup','completed','no_backup')")
+                .bind(account.as_uuid()).execute(&mut *fixture).await.unwrap();
+        }
+        "email" => {
+            let next = EmailIdentityId::new();
+            sqlx::query("INSERT INTO app.email_identities(identity_id,lookup_tag,tag_key_version,created_at) VALUES($1,$2,1,to_timestamp($3))")
+                .bind(next.as_uuid()).bind(random_tag().as_slice()).bind(at).execute(&mut *fixture).await.unwrap();
+            fixture_ledger_append(
+                &mut fixture,
+                account,
+                op,
+                "account_email_change",
+                "apply_with_old_email_access",
+                "applied",
+                at,
+            )
+            .await;
+            sqlx::query("UPDATE app.account_email_changes SET current_identity_id=$2,generation=2,last_event_at=to_timestamp($3),last_operation_id=$4,last_operation_kind='apply_with_old_email_access',last_operation_outcome='applied',last_operation_recorded_at=to_timestamp($3),last_operation_device_id=$5,last_operation_method='vault_password',last_operation_from_identity_id=$6,last_operation_to_identity_id=$2 WHERE account_id=$1")
+                .bind(account.as_uuid()).bind(next.as_uuid()).bind(at).bind(op).bind(device).bind(identity.as_uuid()).execute(&mut *fixture).await.unwrap();
+        }
+        _ => panic!("unexpected fake transition"),
+    }
+    fixture.commit().await.unwrap();
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_authority_changed_between_transactions_denies_without_comparing() {
+    let store = store().await;
+    for action in ["lock", "close", "email"] {
+        let (account, identity) = seed_login_account(&store, 100).await;
+        let tag = random_tag();
+        let mut tx = store.begin().await.unwrap();
+        assert_eq!(
+            tx.issue_sign_in_otp(
+                account,
+                identity,
+                OtpChallengeId::new(),
+                OtpRequestTags::new(&tag, &random_tag(), 1)
+            )
+            .await
+            .unwrap(),
+            OtpIssueWriteOutcome::Issued
+        );
+        tx.commit().await.unwrap();
+        let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+        let attempt = ticket.attempt_id();
+        fixture_change_authority(account, identity, action).await;
+        let called = std::sync::atomic::AtomicUsize::new(0);
+        let mut tx = store.begin().await.unwrap();
+        assert!(matches!(
+            tx.complete_otp_login(ticket, |_, _| {
+                called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(true)
+            })
+            .await
+            .unwrap(),
+            OtpVerificationWriteOutcome::NotAvailable
+        ));
+        assert_eq!(called.load(std::sync::atomic::Ordering::SeqCst), 0);
+        tx.commit().await.unwrap();
+        let mut tx = store.begin().await.unwrap();
+        let record = tx
+            .lock_otp_defence(account)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_record();
+        assert_eq!(record.challenges[0].in_flight_attempt_id, Some(attempt));
+        assert_eq!(record.challenges[0].failed_attempts, 0);
+        tx.commit().await.unwrap();
+        assert_eq!(otp_effect_counts(account).await, (0, 0, 0));
+    }
+}
+
+// Fake unrelated audit events consume all remaining slots through the normal
+// head+entry guard. No policy edits, no forged production events.
+async fn fixture_fill_audit(account: AccountId) {
+    let mut conn = admin().await;
+    let mut fixture = conn.begin().await.unwrap();
+    let at: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint",
+    )
+    .fetch_one(&mut *fixture)
+    .await
+    .unwrap();
+    for sequence in [2i64, 3i64] {
+        let op = Uuid::new_v4();
+        sqlx::query("UPDATE app.account_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_kind='append',last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='otp_attempt',last_operation_entry_kind='otp_verified_after_failures',last_operation_actor_kind='account',last_operation_actor_device_id=NULL,last_operation_subject_kind='none',last_operation_subject_id=NULL,last_operation_sequence=$2,last_operation_otp_purpose='defensive_old_email',last_operation_otp_previous_failed_attempts=1 WHERE account_id=$1")
+            .bind(account.as_uuid()).bind(sequence).bind(at).bind(op).execute(&mut *fixture).await.unwrap();
+        sqlx::query("INSERT INTO app.account_audit_log_entries(account_id,sequence,source_kind,source_operation_id,kind,actor_kind,subject_kind,occurred_at,otp_purpose,otp_previous_failed_attempts) VALUES($1,$2,'otp_attempt',$3,'otp_verified_after_failures','account','none',to_timestamp($4),'defensive_old_email',1)")
+            .bind(account.as_uuid()).bind(sequence).bind(op).bind(at).execute(&mut *fixture).await.unwrap();
+    }
+    fixture.commit().await.unwrap();
+}
+
+async fn fixture_purge_audit(account: AccountId) {
+    let mut conn = admin().await;
+    let mut fixture = conn.begin().await.unwrap();
+    let at: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint",
+    )
+    .fetch_one(&mut *fixture)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE app.account_audit_logs SET generation=generation+1,purged_count=3,first_sequence=4,last_operation_kind='purge',last_operation_id=$2,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind=NULL,last_operation_entry_kind=NULL,last_operation_actor_kind=NULL,last_operation_actor_device_id=NULL,last_operation_subject_kind=NULL,last_operation_subject_id=NULL,last_operation_sequence=NULL,last_operation_otp_purpose=NULL,last_operation_otp_previous_failed_attempts=NULL,last_operation_purged_count=3,last_operation_through_sequence=3 WHERE account_id=$1")
+        .bind(account.as_uuid()).bind(Uuid::new_v4()).bind(at).execute(&mut *fixture).await.unwrap();
+    sqlx::query("DELETE FROM app.account_audit_log_entries WHERE account_id=$1 AND sequence<=3")
+        .bind(account.as_uuid())
+        .execute(&mut *fixture)
+        .await
+        .unwrap();
+    fixture.commit().await.unwrap();
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_audit_fills_between_transactions_rolls_back_pending_then_expiry_counts_once() {
+    let store = store().await;
+    let (account, identity) = seed_login_account_with_policy(&store, 3, 1, now()).await;
+    let tag = random_tag();
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            account,
+            identity,
+            OtpChallengeId::new(),
+            OtpRequestTags::new(&tag, &random_tag(), 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::Issued
+    );
+    tx.commit().await.unwrap();
+    let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+    let attempt = ticket.attempt_id();
+    fixture_fill_audit(account).await;
+    let called = std::sync::atomic::AtomicUsize::new(0);
+    let mut tx = store.begin().await.unwrap();
+    assert!(matches!(
+        tx.complete_otp_login(ticket, |_, _| {
+            called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(true)
+        })
+        .await,
+        Err(StoreError::OtpAuditUnavailable)
+    ));
+    assert_eq!(called.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(tx.commit().await, Err(StoreError::TransactionFailed));
+    let mut tx = store.begin().await.unwrap();
+    let record = tx
+        .lock_otp_defence(account)
+        .await
+        .unwrap()
+        .unwrap()
+        .to_record();
+    assert_eq!(record.challenges[0].in_flight_attempt_id, Some(attempt));
+    assert_eq!(record.challenges[0].failed_attempts, 0);
+    tx.commit().await.unwrap();
+    assert_eq!(otp_effect_counts(account).await, (2, 0, 0));
+    tokio::time::sleep(Duration::from_secs(
+        u64::try_from(duovault_domain::cto_policy::OTP_VERIFICATION_ADMISSION_TTL_SECS + 1)
+            .unwrap(),
+    ))
+    .await;
+    // Retention policy was one second in this isolated fake fixture; purge
+    // follows the schema's ordinary guarded complete purge, restoring capacity.
+    fixture_purge_audit(account).await;
+    let new_ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+    let mut tx = store.begin().await.unwrap();
+    let record = tx
+        .lock_otp_defence(account)
+        .await
+        .unwrap()
+        .unwrap()
+        .to_record();
+    assert_eq!(record.challenges[0].failed_attempts, 1);
+    assert_eq!(record.last_attempt_id, Some(attempt));
+    assert_eq!(
+        record.challenges[0].in_flight_attempt_id,
+        Some(new_ticket.attempt_id())
+    );
+    tx.commit().await.unwrap();
+    assert_eq!(otp_effect_counts(account).await, (0, 0, 0));
+}
