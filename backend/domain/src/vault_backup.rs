@@ -571,8 +571,8 @@ use crate::ids::{
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionDenial, SensitiveActionGrant, SensitiveActionPolicy,
+    AccountRestriction, DeviceTrustState, GrantSessionBinding, ReauthenticationMethod,
+    SensitiveAction, SensitiveActionDenial, SensitiveActionGrant, SensitiveActionPolicy,
     check_restriction_at_consume,
 };
 
@@ -2515,17 +2515,22 @@ impl AccountVaultBackup {
     /// tắt mọi presenter. Bản đang ghi thành `Failed {
     /// CancelledByDisable }` kèm hiệu ứng dọn; bản hoàn tất/cấu
     /// hình/đích/pin không bị đụng. Grant tiêu hao theo giá trị kể
-    /// cả khi bị từ chối.
+    /// cả khi bị từ chối. `expected_session_binding` bắt buộc do
+    /// server suy từ phiên presenter đang sống, không lấy từ grant;
+    /// grant cũ không bind hoặc sai phiên đều chối, kể cả exact retry.
     ///
     /// # Errors
     ///
     /// [`VaultBackupError`] theo thứ tự kiểm ở doc module; ra ngoài
     /// chỉ trả `public_code` generic.
+    // Keep the independent presenter session and both policies explicit.
+    #[allow(clippy::too_many_arguments)]
     pub fn disable(
         &mut self,
         operation_id: VaultBackupOperationId,
         snapshot: &VaultBackupSnapshot,
         grant: SensitiveActionGrant,
+        expected_session_binding: GrantSessionBinding,
         policy: VaultBackupPolicy,
         sensitive_policy: SensitiveActionPolicy,
         now: UnixSeconds,
@@ -2573,6 +2578,7 @@ impl AccountVaultBackup {
             || grant.device_id() != Some(device_id)
             || grant.operation_id().as_uuid() != operation_id.as_uuid()
             || grant.is_pending_email_change_retry()
+            || !grant.is_bound_to_session(expected_session_binding)
         {
             return Err(VaultBackupError::GrantMismatch);
         }
@@ -5171,6 +5177,11 @@ mod tests {
             .unwrap();
         backup
     }
+    fn presenter_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x5052_4553_454e_5431))
+            .unwrap()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn grant_axes(
         operation: VaultBackupOperationId,
@@ -5182,6 +5193,30 @@ mod tests {
         valid_until: i64,
         now: i64,
     ) -> SensitiveActionGrant {
+        grant_axes_in_session(
+            operation,
+            grant_account,
+            device,
+            action,
+            method,
+            observed,
+            valid_until,
+            now,
+            Some(presenter_session_binding()),
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn grant_axes_in_session(
+        operation: VaultBackupOperationId,
+        grant_account: AccountId,
+        device: DeviceId,
+        action: SensitiveAction,
+        method: ReauthenticationMethod,
+        observed: i64,
+        valid_until: i64,
+        now: i64,
+        session_binding: Option<GrantSessionBinding>,
+    ) -> SensitiveActionGrant {
         let context = SensitiveActionContext {
             account_id: grant_account,
             account_state: AccountState::Active,
@@ -5190,24 +5225,43 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: AccountRestriction::None,
         };
-        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
-            grant_account,
-            Some(device),
-            id(
-                operation.as_uuid().as_u128(),
-                SensitiveOperationId::from_uuid,
+        let binding = crate::sensitive_action::SensitiveGrantBinding {
+            param_digest: [1; 32],
+            fence_digest: [2; 32],
+            audience_digest: [3; 32],
+            digest_version: 1,
+        };
+        let evidence = match session_binding {
+            Some(session) => {
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    grant_account,
+                    Some(device),
+                    id(
+                        operation.as_uuid().as_u128(),
+                        SensitiveOperationId::from_uuid,
+                    ),
+                    action,
+                    method,
+                    at(observed),
+                    at(valid_until),
+                    binding,
+                    session,
+                )
+            }
+            None => VerifiedReauthentication::from_server_verification_with_binding(
+                grant_account,
+                Some(device),
+                id(
+                    operation.as_uuid().as_u128(),
+                    SensitiveOperationId::from_uuid,
+                ),
+                action,
+                method,
+                at(observed),
+                at(valid_until),
+                binding,
             ),
-            action,
-            method,
-            at(observed),
-            at(valid_until),
-            crate::sensitive_action::SensitiveGrantBinding {
-                param_digest: [1; 32],
-                fence_digest: [2; 32],
-                audience_digest: [3; 32],
-                digest_version: 1,
-            },
-        );
+        };
         authorize_sensitive_action(context, action, Some(evidence), sensitive_policy(), at(now))
             .unwrap()
     }
@@ -5223,6 +5277,112 @@ mod tests {
             now,
         )
     }
+    #[test]
+    fn disable_backup_requires_presenter_session_binding() {
+        let mut backup = enabled();
+        let make_grant = |session_binding| {
+            grant_axes_in_session(
+                op(3),
+                account(),
+                primary(),
+                SensitiveAction::DisableBackup,
+                ReauthenticationMethod::VaultPassword,
+                1020,
+                1120,
+                1020,
+                session_binding,
+            )
+        };
+        let before = (
+            backup.state(),
+            backup.generation(),
+            backup.last_event_at(),
+            backup.last_operation().id,
+        );
+        for session in [
+            None,
+            Some(GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(99)).unwrap()),
+        ] {
+            assert_eq!(
+                backup
+                    .disable(
+                        op(3),
+                        &primary_snapshot(),
+                        make_grant(session),
+                        presenter_session_binding(),
+                        policy(),
+                        sensitive_policy(),
+                        at(1020)
+                    )
+                    .unwrap_err(),
+                VaultBackupError::GrantMismatch
+            );
+            assert_eq!(
+                (
+                    backup.state(),
+                    backup.generation(),
+                    backup.last_event_at(),
+                    backup.last_operation().id
+                ),
+                before
+            );
+        }
+        backup
+            .disable(
+                op(3),
+                &primary_snapshot(),
+                disable_grant(op(3), 1020),
+                presenter_session_binding(),
+                policy(),
+                sensitive_policy(),
+                at(1020),
+            )
+            .unwrap();
+        let after = (
+            backup.state(),
+            backup.generation(),
+            backup.last_event_at(),
+            backup.last_operation().id,
+        );
+        assert_eq!(
+            backup
+                .disable(
+                    op(3),
+                    &primary_snapshot(),
+                    make_grant(None),
+                    presenter_session_binding(),
+                    policy(),
+                    sensitive_policy(),
+                    at(1021)
+                )
+                .unwrap_err(),
+            VaultBackupError::GrantMismatch
+        );
+        assert_eq!(
+            (
+                backup.state(),
+                backup.generation(),
+                backup.last_event_at(),
+                backup.last_operation().id
+            ),
+            after
+        );
+        assert_eq!(
+            backup
+                .disable(
+                    op(3),
+                    &primary_snapshot(),
+                    disable_grant(op(3), 1021),
+                    presenter_session_binding(),
+                    policy(),
+                    sensitive_policy(),
+                    at(1021)
+                )
+                .unwrap(),
+            VaultBackupOutcome::AlreadyApplied
+        );
+    }
+
     fn completion_assertion(
         backup: &AccountVaultBackup,
         operation: VaultBackupOperationId,
@@ -5995,6 +6155,7 @@ mod tests {
                 op(21),
                 &primary_snapshot(),
                 disable_grant(op(21), 1060),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1060),
@@ -6034,6 +6195,7 @@ mod tests {
                 op(22),
                 &primary_snapshot(),
                 disable_grant(op(22), 1070),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1070),
@@ -6091,6 +6253,7 @@ mod tests {
                     op(5),
                     &primary_snapshot(),
                     grant,
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1020),
@@ -6117,6 +6280,7 @@ mod tests {
                 op(5),
                 &primary_snapshot(),
                 cloud_grant,
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -6139,6 +6303,7 @@ mod tests {
                 op(5),
                 &primary_snapshot(),
                 biometric,
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -6154,6 +6319,7 @@ mod tests {
                 op(5),
                 &primary_snapshot(),
                 disable_grant(op(5), 1020),
+                presenter_session_binding(),
                 policy(),
                 tight,
                 at(1020),
@@ -6176,6 +6342,7 @@ mod tests {
                 op(5),
                 &primary_snapshot(),
                 stale,
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -6188,6 +6355,7 @@ mod tests {
                 op(5),
                 &primary_snapshot(),
                 disable_grant(op(5), 1020),
+                presenter_session_binding(),
                 policy(),
                 SensitiveActionPolicy {
                     max_reauthentication_window_secs: 0
@@ -6202,6 +6370,7 @@ mod tests {
                 op(5),
                 &secondary_snapshot(),
                 disable_grant(op(5), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -6218,6 +6387,7 @@ mod tests {
                 op(5),
                 &primary_snapshot(),
                 disable_grant(op(5), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -6230,6 +6400,7 @@ mod tests {
                 op(5),
                 &primary_snapshot(),
                 disable_grant(op(5), 1030),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1030),
@@ -6253,6 +6424,7 @@ mod tests {
                 op(5),
                 &primary_snapshot(),
                 other_method,
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1040),
@@ -6275,6 +6447,7 @@ mod tests {
                 op(5),
                 &primary_snapshot(),
                 stale,
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1050),
@@ -7080,6 +7253,7 @@ mod tests {
                 op(20),
                 &primary_snapshot(),
                 disable_grant(op(20), 1040),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1040),
@@ -7451,6 +7625,7 @@ mod tests {
                 op(5),
                 &primary_snapshot(),
                 disable_grant(op(5), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -7798,6 +7973,7 @@ mod tests {
                 op(6),
                 &primary_snapshot(),
                 disable_grant(op(6), 1030),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1030),
@@ -8396,6 +8572,7 @@ mod tests {
                 op(20),
                 &primary_snapshot(),
                 disable_grant(op(20), 1040),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1040),
@@ -8427,6 +8604,7 @@ mod tests {
                     op(20),
                     &primary_snapshot(),
                     fresh_grant,
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1200)
@@ -8949,6 +9127,7 @@ mod tests {
                                 op(operation),
                                 &primary_snapshot(),
                                 disable_grant(op(operation), now),
+                                presenter_session_binding(),
                                 policy,
                                 sensitive_policy(),
                                 at(now),
@@ -9046,6 +9225,7 @@ mod tests {
                                 op(operation),
                                 &primary_snapshot(),
                                 disable_grant(op(operation), now),
+                                presenter_session_binding(),
                                 policy,
                                 sensitive_policy(),
                                 at(now),
@@ -9925,6 +10105,7 @@ mod tests {
                 op(20),
                 &primary_snapshot(),
                 disable_grant(op(20), 1100),
+                presenter_session_binding(),
                 min5,
                 sensitive_policy(),
                 at(1100),
@@ -10109,6 +10290,7 @@ mod tests {
                                 op(operation),
                                 &primary_snapshot(),
                                 disable_grant(op(operation), now),
+                                presenter_session_binding(),
                                 lowered,
                                 sensitive_policy(),
                                 at(now),
@@ -10245,6 +10427,7 @@ mod tests {
                         op(operation),
                         &primary_snapshot(),
                         disable_grant(op(operation), now),
+                        presenter_session_binding(),
                         lowered,
                         sensitive_policy(),
                         at(now),
@@ -10482,6 +10665,7 @@ mod tests {
                 op(91),
                 &primary_snapshot(),
                 grant,
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1200)
@@ -10503,6 +10687,7 @@ mod tests {
                 op(92),
                 &primary_snapshot(),
                 grant,
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1200)
@@ -10514,6 +10699,7 @@ mod tests {
                 op(94),
                 &primary_snapshot(),
                 disable_grant(op(93), 1200),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1200)
@@ -10525,6 +10711,7 @@ mod tests {
                 op(95),
                 &secondary_snapshot(),
                 disable_grant(op(95), 1200),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1200)
@@ -10582,6 +10769,7 @@ mod tests {
                 op(97),
                 &pending,
                 disable_grant(op(97), 1220),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1220),
@@ -11875,6 +12063,7 @@ mod tests {
                 op(20),
                 &primary_snapshot(),
                 grant,
+                presenter_session_binding(),
                 narrow_vault,
                 sensitive_policy(),
                 at(1020)
@@ -11887,6 +12076,7 @@ mod tests {
                 op(20),
                 &primary_snapshot(),
                 disable_grant(op(20), 1020),
+                presenter_session_binding(),
                 policy(),
                 SensitiveActionPolicy {
                     max_reauthentication_window_secs: 50,
@@ -12202,6 +12392,7 @@ mod tests {
                 op(26),
                 &primary_snapshot(),
                 disable_grant(op(26), 1150),
+                presenter_session_binding(),
                 lowered,
                 sensitive_policy(),
                 at(1150),
@@ -12232,6 +12423,7 @@ mod tests {
                     op(26),
                     &primary_snapshot(),
                     disable_grant(op(26), 1160),
+                    presenter_session_binding(),
                     lowered,
                     sensitive_policy(),
                     at(1160),
@@ -12400,6 +12592,7 @@ mod tests {
                 op(20),
                 &primary_snapshot(),
                 disable_grant(op(20), 1040),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1040),
@@ -12609,6 +12802,7 @@ mod tests {
                 op(9),
                 &wrong_account,
                 disable_grant(op(9), 500),
+                presenter_session_binding(),
                 bad_policy,
                 SensitiveActionPolicy {
                     max_reauthentication_window_secs: 0
@@ -12622,6 +12816,7 @@ mod tests {
                 op(9),
                 &wrong_account,
                 disable_grant(op(9), 500),
+                presenter_session_binding(),
                 policy(),
                 SensitiveActionPolicy {
                     max_reauthentication_window_secs: 0
@@ -12635,6 +12830,7 @@ mod tests {
                 op(9),
                 &wrong_account,
                 disable_grant(op(9), 500),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(500)
@@ -12646,6 +12842,7 @@ mod tests {
                 op(9),
                 &wrong_account,
                 disable_grant(op(9), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020)
@@ -12671,6 +12868,7 @@ mod tests {
                 op(10),
                 &primary_snapshot(),
                 disable_grant(op(10), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010)
@@ -12767,6 +12965,7 @@ mod tests {
                 op(31),
                 &primary_snapshot(),
                 disable_grant(op(31), 1050),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1050)
@@ -12906,6 +13105,7 @@ mod tests {
                 op(24),
                 &primary_snapshot(),
                 disable_grant(op(24), 1070),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1070),
@@ -13909,6 +14109,7 @@ mod tests {
                 op(3),
                 &primary_snapshot(),
                 disable_grant(op(3), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020)
@@ -14175,6 +14376,7 @@ mod tests {
                 op(20),
                 &primary_snapshot(),
                 cloud_grant,
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1110)
@@ -14187,6 +14389,7 @@ mod tests {
                 op(20),
                 &primary_snapshot(),
                 disable_grant(op(20), 1110),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1110),
@@ -14204,6 +14407,7 @@ mod tests {
                 op(20),
                 &primary_snapshot(),
                 disable_grant(op(20), 1120),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1120)
@@ -14350,6 +14554,7 @@ mod tests {
                 op(21),
                 &primary_snapshot(),
                 disable_grant(op(21), 1080),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1080),
@@ -14363,6 +14568,7 @@ mod tests {
                 op(21),
                 &primary_snapshot(),
                 disable_grant(op(21), 1100),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1100),
@@ -14993,6 +15199,7 @@ mod tests {
                 op(31),
                 &primary_snapshot(),
                 disable_grant(op(31), 1210),
+                presenter_session_binding(),
                 lowered,
                 sensitive_policy(),
                 at(1210),
@@ -15285,6 +15492,7 @@ mod tests {
                 op(10),
                 &primary_snapshot(),
                 grant,
+                presenter_session_binding(),
                 narrow_vault,
                 sensitive_policy(),
                 at(1109),
@@ -15306,6 +15514,7 @@ mod tests {
                 op(10),
                 &primary_snapshot(),
                 grant,
+                presenter_session_binding(),
                 policy(),
                 SensitiveActionPolicy {
                     max_reauthentication_window_secs: 100,
@@ -15329,6 +15538,7 @@ mod tests {
                 op(10),
                 &primary_snapshot(),
                 grant,
+                presenter_session_binding(),
                 narrow_vault,
                 sensitive_policy(),
                 at(1010)
@@ -15350,6 +15560,7 @@ mod tests {
                 op(10),
                 &primary_snapshot(),
                 grant,
+                presenter_session_binding(),
                 narrow_vault,
                 sensitive_policy(),
                 at(1110)
@@ -15367,6 +15578,7 @@ mod tests {
                 op(10),
                 &qa_pending_snapshot(),
                 disable_grant(op(10), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -15383,6 +15595,7 @@ mod tests {
                     AccountRestriction::Unknown
                 ),
                 disable_grant(op(10), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020)
@@ -15400,6 +15613,7 @@ mod tests {
                 op(10),
                 &secondary_as_primary,
                 disable_grant(op(10), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020)
@@ -15421,6 +15635,7 @@ mod tests {
                 op(10),
                 &secondary_as_primary,
                 grant,
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -15441,21 +15656,23 @@ mod tests {
                 session_authentication: SessionAuthentication::TrustedDevice,
                 restriction: AccountRestriction::None,
             };
-            let evidence = VerifiedReauthentication::from_server_verification_with_binding(
-                account(),
-                Some(primary()),
-                id(op(10).as_uuid().as_u128(), SensitiveOperationId::from_uuid),
-                SensitiveAction::DisableBackup,
-                method,
-                at(1020),
-                at(1120),
-                crate::sensitive_action::SensitiveGrantBinding {
-                    param_digest: [1; 32],
-                    fence_digest: [2; 32],
-                    audience_digest: [3; 32],
-                    digest_version: 1,
-                },
-            );
+            let evidence =
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    account(),
+                    Some(primary()),
+                    id(op(10).as_uuid().as_u128(), SensitiveOperationId::from_uuid),
+                    SensitiveAction::DisableBackup,
+                    method,
+                    at(1020),
+                    at(1120),
+                    crate::sensitive_action::SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                    presenter_session_binding(),
+                );
             let minted = authorize_sensitive_action(
                 context,
                 SensitiveAction::DisableBackup,
@@ -15471,6 +15688,7 @@ mod tests {
                         op(10),
                         &primary_snapshot(),
                         grant,
+                        presenter_session_binding(),
                         policy(),
                         sensitive_policy(),
                         at(1020)
@@ -15498,6 +15716,7 @@ mod tests {
                 op(30),
                 &primary_snapshot(),
                 bad_grant,
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1050)
@@ -15509,6 +15728,7 @@ mod tests {
                 op(30),
                 &primary_snapshot(),
                 disable_grant(op(30), 1050),
+                presenter_session_binding(),
                 VaultBackupPolicy {
                     max_assertion_window_seconds: 50,
                     ..policy()
@@ -15754,6 +15974,7 @@ mod tests {
                         op(16),
                         &primary_snapshot(),
                         disable_grant(op(16), 1240),
+                        presenter_session_binding(),
                         policy(),
                         sensitive_policy(),
                         at(1240)
@@ -15789,6 +16010,7 @@ mod tests {
                         op(19),
                         &primary_snapshot(),
                         disable_grant(op(19), 1270),
+                        presenter_session_binding(),
                         policy(),
                         sensitive_policy(),
                         at(1270)
@@ -15945,6 +16167,7 @@ mod tests {
                 op(24),
                 &primary_snapshot(),
                 disable_grant(op(24), 1200),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1200),
@@ -16406,6 +16629,7 @@ mod tests {
                 op(31),
                 &primary_snapshot(),
                 disable_grant(op(31), 1110),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1110),
@@ -19782,6 +20006,7 @@ mod tests {
                 op(3),
                 &snapshot_of(pending(RestrictionInitiator::Known(Some(primary())))),
                 disable_grant(op(3), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -19794,6 +20019,7 @@ mod tests {
                 op(3),
                 &primary_snapshot(),
                 disable_grant(op(3), 1030),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1030),
@@ -19814,6 +20040,7 @@ mod tests {
                         op(3),
                         &snapshot_of(pending(initiator)),
                         disable_grant(op(3), 1020),
+                        presenter_session_binding(),
                         policy(),
                         sensitive_policy(),
                         at(1020),
@@ -19854,6 +20081,7 @@ mod tests {
                     op(3),
                     &snapshot_of(restriction),
                     disable_grant(op(3), 1020),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1020),
@@ -19872,6 +20100,7 @@ mod tests {
                 op(3),
                 &primary_snapshot(),
                 disable_grant(op(3), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -19909,6 +20138,7 @@ mod tests {
                     op(3),
                     &snapshot_of(restriction),
                     disable_grant(op(3), 1030),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1030),
@@ -19984,6 +20214,7 @@ mod tests {
                 op(3),
                 &snapshot_of(pending(RestrictionInitiator::Known(Some(secondary())))),
                 secondary_grant(1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -19996,6 +20227,7 @@ mod tests {
                 op(3),
                 &snapshot_of(pending(RestrictionInitiator::Known(Some(primary())))),
                 secondary_grant(1030),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1030),
@@ -20008,6 +20240,7 @@ mod tests {
                 op(3),
                 &primary_snapshot(),
                 disable_grant(op(3), 1040),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1040),
@@ -20035,6 +20268,7 @@ mod tests {
                 op(4),
                 &snapshot_of(pending(RestrictionInitiator::Known(Some(primary())))),
                 disable_grant(op(4), 1030),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1030),
@@ -20048,6 +20282,7 @@ mod tests {
                 op(4),
                 &snapshot_of(pending(RestrictionInitiator::Known(Some(secondary())))),
                 disable_grant(op(4), 1040),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1040),
@@ -20064,6 +20299,7 @@ mod tests {
                 op(3),
                 &primary_snapshot(),
                 disable_grant(op(3), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -20091,6 +20327,7 @@ mod tests {
                     op(3),
                     &snapshot_of(restriction),
                     disable_grant(op(3), 1030),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1030),

@@ -2565,9 +2565,11 @@ impl<'a> InviteEndpoint<'a> {
             .bundle_store
             .probe_owner_primary_device(scope.account_id(), scope.device_id(), server_now)
             .map_err(|_| InviteEndpointError)?;
-        let authority = primary_probe
-            .resolve_join_candidate(assertion.candidate_account_id, server_now)
-            .map_err(|_| InviteEndpointError)?;
+        // Preserve the sealed binding even when the candidate cannot be
+        // resolved. The store classifies the grant under its locks before
+        // denying missing/invalid candidate facts; the public error stays generic.
+        let authority =
+            primary_probe.resolve_join_candidate(assertion.candidate_account_id, server_now);
         let (generation, outcome) = self
             .store
             .complete_join_bound(

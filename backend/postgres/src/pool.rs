@@ -194,6 +194,12 @@ impl StoreTransaction {
         Ok(value)
     }
 
+    // Explicit rollback for an all-or-none admission denial; do not return
+    // a cap result until the database has confirmed the rollback.
+    pub(crate) async fn rollback(self) -> Result<(), StoreError> {
+        bounded(async { Ok(self.tx.rollback().await?) }).await
+    }
+
     /// Commit; các validator deferred của schema chạy ở đây.
     ///
     /// # Errors
