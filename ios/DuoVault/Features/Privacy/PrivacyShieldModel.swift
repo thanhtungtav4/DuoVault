@@ -33,7 +33,7 @@ final class PrivacyShieldModel: ObservableObject {
     /// Tín hiệu đến sau khi ảnh đã lưu. Chỉ ghi nhận khi nội dung có thể đã nằm trong ảnh:
     /// két đang mở và chưa bị che vì ghi màn hình.
     func screenshotTaken(isUnlocked: Bool) {
-        guard isUnlocked, !isCaptured else { return }
+        guard isUnlocked, !isCaptured, !readIsCaptured() else { return }
         hasPendingScreenshot = true
     }
 
@@ -46,7 +46,10 @@ final class PrivacyShieldModel: ObservableObject {
     func cover(scenePhase: ScenePhase, isUnlocked: Bool) -> PrivacyCover? {
         guard scenePhase == .active else { return .inactive }
         guard isUnlocked else { return nil }
-        if isCaptured { return .captured }
+        // Screen-change notification may arrive after the first active frame.
+        // Read the live screen state too; a stale captured state stays covered
+        // until the next refresh rather than opening briefly.
+        if isCaptured || readIsCaptured() { return .captured }
         return hasPendingScreenshot ? .screenshot : nil
     }
 }

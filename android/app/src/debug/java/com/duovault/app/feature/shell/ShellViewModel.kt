@@ -41,10 +41,16 @@ data class ShellState(
 class ShellViewModel : ViewModel() {
     private val _state = MutableStateFlow(ShellState.INITIAL)
     val state: StateFlow<ShellState> = _state.asStateFlow()
+    private val _privacyCovered = MutableStateFlow(true)
+    val privacyCovered: StateFlow<Boolean> = _privacyCovered.asStateFlow()
+
+    fun onActivityResumed() { _privacyCovered.value = false }
+    fun onActivityPaused() { _privacyCovered.value = true }
+
 
     /** Mở két demo từ cổng khóa; luôn vào tab Két với nội dung mẫu. */
     fun unlockDemo() {
-        if (!_state.value.isLocked) return
+        if (_privacyCovered.value || !_state.value.isLocked) return
         _state.value = ShellState(
             isLocked = false,
             tab = ShellTab.VAULT,
@@ -65,6 +71,7 @@ class ShellViewModel : ViewModel() {
      * cũng dừng Activity nhưng app không rời màn hình, nên giữ nguyên.
      */
     fun onActivityStopped(isChangingConfigurations: Boolean) {
+        onActivityPaused()
         if (!isChangingConfigurations) lock()
     }
 

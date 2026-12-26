@@ -1108,6 +1108,52 @@ mod tests {
     }
 
     #[test]
+    fn member_and_active_invite_reject_configuration_without_effects_or_grant_use() {
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
+        // Both fixtures are individually valid, but their combination is
+        // not a valid live space. The domain effects assume this XOR.
+        store.seed_space_member_for_test(f.space, AccountId::new(), at(10));
+        store.seed_active_invite_for_test(f.space, InviteId::new(), at(10));
+        let before = inspect(&store, f, 1000).unwrap();
+        assert_eq!(before.8, Some(InviteState::Active));
+        let ledger_before = store.inspect_account_ledger_for_test(f.owner).unwrap();
+        let audit_before = store.inspect_space_audit_entries_for_test(f.space).unwrap();
+        let grants_before = store.grant_ledger_for_test().export_snapshot().unwrap();
+        // Reject fresh changes (both cache policies) and NoChange alike.
+        for (proposed, now) in [
+            (config_with(true, false), 1000),
+            (config_with(false, true), 2000),
+            (fake_space_config_for_test(), 3000),
+        ] {
+            let err = try_change(
+                &store,
+                &bundle_store,
+                &limiter,
+                f,
+                Uuid::new_v4(),
+                proposed,
+                now,
+            )
+            .unwrap_err();
+            assert_eq!(err.public_code(), "space.configuration_not_available");
+            assert_eq!(inspect(&store, f, now).unwrap(), before);
+            assert_eq!(
+                store.inspect_account_ledger_for_test(f.owner).unwrap(),
+                ledger_before
+            );
+            assert_eq!(
+                store.inspect_space_audit_entries_for_test(f.space).unwrap(),
+                audit_before
+            );
+            assert_eq!(
+                store.grant_ledger_for_test().export_snapshot().unwrap(),
+                grants_before
+            );
+        }
+        assert_eq!(limiter.stamp_count_for_test(f.owner), 3);
+    }
+
+    #[test]
     fn applied_fresh_with_member_cache_off_journal_notify_clear_all_advance() {
         let (store, bundle_store, limiter, f) = setup(4096, 10);
         let member = AccountId::new();
