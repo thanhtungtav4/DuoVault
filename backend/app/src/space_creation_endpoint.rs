@@ -1138,6 +1138,59 @@ mod tests {
     }
 
     #[test]
+    fn join4_pending_email_owner_cannot_create_then_same_intent_succeeds() {
+        use duovault_domain::sensitive_action::RestrictionInitiator;
+        let (store, bundle_store) = stores();
+        let f = fx();
+        ensure_presenter(&store, &bundle_store, &f);
+        let limiter = space_limiter();
+        let next = intent();
+        let ep = endpoint(&store, &bundle_store, &limiter);
+        let ledger = || {
+            (
+                store.inspect_account_ledger_for_test(f.owner),
+                store.inspect_account_ledger_entries_for_test(f.owner),
+                store.grant_ledger_for_test().export_snapshot().unwrap(),
+            )
+        };
+        let space = || {
+            (
+                store.inspect_space_bundle_for_test(next.space_id, at(10)),
+                store.inspect_space_configuration_for_test(next.space_id, at(10)),
+                store.inspect_space_audit_entries_for_test(next.space_id),
+                store.inspect_space_audit_ledger_for_test(next.space_id),
+                store.inspect_join_effect_journal_for_test(next.space_id),
+            )
+        };
+        let before = (ledger(), space());
+        assert!(before.0.0.is_some());
+        assert!(before.1.0.is_none());
+        bundle_store.set_pending_email_test_seam(
+            f.owner,
+            Some(RestrictionInitiator::Known(Some(f.device))),
+        );
+        assert!(matches!(
+            ep.create_space(&scope(&f), assertion(&f, &next, 3), at(10)),
+            Err(SpaceCreationEndpointError::NotAvailable)
+        ));
+        assert_eq!((ledger(), space()), before);
+        bundle_store.set_pending_email_test_seam(f.owner, None);
+        let created = ep
+            .create_space(&scope(&f), assertion(&f, &next, 3), at(10))
+            .unwrap();
+        assert!(!created.is_already_created());
+        assert!(space().0.is_some());
+        assert_eq!(
+            store.inspect_account_ledger_for_test(f.owner).unwrap().2,
+            before.0.0.unwrap().2 + 1
+        );
+        assert_eq!(
+            store.grant_ledger_for_test().export_snapshot().unwrap(),
+            before.0.2
+        );
+    }
+
+    #[test]
     fn d4d_create_space_real_locked_bundle_denied() {
         let (store, bundle_store) = stores();
         let f = fx();

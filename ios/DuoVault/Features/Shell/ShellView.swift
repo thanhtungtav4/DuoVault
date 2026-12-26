@@ -18,11 +18,13 @@ struct ShellView: View {
     var body: some View {
         let cover = shield.cover(scenePhase: scenePhase, isUnlocked: !model.state.isLocked)
         ZStack {
-            shell
-                .accessibilityHidden(cover != nil)
             if let cover {
-                // Không hiệu ứng: ảnh app switcher không được bắt lúc lớp che còn mờ.
+                // Không compose nội dung két phía sau lớp che: không hit-test,
+                // accessibility hay ảnh nền còn tồn tại. Không transition mờ.
                 PrivacyCoverView(cover: cover, onAcknowledgeScreenshot: shield.acknowledgeScreenshot)
+                    .transition(.identity)
+            } else {
+                shell
                     .transition(.identity)
             }
         }

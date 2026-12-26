@@ -48,12 +48,16 @@ fn presenter(stores: &Pair) -> AuthenticatedScope {
 
 impl Case {
     fn new() -> Self {
+        Self::with_audit_capacity(100)
+    }
+
+    fn with_audit_capacity(max_tracked_entries: u64) -> Self {
         let stores = pair(8);
         let owner = presenter(&stores);
         let space = SpaceId::new();
         stores
             .dev
-            .insert_space_slot(
+            .insert_space_slot_with_audit_policy_for_test(
                 &owner,
                 VerifiedSpaceOwnershipAssertion::from_server_verification(
                     space,
@@ -61,6 +65,9 @@ impl Case {
                 ),
                 fake_space_config_for_test(),
                 DeleteMode::Recovery24h,
+                duovault_domain::space_audit_log::SpaceAuditLogPolicy {
+                    max_tracked_entries,
+                },
                 at(0),
             )
             .unwrap();
@@ -520,6 +527,118 @@ fn join_grant_mismatch_and_expiry_burn_without_member_mutation() {
 }
 
 #[test]
+fn join_grant_burn_precedes_unavailable_candidate_and_valid_grant_is_kept() {
+    use crate::atomic_grant::GrantConsumptionOutcome;
+    for kind in ["mismatch", "expired", "valid"] {
+        let c = Case::new();
+        let (mut j, _) = c.active();
+        // The requested candidate has no stored bundle or ledger yet.
+        j.member = AccountId::new();
+        let store = &c.stores.dev;
+        let state = || {
+            (
+                store
+                    .inspect_space_bundle_for_test(c.space, at(300))
+                    .unwrap(),
+                store.inspect_account_ledger_for_test(j.member),
+                store.inspect_space_audit_entries_for_test(c.space).unwrap(),
+                store.inspect_join_effect_journal_for_test(c.space).unwrap(),
+            )
+        };
+        let before = state();
+        let ledger = store.grant_ledger_for_test();
+        let grant_before = ledger.export_snapshot().unwrap();
+        let grant = c
+            .grant(
+                j.op.as_uuid(),
+                j.action(&c),
+                binding(if kind == "mismatch" { 8 } else { 9 }, 1, 1),
+                AccountRestriction::None,
+            )
+            .unwrap();
+        let now = if kind == "expired" { 590 } else { 300 };
+        assert_eq!(
+            j.confirm_at(&c, 1, now + 290, Some(&grant), now),
+            Err("invite.invalid")
+        );
+        assert_eq!(state(), before);
+        let after = ledger.export_snapshot().unwrap();
+        if kind == "valid" {
+            assert_eq!(
+                after, grant_before,
+                "valid grant preserved when candidate resolution fails"
+            );
+            // The same intent and grant can succeed after candidate is available
+            // and the active invite is consumed. No remint of the grant.
+            let (device, session) = (DeviceId::new(), new_session());
+            genesis_bundle(&c.stores, j.member, device);
+            genesis_dev(&c.stores, j.member, device);
+            c.stores
+                .bundle
+                .register_session(j.member, device, session, at(0), at(3600))
+                .unwrap();
+            let candidate = scope(j.member, device, session);
+            let consumed = c
+                .invites()
+                .consume_invite(
+                    &candidate,
+                    ServerResolvedInviteConsumeAssertion::from_server_resolved_invite_consume(
+                        c.space,
+                        j.invite,
+                        j.member,
+                        j.attempt,
+                        JoinEligibility::Eligible,
+                        SpaceJoinContext {
+                            status: SpaceStatus::DraftOrInvited,
+                            participant_count: 1,
+                        },
+                    ),
+                    at(310),
+                )
+                .unwrap();
+            assert_eq!(consumed.generation(), 1);
+            assert_eq!(
+                j.confirm_at(&c, 1, 590, Some(&grant), 320),
+                Ok((CompleteJoinOutcome::Joined, 2))
+            );
+            assert_eq!(ledger.len().unwrap(), 1);
+        } else {
+            assert_eq!(
+                after.0.len(),
+                grant_before.0.len() + 1,
+                "invalid grant must burn despite missing candidate"
+            );
+            assert_eq!(
+                after.0[0].outcome,
+                if kind == "expired" {
+                    GrantConsumptionOutcome::BurnedOutsideWindow
+                } else {
+                    GrantConsumptionOutcome::BurnedMismatch
+                }
+            );
+            let retry = c
+                .grant(
+                    j.op.as_uuid(),
+                    j.action(&c),
+                    binding(9, 1, 1),
+                    AccountRestriction::None,
+                )
+                .unwrap();
+            assert_eq!(
+                j.confirm_at(&c, 1, now + 290, Some(&retry), now),
+                Err("invite.invalid")
+            );
+            assert_eq!(
+                ledger.export_snapshot().unwrap(),
+                after,
+                "replay cannot overwrite burn"
+            );
+            assert_eq!(state(), before);
+        }
+    }
+}
+
+#[test]
 fn join_active_invite_retains_grant_until_real_consume() {
     let c = Case::new();
     let (j, candidate) = c.active();
@@ -554,4 +673,201 @@ fn join_active_invite_retains_grant_until_real_consume() {
         Ok((CompleteJoinOutcome::Joined, 2))
     );
     assert_eq!(grants.len().unwrap(), 1);
+}
+
+// One snapshot of every observable rollback destination, including exact
+// ledger entry axes (not only its count) and the complete consumed-grant log.
+// Tests below are single-threaded; observation itself does not mutate.
+macro_rules! join4_state {
+    ($c:expr, $j:expr) => {{
+        let store = &$c.stores.dev;
+        (
+            store
+                .inspect_space_bundle_for_test($c.space, at(300))
+                .unwrap(),
+            store
+                .inspect_space_configuration_for_test($c.space, at(300))
+                .unwrap(),
+            store.inspect_account_ledger_for_test($j.member).unwrap(),
+            store
+                .inspect_account_ledger_entries_for_test($j.member)
+                .unwrap(),
+            store.inspect_space_audit_ledger_for_test($c.space).unwrap(),
+            store
+                .inspect_space_audit_entries_for_test($c.space)
+                .unwrap(),
+            store
+                .inspect_join_effect_journal_for_test($c.space)
+                .unwrap(),
+            store.grant_ledger_for_test().export_snapshot().unwrap(),
+        )
+    }};
+}
+
+#[test]
+fn join4_candidate_actual_locked_denies_without_partial_or_grant_burn() {
+    use duovault_domain::account_lock::{
+        AccountLockAuthority, AccountLockPasskeyState, AccountLockReason, AccountLockSnapshot,
+    };
+    use duovault_domain::ids::{AccountLockId, AccountLockOperationId};
+    let c = Case::new();
+    let (j, candidate) = c.active();
+    c.consume(&j, &candidate);
+    let grant = c
+        .grant(
+            j.op.as_uuid(),
+            j.action(&c),
+            binding(9, 1, 1),
+            AccountRestriction::None,
+        )
+        .unwrap();
+    let operation = AccountLockOperationId::new();
+    let action = SensitiveAction::LockAccount;
+    let lock_grant = authorize_sensitive_action(
+        SensitiveActionContext {
+            account_id: candidate.account_id(),
+            account_state: AccountState::Active,
+            device_id: Some(candidate.device_id()),
+            device_trust: DeviceTrustState::TrustedPrimary,
+            session_authentication: SessionAuthentication::TrustedDevice,
+            restriction: AccountRestriction::None,
+        },
+        action,
+        Some(
+            VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                candidate.account_id(),
+                Some(candidate.device_id()),
+                SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                action,
+                ReauthenticationMethod::VaultPassword,
+                at(250),
+                at(550),
+                binding(7, 1, 1),
+                candidate.session_id().session_binding(),
+            ),
+        ),
+        SensitiveActionPolicy {
+            max_reauthentication_window_secs: 300,
+        },
+        at(250),
+    )
+    .unwrap();
+    c.stores
+        .bundle
+        .mutate_account_lock_for_test(candidate.account_id(), |lock, email| {
+            lock.lock_account(
+                operation,
+                AccountLockId::new(),
+                AccountLockReason::Precautionary,
+                AccountLockAuthority::TrustedDevice(lock_grant),
+                &AccountLockSnapshot {
+                    account_id: candidate.account_id(),
+                    account_state: AccountState::Active,
+                    device_id: Some(candidate.device_id()),
+                    device_trust: DeviceTrustState::TrustedPrimary,
+                    restriction: AccountRestriction::None,
+                    current_email_identity: email.current_email_identity(),
+                    current_recovery_key_version: 1,
+                    defensive_passkey_state: AccountLockPasskeyState::Active,
+                },
+                at(250),
+            )
+            .unwrap();
+            assert!(matches!(
+                lock.restriction(None),
+                AccountRestriction::Locked { .. }
+            ));
+        });
+    let before = join4_state!(c, j);
+    assert_eq!(j.confirm(&c, 1, 590, Some(&grant)), Err("invite.invalid"));
+    assert_eq!(join4_state!(c, j), before);
+    c.stores
+        .bundle
+        .inspect_account_lock_for_test(candidate.account_id(), |lock| {
+            assert!(matches!(
+                lock.restriction(None),
+                AccountRestriction::Locked { .. }
+            ));
+        });
+}
+
+#[test]
+fn join4_full_audit_failure_preserves_exact_state_and_reuses_grant() {
+    let c = Case::with_audit_capacity(1);
+    let j = c.pending();
+    let grant = c
+        .grant(
+            j.op.as_uuid(),
+            j.action(&c),
+            binding(9, 1, 1),
+            AccountRestriction::None,
+        )
+        .unwrap();
+    let before = join4_state!(c, j);
+    assert_eq!(before.5.len(), 1);
+    assert_eq!(j.confirm(&c, 1, 590, Some(&grant)), Err("invite.invalid"));
+    assert_eq!(join4_state!(c, j), before);
+    // Existing fixture restores a healthy audit genesis; exact same grant
+    // and intent subsequently succeeds, proving denial was not poison/burn.
+    c.stores
+        .dev
+        .replace_space_audit_log_for_test(c.space, at(0), None);
+    assert_eq!(
+        j.confirm(&c, 1, 590, Some(&grant)),
+        Ok((CompleteJoinOutcome::Joined, 2))
+    );
+    assert_eq!(c.stores.dev.grant_ledger_for_test().len().unwrap(), 1);
+}
+
+#[test]
+fn join4_ledger_fence_exhaustion_preserves_exact_state_and_reuses_grant() {
+    let c = Case::new();
+    let j = c.pending();
+    let grant = c
+        .grant(
+            j.op.as_uuid(),
+            j.action(&c),
+            binding(9, 1, 1),
+            AccountRestriction::None,
+        )
+        .unwrap();
+    let fence = c
+        .stores
+        .dev
+        .inspect_account_ledger_for_test(j.member)
+        .unwrap()
+        .0;
+    c.stores.dev.set_ledger_fence_for_test(j.member, u64::MAX);
+    let before = join4_state!(c, j);
+    assert_eq!(before.2.0, u64::MAX);
+    assert_eq!(j.confirm(&c, 1, 590, Some(&grant)), Err("invite.invalid"));
+    assert_eq!(join4_state!(c, j), before);
+    c.stores.dev.set_ledger_fence_for_test(j.member, fence);
+    assert_eq!(
+        j.confirm(&c, 1, 590, Some(&grant)),
+        Ok((CompleteJoinOutcome::Joined, 2))
+    );
+    assert_eq!(c.stores.dev.grant_ledger_for_test().len().unwrap(), 1);
+}
+
+// Test harness only. The transition closure runs in the owning store's
+// private test module, so no mutable authority accessor is introduced.
+pub(crate) fn assert_join4_closed_candidate_denied(
+    close: impl FnOnce(&DeviceRegistryBundleStore, &AuthenticatedScope),
+) {
+    let c = Case::new();
+    let (j, candidate) = c.active();
+    c.consume(&j, &candidate);
+    let grant = c
+        .grant(
+            j.op.as_uuid(),
+            j.action(&c),
+            binding(9, 1, 1),
+            AccountRestriction::None,
+        )
+        .unwrap();
+    close(&c.stores.bundle, &candidate);
+    let before = join4_state!(c, j);
+    assert_eq!(j.confirm(&c, 1, 590, Some(&grant)), Err("invite.invalid"));
+    assert_eq!(join4_state!(c, j), before);
 }

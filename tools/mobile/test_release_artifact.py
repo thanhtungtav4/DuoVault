@@ -1,0 +1,44 @@
+"""Small fake artifact controls for the release inspection."""
+import tempfile
+import unittest
+from pathlib import Path
+from zipfile import ZipFile
+
+from check_release_artifact import check_android, check_ios
+
+
+class ReleaseArtifactTest(unittest.TestCase):
+    def test_android_accepts_locked_and_rejects_demo_or_wrong_artifact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fake.apk"
+            for marker, accepted in (("release_locked_title", True), ("unlockDemo", False), ("unrelated", False)):
+                with ZipFile(path, "w") as apk:
+                    apk.writestr("classes.dex", b"fake-dex")
+                    apk.writestr("resources.arsc", marker.encode("utf-16-le"))
+                with self.subTest(marker=marker):
+                    if accepted:
+                        check_android(path)
+                    else:
+                        with self.assertRaises(SystemExit):
+                            check_android(path)
+
+    def test_ios_rejects_debug_localizations_and_demo_symbols(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "DuoVault.app"
+            (path / "en.lproj").mkdir(parents=True)
+            (path / "Info.plist").write_bytes(b"fake-plist")
+            (path / "DuoVault").write_bytes(b"fake-binary")
+            (path / "en.lproj" / "Release.strings").write_bytes(b"release.locked.title")
+            check_ios(path)
+            demo = path / "en.lproj" / "Localizable.strings"
+            demo.write_bytes(b"fake-debug-catalog")
+            with self.assertRaises(SystemExit):
+                check_ios(path)
+            demo.unlink()
+            (path / "DuoVault").write_bytes(b"unlockDemo")
+            with self.assertRaises(SystemExit):
+                check_ios(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

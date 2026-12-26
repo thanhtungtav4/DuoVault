@@ -19,10 +19,10 @@ bash tools/mobile/verify.sh ios "$SIMULATOR_UDID" "$(mktemp -d)"
 
 Đặt `SIMULATOR_UDID` thành UUID lấy từ lệnh liệt kê. Kết quả XCTest nằm trong
 `test.xcresult` ở thư mục kết quả. `build-for-testing` chỉ biên dịch, không thay
-cho `xcodebuild test`. Cả hai dùng app demo, không cần ký hay backend.
+cho `xcodebuild test`. XCTest dùng app debug, không cần ký hay backend. Runner còn build Release simulator và kiểm artifact release, không chứa demo UI/data/localizations.
 
-- `DuoVault/App/` điểm vào app; `Features/Shell|Vault|Spaces|Settings|Shared/` khung demo DuetVault (cổng khóa, tab Két/Space/Cài đặt, màn dung lượng; dữ liệu giả `DemoData`, chưa mã hóa, không máy chủ, điều hướng bằng trạng thái của `ShellViewModel`); `DesignSystem/` token màu từ mockup v2 và `Components/` dùng chung; `Resources/Localizable.xcstrings` chuỗi tiếng Việt và tiếng Anh. Tên hiển thị DuetVault, bundle/target giữ nguyên.
-- `Features/Privacy/` che nội dung khi scene không active, khi màn hình đang bị ghi/phản chiếu, và sau tín hiệu chụp màn hình. iOS không cho app chặn chụp màn hình; tín hiệu đến sau khi ảnh đã lưu. Lớp che nằm trong `ShellView`, nên sheet/alert hiển thị phía trên phải tự che.
+- `DuoVault/App/` điểm vào app; `Features/Shell|Vault|Spaces|Settings|Shared/` khung demo chỉ Debug DuetVault (cổng khóa, tab Két/Space/Cài đặt, màn dung lượng; dữ liệu giả `DemoData`, chưa mã hóa, không máy chủ, điều hướng bằng trạng thái của `ShellViewModel`); `DesignSystem/` token màu từ mockup v2 và `Components/` dùng chung; `Resources/Localizable.xcstrings` chuỗi tiếng Việt và tiếng Anh. Tên hiển thị DuetVault, bundle/target giữ nguyên. Release loại các tệp demo và bảng Localizable, chỉ hiện màn khóa bất hoạt, không có nút mở két.
+- `Features/Privacy/` che nội dung khi scene không active, khi màn hình đang bị ghi/phản chiếu, và sau tín hiệu chụp màn hình. iOS không cho app chặn chụp màn hình; tín hiệu đến sau khi ảnh đã lưu. Khi che, `ShellView` không dựng cây nội dung két phía dưới; kiểm tín hiệu capture trực tiếp trước khi hiện và khóa/reset khi scene vào background. Các sheet/alert mới hiển thị phía trên cần cùng quy tắc che.
 - Chưa gắn lõi Rust: đóng gói XCFramework và gọi qua UniFFI là phần của spike S8.
 - Bundle ID `com.duovault.app` là tạm, đổi theo tên miền thật trước khi tạo App ID trên Apple Developer.
 
