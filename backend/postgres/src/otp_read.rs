@@ -216,32 +216,49 @@ impl StoreTransaction {
         &mut self,
         request_tag: &[u8; 32],
     ) -> Result<Option<StoredOtpLoginRequest>, StoreError> {
-        self.run(async |conn| {
-            let row = sqlx::query("SELECT account_id, challenge_id, email_identity_id, code_tag, tag_key_version,
+        self.run(async |conn| read_request(conn, request_tag).await)
+            .await
+    }
+}
+
+pub(crate) async fn read_request(
+    conn: &mut sqlx::PgConnection,
+    request_tag: &[u8; 32],
+) -> Result<Option<StoredOtpLoginRequest>, StoreError> {
+    let row = sqlx::query("SELECT account_id, challenge_id, email_identity_id, code_tag, tag_key_version,
                  extract(epoch FROM created_at)::bigint AS created, extract(epoch FROM expires_at)::bigint AS expires
                  FROM app.otp_login_requests WHERE request_tag=$1")
                 .bind(request_tag.as_slice()).fetch_optional(conn).await?;
-            let Some(row) = row else { return Ok(None); };
-            let binding = match (row.try_get("account_id")?, row.try_get("challenge_id")?, row.try_get("email_identity_id")?) {
-                (None, None, None) => None,
-                (Some(account), Some(challenge), Some(identity)) => Some(OtpLoginBinding {
-                    account_id: required_id(account, AccountId::from_uuid)?,
-                    challenge_id: required_id(challenge, OtpChallengeId::from_uuid)?,
-                    email_identity_id: required_id(identity, EmailIdentityId::from_uuid)?,
-                }),
-                _ => return Err(INVALID),
-            };
-            let created: i64 = row.try_get("created")?;
-            let expires: i64 = row.try_get("expires")?;
-            let tag_key_version: i32 = row.try_get("tag_key_version")?;
-            if tag_key_version < 1 || expires.checked_sub(created) != Some(600) { return Err(INVALID); }
-            Ok(Some(StoredOtpLoginRequest {
-                binding,
-                code_tag: row.try_get::<Vec<u8>, _>("code_tag")?.try_into().map_err(|_| INVALID)?,
-                tag_key_version,
-                created_at: UnixSeconds::new(created),
-                expires_at: UnixSeconds::new(expires),
-            }))
-        }).await
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let binding = match (
+        row.try_get("account_id")?,
+        row.try_get("challenge_id")?,
+        row.try_get("email_identity_id")?,
+    ) {
+        (None, None, None) => None,
+        (Some(account), Some(challenge), Some(identity)) => Some(OtpLoginBinding {
+            account_id: required_id(account, AccountId::from_uuid)?,
+            challenge_id: required_id(challenge, OtpChallengeId::from_uuid)?,
+            email_identity_id: required_id(identity, EmailIdentityId::from_uuid)?,
+        }),
+        _ => return Err(INVALID),
+    };
+    let created: i64 = row.try_get("created")?;
+    let expires: i64 = row.try_get("expires")?;
+    let tag_key_version: i32 = row.try_get("tag_key_version")?;
+    if tag_key_version < 1 || expires.checked_sub(created) != Some(600) {
+        return Err(INVALID);
     }
+    Ok(Some(StoredOtpLoginRequest {
+        binding,
+        code_tag: row
+            .try_get::<Vec<u8>, _>("code_tag")?
+            .try_into()
+            .map_err(|_| INVALID)?,
+        tag_key_version,
+        created_at: UnixSeconds::new(created),
+        expires_at: UnixSeconds::new(expires),
+    }))
 }
