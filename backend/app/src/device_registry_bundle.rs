@@ -1689,8 +1689,8 @@ pub(crate) struct ResolvedJoinAuthority<'a> {
     owner: AccountId,
     candidate: AccountId,
     owner_restriction: AccountRestriction,
-    candidate_state: AccountState,
-    candidate_restriction: AccountRestriction,
+    // None denotes an unavailable or invalid candidate, never Active.
+    candidate_facts: Option<(AccountState, AccountRestriction)>,
     _guard_lifetime: std::marker::PhantomData<&'a ()>,
 }
 
@@ -1704,11 +1704,8 @@ impl ResolvedJoinAuthority<'_> {
     pub(crate) const fn owner_restriction(&self) -> AccountRestriction {
         self.owner_restriction
     }
-    pub(crate) const fn candidate_state(&self) -> AccountState {
-        self.candidate_state
-    }
-    pub(crate) const fn candidate_restriction(&self) -> AccountRestriction {
-        self.candidate_restriction
+    pub(crate) const fn candidate_facts(&self) -> Option<(AccountState, AccountRestriction)> {
+        self.candidate_facts
     }
 }
 
@@ -1723,24 +1720,26 @@ impl PresenterDeviceProbe<'_> {
 
     /// Resolve the candidate with the same already-held mutex; never lock
     /// bundles a second time. The capability cannot outlive this guard.
+    /// Preserve the sealed owner/candidate binding even if candidate facts
+    /// are unavailable, so the store can classify a presented grant before
+    /// rejecting an invalid candidate. None never grants candidate authority.
     pub(crate) fn resolve_join_candidate(
         &self,
         candidate: AccountId,
         now: UnixSeconds,
-    ) -> Result<ResolvedJoinAuthority<'_>, DeviceRegistryBundleError> {
-        let stored = self
-            ._bundles
-            .get(&candidate)
-            .ok_or(DeviceRegistryBundleError::NotFound)?;
-        let (_, authority) = resolve_authority(stored, candidate, now)?;
-        Ok(ResolvedJoinAuthority {
+    ) -> ResolvedJoinAuthority<'_> {
+        let candidate_facts = self._bundles.get(&candidate).and_then(|stored| {
+            resolve_authority(stored, candidate, now)
+                .ok()
+                .map(|(_, authority)| (authority.account_state, authority.restriction))
+        });
+        ResolvedJoinAuthority {
             owner: self.authority.account_id,
             candidate,
             owner_restriction: self.authority.restriction,
-            candidate_state: authority.account_state,
-            candidate_restriction: authority.restriction,
+            candidate_facts,
             _guard_lifetime: std::marker::PhantomData,
-        })
+        }
     }
 }
 
