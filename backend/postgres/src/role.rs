@@ -22,6 +22,8 @@ pub enum RoleRefusal {
     RoleMember,
     #[error("the database role is not the application role")]
     UnexpectedRole,
+    #[error("the application role has unexpected database or schema privileges")]
+    UnexpectedGrant,
 }
 
 /// Đọc chỉ từ `pg_catalog`, nơi mọi role đều đọc được. Sở hữu được xét trên
@@ -44,7 +46,14 @@ SELECT pg_catalog.set_config('search_path', '', false),
     OR EXISTS (SELECT 1 FROM pg_catalog.pg_class AS c
         WHERE c.relowner = r.oid)
     OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p
-        WHERE p.proowner = r.oid)
+        WHERE p.proowner = r.oid),
+    pg_catalog.has_database_privilege(r.oid, pg_catalog.current_database(), 'CREATE')
+    OR pg_catalog.has_database_privilege(r.oid, pg_catalog.current_database(), 'TEMP')
+    OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace AS n
+        WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+            AND (pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')
+                 OR (n.nspname <> 'app'
+                     AND pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE'))))
 FROM pg_catalog.pg_roles AS r
 WHERE r.rolname = current_user";
 
@@ -57,6 +66,7 @@ struct RoleFacts {
     administrative: bool,
     member: bool,
     owner: bool,
+    unexpected_grant: bool,
 }
 
 impl RoleFacts {
@@ -75,6 +85,8 @@ impl RoleFacts {
             Some(RoleRefusal::RoleMember)
         } else if self.name != APP_ROLE || !self.session_is_current {
             Some(RoleRefusal::UnexpectedRole)
+        } else if self.unexpected_grant {
+            Some(RoleRefusal::UnexpectedGrant)
         } else {
             None
         }
@@ -83,16 +95,18 @@ impl RoleFacts {
 
 /// Kiểm role của một kết nối vừa mở và ghim `search_path` của nó.
 pub(crate) async fn refusal(conn: &mut PgConnection) -> Result<Option<RoleRefusal>, sqlx::Error> {
-    let (_, name, session_is_current, superuser, bypass_rls, administrative, member, owner): (
-        String,
-        String,
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-    ) = sqlx::query_as(ROLE_FACTS_SQL).fetch_one(conn).await?;
+    let (
+        _,
+        name,
+        session_is_current,
+        superuser,
+        bypass_rls,
+        administrative,
+        member,
+        owner,
+        unexpected_grant,
+    ): (String, String, bool, bool, bool, bool, bool, bool, bool) =
+        sqlx::query_as(ROLE_FACTS_SQL).fetch_one(conn).await?;
     Ok(RoleFacts {
         name,
         session_is_current,
@@ -101,6 +115,7 @@ pub(crate) async fn refusal(conn: &mut PgConnection) -> Result<Option<RoleRefusa
         administrative,
         member,
         owner,
+        unexpected_grant,
     }
     .refusal())
 }
@@ -118,6 +133,7 @@ mod tests {
             administrative: false,
             member: false,
             owner: false,
+            unexpected_grant: false,
         }
     }
 
@@ -125,12 +141,13 @@ mod tests {
     fn only_the_plain_application_role_passes() {
         assert_eq!(app().refusal(), None);
         type Change = fn(&mut RoleFacts);
-        let cases: [(Change, RoleRefusal); 7] = [
+        let cases: [(Change, RoleRefusal); 8] = [
             (|f| f.superuser = true, RoleRefusal::Superuser),
             (|f| f.bypass_rls = true, RoleRefusal::BypassRls),
             (|f| f.owner = true, RoleRefusal::Owner),
             (|f| f.administrative = true, RoleRefusal::Administrative),
             (|f| f.member = true, RoleRefusal::RoleMember),
+            (|f| f.unexpected_grant = true, RoleRefusal::UnexpectedGrant),
             (
                 |f| f.name = "duetvault_worker".to_owned(),
                 RoleRefusal::UnexpectedRole,
@@ -157,6 +174,7 @@ mod tests {
             administrative: true,
             member: true,
             owner: true,
+            unexpected_grant: true,
         };
         assert_eq!(facts.refusal(), Some(RoleRefusal::Superuser));
     }

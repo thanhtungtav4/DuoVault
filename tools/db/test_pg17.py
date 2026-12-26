@@ -2,6 +2,8 @@
 """Fresh, network-isolated PG17 integration fixture. No input DSN or external database."""
 import base64
 import contextlib
+import os
+import secrets
 from pathlib import Path
 import queue
 import re
@@ -256,12 +258,20 @@ def docker(*args, **kwargs):
 
 
 @contextlib.contextmanager
-def fixture():
-    # No host port, disk volume, DSN or credential. Only the new container's
-    # local socket is used; loopback readiness excludes the temporary init server.
-    cid = docker("run", "--detach", "--rm", "--network", "none",
+def fixture(loopback_password=None):
+    # Default fixture stays network-isolated. Only explicit native Rust
+    # readiness tests may bind a random host-loopback port with SCRAM;
+    # no host 5432, no volumes, no external DSN.
+    network = ["--network", "none"]
+    auth = ["-e", "POSTGRES_HOST_AUTH_METHOD=trust"]
+    if loopback_password is not None:
+        network = ["--network", "bridge", "--publish", "127.0.0.1::5432"]
+        auth = ["-e", f"POSTGRES_PASSWORD={loopback_password}",
+                "-e", "POSTGRES_HOST_AUTH_METHOD=scram-sha-256",
+                "-e", "POSTGRES_INITDB_ARGS=--auth-local=trust --auth-host=scram-sha-256"]
+    cid = docker("run", "--detach", "--rm", *network,
                  "--tmpfs", "/var/lib/postgresql/data:rw,size=384m",
-                 "-e", f"POSTGRES_DB={DATABASE}", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
+                 "-e", f"POSTGRES_DB={DATABASE}", *auth,
                  IMAGE, capture_output=True, text=True).stdout.strip()
     try:
         for _ in range(60):
@@ -5012,5 +5022,44 @@ def main():
     print("executor checks: all passed", flush=True)
 
 
+def ready_drift_only(all_tests=False):
+    # Fake per-run credentials are never echoed. Native integration test
+    # uses the exact same PgStore + HTTP router as the normal test harness.
+    admin_password = secrets.token_hex(16)
+    app_password = secrets.token_hex(16)
+    with fixture(loopback_password=admin_password) as cid:
+        cmd = psql(cid, "postgres")
+        version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
+        require(170000 <= int(version) < 180000, "PG major must be 17")
+        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
+        run(cid, range(1, LAST_MIGRATION + 1), final=False)
+        subprocess.run([*psql(cid, "postgres"), "-f", "-"], text=True, check=True,
+                       input=f"CREATE DATABASE {DATABASE}_drift TEMPLATE {DATABASE};\n"
+                             f"REVOKE ALL ON DATABASE {DATABASE}_drift FROM PUBLIC;\n"
+                             f"GRANT CONNECT ON DATABASE {DATABASE}_drift TO duetvault_app, duetvault_worker, duetvault_migrator;\n"
+                             f"GRANT CREATE ON DATABASE {DATABASE}_drift TO duetvault_owner;\n"
+                             f"ALTER ROLE duetvault_app PASSWORD '{app_password}';\n",
+                       stdout=subprocess.DEVNULL)
+        address = docker("port", cid, "5432/tcp", capture_output=True, text=True).stdout.strip()
+        require(re.fullmatch(r"127\.0\.0\.1:[0-9]+", address) is not None, "unsafe test listener")
+        port = int(address.rsplit(":", 1)[1])
+        require(port != 5432 and 0 < port < 65536, "unsafe test port")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+        env.update({
+            "RUST_TEST_THREADS": "1",
+            "DUETVAULT_TEST_PG17_ADMIN_URL": f"postgres://postgres:{admin_password}@{address}/{DATABASE}?sslmode=disable",
+            "DUETVAULT_TEST_PG17_APP_URL": f"postgres://duetvault_app:{app_password}@{address}/{DATABASE}?sslmode=disable",
+        })
+        args = ["cargo", "test", "-p", "duovault-postgres",
+                "--test", "pg17", "--locked", "--offline"]
+        if not all_tests:
+            args.append("readiness_detects_every_kind_of_schema_drift")
+        return subprocess.run(args, cwd=DB.parents[1], env=env).returncode
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--ready-drift-only"]:
+        sys.exit(ready_drift_only())
+    if sys.argv[1:] == ["--postgres-tests"]:
+        sys.exit(ready_drift_only(all_tests=True))
     main()
