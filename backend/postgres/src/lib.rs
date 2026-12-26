@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 mod account_ledger;
+mod auth_rate_limits;
 mod auth_session;
 mod config;
 mod error;

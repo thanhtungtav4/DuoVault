@@ -527,5 +527,8 @@ async fn wait_for_blocked_backend() {
     panic!("second transaction never waited for the first");
 }
 
+#[path = "pg17/rate_limit.rs"]
+mod rate_limit;
+
 #[path = "pg17/session_store.rs"]
 mod session_store;

@@ -206,6 +206,7 @@ pub mod account_creation_rate_limiter;
 pub mod atomic_grant;
 pub mod auth_scope;
 pub mod caller_guard;
+pub mod config;
 pub mod device_registry_bundle;
 pub mod device_registry_endpoint;
 pub mod in_memory_dev_store;
@@ -243,7 +244,8 @@ pub use atomic_grant::{
     ExpectedGrantUse, GrantConsumptionOutcome, GrantConsumptionReceipt, ServerExpectedGrantBinding,
 };
 pub use auth_scope::{
-    AuthScopeError, AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion,
+    AuthScopeError, AuthSessionId, AuthSessionLevel, AuthenticatedScope,
+    VerifiedSpaceOwnershipAssertion,
 };
 pub use device_registry_bundle::{
     DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleError, DeviceRegistryBundleStore,

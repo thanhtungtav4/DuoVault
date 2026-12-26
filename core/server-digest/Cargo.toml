@@ -1,0 +1,21 @@
+[package]
+name = "duovault-server-digest"
+description = "Băm có khóa và ngẫu nhiên chỉ cho server; không có trong bản di động (ADR-0014)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

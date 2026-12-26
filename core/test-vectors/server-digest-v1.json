@@ -1,0 +1,90 @@
+{
+  "message": "\"duetvault/server-digest/v1\" 00 purpose 00 (u64be length, bytes) per field",
+  "cases": [
+    {
+      "purpose": "email-lookup",
+      "mac_input_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "fields": [
+        "616e2e6e677579656e2b78406578616d706c652e74657374"
+      ],
+      "mac": "253c82fbed19238f82f4e061dbfc5ad75f5e2878e4bc04aa96bb79193f40ec6b"
+    },
+    {
+      "purpose": "otp-code",
+      "mac_input_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "fields": [
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "303132333435"
+      ],
+      "mac": "10466219d7bce0d927372e43343b450fa880578fd442720d0cc49de39529ca0f"
+    },
+    {
+      "purpose": "session-token",
+      "mac_input_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "fields": [
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      ],
+      "mac": "7df5abce0c3aeec2772e070d786d92eef796551a37bdd3f5616aee180fccbdd6"
+    },
+    {
+      "purpose": "login-request",
+      "mac_input_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "fields": [
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      ],
+      "mac": "8149c3b16919ff4cb935388d721a3f60c4e763ecbcc2a5748be3d9ae22310c3d"
+    },
+    {
+      "purpose": "rate-limit-key",
+      "mac_input_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "fields": [
+        "7665726966792d6970",
+        "c0000201"
+      ],
+      "mac": "773602f92b984344087ad7d6d1d1a05d50d034d5886d82d6bf4dae016196954a"
+    },
+    {
+      "purpose": "email-lookup",
+      "mac_input_key": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "fields": [
+        "616e2e6e677579656e2b78406578616d706c652e74657374"
+      ],
+      "mac": "970c972faaa22f6c908ed284fd9e155f233d44aa008b3bab93bedc719c4f9d1f"
+    },
+    {
+      "purpose": "rate-limit-key",
+      "mac_input_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "fields": [
+        "6162",
+        "63"
+      ],
+      "mac": "f11ac6fe2ac691cf35e3eace78fc04bee656536ab0e3a2f07c436d90871ca1b5"
+    },
+    {
+      "purpose": "rate-limit-key",
+      "mac_input_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "fields": [
+        "61",
+        "6263"
+      ],
+      "mac": "4d4726fc771486b86e341710f6ccae6385bda65ce2fe16423d091965e1860061"
+    },
+    {
+      "purpose": "rate-limit-key",
+      "mac_input_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "fields": [
+        "616263"
+      ],
+      "mac": "8a3507dbd87243e28f0741b2b35d720a478fc9d840a48c208a77ea24833bf875"
+    },
+    {
+      "purpose": "rate-limit-key",
+      "mac_input_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "fields": [
+        "616263",
+        ""
+      ],
+      "mac": "09727ecbb10d77566c9477c9c4734a7875aea570cd7c96ccb4d7e786fc1e9705"
+    }
+  ]
+}
