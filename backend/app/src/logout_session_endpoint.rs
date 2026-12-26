@@ -490,9 +490,13 @@ mod tests {
         let live_pair = Arc::clone(&pair);
         let live_thread = std::thread::spawn(move || {
             barrier.wait();
-            live_pair
-                .bundle
-                .with_live_presenter_session(account, primary, session, at(110), || ())
+            live_pair.bundle.with_live_presenter_session(
+                account,
+                primary,
+                session,
+                at(110),
+                |_, _| (),
+            )
         });
         logout_thread.join().unwrap().unwrap();
         let _ = live_thread.join().unwrap();
