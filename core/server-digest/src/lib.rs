@@ -269,5 +269,62 @@ pub fn random_256() -> Result<Zeroizing<[u8; 32]>, RandomError> {
     Ok(bytes)
 }
 
+/// Độ dài mã dev tạm thời trước G2, không phải chính sách production.
+const DEV_OTP_DIGITS: usize = 6;
+// 32 bytes/block, 250/256 acceptance. Bound OS-source calls; fail closed
+// on exhaustion rather than use a biased fallback or loop indefinitely.
+const MAX_DEV_OTP_RANDOM_BLOCKS: usize = 4;
+
+/// Mã dev gồm sáu chữ số ASCII, kể cả 0 ở đầu. Không Clone/Display;
+/// Debug không in mã, bộ nhớ được zeroize khi drop.
+pub struct DevOtpCode(Zeroizing<[u8; DEV_OTP_DIGITS]>);
+
+impl fmt::Debug for DevOtpCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DevOtpCode(<redacted>)")
+    }
+}
+
+impl DevOtpCode {
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; DEV_OTP_DIGITS] {
+        &self.0
+    }
+}
+
+fn dev_decimal_digit(byte: u8) -> Option<u8> {
+    // 250 accepted values, exactly 25 preimages per decimal digit.
+    // Reject 250..=255 instead of mapping all 256 values modulo 10.
+    (byte < 250).then_some(b'0' + byte % 10)
+}
+
+fn sample_dev_otp(
+    mut random_block: impl FnMut() -> Result<Zeroizing<[u8; 32]>, RandomError>,
+) -> Result<DevOtpCode, RandomError> {
+    let mut code = Zeroizing::new([0; DEV_OTP_DIGITS]);
+    let mut filled = 0;
+    for _ in 0..MAX_DEV_OTP_RANDOM_BLOCKS {
+        let block = random_block()?;
+        for &byte in block.iter() {
+            if let Some(digit) = dev_decimal_digit(byte) {
+                code[filled] = digit;
+                filled += 1;
+                if filled == DEV_OTP_DIGITS {
+                    return Ok(DevOtpCode(code));
+                }
+            }
+        }
+    }
+    Err(RandomError)
+}
+
+/// Sinh mã ASCII 6 chữ số từ nguồn ngẫu nhiên hệ điều hành, không lệch
+/// xác suất. **Chỉ dev/dữ liệu giả**; độ dài/chính sách thật do G2 chốt.
+/// # Errors
+/// [`RandomError`] nếu nguồn ngẫu nhiên lỗi hoặc hết giới hạn lấy mẫu.
+pub fn random_dev_otp_code() -> Result<DevOtpCode, RandomError> {
+    sample_dev_otp(random_256)
+}
+
 #[cfg(test)]
 mod tests;
