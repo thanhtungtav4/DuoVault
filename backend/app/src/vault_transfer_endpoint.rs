@@ -1098,7 +1098,7 @@ impl<'a> VaultTransferEndpoint<'a> {
         // đích) + bundle/self-check/ref, chưa swap. Lỗi generic
         // abort: gốc nguyên vẹn, ba id không cháy.
         let staged = Self::stage_transfer(transfer, server_now)?;
-        let mut prepared = self
+        let prepared = self
             .store
             .prepare_effectuate_promote_complete(
                 staged,
@@ -1116,13 +1116,12 @@ impl<'a> VaultTransferEndpoint<'a> {
             .map_err(|_| VaultTransferEndpointError)?;
 
         // (3) Commit infallible duy nhất: trích effects +
-        // completed staged transfer trước swap (expect bất khả
-        // thi nằm trước mọi gán), swap sổ thiết bị, gán
+        // completed staged transfer đã có giá trị cụ thể, swap sổ thiết bị, gán
         // aggregate staged kề ngay sau — không điểm panic tường
-        // minh giữa hai gán — rồi drop prepared (thả guard).
-        let (outcome, staged) = prepared.commit_promoted();
+        // minh giữa hai gán — rồi drop committed handle (thả guard).
+        let (outcome, staged, committed) = prepared.commit_promoted();
         *transfer = staged;
-        drop(prepared);
+        drop(committed);
         Ok(EffectuatePromoteCompleteOutcome {
             effectuate_effects: outcome.effectuate_effects,
             promote_effects: outcome.promote_effects,
