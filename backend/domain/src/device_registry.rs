@@ -135,7 +135,8 @@
 //!   `newer_complete_all_unusable` mint từ
 //!   [`crate::vault_backup::AccountVaultBackup::restore_promotion_freshness`]
 //!   trên aggregate sao lưu trong cùng giao dịch, không chép từ
-//!   request; promote mới đòi không bản `Writing`,
+//!   request; nếu chính sequence có marker, helper trả lỗi và
+//!   caller không được mint; promote mới đòi không bản `Writing`,
 //!   `latest >= sequence > 0` và sequence là bản mới nhất hoặc
 //!   fallback qua mọi bản mới hơn đã marker — bản `Writing`
 //!   complete sau complete-restore nhưng trước promote làm trục
@@ -1592,7 +1593,8 @@ impl VerifiedRecoveryKeyEnrollmentAssertion {
 /// còn bản `Writing`, mọi bản `Complete` mới hơn đã marker) trong
 /// cửa sổ quan sát ≤300 giây (CTO D5). Ba trục freshness mint từ
 /// [`crate::vault_backup::AccountVaultBackup::restore_promotion_freshness`]
-/// trong cùng giao dịch promote, không chép từ request. Loại khóa chỉ mật khẩu két hoặc
+/// trong cùng giao dịch promote, chỉ từ kết quả Ok (marker của chính
+/// sequence khiến helper từ chối), không chép từ request. Loại khóa chỉ mật khẩu két hoặc
 /// khóa khôi phục và phải trùng exact loại khóa đã khôi phục; mật
 /// khẩu két chỉ hợp lệ trên máy đích đã tin cậy (máy phụ khi máy
 /// chính cũ `Revoked`), máy chưa tin cậy fail-closed. Kiểu riêng với
@@ -23828,6 +23830,427 @@ mod tests {
         );
     }
 
+    // D1: use the real backup lifecycle and the exact verified effect
+    // as the server receipt input (no hand-constructed backup record).
+    fn d1_restore(
+        f: &Fx,
+        backup: &mut AccountVaultBackup,
+        registry: &AccountDeviceRegistry,
+        snapshot_id: VaultSnapshotId,
+        backup_policy: VaultBackupPolicy,
+        conclusion: RestoreVerificationConclusion,
+        begin_at: i64,
+    ) -> VaultBackupOutcome {
+        let snapshot = VaultBackupSnapshot::new(
+            f.account,
+            AccountState::Active,
+            Some(f.secondary),
+            registry.trust_state(Some(f.secondary)),
+            registry.trust_state(Some(registry.primary_device_id())),
+            AccountRestriction::None,
+        );
+        let begin = VaultBackupOperationId::new();
+        backup
+            .begin_restore(
+                begin,
+                &snapshot,
+                VerifiedRestoreKeyAssertion::from_server_verification(
+                    f.account,
+                    f.secondary,
+                    snapshot_id,
+                    1,
+                    RestoreKeyKind::RecoveryKey,
+                    begin,
+                    backup.generation(),
+                    at(begin_at),
+                    at(begin_at + CAP),
+                ),
+                1,
+                backup_policy,
+                at(begin_at),
+            )
+            .unwrap();
+        let complete = VaultBackupOperationId::new();
+        backup
+            .complete_restore(
+                complete,
+                &snapshot,
+                RestoreCompletionAssertion::from_server_verification(
+                    f.account,
+                    f.secondary,
+                    snapshot_id,
+                    1,
+                    RestoreKeyKind::RecoveryKey,
+                    begin,
+                    complete,
+                    backup.generation(),
+                    4096,
+                    1,
+                    [7; 32],
+                    conclusion,
+                    at(begin_at + 1),
+                    at(begin_at + 1 + CAP),
+                ),
+                backup_policy,
+                at(begin_at + 1),
+            )
+            .unwrap()
+    }
+
+    fn d1_backup(f: &Fx) -> (AccountVaultBackup, VaultSnapshotId, VaultBackupPolicy) {
+        let policy = VaultBackupPolicy {
+            max_assertion_window_seconds: CAP,
+            min_retained_complete: 2,
+            max_tracked_snapshots: 6,
+            restore_pin_ttl_seconds: crate::cto_policy::BACKUP_PIN_MAX_SECS,
+        };
+        let primary = VaultBackupSnapshot::new(
+            f.account,
+            AccountState::Active,
+            Some(f.primary),
+            DeviceTrustState::TrustedPrimary,
+            DeviceTrustState::TrustedPrimary,
+            AccountRestriction::None,
+        );
+        let system = VaultBackupSnapshot::new(
+            f.account,
+            AccountState::Active,
+            None,
+            DeviceTrustState::Untrusted,
+            DeviceTrustState::Unknown,
+            AccountRestriction::None,
+        );
+        let mut backup =
+            AccountVaultBackup::create(VaultBackupOperationId::new(), &primary, policy, at(0))
+                .unwrap();
+        backup
+            .configure(
+                VaultBackupOperationId::new(),
+                &primary,
+                BackupSettings {
+                    mode: BackupMode::Manual,
+                    network: BackupNetworkPolicy::WifiOnly,
+                    destination: BackupDestinationId::new(),
+                    destination_kind: BackupDestinationKind::GoogleDrive,
+                },
+                policy,
+                at(1),
+            )
+            .unwrap();
+        let id = VaultSnapshotId::new();
+        backup
+            .start(
+                VaultBackupOperationId::new(),
+                &primary,
+                id,
+                BackupNetworkObservation::Wifi,
+                policy,
+                at(2),
+            )
+            .unwrap();
+        let complete = VaultBackupOperationId::new();
+        backup
+            .complete(
+                complete,
+                &system,
+                VerifiedBackupCompletionAssertion::from_server_verification(
+                    f.account,
+                    f.primary,
+                    id,
+                    1,
+                    4096,
+                    1,
+                    complete,
+                    backup.generation(),
+                    at(3),
+                    at(303),
+                ),
+                policy,
+                at(3),
+            )
+            .unwrap();
+        (backup, id, policy)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn d1_promote(
+        f: &Fx,
+        registry: &mut AccountDeviceRegistry,
+        backup: &AccountVaultBackup,
+        verified: &VaultBackupOutcome,
+        completed_at: UnixSeconds,
+        operation: DeviceOperationId,
+        now: UnixSeconds,
+    ) -> Result<DeviceRegistryOutcome, DeviceRegistryError> {
+        let VaultBackupOutcome::Applied { effects } = verified else {
+            panic!("restore did not apply");
+        };
+        let Some(VaultBackupEffect::VaultRestoreVerified {
+            snapshot_id,
+            sequence,
+            device_id,
+            key_kind,
+            begin_operation_id,
+            complete_operation_id,
+            manifest_digest,
+        }) = effects
+            .iter()
+            .find(|effect| matches!(effect, VaultBackupEffect::VaultRestoreVerified { .. }))
+        else {
+            panic!("verified effect missing");
+        };
+        assert_eq!(*key_kind, RestoreKeyKind::RecoveryKey);
+        assert_eq!(*device_id, f.secondary);
+        let freshness = backup
+            .restore_promotion_freshness(*sequence)
+            .map_err(|_| DeviceRegistryError::BackupRestoreReceiptStale)?;
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
+            f.account,
+            operation,
+            PrimaryTransferPath::BackupRestore,
+            f.primary,
+            *device_id,
+            *snapshot_id,
+            Some(*sequence),
+            Some(ReauthenticationMethod::RecoveryKey),
+            Some(*begin_operation_id),
+            Some(*complete_operation_id),
+            Some(*manifest_digest),
+            Some(completed_at),
+            Some(freshness.latest_complete_sequence()),
+            Some(freshness.writing_present()),
+            Some(freshness.newer_complete_all_unusable()),
+            now,
+            UnixSeconds::new(now.get() + CAP),
+            presenter_session_binding(),
+        );
+        let assertion =
+            VerifiedBackupRestorePromotionAssertion::from_server_verification_with_session(
+                f.account,
+                operation,
+                *device_id,
+                *snapshot_id,
+                *sequence,
+                ReauthenticationMethod::RecoveryKey,
+                *begin_operation_id,
+                *complete_operation_id,
+                *manifest_digest,
+                freshness.latest_complete_sequence(),
+                freshness.writing_present(),
+                freshness.newer_complete_all_unusable(),
+                now,
+                UnixSeconds::new(now.get() + CAP),
+                presenter_session_binding(),
+            );
+        registry.promote_primary(
+            operation,
+            *device_id,
+            &snapshot(f, registry),
+            PromotionEvidence::BackupRestore { assertion, receipt },
+            presenter_session_binding(),
+            policy(),
+            now,
+        )
+    }
+
+    #[test]
+    fn d1_verified_then_own_missing_marker_blocks_promotion() {
+        let f = fx();
+        let mut registry = with_secondary(&f);
+        let (mut backup, id, backup_policy) = d1_backup(&f);
+        revoke_ok(&f, &mut registry, f.secondary, f.primary, at(20));
+        let receipt = d1_restore(
+            &f,
+            &mut backup,
+            &registry,
+            id,
+            backup_policy,
+            RestoreVerificationConclusion::Verified,
+            30,
+        );
+        let failed = d1_restore(
+            &f,
+            &mut backup,
+            &registry,
+            id,
+            backup_policy,
+            RestoreVerificationConclusion::MissingData,
+            40,
+        );
+        assert_eq!(
+            failed,
+            VaultBackupOutcome::Applied {
+                effects: vec![VaultBackupEffect::Audit(
+                    VaultBackupAuditKind::RestoreFailed
+                )],
+            }
+        );
+        assert_eq!(backup.restore_unusable_sequences(), [1]);
+        assert!(backup.restore_pin().is_none());
+        let generation = registry.generation();
+        assert_eq!(
+            d1_promote(
+                &f,
+                &mut registry,
+                &backup,
+                &receipt,
+                at(31),
+                DeviceOperationId::new(),
+                at(50)
+            ),
+            Err(DeviceRegistryError::BackupRestoreReceiptStale),
+        );
+        assert_eq!(registry.generation(), generation);
+        assert_eq!(registry.primary_device_id(), f.primary);
+    }
+
+    #[test]
+    fn d1_integrity_marker_blocks_then_verified_again_promotes_and_exact_retry() {
+        let f = fx();
+        let mut registry = with_secondary(&f);
+        let (mut backup, id, backup_policy) = d1_backup(&f);
+        revoke_ok(&f, &mut registry, f.secondary, f.primary, at(20));
+        let prior = d1_restore(
+            &f,
+            &mut backup,
+            &registry,
+            id,
+            backup_policy,
+            RestoreVerificationConclusion::Verified,
+            30,
+        );
+        let failure = d1_restore(
+            &f,
+            &mut backup,
+            &registry,
+            id,
+            backup_policy,
+            RestoreVerificationConclusion::IntegrityMismatch,
+            40,
+        );
+        assert_eq!(
+            failure,
+            VaultBackupOutcome::Applied {
+                effects: vec![VaultBackupEffect::Audit(
+                    VaultBackupAuditKind::RestoreFailed
+                )],
+            }
+        );
+        assert_eq!(backup.restore_unusable_sequences(), [1]);
+        assert!(backup.restore_pin().is_none());
+        let operation = DeviceOperationId::new();
+        let generation = registry.generation();
+        assert_eq!(
+            d1_promote(
+                &f,
+                &mut registry,
+                &backup,
+                &prior,
+                at(31),
+                operation,
+                at(50)
+            ),
+            Err(DeviceRegistryError::BackupRestoreReceiptStale)
+        );
+        assert_eq!(registry.generation(), generation);
+        assert_eq!(registry.primary_device_id(), f.primary);
+
+        // Marker on this exact sequence does not block re-verification.
+        let verified = d1_restore(
+            &f,
+            &mut backup,
+            &registry,
+            id,
+            backup_policy,
+            RestoreVerificationConclusion::Verified,
+            60,
+        );
+        assert!(backup.restore_unusable_sequences().is_empty());
+        let outcome = d1_promote(
+            &f,
+            &mut registry,
+            &backup,
+            &verified,
+            at(61),
+            operation,
+            at(70),
+        )
+        .unwrap();
+        assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
+        assert_eq!(registry.active_primary_device_id(), Some(f.secondary));
+
+        // Source of exact-retry receipt is the already recorded operation,
+        // not fresh backup axes. Later marker must not undo a prior commit.
+        let DeviceOperationFingerprint::Promote {
+            snapshot_sequence,
+            method,
+            begin_operation_id,
+            complete_operation_id,
+            manifest_digest,
+            restore_completed_at,
+            latest_complete_sequence,
+            writing_present,
+            newer_complete_all_unusable,
+            ..
+        } = registry.last_operation().unwrap().fingerprint
+        else {
+            panic!("promote fingerprint missing");
+        };
+        let generation = registry.generation();
+        let later = d1_restore(
+            &f,
+            &mut backup,
+            &registry,
+            id,
+            backup_policy,
+            RestoreVerificationConclusion::MissingData,
+            80,
+        );
+        assert_eq!(
+            later,
+            VaultBackupOutcome::Applied {
+                effects: vec![VaultBackupEffect::Audit(
+                    VaultBackupAuditKind::RestoreFailed
+                )],
+            }
+        );
+        assert_eq!(backup.restore_unusable_sequences(), [1]);
+        let receipt = VerifiedVaultReceiptAssertion::from_server_verification_with_session(
+            f.account,
+            operation,
+            PrimaryTransferPath::BackupRestore,
+            f.primary,
+            f.secondary,
+            id,
+            snapshot_sequence,
+            Some(method),
+            begin_operation_id,
+            complete_operation_id,
+            manifest_digest,
+            restore_completed_at,
+            latest_complete_sequence,
+            writing_present,
+            newer_complete_all_unusable,
+            at(90),
+            at(390),
+            presenter_session_binding(),
+        );
+        assert_eq!(
+            registry.promote_primary(
+                operation,
+                f.secondary,
+                &snapshot(&f, &registry),
+                PromotionEvidence::ExactRetry { receipt },
+                presenter_session_binding(),
+                policy(),
+                at(90)
+            ),
+            Ok(DeviceRegistryOutcome::AlreadyApplied)
+        );
+        assert_eq!(registry.generation(), generation);
+        assert_eq!(registry.active_primary_device_id(), Some(f.secondary));
+    }
+
     /// Race Writing sau complete-restore: bản Writing bắt đầu
     /// trước thu hồi, khôi phục bản 2 Verified khi Writing chưa
     /// complete; promote mint freshness cùng giao dịch bị chặn
@@ -23985,7 +24408,7 @@ mod tests {
         let promote_operation = DeviceOperationId::new();
         let snap = snapshot(&f, &registry);
         let mint_promote = |backup: &AccountVaultBackup, observed: UnixSeconds| {
-            let freshness = backup.restore_promotion_freshness(2);
+            let freshness = backup.restore_promotion_freshness(2).unwrap();
             backup_evidence_freshness(
                 &f,
                 promote_operation,
