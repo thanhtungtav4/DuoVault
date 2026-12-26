@@ -6,7 +6,7 @@
 - **Cập nhật 20/12/2026:** Smith ủy quyền Ember làm CTO quyết định cốt lõi kỹ thuật/chính sách sản phẩm. CTO đã **ban hành lại theo nhóm** nội dung D1–D7 (CTO-G0-01) và chốt D9–D12 cùng các chính sách liên quan trong [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md) — nguồn sự thật hiện hành. Ban hành lại **không gán ngược** nội dung cho từng mã D1–D7 và không khẳng định đã khôi phục bản gốc. Quyết định kỹ thuật không còn chờ Smith; Smith giữ **chi tiền, pháp lý và phát hành** (mục 5). Tên công khai mới là **DuetVault** (Smith chọn 20/12/2026, thay DuoVault trùng đối thủ XTI Co.; kiểm nhanh chưa thấy app dùng, tra cứu/đăng ký thương hiệu chính thức trước phát hành thuộc Smith/pháp lý); **DuoVault giữ làm codename nội bộ/tên repo hiện tại**, không đổi tên repo/package trong phần này.
 - **Liên quan:** spec §18.1, §19 (G0), §21 bản 1.17; [gates.md](gates.md); [cto-decisions-2026-12-20.md](cto-decisions-2026-12-20.md); [ADR-0008](../adr/0008-mobile-app-architecture.md).
 
-> Tệp này ghi lại quyết định để đối chiếu khi ký G0; nó không phải chữ ký duyệt G0. **Chưa ký G0:** ô Docker cục bộ/CI trong [gates.md](gates.md) chưa có bằng chứng nên chưa tick, timebox spike + kiểm thử âm B-S4 chưa duyệt. Khi bằng chứng đạt, **Ember CTO ký phần kỹ thuật** của G0; Smith xác nhận phần chi tiền/pháp lý/phát hành.
+> Tệp này ghi lại quyết định để đối chiếu khi ký G0; nó không phải chữ ký duyệt G0. **Chưa ký G0:** ô Docker cục bộ/CI trong [gates.md](gates.md) đã tick 25/12/2026, nhưng timebox spike + kiểm thử âm B-S4 chưa duyệt. Khi bằng chứng đạt, **Ember CTO ký phần kỹ thuật** của G0; Smith xác nhận phần chi tiền/pháp lý/phát hành.
 
 ## 1. Bảng tổng hợp
 
