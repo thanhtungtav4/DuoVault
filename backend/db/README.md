@@ -43,7 +43,13 @@ tổng bảng/hàm/index/trigger không đổi. Notification refs chỉ
 được tạo cùng giao dịch cấp cao nhất sinh parent; không bọc
 parent genesis trong SAVEPOINT. Xem
 [design note 0034](../../docs/design-notes/postgres-schema-app-lock-privileges.md).
-Fixture PG17 đã bump `LAST_MIGRATION` 22→34
+Slice 0035 bổ sung đúng một constraint trigger trên thay đổi
+chủ space, tái dùng nguyên hàm `app.validate_space_membership()`
+để kiểm trạng thái tại COMMIT. Không thay quyền, hàm hay hàng dữ
+liệu; không sửa hồi tố trạng thái có sẵn. Fixture PG17 yêu cầu
+owner transfer đủ bundle và UPDATE không đổi chủ không queue
+validator mới. Xem [design note 0035](../../docs/design-notes/postgres-schema-space-owner-membership-trigger.md).
+Fixture PG17 đã bump `LAST_MIGRATION` 22→35
 kèm assert ledger/catalog exact và plant-test preflight 0025
 (29 plant trên bốn bảng đích, gồm plant PK bảng tham chiếu ngoài target bị thay bằng UNIQUE cùng cột/cùng tên `pk_`), 0026 (27 plant trên hai
 bảng đích, function pin, bảng begin-refs có sẵn và hai plant
@@ -1796,6 +1802,11 @@ là trạng thái lịch sử ở thời điểm viết slice.
   notification parent và refs phải cùng giao dịch cấp cao nhất.
   Test ghi thật bằng SET ROLE trong
   `tools/db/lock_privilege_checks.py` cùng fixture PG17.
+- `migrations/0035_space_owner_membership_trigger.sql` — thêm
+  constraint trigger deferred chỉ khi `owner_account_id` thật sự
+  thay đổi, gọi validator 0007 không sửa body hoặc ACL. Fixture
+  `tools/db/space_owner_checks.py` kiểm incomplete/complete transfer,
+  same-owner update, fingerprint app-role; tổng 120 user triggers.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
@@ -2378,11 +2389,11 @@ thêm/bỏ/trùng hàng và thêm pin, plain CREATE FUNCTION,
 SECURITY DEFINER, sai `search_path`, bỏ revoke/thêm
 grant worker; fixture bị reject đỏ ở marker/semantic/
 exact-array/definition/ACL thật, không chỉ hash). Suite recfield cross-file (không slice mới)
-suy lại cột của 63 bảng, 119 trigger và 87 trigger function
+suy lại cột của 63 bảng, 120 trigger và 87 trigger function
 từ toàn chuỗi, pin exact, và kiểm mọi đọc `NEW.`/`OLD.` chỉ
 chạm cột có trên bảng mà nhánh `IF TG_TABLE_NAME` của nó cho
 phép — guard AND/OR cùng biểu thức không được tính là bảo vệ
-(anti-pattern 0024/0020 đã sửa ở 0029/0030); 265 kiểm tra và
+(anti-pattern 0024/0020 đã sửa ở 0029/0030); 268 kiểm tra và
 7 fixture đột biến.
 Riêng bootstrap 0000 có 67 kiểm tra và 73 fixture đột biến,
 slice 0019 có 241 kiểm tra và 216

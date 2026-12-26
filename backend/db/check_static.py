@@ -35955,9 +35955,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
 _RECFIELD_TABLES = 63
-_RECFIELD_TRIGGERS = 119
+_RECFIELD_TRIGGERS = 120
 _RECFIELD_FUNCTIONS = 87
-_RECFIELD_MULTI_TABLE = 19
+_RECFIELD_MULTI_TABLE = 20
 
 
 def _recfield_chain_text() -> str:
@@ -36303,6 +36303,40 @@ def mutation_fixtures_0034(sql):
     ]
 
 
+# 0035 adds exactly one deferred trigger, no function/body/ACL changes.
+MIGRATION_0035 = MIGRATIONS_DIR / "0035_space_owner_membership_trigger.sql"
+_TRIGGER_0035 = """CREATE CONSTRAINT TRIGGER trg_spaces_membership_owner_valid
+    AFTER UPDATE OF owner_account_id ON app.spaces
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
+    WHEN (OLD.owner_account_id IS DISTINCT FROM NEW.owner_account_id)
+    EXECUTE FUNCTION app.validate_space_membership()"""
+
+
+def validate_0035(sql: str):
+    checker = _Checker()
+    checker.check(_grant_statements(sql) == [
+        "begin", normalize(_TRIGGER_0035), "commit"
+    ], "0035 exact deferred owner-change-only trigger; no function/ACL changes")
+    checker.check("docs/design-notes/postgres-schema-space-owner-membership-trigger.md" in sql,
+                  "0035 names design note")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0035(sql):
+    return [
+        ("0035 omitted trigger", sql.replace(_TRIGGER_0035 + ";", ""), True),
+        ("0035 not deferred", sql.replace("INITIALLY DEFERRED", "INITIALLY IMMEDIATE"), True),
+        ("0035 all updates", sql.replace("UPDATE OF owner_account_id", "UPDATE"), True),
+        ("0035 missing WHEN", sql.replace("    WHEN (OLD.owner_account_id IS DISTINCT FROM NEW.owner_account_id)\n", ""), True),
+        ("0035 reversed predicate", sql.replace("IS DISTINCT FROM", "IS NOT DISTINCT FROM"), True),
+        ("0035 wrong target", sql.replace("ON app.spaces", "ON app.space_memberships"), True),
+        ("0035 wrong validator", sql.replace("app.validate_space_membership()", "app.validate_invite_slot()"), True),
+        ("0035 extra grant", sql.replace("COMMIT;", "GRANT UPDATE ON app.spaces TO duetvault_worker;\nCOMMIT;"), True),
+        ("0035 comment only", sql + "\n-- reviewed\n", False),
+    ]
+
+
 # Cross-file role/trigger/lock check. Derive effective top-level grants and
 # latest function/trigger definitions. This is a deliberately conservative
 # check for the project's SQL grammar, not a PostgreSQL parser. Existing
@@ -36521,6 +36555,8 @@ def main() -> int:
          mutation_fixtures_0033),
         ("0034_app_lock_privileges", MIGRATION_0034, validate_0034,
          mutation_fixtures_0034),
+        ("0035_space_owner_membership_trigger", MIGRATION_0035, validate_0035,
+         mutation_fixtures_0035),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "
@@ -36544,7 +36580,7 @@ def main() -> int:
     inventory_mutations = [
         ("extra migration", actual | {str(MIGRATIONS_DIR / "9999_unreviewed.sql")}),
         ("extra bootstrap", actual | {str(BOOTSTRAP_0000.parent / "0000_extra.sql")}),
-        ("missing migration", actual - {str(MIGRATION_0034)}),
+        ("missing migration", actual - {str(MIGRATION_0035)}),
     ]
     for label, mutated in inventory_mutations:
         _, rejected = validate_file_inventory(expected, mutated)
