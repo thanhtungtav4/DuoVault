@@ -1,6 +1,6 @@
 # Design note: PostgreSQL roles và grants (bootstrap 0000 + slice 0019)
 
-> Cập nhật kiểm chứng: [fixture chạy PostgreSQL 17 thật](../verification/pg17-disposable-apply.md). Các giới hạn/chú thích ban đầu bên dưới mô tả thời điểm viết slice; chưa có executor production, không ký gate.
+> Cập nhật kiểm chứng: [fixture chạy PostgreSQL 17 thật](../verification/pg17-disposable-apply.md). Các giới hạn/chú thích ban đầu bên dưới mô tả thời điểm viết slice; executor đã có (xem [design note runner](postgres-migration-runner.md#executor)), không ký gate.
 
 - **Issue/Epic:** DuetVault backend persistence, phân quyền DB
 - **Tác giả:** Dev (phần roles/grants)

@@ -3,13 +3,19 @@
 import base64
 import contextlib
 from pathlib import Path
+import queue
+import re
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
 DB = Path(__file__).resolve().parents[2] / "backend" / "db"
 sys.path.insert(0, str(DB))
+import executor_checks  # noqa: E402
+import login_checks  # noqa: E402
+import lock_privilege_checks  # noqa: E402
 import migration_runner as runner  # noqa: E402
 
 DATABASE = "duetvault_fixture"
@@ -223,7 +229,11 @@ MIGRATOR = "duetvault_migrator"
 # from the guard rejection that would otherwise fire
 # first), and a trusted actor off the primary pointer
 # rejected by the head guard.
-LAST_MIGRATION = 32
+# Slice 0033 (email OTP login) adds four tables, one
+# function, twelve indexes and one trigger; its plants and row
+# checks are in login_checks.py. Slice 0034 replaces six
+# functions in place, no inventory or ACL changes.
+LAST_MIGRATION = 34
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -273,22 +283,56 @@ def psql(cid, user, on_error_stop=True):
 
 
 class Session:
-    def __init__(self, cid, on_error_stop=True):
-        self.proc = subprocess.Popen(psql(cid, MIGRATOR, on_error_stop),
+    def __init__(self, cid, on_error_stop=True, user=MIGRATOR):
+        self.proc = subprocess.Popen(psql(cid, user, on_error_stop),
                                      stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, encoding="utf-8")
+                                     stdout=subprocess.PIPE,
+                                     stderr=None if on_error_stop
+                                     else subprocess.PIPE,
+                                     encoding="utf-8")
+        # ERROR lines of the last send, only when errors do not
+        # stop psql; otherwise stderr is inherited as before.
+        self.errors = []
+        if self.proc.stderr is not None:
+            # Drained by a thread: a long error context must not
+            # fill the pipe and block psql before its marker.
+            self.stderr_lines = queue.SimpleQueue()
+            threading.Thread(target=self.drain_stderr, daemon=True).start()
+
+    def drain_stderr(self):
+        with self.proc.stderr as stream:
+            for raw in stream:
+                self.stderr_lines.put(raw)
+        self.stderr_lines.put(None)
 
     def send(self, query):
         marker = "dot_fixture_" + uuid.uuid4().hex
-        self.proc.stdin.write(query + "\n\\echo " + marker + "\n")
+        warn = "" if self.proc.stderr is None else "\n\\warn " + marker
+        self.proc.stdin.write(query + warn + "\n\\echo " + marker + "\n")
         self.proc.stdin.flush()
         rows = []
         for raw in self.proc.stdout:
             row = raw.rstrip("\n")
             if row == marker:
+                self.read_errors(marker)
                 return rows
             rows.append(row)
+        self.read_errors(marker)
         raise RuntimeError(f"psql stopped: {self.proc.wait()}")
+
+    def read_errors(self, marker):
+        # stdout and stderr are separate streams through docker
+        # exec with no mutual order, so stderr carries the marker
+        # too. Everything but the marker is still shown.
+        self.errors = []
+        if self.proc.stderr is None:
+            return
+        for raw in iter(self.stderr_lines.get, None):
+            if raw.rstrip("\n") == marker:
+                return
+            sys.stderr.write(raw)
+            if raw.startswith("ERROR:"):
+                self.errors.append(raw.removeprefix("ERROR:").strip())
 
     def bind(self, sql, params):
         # These command arguments are solely decimal version / runner-validated
@@ -380,9 +424,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["59|59|59"], "table inventory or app grants mismatch")
+        require(stats == ["63|63|63"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["87"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["88"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -392,9 +436,9 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["162|118"], "index or user-trigger inventory mismatch")
+            == ["174|119"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
-        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0032 ACL/catalog exact; state schema private",
+        print("catalog: 63 app tables; 88 functions; 174 indexes; 119 user triggers; 0020-0032 ACL/catalog exact; 0034 unchanged totals; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -785,7 +829,9 @@ def check_0028_catalog(s):
                         'account_relay_admissions',
                         'account_relay_admission_ledgers',
                         'account_relay_admission_meters'));""")
-            == ["0|0|0|0|0|0|0|181|24|0|0|1|0|0|0|0|20|56"],
+            # 56 internal triggers up to 0032, plus the two that the
+            # 0033 foreign key puts on account_otp_defence_refs.
+            == ["0|0|0|0|0|0|0|181|24|0|0|1|0|0|0|0|20|58"],
             "0028 inventory, indirect-access or deep "
             "identity drift present")
     require(s.send("""SELECT count(*),
@@ -4634,6 +4680,37 @@ $$;""")
           "rolled back", flush=True)
 
 
+def check_0034_null_reauth(cid):
+    """0032 head CHECK admits NULL but the real registry validator rejects it."""
+    for null in (False, True):
+        statements = _0031_enroll_statements(_ACCOUNT_0032, with_axes=True)
+        if null:
+            original = statements[-4]
+            statements[-4] = original.replace(
+                "last_operation_reauth_method = 'vault_password',",
+                "last_operation_reauth_method = NULL,")
+            require(statements[-4] != original, "0034 null reauth plant did not mutate")
+        with contextlib.closing(Session(cid, on_error_stop=False, user="postgres")) as s:
+            lock_privilege_checks.checked(s, "\\set VERBOSITY verbose")
+            lock_privilege_checks.checked(s,
+                "BEGIN; SET LOCAL ROLE duetvault_app; SET LOCAL search_path = '';")
+            for stmt in statements:
+                lock_privilege_checks.checked(s, stmt)
+            # Every row including the altered head was accepted; the
+            # validator, not an immediate CHECK or guard, must refuse.
+            s.send("SET CONSTRAINTS app.trg_account_device_registries_valid, "
+                   "app.trg_account_devices_valid, "
+                   "app.trg_account_pending_device_begin_refs_valid IMMEDIATE;")
+            if null:
+                require(any("55000" in err for err in s.errors),
+                        "0034 actual null reauth bundle passed registry validators")
+            else:
+                require(not s.errors, "0034 valid trusted enroll control rejected")
+            lock_privilege_checks.checked(s, "ROLLBACK;")
+    print("0034 null reauth: head accepts; registry validator rejects, control passes",
+          flush=True)
+
+
 def check_fixture_shape():
     # Fail closed before Docker starts if the fixture lags the
     # migration chain again (it sat at 22 while 0023-0025
@@ -4665,7 +4742,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 32,
+    require(files[-1].version == LAST_MIGRATION == 34,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -4709,6 +4786,12 @@ def check_fixture_shape():
     require(len(labels) == 40 and len(set(labels)) == 40,
             "0032 plant inventory shrank or duplicated "
             "a label")
+    labels = [label for label, _plant in login_checks.PLANTS_0033]
+    require(len(labels) == 7 and len(set(labels)) == 7,
+            "0033 plant inventory shrank or duplicated a label")
+    labels = [label for label, _plant in lock_privilege_checks.PLANTS_0034]
+    require(len(labels) == 5 and len(set(labels)) == 5,
+            "0034 plant inventory shrank or duplicated a label")
     labels = [label for label, _insert
               in ROW_PLANTS_0027_ACCEPTED
               + ROW_PLANTS_0027_REJECTED]
@@ -4719,8 +4802,38 @@ def check_fixture_shape():
             "a label")
 
 
+def preflight_message(name, data):
+    # Every slice from 0019 on raises one generic message from
+    # all its preflight asserts. Read it from the migration
+    # itself so a reworded slice cannot leave a stale copy here,
+    # and fail closed if a slice carries none or several.
+    messages = set(re.findall(r"'(duetvault [^'\n]* preflight failed)'",
+                              data.decode("utf-8")))
+    require(len(messages) == 1,
+            f"{name}: expected one preflight message, found {sorted(messages)}")
+    return messages.pop()
+
+
+def send_planted_migration(s, b64):
+    # Returns (errors raised by the migration, probe rows). The
+    # errors are taken before the probe, whose own
+    # aborted-transaction error replaces them. psql's
+    # LAST_ERROR_MESSAGE is not usable: \gexec blanks it.
+    s.send(f"SELECT convert_from(decode('{b64}', 'base64'),'UTF8')\n\\gexec")
+    errors = s.errors
+    return errors, s.send("SELECT 'applied';")
+
+
+def require_preflight_rejection(version, label, expected, errors, probe):
+    require(probe == [],
+            f"{version:04d} preflight accepted plant: {label}")
+    require(errors == [expected],
+            f"{version:04d} plant rejected by something other than its "
+            f"preflight: {label}: expected {expected!r}, got {errors!r}")
+
+
 def check_admin_publication_plant(cid, s, version, label,
-                                  plant, insert, b64):
+                                  plant, insert, b64, expected):
     # The ADMIN_PLANTS entry, planted committed by the
     # disposable container admin because FOR TABLES IN
     # SCHEMA requires a superuser. It cannot roll back with
@@ -4739,7 +4852,7 @@ def check_admin_publication_plant(cid, s, version, label,
     subprocess.run(
         [*psql(cid, "postgres", on_error_stop=True),
          "-c", plant], check=True)
-    probe = None
+    errors = probe = None
     try:
         require(s.send("""SELECT
                 (SELECT count(*) FROM pg_publication
@@ -4766,8 +4879,7 @@ def check_admin_publication_plant(cid, s, version, label,
         s.bind(insert.sql, insert.parameters)
         require(s.send("SELECT 'planted';") == ["planted"],
                 f"plant itself failed: {label}")
-        s.send(f"SELECT convert_from(decode('{b64}', 'base64'),'UTF8')\n\\gexec")
-        probe = s.send("SELECT 'applied';")
+        errors, probe = send_planted_migration(s, b64)
     finally:
         try:
             s.send("ROLLBACK;")
@@ -4786,8 +4898,7 @@ def check_admin_publication_plant(cid, s, version, label,
                     == ["0|0"],
                     "admin plant cleanup left publication or "
                     "namespace row behind")
-    require(probe == [],
-            f"{version:04d} preflight accepted plant: {label}")
+    require_preflight_rejection(version, label, expected, errors, probe)
     require(s.send(
         "SELECT count(*) FROM migration.applied_migrations;")
         == [str(version - 1)],
@@ -4802,24 +4913,23 @@ def check_preflight_plants(cid, version, plants):
     require(runner.validate_file_bytes(migration.name, data)
             == source.source_sha256, migration.name)
     b64 = base64.b64encode(data).decode("ascii")
+    expected = preflight_message(migration.name, data)
     with contextlib.closing(Session(cid, on_error_stop=False)) as s:
         s.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
         for label, plant in plants:
             print(f"plant check: {label}", flush=True)
             if (version, label) in ADMIN_PLANTS:
                 check_admin_publication_plant(
-                    cid, s, version, label, plant, insert, b64)
+                    cid, s, version, label, plant, insert, b64, expected)
                 continue
             s.send("BEGIN;")
             s.send(plant)
             s.bind(insert.sql, insert.parameters)
             require(s.send("SELECT 'planted';") == ["planted"],
                     f"plant itself failed: {label}")
-            s.send(f"SELECT convert_from(decode('{b64}', 'base64'),'UTF8')\n\\gexec")
-            probe = s.send("SELECT 'applied';")
+            errors, probe = send_planted_migration(s, b64)
             s.send("ROLLBACK;")
-            require(probe == [],
-                    f"{version:04d} preflight accepted plant: {label}")
+            require_preflight_rejection(version, label, expected, errors, probe)
             require(s.send(
                 "SELECT count(*) FROM migration.applied_migrations;")
                 == [str(version - 1)],
@@ -4874,8 +4984,28 @@ def main():
         seed_0032_grandfather_head(cid)
         check_0032_old_matrix_plant(cid)
         check_preflight_plants(cid, 32, PLANTS_0032)
+        run(cid, [32], final=False)
+        check_preflight_plants(cid, 33, login_checks.PLANTS_0033)
+        run(cid, [33], final=False)
+        check_0034_null_reauth(cid)
+        def role_session():
+            return Session(cid, on_error_stop=False, user="postgres")
+        lock_privilege_checks.check_roles(role_session, _0031_genesis_statements, before=True)
+        lock_privilege_checks.check_worker(role_session, _0031_genesis_statements, before=True)
+        check_preflight_plants(cid, 34, lock_privilege_checks.PLANTS_0034)
         run(cid, [LAST_MIGRATION])
+        lock_privilege_checks.check_roles(role_session, _0031_genesis_statements, before=False)
+        lock_privilege_checks.check_worker(role_session, _0031_genesis_statements, before=False)
         run(cid, ())
+        login_checks.check(lambda user: psql(cid, user))
+        executor_checks.check_seeded(cid, DATABASE)
+        # Real COMMIT cases leave fake rows by design. Run after the older
+        # fixture's exact row-count assertions and before disposable teardown.
+        lock_privilege_checks.check_notification_xmin(role_session, _0031_genesis_statements)
+    # The product executor, from an empty cluster of its own.
+    with fixture() as cid:
+        executor_checks.check(cid, DATABASE, psql(cid, "postgres"))
+    print("executor checks: all passed", flush=True)
 
 
 if __name__ == "__main__":

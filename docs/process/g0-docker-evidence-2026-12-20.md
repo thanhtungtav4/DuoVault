@@ -10,6 +10,10 @@
 > Bổ sung 24/12/2026 (mức báo cáo): parent báo Dot chạy Docker Compose trên
 > Mac PASS — xem mục 10 ở cuối. Lịch sử mục 3/6 giữ nguyên; báo cáo này
 > chưa kèm chi tiết trong repo, chưa đóng D9/ô G0.
+>
+> Bổ sung 25/12/2026: đã có lượt chạy thật trên Mac và GitHub Actions kèm
+> mốc code, lệnh và kết quả, xem mục 11. Ô G0 đã tick cùng ngày theo quyết
+> định của Smith; G0 chưa ký.
 
 - Nền: `main` tại `eea5deb`, cây làm việc sạch trước khi bắt đầu; phần này
   không commit/push (Lead nghiệm thu sau).
@@ -304,3 +308,46 @@ API, Mailpit, volume, provider cụ thể hay mốc code cụ thể.
 Trạng thái liên quan giữ nguyên: PG17 chờ rerun `0025–0032`, AC
 25/24/20/0, crypto chưa khóa. Việc còn lại ở mục 9 vẫn áp dụng, với mục
 9.1 nay ở mức báo cáo như trên.
+
+## 11. Lượt chạy thật 25/12/2026
+
+Lệnh: `python3 infra/scripts/g0_stack_check.py` (PR #26). Nhánh này ghép
+PR #23 (`7cf5f04`) và #24 (`aa9cf64`) lên `main` `7001806`; cả ba PR chưa
+vào `main` lúc đo.
+
+| | Mac của Smith | GitHub Actions |
+|---|---|---|
+| Mốc code | `666de6d`, cây sạch | `5abe07c` (merge commit của PR #26 tại `666de6d`), cây sạch |
+| Máy | macOS arm64, Docker Desktop | runner `ubuntu-24.04-arm`, máy trống |
+| Docker / Compose | 29.10.1 / 5.8.1 | 28.0.4 / 2.38.2 |
+| Thời gian | 117 giây, có dùng lại build cache sẵn trên máy | 147 giây |
+| Kết quả | đạt cả bảy bước | đạt cả bảy bước, run 51747518714 |
+
+Bảy bước, theo đúng thứ tự:
+
+1. Dựng từ volume trống; postgres, app, token-broker, proxy, relay, caddy,
+   mailpit đều healthy; `dev.sh smoke` đạt.
+2. Chỉ caddy và mailpit mở cổng, chỉ trên `127.0.0.1`.
+3. `GET /v1/ready` trả 503 khi chưa có schema.
+4. Áp 32 migration, đọc lại sổ: 32 đã áp, 0 còn chờ.
+5. `GET /v1/ready` trả 200; app đăng nhập bằng `duetvault_app`.
+6. `down` rồi `up` trên cùng volume: vẫn 32 đã áp, smoke đạt, ready 200.
+7. `clean` xóa hết container và volume của project.
+
+**Lỗi lượt chạy lộ ra:** trên máy trống, bốn image build song song dùng
+chung cache Cargo và hỏng với `File exists` (run 51746973467). Đã sửa bằng
+`sharing=locked` trong `infra/docker/backend.Dockerfile`.
+
+**Giới hạn:**
+
+- "API tối thiểu" mới là `/v1/health` và `/v1/ready`. Backend chưa có API
+  nghiệp vụ; người ký G0 quyết định mức này đã đủ chưa.
+- Migration được áp bằng script kiểm tra qua socket trong container, không
+  phải executor production.
+- Chỉ dữ liệu giả, không TLS, không tên miền, không staging VPS (G1).
+
+**Tick ô G0 (25/12/2026):** #23, #24, #26 đã vào `main`. Tại `9dc17f5`, CI
+đạt cả bốn job (run 51751593088) và `g0-stack` đạt (run 51751593092). Smith
+chấp nhận `/v1/health` + `/v1/ready` là API tối thiểu của G0 và cho tick khi
+chưa có cross-review; ngoại lệ ghi trong [gates.md](gates.md). Đề xuất:
+Dot review sau khi gộp, trước khi ký G0.

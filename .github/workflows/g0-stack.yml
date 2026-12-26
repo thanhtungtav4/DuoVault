@@ -1,0 +1,42 @@
+# Dựng toàn backend bằng Docker Compose từ máy trống (gates.md, G0/D9).
+# Runner arm64: cùng kiến trúc với VPS đích (ADR-0005) và máy dev.
+name: g0-stack
+
+on:
+  pull_request:
+    paths:
+      - '.dockerignore'
+      - '.github/workflows/g0-stack.yml'
+      - 'Cargo.lock'
+      - 'backend/**'
+      - 'infra/**'
+      - 'tools/db/**'
+  push:
+    branches: [main]
+    paths:
+      - '.dockerignore'
+      - '.github/workflows/g0-stack.yml'
+      - 'Cargo.lock'
+      - 'backend/**'
+      - 'infra/**'
+      - 'tools/db/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: g0-stack-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compose:
+    name: Full backend on Docker Compose
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Clean build, migrate, smoke, restart
+        run: python3 -Bu infra/scripts/g0_stack_check.py --summary "$GITHUB_STEP_SUMMARY"

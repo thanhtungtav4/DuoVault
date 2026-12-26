@@ -13,18 +13,28 @@
 //! healthcheck (kết nối + ghi + đọc) bị chặn ở 2 giây, dưới timeout 3 giây
 //! của healthcheck Compose dev. Dùng cho healthcheck của Docker Compose vì
 //! image distroless không có `curl`/`wget`/shell.
+//!
+//! `/v1/health` chỉ nói process còn sống. Dịch vụ có phụ thuộc (CSDL) gắn
+//! thêm `GET /v1/ready` bằng [`with_ready`]; crate này không biết phụ thuộc
+//! đó là gì.
 #![forbid(unsafe_code)]
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use axum::Router;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::{Json, routing::get};
-use duovault_contracts::HealthResponse;
+use duovault_contracts::{
+    ApiError, ApiErrorBody, ErrorTransport, HealthResponse, SERVICE_UNAVAILABLE,
+};
 use thiserror::Error;
 use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 use tracing_subscriber::EnvFilter;
 
 const DEFAULT_BIND_ADDR: &str = "0.0.0.0:8080";
@@ -38,6 +48,13 @@ const HEALTHCHECK_TOTAL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Giới hạn byte đọc khi chờ dòng trạng thái HTTP kết thúc bằng `\r\n`.
 const HEALTHCHECK_MAX_HEAD_BYTES: usize = 1024;
+
+/// Kết quả readiness được dùng lại trong khoảng này: endpoint không cần xác
+/// thực nên không được để mỗi request thành một truy vấn CSDL.
+const READY_CACHE_TTL: Duration = Duration::from_secs(1);
+
+/// Trần cho một lượt kiểm readiness, kể cả khi hàm kiểm quên tự đặt.
+const READY_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Có tham số `--healthcheck` trong danh sách đối số (đã bỏ tên chương trình) không.
 #[must_use]
@@ -201,6 +218,88 @@ pub fn with_health(info: ServiceInfo, routes: Router) -> Router {
     )
 }
 
+/// Thêm `GET /v1/ready` vào router của dịch vụ.
+///
+/// `check` trả `true` khi mọi phụ thuộc sẵn sàng. Sẵn sàng thì `200` với
+/// cùng thân như `/v1/health`; không thì `503` với thân lỗi generic
+/// `service.unavailable`, không nói phụ thuộc nào hỏng (lý do chỉ ghi log
+/// phía hàm kiểm). Mỗi lúc chạy tối đa một lượt kiểm, kết quả dùng lại
+/// [`READY_CACHE_TTL`].
+///
+/// # Panics
+///
+/// Panic lúc dựng router nếu `info` không hợp lệ, như [`with_health`].
+pub fn with_ready<F, Fut>(info: ServiceInfo, routes: Router, check: F) -> Router
+where
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = bool> + Send + 'static,
+{
+    let ready = HealthResponse::try_ok(info.name, info.version).expect(
+        "health service name and version must be 1..=64 bytes without control or format characters",
+    );
+    let transport =
+        ErrorTransport::for_code(SERVICE_UNAVAILABLE).expect("service.unavailable is registered");
+    let unavailable_status =
+        StatusCode::from_u16(transport.http_status()).expect("registry status is valid");
+    let unavailable = ApiError::from_public_code(SERVICE_UNAVAILABLE)
+        .expect("service.unavailable is registered")
+        .into_body();
+    let state = Arc::new(ReadyState {
+        check,
+        ready,
+        unavailable,
+        unavailable_status,
+        last: Mutex::new(None),
+    });
+    routes.route(
+        "/v1/ready",
+        get(move || {
+            let state = Arc::clone(&state);
+            async move { state.respond().await }
+        }),
+    )
+}
+
+struct ReadyState<F> {
+    check: F,
+    ready: HealthResponse,
+    unavailable: ApiErrorBody,
+    unavailable_status: StatusCode,
+    last: Mutex<Option<(tokio::time::Instant, bool)>>,
+}
+
+impl<F, Fut> ReadyState<F>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    async fn is_ready(&self) -> bool {
+        // Giữ khóa suốt lượt kiểm: request đến cùng lúc chờ rồi dùng chung
+        // kết quả thay vì tự kiểm.
+        let mut last = self.last.lock().await;
+        if let Some((at, ready)) = *last
+            && at.elapsed() < READY_CACHE_TTL
+        {
+            return ready;
+        }
+        let ready = tokio::time::timeout(READY_CHECK_TIMEOUT, (self.check)())
+            .await
+            .unwrap_or(false);
+        *last = Some((tokio::time::Instant::now(), ready));
+        ready
+    }
+
+    async fn respond(&self) -> Response {
+        let no_store = [(header::CACHE_CONTROL, "no-store")];
+        if self.is_ready().await {
+            (no_store, Json(self.ready.clone())).into_response()
+        } else {
+            let body = Json(self.unavailable.clone());
+            (self.unavailable_status, no_store, body).into_response()
+        }
+    }
+}
+
 /// Chạy dịch vụ cho tới khi nhận Ctrl-C hoặc SIGTERM.
 ///
 /// # Panics
@@ -296,6 +395,90 @@ mod tests {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let body: HealthResponse = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body, HealthResponse::ok("test", "0.0.0"));
+    }
+
+    const INFO: ServiceInfo = ServiceInfo {
+        name: "test",
+        version: "0.0.0",
+    };
+
+    async fn get_ready(router: &Router) -> (StatusCode, String, Vec<u8>) {
+        let response = router
+            .clone()
+            .oneshot(Request::get("/v1/ready").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let cache = response.headers()[header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, cache, bytes.to_vec())
+    }
+
+    #[tokio::test]
+    async fn ready_reports_ok_or_a_generic_503() {
+        let up = with_ready(INFO, Router::new(), || async { true });
+        let (status, cache, body) = get_ready(&up).await;
+        assert_eq!((status, cache.as_str()), (StatusCode::OK, "no-store"));
+        assert_eq!(
+            HealthResponse::from_json_bytes(&body).unwrap(),
+            HealthResponse::ok("test", "0.0.0")
+        );
+
+        let down = with_ready(INFO, Router::new(), || async { false });
+        let (status, cache, body) = get_ready(&down).await;
+        assert_eq!(
+            (status, cache.as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, "no-store")
+        );
+        let body = ApiErrorBody::from_json_bytes(&body).unwrap();
+        assert_eq!(body.error().code(), SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn health_does_not_run_the_readiness_check() {
+        let routes = with_ready(INFO, Router::new(), || async {
+            panic!("health must not depend on readiness")
+        });
+        let response = with_health(INFO, routes)
+            .oneshot(Request::get("/v1/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_shares_one_check_and_refreshes_after_the_ttl() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let calls = Arc::new(AtomicU32::new(0));
+        let router = with_ready(INFO, Router::new(), {
+            let calls = Arc::clone(&calls);
+            move || {
+                // Lượt đầu lỗi, các lượt sau đạt.
+                let ready = calls.fetch_add(1, Ordering::SeqCst) > 0;
+                async move {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    ready
+                }
+            }
+        });
+        let (first, second) = tokio::join!(get_ready(&router), get_ready(&router));
+        assert_eq!(first.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(second.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        tokio::time::advance(READY_CACHE_TTL).await;
+        assert_eq!(get_ready(&router).await.0, StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_readiness_check_becomes_503() {
+        let router = with_ready(INFO, Router::new(), std::future::pending::<bool>);
+        assert_eq!(get_ready(&router).await.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[test]
