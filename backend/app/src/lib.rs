@@ -207,6 +207,7 @@ pub mod atomic_grant;
 pub mod auth_scope;
 pub mod caller_guard;
 pub mod config;
+pub mod dev_mailpit;
 pub mod device_registry_bundle;
 pub mod device_registry_endpoint;
 pub mod in_memory_dev_store;
