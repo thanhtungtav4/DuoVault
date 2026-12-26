@@ -206,7 +206,7 @@
 //!   `from_server_resolved_complete_join` `pub(crate)`
 //!   chứa `space_id` + `invite_id` exact + tài khoản chủ +
 //!   tài khoản ứng viên + [`JoinAttemptId`] + alias watermark
-//!   mờ + trạng thái tài khoản ứng viên + ảnh chụp vòng đời +
+//!   mờ + hàng rào kỳ vọng + binding grant độc lập +
 //!   định danh thao tác vòng đời + fingerprint sổ ứng viên,
 //!   tiêu hao theo giá trị trên **mọi** đường kể cả scope
 //!   stale/chủ lệch/store từ chối (thử lại phải resolve
@@ -222,6 +222,12 @@
 //!   chủ/ứng viên/attempt/alias, ảnh chụp bind actor/thiết bị
 //!   chủ; `invite_id`/alias là định danh nội bộ **không phải
 //!   secret**.
+//! - Join dùng authority chủ và ứng viên từ cùng mutex bundle, rồi khóa
+//!   dev store → session → grant; staging domain qua rehydrate, commit
+//!   không fallible. Grant sai binding/hết hạn bị đốt; tiền điều kiện
+//!   nghiệp vụ từ chối thì giữ grant. Test app dùng duy nhất seam chờ
+//!   email cfg(test); test end-to-end chờ → hủy → join bằng facade email
+//!   thật là bắt buộc trước khi mở route (G1, chưa triển khai).
 //! - Một `server_now` duy nhất cho mỗi thao tác, chỉ từ đồng hồ
 //!   server, không bao giờ từ máy khách (fake không dựng clock
 //!   trait: kỷ luật call-site). Phát hành truyền
@@ -1254,7 +1260,6 @@
 //! use duovault_domain::ids::{
 //!     AccountId, InviteId, JoinAttemptId, LifecycleOperationId, SpaceId, WatermarkAliasId,
 //! };
-//! use duovault_domain::lease::AccountState;
 //! use duovault_domain::operation_ledger::OperationIntentFingerprint;
 //! let _assertion = ServerResolvedCompleteJoinAssertion {
 //!     space_id: SpaceId::new(),
@@ -1263,10 +1268,10 @@
 //!     candidate_account_id: AccountId::new(),
 //!     attempt: JoinAttemptId::new(),
 //!     alias: WatermarkAliasId::new(),
-//!     candidate_account_state: AccountState::Active,
-//!     snapshot: todo!(),
+//!     expected: todo!(),
 //!     lifecycle_operation_id: LifecycleOperationId::new(),
 //!     ledger_fingerprint: OperationIntentFingerprint::from_bytes([0; 32]),
+//!     expected_grant_binding: todo!(),
 //! };
 //! ```
 //!
@@ -1404,6 +1409,7 @@
 
 use std::fmt;
 
+use duovault_domain::ids::DeviceId;
 use duovault_domain::ids::{
     AccountId, InviteId, JoinAttemptId, LifecycleOperationId, SpaceId, WatermarkAliasId,
 };
@@ -1411,11 +1417,13 @@ use duovault_domain::invite::{
     CancelOutcome, ConsumeOutcome, InviteDeadlineMode, InviteError, JoinEligibility,
     SpaceJoinContext, UnixSeconds,
 };
-use duovault_domain::lease::AccountState;
-use duovault_domain::lifecycle::LifecycleSnapshot;
+use duovault_domain::lease::PolicyVersion;
 use duovault_domain::membership::VerifiedMemberKeyProvisionAssertion;
 use duovault_domain::operation_ledger::OperationIntentFingerprint;
+use duovault_domain::sensitive_action::SensitiveActionGrant;
+use duovault_domain::space::Epoch;
 
+use crate::atomic_grant::ServerExpectedGrantBinding;
 use crate::auth_scope::AuthenticatedScope;
 use crate::device_registry_bundle::{DeviceRegistryBundleStore, PresenterDeviceProbe};
 use crate::in_memory_dev_store::{InMemoryDevStore, StoreError};
@@ -1750,10 +1758,23 @@ impl fmt::Debug for ServerResolvedInviteRejectJoinAssertion {
     }
 }
 
+/// Caller claim contains identity and expected fences only. Account, trust,
+/// membership authority, eligibility and restriction are never supplied here.
+#[derive(Clone, Copy)]
+pub(crate) struct JoinExpectedBinding {
+    pub(crate) space_id: SpaceId,
+    pub(crate) actor: AccountId,
+    pub(crate) device_id: DeviceId,
+    pub(crate) expected_owner: AccountId,
+    pub(crate) expected_member: Option<AccountId>,
+    pub(crate) epoch: Epoch,
+    pub(crate) policy_version: PolicyVersion,
+}
+
 /// Assertion server-resolved cho một lần hoàn tất tham gia
 /// composite: bind **exact** space/lời mời/chủ/ứng viên/attempt,
-/// kèm alias watermark mờ, trạng thái tài khoản ứng viên, ảnh
-/// chụp vòng đời hiện tại, định danh thao tác vòng đời và
+/// kèm alias watermark mờ, hàng rào kỳ vọng (không chứa thẩm quyền),
+/// định danh thao tác vòng đời, binding grant độc lập và
 /// fingerprint sổ ứng viên do resolver phía server mint **ổn
 /// định theo join intent** (doc module). Trường private,
 /// `Debug` che, không `Clone`/`Copy`/`Default`/`Serialize`,
@@ -1777,29 +1798,17 @@ pub struct ServerResolvedCompleteJoinAssertion {
     candidate_account_id: AccountId,
     attempt: JoinAttemptId,
     alias: WatermarkAliasId,
-    candidate_account_state: AccountState,
-    snapshot: LifecycleSnapshot,
+    expected: JoinExpectedBinding,
     lifecycle_operation_id: LifecycleOperationId,
     ledger_fingerprint: OperationIntentFingerprint,
+    expected_grant_binding: ServerExpectedGrantBinding,
 }
 
 impl ServerResolvedCompleteJoinAssertion {
-    /// Dựng từ kết quả server đã resolve lần thử đang chờ exact
-    /// này (space/lời mời/chủ/ứng viên/attempt) kèm alias,
-    /// trạng thái tài khoản ứng viên, ảnh chụp vòng đời hiện
-    /// tại, định danh thao tác vòng đời và fingerprint sổ ứng
-    /// viên ổn định theo join intent; kỷ luật call-site, không
-    /// phải bằng chứng mật mã hay khóa thật đã cấp (khẳng định
-    /// cấp khóa tươi đi kèm ở
-    /// [`InviteEndpoint::complete_join`] là bằng chứng đó, doc
-    /// module). Chỉ mint theo từng thao tác, không cache qua
-    /// request; thử lại exact mint assertion tươi cùng mọi trục
-    /// intent nhưng ảnh chụp hàng rào hiện tại.
+    /// Mint intent/expected fence and independently computed grant binding.
+    /// Authority facts are resolved while the canonical bundle guard is held.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    // Chỉ fixture test mint hôm nay; resolver lời mời tương lai mint
-    // trong lib crate (`main.rs` chỉ `build_router`).
-    // Allow scoped đúng constructor này, không module/crate.
     #[allow(dead_code)]
     pub(crate) const fn from_server_resolved_complete_join(
         space_id: SpaceId,
@@ -1808,10 +1817,10 @@ impl ServerResolvedCompleteJoinAssertion {
         candidate_account_id: AccountId,
         attempt: JoinAttemptId,
         alias: WatermarkAliasId,
-        candidate_account_state: AccountState,
-        snapshot: LifecycleSnapshot,
+        expected: JoinExpectedBinding,
         lifecycle_operation_id: LifecycleOperationId,
         ledger_fingerprint: OperationIntentFingerprint,
+        expected_grant_binding: ServerExpectedGrantBinding,
     ) -> Self {
         Self {
             space_id,
@@ -1820,10 +1829,10 @@ impl ServerResolvedCompleteJoinAssertion {
             candidate_account_id,
             attempt,
             alias,
-            candidate_account_state,
-            snapshot,
+            expected,
             lifecycle_operation_id,
             ledger_fingerprint,
+            expected_grant_binding,
         }
     }
 }
@@ -2523,25 +2532,27 @@ impl<'a> InviteEndpoint<'a> {
         scope: &AuthenticatedScope,
         assertion: ServerResolvedCompleteJoinAssertion,
         key_assertion: VerifiedMemberKeyProvisionAssertion,
+        grant: Option<&SensitiveActionGrant>,
         server_now: UnixSeconds,
     ) -> Result<InviteCompleteJoinOutcome, InviteEndpointError> {
         scope
             .require_fresh(server_now, self.max_scope_age_secs)
             .map_err(|_| InviteEndpointError)?;
-        let snapshot = assertion.snapshot;
+        let expected = assertion.expected;
+        let grant = grant.ok_or(InviteEndpointError)?;
         let claim_matches = assertion.owner_account_id == scope.account_id()
-            && snapshot.space_id == assertion.space_id
-            && snapshot.actor == scope.account_id()
-            && snapshot.device_id == scope.device_id()
-            && snapshot.expected_owner == assertion.owner_account_id
+            && expected.space_id == assertion.space_id
+            && expected.actor == scope.account_id()
+            && expected.device_id == scope.device_id()
+            && expected.expected_owner == assertion.owner_account_id
             && key_assertion.space_id() == assertion.space_id
             && key_assertion.owner() == assertion.owner_account_id
             && key_assertion.owner_device_id() == scope.device_id()
             && key_assertion.candidate() == assertion.candidate_account_id
             && key_assertion.invite_id() == assertion.invite_id
             && key_assertion.join_attempt_id() == assertion.attempt
-            && key_assertion.epoch() == snapshot.epoch
-            && key_assertion.policy_version() == snapshot.policy_version;
+            && key_assertion.epoch() == expected.epoch
+            && key_assertion.policy_version() == expected.policy_version;
         if !claim_matches {
             return Err(InviteEndpointError);
         }
@@ -2554,6 +2565,9 @@ impl<'a> InviteEndpoint<'a> {
             .bundle_store
             .probe_owner_primary_device(scope.account_id(), scope.device_id(), server_now)
             .map_err(|_| InviteEndpointError)?;
+        let authority = primary_probe
+            .resolve_join_candidate(assertion.candidate_account_id, server_now)
+            .map_err(|_| InviteEndpointError)?;
         let (generation, outcome) = self
             .store
             .complete_join_bound(
@@ -2563,11 +2577,13 @@ impl<'a> InviteEndpoint<'a> {
                 assertion.candidate_account_id,
                 assertion.attempt,
                 assertion.alias,
-                assertion.candidate_account_state,
-                snapshot,
+                &authority,
+                expected,
                 assertion.lifecycle_operation_id,
                 assertion.ledger_fingerprint,
                 key_assertion,
+                grant,
+                assertion.expected_grant_binding,
                 server_now,
             )
             .map_err(|_| InviteEndpointError)?;
@@ -2600,6 +2616,7 @@ mod tests {
     };
     use duovault_domain::device_directive::DeviceDirectivePolicy;
     use duovault_domain::email_change::EmailIdentityAvailability;
+    use duovault_domain::ids::SensitiveOperationId;
     use duovault_domain::ids::{
         AccountCreationOperationId, EmailIdentityId, VaultBackupOperationId,
     };
@@ -2626,6 +2643,11 @@ mod tests {
     use duovault_domain::permission::{DeviceContext, MemberPermissions};
     use duovault_domain::quota_ledger::AccountQuotaLedgerPolicy;
     use duovault_domain::sensitive_action::AccountRestriction;
+    use duovault_domain::sensitive_action::{
+        DeviceTrustState, ReauthenticationMethod, RestrictionInitiator, SensitiveAction,
+        SensitiveActionContext, SensitiveActionPolicy, SensitiveGrantBinding,
+        SessionAuthentication, VerifiedReauthentication, authorize_sensitive_action,
+    };
     use duovault_domain::space::{Epoch, Role};
     use duovault_domain::space_audit_log::{
         SpaceAuditActor, SpaceAuditKind, SpaceAuditLogPolicy, SpaceAuditSource,
@@ -3292,10 +3314,18 @@ mod tests {
             candidate,
             attempt,
             intent.alias,
-            AccountState::Active,
-            snapshot,
+            JoinExpectedBinding {
+                space_id: snapshot.space_id,
+                actor: snapshot.actor,
+                device_id: snapshot.device_id,
+                expected_owner: snapshot.expected_owner,
+                expected_member: snapshot.expected_member,
+                epoch: snapshot.epoch,
+                policy_version: snapshot.policy_version,
+            },
             intent.lifecycle_operation_id,
             intent.fingerprint,
+            ServerExpectedGrantBinding::from_server_computation(join_binding()),
         )
     }
 
@@ -3324,6 +3354,84 @@ mod tests {
             at(observed_offset),
             at(valid_offset),
         )
+    }
+
+    fn join_binding() -> SensitiveGrantBinding {
+        SensitiveGrantBinding {
+            param_digest: [1; 32],
+            fence_digest: [2; 32],
+            audience_digest: [3; 32],
+            digest_version: 1,
+        }
+    }
+
+    trait CompleteJoinFixture {
+        fn complete_join_fixture(
+            &self,
+            scope: &AuthenticatedScope,
+            assertion: ServerResolvedCompleteJoinAssertion,
+            key: VerifiedMemberKeyProvisionAssertion,
+            now: UnixSeconds,
+        ) -> Result<InviteCompleteJoinOutcome, InviteEndpointError>;
+    }
+
+    impl CompleteJoinFixture for InviteEndpoint<'_> {
+        fn complete_join_fixture(
+            &self,
+            scope: &AuthenticatedScope,
+            assertion: ServerResolvedCompleteJoinAssertion,
+            key: VerifiedMemberKeyProvisionAssertion,
+            now: UnixSeconds,
+        ) -> Result<InviteCompleteJoinOutcome, InviteEndpointError> {
+            let action = SensitiveAction::ConfirmMember {
+                space: assertion.space_id,
+                member: assertion.candidate_account_id,
+            };
+            let grant = authorize_sensitive_action(
+                SensitiveActionContext {
+                    account_id: scope.account_id(),
+                    account_state: AccountState::Active,
+                    device_id: Some(scope.device_id()),
+                    device_trust: DeviceTrustState::TrustedPrimary,
+                    session_authentication: SessionAuthentication::TrustedDevice,
+                    restriction: AccountRestriction::None,
+                },
+                action,
+                Some(
+                    VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                        scope.account_id(),
+                        Some(scope.device_id()),
+                        SensitiveOperationId::from_uuid(key.operation_id().as_uuid()).unwrap(),
+                        action,
+                        ReauthenticationMethod::VaultPassword,
+                        UnixSeconds::new(now.get().saturating_sub(10)),
+                        UnixSeconds::new(now.get().saturating_add(290)),
+                        join_binding(),
+                        scope.session_id().session_binding(),
+                    ),
+                ),
+                SensitiveActionPolicy {
+                    max_reauthentication_window_secs: 300,
+                },
+                now,
+            )
+            .map_err(|_| InviteEndpointError)?;
+            // Every legacy denial fixture with a valid grant must leave that
+            // operation's consumption record unchanged (including quota races
+            // with a different operation). Do not compare unrelated records.
+            let grants = self.store.grant_ledger_for_test();
+            let record = || {
+                grants.export_snapshot().unwrap().0.into_iter().find(|r| {
+                    r.account_id == grant.account_id() && r.operation_id == grant.operation_id()
+                })
+            };
+            let before = record();
+            let result = self.complete_join(scope, assertion, key, Some(&grant), now);
+            if result.is_err() {
+                assert_eq!(record(), before, "valid grant changed on join denial");
+            }
+            result
+        }
     }
 
     /// Gọi complete_join với assertion/khẳng định tươi khớp mọi
@@ -3387,7 +3495,7 @@ mod tests {
         now_offset: i64,
         scope_verified_offset: i64,
     ) -> Result<InviteCompleteJoinOutcome, InviteEndpointError> {
-        endpoint.complete_join(
+        endpoint.complete_join_fixture(
             &scope_at(owner, scope_verified_offset),
             complete_assertion(
                 space,
@@ -8564,7 +8672,7 @@ mod tests {
             "ServerResolvedCompleteJoinAssertion(..)"
         );
         let outcome = endpoint
-            .complete_join(
+            .complete_join_fixture(
                 &scope_at(&f, 0),
                 complete_assertion_value,
                 key_assertion(
@@ -8819,30 +8927,49 @@ mod tests {
             )
             .unwrap_err(),
         );
-        // Snapshot trạng thái lệch: tài khoản/thiết bị/tư cách.
-        for mutate in [
-            |snapshot: &mut LifecycleSnapshot| snapshot.account = AccountState::Inactive,
-            |snapshot: &mut LifecycleSnapshot| {
-                snapshot.device = DeviceState::Active(DeviceContext::Secondary)
-            },
-            |snapshot: &mut LifecycleSnapshot| snapshot.membership = MembershipState::NotMember,
-            |snapshot: &mut LifecycleSnapshot| snapshot.expected_member = Some(AccountId::new()),
-        ] {
-            let mut snapshot = retry_snapshot;
-            mutate(&mut snapshot);
-            assert_generic(
-                try_complete(
-                    &endpoint, &f, f.space, invite_id, r.owner, attempt, intent, snapshot, 400,
-                )
-                .unwrap_err(),
-            );
-        }
+        // Authority is no longer a caller claim. Restrict the actual owner
+        // under the stored fixture seam and confirm retry cannot acknowledge.
+        bundle_store.set_pending_email_test_seam(
+            f.owner,
+            Some(RestrictionInitiator::Known(Some(f.device))),
+        );
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                intent,
+                retry_snapshot,
+                400,
+            )
+            .unwrap_err(),
+        );
+        bundle_store.set_pending_email_test_seam(f.owner, None);
+        let mut wrong_member = retry_snapshot;
+        wrong_member.expected_member = Some(AccountId::new());
+        assert_generic(
+            try_complete(
+                &endpoint,
+                &f,
+                f.space,
+                invite_id,
+                r.owner,
+                attempt,
+                intent,
+                wrong_member,
+                400,
+            )
+            .unwrap_err(),
+        );
         // Cửa sổ key: hết hạn, chưa tới observed, quá dài, quan
         // sát trước mốc tạo lời mời.
         for (observed, valid) in [(100, 400), (500, 800), (100, 401), (50, 350)] {
             assert_generic(
                 endpoint
-                    .complete_join(
+                    .complete_join_fixture(
                         &scope_at(&f, 0),
                         complete_assertion(
                             f.space,
@@ -10187,7 +10314,7 @@ mod tests {
         // Stale scope: verified at(0), now vượt MAX_AGE.
         assert_generic(
             endpoint
-                .complete_join(&scope_at(&f, 0), valid_assertion(), valid_key(), at(10_000))
+                .complete_join_fixture(&scope_at(&f, 0), valid_assertion(), valid_key(), at(10_000))
                 .unwrap_err(),
         );
         // Chủ assertion lệch scope.
@@ -10195,7 +10322,7 @@ mod tests {
         assertion.owner_account_id = AccountId::new();
         assert_generic(
             endpoint
-                .complete_join(&scope_at(&f, 0), assertion, valid_key(), at(300))
+                .complete_join_fixture(&scope_at(&f, 0), assertion, valid_key(), at(300))
                 .unwrap_err(),
         );
         // Snapshot lệch từng trục claim.
@@ -10209,7 +10336,7 @@ mod tests {
             mutate(&mut snapshot);
             assert_generic(
                 endpoint
-                    .complete_join(
+                    .complete_join_fixture(
                         &scope_at(&f, 0),
                         complete_assertion(
                             f.space, invite_id, f.owner, r.owner, attempt, intent, snapshot,
@@ -10331,7 +10458,7 @@ mod tests {
         ] {
             assert_generic(
                 endpoint
-                    .complete_join(&scope_at(&f, 0), valid_assertion(), key, at(300))
+                    .complete_join_fixture(&scope_at(&f, 0), valid_assertion(), key, at(300))
                     .unwrap_err(),
             );
         }
@@ -10349,7 +10476,7 @@ mod tests {
         wrong_snapshot.device_id = wrong_device;
         assert_generic(
             endpoint
-                .complete_join(
+                .complete_join_fixture(
                     &scope_with(f.owner, wrong_device, f.session, 0),
                     complete_assertion(
                         f.space,
@@ -10382,7 +10509,7 @@ mod tests {
         store.revoke_session(f.owner, f.session).unwrap();
         assert_generic(
             endpoint
-                .complete_join(&scope_at(&f, 0), valid_assertion(), valid_key(), at(300))
+                .complete_join_fixture(&scope_at(&f, 0), valid_assertion(), valid_key(), at(300))
                 .unwrap_err(),
         );
         assert_eq!(
@@ -10397,7 +10524,7 @@ mod tests {
             .register_session(f.owner, f.device, new_session, at(-1_000), at(1_000_000))
             .unwrap();
         let outcome = endpoint
-            .complete_join(
+            .complete_join_fixture(
                 &scope_with(f.owner, f.device, new_session, 0),
                 valid_assertion(),
                 valid_key(),
@@ -12698,13 +12825,16 @@ mod tests {
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
         let intent = join_intent(0x91);
         let snapshot = owner_snapshot(&f, f.space, None, 1, 1);
-        let mut inactive = complete_assertion(
+        let inactive = complete_assertion(
             f.space, invite_id, f.owner, r.owner, attempt, intent, snapshot,
         );
-        inactive.candidate_account_state = AccountState::Inactive;
+        bundle_store.set_pending_email_test_seam(
+            r.owner,
+            Some(RestrictionInitiator::Known(Some(r.device))),
+        );
         assert_generic(
             endpoint
-                .complete_join(
+                .complete_join_fixture(
                     &scope_at(&f, 0),
                     inactive,
                     key_assertion(
@@ -12729,6 +12859,7 @@ mod tests {
                 .2,
             None
         );
+        bundle_store.set_pending_email_test_seam(r.owner, None);
         join_pending_space(&endpoint, &f, &r, f.space, invite_id, attempt, 0x92);
 
         let other = recipient(&store, &bundle_store);
@@ -13251,6 +13382,7 @@ mod tests {
                 fixed_bundle_store =
                     new_bundle_store(sessions.clone(), store.grant_ledger_for_test().clone());
                 genesis_bundle(&fixed_bundle_store, f.owner, f.device);
+                genesis_bundle(&fixed_bundle_store, r.owner, r.device);
                 InviteEndpoint::new(
                     &store,
                     &fixed_bundle_store,
