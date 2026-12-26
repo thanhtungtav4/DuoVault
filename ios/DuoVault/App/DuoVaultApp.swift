@@ -4,7 +4,10 @@ import SwiftUI
 struct DuoVaultApp: App {
     var body: some Scene {
         WindowGroup {
-            ShellView(model: ShellViewModel())
+            ShellView(
+                model: ShellViewModel(),
+                shield: PrivacyShieldModel(readIsCaptured: { UIScreen.main.isCaptured })
+            )
                 .preferredColorScheme(.dark)
         }
     }

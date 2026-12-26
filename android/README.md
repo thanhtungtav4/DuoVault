@@ -17,6 +17,7 @@ hay instrumented tests.
 
 - `feature/shell|vault|space|settings|shared/` khung demo DuetVault (cổng khóa, tab Két/Space/Cài đặt, màn dung lượng; dữ liệu giả `DemoData`, chưa mã hóa, không máy chủ, điều hướng bằng trạng thái của `ShellViewModel`); `ui/theme/` token màu từ mockup v2, `ui/components/` dùng chung; chuỗi tiếng Việt ở `res/values/`, tiếng Anh ở `res/values-en/`. Tên hiển thị DuetVault, package giữ nguyên.
 - `allowBackup=false` để két không vào bản sao lưu của Android.
+- `MainActivity` đặt `FLAG_SECURE` cho cả cửa sổ: hệ thống chặn chụp/quay và che ảnh Recents, kể cả ảnh chụp để làm bằng chứng test. Rời màn hình là khóa két ngay, xoay máy thì không. Dialog/cửa sổ mới phải giữ cờ này.
 - Hilt (DI) thêm khi có dịch vụ đầu tiên cần tiêm; lõi Rust (UniFFI + `cargo-ndk`) gắn ở spike S8.
 - `applicationId` `com.duovault.app` là tạm.
 
