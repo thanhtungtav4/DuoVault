@@ -30,6 +30,15 @@ final class PrivacyShieldModelTests: XCTestCase {
         }
     }
 
+    func testLiveCaptureIsCoveredBeforeNotificationRefreshesModel() {
+        let model = makeModel()
+        screen.isCaptured = true
+        XCTAssertFalse(model.isCaptured)
+        XCTAssertEqual(model.cover(scenePhase: .active, isUnlocked: true), .captured)
+        model.screenshotTaken(isUnlocked: true)
+        XCTAssertFalse(model.hasPendingScreenshot)
+    }
+
     func testCaptureAlreadyRunningAtLaunchIsCovered() {
         let model = makeModel(isCaptured: true)
         XCTAssertEqual(model.cover(scenePhase: .active, isUnlocked: true), .captured)
