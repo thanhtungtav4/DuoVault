@@ -20,6 +20,26 @@ pub struct OtpLoginBinding {
     pub email_identity_id: EmailIdentityId,
 }
 
+/// Candidate from the current email identity join, NOT an authenticated
+/// assertion. Never use it to mint a scope/session; issuance must recheck
+/// the same pair under account locks. No Debug or caller constructor.
+pub struct LoginEmailCandidate {
+    account_id: AccountId,
+    email_identity_id: EmailIdentityId,
+}
+
+impl LoginEmailCandidate {
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn email_identity_id(&self) -> EmailIdentityId {
+        self.email_identity_id
+    }
+}
+
 /// Chỉ có thẻ opaque của mã; không có email/mã rõ.
 pub struct StoredOtpLoginRequest {
     binding: Option<OtpLoginBinding>,
@@ -194,6 +214,37 @@ pub(crate) async fn read_locked_defence(
 }
 
 impl StoreTransaction {
+    /// Resolve a version-1 email lookup tag to the account's current identity
+    /// (0033 + 0012), after the caller's rate admission has committed.
+    /// An orphan or former identity cannot match. No plaintext email, and no
+    /// row locks here: issue_sign_in_otp must check current authority under
+    /// its canonical account-lock sequence, including lock/closure state.
+    /// # Errors
+    /// Invalid stored identity or DB error poisons this transaction.
+    pub async fn lookup_login_email(
+        &mut self,
+        lookup_tag: &[u8; 32],
+    ) -> Result<Option<LoginEmailCandidate>, StoreError> {
+        self.run(async |conn| {
+            let row = sqlx::query_as::<_, (Uuid, Uuid)>(
+                "SELECT a.account_id,e.identity_id FROM app.email_identities e
+                 JOIN app.account_email_changes a ON a.current_identity_id=e.identity_id
+                 WHERE e.tag_key_version=1 AND e.lookup_tag=$1",
+            )
+            .bind(lookup_tag.as_slice())
+            .fetch_optional(conn)
+            .await?;
+            row.map(|(account, identity)| {
+                Ok(LoginEmailCandidate {
+                    account_id: required_id(account, AccountId::from_uuid)?,
+                    email_identity_id: required_id(identity, EmailIdentityId::from_uuid)?,
+                })
+            })
+            .transpose()
+        })
+        .await
+    }
+
     /// Đọc và khóa đầu sổ OTP hiện có. Caller bundle lấy khóa tầng
     /// trước/đầu sổ khóa tài khoản **trước** thao tác này (0022).
     /// `None` là thiếu hàng, không tự dựng trạng thái rỗng.

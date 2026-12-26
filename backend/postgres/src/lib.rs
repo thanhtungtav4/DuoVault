@@ -34,7 +34,7 @@ pub use account_ledger::LedgerGenesisOutcome;
 pub use auth_session::OtpSession;
 pub use config::{ConfigError, DATABASE_URL_VAR, DatabaseConfig};
 pub use error::{SqlState, StoreError};
-pub use otp_read::{OtpLoginBinding, StoredOtpLoginRequest};
+pub use otp_read::{LoginEmailCandidate, OtpLoginBinding, StoredOtpLoginRequest};
 pub use otp_write::{
     OtpAdmissionTicket, OtpIssueWriteOutcome, OtpRequestTags, OtpVerificationWriteOutcome,
 };
