@@ -15,13 +15,13 @@ Vi phạm quy tắc “PHẢI/CẤM” là lý do đủ để từ chối PR.
 7. **Dữ liệu liên kết (AAD)** mỗi khúc PHẢI gồm phiên bản định dạng, mã thuật toán, ID tệp, ID két/space, epoch (spec §4.3a).
 8. **Mọi định dạng có số phiên bản và mã thuật toán.** Trình đọc từ chối phiên bản lạ và mã thuật toán không nằm trong danh sách cho phép; không “thử giải mã đại”.
 9. **Đổi định dạng là thay đổi phá tương thích:** cần vector kiểm thử mới, giữ khả năng đọc dữ liệu cũ, 2 người duyệt (CONTRIBUTING §5), và cập nhật đặc tả định dạng.
-10. **Vector kiểm thử** cho mọi primitive và định dạng nằm trong `core/test-vectors/`, chạy trên Rust, iOS và Android. Không merge thay đổi mật mã nếu vector chưa qua trên cả ba.
+10. **Vector kiểm thử** cho mọi primitive và định dạng nằm trong `core/test-vectors/`, chạy trên Rust, iOS và Android. Không merge thay đổi mật mã nếu vector chưa qua trên cả ba. Ngoại lệ hẹp (CTO chốt 26/12/2026): primitive chỉ chạy trên server và không vào bản di động chỉ cần vector qua trên Rust cộng một bản tính độc lập; mọi thứ vào di động vẫn đủ ba nền tảng.
 11. **Fuzz** mọi parser định dạng (tệp, manifest, gói sao lưu, gói chuyển két, vé). Lỗi fuzz tìm được thành test hồi quy.
 
 ## 2. Khóa và bí mật trong bộ nhớ
 
 1. Kiểu chứa khóa PHẢI bọc trong `secrecy::SecretBox`/`Zeroizing` (Rust); không `Clone`, không `Debug`/`Display` in ra giá trị, không `Serialize` ngoài hàm bọc khóa chính thức.
-2. Giữ bí mật trong bộ nhớ ngắn nhất có thể; xóa (zeroize) ngay khi dùng xong và khi két bị khóa.
+2. Giữ bí mật trong bộ nhớ ngắn nhất có thể; xóa (zeroize) ngay khi dùng xong và khi két bị khóa. Ngoại lệ có điều kiện và hẹp theo chốt Ember 26/12/2026: `DigestKey` server cho đăng nhập **dev, dữ liệu giả** được giữ trong RAM suốt đời process cho đến quyết định B-S3/G2 về lưu giữ khóa; zeroize khi hủy vẫn bắt buộc, không log/serialize giá trị. Staging/production không được bật đăng nhập trước G2 và phải qua secret store, đánh giá core dump/swap/memory-copy theo threat model. Không áp ngoại lệ này cho khóa két, VMK, DEK, bí mật FFI hoặc production; không chốt primitive/mở gate.
 3. Bí mật vượt qua FFI sang Swift/Kotlin chỉ khi bắt buộc (ví dụ khóa khôi phục hiển thị một lần); bên app xóa bộ đệm sau khi dùng.
 4. **CẤM ghi bản rõ ra đĩa**, kể cả tệp tạm, cache ảnh thu nhỏ, cache trình phát. Trình phát nhận khúc đã giải mã trong bộ nhớ.
 5. Khóa phần cứng: dùng Secure Enclave / Android Keystore (ưu tiên StrongBox), yêu cầu sinh trắc học, mất hiệu lực khi thêm sinh trắc học mới (spec §4.3a).

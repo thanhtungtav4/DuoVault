@@ -3283,13 +3283,16 @@ impl InMemoryDevStore {
         }
         // Account and restriction come from actual owner/candidate under one
         // bundle guard. Valid fresh grant is not burned on any such denial.
+        let Some((candidate_account_state, candidate_restriction)) = authority.candidate_facts()
+        else {
+            return Err(StoreError::CasConflict);
+        };
         if authority.owner_restriction() != AccountRestriction::None
-            || authority.candidate_state() != AccountState::Active
-            || authority.candidate_restriction() != AccountRestriction::None
+            || candidate_account_state != AccountState::Active
+            || candidate_restriction != AccountRestriction::None
         {
             return Err(StoreError::CasConflict);
         }
-        let candidate_account_state = authority.candidate_state();
         let slot = inner
             .spaces
             .get_mut(&space_id)

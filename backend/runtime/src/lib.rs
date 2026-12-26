@@ -34,7 +34,7 @@ use duovault_contracts::{
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 use tracing_subscriber::EnvFilter;
 
 const DEFAULT_BIND_ADDR: &str = "0.0.0.0:8080";
@@ -55,6 +55,10 @@ const READY_CACHE_TTL: Duration = Duration::from_secs(1);
 
 /// Trần cho một lượt kiểm readiness, kể cả khi hàm kiểm quên tự đặt.
 const READY_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Bound all in-flight readiness requests (one check + waiters).
+/// Operational guard; not a product quota or gate.
+const READY_REQUEST_LIMIT: usize = 16;
 
 /// Có tham số `--healthcheck` trong danh sách đối số (đã bỏ tên chương trình) không.
 #[must_use]
@@ -224,7 +228,8 @@ pub fn with_health(info: ServiceInfo, routes: Router) -> Router {
 /// cùng thân như `/v1/health`; không thì `503` với thân lỗi generic
 /// `service.unavailable`, không nói phụ thuộc nào hỏng (lý do chỉ ghi log
 /// phía hàm kiểm). Mỗi lúc chạy tối đa một lượt kiểm, kết quả dùng lại
-/// [`READY_CACHE_TTL`].
+/// [`READY_CACHE_TTL`]. Tối đa 16 request readiness đồng thời;
+/// vượt trần trả generic 503 ngay, không xếp thêm hàng.
 ///
 /// # Panics
 ///
@@ -250,6 +255,7 @@ where
         unavailable,
         unavailable_status,
         last: Mutex::new(None),
+        admission: Semaphore::new(READY_REQUEST_LIMIT),
     });
     routes.route(
         "/v1/ready",
@@ -266,6 +272,7 @@ struct ReadyState<F> {
     unavailable: ApiErrorBody,
     unavailable_status: StatusCode,
     last: Mutex<Option<(tokio::time::Instant, bool)>>,
+    admission: Semaphore,
 }
 
 impl<F, Fut> ReadyState<F>
@@ -291,7 +298,14 @@ where
 
     async fn respond(&self) -> Response {
         let no_store = [(header::CACHE_CONTROL, "no-store")];
-        if self.is_ready().await {
+        // No unbounded queue behind the single-flight mutex. Cancellation
+        // and timeout release the permit automatically, no cached result is
+        // changed by a refused request.
+        let ready = match self.admission.try_acquire() {
+            Ok(_permit) => self.is_ready().await,
+            Err(_) => false,
+        };
+        if ready {
             (no_store, Json(self.ready.clone())).into_response()
         } else {
             let body = Json(self.unavailable.clone());
@@ -473,6 +487,39 @@ mod tests {
         tokio::time::advance(READY_CACHE_TTL).await;
         assert_eq!(get_ready(&router).await.0, StatusCode::OK);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn readiness_capacity_refuses_excess_without_queue_and_recovers_after_cancel() {
+        use std::{
+            future::Future,
+            task::{Context, Waker},
+        };
+        // Hold futures by polling directly: no timing-dependent task scheduling.
+        let router = with_ready(INFO, Router::new(), std::future::pending::<bool>);
+        let mut requests: Vec<_> = (0..READY_REQUEST_LIMIT)
+            .map(|_| Box::pin(get_ready(&router)))
+            .collect();
+        let mut context = Context::from_waker(Waker::noop());
+        for future in &mut requests {
+            assert!(future.as_mut().poll(&mut context).is_pending());
+        }
+        let (status, cache, body) =
+            tokio::time::timeout(Duration::from_millis(1), get_ready(&router))
+                .await
+                .expect("excess readiness must not queue behind an in-flight check");
+        assert_eq!(
+            (status, cache.as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, "no-store")
+        );
+        assert!(
+            String::from_utf8(body)
+                .unwrap()
+                .contains("service.unavailable")
+        );
+        drop(requests.pop().unwrap());
+        let mut admitted = Box::pin(get_ready(&router));
+        assert!(admitted.as_mut().poll(&mut context).is_pending());
     }
 
     #[tokio::test(start_paused = true)]

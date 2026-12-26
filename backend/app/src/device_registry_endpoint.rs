@@ -1536,10 +1536,30 @@ mod tests {
         let endpoint = DeviceRegistryEndpoint::new(&store, MAX_AGE);
         let snap = snapshot(&f);
 
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .generation(&scope(&f, 0).otp_only_for_test(), at(0))
+                .is_err(),
+            "otp_only generation"
+        );
         assert_eq!(endpoint.generation(&scope(&f, 0), at(0)).unwrap(), 1);
 
         // begin -> cancel
         let pending_id = PendingDeviceEnrollmentId::new();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .begin_pending_device(
+                    &scope_as(&f, f.secondary, 100).otp_only_for_test(),
+                    1,
+                    &snap,
+                    begin_assertion(&f, pending_id, f.secondary, 100),
+                    at(100),
+                )
+                .is_err(),
+            "otp_only begin_pending_device"
+        );
         let outcome = endpoint
             .begin_pending_device(
                 &scope_as(&f, f.secondary, 100),
@@ -1553,6 +1573,22 @@ mod tests {
             outcome,
             PendingDeviceOutcome::PendingCreated { .. }
         ));
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(endpoint
+            .cancel_pending_device(
+                &scope(&f, 150).otp_only_for_test(),
+                2,
+                &snap,
+                VerifiedPendingDeviceCancellationAssertion::from_server_verification_with_session(
+                    f.account,
+                    pending_id,
+                    f.primary,
+                    at(140),
+                    at(250),
+                    fixture_session(&f, f.primary).session_binding(),
+                ),
+                at(150),
+            ).is_err(), "otp_only cancel_pending_device");
         let outcome = endpoint
             .cancel_pending_device(
                 &scope(&f, 150),
@@ -1589,6 +1625,22 @@ mod tests {
             )
             .unwrap();
         let enroll_op = DeviceOperationId::new();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .enroll_device(
+                    &scope_as(&f, f.secondary, 250).otp_only_for_test(),
+                    4,
+                    enroll_op,
+                    f.secondary,
+                    &snap,
+                    recovery_evidence(&f, enroll_op, f.secondary, pending_id, 250),
+                    at(250),
+                    None,
+                )
+                .is_err(),
+            "otp_only enroll_device"
+        );
         let outcome = endpoint
             .enroll_device(
                 &scope_as(&f, f.secondary, 250),
@@ -1636,6 +1688,22 @@ mod tests {
 
         // revoke máy chính bằng máy phụ + khóa khôi phục
         let revoke_op = DeviceOperationId::new();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .revoke_device(
+                    &scope_as(&f, f.secondary, 300).otp_only_for_test(),
+                    5,
+                    revoke_op,
+                    f.primary,
+                    &snap,
+                    revoke_grant(&f, revoke_op, f.secondary, f.primary, 300),
+                    at(300),
+                    expected_grant_binding(),
+                )
+                .is_err(),
+            "otp_only revoke_device"
+        );
         let outcome = endpoint
             .revoke_device(
                 &scope_as(&f, f.secondary, 300),
@@ -3986,6 +4054,21 @@ mod tests {
                 .generation(&scope_as(&f, f.secondary, 350), at(350))
                 .unwrap(),
             6
+        );
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .promote_primary(
+                    &scope_as(&f, f.secondary, 360).otp_only_for_test(),
+                    6,
+                    promote_op,
+                    f.secondary,
+                    &snap,
+                    make_evidence(true, true, 360),
+                    at(360),
+                )
+                .is_err(),
+            "otp_only promote_primary"
         );
         let outcome = endpoint
             .promote_primary(

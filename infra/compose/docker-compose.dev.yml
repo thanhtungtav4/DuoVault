@@ -39,6 +39,9 @@ services:
 
   app:
     <<: *backend-dev
+    environment:
+      # Giá trị cố định, không đọc từ shell hay .env.dev.
+      APP_ENV: dev
 
   token-broker:
     # Không mở cổng ra host kể cả localhost (security-rules §3).

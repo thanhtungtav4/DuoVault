@@ -1,6 +1,6 @@
 [package]
 name = "duovault-contracts"
-description = "Kiểu dữ liệu dùng chung giữa các dịch vụ: lỗi API công khai, health"
+description = "Kiểu dữ liệu dùng chung giữa các dịch vụ: lỗi API công khai, health, đăng nhập OTP"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true
