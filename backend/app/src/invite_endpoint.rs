@@ -2565,9 +2565,11 @@ impl<'a> InviteEndpoint<'a> {
             .bundle_store
             .probe_owner_primary_device(scope.account_id(), scope.device_id(), server_now)
             .map_err(|_| InviteEndpointError)?;
-        let authority = primary_probe
-            .resolve_join_candidate(assertion.candidate_account_id, server_now)
-            .map_err(|_| InviteEndpointError)?;
+        // Preserve the sealed binding even when the candidate cannot be
+        // resolved. The store classifies the grant under its locks before
+        // denying missing/invalid candidate facts; the public error stays generic.
+        let authority =
+            primary_probe.resolve_join_candidate(assertion.candidate_account_id, server_now);
         let (generation, outcome) = self
             .store
             .complete_join_bound(
@@ -10523,6 +10525,18 @@ mod tests {
         store
             .register_session(f.owner, f.device, new_session, at(-1_000), at(1_000_000))
             .unwrap();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .complete_join_fixture(
+                    &scope_with(f.owner, f.device, new_session, 0).otp_only_for_test(),
+                    valid_assertion(),
+                    valid_key(),
+                    at(300),
+                )
+                .is_err(),
+            "otp_only complete_join_fixture"
+        );
         let outcome = endpoint
             .complete_join_fixture(
                 &scope_with(f.owner, f.device, new_session, 0),
@@ -13831,9 +13845,23 @@ mod tests {
                 .generation(&scope_at(&f, 0), bundle(&f), at(450))
                 .unwrap_err(),
         );
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .generation(&active.otp_only_for_test(), bundle(&f), at(450))
+                .is_err(),
+            "otp_only generation"
+        );
         assert_eq!(
             endpoint.generation(&active, bundle(&f), at(450)).unwrap(),
             0
+        );
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .issue_invite(&active.otp_only_for_test(), bundle(&f), 0, at(500))
+                .is_err(),
+            "otp_only issue_invite"
         );
         let first = endpoint
             .issue_invite(&active, bundle(&f), 0, at(500))
@@ -13870,6 +13898,17 @@ mod tests {
                 .0,
             2
         );
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .cancel_invite(
+                    &active.otp_only_for_test(),
+                    cancel_assertion(f.space, second.invite_id(), f.owner),
+                    at(540),
+                )
+                .is_err(),
+            "otp_only cancel_invite"
+        );
         let cancelled = endpoint
             .cancel_invite(
                 &active,
@@ -13886,6 +13925,17 @@ mod tests {
             .issue_invite(&active, bundle(&f), 3, at(600))
             .unwrap();
         let attempt = JoinAttemptId::new();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .consume_invite(
+                    &scope_at(&r, 0).otp_only_for_test(),
+                    assertion(f.space, third.invite_id(), &r, attempt),
+                    at(610),
+                )
+                .is_err(),
+            "otp_only consume_invite"
+        );
         let consumed = endpoint
             .consume_invite(
                 &scope_at(&r, 0),
@@ -13914,6 +13964,17 @@ mod tests {
                 attempt,
                 outcome: JoinOutcome::Pending,
             })
+        );
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .reject_join(
+                    &active.otp_only_for_test(),
+                    reject_assertion(f.space, third.invite_id(), f.owner, r.owner, attempt),
+                    at(630),
+                )
+                .is_err(),
+            "otp_only reject_join"
         );
         let rejected = endpoint
             .reject_join(

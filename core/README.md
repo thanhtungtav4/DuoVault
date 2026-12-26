@@ -11,7 +11,13 @@ cargo run -p uniffi-bindgen -- generate --library target/debug/libduovault_core.
 
 Đóng gói XCFramework (iOS) và AAR qua `cargo-ndk` (Android) là phần của spike S8; app chưa gọi lõi.
 
-Chưa có mã mật mã. Mọi thay đổi ở đây theo `docs/standards/security-rules.md` và cần 2 người duyệt.
+Trong `duovault-core` chưa có mã mật mã. Mọi thay đổi ở đây theo `docs/standards/security-rules.md` và cần 2 người duyệt.
+
+## `server-digest/`: băm có khóa, chỉ server
+
+Crate riêng `duovault-server-digest` (ADR-0014 mục 6): HMAC-SHA-256 cho thẻ email, mã OTP, token phiên, tham chiếu xin mã và khóa bộ đếm, cộng 256 bit ngẫu nhiên từ hệ điều hành. Backend gọi crate này thay vì crate mật mã. Thuật toán, độ dài khóa và cách mã hóa thông điệp là **tạm** tới G2.
+
+Nó không phải là feature của `duovault-core`: Cargo gộp feature khi build cả workspace, còn crate riêng thì không thể lọt vào thư viện di động nếu `duovault-core` không khai phụ thuộc. `server-digest/tests/mobile_boundary.rs` kiểm điều đó trên `Cargo.lock`.
 
 ## Skeleton hiện tại
 

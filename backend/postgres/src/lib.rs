@@ -19,6 +19,8 @@
 #![forbid(unsafe_code)]
 
 mod account_ledger;
+mod auth_rate_limits;
+mod auth_session;
 mod config;
 mod error;
 mod otp_read;
@@ -27,6 +29,7 @@ mod role;
 mod schema;
 
 pub use account_ledger::LedgerGenesisOutcome;
+pub use auth_session::OtpSession;
 pub use config::{ConfigError, DATABASE_URL_VAR, DatabaseConfig};
 pub use error::{SqlState, StoreError};
 pub use otp_read::{OtpLoginBinding, StoredOtpLoginRequest};

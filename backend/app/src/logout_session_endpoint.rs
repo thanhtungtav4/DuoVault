@@ -20,6 +20,8 @@
 //!   `Clone`/`Copy`, tiêu hao theo giá trị; remint trong crate qua
 //!   getter + constructor `pub(crate)` trước khi move vẫn là
 //!   residual mint-discipline cũ (ngoài crate chặn trực tiếp).
+//! - Chỉ mức legacy; OTP-only không dùng sổ fake. Logout OTP-only thật
+//!   sẽ dùng duy nhất kho PostgreSQL của phiên đó.
 //! - Đúng một lần gọi store, một critical section chỉ khóa sổ
 //!   phiên (sổ serialize mọi đường chạm bản ghi phiên; khóa
 //!   bundle thừa và bundle poison không được giết kill-switch
@@ -45,7 +47,7 @@
 //!   nên cấp lại được nếu caller mint lại (hàng rào mint UUID
 //!   tươi phía server, hợp đồng ở
 //!   [`crate::session_registry`]).
-//! - Lỗi duy nhất: poison sổ phiên →
+//! - Lỗi generic: mức không legacy hoặc poison sổ phiên →
 //!   [`LogoutSessionEndpointError`] generic, `public_code`
 //!   `auth.not_available` (khớp hằng contracts, không mã mới),
 //!   không `source()`/ID/mốc, `Debug`/`Display` một nhãn che.
@@ -135,11 +137,15 @@ impl<'a> LogoutSessionEndpoint<'a> {
     /// nhất, idempotent `Ok` mọi trạng thái (doc module).
     ///
     /// # Errors
-    /// [`LogoutSessionEndpointError`] generic chỉ khi poison.
+    /// [`LogoutSessionEndpointError`] generic khi mức phiên không legacy hoặc poison.
+    /// OTP-only đăng xuất bằng kho PostgreSQL của chính nó, không qua facade fake.
     pub fn logout_presenter_session(
         &self,
         scope: AuthenticatedScope,
     ) -> Result<(), LogoutSessionEndpointError> {
+        scope
+            .require_legacy_level()
+            .map_err(|_| LogoutSessionEndpointError)?;
         self.store
             .revoke_presenter_session(scope.account_id(), scope.device_id(), scope.session_id())
             .map_err(|_| LogoutSessionEndpointError)
@@ -373,6 +379,11 @@ mod tests {
         genesis_bundle(&pair, account2, primary2);
         login(&pair, account2, primary2, session, 100);
 
+        assert!(
+            logout(&pair, scope.otp_only_for_test()).is_err(),
+            "otp_only fake logout_presenter_session"
+        );
+        assert!(bundle_live(&pair, account, primary, session, 110));
         logout(&pair, scope).unwrap();
         assert!(!bundle_live(&pair, account, primary, session, 110));
         assert!(!dev_live(&pair, account, primary, session, 110));
