@@ -7,7 +7,8 @@
 //!
 //! - Module này là **kỷ luật call-site ở mức kiểu**, không phải bằng chứng
 //!   mật mã: constructor mint scope và khẳng định sở hữu
-//!   (`from_server_verification` của cả hai kiểu) là đường dựng duy nhất
+//!   (`from_server_verification` của cả hai kiểu và `from_otp_only`
+//!   riêng scope) là các đường dựng sealed
 //!   (trường riêng tư, không `Clone`/`Copy`/`Default`/`Serialize`,
 //!   `Debug` che) và đã thu xuống `pub(crate)`: crate phụ thuộc không
 //!   mint/remint **trực tiếp** được nữa. Nhưng mã **trong crate này** vẫn
@@ -146,7 +147,10 @@
 //!   chỉ `plan_account_creation` mint); **BLOCK expose HTTP
 //!   genesis** khi chưa có luồng xác thực thật + rate-limit
 //!   đứng trước facade đó.
-//! - Endpoint đặc quyền phải gọi [`AuthenticatedScope::require_fresh`]
+//! - Mọi facade nghiệp vụ legacy dùng [`AuthenticatedScope::require_fresh`]
+//!   để chặn mức OTP-only trước khi kiểm freshness; fake logout chặn
+//!   mức OTP-only riêng, vẫn không kiểm freshness cho legacy.
+//!   Endpoint đặc quyền phải gọi [`AuthenticatedScope::require_fresh`]
 //!   **trước lần gọi kho đầu tiên** của request, với trần tuổi do chính
 //!   sách endpoint truyền vào (module này không đặt hằng chính sách
 //!   nào; endpoint lời mời fake đã làm đúng thứ tự này: tươi →
@@ -286,7 +290,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use duovault_app::AuthenticatedScope;
+//! use duovault_app::{AuthSessionLevel, AuthenticatedScope};
 //! use duovault_domain::ids::{AccountId, DeviceId};
 //! use duovault_domain::invite::UnixSeconds;
 //! let _scope = AuthenticatedScope {
@@ -294,6 +298,7 @@
 //!     device_id: DeviceId::new(),
 //!     session_id: todo!(),
 //!     verified_at: UnixSeconds::new(0),
+//!     level: AuthSessionLevel::LegacyVerified,
 //! };
 //! ```
 //!
@@ -307,6 +312,16 @@
 //!     DeviceId::new(),
 //!     session_id,
 //!     UnixSeconds::new(0),
+//! );
+//! ```
+//!
+//! ```compile_fail
+//! use duovault_app::{AuthSessionId, AuthenticatedScope};
+//! use duovault_domain::ids::{AccountId, DeviceId};
+//! use duovault_domain::invite::UnixSeconds;
+//! let session_id: AuthSessionId = todo!();
+//! let _scope = AuthenticatedScope::from_otp_only(
+//!     AccountId::new(), DeviceId::new(), session_id, UnixSeconds::new(0),
 //! );
 //! ```
 //!
@@ -421,19 +436,31 @@ impl fmt::Debug for AuthSessionId {
     }
 }
 
+/// Closed session level. LegacyVerified preserves only the existing fake
+/// facade's behavior; it is not proof of a trusted device. The new OTP
+/// path can mint only OtpOnly and cannot use legacy business endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthSessionLevel {
+    LegacyVerified,
+    OtpOnly,
+}
+
 /// Phạm vi một request đã xác thực gồm tài khoản, thiết bị, phiên đăng
 /// nhập và mốc xác thực. Trường riêng tư, không có
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` che; kho nhận
 /// `&AuthenticatedScope` và suy danh tính đích từ đây. Đường dựng duy
-/// nhất là constructor `from_server_verification` `pub(crate)`.
+/// nhất là hai constructor sealed `from_server_verification` (legacy)
+/// và `from_otp_only` (lát login).
 pub struct AuthenticatedScope {
     account_id: AccountId,
     device_id: DeviceId,
     session_id: AuthSessionId,
     verified_at: UnixSeconds,
+    level: AuthSessionLevel,
 }
 
 impl AuthenticatedScope {
+    /// Mint scope legacy (chỉ facade fake hiện có), không dùng cho OTP.
     /// Mint scope sau khi endpoint đã xác thực thật request này (theo
     /// từng request, không cache, không mint từ ID máy khách tự khai).
     /// Hàm này tự thân không chứng minh việc xác thực đã xảy ra: kỷ luật
@@ -450,6 +477,48 @@ impl AuthenticatedScope {
             device_id,
             session_id,
             verified_at,
+            level: AuthSessionLevel::LegacyVerified,
+        }
+    }
+
+    /// Mint only after a live OTP-only session is verified from the database.
+    /// The IDs/time come from server lookup, never a request body.
+    #[allow(dead_code)] // Wired by the later login route slice.
+    #[must_use]
+    pub(crate) const fn from_otp_only(
+        account_id: AccountId,
+        device_id: DeviceId,
+        session_id: AuthSessionId,
+        verified_at: UnixSeconds,
+    ) -> Self {
+        Self {
+            account_id,
+            device_id,
+            session_id,
+            verified_at,
+            level: AuthSessionLevel::OtpOnly,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn otp_only_for_test(&self) -> Self {
+        Self::from_otp_only(
+            self.account_id,
+            self.device_id,
+            self.session_id,
+            self.verified_at,
+        )
+    }
+
+    #[must_use]
+    pub const fn level(&self) -> AuthSessionLevel {
+        self.level
+    }
+
+    pub(crate) fn require_legacy_level(&self) -> Result<(), AuthScopeError> {
+        match self.level {
+            AuthSessionLevel::LegacyVerified => Ok(()),
+            AuthSessionLevel::OtpOnly => Err(AuthScopeError::InsufficientSessionLevel),
         }
     }
 
@@ -473,6 +542,8 @@ impl AuthenticatedScope {
         self.verified_at
     }
 
+    /// Cổng của mọi facade nghiệp vụ hiện có: legacy-level trước,
+    /// sau đó kiểm scope đủ tươi. OTP-only không qua cổng này dù tươi.
     /// Kiểm scope còn đủ tươi cho thao tác sắp gọi: tuổi
     /// `now - verified_at` không vượt `max_age_secs` (trần do tầng gọi
     /// truyền theo chính sách của nó; không hằng chính sách, không
@@ -482,8 +553,9 @@ impl AuthenticatedScope {
     /// # Errors
     ///
     /// [`AuthScopeError::ScopeNotFresh`] khi scope không còn tươi theo
-    /// các trường hợp trên.
+    /// các trường hợp trên; [`AuthScopeError::InsufficientSessionLevel`] cho OTP-only.
     pub fn require_fresh(&self, now: UnixSeconds, max_age_secs: u64) -> Result<(), AuthScopeError> {
+        self.require_legacy_level()?;
         let age_secs = now
             .get()
             .checked_sub(self.verified_at.get())
@@ -561,6 +633,8 @@ pub enum AuthScopeError {
     InvalidAuthSessionId,
     /// Scope không còn đủ tươi theo trần tuổi tầng gọi truyền.
     ScopeNotFresh,
+    /// Mức phiên không cho phép facade legacy.
+    InsufficientSessionLevel,
 }
 
 impl AuthScopeError {
@@ -573,6 +647,10 @@ impl AuthScopeError {
                 "invalid auth session",
             ),
             Self::ScopeNotFresh => ("AuthScopeError::ScopeNotFresh", "auth scope not fresh"),
+            Self::InsufficientSessionLevel => (
+                "AuthScopeError::InsufficientSessionLevel",
+                "insufficient session level",
+            ),
         }
     }
 }
@@ -612,6 +690,20 @@ mod tests {
         );
         let session_id = AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap();
         assert_eq!(format!("{session_id:?}"), "AuthSessionId(..)");
+    }
+
+    #[test]
+    fn otp_only_is_not_legacy_even_when_fresh() {
+        let now = UnixSeconds::new(1_000);
+        let legacy = scope_verified_at(now);
+        assert_eq!(legacy.level(), AuthSessionLevel::LegacyVerified);
+        let otp = legacy.otp_only_for_test();
+        assert_eq!(otp.level(), AuthSessionLevel::OtpOnly);
+        assert_eq!(
+            otp.require_fresh(now, 0),
+            Err(AuthScopeError::InsufficientSessionLevel)
+        );
+        assert_eq!(format!("{otp:?}"), "AuthenticatedScope(..)");
     }
 
     #[test]
