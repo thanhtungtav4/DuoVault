@@ -5,7 +5,7 @@
 - **Tác giả:** Dev (phần schema account lock)
 - **Người duyệt:** Tech Lead (đã chốt residual §16#29
   persistence account_lock, không chồng Dot; quyết CTO:
-  0019 bất biến, 0020 tự mang ACL/grant bảng mình + bump
+  0019 không sửa để thêm bảng/grant (ngoại lệ 25/12/2026 tại backend/db/README.md), 0020 tự mang ACL/grant bảng mình + bump
   inventory 19→20 theo mẫu append-after-grants); Reviewer /
   Security Bug Hunter / Tester duyệt tiếp trong vòng vai
 - **Trạng thái:** Nháp
@@ -69,7 +69,7 @@ Slice này cũng là slice **append-after-grants đầu tiên**:
 bảng và đúng 19 hàng state tại điểm của nó, và cấp grant
 theo tên từng bảng — bảng tạo sau 0019 mặc định không ai
 chạm được (default privileges chỉ thu hồi PUBLIC, không
-auto-grant). 0019 bất biến, không sửa để thêm bảng mới.
+auto-grant). 0019 không sửa để thêm bảng/grant (ngoại lệ 25/12/2026 tại backend/db/README.md), không sửa để thêm bảng mới.
 Mẫu append-after-grants chốt ở đây: slice sau 0019 tự mang
 (1) preflight fail-closed khẳng định session/role exact,
 đúng số hàng state gồm hàng của chính nó (inventory bump
@@ -524,7 +524,7 @@ mốc/kết quả, không nội dung. RLS vẫn hoãn theo quyết
 
 ## Phương án khác
 
-- **Sửa 0019 thêm bảng/grant:** bị loại — 0019 bất biến,
+- **Sửa 0019 thêm bảng/grant:** bị loại — 0019 không sửa để thêm bảng/grant (ngoại lệ 25/12/2026 tại backend/db/README.md),
   checksum/state đã chốt; append-after-grants là mẫu cho
   mọi slice sau.
 - **Lịch sử ba cột trên đầu sổ:** CHECK đơn giản hơn
