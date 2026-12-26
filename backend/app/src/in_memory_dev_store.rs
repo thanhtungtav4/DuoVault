@@ -1695,19 +1695,31 @@ impl fmt::Debug for InMemoryDevStore {
 pub(crate) struct PreparedLedgerGenesis<'a> {
     inner: MutexGuard<'a, Inner>,
     account_id: AccountId,
-    slot: Option<LedgerSlot>,
+    slot: LedgerSlot,
 }
 
-impl PreparedLedgerGenesis<'_> {
-    /// Insert slot đã chuẩn bị; trả fence khởi đầu 1.
-    /// Infallible: mọi kiểm đã xong ở pha chuẩn bị. Guard khóa
-    /// vẫn giữ trong prepared sau insert tới khi facade drop
-    /// cả hai prepared. Gọi đúng một lần.
-    pub(crate) fn commit(&mut self) -> u64 {
-        let slot = self.slot.take().expect("prepared slot present");
-        let fence = slot.fence;
-        self.inner.ledgers.insert(self.account_id, slot);
-        fence
+/// Keeps the dev lock after single-use commit until both genesis stores have
+/// committed. No second commit method exists.
+#[must_use]
+pub(crate) struct CommittedLedgerGenesis<'a> {
+    _inner: MutexGuard<'a, Inner>,
+    fence: u64,
+}
+
+impl CommittedLedgerGenesis<'_> {
+    pub(crate) const fn fence(&self) -> u64 {
+        self.fence
+    }
+}
+
+impl<'a> PreparedLedgerGenesis<'a> {
+    pub(crate) fn commit(mut self) -> CommittedLedgerGenesis<'a> {
+        let fence = self.slot.fence;
+        self.inner.ledgers.insert(self.account_id, self.slot);
+        CommittedLedgerGenesis {
+            _inner: self.inner,
+            fence,
+        }
     }
 }
 
@@ -1816,7 +1828,7 @@ impl InMemoryDevStore {
         Ok(PreparedLedgerGenesis {
             inner,
             account_id,
-            slot: Some(slot),
+            slot,
         })
     }
 
@@ -1892,8 +1904,10 @@ impl InMemoryDevStore {
             now,
         )
         .map_err(StoreError::Ledger)?;
-        let mut prepared = self.prepare_raw_account_operation_ledger_genesis(ledger)?;
-        let fence = prepared.commit();
+        let prepared = self.prepare_raw_account_operation_ledger_genesis(ledger)?;
+        let committed = prepared.commit();
+        let fence = committed.fence();
+        drop(committed);
         Ok((fence, effect))
     }
 
@@ -6897,6 +6911,31 @@ mod tests {
             crate::session_registry::SessionLedger::new(8).unwrap(),
             crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
         )
+    }
+
+    #[test]
+    fn m5_dev_genesis_commit_is_single_use_and_retains_guard() {
+        let store = store();
+        let (ledger, _) = AccountOperationLedger::create_genesis(
+            AccountId::new(),
+            AccountOperationLedgerPolicy {
+                max_tracked_entries: 100,
+            },
+            Uuid::new_v4(),
+            OperationIntentFingerprint::from_bytes([1; 32]),
+            at(0),
+        )
+        .unwrap();
+        let prepared = store
+            .prepare_raw_account_operation_ledger_genesis(ledger)
+            .unwrap();
+        let committed = prepared.commit();
+        assert_eq!(committed.fence(), 1);
+        assert!(store.inner.try_lock().is_err());
+        drop(committed);
+        assert!(store.inner.try_lock().is_ok());
+        let _: fn(PreparedLedgerGenesis<'static>) -> CommittedLedgerGenesis<'static> =
+            PreparedLedgerGenesis::commit;
     }
 
     /// Thiết bị presenter ổn định theo tài khoản (fixture suy xác định
