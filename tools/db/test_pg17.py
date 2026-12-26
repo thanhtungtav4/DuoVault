@@ -14,6 +14,7 @@ import uuid
 DB = Path(__file__).resolve().parents[2] / "backend" / "db"
 sys.path.insert(0, str(DB))
 import executor_checks  # noqa: E402
+import login_checks  # noqa: E402
 import migration_runner as runner  # noqa: E402
 
 DATABASE = "duetvault_fixture"
@@ -227,7 +228,10 @@ MIGRATOR = "duetvault_migrator"
 # from the guard rejection that would otherwise fire
 # first), and a trusted actor off the primary pointer
 # rejected by the head guard.
-LAST_MIGRATION = 32
+# Slice 0033 (email OTP login) adds four tables, one
+# function, twelve indexes and one trigger; its plants and row
+# checks are in login_checks.py.
+LAST_MIGRATION = 33
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -418,9 +422,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["59|59|59"], "table inventory or app grants mismatch")
+        require(stats == ["63|63|63"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["87"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["88"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -430,9 +434,9 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["162|118"], "index or user-trigger inventory mismatch")
+            == ["174|119"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
-        print("catalog: 59 app tables; 87 functions; 162 indexes; 118 user triggers; 0020-0032 ACL/catalog exact; state schema private",
+        print("catalog: 63 app tables; 88 functions; 174 indexes; 119 user triggers; 0020-0032 ACL/catalog exact; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -823,7 +827,9 @@ def check_0028_catalog(s):
                         'account_relay_admissions',
                         'account_relay_admission_ledgers',
                         'account_relay_admission_meters'));""")
-            == ["0|0|0|0|0|0|0|181|24|0|0|1|0|0|0|0|20|56"],
+            # 56 internal triggers up to 0032, plus the two that the
+            # 0033 foreign key puts on account_otp_defence_refs.
+            == ["0|0|0|0|0|0|0|181|24|0|0|1|0|0|0|0|20|58"],
             "0028 inventory, indirect-access or deep "
             "identity drift present")
     require(s.send("""SELECT count(*),
@@ -4703,7 +4709,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 32,
+    require(files[-1].version == LAST_MIGRATION == 33,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -4747,6 +4753,9 @@ def check_fixture_shape():
     require(len(labels) == 40 and len(set(labels)) == 40,
             "0032 plant inventory shrank or duplicated "
             "a label")
+    labels = [label for label, _plant in login_checks.PLANTS_0033]
+    require(len(labels) == 7 and len(set(labels)) == 7,
+            "0033 plant inventory shrank or duplicated a label")
     labels = [label for label, _insert
               in ROW_PLANTS_0027_ACCEPTED
               + ROW_PLANTS_0027_REJECTED]
@@ -4939,8 +4948,11 @@ def main():
         seed_0032_grandfather_head(cid)
         check_0032_old_matrix_plant(cid)
         check_preflight_plants(cid, 32, PLANTS_0032)
+        run(cid, [32], final=False)
+        check_preflight_plants(cid, 33, login_checks.PLANTS_0033)
         run(cid, [LAST_MIGRATION])
         run(cid, ())
+        login_checks.check(lambda user: psql(cid, user))
         executor_checks.check_seeded(cid, DATABASE)
     # The product executor, from an empty cluster of its own.
     with fixture() as cid:

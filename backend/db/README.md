@@ -23,7 +23,10 @@ thứ mười hai, ALTER ma trận cộng function-replace validator)
 là nháp, chưa triển khai ở đâu. Ngày 25/12/2026 cả chuỗi
 0001–0032 đã áp sạch trên một PostgreSQL 17 tạm, 258 plant đều
 bị preflight từ chối; phạm vi và giới hạn ở link cuối đoạn này.
-Fixture PG17 đã bump `LAST_MIGRATION` 22→32
+Slice 0033 (đăng nhập email OTP) áp sạch trên PostgreSQL 17 tạm
+cùng ngày, kèm 7 plant và ca hàng thật ở
+`tools/db/login_checks.py`.
+Fixture PG17 đã bump `LAST_MIGRATION` 22→33
 kèm assert ledger/catalog exact và plant-test preflight 0025
 (29 plant trên bốn bảng đích, gồm plant PK bảng tham chiếu ngoài target bị thay bằng UNIQUE cùng cột/cùng tên `pk_`), 0026 (27 plant trên hai
 bảng đích, function pin, bảng begin-refs có sẵn và hai plant
@@ -1763,6 +1766,13 @@ là trạng thái lịch sử ở thời điểm viết slice.
   compromise) nên preflight rỗng ở G1 là bắt buộc. Thiết
   kế:
   `docs/design-notes/postgres-schema-device-registry.md`.
+- `migrations/0033_email_otp_login.sql` — đăng nhập email OTP,
+  slice đầu tiên theo mẫu gọn: `email_identities`,
+  `otp_login_requests`, `account_auth_sessions` (tối đa 5 phiên
+  chưa thu hồi bằng `slot` và chỉ mục duy nhất),
+  `auth_rate_limits`, một hàm trigger; chỉ `duetvault_app` có
+  quyền. Thiết kế, thứ tự khóa và câu lệnh cho app:
+  `docs/design-notes/postgres-schema-email-otp-login.md`.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;
@@ -2345,7 +2355,7 @@ thêm/bỏ/trùng hàng và thêm pin, plain CREATE FUNCTION,
 SECURITY DEFINER, sai `search_path`, bỏ revoke/thêm
 grant worker; fixture bị reject đỏ ở marker/semantic/
 exact-array/definition/ACL thật, không chỉ hash). Suite recfield cross-file (không slice mới)
-suy lại cột của 59 bảng, 118 trigger và 86 trigger function
+suy lại cột của 63 bảng, 119 trigger và 87 trigger function
 từ toàn chuỗi, pin exact, và kiểm mọi đọc `NEW.`/`OLD.` chỉ
 chạm cột có trên bảng mà nhánh `IF TG_TABLE_NAME` của nó cho
 phép — guard AND/OR cùng biểu thức không được tính là bảo vệ
