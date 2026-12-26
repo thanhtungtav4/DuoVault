@@ -10383,6 +10383,94 @@ mod tests {
     }
 
     #[test]
+    fn join4_closed_candidate_real_aggregate_denied_without_new_seam() {
+        use duovault_domain::account_closure::{
+            AccountClosurePolicy, AccountClosureSnapshot, ActiveVaultTransferState,
+            BackupDisposition, ClosureConfirmationEvidence, PlanItem,
+        };
+        use duovault_domain::ids::{AccountClosureId, AccountClosureOperationId};
+        crate::session_ledger_cross_tests::join_review::assert_join4_closed_candidate_denied(
+            |store, candidate| {
+                let operation = AccountClosureOperationId::new();
+                let action = SensitiveAction::DeleteAccount;
+                let grant = authorize_sensitive_action(
+                    SensitiveActionContext {
+                        account_id: candidate.account_id(),
+                        account_state: AccountState::Active,
+                        device_id: Some(candidate.device_id()),
+                        device_trust: DeviceTrustState::TrustedPrimary,
+                        session_authentication: SessionAuthentication::TrustedDevice,
+                        restriction: AccountRestriction::None,
+                    },
+                    action,
+                    Some(
+                        VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                            candidate.account_id(),
+                            Some(candidate.device_id()),
+                            SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                            action,
+                            ReauthenticationMethod::VaultPassword,
+                            at(250),
+                            at(550),
+                            SensitiveGrantBinding {
+                                param_digest: [1; 32],
+                                fence_digest: [2; 32],
+                                audience_digest: [3; 32],
+                                digest_version: 1,
+                            },
+                            candidate.session_id().session_binding(),
+                        ),
+                    ),
+                    SensitiveActionPolicy {
+                        max_reauthentication_window_secs: 300,
+                    },
+                    at(250),
+                )
+                .unwrap();
+                // This is inside the store's existing private test module:
+                // mutate the real aggregate via its domain API, no new seam.
+                let mut bundles = store.lock().unwrap();
+                let authority = &mut bundles.get_mut(&candidate.account_id()).unwrap().authority;
+                let snapshot = AccountClosureSnapshot::new(
+                    candidate.account_id(),
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    authority.email_change.current_email_identity(),
+                    ActiveVaultTransferState::None,
+                    Some(candidate.device_id()),
+                    DeviceTrustState::TrustedPrimary,
+                );
+                let outcome = authority
+                    .account_closure
+                    .confirm_closure(
+                        &snapshot,
+                        operation,
+                        AccountClosureId::new(),
+                        vec![PlanItem::Backup {
+                            disposition: BackupDisposition::NoBackup,
+                        }],
+                        vec![],
+                        ClosureConfirmationEvidence::FreshGrant(grant),
+                        AccountClosurePolicy {
+                            max_grant_window_secs: 300,
+                            max_evidence_window_secs: 900,
+                            max_plan_items: 10,
+                        },
+                        at(250),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    authority.account_closure.account_state(),
+                    AccountState::Inactive
+                );
+                // No closure facade/effect dispatch yet. Even retaining the
+                // fake live session, canonical closed state must deny join.
+                drop(outcome);
+            },
+        );
+    }
+
+    #[test]
     fn m3_snapshot_before_account_locked_cannot_begin_pending_device() {
         use duovault_domain::account_lock::{
             AccountLockAuthority, AccountLockPasskeyState, AccountLockReason, AccountLockSnapshot,

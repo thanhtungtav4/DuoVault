@@ -548,4 +548,4 @@ fn full_cap_expired_register_one_side_live_both_prune_scoped_per_account() {
     );
 }
 
-mod join_review;
+pub(crate) mod join_review;
