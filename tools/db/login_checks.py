@@ -145,13 +145,16 @@ INSERT INTO app.account_auth_sessions (session_id, account_id, slot,
 COMMIT;"""
 
 
-def hit(axis, key, cap):
+def hit(axis, key, cap, *, sample_now=NOW):
     """One admitted hit, or no row at the cap; from the design note."""
     recent = ("pg_catalog.unnest(r.hits) AS h WHERE h > "
               "EXCLUDED.last_hit_at - interval '3600 seconds'")
-    return f"""INSERT INTO app.auth_rate_limits AS r
+    # One volatile database-clock evaluation per attempted hit. A second
+    # sample could straddle a wall-clock second before the upsert runs.
+    return f"""WITH sampled AS MATERIALIZED (SELECT {sample_now} AS observed_at)
+    INSERT INTO app.auth_rate_limits AS r
         (axis, key_tag, hits, last_hit_at)
-    VALUES ('{axis}', {key}, ARRAY[{NOW}], {NOW})
+    SELECT '{axis}', {key}, ARRAY[observed_at], observed_at FROM sampled WHERE true
     ON CONFLICT (axis, key_tag) DO UPDATE SET
         hits = ARRAY(SELECT h FROM {recent} ORDER BY h)
             || GREATEST(EXCLUDED.last_hit_at, r.last_hit_at),
@@ -505,6 +508,13 @@ def check_session_limit(db):
 
 
 def check_rate_limits(db):
+    # Deterministic boundary control: each evaluation waits >1 second.
+    # Sampling twice makes hits[1] disagree with last_hit_at; a single
+    # sampled DB timestamp must produce a valid admitted row.
+    slow_now = "(SELECT pg_catalog.date_trunc('second', pg_catalog.clock_timestamp()) " \
+               "FROM pg_catalog.pg_sleep(1.1))"
+    require(db.ok(hit("otp_request_email", tag(), 5, sample_now=slow_now)) == ["admitted"],
+            "rate-limit clock sampled inconsistently across the second boundary")
     for axis, cap in (("otp_request_email", 5), ("otp_verify_ip", 60)):
         key = tag()
         results = db.together([hit(axis, key, cap)] * 30)

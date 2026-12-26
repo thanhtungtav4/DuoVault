@@ -33,15 +33,12 @@ services:
       - ../../backend/db/bootstrap/0000_roles.sql:/duetvault/0000_roles.sql:ro
       # Image chỉ tự chạy script này khi khởi tạo volume mới.
       - ./postgres/db-roles.sh:/docker-entrypoint-initdb.d/10-db-roles.sh:ro
+      - ./postgres/db-healthcheck.sh:/duetvault/db-healthcheck.sh:ro
     healthcheck:
       # Đăng nhập thật bằng login của app qua mạng (scram; 127.0.0.1 và
       # socket trong image là trust nên không chứng minh được mật khẩu).
       # Volume cũ thiếu role hoặc sai mật khẩu thì unhealthy, app không lên.
-      test:
-        - CMD-SHELL
-        - >-
-          PGPASSWORD="$$DUETVAULT_APP_PASSWORD" PGCONNECT_TIMEOUT=2
-          psql -XqAtw -h postgres -U duetvault_app -d duovault -c 'SELECT 1'
+      test: ["CMD", "/duetvault/db-healthcheck.sh"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -56,8 +53,11 @@ services:
       args: { PACKAGE: duovault-app }
     environment:
       <<: *service-env
+      # App không chạy nếu thiếu APP_ENV. Bản gốc mặc định về môi trường chặt
+      # nhất; staging đặt APP_ENV=staging trong .env. Bản dev ghi đè thành dev.
+      APP_ENV: ${APP_ENV:-production}
       # Login ít quyền do bootstrap 0000 tạo; không phải superuser duovault.
-      DATABASE_URL: postgres://duetvault_app:${DUETVAULT_APP_PASSWORD:?đặt DUETVAULT_APP_PASSWORD trong .env}@postgres:5432/duovault
+      DATABASE_URL: postgres://duetvault_app:${DUETVAULT_APP_PASSWORD:?đặt DUETVAULT_APP_PASSWORD trong .env}@postgres:5432/duovault?sslmode=disable
     depends_on:
       postgres:
         condition: service_healthy

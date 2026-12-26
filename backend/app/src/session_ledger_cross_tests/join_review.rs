@@ -527,6 +527,118 @@ fn join_grant_mismatch_and_expiry_burn_without_member_mutation() {
 }
 
 #[test]
+fn join_grant_burn_precedes_unavailable_candidate_and_valid_grant_is_kept() {
+    use crate::atomic_grant::GrantConsumptionOutcome;
+    for kind in ["mismatch", "expired", "valid"] {
+        let c = Case::new();
+        let (mut j, _) = c.active();
+        // The requested candidate has no stored bundle or ledger yet.
+        j.member = AccountId::new();
+        let store = &c.stores.dev;
+        let state = || {
+            (
+                store
+                    .inspect_space_bundle_for_test(c.space, at(300))
+                    .unwrap(),
+                store.inspect_account_ledger_for_test(j.member),
+                store.inspect_space_audit_entries_for_test(c.space).unwrap(),
+                store.inspect_join_effect_journal_for_test(c.space).unwrap(),
+            )
+        };
+        let before = state();
+        let ledger = store.grant_ledger_for_test();
+        let grant_before = ledger.export_snapshot().unwrap();
+        let grant = c
+            .grant(
+                j.op.as_uuid(),
+                j.action(&c),
+                binding(if kind == "mismatch" { 8 } else { 9 }, 1, 1),
+                AccountRestriction::None,
+            )
+            .unwrap();
+        let now = if kind == "expired" { 590 } else { 300 };
+        assert_eq!(
+            j.confirm_at(&c, 1, now + 290, Some(&grant), now),
+            Err("invite.invalid")
+        );
+        assert_eq!(state(), before);
+        let after = ledger.export_snapshot().unwrap();
+        if kind == "valid" {
+            assert_eq!(
+                after, grant_before,
+                "valid grant preserved when candidate resolution fails"
+            );
+            // The same intent and grant can succeed after candidate is available
+            // and the active invite is consumed. No remint of the grant.
+            let (device, session) = (DeviceId::new(), new_session());
+            genesis_bundle(&c.stores, j.member, device);
+            genesis_dev(&c.stores, j.member, device);
+            c.stores
+                .bundle
+                .register_session(j.member, device, session, at(0), at(3600))
+                .unwrap();
+            let candidate = scope(j.member, device, session);
+            let consumed = c
+                .invites()
+                .consume_invite(
+                    &candidate,
+                    ServerResolvedInviteConsumeAssertion::from_server_resolved_invite_consume(
+                        c.space,
+                        j.invite,
+                        j.member,
+                        j.attempt,
+                        JoinEligibility::Eligible,
+                        SpaceJoinContext {
+                            status: SpaceStatus::DraftOrInvited,
+                            participant_count: 1,
+                        },
+                    ),
+                    at(310),
+                )
+                .unwrap();
+            assert_eq!(consumed.generation(), 1);
+            assert_eq!(
+                j.confirm_at(&c, 1, 590, Some(&grant), 320),
+                Ok((CompleteJoinOutcome::Joined, 2))
+            );
+            assert_eq!(ledger.len().unwrap(), 1);
+        } else {
+            assert_eq!(
+                after.0.len(),
+                grant_before.0.len() + 1,
+                "invalid grant must burn despite missing candidate"
+            );
+            assert_eq!(
+                after.0[0].outcome,
+                if kind == "expired" {
+                    GrantConsumptionOutcome::BurnedOutsideWindow
+                } else {
+                    GrantConsumptionOutcome::BurnedMismatch
+                }
+            );
+            let retry = c
+                .grant(
+                    j.op.as_uuid(),
+                    j.action(&c),
+                    binding(9, 1, 1),
+                    AccountRestriction::None,
+                )
+                .unwrap();
+            assert_eq!(
+                j.confirm_at(&c, 1, now + 290, Some(&retry), now),
+                Err("invite.invalid")
+            );
+            assert_eq!(
+                ledger.export_snapshot().unwrap(),
+                after,
+                "replay cannot overwrite burn"
+            );
+            assert_eq!(state(), before);
+        }
+    }
+}
+
+#[test]
 fn join_active_invite_retains_grant_until_real_consume() {
     let c = Case::new();
     let (j, candidate) = c.active();
