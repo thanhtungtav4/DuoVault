@@ -4,7 +4,7 @@
   OTP (`otp_passkey_defence` phần OTP, residual §16#27)
 - **Tác giả:** Dev (phần schema account OTP defence)
 - **Người duyệt:** Tech Lead (đã chốt slice 0022 OTP-only theo
-  verdict NARROW; quyết CTO: 0019 bất biến, slice sau 0019 tự
+  verdict NARROW; quyết CTO: 0019 không sửa để thêm bảng/grant (ngoại lệ 25/12/2026 tại backend/db/README.md), slice sau 0019 tự
   mang ACL/grant bảng mình + bump inventory state theo mẫu
   append-after-grants); Reviewer / Security Bug Hunter /
   Tester duyệt tiếp trong vòng vai
@@ -83,7 +83,7 @@ này: không bảng passkey, không trục passkey, nhánh phòng thủ
 OTP+passkey trong `sensitive_action` vẫn đóng.
 
 Slice này là slice **append-after-grants thứ ba** theo mẫu
-0020/0021 chốt: 0019 bất biến, không sửa để thêm bảng mới;
+0020/0021 chốt: 0019 không sửa để thêm bảng/grant (ngoại lệ 25/12/2026 tại backend/db/README.md), không sửa để thêm bảng mới;
 slice tự mang (1) preflight fail-closed khẳng định
 session/role exact, đúng 22 hàng state gồm hàng của chính
 nó (inventory bump 21→22 ở 0022), tiền điều kiện `accounts`

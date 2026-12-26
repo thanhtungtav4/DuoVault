@@ -23,9 +23,10 @@ slice), 0030 (account lock validator repair, the
 eleventh append-after-grants slice and a function-replace
 repair slice), 0031 (device registry recovery revoke,
 the twelfth append-after-grants slice and an ALTER plus
-function-replace slice) and 0032 (device registry last
+function-replace slice), 0032 (device registry last
 operation axes, the thirteenth append-after-grants slice
-and an ALTER plus function-replace slice).
+and an ALTER plus function-replace slice) and 0033 (email
+OTP login, the first slice in the lean style).
 
 This script only reads the SQL files as text. It does not connect
 to a database, does not parse SQL with a PostgreSQL parser, and
@@ -414,6 +415,7 @@ MIGRATION_0031 = (MIGRATIONS_DIR
                   / "0031_device_registry_recovery_revoke.sql")
 MIGRATION_0032 = (MIGRATIONS_DIR
                   / "0032_device_registry_last_operation_axes.sql")
+MIGRATION_0033 = MIGRATIONS_DIR / "0033_email_otp_login.sql"
 
 # Exact column inventory: table -> [(column, type, not_null)].
 EXPECTED_COLUMNS = {'account_operation_ledger_entries': [('account_id', 'uuid', True),
@@ -35353,6 +35355,459 @@ def mutation_fixtures_0032(sql: str) -> list[tuple[str, str, bool]]:
     return fixtures
 
 
+# ---------------------------------------------------------------------
+# Slice 0033: email OTP login. The first slice in the lean style:
+# integrity in types, CHECK, FOREIGN KEY, UNIQUE and column-level
+# grants, one trigger function, a short preflight. The suite pins
+# columns, every statement hash, the grants word for word and the
+# facts the login depends on, and each rejecting fixture must be
+# caught by something other than a frozen hash.
+# ---------------------------------------------------------------------
+EXPECTED_COLUMNS_0033 = {
+    "email_identities": [
+        "identity_id uuid not null", "lookup_tag bytea not null",
+        "tag_key_version integer not null",
+        "created_at timestamptz not null"],
+    "otp_login_requests": [
+        "request_tag bytea not null", "account_id uuid",
+        "challenge_id uuid", "email_identity_id uuid",
+        "code_tag bytea not null", "tag_key_version integer not null",
+        "created_at timestamptz not null",
+        "expires_at timestamptz not null"],
+    "account_auth_sessions": [
+        "session_id uuid not null", "account_id uuid not null",
+        "slot smallint not null", "device_id uuid not null",
+        "email_identity_id uuid not null", "level text not null",
+        "token_tag bytea not null", "tag_key_version integer not null",
+        "issued_at timestamptz not null",
+        "expires_at timestamptz not null", "revoked_at timestamptz",
+        "revoke_reason text"],
+    "auth_rate_limits": [
+        "axis text not null", "key_tag bytea not null",
+        "hits timestamptz[] not null",
+        "last_hit_at timestamptz not null"],
+}
+EXPECTED_CONSTRAINTS_0033 = {
+    "email_identities": [
+        "pk_email_identities",
+        "uq_email_identities_lookup",
+        "ck_email_identities_id_not_nil",
+        "ck_email_identities_lookup_length",
+        "ck_email_identities_key_version",
+        "ck_email_identities_whole_seconds",
+    ],
+    "otp_login_requests": [
+        "pk_otp_login_requests",
+        "uq_otp_login_requests_challenge",
+        "fk_otp_login_requests_challenge",
+        "fk_otp_login_requests_identity",
+        "ck_otp_login_requests_all_or_none",
+        "ck_otp_login_requests_tag_lengths",
+        "ck_otp_login_requests_key_version",
+        "ck_otp_login_requests_lifetime",
+    ],
+    "account_auth_sessions": [
+        "pk_account_auth_sessions",
+        "uq_account_auth_sessions_device",
+        "uq_account_auth_sessions_token",
+        "fk_account_auth_sessions_account",
+        "fk_account_auth_sessions_identity",
+        "ck_account_auth_sessions_ids_not_nil",
+        "ck_account_auth_sessions_slot",
+        "ck_account_auth_sessions_level",
+        "ck_account_auth_sessions_tag_length",
+        "ck_account_auth_sessions_key_version",
+        "ck_account_auth_sessions_lifetime",
+        "ck_account_auth_sessions_revoke_reason",
+        "ck_account_auth_sessions_revocation",
+    ],
+    "auth_rate_limits": [
+        "pk_auth_rate_limits",
+        "ck_auth_rate_limits_tag_length",
+        "ck_auth_rate_limits_axis_cap",
+        "ck_auth_rate_limits_hits",
+    ],
+}
+EXPECTED_HASHES_0033 = {
+    "constraint:account_auth_sessions.ck_account_auth_sessions_ids_not_nil":
+        "ba90195b7cbf18fd",
+    "constraint:account_auth_sessions.ck_account_auth_sessions_key_version":
+        "db04bc213575bd38",
+    "constraint:account_auth_sessions.ck_account_auth_sessions_level":
+        "65be23f47f03ca3e",
+    "constraint:account_auth_sessions.ck_account_auth_sessions_lifetime":
+        "d67a1ccf2461d128",
+    "constraint:account_auth_sessions.ck_account_auth_sessions_revocation":
+        "7c4fc3250c5c531a",
+    "constraint:account_auth_sessions.ck_account_auth_sessions_revoke_reason":
+        "50d0d7bd29af9b61",
+    "constraint:account_auth_sessions.ck_account_auth_sessions_slot":
+        "c70515bce61d5e8f",
+    "constraint:account_auth_sessions.ck_account_auth_sessions_tag_length":
+        "3296410079381766",
+    "constraint:account_auth_sessions.fk_account_auth_sessions_account":
+        "ee48c3cec9a1e126",
+    "constraint:account_auth_sessions.fk_account_auth_sessions_identity":
+        "5397eb40014665f9",
+    "constraint:account_auth_sessions.pk_account_auth_sessions":
+        "a4f7097934818180",
+    "constraint:account_auth_sessions.uq_account_auth_sessions_device":
+        "c2ae91ed04aa249e",
+    "constraint:account_auth_sessions.uq_account_auth_sessions_token":
+        "dfd66c46523bd098",
+    "constraint:auth_rate_limits.ck_auth_rate_limits_axis_cap":
+        "9fa6b70affcc2d58",
+    "constraint:auth_rate_limits.ck_auth_rate_limits_hits":
+        "fe537f6ad18888e1",
+    "constraint:auth_rate_limits.ck_auth_rate_limits_tag_length":
+        "04ffe09eec0d38b4",
+    "constraint:auth_rate_limits.pk_auth_rate_limits":
+        "da522a408bb82be0",
+    "constraint:email_identities.ck_email_identities_id_not_nil":
+        "cf9b18215d194d59",
+    "constraint:email_identities.ck_email_identities_key_version":
+        "206ee5a057f305d9",
+    "constraint:email_identities.ck_email_identities_lookup_length":
+        "5736b7e1d2bbe661",
+    "constraint:email_identities.ck_email_identities_whole_seconds":
+        "81cd6f90eb0ed499",
+    "constraint:email_identities.pk_email_identities":
+        "6e2cc9cdcbb1e9f4",
+    "constraint:email_identities.uq_email_identities_lookup":
+        "13200f8eecde0de6",
+    "constraint:otp_login_requests.ck_otp_login_requests_all_or_none":
+        "3d7e4e92c34c6818",
+    "constraint:otp_login_requests.ck_otp_login_requests_key_version":
+        "f1a7ef4bfad726a3",
+    "constraint:otp_login_requests.ck_otp_login_requests_lifetime":
+        "cdf02aa3d092bc4d",
+    "constraint:otp_login_requests.ck_otp_login_requests_tag_lengths":
+        "d03a38d1a78233b2",
+    "constraint:otp_login_requests.fk_otp_login_requests_challenge":
+        "1f681a921aa0aff0",
+    "constraint:otp_login_requests.fk_otp_login_requests_identity":
+        "3e62d7dc33a30298",
+    "constraint:otp_login_requests.pk_otp_login_requests":
+        "412125158ba89ec6",
+    "constraint:otp_login_requests.uq_otp_login_requests_challenge":
+        "1f42f0c5b7641eac",
+    "function-body:guard_account_auth_sessions":
+        "6ad7325a2f7141b3",
+    "function:guard_account_auth_sessions":
+        "5c3e9ad2f1bddf23",
+    "index:ix_account_auth_sessions_expires_at":
+        "8679170689a2b3e1",
+    "index:ix_auth_rate_limits_last_hit_at":
+        "5fde9f8cde6a89e1",
+    "index:ix_otp_login_requests_expires_at":
+        "e0d5ce43cf380d1f",
+    "index:uq_account_auth_sessions_live_slot":
+        "4ee8666774a8489f",
+    "migration:normalized":
+        "055104a30f9f0f2a",
+    "statement:begin":
+        "e6f07d43b5c21db0",
+    "statement:commit":
+        "9505cacb7c710ed1",
+    "statement:do:0":
+        "9e4d93d2b9b64e01",
+    "statement:grant:0":
+        "53baa7ae06a44f99",
+    "statement:grant:1":
+        "4a964bd3429ac78b",
+    "statement:grant:2":
+        "d7bdca7f02cc4f33",
+    "statement:grant:3":
+        "706dbf4d379a7d2b",
+    "statement:grant:4":
+        "63c1d99d20cfe2d3",
+    "statement:grant:5":
+        "00088e75916c0e71",
+    "statement:revoke:0":
+        "d8551026b6a3b7f4",
+    "statement:revoke:1":
+        "742c7a4e373babb7",
+    "statement:revoke:2":
+        "d938c90bde7e9c1c",
+    "statement:revoke:3":
+        "b0dafae54d54aab8",
+    "statement:revoke:4":
+        "c41162d26f287e95",
+    "table:account_auth_sessions":
+        "6c07b7b4f55e4354",
+    "table:auth_rate_limits":
+        "34db2b23aa4aeb60",
+    "table:email_identities":
+        "ba2293821838d69c",
+    "table:otp_login_requests":
+        "73f17751569aa6d8",
+    "trigger:trg_account_auth_sessions_guard":
+        "f56f6f32e8560c5e",
+}
+EXPECTED_KINDS_0033 = (
+    ["begin", "do", "table", "table", "index", "table", "index",
+     "index", "table", "index", "function", "trigger"]
+    + ["revoke"] * 5 + ["grant"] * 6 + ["commit"])
+EXPECTED_ACL_0033 = [
+    "revoke all on table app.email_identities from public",
+    "revoke all on table app.otp_login_requests from public",
+    "revoke all on table app.account_auth_sessions from public",
+    "revoke all on table app.auth_rate_limits from public",
+    "revoke all on function app.guard_account_auth_sessions()"
+    "from public",
+    "grant select,insert on app.email_identities to duetvault_app",
+    "grant select,insert,delete on app.otp_login_requests "
+    "to duetvault_app",
+    "grant select,insert,delete on app.account_auth_sessions "
+    "to duetvault_app",
+    "grant update(revoked_at,revoke_reason)on "
+    "app.account_auth_sessions to duetvault_app",
+    "grant select,insert,delete on app.auth_rate_limits "
+    "to duetvault_app",
+    "grant update(hits,last_hit_at)on app.auth_rate_limits "
+    "to duetvault_app",
+]
+# (label, text in the whitespace-folded code, count)
+MARKERS_0033 = [
+    ("preflight pins the chain position",
+     "count(*) = 33 AND min(version) = 1 AND max(version) = 33 AND "
+     "max(name) = '0033_email_otp_login.sql'", 1),
+    ("preflight pins the executor session",
+     "session_user = 'duetvault_migrator' AND current_user = "
+     "'duetvault_owner' AND current_setting("
+     "'session_replication_role') = 'origin' AND current_setting("
+     "'search_path') = pg_catalog.quote_ident('')", 1),
+    ("preflight refuses foreign default privileges",
+     "d.defaclnamespace IN (0, app_schema_oid) AND a.grantee "
+     "<> owner_oid) ) IS NOT TRUE THEN RAISE EXCEPTION", 1),
+    ("one key version for email identities",
+     "CHECK ( tag_key_version = 1 )", 1),
+    ("one identity per email tag",
+     "UNIQUE (tag_key_version, lookup_tag)", 1),
+    ("32-byte tags", "_tag) = 32", 5),
+    ("decoy requests are all null",
+     "num_nonnulls(account_id, challenge_id, email_identity_id) "
+     "IN (0, 3)", 1),
+    ("a request names a challenge of its own account",
+     "FOREIGN KEY (account_id, challenge_id) REFERENCES "
+     "app.account_otp_defence_refs (account_id, identifier)", 1),
+    ("one request per challenge", "UNIQUE (challenge_id)", 1),
+    ("requests live 600 seconds",
+     "EXTRACT(EPOCH FROM expires_at) - EXTRACT(EPOCH FROM created_at) "
+     "= 600 )", 1),
+    ("sessions live seven days",
+     "EXTRACT(EPOCH FROM expires_at) - EXTRACT(EPOCH FROM issued_at) "
+     "= 604800 )", 1),
+    ("five session slots", "CHECK ( slot BETWEEN 1 AND 5 )", 1),
+    ("one live session per slot",
+     "CREATE UNIQUE INDEX uq_account_auth_sessions_live_slot ON "
+     "app.account_auth_sessions (account_id, slot) "
+     "WHERE revoked_at IS NULL;", 1),
+    ("OTP-only level", "CHECK ( level = 'otp_only' )", 1),
+    ("unique bearer tag", "UNIQUE (token_tag)", 1),
+    ("fresh device per session", "UNIQUE (device_id)", 1),
+    ("closed revoke reasons",
+     "revoke_reason IN ('signed_out', 'session_limit', 'expired', "
+     "'device_revoked', 'account_locked', 'account_closed', "
+     "'email_changed')", 1),
+    ("revocation axes together",
+     "num_nonnulls(revoked_at, revoke_reason) IN (0, 2)", 1),
+    ("expired only after expiry",
+     "revoke_reason <> 'expired' OR revoked_at >= expires_at", 1),
+    ("rate limit caps",
+     "WHEN 'otp_request_email' THEN cardinality(hits) <= 5 "
+     "WHEN 'otp_request_device' THEN cardinality(hits) <= 5 "
+     "WHEN 'otp_request_ip' THEN cardinality(hits) <= 20 "
+     "WHEN 'otp_verify_device' THEN cardinality(hits) <= 20 "
+     "WHEN 'otp_verify_ip' THEN cardinality(hits) <= 60 "
+     "ELSE false END", 1),
+    ("hits are a plain list ending in last_hit_at",
+     "(array_ndims(hits) = 1 AND array_position(hits, NULL) IS NULL "
+     "AND hits[cardinality(hits)] = last_hit_at) IS TRUE", 1),
+    ("guard: issued now by the database clock",
+     "IF NEW.issued_at > clock_timestamp() OR NEW.issued_at "
+     "< clock_timestamp() - interval '300 seconds' THEN "
+     "PERFORM app.guard_fail();", 1),
+    ("guard: current identity under a share lock",
+     "PERFORM 1 FROM app.account_email_changes WHERE account_id = "
+     "NEW.account_id AND current_identity_id = NEW.email_identity_id "
+     "FOR SHARE; IF NOT FOUND THEN PERFORM app.guard_fail();", 1),
+    ("guard: revocation is final",
+     "ELSIF TG_OP = 'UPDATE' THEN IF OLD.revoked_at IS NOT NULL THEN "
+     "PERFORM app.guard_fail();", 1),
+    ("guard: delete only after expiry",
+     "ELSE IF OLD.expires_at > clock_timestamp() THEN "
+     "PERFORM app.guard_fail();", 1),
+    ("guard on every write",
+     "BEFORE INSERT OR UPDATE OR DELETE ON app.account_auth_sessions "
+     "FOR EACH ROW EXECUTE FUNCTION "
+     "app.guard_account_auth_sessions();", 1),
+]
+
+
+def validate_0033(sql: str) -> tuple[int, list[str]]:
+    """Return (check count, failure labels) for slice 0033."""
+    checker = _Checker()
+    check = checker.check
+    lower, code, bare, scan, flat, classified = _prepare(sql)
+    (objects, classify_failures, tables, indexes, functions,
+     function_bodies, triggers, kinds, alters) = classified
+    for label in classify_failures:
+        check(False, label)
+    check("draft" in lower and "postgresql 17" in lower
+          and "postgres-schema-email-otp-login.md" in lower,
+          "0033 header marks the draft and names its design note")
+    check(kinds == EXPECTED_KINDS_0033,
+          f"0033 statement-kind sequence exact ({kinds})")
+    _check_hashes(check, objects, EXPECTED_HASHES_0033, "0033 ")
+    check(set(tables) == set(EXPECTED_COLUMNS_0033),
+          f"0033 table set exact (found {sorted(tables)})")
+    for table, expected in EXPECTED_COLUMNS_0033.items():
+        stmt = tables.get(table, "")
+        match = TABLE_STMT.match(stmt)
+        body = stmt[match.end():].rstrip()[:-1] if match else ""
+        columns, constraints = [], []
+        for segment in split_segments(body):
+            named = CONSTRAINT_SEGMENT.match(segment)
+            if named:
+                constraints.append(named.group(1).lower())
+            else:
+                columns.append(normalize(segment))
+        check(columns == expected,
+              f"0033 {table} exact columns (found {columns})")
+        check(constraints == EXPECTED_CONSTRAINTS_0033[table],
+              f"0033 {table} exact constraint inventory")
+    _check_functions(
+        check, flat, code, functions, ["guard_account_auth_sessions"],
+        "0033 ", "0033 no SET other than the search_path pin")
+    _check_markers(check, flat, MARKERS_0033, [], "0033 ")
+    guard_fail = re.search(
+        r"FUNCTION app\.guard_fail\(\).*?AS \$\$(.*?)\$\$",
+        MIGRATION.read_text(encoding="utf-8"), re.S).group(1)
+    check(f"'{hashlib.md5(guard_fail.encode()).hexdigest()}'" in flat,
+          "0033 preflight pins the guard_fail body of slice 0001")
+    check(flat.count("PERFORM app.guard_fail()") == 4
+          and flat.count("RAISE EXCEPTION") == 1
+          and "DETAIL" not in code,
+          "0033 errors are guard_fail and one preflight message")
+    check(flat.count("FOR SHARE") == 1 and "FOR UPDATE" not in flat,
+          "0033 guard locks the email change row alone")
+    _check_references_and_instants(check, scan, "0033 ",
+                                   expected_references=4)
+    _check_forbidden(
+        check, scan,
+        [word for word in FORBIDDEN_WORDS
+         if word not in ("grant", "revoke")]
+        + ["email", "address", "code", "ip", "installation_id"],
+        "0033 ", skip_phrases=("quote_ident",))
+    acl = [stmt for stmt in _grant_statements(sql)
+           if stmt.startswith(("grant", "revoke"))]
+    check(acl == EXPECTED_ACL_0033, f"0033 grants exact (found {acl})")
+    check("duetvault_worker" not in scan,
+          "0033 names the worker role nowhere")
+    _check_naming(
+        check, EXPECTED_CONSTRAINTS_0033, set(indexes), triggers,
+        set(EXPECTED_COLUMNS_0033), ["guard_account_auth_sessions"],
+        "0033 names use pk_/uq_/ck_/fk_/ix_/trg_",
+        "0033 identifiers fit the 63-byte PostgreSQL limit", "0033 ")
+    _check_balance(check, bare, functions, "0033 ",
+                   "0033 dollar quotes pair up", extra_dollar_blocks=1)
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0033(sql: str) -> list[tuple[str, str, bool]]:
+    """(label, mutated sql, expect_rejected) for slice 0033."""
+    once = _fixture_once(sql, "0033 ")
+    swaps = [
+        ("preflight chain position loosened",
+         "count(*) = 33", "count(*) >= 33"),
+        ("preflight null accepted", ") IS NOT TRUE THEN", ") IS FALSE THEN"),
+        ("preflight default privileges unchecked",
+         "a.grantee <> owner_oid", "a.grantee = owner_oid"),
+        ("second email key version",
+         "tag_key_version = 1\n", "tag_key_version >= 1\n"),
+        ("plain email column", "    lookup_tag bytea NOT NULL,\n",
+         "    lookup_tag bytea NOT NULL,\n    email text,\n"),
+        ("short tag", "octet_length(token_tag) = 32",
+         "octet_length(token_tag) >= 1"),
+        ("half-filled request", "IN (0, 3)", "IN (0, 2, 3)"),
+        ("consumed flag on requests",
+         "    code_tag bytea NOT NULL,\n",
+         "    code_tag bytea NOT NULL,\n    consumed_at timestamptz,\n"),
+        ("challenge of any account",
+         "FOREIGN KEY (account_id, challenge_id)\n"
+         "        REFERENCES app.account_otp_defence_refs "
+         "(account_id, identifier)",
+         "FOREIGN KEY (account_id)\n"
+         "        REFERENCES app.accounts (account_id)"),
+        ("cascading identity key", "ON DELETE RESTRICT", "ON DELETE CASCADE"),
+        ("longer code life", "= 600\n", "<= 6000\n"),
+        ("longer session life", "= 604800\n", "<= 6048000\n"),
+        ("sixth slot", "BETWEEN 1 AND 5", "BETWEEN 1 AND 6"),
+        ("slot index not unique", "CREATE UNIQUE INDEX", "CREATE INDEX"),
+        ("slot index covers fewer rows", "WHERE revoked_at IS NULL;",
+         "WHERE revoked_at IS NULL AND slot < 5;"),
+        ("second level", "level = 'otp_only'",
+         "level IN ('otp_only', 'trusted_device')"),
+        ("open revoke reason", "'email_changed')",
+         "'email_changed', 'other')"),
+        ("early expired reason", "revoked_at >= expires_at",
+         "revoked_at >= issued_at"),
+        ("higher verify cap", "cardinality(hits) <= 60",
+         "cardinality(hits) <= 600"),
+        ("unknown axis", "ELSE false", "ELSE cardinality(hits) <= 5"),
+        ("null passes the hits check", " IS TRUE\n", "\n"),
+        ("future issue instant", "NEW.issued_at > clock_timestamp()\n",
+         "NEW.issued_at > clock_timestamp() + interval '1 day'\n"),
+        ("stale identity",
+         "                AND current_identity_id = NEW.email_identity_id\n",
+         ""),
+        ("identity read without a lock", "            FOR SHARE;", ";"),
+        ("revoked session editable", "OLD.revoked_at IS NOT NULL",
+         "OLD.revoked_at IS NULL"),
+        ("live session deletable", "OLD.expires_at > clock_timestamp()",
+         "OLD.issued_at > clock_timestamp()"),
+        ("guard skips updates", "INSERT OR UPDATE OR DELETE ON",
+         "INSERT OR DELETE ON"),
+        ("guard as definer", "    LANGUAGE plpgsql\n",
+         "    LANGUAGE plpgsql SECURITY DEFINER\n"),
+        ("table-wide session update",
+         "GRANT UPDATE (revoked_at, revoke_reason)", "GRANT UPDATE"),
+        ("request update grant",
+         "GRANT SELECT, INSERT, DELETE ON app.otp_login_requests",
+         "GRANT SELECT, INSERT, UPDATE, DELETE ON app.otp_login_requests"),
+        ("identity delete grant",
+         "GRANT SELECT, INSERT ON app.email_identities",
+         "GRANT SELECT, INSERT, DELETE ON app.email_identities"),
+        ("worker grant", "\nCOMMIT;", "\nGRANT SELECT ON "
+         "app.account_auth_sessions TO duetvault_worker;\n\nCOMMIT;"),
+        ("missing revoke",
+         "REVOKE ALL ON TABLE app.auth_rate_limits FROM PUBLIC;\n", ""),
+        ("earlier table altered", "\nCOMMIT;", "\nALTER TABLE "
+         "app.accounts DISABLE TRIGGER ALL;\n\nCOMMIT;"),
+    ]
+    fixtures = [(f"0033 {label} rejected", once(old, new), True)
+                for label, old, new in swaps]
+    fixtures += [
+        ("0033 keyword case and spacing accepted",
+         once("CREATE TABLE app.auth_rate_limits (",
+              "create  table app.auth_rate_limits\n("), False),
+        ("0033 comment change outside a body accepted",
+         once("-- One row per login.", "-- One row for each login."),
+         False),
+    ]
+    for label, mutated, rejected in fixtures:
+        _, failures = validate_0033(mutated)
+        assert not rejected or any(
+            "frozen object hashes" not in failure
+            for failure in failures), (
+                f"0033 fixture rejected only by hash: {label}")
+    fixtures += _dollar_quote_comment_fixtures(sql, "0033 ")
+    fixtures += _apostrophe_comment_case_flip_fixtures(sql, "0033 ")
+    _assert_fixtures_mutated(sql, fixtures, "0033 ")
+    return fixtures
+
+
 def validate_state_inventory_assert(runner_text: str):
     """Frozen executor-contract assert: exact inventory, raise-only."""
     checker = _Checker()
@@ -35499,9 +35954,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 59
-_RECFIELD_TRIGGERS = 118
-_RECFIELD_FUNCTIONS = 86
+_RECFIELD_TABLES = 63
+_RECFIELD_TRIGGERS = 119
+_RECFIELD_FUNCTIONS = 87
 _RECFIELD_MULTI_TABLE = 19
 
 
@@ -35759,6 +36214,238 @@ def mutation_fixtures_recfield_chain(chain: str):
     return fixtures
 
 
+# 0034 replaces six invoker bodies; freeze the preflight and derive
+# each replacement from its already-frozen predecessor (no catch-all hash).
+MIGRATION_0034 = MIGRATIONS_DIR / "0034_app_lock_privileges.sql"
+_LOCK_TARGETS_0034 = {
+    "guard_account_access_tickets": (MIGRATION_0018, 4),
+    "guard_account_access_ticket_entries": (MIGRATION_0018, 1),
+    "guard_account_access_ticket_mark_served": (MIGRATION_0018, 1),
+    "guard_account_access_ticket_mark_charges": (MIGRATION_0018, 2),
+    "guard_account_vault_backups": (MIGRATION_0016, 1),
+}
+_APPEND_ONLY_0034 = {
+    "account_access_ticket_revocation_marks", "account_access_ticket_mark_served",
+    "account_access_ticket_mark_charges", "account_access_ticket_refs",
+    "account_vault_backup_pruned_marks",
+}
+
+
+def validate_0034(sql: str):
+    checker = _Checker()
+    check = checker.check
+    statements = _grant_statements(sql)
+    check(len(statements) == 9 and statements[0] == "begin"
+          and statements[-1] == "commit", "0034 only transaction, preflight, six replacements")
+    check(len(statements) > 1 and digest(statements[1]) == "933eb4dd1145ccf4",
+          "0034 exact fail-closed preflight")
+    expected = []
+    for name, (path, count) in _LOCK_TARGETS_0034.items():
+        (old,) = [stmt for stmt in _grant_statements(path.read_text())
+                  if stmt.startswith(f"create function app.{name}()")]
+        removed = []
+
+        def replace_lock(match):
+            table = re.search(r"\bfrom app\.(\w+)", match.group())
+            if table and table.group(1) in _APPEND_ONLY_0034:
+                removed.append(table.group(1))
+                return match.group().removesuffix(" for share;") + ";"
+            return match.group()
+
+        new = re.sub(r"(?:^|(?<=;))[^;]*? for share;", replace_lock, old)
+        check(len(removed) == count, f"0034 {name} exact removed lock count")
+        expected.append(new.replace("create function", "create or replace function", 1))
+    # Derive the sixth body from the effective 0014 definition, not a
+    # candidate hash: 0025/0027/0028 pin the old definition without replacement.
+    prior = MIGRATION_0014.read_text()
+    start = prior.index("CREATE FUNCTION app.guard_notification_delivery_undeleted_refs()")
+    end = prior.index("\n\nCREATE TRIGGER trg_notification_delivery_undeleted_refs_guard", start)
+    guard = prior[start:end]
+    guard = guard.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
+    guard = guard.replace("    parent_created_at timestamptz;",
+        "    parent_created_at timestamptz;\n"
+        "    parent_xmin pg_catalog.xid;\n"
+        "    current_xid pg_catalog.xid := pg_catalog.pg_current_xact_id()::pg_catalog.xid;")
+    guard = guard.replace("closure_outcome, created_at\n",
+                          "closure_outcome, created_at, xmin\n")
+    guard = guard.replace("parent_outcome, parent_created_at\n",
+                          "parent_outcome, parent_created_at, parent_xmin\n")
+    guard = guard.replace("WHERE delivery_id = NEW.delivery_id\n        FOR SHARE;",
+                          "WHERE delivery_id = NEW.delivery_id;")
+    guard = guard.replace("IF parent_state IS NULL",
+        "IF parent_xmin IS NULL OR current_xid IS NULL\n"
+        "            OR parent_xmin IS DISTINCT FROM current_xid\n"
+        "            OR parent_state IS NULL")
+    guard = guard.replace("clock_timestamp()", "pg_catalog.clock_timestamp()")
+    expected.extend(_grant_statements(guard))
+    check(statements[2:-1] == expected,
+          "0034 exact predecessor bodies, append-only lock removals and notification xid guard; no GRANT/REVOKE")
+    check("docs/design-notes/postgres-schema-app-lock-privileges.md" in sql,
+          "0034 names design note")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0034(sql):
+    return [
+        ("0034 preflight old-body digest drift",
+         sql.replace("a6505defe452e5d035275ec8a5239885", "0"*32, 1), True),
+        ("0034 body drift", sql.replace("NEW.generation <> OLD.generation + 1",
+                                       "NEW.generation <> OLD.generation + 2", 1), True),
+        ("0034 extra grant", sql.replace("\nCOMMIT;", "\nGRANT UPDATE ON app.account_access_ticket_refs TO duetvault_app;\nCOMMIT;"), True),
+        ("0034 notification xmin equality omitted",
+         sql.replace("            OR parent_xmin IS DISTINCT FROM current_xid\n", "", 1), True),
+        ("0034 notification xid null pin omitted",
+         sql.replace("IF parent_xmin IS NULL OR current_xid IS NULL", "IF parent_xmin IS NULL", 1), True),
+        ("0034 notification FOR SHARE restored",
+         sql.replace("WHERE delivery_id = NEW.delivery_id;\n        IF parent_xmin",
+                     "WHERE delivery_id = NEW.delivery_id\n        FOR SHARE;\n        IF parent_xmin", 1), True),
+        ("0034 comment only", sql + "\n-- reviewed\n", False),
+    ]
+
+
+# Cross-file role/trigger/lock check. Derive effective top-level grants and
+# latest function/trigger definitions. This is a deliberately conservative
+# check for the project's SQL grammar, not a PostgreSQL parser. Existing
+# per-slice exact inventories guard unrecognized DDL and grant syntax.
+# No known debt remains: reject every missing caller UPDATE privilege.
+
+
+def row_lock_findings(chain: str):
+    functions = {}
+    triggers = {}
+    grants = {}
+    parse_errors = []
+    roles = {"duetvault_app", "duetvault_worker"}
+    for stmt in _grant_statements(chain):
+        f = re.fullmatch(r"create (?:or replace )?function app\.(\w+)\([^)]*\)\s*"
+                         r"returns trigger (.*?)as \$\$(.*?)\$\$", stmt, re.S)
+        if f:
+            functions[f[1]] = (f[2], f[3])
+            continue
+        tr = re.match(r"create (?:or replace )?(?:constraint )?trigger (\w+) "
+                      r"(.*?)\bon app\.(\w+)\b.*?execute (?:function|procedure) app\.(\w+)",
+                      stmt, re.S)
+        if tr:
+            events = set(re.findall(r"\b(insert|update|delete)\b", tr[2]))
+            triggers[tr[1]] = (tr[3], tr[4], events)
+            continue
+        drop = re.match(r"drop trigger (?:if exists )?(\w+) on app\.", stmt)
+        if drop:
+            triggers.pop(drop[1], None)
+            continue
+        acl = re.fullmatch(r"(grant|revoke) (.*?)\s*on (?:table )?(.*?)\s+(?:to|from) (.*?)", stmt)
+        if not acl:
+            continue
+        grantees = set(acl[4].split(",")) & roles
+        if not grantees or acl[3].startswith(("function ", "schema ", "type ")):
+            continue
+        # Column-level UPDATE suffices for row-lock privilege in PG.
+        privileges = set(re.findall(r"(?:^|,)\s*(insert|update|delete|all)\b",
+                                    acl[2]))
+        if "all" in privileges:
+            privileges |= {"insert", "update", "delete"}
+        if not privileges:
+            continue
+        tables = acl[3].split(",")
+        if not all(re.fullmatch(r"app\.\w+", table) for table in tables):
+            parse_errors.append(f"unparsed DML grant: {stmt}")
+            continue
+        for role in grantees:
+            for table in tables:
+                current = grants.setdefault((role, table[4:]), set())
+                if acl[1] == "grant":
+                    current.update(privileges)
+                else:
+                    current.difference_update(privileges)
+    by_function = {}
+    for table, name, events in triggers.values():
+        for role in roles:
+            if events & grants.get((role, table), set()):
+                by_function.setdefault(name, set()).add(role)
+    findings = []
+    for name, callers in sorted(by_function.items()):
+        if name not in functions:
+            parse_errors.append(f"unparsed trigger function {name}")
+            continue
+        header, body = functions[name]
+        if "security definer" in header:
+            parse_errors.append(f"unexpected SECURITY DEFINER {name}")
+            continue
+        bare = normalize(strip_sql(body, strip_strings=True,
+                                    strip_dollar_interior=True,
+                                    blank_quoted_idents=False))
+        for segment in bare.split(";"):
+            for lock in re.finditer(r"\bfor (no key update|key share|update|share)\b"
+                                    r"(?: of (\w+(?:,\w+)*))?", segment):
+                # FROM/JOIN sources preceding the locking clause. If OF is
+                # present, only its actual aliases are locked (0024).
+                refs = re.findall(r"\b(?:from|join) app\s*\.\s*(\w+)"
+                                  r"(?: as (\w+))?", segment[:lock.start()])
+                aliases = {alias or table: table for table, alias in refs}
+                if lock[2]:
+                    names = lock[2].split(",")
+                    if not all(alias in aliases for alias in names):
+                        parse_errors.append(f"{name}: unparsed FOR {lock[1]} OF")
+                        continue
+                    locked = set(aliases[alias] for alias in names)
+                else:
+                    locked = set(aliases.values())
+                if not locked:
+                    parse_errors.append(f"{name}: unparsed FOR {lock[1]} source")
+                for role in callers:
+                    for table in locked:
+                        if "update" not in grants.get((role, table), set()):
+                            findings.append((role, name, table, lock[1]))
+    return sorted(findings), parse_errors
+
+
+def validate_row_lock_chain(chain: str):
+    checker = _Checker()
+    findings, errors = row_lock_findings(chain)
+    checker.check(not errors, f"row-lock grammar understood ({errors})")
+    checker.check(not findings,
+                  f"row-lock privilege findings: {findings}")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_row_lock_chain(chain):
+    # Real baseline before 0034 had ten app lock errors.
+    old = chain.split("-- FILE: 0034_app_lock_privileges.sql", 1)[0]
+    assert old != chain
+    anchor = ("FROM app.account_vault_backup_pruned_marks\n"
+              "        WHERE account_id = OLD.account_id\n"
+              "        ORDER BY sequence;")
+    assert anchor in chain
+    prefix, _, suffix = chain.rpartition(anchor)
+    mutate = prefix + anchor.removesuffix(";") + "\n        FOR KEY SHARE;" + suffix
+    # A new lock on a worker-inaccessible child. Use the latest delivery
+    # guard, not an older definition that will be superseded.
+    before, _, after = chain.rpartition("CREATE OR REPLACE FUNCTION app.guard_notification_deliveries()")
+    assert before and after
+    head, delimiter, tail = after.partition("    RETURN NEW;")
+    assert delimiter
+    worker = (before + "CREATE OR REPLACE FUNCTION app.guard_notification_deliveries()"
+              + head + "    PERFORM 1 FROM app.notification_delivery_undeleted_refs FOR SHARE;\n"
+              + delimiter + tail)
+    findings, _ = row_lock_findings(worker)
+    assert ("duetvault_worker", "guard_notification_deliveries",
+            "notification_delivery_undeleted_refs", "share") in findings
+    return [
+        ("row-lock original 0033 rejected", old, True),
+        ("row-lock new FOR KEY SHARE rejected", mutate, True),
+        ("row-lock worker missing UPDATE rejected", worker, True),
+        ("row-lock comment-only change accepted", chain + "\n-- FOR SHARE\n", False),
+    ]
+
+
+def validate_file_inventory(expected, actual):
+    """Fail before body checks if a SQL directory contains an unreviewed entry."""
+    checker = _Checker()
+    checker.check(actual == expected,
+                  f"SQL inventory: extra={sorted(actual - expected)}, missing={sorted(expected - actual)}")
+    return checker.checks, checker.failures
+
+
 def main() -> int:
     suites = [
         ("0000_roles (bootstrap, not a migration)", BOOTSTRAP_0000,
@@ -35830,6 +36517,12 @@ def main() -> int:
         ("0032_device_registry_last_operation_axes",
          MIGRATION_0032, validate_0032,
          mutation_fixtures_0032),
+        ("0033_email_otp_login", MIGRATION_0033, validate_0033,
+         mutation_fixtures_0033),
+        ("0034_app_lock_privileges", MIGRATION_0034, validate_0034,
+         mutation_fixtures_0034),
+        ("row-lock role privilege chain", MIGRATIONS_DIR,
+         validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "
          "derivation)", MIGRATIONS_DIR,
          validate_recfield_chain,
@@ -35839,11 +36532,31 @@ def main() -> int:
          validate_state_inventory_assert,
          mutation_fixtures_state_inventory_assert),
     ]
-    total_checks = 0
-    total_fixtures = 0
+    roots = (BOOTSTRAP_0000.parent, MIGRATIONS_DIR)
+    expected = {str(path) for _, path, _, _ in suites if path.parent in roots}
+    actual = {str(path) for root in roots for path in root.iterdir()}
+    checks, failures = validate_file_inventory(expected, actual)
+    for failure in failures:
+        print(f"FAIL {failure}")
+    if failures:
+        return 1
+    print("PASS SQL file inventory exact")
+    inventory_mutations = [
+        ("extra migration", actual | {str(MIGRATIONS_DIR / "9999_unreviewed.sql")}),
+        ("extra bootstrap", actual | {str(BOOTSTRAP_0000.parent / "0000_extra.sql")}),
+        ("missing migration", actual - {str(MIGRATION_0034)}),
+    ]
+    for label, mutated in inventory_mutations:
+        _, rejected = validate_file_inventory(expected, mutated)
+        if not rejected:
+            print(f"FAIL SQL inventory mutation: {label}")
+            return 1
+        print(f"PASS SQL inventory mutation: {label} rejected")
+    total_checks = checks
+    total_fixtures = len(inventory_mutations)
     failed = 0
     for label, path, validator, fixture_fn in suites:
-        if validator is validate_recfield_chain:
+        if validator in (validate_recfield_chain, validate_row_lock_chain):
             sql = _recfield_chain_text()
         elif not path.is_file():
             print(f"FAIL checked file exists: {path}")
