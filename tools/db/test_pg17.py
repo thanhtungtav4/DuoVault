@@ -2,6 +2,8 @@
 """Fresh, network-isolated PG17 integration fixture. No input DSN or external database."""
 import base64
 import contextlib
+import os
+import secrets
 from pathlib import Path
 import queue
 import re
@@ -13,9 +15,11 @@ import uuid
 
 DB = Path(__file__).resolve().parents[2] / "backend" / "db"
 sys.path.insert(0, str(DB))
+import db_roles_checks  # noqa: E402
 import executor_checks  # noqa: E402
 import login_checks  # noqa: E402
 import lock_privilege_checks  # noqa: E402
+import space_owner_checks  # noqa: E402
 import migration_runner as runner  # noqa: E402
 
 DATABASE = "duetvault_fixture"
@@ -233,7 +237,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 34
+LAST_MIGRATION = 35
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -255,12 +259,20 @@ def docker(*args, **kwargs):
 
 
 @contextlib.contextmanager
-def fixture():
-    # No host port, disk volume, DSN or credential. Only the new container's
-    # local socket is used; loopback readiness excludes the temporary init server.
-    cid = docker("run", "--detach", "--rm", "--network", "none",
+def fixture(loopback_password=None):
+    # Default fixture stays network-isolated. Only explicit native Rust
+    # readiness tests may bind a random host-loopback port with SCRAM;
+    # no host 5432, no volumes, no external DSN.
+    network = ["--network", "none"]
+    auth = ["-e", "POSTGRES_HOST_AUTH_METHOD=trust"]
+    if loopback_password is not None:
+        network = ["--network", "bridge", "--publish", "127.0.0.1::5432"]
+        auth = ["-e", f"POSTGRES_PASSWORD={loopback_password}",
+                "-e", "POSTGRES_HOST_AUTH_METHOD=scram-sha-256",
+                "-e", "POSTGRES_INITDB_ARGS=--auth-local=trust --auth-host=scram-sha-256"]
+    cid = docker("run", "--detach", "--rm", *network,
                  "--tmpfs", "/var/lib/postgresql/data:rw,size=384m",
-                 "-e", f"POSTGRES_DB={DATABASE}", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
+                 "-e", f"POSTGRES_DB={DATABASE}", *auth,
                  IMAGE, capture_output=True, text=True).stdout.strip()
     try:
         for _ in range(60):
@@ -436,9 +448,9 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["174|119"], "index or user-trigger inventory mismatch")
+            == ["174|120"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
-        print("catalog: 63 app tables; 88 functions; 174 indexes; 119 user triggers; 0020-0032 ACL/catalog exact; 0034 unchanged totals; state schema private",
+        print("catalog: 63 app tables; 88 functions; 174 indexes; 120 user triggers; 0020-0032 ACL/catalog exact; 0035 adds one trigger; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -4742,7 +4754,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 34,
+    require(files[-1].version == LAST_MIGRATION == 35,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -4993,20 +5005,80 @@ def main():
         lock_privilege_checks.check_roles(role_session, _0031_genesis_statements, before=True)
         lock_privilege_checks.check_worker(role_session, _0031_genesis_statements, before=True)
         check_preflight_plants(cid, 34, lock_privilege_checks.PLANTS_0034)
-        run(cid, [LAST_MIGRATION])
+        run(cid, [34], final=False)
         lock_privilege_checks.check_roles(role_session, _0031_genesis_statements, before=False)
         lock_privilege_checks.check_worker(role_session, _0031_genesis_statements, before=False)
+        run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
         executor_checks.check_seeded(cid, DATABASE)
         # Real COMMIT cases leave fake rows by design. Run after the older
         # fixture's exact row-count assertions and before disposable teardown.
         lock_privilege_checks.check_notification_xmin(role_session, _0031_genesis_statements)
+        space_owner_checks.check(role_session, _0031_genesis_statements, _PRIMARY_0031)
+        space_owner_checks.check_fingerprint(role_session)
     # The product executor, from an empty cluster of its own.
     with fixture() as cid:
         executor_checks.check(cid, DATABASE, psql(cid, "postgres"))
     print("executor checks: all passed", flush=True)
+    db_roles_only()
+
+
+def db_roles_only():
+    with fixture() as cid:
+        cmd = psql(cid, "postgres")
+        version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
+        require(170000 <= int(version) < 180000, "PG major must be 17")
+        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(),
+                       check=True)
+        db_roles_checks.check(cid, DATABASE, psql)
+        run(cid, range(1, 19), final=False)
+        db_roles_checks.check_pre_grants(cid, DATABASE, psql)
+        run(cid, range(19, LAST_MIGRATION + 1), final=False)
+        db_roles_checks.check_migrated(cid, DATABASE, psql)
+
+
+def ready_drift_only(all_tests=False):
+    # Fake per-run credentials are never echoed. Native integration test
+    # uses the exact same PgStore + HTTP router as the normal test harness.
+    admin_password = secrets.token_hex(16)
+    app_password = secrets.token_hex(16)
+    with fixture(loopback_password=admin_password) as cid:
+        cmd = psql(cid, "postgres")
+        version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
+        require(170000 <= int(version) < 180000, "PG major must be 17")
+        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
+        run(cid, range(1, LAST_MIGRATION + 1), final=False)
+        subprocess.run([*psql(cid, "postgres"), "-f", "-"], text=True, check=True,
+                       input=f"CREATE DATABASE {DATABASE}_drift TEMPLATE {DATABASE};\n"
+                             f"REVOKE ALL ON DATABASE {DATABASE}_drift FROM PUBLIC;\n"
+                             f"GRANT CONNECT ON DATABASE {DATABASE}_drift TO duetvault_app, duetvault_worker, duetvault_migrator;\n"
+                             f"GRANT CREATE ON DATABASE {DATABASE}_drift TO duetvault_owner;\n"
+                             f"ALTER ROLE duetvault_app PASSWORD '{app_password}';\n",
+                       stdout=subprocess.DEVNULL)
+        address = docker("port", cid, "5432/tcp", capture_output=True, text=True).stdout.strip()
+        require(re.fullmatch(r"127\.0\.0\.1:[0-9]+", address) is not None, "unsafe test listener")
+        port = int(address.rsplit(":", 1)[1])
+        require(port != 5432 and 0 < port < 65536, "unsafe test port")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+        env.update({
+            "RUST_TEST_THREADS": "1",
+            "DUETVAULT_TEST_PG17_ADMIN_URL": f"postgres://postgres:{admin_password}@{address}/{DATABASE}?sslmode=disable",
+            "DUETVAULT_TEST_PG17_APP_URL": f"postgres://duetvault_app:{app_password}@{address}/{DATABASE}?sslmode=disable",
+        })
+        args = ["cargo", "test", "-p", "duovault-postgres",
+                "--test", "pg17", "--locked", "--offline"]
+        if not all_tests:
+            args.append("readiness_detects_every_kind_of_schema_drift")
+        return subprocess.run(args, cwd=DB.parents[1], env=env).returncode
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--db-roles-only"]:
+        db_roles_only()
+        sys.exit(0)
+    if sys.argv[1:] == ["--ready-drift-only"]:
+        sys.exit(ready_drift_only())
+    if sys.argv[1:] == ["--postgres-tests"]:
+        sys.exit(ready_drift_only(all_tests=True))
     main()

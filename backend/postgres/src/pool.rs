@@ -112,6 +112,15 @@ impl PgStore {
                 .acquire()
                 .await
                 .map_err(|_| NotReady::Unavailable)?;
+            // Recheck least-role invariants on an already-open connection;
+            // ACL/role changes must not leave a stale ready response.
+            if role::refusal(&mut conn)
+                .await
+                .map_err(|_| NotReady::Unavailable)?
+                .is_some()
+            {
+                return Err(NotReady::SchemaMismatch);
+            }
             schema::check(&mut conn).await
         })
         .await

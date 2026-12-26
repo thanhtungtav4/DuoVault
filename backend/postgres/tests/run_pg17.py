@@ -143,7 +143,10 @@ def main():
         # A copy the schema-drift test may alter; no session is open now.
         subprocess.run(psql(ADMIN, "postgres"), check=True, env=env, text=True,
                        input=f"CREATE DATABASE {DATABASE}_drift "
-                             f"TEMPLATE {DATABASE};")
+                             f"TEMPLATE {DATABASE};"
+                             f"REVOKE ALL ON DATABASE {DATABASE}_drift FROM PUBLIC;"
+                             f"GRANT CONNECT ON DATABASE {DATABASE}_drift TO duetvault_app, duetvault_worker, duetvault_migrator;"
+                             f"GRANT CREATE ON DATABASE {DATABASE}_drift TO duetvault_owner;")
         passwords = {role: secrets.token_hex(16)
                      for role in (ADMIN, "duetvault_app")}
         subprocess.run(psql(ADMIN, DATABASE), check=True, env=env, text=True,
@@ -157,7 +160,8 @@ def main():
         return subprocess.run(
             ["cargo", "test", "-p", "duovault-postgres", "--test", "pg17",
              *args.cargo_args], cwd=ROOT,
-            env={**env, "DUETVAULT_TEST_PG17_ADMIN_URL": url(ADMIN),
+            env={**env, "RUST_TEST_THREADS": "1",
+                 "DUETVAULT_TEST_PG17_ADMIN_URL": url(ADMIN),
                  "DUETVAULT_TEST_PG17_APP_URL": url("duetvault_app")},
         ).returncode
     except (subprocess.CalledProcessError, RuntimeError):

@@ -1385,7 +1385,13 @@ admin bằng `\password duovault` trong `psql` rồi cập nhật `.env`.
 
 **Xoay mật khẩu app:** đổi `DUETVAULT_APP_PASSWORD` trong `.env` rồi chạy lại
 đúng ba lệnh trên. Lần khởi tạo volume mới bị dừng vì mật khẩu không đạt cũng
-sửa theo cách này.
+sửa theo cách này. Bốn role tồn tại ở cluster **không** chứng minh DB đang
+kết nối đã bootstrap. Trước đổi password, script chỉ đọc và đối soát exact
+thuộc tính/membership/search_path của bốn role, ACL DB, schema public/app/
+migration theo giai đoạn migration (app+worker USAGE chỉ sau 0019).
+DB thứ hai chưa bootstrap hoặc bất kỳ drift nào bị từ chối trước ALTER ROLE,
+không tự cấp/thu quyền hay bootstrap lại; admin phải đối soát DB mục tiêu.
+Kiểm thử disposable PG17: `python3 tools/db/test_pg17.py --db-roles-only`.
 
 **Migration:** `up` không áp migration và app không được tự áp:
 `duetvault_app` không có quyền tạo schema. Volume mới vì vậy chưa có schema

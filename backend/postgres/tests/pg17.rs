@@ -242,6 +242,10 @@ async fn readiness_detects_every_kind_of_schema_drift() {
     let mut admin = PgConnection::connect(on_drift_database(ADMIN_URL_VAR).as_str())
         .await
         .unwrap();
+    assert_eq!(
+        store.schema_fingerprint().await.as_deref(),
+        Ok(EXPECTED_SCHEMA_SHA256)
+    );
     assert_eq!(store.check_ready().await, Ok(()));
 
     let drifts = [
@@ -278,6 +282,99 @@ async fn readiness_detects_every_kind_of_schema_drift() {
         assert_eq!(store.check_ready().await, Ok(()), "{revert}");
     }
 
+    // Security drift must affect actual HTTP readiness even on the same
+    // already-open pool. Collect all observations before asserting, so a
+    // legacy miss at the first case does not skip the later RED cases.
+    let router = with_ready(
+        ServiceInfo {
+            name: "app",
+            version: "0.0.0",
+        },
+        Router::new(),
+        {
+            let store = store.clone();
+            move || {
+                let store = store.clone();
+                async move { store.check_ready().await.is_ok() }
+            }
+        },
+    );
+    let security_drifts = [
+        (
+            "GRANT UPDATE ON app.account_operation_ledger_entries TO duetvault_app",
+            "REVOKE UPDATE ON app.account_operation_ledger_entries FROM duetvault_app",
+        ),
+        (
+            "GRANT UPDATE (account_id) ON app.account_access_ticket_refs TO duetvault_app",
+            "REVOKE UPDATE (account_id) ON app.account_access_ticket_refs FROM duetvault_app",
+        ),
+        (
+            "CREATE POLICY drift_policy ON app.accounts TO duetvault_app USING (true)",
+            "DROP POLICY drift_policy ON app.accounts",
+        ),
+        (
+            "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner IN SCHEMA app GRANT SELECT ON TABLES TO duetvault_worker",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner IN SCHEMA app REVOKE SELECT ON TABLES FROM duetvault_worker",
+        ),
+        (
+            "GRANT USAGE ON SCHEMA migration TO duetvault_app",
+            "REVOKE USAGE ON SCHEMA migration FROM duetvault_app",
+        ),
+        (
+            "GRANT EXECUTE ON FUNCTION app.guard_fail() TO PUBLIC",
+            "REVOKE EXECUTE ON FUNCTION app.guard_fail() FROM PUBLIC",
+        ),
+        (
+            "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner GRANT EXECUTE ON FUNCTIONS TO duetvault_worker",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE duetvault_owner REVOKE EXECUTE ON FUNCTIONS FROM duetvault_worker",
+        ),
+    ];
+    let mut observed = Vec::new();
+    for (apply, revert) in security_drifts {
+        run(&mut admin, apply.to_owned()).await;
+        let code = router
+            .clone()
+            .oneshot(Request::get("/v1/ready").body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status();
+        observed.push(code);
+        run(&mut admin, revert.to_owned()).await;
+        assert_eq!(store.check_ready().await, Ok(()), "{revert}");
+    }
+    let startup_drifts = [
+        (
+            "GRANT USAGE ON SCHEMA migration TO duetvault_app",
+            "REVOKE USAGE ON SCHEMA migration FROM duetvault_app",
+        ),
+        (
+            "GRANT CREATE ON SCHEMA app TO duetvault_app",
+            "REVOKE CREATE ON SCHEMA app FROM duetvault_app",
+        ),
+        (
+            "DO $$ BEGIN EXECUTE format('GRANT TEMP ON DATABASE %I TO duetvault_app', current_database()); END $$",
+            "DO $$ BEGIN EXECUTE format('REVOKE TEMP ON DATABASE %I FROM duetvault_app', current_database()); END $$",
+        ),
+    ];
+    let mut startup_denied = Vec::new();
+    for (apply, revert) in startup_drifts {
+        run(&mut admin, apply.to_owned()).await;
+        startup_denied.push(
+            PgStore::connect(&config(&on_drift_database(APP_URL_VAR)))
+                .await
+                .unwrap_err()
+                == ConnectError::Role(RoleRefusal::UnexpectedGrant),
+        );
+        run(&mut admin, revert.to_owned()).await;
+        assert_eq!(store.check_ready().await, Ok(()), "{revert}");
+    }
+    assert_eq!(
+        (observed, startup_denied),
+        (
+            vec![StatusCode::SERVICE_UNAVAILABLE; security_drifts.len()],
+            vec![true; startup_drifts.len()]
+        )
+    );
     run(&mut admin, "DROP SCHEMA app CASCADE".to_owned()).await;
     assert_eq!(store.check_ready().await, Err(NotReady::SchemaMismatch));
 }
