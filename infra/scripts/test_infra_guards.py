@@ -780,6 +780,19 @@ class RoleScriptTest(unittest.TestCase):
                 self.assertEqual("0000_roles.sql" in seen, bootstrapped)
                 self.assertIn("ALTER ROLE duetvault_app PASSWORD", seen)
 
+    def test_existing_roles_read_only_catalog_checks_before_password(self):
+        code, seen = self.run_script("4")
+        self.assertEqual(code, 0)
+        alter = seen.index("ALTER ROLE duetvault_app PASSWORD")
+        for marker in ("pg_catalog.pg_database", "pg_catalog.pg_namespace",
+                       "pg_catalog.pg_db_role_setting", "pg_catalog.pg_auth_members",
+                       "duetvault bootstrap role/settings mismatch",
+                       "duetvault bootstrap database ACL mismatch",
+                       "duetvault bootstrap schema ACL mismatch"):
+            self.assertIn(marker, seen)
+            self.assertLess(seen.index(marker), alter)
+        self.assertNotIn("0000_roles.sql", seen)
+
     def test_partial_roles_refused(self):
         code, seen = self.run_script("3")
         self.assertNotEqual(code, 0)
