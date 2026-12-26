@@ -12,7 +12,8 @@
 # máy này, không bao giờ in ra log. Không dùng giá trị mẫu trong .env.example.
 # Mọi lệnh (kể cả down/clean) đều sinh .env.dev mới nếu thiếu; mật khẩu mới
 # sẽ không khớp volume pgdata đã init bằng mật khẩu cũ (xem infra/README.md).
-# Ngoại lệ duy nhất sửa file có sẵn: .env.dev canonical từ trước khi tách
+# Nâng cấp file canonical cũ: thêm đủ năm khóa dev nếu chưa có.
+# Ngoại lệ khi thiếu role: .env.dev canonical từ trước khi tách
 # role CSDL (chỉ thiếu DUETVAULT_APP_PASSWORD) được nối thêm đúng dòng đó,
 # giữ nguyên mật khẩu admin đã init volume.
 # .env.dev chỉ được tin sau validate canonical (validate_env_file): đúng các
@@ -65,6 +66,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_DIR="$(cd "$SCRIPT_DIR/../compose" && pwd)"
 ENV_FILE="$COMPOSE_DIR/.env.dev"
 ENV_EXAMPLE="$COMPOSE_DIR/.env.example"
+DIGEST_KEYS=(DEV_DIGEST_KEY_EMAIL_LOOKUP DEV_DIGEST_KEY_OTP_CODE
+  DEV_DIGEST_KEY_SESSION_TOKEN DEV_DIGEST_KEY_LOGIN_REQUEST DEV_DIGEST_KEY_RATE_LIMIT)
+
 
 reject_env() {
   echo "dev.sh: .env.dev không đúng dạng canonical script sinh ($1); từ chối chạy, không gọi compose" >&2
@@ -127,6 +131,8 @@ password_entropy_ok() {
 #   DUETVAULT_APP_PASSWORD=<64 ký tự hex thường>  (như trên, khác giá trị admin)
 #   SITE_ADDRESS=:80                          (tùy chọn, tối đa 1 dòng)
 #   RUST_LOG=info                             (tùy chọn, tối đa 1 dòng)
+#   DEV_DIGEST_KEY_* = 1:<64 hex thường>        (đủ năm hoặc chưa nâng cấp)
+#   LOGIN_ENABLED=true|false                   (tùy chọn, tối đa 1 dòng)
 # Mọi dòng khác đều bị từ chối: byte NUL bất kỳ đâu trong file, khóa lạ,
 # dòng trùng, tiền tố export, khoảng trắng đầu/cuối, quote, ${} expansion,
 # CRLF, dòng trống/comment, thiếu newline cuối file, mật khẩu yếu/lặp chu kỳ
@@ -158,7 +164,9 @@ validate_env_file() {
   fi
 
   local line value admin_value="" app_value=""
-  local password_count=0 app_count=0 site_count=0 rust_count=0
+  local password_count=0 app_count=0 site_count=0 rust_count=0 login_count=0
+  local digest_count=0 digest_names=" " digest_material=" " name material
+
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
       POSTGRES_PASSWORD=*)
@@ -184,6 +192,22 @@ validate_env_file() {
           reject_env "DUETVAULT_APP_PASSWORD entropy yếu"
         app_value="$value"
         ;;
+      DEV_DIGEST_KEY_EMAIL_LOOKUP=*|DEV_DIGEST_KEY_OTP_CODE=*|DEV_DIGEST_KEY_SESSION_TOKEN=*|DEV_DIGEST_KEY_LOGIN_REQUEST=*|DEV_DIGEST_KEY_RATE_LIMIT=*)
+        name="${line%%=*}"
+        value="${line#*=}"
+        [[ "$value" =~ ^1:[0-9a-f]{64}$ ]] || reject_env "khóa digest không đúng dạng dev version 1"
+        material="${value#1:}"
+        [[ "$digest_names" != *" $name "* ]] || reject_env "khóa digest trùng dòng"
+        [[ "$digest_material" != *" $material "* ]] || reject_env "khóa digest trùng vật liệu"
+        password_entropy_ok "$material" || reject_env "khóa digest entropy yếu"
+        digest_names="$digest_names$name "
+        digest_material="$digest_material$material "
+        digest_count=$((digest_count + 1))
+        ;;
+      'LOGIN_ENABLED=true'|'LOGIN_ENABLED=false')
+        login_count=$((login_count + 1))
+        [[ $login_count -eq 1 ]] || reject_env "LOGIN_ENABLED trùng dòng"
+        ;;
       'SITE_ADDRESS=:80')
         site_count=$((site_count + 1))
         [[ $site_count -eq 1 ]] || reject_env "SITE_ADDRESS trùng dòng"
@@ -202,6 +226,15 @@ validate_env_file() {
   [[ $app_count -eq $expected_app_count ]] || reject_env "thiếu DUETVAULT_APP_PASSWORD"
   [[ "$admin_value" != "$app_value" ]] ||
     reject_env "DUETVAULT_APP_PASSWORD trùng POSTGRES_PASSWORD"
+  [[ "$digest_material" != *" $admin_value "* && ( -z "$app_value" || "$digest_material" != *" $app_value "* ) ]] ||
+    reject_env "khóa digest trùng mật khẩu CSDL"
+  # Chỉ nâng cấp file cũ hoàn toàn chưa có khóa. Tập thiếu một phần
+  # là cấu hình lỗi, không tự sinh thay khóa đã mất.
+  if [[ "${2:-}" == "complete" ]]; then
+    [[ $digest_count -eq ${#DIGEST_KEYS[@]} ]] || reject_env "thiếu khóa digest"
+  else
+    [[ $digest_count -eq 0 || $digest_count -eq ${#DIGEST_KEYS[@]} ]] || reject_env "thiếu một phần khóa digest"
+  fi
   # Script luôn kết thúc file bằng newline; thiếu là dấu hiệu file bị sửa tay.
   [[ -z "$(tail -c 1 "$ENV_FILE")" ]] || reject_env "thiếu newline cuối file"
 }
@@ -260,6 +293,18 @@ ensure_env_file() {
   fi
 
   validate_env_file
+  if ! grep -q '^DEV_DIGEST_KEY_' "$ENV_FILE"; then
+    local key new_keys="" material
+    # Sinh cả bộ trước khi ghi, không log vật liệu. Nếu ghi đứt quãng,
+    # lượt sau từ chối bộ khóa thiếu thay vì thay thế lặng lẽ.
+    for key in "${DIGEST_KEYS[@]}"; do
+      material="$(generate_password)"
+      new_keys+="$key=1:$material"$'\n'
+    done
+    printf '%s' "$new_keys" >>"$ENV_FILE"
+    echo "dev.sh: đã thêm khóa digest dev (giá trị không in ra log)"
+  fi
+  validate_env_file normal complete
 }
 
 # Biến môi trường bị loại khỏi mọi lần gọi compose (kể cả dò provider):
@@ -289,6 +334,8 @@ ensure_env_file() {
 COMPOSE_ENV_UNSET=(
   env
   -u POSTGRES_PASSWORD -u DUETVAULT_APP_PASSWORD -u SITE_ADDRESS -u RUST_LOG
+  -u LOGIN_ENABLED -u DEV_DIGEST_KEY_EMAIL_LOOKUP -u DEV_DIGEST_KEY_OTP_CODE
+  -u DEV_DIGEST_KEY_SESSION_TOKEN -u DEV_DIGEST_KEY_LOGIN_REQUEST -u DEV_DIGEST_KEY_RATE_LIMIT
   -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_CONFIG
   -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_TLS
   -u COMPOSE_PROJECT_NAME -u COMPOSE_FILE -u COMPOSE_ENV_FILES
