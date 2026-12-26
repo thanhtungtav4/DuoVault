@@ -3896,13 +3896,21 @@ impl InMemoryDevStore {
             .invite_slot
             .current()
             .map(|invite| invite.state_at(now));
-        if matches!(
-            invite_state_at_now,
-            Some(InviteState::Consumed {
-                outcome: JoinOutcome::Pending,
-                ..
-            })
-        ) {
+        // The domain's configuration effect journal is an XOR: a member
+        // gets notify/cache effects; a memberless space gets invite
+        // invalidation. An Active invite in an already joined space is
+        // inconsistent, so reject before grant preparation or any ledger
+        // mutation rather than leave the invite live or invent extra effects.
+        if (bundle.lifecycle.member().is_some()
+            && matches!(invite_state_at_now, Some(InviteState::Active)))
+            || matches!(
+                invite_state_at_now,
+                Some(InviteState::Consumed {
+                    outcome: JoinOutcome::Pending,
+                    ..
+                })
+            )
+        {
             restore_taken_space_bundle(&mut inner, space_id, bundle);
             return Err(StoreError::CasConflict);
         }
