@@ -1,5 +1,15 @@
 # backend/db — PostgreSQL schema (nháp)
 
+## Chính sách migration bất biến từ 25/12/2026
+
+Ngoại lệ do Ember chốt ngày **25/12/2026**: `0019` và
+`0025–0032` đã được sửa tại chỗ vì chưa có CSDL nào cần giữ
+dữ liệu. CSDL tạo trước commit `2afd837` phải **tạo lại**,
+không repair/ghi lại checksum sổ migration. Từ nay mọi
+migration đã vào `main` là bất biến; sửa bằng migration mới.
+Ngoại lệ này không thành tiền lệ, không áp dụng cho CSDL có
+dữ liệu cần giữ, và không phải bằng chứng gate/AC.
+
 Trạng thái: **schema nháp; đã chạy trên PostgreSQL 17 dùng một lần,
 chưa triển khai production**. Bootstrap 0000 và chuỗi 0001–0022 đã
 qua lượt áp dụng sạch, đối chiếu lịch sử và lượt kết nối lại không
@@ -26,7 +36,14 @@ bị preflight từ chối; phạm vi và giới hạn ở link cuối đoạn n
 Slice 0033 (đăng nhập email OTP) áp sạch trên PostgreSQL 17 tạm
 cùng ngày, kèm 7 plant và ca hàng thật ở
 `tools/db/login_checks.py`.
-Fixture PG17 đã bump `LAST_MIGRATION` 22→33
+Slice 0034 sửa role app thiếu quyền khóa hàng: chín khóa dư
+trên năm bảng append-only và một khóa trên notification parent.
+Thay sáu hàm tại chỗ, không thêm quyền/không SECURITY DEFINER,
+tổng bảng/hàm/index/trigger không đổi. Notification refs chỉ
+được tạo cùng giao dịch cấp cao nhất sinh parent; không bọc
+parent genesis trong SAVEPOINT. Xem
+[design note 0034](../../docs/design-notes/postgres-schema-app-lock-privileges.md).
+Fixture PG17 đã bump `LAST_MIGRATION` 22→34
 kèm assert ledger/catalog exact và plant-test preflight 0025
 (29 plant trên bốn bảng đích, gồm plant PK bảng tham chiếu ngoài target bị thay bằng UNIQUE cùng cột/cùng tên `pk_`), 0026 (27 plant trên hai
 bảng đích, function pin, bảng begin-refs có sẵn và hai plant
@@ -910,7 +927,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `docs/design-notes/postgres-schema-roles-grants.md`.
 - `migrations/0020_account_lock.sql` — slice khóa tài khoản
   phòng thủ, append-after-grants đầu tiên chạy sau 0001–0019
-  (0019 bất biến), không ALTER nào: preflight fail-closed
+  (0019 không sửa để thêm bảng/grant; xem ngoại lệ ngày 25/12/2026), không ALTER nào: preflight fail-closed
   session/role exact + đúng 20 hàng state gồm hàng của chính
   nó (inventory bump 19→20) + tiền điều kiện
   `accounts`/`account_devices`/`guard_fail` + không object
@@ -944,7 +961,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `docs/design-notes/postgres-schema-account-lock.md`.
 - `migrations/0021_account_recovery_key_attempts.sql` — slice
   giới hạn lần thử khóa khôi phục, append-after-grants thứ hai
-  chạy sau 0001–0020 (0019/0020 bất biến), không ALTER nào:
+  chạy sau 0001–0020 (không sửa 0019/0020 trong slice này), không ALTER nào:
   preflight fail-closed session/role exact + đúng 21 hàng state
   gồm hàng của chính nó (inventory bump 20→21) + tiền điều kiện
   `accounts`/`guard_fail` + không object recovery có sẵn, không
@@ -995,7 +1012,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `docs/design-notes/postgres-schema-account-recovery-key-attempts.md`.
 - `migrations/0022_account_otp_defence.sql` — slice phòng thủ
   OTP, append-after-grants thứ ba chạy sau 0001–0021
-  (0019/0020/0021 bất biến), không ALTER nào, không chạm bảng
+  (không sửa 0019/0020/0021 trong slice này), không ALTER nào, không chạm bảng
   passkey/nối endpoint-audit-notify: preflight fail-closed
   session/role exact + đúng 22 hàng state gồm hàng của chính
   nó (inventory bump 21→22) + tiền điều kiện
@@ -1060,7 +1077,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `docs/design-notes/postgres-schema-account-otp-defence.md`.
 - `migrations/0023_account_vault_transfers.sql` — slice chuyển
   két, append-after-grants thứ tư chạy sau 0001–0022
-  (0019–0022 bất biến), không ALTER nào, không nối relay
+  (không sửa 0019–0022 trong slice này), không ALTER nào, không nối relay
   admission/endpoint-audit-notify: preflight fail-closed
   session/role exact + đúng 23 hàng state gồm hàng của chính
   nó (inventory bump 22→23) + tiền điều kiện
@@ -1122,7 +1139,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `docs/design-notes/postgres-schema-account-vault-transfers.md`.
 - `migrations/0024_account_relay_admission.sql` — slice nhận
   phiên relay, append-after-grants thứ năm chạy sau
-  0001–0023 (0019–0023 bất biến), không ALTER nào, không chạm
+  0001–0023 (không sửa 0019–0023 trong slice này), không ALTER nào, không chạm
   object 0001–0023, không nối endpoint/role relay: preflight
   fail-closed session/role exact + đúng 24 hàng state gồm
   hàng của chính nó (inventory bump 23→24) + tiền điều kiện
@@ -1199,7 +1216,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
 - `migrations/0025_audit_notification_kinds.sql` — slice
   kind audit + thông báo, append-after-grants thứ sáu và
   slice ALTER đầu tiên của chuỗi, chạy sau 0001–0024
-  (0004/0014/0019 bất biến, không sửa file của chúng):
+  (không sửa 0004/0014/0019 trong slice này):
   preflight fail-closed session/role exact + đúng 25 hàng
   state gồm hàng của chính nó + catalog tiền trạng exact
   bốn bảng đích theo định nghĩa, không chỉ theo tên (hash
@@ -1243,7 +1260,7 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `docs/design-notes/postgres-schema-audit-notification-kinds.md`.
 - `migrations/0026_pending_device.sql` — slice pending
   device, append-after-grants thứ bảy và slice ALTER thứ hai
-  của chuỗi, chạy sau 0001–0025 (0002/0019 bất biến, không
+  của chuỗi, chạy sau 0001–0025 (không sửa 0002/0019 trong slice này, không
   sửa file của chúng): preflight fail-closed session/role
   exact + đúng 26 hàng state gồm hàng của chính nó + catalog
   tiền trạng exact hai bảng đích (`account_device_registries`,
@@ -1773,6 +1790,12 @@ là trạng thái lịch sử ở thời điểm viết slice.
   `auth_rate_limits`, một hàm trigger; chỉ `duetvault_app` có
   quyền. Thiết kế, thứ tự khóa và câu lệnh cho app:
   `docs/design-notes/postgres-schema-email-otp-login.md`.
+- `migrations/0034_app_lock_privileges.sql` — role app thiếu
+  quyền khóa hàng: thay sáu guard invoker theo preflight pin,
+  giữ owner/ACL/search_path, không đổi catalog inventory;
+  notification parent và refs phải cùng giao dịch cấp cao nhất.
+  Test ghi thật bằng SET ROLE trong
+  `tools/db/lock_privilege_checks.py` cùng fixture PG17.
 - `check_static.py` — kiểm tra tĩnh đa file bằng Python stdlib,
   chỉ đọc các file SQL như text (không kết nối DB, không parse
   SQL). Slice 0001/0002/0003 giữ nguyên inventory đóng băng;

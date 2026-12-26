@@ -321,6 +321,86 @@
         }
       }
     },
+    "privacy.captured.body": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your screen is being recorded or mirrored. Content returns when that stops."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Màn hình đang được ghi hoặc phản chiếu. Nội dung hiện lại khi việc đó dừng."
+          }
+        }
+      }
+    },
+    "privacy.captured.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Content is hidden"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang ẩn nội dung"
+          }
+        }
+      }
+    },
+    "privacy.screenshot.acknowledge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Got it"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã hiểu"
+          }
+        }
+      }
+    },
+    "privacy.screenshot.body": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS tells the app after the image is saved, so it may contain what was on screen. The app cannot block screenshots. This demo does not notify anyone else."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS báo cho ứng dụng sau khi ảnh đã được lưu, nên ảnh có thể chứa nội dung vừa hiển thị. Ứng dụng không chặn được việc chụp. Bản demo chưa báo cho ai khác."
+          }
+        }
+      }
+    },
+    "privacy.screenshot.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screenshot detected"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã phát hiện chụp màn hình"
+          }
+        }
+      }
+    },
     "quota.bytes.format": {
       "localizations": {
         "en": {

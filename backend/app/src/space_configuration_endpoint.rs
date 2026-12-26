@@ -561,6 +561,12 @@ impl<'a> SpaceConfigurationEndpoint<'a> {
             .bundle_store
             .probe_owner_primary_device(scope.account_id(), scope.device_id(), server_now)
             .map_err(|_| SpaceConfigurationEndpointError)?;
+        // The borrowed facts are only a consistency claim; use the
+        // restriction derived from the actual bundle while its guard is held.
+        let canonical_restriction = primary_probe.restriction();
+        if restriction != canonical_restriction {
+            return Err(SpaceConfigurationEndpointError);
+        }
         let result = self.store.change_configuration_bound(
             scope,
             assertion.space_id,
@@ -568,7 +574,7 @@ impl<'a> SpaceConfigurationEndpoint<'a> {
             assertion.proposed,
             assertion.grant,
             assertion.expected_grant_binding,
-            restriction,
+            canonical_restriction,
             server_now,
         );
         drop(primary_probe);

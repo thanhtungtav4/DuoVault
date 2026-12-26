@@ -59,6 +59,15 @@ class ShellViewModel : ViewModel() {
         _state.value = ShellState.INITIAL
     }
 
+    /**
+     * FR-02, FR-09: khóa ngay khi app rời màn hình; tiếp tục phải mở két lại.
+     * Spec không nêu thời gian ân hạn nên không có. Đổi cấu hình (ví dụ xoay máy)
+     * cũng dừng Activity nhưng app không rời màn hình, nên giữ nguyên.
+     */
+    fun onActivityStopped(isChangingConfigurations: Boolean) {
+        if (!isChangingConfigurations) lock()
+    }
+
     /** Chọn tab; rời màn chi tiết và trạng thái rỗng/lỗi của tab trước. */
     fun selectTab(tab: ShellTab) {
         val current = _state.value

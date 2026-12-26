@@ -60,6 +60,32 @@ class ShellViewModelTest {
     }
 
     @Test
+    fun leavingForegroundLocksAndResetsNavigation() {
+        val model = unlockedModel()
+        model.selectTab(ShellTab.SPACES)
+        model.openSpaceDetail()
+        model.onActivityStopped(isChangingConfigurations = false)
+        assertEquals(ShellState.INITIAL, model.state.value)
+    }
+
+    @Test
+    fun configurationChangeKeepsUnlockedState() {
+        val model = unlockedModel()
+        model.selectTab(ShellTab.SPACES)
+        model.openSpaceDetail()
+        val before = model.state.value
+        model.onActivityStopped(isChangingConfigurations = true)
+        assertEquals(before, model.state.value)
+    }
+
+    @Test
+    fun leavingForegroundWhileLockedIsNoOp() {
+        val model = ShellViewModel()
+        model.onActivityStopped(isChangingConfigurations = false)
+        assertEquals(ShellState.INITIAL, model.state.value)
+    }
+
+    @Test
     fun selectTabSwitchesTabs() {
         val model = unlockedModel()
         model.selectTab(ShellTab.SPACES)

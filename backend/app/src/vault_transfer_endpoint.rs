@@ -557,7 +557,13 @@ impl<'a> VaultTransferEndpoint<'a> {
         &self,
         scope: &AuthenticatedScope,
         server_now: UnixSeconds,
-        operation: impl FnOnce() -> Result<T, duovault_domain::vault_transfer::VaultTransferError>,
+        server_snapshot: &VaultTransferSnapshot,
+        source: DeviceId,
+        destination: DeviceId,
+        operation: impl FnOnce(
+            &VaultTransferSnapshot,
+        )
+            -> Result<T, duovault_domain::vault_transfer::VaultTransferError>,
     ) -> Result<T, VaultTransferEndpointError> {
         self.store
             .with_live_presenter_session(
@@ -565,10 +571,19 @@ impl<'a> VaultTransferEndpoint<'a> {
                 scope.device_id(),
                 scope.session_id(),
                 server_now,
-                operation,
+                |registry, authority| {
+                    let snapshot = crate::device_registry_bundle::resolve_transfer_snapshot(
+                        registry,
+                        authority,
+                        source,
+                        destination,
+                        server_snapshot,
+                    )
+                    .map_err(|_| VaultTransferEndpointError)?;
+                    operation(&snapshot).map_err(|_| VaultTransferEndpointError)
+                },
             )
             .map_err(|_| VaultTransferEndpointError)?
-            .map_err(|_| VaultTransferEndpointError)
     }
 
     /// Khung chung của các thao tác trên aggregate đã tồn tại
@@ -589,6 +604,7 @@ impl<'a> VaultTransferEndpoint<'a> {
         operation: impl FnOnce(
             &mut VaultTransfer,
             GrantSessionBinding,
+            &VaultTransferSnapshot,
         ) -> Result<VaultTransferOutcome, VaultTransferError>,
     ) -> Result<VaultTransferOutcome, VaultTransferEndpointError> {
         self.gate(scope, server_snapshot, presenter, server_now)?;
@@ -596,7 +612,16 @@ impl<'a> VaultTransferEndpoint<'a> {
             return Err(VaultTransferEndpointError);
         }
         let expected = scope.session_id().session_binding();
-        self.run(scope, server_now, move || operation(transfer, expected))
+        let source = transfer.source_device_id();
+        let destination = transfer.destination_device_id();
+        self.run(
+            scope,
+            server_now,
+            server_snapshot,
+            source,
+            destination,
+            move |snapshot| operation(transfer, expected, snapshot),
+        )
     }
 
     /// Khởi tạo chuyển két bởi máy nguồn trình diện: grant
@@ -625,18 +650,27 @@ impl<'a> VaultTransferEndpoint<'a> {
             server_now,
         )?;
         let expected = scope.session_id().session_binding();
-        self.run(scope, server_now, move || {
-            VaultTransfer::create(
-                transfer_id,
-                operation_id,
-                grant,
-                pairing,
-                server_snapshot,
-                expected,
-                VaultTransferPolicy::cto(),
-                server_now,
-            )
-        })
+        let source = pairing.source_device_id();
+        let destination = pairing.destination_device_id();
+        self.run(
+            scope,
+            server_now,
+            server_snapshot,
+            source,
+            destination,
+            move |server_snapshot| {
+                VaultTransfer::create(
+                    transfer_id,
+                    operation_id,
+                    grant,
+                    pairing,
+                    server_snapshot,
+                    expected,
+                    VaultTransferPolicy::cto(),
+                    server_now,
+                )
+            },
+        )
     }
 
     /// Thử lại khởi tạo exact bởi máy nguồn trình diện: grant
@@ -666,7 +700,7 @@ impl<'a> VaultTransferEndpoint<'a> {
             server_snapshot,
             presenter,
             server_now,
-            move |transfer, expected| {
+            move |transfer, expected, server_snapshot| {
                 transfer.retry_create(
                     operation_id,
                     grant,
@@ -710,7 +744,7 @@ impl<'a> VaultTransferEndpoint<'a> {
             server_snapshot,
             presenter,
             server_now,
-            move |transfer, expected| {
+            move |transfer, expected, server_snapshot| {
                 transfer.mark_stored(
                     operation_id,
                     assertion,
@@ -751,7 +785,7 @@ impl<'a> VaultTransferEndpoint<'a> {
             server_snapshot,
             presenter,
             server_now,
-            move |transfer, expected| {
+            move |transfer, expected, server_snapshot| {
                 transfer.confirm_receipt(
                     operation_id,
                     assertion,
@@ -788,7 +822,7 @@ impl<'a> VaultTransferEndpoint<'a> {
             server_snapshot,
             presenter,
             server_now,
-            move |transfer, expected| {
+            move |transfer, expected, server_snapshot| {
                 transfer.initiate_promotion(
                     operation_id,
                     grant,
@@ -825,7 +859,7 @@ impl<'a> VaultTransferEndpoint<'a> {
             server_snapshot,
             presenter,
             server_now,
-            move |transfer, _expected| {
+            move |transfer, _expected, server_snapshot| {
                 transfer.begin_transfer(
                     operation_id,
                     server_snapshot,
@@ -872,7 +906,7 @@ impl<'a> VaultTransferEndpoint<'a> {
             server_snapshot,
             presenter,
             server_now,
-            move |transfer, _expected| {
+            move |transfer, _expected, server_snapshot| {
                 transfer.report_progress(
                     operation_id,
                     server_snapshot,
@@ -906,7 +940,7 @@ impl<'a> VaultTransferEndpoint<'a> {
             server_snapshot,
             presenter,
             server_now,
-            move |transfer, _expected| {
+            move |transfer, _expected, server_snapshot| {
                 transfer.begin_receipt(
                     operation_id,
                     server_snapshot,
@@ -1122,7 +1156,7 @@ impl<'a> VaultTransferEndpoint<'a> {
             server_snapshot,
             presenter,
             server_now,
-            move |transfer, _expected| {
+            move |transfer, _expected, server_snapshot| {
                 transfer.cancel(
                     operation_id,
                     reason,
@@ -1224,6 +1258,10 @@ mod tests {
             source_session: new_session(),
             destination_session: new_session(),
         };
+        (setup_for_fx(f, max_operation_refs_per_bundle), f)
+    }
+
+    fn setup_for_fx(f: Fx, max_operation_refs_per_bundle: usize) -> DeviceRegistryBundleStore {
         let store = DeviceRegistryBundleStore::new(
             DeviceRegistryBundleStoreLimits {
                 max_bundles: 8,
@@ -1301,6 +1339,12 @@ mod tests {
                 .register_session(f.account, device, session, at(-1_000), at(100_000))
                 .unwrap();
         }
+        store
+    }
+
+    fn setup_trusted() -> (DeviceRegistryBundleStore, Fx) {
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
         (store, f)
     }
 
@@ -1709,7 +1753,7 @@ mod tests {
 
     #[test]
     fn happy_create_retry_confirm_and_initiate_bind_presenter_session() {
-        let (store, f) = setup();
+        let (store, f) = setup_trusted();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         assert_eq!(format!("{endpoint:?}"), "VaultTransferEndpoint(..)");
 
@@ -1818,7 +1862,7 @@ mod tests {
 
     #[test]
     fn create_generic_matrix_other_session_grant_wrong_session_presenter_snapshot_stale() {
-        let (store, f) = setup();
+        let (store, f) = setup_trusted();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
 
         // Grant bind phiên tươi khác scope / bind phiên đích, khẳng định ghép
@@ -1935,7 +1979,7 @@ mod tests {
 
     #[test]
     fn dead_or_unregistered_session_generic_no_state_change() {
-        let (store, f) = setup();
+        let (store, f) = setup_trusted();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, transfer_id, operation, vault_snapshot) =
             create_via_endpoint(&endpoint, &f);
@@ -2041,7 +2085,7 @@ mod tests {
 
     #[test]
     fn initiate_presenter_and_binding_generic_no_state_change() {
-        let (store, f) = setup();
+        let (store, f) = setup_trusted();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, ..) = create_via_endpoint(&endpoint, &f);
         let generation = transfer.generation();
@@ -2084,7 +2128,7 @@ mod tests {
 
     #[test]
     fn qa_presenter_isolation_and_expired_session_generic() {
-        let (store, f) = setup();
+        let (store, f) = setup_trusted();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, transfer_id, operation, vault_snapshot) =
             create_via_endpoint(&endpoint, &f);
@@ -2208,7 +2252,7 @@ mod tests {
 
     #[test]
     fn confirm_generic_matrix_wrong_session_cross_stranger_presenter_stale_dead() {
-        let (store, f) = setup();
+        let (store, f) = setup_trusted();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, transfer_id, _operation, vault_snapshot) =
             create_via_endpoint(&endpoint, &f);
@@ -2373,7 +2417,7 @@ mod tests {
 
     #[test]
     fn confirm_store_forward_blocked_no_cleanup_then_happy_deletes() {
-        let (store, f) = setup();
+        let (store, f) = setup_trusted();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let transfer_id = VaultTransferId::new();
         let operation = VaultTransferOperationId::new();
@@ -2522,7 +2566,7 @@ mod tests {
     }
     #[test]
     fn mark_stored_happy_and_retry_bind_source_session() {
-        let (store, f) = setup();
+        let (store, f) = setup_trusted();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, transfer_id, vault_snapshot) = store_forward_transferring(&endpoint, &f);
         let operation = VaultTransferOperationId::new();
@@ -2633,7 +2677,7 @@ mod tests {
 
     #[test]
     fn mark_stored_generic_matrix_wrong_session_cross_presenter_snapshot_stale_dead() {
-        let (store, f) = setup();
+        let (store, f) = setup_trusted();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, transfer_id, vault_snapshot) = store_forward_transferring(&endpoint, &f);
         let generation = transfer.generation();
@@ -2803,8 +2847,6 @@ mod tests {
     fn mark_stored_revoked_presenter_generic_no_state_change() {
         let (store, f) = setup();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
-        let (mut transfer, transfer_id, vault_snapshot) = store_forward_transferring(&endpoint, &f);
-        let generation = transfer.generation();
         // Grant sổ thiết bị cửa sổ ngắn như fixture endpoint sổ
         // thiết bị (helper `grant` cửa sổ 300 vượt trần enroll/
         // revoke).
@@ -2835,7 +2877,7 @@ mod tests {
                         SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
                         action,
                         method,
-                        at(now_offset - 10),
+                        at(now_offset),
                         at(now_offset + 100),
                         SensitiveGrantBinding {
                             param_digest: [1; 32],
@@ -2885,7 +2927,7 @@ mod tests {
                     at(110),
                     f.destination_session.session_binding(),
                 ),
-                at(10),
+                at(0),
             )
             .unwrap();
         let enroll_operation = DeviceOperationId::new();
@@ -2905,7 +2947,7 @@ mod tests {
                             f.secondary,
                             pending_id,
                             pending_binding,
-                            at(10),
+                            at(0),
                             at(110),
                             f.source_session.session_binding(),
                         ),
@@ -2916,14 +2958,16 @@ mod tests {
                         },
                         enroll_operation,
                         f.source_session,
-                        20,
+                        0,
                         ReauthenticationMethod::VaultPassword,
                     ),
                 },
-                at(20),
+                at(0),
                             Some(expected_grant_binding()),
             )
             .unwrap();
+        let (mut transfer, transfer_id, vault_snapshot) = store_forward_transferring(&endpoint, &f);
+        let generation = transfer.generation();
         let revoke_operation = DeviceOperationId::new();
         registry
             .revoke_device(
@@ -2977,7 +3021,7 @@ mod tests {
 
     #[test]
     fn remaining_presenter_ops_happy_begin_progress_receipt_cancel() {
-        let (store, f) = setup();
+        let (store, f) = setup_trusted();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
 
         // Begin/progress: presenter sai vai generic, đúng vai
@@ -3156,7 +3200,7 @@ mod tests {
 
     #[test]
     fn remaining_presenter_ops_dead_session_and_stranger_generic_no_state_change() {
-        let (store, f) = setup();
+        let (store, f) = setup_trusted();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, _transfer_id, _operation, _vault_snapshot) =
             create_via_endpoint(&endpoint, &f);
@@ -3383,6 +3427,8 @@ mod tests {
         begin_generation: i64,
         t: i64,
     ) -> DeviceOperationId {
+        let begun = if t == 0 { t } else { t + 10 };
+        let enrolled = if t == 0 { t } else { t + 20 };
         let registry = DeviceRegistryEndpoint::new(store, MAX_AGE);
         let registry_snapshot = registry_snapshot(f);
         let pending_binding = PendingDeviceBinding {
@@ -3405,7 +3451,7 @@ mod tests {
                     at(t + 110),
                     candidate_session.session_binding(),
                 ),
-                at(t + 10),
+                at(begun),
             )
             .unwrap();
         let enroll_operation = DeviceOperationId::new();
@@ -3430,7 +3476,7 @@ mod tests {
                         new_device: candidate,
                     },
                     ReauthenticationMethod::VaultPassword,
-                    at(t + 10),
+                    at(begun),
                     at(t + 120),
                     SensitiveGrantBinding {
                         param_digest: [1; 32],
@@ -3444,7 +3490,7 @@ mod tests {
             SensitiveActionPolicy {
                 max_reauthentication_window_secs: 300,
             },
-            at(t + 10),
+            at(begun),
         )
         .unwrap();
         registry
@@ -3463,13 +3509,13 @@ mod tests {
                             candidate,
                             pending_id,
                             pending_binding,
-                            at(t + 10),
+                            at(begun),
                             at(t + 110),
                             f.source_session.session_binding(),
                         ),
                     grant: enroll_grant,
                 },
-                at(t + 20),
+                at(enrolled),
                 Some(expected_grant_binding()),
             )
             .unwrap();
@@ -3502,7 +3548,7 @@ mod tests {
                     at(110),
                     f.destination_session.session_binding(),
                 ),
-                at(10),
+                at(0),
             )
             .unwrap();
         let enroll_operation = DeviceOperationId::new();
@@ -3520,12 +3566,12 @@ mod tests {
                         f.secondary,
                         pending_id,
                         pending_binding,
-                        at(10),
+                        at(0),
                         at(110),
                         f.destination_session.session_binding(),
                     ),
                 ),
-                at(20),
+                at(0),
                 None,
             )
             .unwrap();
@@ -3814,6 +3860,87 @@ mod tests {
         let effectuated = VaultTransfer::rehydrate(record, &expected, policy, at(now)).unwrap();
         assert_eq!(effectuated.promote_effectuated_at(), Some(at(now)));
         effectuated
+    }
+
+    #[test]
+    fn m1_claim_trusted_destination_not_in_registry_denied() {
+        let (store, f) = setup();
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let operation = VaultTransferOperationId::new();
+        let transfer = VaultTransferId::new();
+        let result = endpoint.create_transfer(
+            &source_scope(&f),
+            transfer,
+            operation,
+            grant(
+                &f,
+                f.primary,
+                SensitiveAction::TransferVault {
+                    destination_device: f.secondary,
+                },
+                operation,
+                Some(f.source_session),
+            ),
+            pairing(
+                &f,
+                transfer,
+                operation,
+                VaultSnapshotId::new(),
+                Some(f.source_session),
+            ),
+            &snapshot(&f, f.primary, OtherActiveVaultTransfer::None),
+            at(0),
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn m3_stale_primary_snapshot_after_real_promotion_denied() {
+        let (store, f) = setup();
+        enroll_secondary(&store, &f);
+        let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
+        let (mut transfer, _) = promote_pending_via_endpoint(&endpoint, &f, 30);
+        let effective = 30 + 86_400;
+        let stale = snapshot(&f, f.primary, OtherActiveVaultTransfer::None);
+        composite_default(
+            &endpoint,
+            &f,
+            &mut transfer,
+            3,
+            VaultTransferOperationId::new(),
+            DeviceOperationId::new(),
+            VaultTransferOperationId::new(),
+            effective,
+        )
+        .unwrap();
+        let operation = VaultTransferOperationId::new();
+        let next_transfer = VaultTransferId::new();
+        let result = endpoint.create_transfer(
+            &scope(&f, f.primary, f.source_session, effective),
+            next_transfer,
+            operation,
+            grant_at(
+                &f,
+                f.primary,
+                SensitiveAction::TransferVault {
+                    destination_device: f.secondary,
+                },
+                operation,
+                Some(f.source_session),
+                effective,
+            ),
+            pairing_at(
+                &f,
+                next_transfer,
+                operation,
+                VaultSnapshotId::new(),
+                Some(f.source_session),
+                effective,
+            ),
+            &stale,
+            at(effective),
+        );
+        assert!(result.is_err());
     }
 
     #[test]
@@ -4441,7 +4568,13 @@ mod tests {
         // id dùng lại được sau enroll.
         let (store, f) = setup();
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
-        let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        // An already-persisted transfer may survive registry drift. Construct
+        // it using an independently enrolled historical fixture, not a forged
+        // authority claim against the current store with absent destination.
+        let historical_store = setup_for_fx(f, 64);
+        enroll_secondary(&historical_store, &f);
+        let historical_endpoint = VaultTransferEndpoint::new(&historical_store, MAX_AGE);
+        let (mut transfer, _id) = promote_pending_via_endpoint(&historical_endpoint, &f, 0);
         let before = unchanged(&transfer, 1, f.primary);
         let effectuate_id = VaultTransferOperationId::new();
         let promote_id = DeviceOperationId::new();
@@ -4966,9 +5099,9 @@ mod tests {
         store
             .register_session(f.account, third, third_session, at(-1_000), at(100_000))
             .unwrap();
-        enroll_additional(&store, &f, third, third_session, 3, 30);
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
+        enroll_additional(&store, &f, third, third_session, 3, 30);
         let before = unchanged(&transfer, 5, f.primary);
         let effectuate_id = VaultTransferOperationId::new();
         let complete_id = VaultTransferOperationId::new();
@@ -5349,6 +5482,8 @@ mod tests {
         let endpoint = VaultTransferEndpoint::new(&store, MAX_AGE);
         let (mut transfer, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
         let pending_transfer_generation = transfer.generation();
+        let partial = effectuated_transfer(&transfer, VaultTransferOperationId::new(), effective);
+        assert_eq!(partial.generation(), pending_transfer_generation + 1);
         composite_default(
             &endpoint,
             &f,
@@ -5365,10 +5500,9 @@ mod tests {
         // PromotePending đã effectuate (generation pending + 1)
         // qua record fixture từ một transfer pending tương
         // đương trục fixture.
-        let (pending, _id) = promote_pending_via_endpoint(&endpoint, &f, 0);
-        assert_eq!(pending.generation(), pending_transfer_generation);
-        let mut transfer =
-            effectuated_transfer(&pending, VaultTransferOperationId::new(), effective);
+        // Use the pre-commit record, not a second create authorized by the
+        // now-stale primary after promotion.
+        let mut transfer = partial;
         let before = unchanged(&transfer, 4, f.secondary);
         assert_generic(
             composite_default(

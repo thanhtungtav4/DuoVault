@@ -26,6 +26,9 @@ unset DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS_VERIFY DOCKER_CERT_PAT
 endpoint="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" ||
   fail "không đọc được docker context đang chọn"
 [[ "$endpoint" == unix:///* ]] || fail "docker context đang chọn không phải unix socket local"
+# Khi checker gọi, không được chuyển sang daemon khác giữa hai bước.
+[[ -z "${DUETVAULT_STACK_EXPECTED_ENDPOINT:-}" || "$endpoint" == "$DUETVAULT_STACK_EXPECTED_ENDPOINT" ]] ||
+  fail "docker context đã đổi trong lượt checker"
 export DOCKER_HOST="$endpoint"
 
 # healthy loại server tạm của lần khởi tạo volume: nó cũng nghe trên socket.
