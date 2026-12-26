@@ -5927,6 +5927,54 @@ impl InMemoryDevStore {
         ))
     }
 
+    /// Test-only exact observation of every ledger entry axis. Unlike the
+    /// summary helper this detects an overwrite with identical count/fence.
+    /// No aggregate or mutable reference escapes the test fixture.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn inspect_account_ledger_entries_for_test(
+        &self,
+        account_id: AccountId,
+    ) -> Option<
+        Vec<(
+            u64,
+            Uuid,
+            OperationFamily,
+            OperationKind,
+            OperationTarget,
+            Option<SensitiveAction>,
+            OperationIntentFingerprint,
+            OperationRecordedOutcome,
+            Option<u64>,
+            UnixSeconds,
+        )>,
+    > {
+        let inner = self.inner.lock().unwrap();
+        let slot = inner.ledgers.get(&account_id)?;
+        let LedgerSlotState::Active(Some(record)) = &slot.state else {
+            return None;
+        };
+        Some(
+            record
+                .entries
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.sequence,
+                        entry.operation_uuid,
+                        entry.family,
+                        entry.kind,
+                        entry.target,
+                        entry.sensitive_action,
+                        entry.fingerprint,
+                        entry.outcome,
+                        entry.resulting_generation,
+                        entry.recorded_at,
+                    )
+                })
+                .collect(),
+        )
+    }
+
     /// Chỉ cho test: lấp journal hiệu ứng cấu hình tới đúng
     /// trần nội bộ bằng các nhóm `[Notify]` hợp lệ bất biến
     /// (đích `member`, thao tác tươi mỗi nhóm) để pin tiền-
