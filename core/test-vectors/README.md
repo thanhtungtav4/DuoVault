@@ -6,7 +6,7 @@ Chưa có vector định dạng: được thêm cùng đặc tả định dạng
 
 ## Chỉ server, chỉ chạy trên Rust
 
-Hàm băm có khóa của server không có trong bản di động (ADR-0014, Q6), nên hai tệp này không chạy trên iOS/Android. Người duyệt bảo mật cần xác nhận ngoại lệ này với security-rules §1.10.
+Hàm băm có khóa của server không có trong bản di động (ADR-0014, Q6), nên hai tệp này không chạy trên iOS/Android. Ngoại lệ này đã ghi ở security-rules §1 mục 10 (CTO chốt 26/12/2026).
 
 | Tệp | Nội dung |
 |---|---|
