@@ -6,8 +6,11 @@ cd "$root"
 case "${1:-}" in
   android)
     shift
+    python3 -m unittest discover -s tools/mobile -p test_release_artifact.py
     cd android
-    exec ./gradlew --no-daemon --console=plain assembleDebug testDebugUnitTest lintDebug "$@"
+    ./gradlew --no-daemon --console=plain assembleDebug testDebugUnitTest lintDebug assembleRelease lintRelease "$@"
+    exec python3 "$root/tools/mobile/check_release_artifact.py" android \
+      app/build/outputs/apk/release/app-release-unsigned.apk
     ;;
   ios)
     if (( $# != 3 )); then
@@ -25,12 +28,18 @@ case "${1:-}" in
       exit 2
     fi
     mkdir -p -- "$out"
+    python3 -m unittest discover -s tools/mobile -p test_release_artifact.py
     cd ios
     xcodegen generate
-    exec xcodebuild test -project DuoVault.xcodeproj -scheme DuoVault \
+    xcodebuild test -project DuoVault.xcodeproj -scheme DuoVault \
       -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
       -derivedDataPath "$out/DerivedData" -resultBundlePath "$out/test.xcresult" \
       CODE_SIGNING_ALLOWED=NO
+    xcodebuild build -project DuoVault.xcodeproj -scheme DuoVault -configuration Release \
+      -destination "platform=iOS Simulator,id=$udid" \
+      -derivedDataPath "$out/DerivedData" CODE_SIGNING_ALLOWED=NO
+    exec python3 "$root/tools/mobile/check_release_artifact.py" ios \
+      "$out/DerivedData/Build/Products/Release-iphonesimulator/DuoVault.app"
     ;;
   schema)
     python3 backend/db/check_static.py
