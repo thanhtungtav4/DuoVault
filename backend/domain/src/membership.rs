@@ -2728,6 +2728,251 @@ impl SpaceMembershipRecord {
     }
 }
 
+/// Prepared fresh join. Only this purpose-built path can hold staged copies
+/// of sealed aggregates; none of the underlying rehydrate APIs is widened.
+/// Dropping the token leaves all live aggregate values untouched.
+#[must_use]
+pub struct PreparedMembershipJoin<'a> {
+    membership: &'a mut SpaceMembership,
+    lifecycle: &'a mut SpaceLifecycle,
+    invite_slot: &'a mut crate::invite::SpaceInviteSlot,
+    audit_log: &'a mut crate::space_audit_log::SpaceAuditLog,
+    next_membership: SpaceMembership,
+    next_lifecycle: SpaceLifecycle,
+    next_invite: crate::invite::SpaceInviteSlot,
+    next_audit: crate::space_audit_log::SpaceAuditLog,
+    ledger_record: crate::operation_ledger::AccountOperationLedgerRecord,
+}
+
+impl PreparedMembershipJoin<'_> {
+    /// Read-only staged account ledger record; caller checks its destination
+    /// generation and policy before committing any of the live values.
+    #[must_use]
+    pub const fn ledger_record(&self) -> &crate::operation_ledger::AccountOperationLedgerRecord {
+        &self.ledger_record
+    }
+
+    /// Every fallible domain operation has already completed on staged
+    /// values. Borrowed destinations cannot have changed while held.
+    #[must_use]
+    pub fn commit(self) -> crate::operation_ledger::AccountOperationLedgerRecord {
+        *self.membership = self.next_membership;
+        *self.lifecycle = self.next_lifecycle;
+        *self.invite_slot = self.next_invite;
+        *self.audit_log = self.next_audit;
+        self.ledger_record
+    }
+}
+
+/// Stage exactly one fresh membership join and all domain effects, without
+/// mutating the live aggregates. The enclosing store owns quota/journal
+/// checks, caller/session/authority resolution and atomic grant reservation.
+///
+/// # Errors
+/// Fails closed for invalid current state, non-fresh join, invalid evidence,
+/// effect mismatch, overflow, audit or ledger rejection.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_membership_join<'a>(
+    membership: &'a mut SpaceMembership,
+    lifecycle: &'a mut SpaceLifecycle,
+    invite_slot: &'a mut crate::invite::SpaceInviteSlot,
+    audit_log: &'a mut crate::space_audit_log::SpaceAuditLog,
+    ledger: &crate::operation_ledger::AccountOperationLedger,
+    snapshot: &LifecycleSnapshot,
+    candidate: AccountId,
+    candidate_account_state: AccountState,
+    eligibility: JoinEligibility,
+    alias: WatermarkAliasId,
+    lifecycle_operation_id: crate::ids::LifecycleOperationId,
+    fingerprint: crate::operation_ledger::OperationIntentFingerprint,
+    assertion: VerifiedMemberKeyProvisionAssertion,
+    now: UnixSeconds,
+) -> Result<PreparedMembershipJoin<'a>, MembershipError> {
+    use crate::invite::{JoinOutcomeRecorder, SpaceInviteSlot};
+    use crate::lifecycle::{
+        ExpectedLifecycleBinding, LifecycleEffect, LifecycleEventKind, NotifyTarget,
+        TransitionOutcome,
+    };
+    use crate::operation_ledger::{
+        AccountOperationLedger, AccountOperationLedgerEffect, AccountOperationLedgerOutcome,
+        ExpectedAccountOperationLedgerBinding, MembershipOperationKind, OperationFamily,
+        OperationKind, OperationRecordedOutcome, OperationTarget, VerifiedOperationRecordAssertion,
+    };
+    use crate::space_audit_log::{ExpectedSpaceAuditLogBinding, SpaceAuditLog};
+    let space = lifecycle.space_id();
+    let owner = lifecycle.owner();
+    let epoch = lifecycle.epoch();
+    let policy_version = lifecycle.policy_version();
+    let member = lifecycle.member();
+    let operation = assertion.operation_id();
+    let invite_id = assertion.invite_id();
+    let attempt = assertion.join_attempt_id();
+    let expected_policy = PolicyVersion::new(
+        policy_version
+            .get()
+            .checked_add(1)
+            .ok_or(MembershipError::Overflow)?,
+    );
+    let mut next_membership = SpaceMembership::rehydrate(
+        membership.to_record(),
+        &ExpectedMembershipBinding {
+            space_id: space,
+            owner,
+            current_member: member,
+            epoch,
+            policy_version,
+        },
+    )?;
+    let mut next_lifecycle = SpaceLifecycle::rehydrate(
+        lifecycle.to_record(),
+        &ExpectedLifecycleBinding {
+            space_id: space,
+            owner,
+            member,
+            epoch,
+            policy_version,
+        },
+        now,
+    )
+    .map_err(|_| MembershipError::InvalidRecord)?;
+    let mut next_invite =
+        SpaceInviteSlot::from_record(space, owner, invite_slot.current().map(Invite::to_record))
+            .map_err(|_| MembershipError::InvalidRecord)?;
+    let mut next_audit = SpaceAuditLog::rehydrate(
+        audit_log.to_record(),
+        ExpectedSpaceAuditLogBinding {
+            space_id: space,
+            policy: audit_log.policy(),
+        },
+        now,
+    )
+    .map_err(|_| MembershipError::InvalidRecord)?;
+    let mut next_ledger = AccountOperationLedger::rehydrate(
+        ledger.to_record(),
+        ExpectedAccountOperationLedgerBinding {
+            account_id: candidate,
+            policy: ledger.policy(),
+            generation: ledger.generation(),
+        },
+    )
+    .map_err(|_| MembershipError::InvalidRecord)?;
+    let outcome = next_membership.complete_join(
+        operation,
+        &next_lifecycle,
+        snapshot,
+        candidate,
+        candidate_account_state,
+        eligibility,
+        next_invite
+            .current()
+            .ok_or(MembershipError::InviteMismatch)?,
+        alias,
+        assertion,
+        MembershipPolicy::cto(),
+        now,
+    )?;
+    let expected_effects = [
+        MembershipEffect::RecordInviteAccepted {
+            invite_id,
+            join_attempt_id: attempt,
+            member: candidate,
+        },
+        MembershipEffect::ApplyLifecycleMemberJoined {
+            member: candidate,
+            joined_at: now,
+            expected_epoch: epoch,
+            expected_policy_version: expected_policy,
+        },
+        MembershipEffect::ConsumeJoinedSpaceSlot { member: candidate },
+        MembershipEffect::AssignWatermarkAlias {
+            member: candidate,
+            alias,
+        },
+    ];
+    if !matches!(outcome, MembershipOutcome::Joined { effects } if effects.as_slice() == expected_effects)
+    {
+        return Err(MembershipError::OperationConflict);
+    }
+    next_invite
+        .record_current_join_outcome(JoinOutcomeRecorder::Owner(owner), JoinOutcome::Accepted)
+        .map_err(|_| MembershipError::InvalidRecord)?;
+    let lifecycle_outcome = next_lifecycle
+        .observe_member_joined_with_audit(&mut next_audit, lifecycle_operation_id, candidate, now)
+        .map_err(|_| MembershipError::InvalidRecord)?;
+    let lifecycle_effects = [
+        LifecycleEffect::Audit(LifecycleEventKind::MemberJoined),
+        LifecycleEffect::Notify {
+            target: NotifyTarget::Owner,
+            kind: LifecycleEventKind::MemberJoined,
+        },
+        LifecycleEffect::Notify {
+            target: NotifyTarget::Member,
+            kind: LifecycleEventKind::MemberJoined,
+        },
+        LifecycleEffect::CancelInvites,
+    ];
+    if !matches!(lifecycle_outcome, TransitionOutcome::Applied { effects } if effects.as_slice() == lifecycle_effects)
+        || next_lifecycle.epoch() != epoch
+        || next_lifecycle.policy_version() != expected_policy
+        || next_lifecycle.member() != Some(candidate)
+        || next_membership.current_member().is_none_or(|entry| {
+            entry.account != candidate || entry.joined_at != now || entry.alias != alias
+        })
+        || next_invite.current().is_none_or(|invite| {
+            invite.state_at(now)
+                != InviteState::Consumed {
+                    by: candidate,
+                    attempt,
+                    outcome: JoinOutcome::Accepted,
+                }
+        })
+    {
+        return Err(MembershipError::InvalidRecord);
+    }
+    let expected_sequence = next_ledger
+        .last_sequence()
+        .checked_add(1)
+        .ok_or(MembershipError::Overflow)?;
+    let expected_generation = next_ledger
+        .generation()
+        .checked_add(1)
+        .ok_or(MembershipError::Overflow)?;
+    let record = VerifiedOperationRecordAssertion::from_server_verification(
+        candidate,
+        operation.as_uuid(),
+        OperationFamily::Membership,
+        OperationKind::Membership(MembershipOperationKind::Join),
+        OperationTarget::Membership {
+            space_id: space,
+            member: candidate,
+        },
+        None,
+        fingerprint,
+        OperationRecordedOutcome::Membership(MembershipRecordedOutcome::Joined),
+        Some(next_membership.generation()),
+    );
+    let record_outcome = next_ledger
+        .record(record, now)
+        .map_err(|_| MembershipError::InvalidRecord)?;
+    if !matches!(record_outcome, AccountOperationLedgerOutcome::Applied { effects } if matches!(effects.as_slice(), [AccountOperationLedgerEffect::OperationRecorded { sequence }] if *sequence == expected_sequence))
+        || next_ledger.generation() != expected_generation
+    {
+        return Err(MembershipError::InvalidRecord);
+    }
+    let ledger_record = next_ledger.to_record();
+    Ok(PreparedMembershipJoin {
+        membership,
+        lifecycle,
+        invite_slot,
+        audit_log,
+        next_membership,
+        next_lifecycle,
+        next_invite,
+        next_audit,
+        ledger_record,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

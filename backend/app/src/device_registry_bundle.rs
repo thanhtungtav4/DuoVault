@@ -1273,10 +1273,66 @@ struct StoredRegistryRows {
 
 /// Authority is owned by the same account slot as the registry rows. It is
 /// not cloned into staged rows and is never returned to a caller at genesis.
+// Whole-item cfg is deliberate: registry_contract's fail-closed scanner
+// does not support cfg-gated fields or expression statements.
+#[cfg(not(test))]
 struct AccountAuthority {
     email_change: AccountEmailChange,
     account_closure: AccountClosure,
     account_lock: AccountAccountLock,
+}
+
+#[cfg(test)]
+struct AccountAuthority {
+    email_change: AccountEmailChange,
+    account_closure: AccountClosure,
+    account_lock: AccountAccountLock,
+    pending_email_test_seam: Option<duovault_domain::sensitive_action::RestrictionInitiator>,
+}
+
+impl AccountAuthority {
+    #[cfg(not(test))]
+    fn new(
+        email_change: AccountEmailChange,
+        account_closure: AccountClosure,
+        account_lock: AccountAccountLock,
+    ) -> Self {
+        Self {
+            email_change,
+            account_closure,
+            account_lock,
+        }
+    }
+
+    #[cfg(test)]
+    fn new(
+        email_change: AccountEmailChange,
+        account_closure: AccountClosure,
+        account_lock: AccountAccountLock,
+    ) -> Self {
+        Self {
+            email_change,
+            account_closure,
+            account_lock,
+            pending_email_test_seam: None,
+        }
+    }
+
+    #[cfg(not(test))]
+    fn pending_email_restriction(
+        &self,
+        pending: Option<duovault_domain::sensitive_action::RestrictionInitiator>,
+    ) -> Option<duovault_domain::sensitive_action::RestrictionInitiator> {
+        pending
+    }
+
+    #[cfg(test)]
+    fn pending_email_restriction(
+        &self,
+        pending: Option<duovault_domain::sensitive_action::RestrictionInitiator>,
+    ) -> Option<duovault_domain::sensitive_action::RestrictionInitiator> {
+        self.pending_email_test_seam.or(pending)
+    }
 }
 
 struct StoredDeviceRegistry {
@@ -1322,6 +1378,7 @@ fn resolve_authority(
         AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator } => Some(initiator),
         _ => return Err(DeviceRegistryBundleError::InvalidBundle),
     };
+    let pending = authority.pending_email_restriction(pending);
     let account_state = match authority.account_closure.state() {
         AccountClosureState::Active => AccountState::Active,
         AccountClosureState::Closed { .. } => AccountState::Inactive,
@@ -1615,9 +1672,59 @@ pub(crate) struct PresenterDeviceProbe<'a> {
     authority: DeviceRegistrySnapshot,
 }
 
+/// Sealed read-only join facts tied to the live primary probe guard.
+pub(crate) struct ResolvedJoinAuthority<'a> {
+    owner: AccountId,
+    candidate: AccountId,
+    owner_restriction: AccountRestriction,
+    candidate_state: AccountState,
+    candidate_restriction: AccountRestriction,
+    _guard_lifetime: std::marker::PhantomData<&'a ()>,
+}
+
+impl ResolvedJoinAuthority<'_> {
+    pub(crate) const fn owner(&self) -> AccountId {
+        self.owner
+    }
+    pub(crate) const fn candidate(&self) -> AccountId {
+        self.candidate
+    }
+    pub(crate) const fn owner_restriction(&self) -> AccountRestriction {
+        self.owner_restriction
+    }
+    pub(crate) const fn candidate_state(&self) -> AccountState {
+        self.candidate_state
+    }
+    pub(crate) const fn candidate_restriction(&self) -> AccountRestriction {
+        self.candidate_restriction
+    }
+}
+
 impl PresenterDeviceProbe<'_> {
     pub(crate) const fn restriction(&self) -> AccountRestriction {
         self.authority.restriction
+    }
+
+    /// Resolve the candidate with the same already-held mutex; never lock
+    /// bundles a second time. The capability cannot outlive this guard.
+    pub(crate) fn resolve_join_candidate(
+        &self,
+        candidate: AccountId,
+        now: UnixSeconds,
+    ) -> Result<ResolvedJoinAuthority<'_>, DeviceRegistryBundleError> {
+        let stored = self
+            ._bundles
+            .get(&candidate)
+            .ok_or(DeviceRegistryBundleError::NotFound)?;
+        let (_, authority) = resolve_authority(stored, candidate, now)?;
+        Ok(ResolvedJoinAuthority {
+            owner: self.authority.account_id,
+            candidate,
+            owner_restriction: self.authority.restriction,
+            candidate_state: authority.account_state,
+            candidate_restriction: authority.restriction,
+            _guard_lifetime: std::marker::PhantomData,
+        })
     }
 }
 
@@ -1892,11 +1999,11 @@ impl DeviceRegistryBundleStore {
                 // cùng một plan.
                 genesis_operation_id: parts.fingerprint.operation_id(),
                 bundle: Some(next),
-                authority: Some(AccountAuthority {
-                    email_change: parts.email_change,
-                    account_closure: parts.account_closure,
-                    account_lock: parts.account_lock,
-                }),
+                authority: Some(AccountAuthority::new(
+                    parts.email_change,
+                    parts.account_closure,
+                    parts.account_lock,
+                )),
             },
             AccountCreationRemainderParts {
                 vault_backup: parts.vault_backup,
@@ -2087,6 +2194,23 @@ impl DeviceRegistryBundleStore {
             _bundles: bundles,
             authority,
         })
+    }
+
+    /// Test seam only: app does not yet own the sealed email-change mint.
+    /// Domain tests exercise actual initiate/cancel. G1 facade must cover the
+    /// real Pending -> cancel -> complete_join transaction before routes.
+    #[cfg(test)]
+    pub(crate) fn set_pending_email_test_seam(
+        &self,
+        account_id: AccountId,
+        pending: Option<duovault_domain::sensitive_action::RestrictionInitiator>,
+    ) {
+        let mut bundles = self.lock().unwrap();
+        bundles
+            .get_mut(&account_id)
+            .unwrap()
+            .authority
+            .pending_email_test_seam = pending;
     }
 
     #[cfg(test)]
@@ -4526,11 +4650,11 @@ mod tests {
         let parts = plan_account_creation(request, otp, vault)
             .unwrap()
             .into_parts();
-        AccountAuthority {
-            email_change: parts.email_change,
-            account_closure: parts.account_closure,
-            account_lock: parts.account_lock,
-        }
+        AccountAuthority::new(
+            parts.email_change,
+            parts.account_closure,
+            parts.account_lock,
+        )
     }
 
     fn genesis_ok(store: &DeviceRegistryBundleStore, f: &Fx) -> GenesisRegistryOutcome {
