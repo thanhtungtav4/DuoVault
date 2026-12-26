@@ -1,6 +1,7 @@
 # Bản tóm tắt để duyệt: timebox S1–S11 và kiểm thử âm B-S4
 
-- **Trạng thái:** ĐỀ XUẤT, **chưa ai duyệt** (25/12/2026). Tệp này không tick ô cổng, không ký G0 và chưa sửa [spike-backlog.md](spike-backlog.md). Duyệt xong mới đưa phần được duyệt vào backlog.
+- **Trạng thái:** Ember (vai CTO) **đã duyệt Q2–Q6 kèm điều kiện** ngày 25/12/2026. Văn bản quyết định là `docs/process/cto-approval-2026-12-25.md`, hiện ở nhánh `ember/g0-approval`, sẽ vào `main` bằng PR riêng; chỗ nào khác bản này thì theo văn bản đó. **Q1 và Q7 vẫn chờ Smith.**
+- **Chưa làm:** tệp này không tick ô cổng, không ký G0 và chưa sửa [spike-backlog.md](spike-backlog.md). Phần được duyệt sẽ vào backlog bằng PR riêng.
 - **Người soạn:** Claude, rà trên `main` tại `2afd837`. Người soạn không tự duyệt.
 - **Đã làm:** đối chiếu backlog với [quyết định CTO](cto-decisions-2026-12-20.md), [gates.md](gates.md), [test-devices.md](test-devices.md), báo cáo [S10](../spikes/s10-lease-clock.md), [S11](../spikes/s11-laravel-rust.md) và code hiện có. **Chưa** chạy spike nào; số ngày là ước lượng, không phải số đo.
 
@@ -16,7 +17,7 @@
 
 | # | Câu hỏi | Ai quyết | Đề xuất |
 |---|---|---|---|
-| Q1 | Ai duyệt kỹ thuật và ký G0, khi Ember đang tạm ngừng? | Smith | Chỉ định bằng văn bản một người không soạn bản này. Nếu là Dot thì ghi rõ phần nào do Dot viết để người khác xem lại |
+| Q1 | Ai duyệt kỹ thuật và ký G0? | Smith | Chỉ định bằng văn bản một người không soạn bản này. Nếu là Dot thì ghi rõ phần nào do Dot viết để người khác xem lại |
 | Q2 | "Ngày" trong timebox là gì? | Người duyệt kỹ thuật | Một ngày làm việc của một luồng. Không tính thời gian chờ tài khoản, máy hoặc Apple/Google trả lời |
 | Q3 | Duyệt timebox ở mục 3? | Người duyệt kỹ thuật | Duyệt, với S10 tăng lên 5 ngày |
 | Q4 | Duyệt danh sách B-S4 ở mục 4? | Người duyệt kỹ thuật | Duyệt kèm các bổ sung ở mục 4 |
@@ -102,9 +103,11 @@ Người duyệt điền, rồi cập nhật backlog, `gates.md` và plan trong 
 | Mục | Kết quả (duyệt / sửa / bác) | Người duyệt | Ngày |
 |---|---|---|---|
 | Q1 Người ký kỹ thuật | | Smith | |
-| Q2, Q3 Timebox | | | |
-| Q4 Danh sách B-S4 | | | |
-| Q5 Rubric S9 | | | |
-| Q6 Code spike trên `main` | | | |
+| Q2 Cách tính ngày | Duyệt, kèm điều kiện | Ember | 25/12/2026 |
+| Q3 Timebox | Duyệt | Ember | 25/12/2026 |
+| Q4 Danh sách B-S4 | Duyệt kèm bổ sung; S11 chưa được chạy | Ember | 25/12/2026 |
+| Q5 Rubric S9 | Duyệt, kèm hai làm rõ | Ember | 25/12/2026 |
+| Q6 Code spike trên `main` | Duyệt ngoại lệ, kèm điều kiện | Ember | 25/12/2026 |
+| Q7 Tài khoản, máy, VPS | | Smith | |
 
 Duyệt xong các mục này, G0 vẫn cần chữ ký kỹ thuật và xác nhận của Smith về chi tiền, pháp lý và phát hành. Đề xuất cross-review PR #20–#24, #26 và #31 trước khi ký; việc này chưa ai chốt.
