@@ -9,6 +9,7 @@ import org.junit.Test
 class ShellViewModelTest {
     private fun unlockedModel(): ShellViewModel {
         val model = ShellViewModel()
+        model.onActivityResumed()
         model.unlockDemo()
         return model
     }
@@ -22,6 +23,7 @@ class ShellViewModelTest {
     @Test
     fun unlockDemoOpensVaultContent() {
         val model = ShellViewModel()
+        model.onActivityResumed()
         model.unlockDemo()
         assertEquals(
             ShellState(
@@ -56,6 +58,50 @@ class ShellViewModelTest {
     fun lockWhileLockedIsNoOp() {
         val model = ShellViewModel()
         model.lock()
+        assertEquals(ShellState.INITIAL, model.state.value)
+    }
+
+    @Test
+    fun coverDefaultsClosedAndBlocksUnlockWhilePaused() {
+        val model = ShellViewModel()
+        assertTrue(model.privacyCovered.value)
+        model.unlockDemo()
+        assertTrue(model.state.value.isLocked)
+        model.onActivityResumed()
+        assertFalse(model.privacyCovered.value)
+        model.unlockDemo()
+        assertFalse(model.state.value.isLocked)
+        model.onActivityPaused()
+        assertTrue(model.privacyCovered.value)
+        model.onActivityStopped(isChangingConfigurations = false)
+        model.onActivityResumed()
+        assertFalse(model.privacyCovered.value)
+        assertEquals(ShellState.INITIAL, model.state.value)
+    }
+
+    @Test
+    fun leavingForegroundLocksAndResetsNavigation() {
+        val model = unlockedModel()
+        model.selectTab(ShellTab.SPACES)
+        model.openSpaceDetail()
+        model.onActivityStopped(isChangingConfigurations = false)
+        assertEquals(ShellState.INITIAL, model.state.value)
+    }
+
+    @Test
+    fun configurationChangeKeepsUnlockedState() {
+        val model = unlockedModel()
+        model.selectTab(ShellTab.SPACES)
+        model.openSpaceDetail()
+        val before = model.state.value
+        model.onActivityStopped(isChangingConfigurations = true)
+        assertEquals(before, model.state.value)
+    }
+
+    @Test
+    fun leavingForegroundWhileLockedIsNoOp() {
+        val model = ShellViewModel()
+        model.onActivityStopped(isChangingConfigurations = false)
         assertEquals(ShellState.INITIAL, model.state.value)
     }
 
@@ -219,6 +265,7 @@ class ShellViewModelTest {
     @Test
     fun fullJourneyLockUnlockDetailQuotaRelock() {
         val model = ShellViewModel()
+        model.onActivityResumed()
         model.unlockDemo()
         model.selectTab(ShellTab.SPACES)
         model.openSpaceDetail()

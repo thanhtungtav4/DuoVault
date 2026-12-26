@@ -33,6 +33,8 @@ Chính sách dưới đây đã được CTO chọn 20/12/2026 (CTO-BS2-01); **�
 - **Broker/proxy:** broker tự kiểm chủ/space/đối tượng/thao tác/đích từng vé, không tin client; vé đọc qua proxy không thành quyền xóa.
 - Thu hồi không lấy lại được plaintext/ciphertext và khóa đã sao chép (TM-003, spec §4.1); xoay epoch chỉ bảo vệ nội dung thêm sau thu hồi.
 
+Điều kiện G1 (Ember, 26/12/2026): contract snapshot ở endpoint mới chỉ giữ định danh và generation kỳ vọng; authority luôn suy từ aggregate lưu trữ cùng giao dịch. `other_active_transfer` phải suy từ aggregate lượt chuyển trong cùng transaction; cloud connection cũng cần nguồn lưu trữ canonical trong giao dịch tạo space. Không coi guard fake in-memory là bằng chứng G1.
+
 ## Điểm mở bắt buộc B-S1; B-S2 chính sách đã chọn, định dạng chờ ADR G1
 
 ### B-S1 — Manifest rollback / split-view / đầu độc phiên bản (chốt bắt buộc ở G2, liên hệ AC-52)
@@ -62,6 +64,8 @@ Các điểm dưới đây không chặn việc ghi nhận G0 nhưng phải thà
 - **Grafana Cloud và allowlist payload:** dữ liệu gửi Grafana Cloud, push, email và Sentry phải theo danh sách trường cho phép (allowlist) ghi trong [data-map.md](data-map.md) mục 7, kiểm chứng ở G5; ngoài allowlist là không gửi.
 - **Xóa vật lý trên relay có versioning:** xóa lưu tạm relay phải xóa thật gồm mọi phiên bản đối tượng, delete marker và phần tải dở (multipart) trên Object Storage, có cách xác minh đã xóa — ghi ở [data-map.md](data-map.md) mục 6, kiểm thử âm ở spike S6.
 - **Tài khoản thử tách khỏi cá nhân và xóa máy sau spike:** tài khoản thử Apple/Google không dùng tài khoản cá nhân, máy thử được xóa sạch sau spike — ghi ở [test-devices.md](test-devices.md), điều kiện trước khi chạy spike.
+
+- **Khóa băm login ở RAM server (điểm mở G2/B-S3, chốt ngoại lệ dev 26/12/2026):** process dev được phép giữ `DigestKey` cả đời process nếu facade cần, chỉ dùng dữ liệu giả và đăng nhập bật riêng dev; hiện startup chỉ kiểm rồi drop khóa. Kẻ có quyền đọc heap/stack/môi trường process, core dump hoặc swap có thể lấy key dù kiểu zeroize sau drop; có cả key và dữ liệu tag thì tăng rủi ro dò OTP/email. Không coi zeroization là chống trích xuất bộ nhớ. Trước khi cho staging/production bật đăng nhập, Ember phải chốt secret store (OCI Vault), phạm vi/thời hạn cache khóa, kiểm soát quyền đọc process, tắt/hạn chế core dump và bảo vệ swap, cùng kiểm chứng độc lập G2. Email lookup pin version 1 khớp CSDL 0033; xoay thực phải triển khai keyring/lookup giữ duy nhất identity và thay pin CSDL trong cùng slice. Không thêm mã TM, không tick gate/AC hay chốt crypto.
 
 ## Ngoài bảng 9 mã
 

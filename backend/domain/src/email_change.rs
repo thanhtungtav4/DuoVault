@@ -3155,6 +3155,33 @@ mod tests {
         (aggregate, operation, change)
     }
 
+    #[test]
+    fn join_authority_pending_email_restriction_is_cleared_by_real_cancel() {
+        let f = fx();
+        assert_eq!(agg(&f).restriction(), AccountRestriction::None);
+        let (mut aggregate, _, change) = pending_agg(&f);
+        assert_eq!(
+            aggregate.restriction(),
+            AccountRestriction::PendingEmailChangeWithoutOldEmail {
+                initiator: RestrictionInitiator::Known(Some(f.device)),
+            }
+        );
+        let cancel_op = EmailChangeOperationId::new();
+        let snap = snapshot(&f, &aggregate);
+        aggregate
+            .cancel_pending(
+                cancel_op,
+                change,
+                &snap,
+                old_email_cancel(&f, cancel_op, change, f.current, at(20)),
+                policy(),
+                at(20),
+            )
+            .unwrap();
+        assert_eq!(aggregate.restriction(), AccountRestriction::None);
+        assert_eq!(aggregate.pending_change(), None);
+    }
+
     /// Áp dụng ngay với bằng chứng tươi hợp lệ, trả nguyên kết quả
     /// (cho ca bị cooldown/trần chặn).
     fn apply_attempt(

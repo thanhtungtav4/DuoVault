@@ -5,7 +5,7 @@
 //!
 //! # Hợp đồng
 //!
-//! - [`SpaceCreationEndpoint`] mượn kho dev,
+//! - [`SpaceCreationEndpoint`] mượn kho dev và bundle tài khoản,
 //!   [`crate::space_creation_rate_limiter::SpaceCreationRateLimiter`]
 //!   và `max_scope_age_secs` tường minh (không
 //!   `Default`/`Option` limiter/hằng bịa: thiếu limiter là
@@ -14,7 +14,9 @@
 //!   [`ServerResolvedSpaceCreationAssertion`] tiêu hao theo giá
 //!   trị trên mọi đường + một `server_now` duy nhất. Thứ tự
 //!   cố định: cổng `require_fresh(server_now)` trước mọi lần
-//!   chạm kho/limiter (stale không đốt quota) → probe
+//!   chạm kho/limiter (stale không đốt quota) → canonical bundle
+//!   guard (định danh/generation, primary, Active, restriction None)
+//!   → probe
 //!   exact-retry read-only trong kho (phiên presenter →
 //!   lookup exact → slot đúng chủ → bất biến chéo → fence;
 //!   tóm tắt lookup không phải ack, probe không ghi
@@ -39,12 +41,11 @@
 //! - Assertion mang mọi trục ý định tường minh
 //!   (`operation_id`/`space_id`/cấu hình/`delete_mode`/hạn mức sở
 //!   hữu/policy nhật ký/hai operation genesis/policy sổ space/
-//!   hai fingerprint genesis/fingerprint sổ tài khoản) + thẩm
-//!   quyền **theo tham chiếu** (sổ thiết bị, đóng tài khoản, đổi
-//!   email, kết nối cloud đích — đúng hình
-//!   [`SpaceCreationAuthority`] của domain; theo giá trị bị chặn
-//!   vì đốt aggregate sống của caller và ép dựng genesis tươi
-//!   thay aggregate thật). Không nhận `owner`/`device_id`/
+//!   hai fingerprint genesis/fingerprint sổ tài khoản), generation
+//!   registry kỳ vọng và tham chiếu kết nối cloud (residual G1).
+//!   Sổ thiết bị/đóng tài khoản/đổi email/khóa suy từ bundle thật
+//!   dưới guard; không nhận aggregate thẩm quyền qua assertion.
+//!   Không nhận `owner`/`device_id`/
 //!   `owned_spaces`/`now`/outcome/family/kind/target/fence trần:
 //!   chủ + thiết bị suy từ scope, số space sở hữu kho đếm trong
 //!   khóa (mọi slot của chủ, mọi trạng thái kể cả poison/mọi
@@ -126,25 +127,20 @@
 //!     todo!(), todo!(), todo!(), todo!(),
 //!     todo!(), todo!(), todo!(), todo!(),
 //!     todo!(), todo!(), todo!(), todo!(),
-//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(),
 //! );
 //! ```
 //!
 //! # Giới hạn trung thực / residual G1
 //!
-//! - Thẩm quyền là ảnh chụp tham chiếu caller resolve: plan
-//!   trong khóa kho dev chỉ nguyên tử với kho này + phiên
-//!   presenter. Thu hồi máy chính/đóng tài khoản/ngắt cloud
-//!   commit song song ở store khác vẫn tạo được trên snapshot
-//!   cũ; mint assertion sát lúc gọi, không cache. Wiring thật
-//!   cần composite khóa thứ tự bundle → dev + store cho ba
-//!   aggregate còn lại hoặc giao dịch DB — cấm tuyên bố
-//!   giao dịch/TOCTOU đã đóng. Constructor mint scope/assertion
-//!   `pub(crate)` sealed ngoài crate, nhưng mã trong crate mint
-//!   sai vẫn qua và thẩm quyền aggregate domain vẫn kỷ luật
-//!   call-site phía server: Security kiểm khi nối thật, resolver
-//!   tương lai mint trong lib crate này; client không chạm được
-//!   facade fake.
+//! - Cloud connection còn là aggregate caller giữ vì chưa có store.
+//!   G1 phải đọc cloud, authority, quota/fence và ghi space + sổ
+//!   trong cùng transaction, không claim TOCTOU toàn hệ thống đã đóng.
+//!   Bundle scope giữ guard xuyên probe/admission/create theo thứ tự
+//!   bundles → dev inner → phiên → grant; không khóa ngược. Invalid
+//!   authority không ack, đi admission đúng một lần như reject cũ.
+//!   Constructor `pub(crate)` vẫn sealed; resolver G1 không được mint
+//!   hint authority thay cho dữ liệu thật.
 //! - `ledger_fingerprint` mờ 32 byte phải ràng buộc đúng mọi
 //!   trục `SpaceCreationFingerprint` (operation/space/chủ +
 //!   thiết bị scope/cấu hình/`delete_mode`/cặp kết nối cloud/
@@ -206,10 +202,7 @@
 
 use std::fmt;
 
-use duovault_domain::account_closure::AccountClosure;
 use duovault_domain::cloud_connection::AccountCloudConnection;
-use duovault_domain::device_registry::AccountDeviceRegistry;
-use duovault_domain::email_change::AccountEmailChange;
 use duovault_domain::ids::{
     SpaceCloudMigrationOperationId, SpaceConfigOperationId, SpaceCreationOperationId, SpaceId,
 };
@@ -223,6 +216,7 @@ use duovault_domain::space_creation::SpaceCreationFingerprint;
 use duovault_domain::space_operation_ledger::SpaceOperationLedgerPolicy;
 
 use crate::auth_scope::AuthenticatedScope;
+use crate::device_registry_bundle::{DeviceRegistryBundleStore, ResolvedSpaceCreationAuthority};
 use crate::in_memory_dev_store::{
     InMemoryDevStore, SpaceCreationGenesisError, SpaceCreationGenesisInput,
     SpaceCreationGenesisOutcome,
@@ -230,13 +224,13 @@ use crate::in_memory_dev_store::{
 use crate::space_creation_rate_limiter::SpaceCreationRateLimiter;
 
 /// Assertion tạo space đã resolve phía server: mọi trục ý định
-/// tường minh + thẩm quyền theo tham chiếu, tiêu hao theo giá
+/// tường minh, generation kỳ vọng và cloud tham chiếu; tiêu hao theo giá
 /// trị trên mọi đường kể cả bị từ chối. Trường private, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, không getter, `Debug`
 /// che; đường dựng duy nhất
 /// constructor `from_server_resolved_space_creation`
 /// `pub(crate)`, chỉ mint sau
-/// khi resolver phía server đã đọc thẩm quyền hiện hành + mint
+/// khi resolver phía server đã resolve identity/fence + mint
 /// CSPRNG một lần mọi ID/fingerprint cho intent này. Assertion
 /// tự thân không chứng minh thẩm quyền còn tươi: kỷ luật
 /// call-site (doc module).
@@ -253,9 +247,7 @@ pub struct ServerResolvedSpaceCreationAssertion<'a> {
     config_genesis_fingerprint: OperationIntentFingerprint,
     storage_genesis_fingerprint: OperationIntentFingerprint,
     ledger_fingerprint: OperationIntentFingerprint,
-    device_registry: &'a AccountDeviceRegistry,
-    account_closure: &'a AccountClosure,
-    email_change: &'a AccountEmailChange,
+    expected_registry_generation: u64,
     cloud_connection: &'a AccountCloudConnection,
 }
 
@@ -290,9 +282,7 @@ impl<'a> ServerResolvedSpaceCreationAssertion<'a> {
         config_genesis_fingerprint: OperationIntentFingerprint,
         storage_genesis_fingerprint: OperationIntentFingerprint,
         ledger_fingerprint: OperationIntentFingerprint,
-        device_registry: &'a AccountDeviceRegistry,
-        account_closure: &'a AccountClosure,
-        email_change: &'a AccountEmailChange,
+        expected_registry_generation: u64,
         cloud_connection: &'a AccountCloudConnection,
     ) -> Self {
         Self {
@@ -308,9 +298,7 @@ impl<'a> ServerResolvedSpaceCreationAssertion<'a> {
             config_genesis_fingerprint,
             storage_genesis_fingerprint,
             ledger_fingerprint,
-            device_registry,
-            account_closure,
-            email_change,
+            expected_registry_generation,
             cloud_connection,
         }
     }
@@ -421,6 +409,7 @@ impl SpaceCreationOutcome {
 /// residual ở doc module.
 pub struct SpaceCreationEndpoint<'a> {
     store: &'a InMemoryDevStore,
+    bundle_store: &'a DeviceRegistryBundleStore,
     limiter: &'a SpaceCreationRateLimiter,
     max_scope_age_secs: u64,
 }
@@ -439,11 +428,13 @@ impl<'a> SpaceCreationEndpoint<'a> {
     #[must_use]
     pub const fn new(
         store: &'a InMemoryDevStore,
+        bundle_store: &'a DeviceRegistryBundleStore,
         limiter: &'a SpaceCreationRateLimiter,
         max_scope_age_secs: u64,
     ) -> Self {
         Self {
             store,
+            bundle_store,
             limiter,
             max_scope_age_secs,
         }
@@ -477,6 +468,32 @@ impl<'a> SpaceCreationEndpoint<'a> {
         scope
             .require_fresh(server_now, self.max_scope_age_secs)
             .map_err(|_| SpaceCreationEndpointError::NotAvailable)?;
+        let expected = assertion.expected_registry_generation;
+        match self.bundle_store.with_space_creation_authority(
+            scope.account_id(),
+            scope.device_id(),
+            expected,
+            server_now,
+            |authority| self.create_with_authority(scope, assertion, authority, server_now),
+        ) {
+            Ok(result) => result,
+            Err(_) => {
+                // Invalid authority cannot acknowledge a retry. Keep existing
+                // failed-admission quota semantics: one stamp, generic error.
+                self.limiter
+                    .admit_space_creation(scope.account_id(), server_now)?;
+                Err(SpaceCreationEndpointError::NotAvailable)
+            }
+        }
+    }
+
+    fn create_with_authority(
+        &self,
+        scope: &AuthenticatedScope,
+        assertion: ServerResolvedSpaceCreationAssertion<'_>,
+        authority: ResolvedSpaceCreationAuthority<'_>,
+        server_now: UnixSeconds,
+    ) -> Result<SpaceCreationOutcome, SpaceCreationEndpointError> {
         let space_id = assertion.space_id;
         // Probe exact-retry read-only trước admission: ack
         // thật (phiên presenter → lookup exact → slot đúng
@@ -510,9 +527,7 @@ impl<'a> SpaceCreationEndpoint<'a> {
             config_genesis_fingerprint: assertion.config_genesis_fingerprint,
             storage_genesis_fingerprint: assertion.storage_genesis_fingerprint,
             ledger_fingerprint: assertion.ledger_fingerprint,
-            device_registry: assertion.device_registry,
-            account_closure: assertion.account_closure,
-            email_change: assertion.email_change,
+            authority,
             cloud_connection: assertion.cloud_connection,
         };
         match self
@@ -545,9 +560,8 @@ mod tests {
     use super::*;
     use crate::auth_scope::AuthSessionId;
     use crate::device_registry_bundle::{
-        DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleStore,
-        DeviceRegistryBundleStoreLimits, DeviceRegistryHeadRow, DeviceStatusRow, LastOperationRow,
-        PendingSlotRow,
+        DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleStoreLimits,
+        DeviceRegistryHeadRow, DeviceStatusRow, LastOperationRow, PendingSlotRow,
     };
     use crate::in_memory_dev_store::{DevStoreLimits, StoreError, fake_space_config_for_test};
     use crate::invite_endpoint::{InviteEndpoint, ServerResolvedInviteSpace};
@@ -562,8 +576,8 @@ mod tests {
         VerifiedCloudConnectAssertion,
     };
     use duovault_domain::ids::{
-        AccountId, CloudConnectionId, CloudConnectionOperationId, DeviceId, EmailIdentityId,
-        OAuthScopeBindingId, ProviderAccountRefId, StorageConnectionId,
+        AccountId, CloudConnectionId, CloudConnectionOperationId, DeviceId, OAuthScopeBindingId,
+        ProviderAccountRefId, StorageConnectionId,
     };
     use duovault_domain::invite::{InviteDeadlineMode, SpaceJoinContext};
     use duovault_domain::lease::AccountState;
@@ -587,9 +601,6 @@ mod tests {
         owner: AccountId,
         device: DeviceId,
         session: AuthSessionId,
-        registry: AccountDeviceRegistry,
-        closure: AccountClosure,
-        email_change: AccountEmailChange,
         cloud: AccountCloudConnection,
     }
 
@@ -632,35 +643,24 @@ mod tests {
             owner,
             device,
             session: AuthSessionId::from_server_issued(Uuid::new_v4()).unwrap(),
-            registry: AccountDeviceRegistry::create(owner, device, at(-1_000)),
-            closure: AccountClosure::create(owner, at(-1_000)),
-            email_change: AccountEmailChange::create(owner, EmailIdentityId::new(), at(-1_000)),
             cloud: cloud_for(owner, device),
         }
     }
 
-    fn store() -> InMemoryDevStore {
+    fn store() -> (InMemoryDevStore, DeviceRegistryBundleStore) {
         store_with_limits(32, 32, 32)
     }
 
-    fn store_with_limits(ledgers: usize, spaces: usize, per_owner: usize) -> InMemoryDevStore {
-        InMemoryDevStore::new(
-            DevStoreLimits::new(ledgers, spaces, per_owner).unwrap(),
-            SessionLedger::new(16).unwrap(),
-            crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap(),
-        )
-    }
-
-    /// Kho dev + bundle thiết bị dùng chung một sổ phiên duy
-    /// nhất cho hai test chạm endpoint lời mời (generation/
-    /// issue probe presenter `Active` phía bundle nên fixture
-    /// seed bundle genesis cho chủ, wiring đúng một sổ).
-    fn stores() -> (InMemoryDevStore, DeviceRegistryBundleStore) {
+    fn store_with_limits(
+        ledgers: usize,
+        spaces: usize,
+        per_owner: usize,
+    ) -> (InMemoryDevStore, DeviceRegistryBundleStore) {
         let sessions = SessionLedger::new(16).unwrap();
         let grant_ledger = crate::atomic_grant::AtomicGrantLedger::new(4096).unwrap();
         let bundle_store = DeviceRegistryBundleStore::new(
             DeviceRegistryBundleStoreLimits {
-                max_bundles: 8,
+                max_bundles: 32,
                 max_entries_per_bundle: 32,
                 max_refs_per_bundle: 64,
                 max_operation_refs_per_bundle: 64,
@@ -670,11 +670,15 @@ mod tests {
         )
         .unwrap();
         let store = InMemoryDevStore::new(
-            DevStoreLimits::new(32, 32, 32).unwrap(),
+            DevStoreLimits::new(ledgers, spaces, per_owner).unwrap(),
             sessions,
             grant_ledger,
         );
         (store, bundle_store)
+    }
+
+    fn stores() -> (InMemoryDevStore, DeviceRegistryBundleStore) {
+        store()
     }
 
     /// Seed bundle genesis một máy `Active` cho chủ fixture:
@@ -718,11 +722,21 @@ mod tests {
 
     /// Genesis sổ + register phiên: fixture đóng vai tài khoản đã
     /// tạo + login phía server.
-    fn ensure_presenter(store: &InMemoryDevStore, f: &Fx) {
-        ensure_presenter_with_policy(store, f, 100);
+    fn ensure_presenter(store: &InMemoryDevStore, bundle: &DeviceRegistryBundleStore, f: &Fx) {
+        ensure_presenter_with_policy(store, bundle, f, 100);
     }
 
-    fn ensure_presenter_with_policy(store: &InMemoryDevStore, f: &Fx, max_tracked: u64) {
+    fn ensure_presenter_with_policy(
+        store: &InMemoryDevStore,
+        bundle: &DeviceRegistryBundleStore,
+        f: &Fx,
+        max_tracked: u64,
+    ) {
+        seed_owner_bundle(bundle, f);
+        ensure_dev_presenter_with_policy(store, f, max_tracked);
+    }
+
+    fn ensure_dev_presenter_with_policy(store: &InMemoryDevStore, f: &Fx, max_tracked: u64) {
         store
             .insert_account_operation_ledger_genesis(
                 &scope(f),
@@ -779,9 +793,7 @@ mod tests {
             OperationIntentFingerprint::from_bytes([41; 32]),
             OperationIntentFingerprint::from_bytes([42; 32]),
             intent.ledger_fingerprint,
-            &f.registry,
-            &f.closure,
-            &f.email_change,
+            1,
             &f.cloud,
         )
     }
@@ -792,9 +804,10 @@ mod tests {
 
     fn endpoint<'a>(
         store: &'a InMemoryDevStore,
+        bundle_store: &'a DeviceRegistryBundleStore,
         limiter: &'a SpaceCreationRateLimiter,
     ) -> SpaceCreationEndpoint<'a> {
-        SpaceCreationEndpoint::new(store, limiter, 300)
+        SpaceCreationEndpoint::new(store, bundle_store, limiter, 300)
     }
 
     /// Đốt `count` mốc quota bằng plan-reject (`max_owned = 0`,
@@ -824,10 +837,9 @@ mod tests {
     fn create_success_bundle_usable_and_second_hits_owned_limit() {
         let (store, bundle_store) = stores();
         let f = fx();
-        seed_owner_bundle(&bundle_store, &f);
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let outcome = ep
             .create_space(&scope(&f), assertion(&f, &first, 1), at(0))
@@ -906,11 +918,11 @@ mod tests {
 
     #[test]
     fn exact_retry_acks_without_mutation_even_at_limit() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let intent = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &intent, 1), at(0))
@@ -931,11 +943,11 @@ mod tests {
         // không ack AlreadyApplied mà bị cổng family chặn
         // InvalidMatrix, fence sổ nguyên; ack duy nhất vẫn là
         // AlreadyCreated của facade.
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let intent = intent();
         let created = ep
             .create_space(&scope(&f), assertion(&f, &intent, 1), at(0))
@@ -985,11 +997,11 @@ mod tests {
 
     #[test]
     fn conflict_same_operation_different_space_generic() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &first, 2), at(0))
@@ -1005,11 +1017,11 @@ mod tests {
 
     #[test]
     fn stale_scope_and_dead_session_generic_without_burning_operation() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let intent = intent();
         // Scope stale: không chạm kho, operation chưa cháy.
         assert_generic(
@@ -1036,11 +1048,11 @@ mod tests {
 
     #[test]
     fn plan_reject_does_not_burn_operation() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let intent = intent();
         // max_owned_spaces = 0: plan từ chối cấu trúc, generic.
         assert_generic(
@@ -1053,20 +1065,212 @@ mod tests {
         assert!(!outcome.is_already_created());
     }
 
+    fn lock_real_bundle(bundle: &DeviceRegistryBundleStore, f: &Fx, now: i64) {
+        use duovault_domain::account_lock::{
+            AccountLockAuthority, AccountLockPasskeyState, AccountLockReason, AccountLockSnapshot,
+        };
+        use duovault_domain::ids::{AccountLockId, AccountLockOperationId, SensitiveOperationId};
+        use duovault_domain::sensitive_action::{
+            ReauthenticationMethod, SensitiveAction, SensitiveActionContext, SensitiveActionPolicy,
+            SensitiveGrantBinding, SessionAuthentication, VerifiedReauthentication,
+            authorize_sensitive_action,
+        };
+        let operation = AccountLockOperationId::new();
+        let action = SensitiveAction::LockAccount;
+        let grant = authorize_sensitive_action(
+            SensitiveActionContext {
+                account_id: f.owner,
+                account_state: AccountState::Active,
+                device_id: Some(f.device),
+                device_trust: DeviceTrustState::TrustedPrimary,
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction: AccountRestriction::None,
+            },
+            action,
+            Some(
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    f.owner,
+                    Some(f.device),
+                    SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                    at(now),
+                    at(now + 100),
+                    SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                    f.session.session_binding(),
+                ),
+            ),
+            SensitiveActionPolicy {
+                max_reauthentication_window_secs: 300,
+            },
+            at(now),
+        )
+        .unwrap();
+        bundle.mutate_account_lock_for_test(f.owner, |lock, email| {
+            lock.lock_account(
+                operation,
+                AccountLockId::new(),
+                AccountLockReason::Precautionary,
+                AccountLockAuthority::TrustedDevice(grant),
+                &AccountLockSnapshot {
+                    account_id: f.owner,
+                    account_state: AccountState::Active,
+                    device_id: Some(f.device),
+                    device_trust: DeviceTrustState::TrustedPrimary,
+                    restriction: AccountRestriction::None,
+                    current_email_identity: email.current_email_identity(),
+                    current_recovery_key_version: 1,
+                    defensive_passkey_state: AccountLockPasskeyState::Active,
+                },
+                at(now),
+            )
+            .unwrap();
+            assert!(matches!(
+                lock.restriction(None),
+                AccountRestriction::Locked { .. }
+            ));
+        });
+    }
+
+    #[test]
+    fn join4_pending_email_owner_cannot_create_then_same_intent_succeeds() {
+        use duovault_domain::sensitive_action::RestrictionInitiator;
+        let (store, bundle_store) = stores();
+        let f = fx();
+        ensure_presenter(&store, &bundle_store, &f);
+        let limiter = space_limiter();
+        let next = intent();
+        let ep = endpoint(&store, &bundle_store, &limiter);
+        let ledger = || {
+            (
+                store.inspect_account_ledger_for_test(f.owner),
+                store.inspect_account_ledger_entries_for_test(f.owner),
+                store.grant_ledger_for_test().export_snapshot().unwrap(),
+            )
+        };
+        let space = || {
+            (
+                store.inspect_space_bundle_for_test(next.space_id, at(10)),
+                store.inspect_space_configuration_for_test(next.space_id, at(10)),
+                store.inspect_space_audit_entries_for_test(next.space_id),
+                store.inspect_space_audit_ledger_for_test(next.space_id),
+                store.inspect_join_effect_journal_for_test(next.space_id),
+            )
+        };
+        let before = (ledger(), space());
+        assert!(before.0.0.is_some());
+        assert!(before.1.0.is_none());
+        bundle_store.set_pending_email_test_seam(
+            f.owner,
+            Some(RestrictionInitiator::Known(Some(f.device))),
+        );
+        assert!(matches!(
+            ep.create_space(&scope(&f), assertion(&f, &next, 3), at(10)),
+            Err(SpaceCreationEndpointError::NotAvailable)
+        ));
+        assert_eq!((ledger(), space()), before);
+        bundle_store.set_pending_email_test_seam(f.owner, None);
+        let created = ep
+            .create_space(&scope(&f), assertion(&f, &next, 3), at(10))
+            .unwrap();
+        assert!(!created.is_already_created());
+        assert!(space().0.is_some());
+        assert_eq!(
+            store.inspect_account_ledger_for_test(f.owner).unwrap().2,
+            before.0.0.unwrap().2 + 1
+        );
+        assert_eq!(
+            store.grant_ledger_for_test().export_snapshot().unwrap(),
+            before.0.2
+        );
+    }
+
+    #[test]
+    fn d4d_create_space_real_locked_bundle_denied() {
+        let (store, bundle_store) = stores();
+        let f = fx();
+        ensure_presenter(&store, &bundle_store, &f);
+        lock_real_bundle(&bundle_store, &f, 0);
+        let limiter = space_limiter();
+        let next = intent();
+        let result = endpoint(&store, &bundle_store, &limiter).create_space(
+            &scope(&f),
+            assertion(&f, &next, 3),
+            at(10),
+        );
+        assert!(result.is_err());
+        assert!(
+            store
+                .inspect_space_bundle_for_test(next.space_id, at(10))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn d4d_create_space_stale_primary_claim_denied() {
+        let (store, bundle_store) = stores();
+        let f = fx();
+        ensure_dev_presenter_with_policy(&store, &f, 100);
+        let actual_primary = DeviceId::new();
+        bundle_store
+            .seed_bundle_for_test(DeviceRegistryBundle {
+                head: DeviceRegistryHeadRow {
+                    account_id: f.owner,
+                    primary_device_id: actual_primary,
+                    generation: 1,
+                    created_at: at(-1000),
+                    last_event_at: at(-1000),
+                    last_operation: LastOperationRow::empty(),
+                    pending_slot: PendingSlotRow::empty(),
+                },
+                entries: vec![DeviceEntryRow {
+                    account_id: f.owner,
+                    device_id: actual_primary,
+                    status: DeviceStatusRow::Active,
+                    enrolled_at: at(-1000),
+                    revoked_at: None,
+                }],
+                refs: Vec::new(),
+            })
+            .unwrap();
+        assert!(
+            bundle_store
+                .probe_owner_primary_device(f.owner, f.device, at(10))
+                .is_err()
+        );
+        let limiter = space_limiter();
+        let next = intent();
+        let result = endpoint(&store, &bundle_store, &limiter).create_space(
+            &scope(&f),
+            assertion(&f, &next, 3),
+            at(10),
+        );
+        assert!(result.is_err());
+        assert!(
+            store
+                .inspect_space_bundle_for_test(next.space_id, at(10))
+                .is_none()
+        );
+    }
+
     #[test]
     fn authority_mismatch_generic_even_at_owned_limit() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &first, 1), at(0))
             .unwrap();
-        // Thẩm quyền của tài khoản khác + đã chạm hạn mức: generic
-        // thắng mã phân biệt (thứ tự domain).
-        let other = fx();
+        // Expected registry generation lệch + đã chạm hạn mức:
+        // generic thắng mã phân biệt, không nhận aggregate khác.
         let second = intent();
         let bad = ServerResolvedSpaceCreationAssertion::from_server_resolved_space_creation(
             second.operation_id,
@@ -1085,9 +1289,7 @@ mod tests {
             OperationIntentFingerprint::from_bytes([41; 32]),
             OperationIntentFingerprint::from_bytes([42; 32]),
             second.ledger_fingerprint,
-            &other.registry,
-            &f.closure,
-            &f.email_change,
+            2,
             &f.cloud,
         );
         assert_generic(ep.create_space(&scope(&f), bad, at(10)).unwrap_err());
@@ -1097,11 +1299,11 @@ mod tests {
     fn capacity_generic_not_owned_limit_and_operation_unburned() {
         // Trần slot per-owner = 1 nhưng hạn mức plan = 2: capacity
         // generic che, không phải mã hạn mức.
-        let store = store_with_limits(32, 32, 1);
+        let (store, bundle_store) = store_with_limits(32, 32, 1);
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &first, 2), at(0))
@@ -1134,11 +1336,11 @@ mod tests {
     #[test]
     fn ledger_full_generic() {
         // Cap 1: genesis đã 1 mục, reserve 0, làn thường đầy ngay.
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter_with_policy(&store, &f, 1);
+        ensure_presenter_with_policy(&store, &bundle_store, &f, 1);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let intent = intent();
         assert_generic(
             ep.create_space(&scope(&f), assertion(&f, &intent, 1), at(0))
@@ -1148,19 +1350,22 @@ mod tests {
 
     #[test]
     fn concurrent_same_operation_one_created_one_already() {
-        let store = std::sync::Arc::new(store());
+        let (store, bundle_store) = store();
+        let store = std::sync::Arc::new(store);
+        let bundle_store = std::sync::Arc::new(bundle_store);
         let f = std::sync::Arc::new(fx());
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = std::sync::Arc::new(space_limiter());
         let intent = std::sync::Arc::new(intent());
         let mut handles = Vec::new();
         for _ in 0..2 {
             let store = std::sync::Arc::clone(&store);
+            let bundle_store = std::sync::Arc::clone(&bundle_store);
             let limiter = std::sync::Arc::clone(&limiter);
             let f = std::sync::Arc::clone(&f);
             let intent = std::sync::Arc::clone(&intent);
             handles.push(std::thread::spawn(move || {
-                let ep = SpaceCreationEndpoint::new(&store, &limiter, 300);
+                let ep = SpaceCreationEndpoint::new(&store, &bundle_store, &limiter, 300);
                 ep.create_space(&scope(&f), assertion(&f, &intent, 1), at(0))
                     .map(|outcome| outcome.is_already_created())
             }));
@@ -1175,17 +1380,20 @@ mod tests {
 
     #[test]
     fn concurrent_two_operations_race_owned_limit_one_wins() {
-        let store = std::sync::Arc::new(store());
+        let (store, bundle_store) = store();
+        let store = std::sync::Arc::new(store);
+        let bundle_store = std::sync::Arc::new(bundle_store);
         let f = std::sync::Arc::new(fx());
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = std::sync::Arc::new(space_limiter());
         let mut handles = Vec::new();
         for _ in 0..2 {
             let store = std::sync::Arc::clone(&store);
+            let bundle_store = std::sync::Arc::clone(&bundle_store);
             let limiter = std::sync::Arc::clone(&limiter);
             let f = std::sync::Arc::clone(&f);
             handles.push(std::thread::spawn(move || {
-                let ep = SpaceCreationEndpoint::new(&store, &limiter, 300);
+                let ep = SpaceCreationEndpoint::new(&store, &bundle_store, &limiter, 300);
                 let intent = intent();
                 ep.create_space(&scope(&f), assertion(&f, &intent, 1), at(0))
                     .map(|_| ())
@@ -1207,11 +1415,11 @@ mod tests {
 
     #[test]
     fn exact_retry_poisoned_slot_generic_ledger_survives() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &first, 2), at(0))
@@ -1238,11 +1446,11 @@ mod tests {
         // exact-retry không ack (bất biến chéo lệch ở probe +
         // create) và không heal bundle về audit đúng — inspect
         // sau retry vẫn thấy audit của space kia.
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &first, 2), at(0))
@@ -1264,11 +1472,11 @@ mod tests {
 
     #[test]
     fn stale_scope_at_owned_limit_generic_not_limit_code() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &first, 1), at(0))
@@ -1286,10 +1494,9 @@ mod tests {
     fn exact_retry_returns_current_fence_after_mutation() {
         let (store, bundle_store) = stores();
         let f = fx();
-        seed_owner_bundle(&bundle_store, &f);
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let intent = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &intent, 1), at(0))
@@ -1322,11 +1529,11 @@ mod tests {
 
     #[test]
     fn exact_retry_at_full_quota_acks_without_burning() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &first, 10), at(0))
@@ -1364,11 +1571,11 @@ mod tests {
 
     #[test]
     fn stale_scope_never_burns_quota() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         burn_quota(&ep, &f, 9);
         // Stale chặn trước probe/admission: lặp lại không
         // đốt mốc thứ 10.
@@ -1393,11 +1600,11 @@ mod tests {
 
     #[test]
     fn conflict_burns_quota() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &first, 10), at(0))
@@ -1420,11 +1627,11 @@ mod tests {
 
     #[test]
     fn owned_limit_burns_quota_and_quota_masks_owned_until_boundary() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &first, 1), at(0))
@@ -1456,11 +1663,11 @@ mod tests {
 
     #[test]
     fn plan_reject_burns_quota() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         burn_quota(&ep, &f, 9);
         // Plan-reject thứ 10 đốt nốt quota (operation không
         // cháy ở sổ, nhưng mốc admission không hoàn).
@@ -1478,11 +1685,11 @@ mod tests {
 
     #[test]
     fn dead_session_burns_quota() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         burn_quota(&ep, &f, 9);
         // Phiên chết: probe không ack → admission mốc thứ 10
         // → create generic, không hoàn.
@@ -1506,11 +1713,11 @@ mod tests {
 
     #[test]
     fn denied_operation_representable_after_window() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         burn_quota(&ep, &f, 10);
         // Chối admission: không gọi create, operation chưa
         // cháy ở sổ.
@@ -1543,11 +1750,11 @@ mod tests {
 
     #[test]
     fn session_device_rotation_shares_account_quota_other_account_separate() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         burn_quota(&ep, &f, 9);
         // Xoay session + device cùng tài khoản: vẫn chung
         // quota account-chủ, mốc thứ 10 qua phiên mới.
@@ -1570,7 +1777,7 @@ mod tests {
         );
         // Tài khoản khác quota riêng trên cùng limiter.
         let other = fx();
-        ensure_presenter(&store, &other);
+        ensure_presenter(&store, &bundle_store, &other);
         let other_intent = intent();
         let outcome = ep
             .create_space(&scope(&other), assertion(&other, &other_intent, 10), at(0))
@@ -1580,17 +1787,20 @@ mod tests {
 
     #[test]
     fn concurrent_distinct_intents_exactly_cap_created() {
-        let store = std::sync::Arc::new(store());
+        let (store, bundle_store) = store();
+        let store = std::sync::Arc::new(store);
+        let bundle_store = std::sync::Arc::new(bundle_store);
         let f = std::sync::Arc::new(fx());
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = std::sync::Arc::new(space_limiter());
         let mut handles = Vec::new();
         for _ in 0..20 {
             let store = std::sync::Arc::clone(&store);
+            let bundle_store = std::sync::Arc::clone(&bundle_store);
             let limiter = std::sync::Arc::clone(&limiter);
             let f = std::sync::Arc::clone(&f);
             handles.push(std::thread::spawn(move || {
-                let ep = SpaceCreationEndpoint::new(&store, &limiter, 300);
+                let ep = SpaceCreationEndpoint::new(&store, &bundle_store, &limiter, 300);
                 let intent = intent();
                 ep.create_space(&scope(&f), assertion(&f, &intent, 100), at(0))
                     .map(|outcome| outcome.is_already_created())
@@ -1620,11 +1830,11 @@ mod tests {
 
     #[test]
     fn poisoned_limiter_generic_exact_retry_acks_operation_unburned() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = std::sync::Arc::new(space_limiter());
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &first, 10), at(0))
@@ -1650,7 +1860,7 @@ mod tests {
         // Operation của lần chối chưa cháy: limiter tươi
         // trình lại nguyên intent tạo thật.
         let fresh_limiter = space_limiter();
-        let fresh_ep = endpoint(&store, &fresh_limiter);
+        let fresh_ep = endpoint(&store, &bundle_store, &fresh_limiter);
         let outcome = fresh_ep
             .create_space(&scope(&f), assertion(&f, &denied, 10), at(0))
             .unwrap();
@@ -1659,11 +1869,11 @@ mod tests {
 
     #[test]
     fn probe_read_only_no_mutation_and_summary_not_ack() {
-        let store = store();
+        let (store, bundle_store) = store();
         let f = fx();
-        ensure_presenter(&store, &f);
+        ensure_presenter(&store, &bundle_store, &f);
         let limiter = space_limiter();
-        let ep = endpoint(&store, &limiter);
+        let ep = endpoint(&store, &bundle_store, &limiter);
         let first = intent();
         let _ = ep
             .create_space(&scope(&f), assertion(&f, &first, 10), at(0))

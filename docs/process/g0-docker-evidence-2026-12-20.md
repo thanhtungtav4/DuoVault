@@ -12,7 +12,8 @@
 > chưa kèm chi tiết trong repo, chưa đóng D9/ô G0.
 >
 > Bổ sung 25/12/2026: đã có lượt chạy thật trên Mac và GitHub Actions kèm
-> mốc code, lệnh và kết quả, xem mục 11. Ô G0 vẫn chưa tick.
+> mốc code, lệnh và kết quả, xem mục 11. Ô G0 đã tick cùng ngày theo quyết
+> định của Smith; G0 chưa ký.
 
 - Nền: `main` tại `eea5deb`, cây làm việc sạch trước khi bắt đầu; phần này
   không commit/push (Lead nghiệm thu sau).
@@ -345,6 +346,8 @@ chung cache Cargo và hỏng với `File exists` (run 51746973467). Đã sửa b
   phải executor production.
 - Chỉ dữ liệu giả, không TLS, không tên miền, không staging VPS (G1).
 
-**Còn lại để xét tick ô G0:** #23, #24, #26 vào `main` theo thứ tự đó, CI
-trên `main` xanh, và cross-review bởi người không phải tác giả. Mục 9.1 và
-9.2 nay đã có bằng chứng ở trên; mục 9.3 còn mở.
+**Tick ô G0 (25/12/2026):** #23, #24, #26 đã vào `main`. Tại `9dc17f5`, CI
+đạt cả bốn job (run 51751593088) và `g0-stack` đạt (run 51751593092). Smith
+chấp nhận `/v1/health` + `/v1/ready` là API tối thiểu của G0 và cho tick khi
+chưa có cross-review; ngoại lệ ghi trong [gates.md](gates.md). Đề xuất:
+Dot review sau khi gộp, trước khi ký G0.

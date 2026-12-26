@@ -4,6 +4,9 @@
 //! chuyển sang Laravel Rust (ADR-0003). Quy tắc nghiệp vụ nằm ở `duovault-domain`,
 //! router và danh tính dịch vụ ở thư viện `duovault_app`.
 //!
+//! `APP_ENV` bắt buộc; đăng nhập tắt mặc định và chỉ bật được ở `dev`
+//! ([`duovault_app::config`]).
+//!
 //! `DATABASE_URL` bắt buộc và phải là role ứng dụng ít quyền: thiếu biến, không
 //! kết nối được hoặc role có đặc quyền thì process không khởi động. Sai mức
 //! migration thì vẫn chạy, chỉ `GET /v1/ready` trả 503.
@@ -11,6 +14,7 @@
 
 use std::process::ExitCode;
 
+use duovault_app::config::AppConfig;
 use duovault_app::{SERVICE_INFO, build_router};
 use duovault_postgres::{DatabaseConfig, PgStore};
 use duovault_runtime::{healthcheck_exit_code, healthcheck_requested, run, with_ready};
@@ -30,6 +34,9 @@ async fn main() -> ExitCode {
 }
 
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    // Kiểm trước khi chạm CSDL. Chưa route đăng nhập nào dùng kết quả nên khóa
+    // được xóa khỏi bộ nhớ ngay sau khi kiểm.
+    AppConfig::from_env()?;
     let store = PgStore::connect(&DatabaseConfig::from_env()?).await?;
     let routes = with_ready(SERVICE_INFO, build_router(), {
         let store = store.clone();

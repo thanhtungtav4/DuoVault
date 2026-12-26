@@ -69,11 +69,12 @@
 //!   thuộc facade tra cả hai phía trong phiên nghi thức
 //!   genesis đã xác thực, phía bundle chỉ đóng góp bind
 //!   operation genesis + entry thiết bị ceremony qua probe. Pha chuẩn bị trả prepared + remainder tách
-//!   phần gồm tám aggregate còn lại và fingerprint (facade
+//!   phần gồm năm aggregate còn lại và fingerprint (email change, closure,
+//!   account lock nằm trong chính slot bundle; facade
 //!   move `operation_ledger` — sealed wrapper
 //!   `PlannedOperationLedgerGenesis` bind `operation_id` chép
 //!   từ fingerprint, chỉ dựng ở bước lắp `Ok` cuối của pha
-//!   chuẩn bị này — vào kho dev, trả bảy aggregate +
+//!   chuẩn bị này — vào kho dev, trả bốn aggregate +
 //!   fingerprint; không bản sao sổ thiết bị, không effects —
 //!   đã tiêu thụ tại chỗ trong bundle). Wrapper là bằng chứng
 //!   kiểu ledger đã qua lắp ráp prepare bundle, không phải
@@ -225,7 +226,7 @@
 //!   quan sát duy nhất được phép, abort không đốt ba id.
 //!   Guard bundles → sessions giữ trong prepared tới commit
 //!   infallible (trích effects → swap registry → gán
-//!   transfer ở endpoint → drop prepared); drop prepared là
+//!   transfer ở endpoint → drop committed guard); drop prepared trước commit là
 //!   abort sạch. Đường promote đơn là prepare + commit ngay.
 //!   Prepared/commit không expose ngoài crate; composite
 //!   bundle là đường token duy nhất trong crate. Tripwire
@@ -605,7 +606,7 @@ use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
 use duovault_domain::account_audit_log::AccountAuditLog;
-use duovault_domain::account_closure::AccountClosure;
+use duovault_domain::account_closure::{AccountClosure, AccountClosureState};
 use duovault_domain::account_creation::{
     AccountCreationEffect, AccountCreationError, AccountCreationFingerprint,
     AccountCreationRequest, VerifiedAccountEmailOtpAssertion, VerifiedVaultGenesisAssertion,
@@ -628,10 +629,12 @@ use duovault_domain::ids::{
     SensitiveOperationId, VaultBackupOperationId, VaultSnapshotId, VaultTransferOperationId,
 };
 use duovault_domain::invite::UnixSeconds;
+use duovault_domain::lease::AccountState;
 use duovault_domain::operation_ledger::AccountOperationLedger;
 use duovault_domain::quota_ledger::AccountQuotaLedger;
 use duovault_domain::sensitive_action::{
-    DeviceTrustState, ReauthenticationMethod, SensitiveAction, SensitiveActionGrant,
+    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
+    SensitiveActionGrant,
 };
 use duovault_domain::vault_backup::AccountVaultBackup;
 use duovault_domain::vault_transfer::{
@@ -776,15 +779,12 @@ impl From<DeviceRegistryBundleError> for GenesisRegistryError {
     }
 }
 
-/// Tám aggregate genesis còn lại + fingerprint, chỉ cho seed
+/// Năm aggregate genesis còn lại + fingerprint, chỉ cho seed
 /// một phía trong build test: production facade tách phần qua
 /// `AccountCreationRemainderParts`, không trả remainder này.
 /// Trường private, getter tham chiếu, không `Clone`.
 #[cfg(test)]
 pub(crate) struct AccountCreationRemainder {
-    email_change: AccountEmailChange,
-    account_closure: AccountClosure,
-    account_lock: AccountAccountLock,
     vault_backup: AccountVaultBackup,
     audit_log: AccountAuditLog,
     quota_ledger: AccountQuotaLedger,
@@ -866,17 +866,9 @@ impl PlannedOperationLedgerGenesis {
 
 /// Các phần remainder tách theo giá trị cho facade genesis:
 /// `operation_ledger` (sealed wrapper đã plan) move vào kho
-/// dev, bảy aggregate còn lại + fingerprint trả caller (gồm
-/// `account_lock` genesis `Unlocked`/`lock_epoch = 0` — nguồn
-/// trục Locked cho restriction hai trục ở wiring
-/// `change_configuration` — consumer derivation phía
-/// endpoint cấu hình đã nối fake, aggregate khóa vẫn caller
-/// giữ, residual ở doc endpoint cấu hình). Chỉ
-/// trong crate.
+/// dev; email change/closure/lock nằm trong bundle cùng mutex,
+/// bốn aggregate còn lại + fingerprint trả caller. Chỉ trong crate.
 pub(crate) struct AccountCreationRemainderParts {
-    pub(crate) email_change: AccountEmailChange,
-    pub(crate) account_closure: AccountClosure,
-    pub(crate) account_lock: AccountAccountLock,
     pub(crate) vault_backup: AccountVaultBackup,
     pub(crate) audit_log: AccountAuditLog,
     pub(crate) quota_ledger: AccountQuotaLedger,
@@ -888,9 +880,6 @@ pub(crate) struct AccountCreationRemainderParts {
 #[cfg(test)]
 impl AccountCreationRemainder {
     remainder_getters!(
-        email_change: AccountEmailChange,
-        account_closure: AccountClosure,
-        account_lock: AccountAccountLock,
         vault_backup: AccountVaultBackup,
         audit_log: AccountAuditLog,
         quota_ledger: AccountQuotaLedger,
@@ -1276,10 +1265,177 @@ impl fmt::Debug for StoredDeviceOperationRef {
 /// genesis; hàng cũ `NULL` không ack, cấm backfill từ
 /// operation trình lên/ledger lúc retry.
 #[derive(Clone)]
-struct StoredDeviceRegistry {
+struct StoredRegistryRows {
     bundle: DeviceRegistryBundle,
     operation_refs: Vec<StoredDeviceOperationRef>,
     genesis_operation_id: Option<AccountCreationOperationId>,
+}
+
+/// Authority is owned by the same account slot as the registry rows. It is
+/// not cloned into staged rows and is never returned to a caller at genesis.
+// Whole-item cfg is deliberate: registry_contract's fail-closed scanner
+// does not support cfg-gated fields or expression statements.
+#[cfg(not(test))]
+struct AccountAuthority {
+    email_change: AccountEmailChange,
+    account_closure: AccountClosure,
+    account_lock: AccountAccountLock,
+}
+
+#[cfg(test)]
+struct AccountAuthority {
+    email_change: AccountEmailChange,
+    account_closure: AccountClosure,
+    account_lock: AccountAccountLock,
+    pending_email_test_seam: Option<duovault_domain::sensitive_action::RestrictionInitiator>,
+}
+
+impl AccountAuthority {
+    #[cfg(not(test))]
+    fn new(
+        email_change: AccountEmailChange,
+        account_closure: AccountClosure,
+        account_lock: AccountAccountLock,
+    ) -> Self {
+        Self {
+            email_change,
+            account_closure,
+            account_lock,
+        }
+    }
+
+    #[cfg(test)]
+    fn new(
+        email_change: AccountEmailChange,
+        account_closure: AccountClosure,
+        account_lock: AccountAccountLock,
+    ) -> Self {
+        Self {
+            email_change,
+            account_closure,
+            account_lock,
+            pending_email_test_seam: None,
+        }
+    }
+
+    #[cfg(not(test))]
+    fn email_restriction(&self) -> AccountRestriction {
+        self.email_change.restriction()
+    }
+
+    #[cfg(test)]
+    fn email_restriction(&self) -> AccountRestriction {
+        match self.pending_email_test_seam {
+            Some(initiator) => AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator },
+            None => self.email_change.restriction(),
+        }
+    }
+}
+
+struct StoredDeviceRegistry {
+    rows: StoredRegistryRows,
+    authority: AccountAuthority,
+}
+
+impl std::ops::Deref for StoredDeviceRegistry {
+    type Target = StoredRegistryRows;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
+}
+
+/// Compose both restriction axes from the saved account aggregate. Unknown or
+/// alien email axis fails closed, preserving the pending initiator exactly.
+pub(crate) fn compose_account_restriction(
+    email: AccountRestriction,
+    lock: &AccountAccountLock,
+) -> Option<AccountRestriction> {
+    let pending = match email {
+        AccountRestriction::None => None,
+        AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator } => Some(initiator),
+        _ => return None,
+    };
+    Some(lock.restriction(pending))
+}
+
+/// Derive current authority under the owning bundle lock. The row mirror is
+/// validated before any use; caller claims cannot supply any authority axis.
+fn resolve_authority(
+    stored: &StoredDeviceRegistry,
+    account_id: AccountId,
+    now: UnixSeconds,
+) -> Result<(AccountDeviceRegistry, DeviceRegistrySnapshot), DeviceRegistryBundleError> {
+    let head = &stored.bundle.head;
+    let authority = &stored.authority;
+    if authority.email_change.account_id() != account_id
+        || authority.account_lock.account_id() != account_id
+        || authority.account_closure.account_id() != account_id
+    {
+        return Err(DeviceRegistryBundleError::InvalidBundle);
+    }
+    let registry = derive_registry(
+        &stored.bundle,
+        &ExpectedDeviceBinding {
+            account_id,
+            generation: u64::try_from(head.generation)
+                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
+            primary_device_id: head.primary_device_id,
+        },
+        now,
+    )?;
+    let account_state = match authority.account_closure.state() {
+        AccountClosureState::Active => AccountState::Active,
+        AccountClosureState::Closed { .. } => AccountState::Inactive,
+    };
+    let snapshot = DeviceRegistrySnapshot {
+        account_id,
+        account_state,
+        restriction: compose_account_restriction(
+            authority.email_restriction(),
+            &authority.account_lock,
+        )
+        .ok_or(DeviceRegistryBundleError::InvalidBundle)?,
+        primary_device_id: registry.primary_device_id(),
+    };
+    Ok((registry, snapshot))
+}
+
+/// Verify every claimed account/device authority axis against the one
+/// canonical resolution. The remaining active-transfer discriminator belongs
+/// to the transfer aggregate store boundary, not the device registry.
+pub(crate) fn resolve_transfer_snapshot(
+    registry: &AccountDeviceRegistry,
+    authority: &DeviceRegistrySnapshot,
+    source: DeviceId,
+    destination: DeviceId,
+    claim: &VaultTransferSnapshot,
+) -> Result<VaultTransferSnapshot, DeviceRegistryBundleError> {
+    let source_trust = registry.trust_state(Some(source));
+    let destination_trust = registry.trust_state(Some(destination));
+    let actor = claim.actor_device_id();
+    let actor_trust = registry.trust_state(actor);
+    if claim.account_id() != authority.account_id
+        || claim.account_state() != authority.account_state
+        || claim.restriction() != authority.restriction
+        || claim.primary_device_id() != authority.primary_device_id
+        || claim.source_trust() != source_trust
+        || claim.destination_trust() != destination_trust
+        || claim.actor_trust() != actor_trust
+    {
+        return Err(DeviceRegistryBundleError::SnapshotMismatch);
+    }
+    Ok(VaultTransferSnapshot::new(
+        authority.account_id,
+        authority.account_state,
+        authority.restriction,
+        authority.primary_device_id,
+        source_trust,
+        destination_trust,
+        actor,
+        actor_trust,
+        claim.other_active_transfer(),
+    ))
 }
 
 impl fmt::Debug for StoredDeviceRegistry {
@@ -1321,29 +1477,41 @@ impl fmt::Debug for DeviceRegistryBundleStore {
 pub(crate) struct PreparedGenesisRegistry<'a> {
     bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
     account_id: AccountId,
-    // Non-Option: genesis thật không thể insert `None`;
-    // chỉ `commit` bọc `Some(...)`.
     genesis_operation_id: AccountCreationOperationId,
-    bundle: Option<DeviceRegistryBundle>,
+    bundle: DeviceRegistryBundle,
+    authority: AccountAuthority,
 }
 
-impl PreparedGenesisRegistry<'_> {
-    /// Insert bundle đã chuẩn bị; trả `generation = 1`.
-    /// Infallible: mọi kiểm đã xong ở pha chuẩn bị. Guard khóa
-    /// **vẫn giữ trong prepared** sau insert: facade giữ cả
-    /// hai guard tới khi insert phía dev xong mới drop, nên
-    /// không observer nào thấy genesis một phía giữa hai
-    /// insert. Gọi đúng một lần.
-    pub(crate) fn commit(&mut self) -> i64 {
+/// Post-commit guard preserves the two-store genesis transaction.
+#[must_use]
+pub(crate) struct CommittedGenesisRegistry<'a> {
+    _bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
+}
+
+impl CommittedGenesisRegistry<'_> {
+    pub(crate) const fn generation(&self) -> i64 {
+        1
+    }
+}
+
+impl<'a> PreparedGenesisRegistry<'a> {
+    /// Consume the single-use token, insert infallibly, retain the guard in
+    /// the committed handle until both genesis inserts are complete.
+    pub(crate) fn commit(mut self) -> CommittedGenesisRegistry<'a> {
         self.bundles.insert(
             self.account_id,
             StoredDeviceRegistry {
-                bundle: self.bundle.take().expect("prepared bundle present"),
-                operation_refs: Vec::new(),
-                genesis_operation_id: Some(self.genesis_operation_id),
+                rows: StoredRegistryRows {
+                    bundle: self.bundle,
+                    operation_refs: Vec::new(),
+                    genesis_operation_id: Some(self.genesis_operation_id),
+                },
+                authority: self.authority,
             },
         );
-        1
+        CommittedGenesisRegistry {
+            _bundles: self.bundles,
+        }
     }
 }
 
@@ -1366,13 +1534,13 @@ pub(crate) struct PreparedPromotePrimary<'a> {
     /// Giá trị lưu trữ kế tiếp đã dựng xong (bundle từ record
     /// sau promote + ref thao tác đã append trên clone);
     /// `None` đúng ở `AlreadyApplied` (không swap).
-    next: Option<StoredDeviceRegistry>,
+    next: Option<StoredRegistryRows>,
     /// Aggregate sau promote (hoặc nguyên trạng ở
     /// `AlreadyApplied`) cho getter trust sau promote ở test;
     /// production không đọc (composite dựng trust nội bộ
     /// domain).
     _aggregate: AccountDeviceRegistry,
-    outcome: Option<DeviceRegistryOutcome>,
+    outcome: DeviceRegistryOutcome,
 }
 
 impl PreparedPromotePrimary<'_> {
@@ -1380,7 +1548,7 @@ impl PreparedPromotePrimary<'_> {
     /// hay `Promoted` chờ commit (getter test).
     #[cfg(test)]
     pub(crate) const fn is_already_applied(&self) -> bool {
-        matches!(self.outcome, Some(DeviceRegistryOutcome::AlreadyApplied))
+        matches!(self.outcome, DeviceRegistryOutcome::AlreadyApplied)
     }
 
     /// Độ tin cậy sau promote suy từ chính aggregate đã
@@ -1396,31 +1564,27 @@ impl PreparedPromotePrimary<'_> {
         self._aggregate.trust_state(device_id)
     }
 
-    /// Swap giá trị đã chuẩn bị vào slot đã tồn tại và trả
-    /// outcome. Infallible: mọi kiểm đã xong ở pha chuẩn bị,
-    /// chỉ gán qua `get_mut` (không insert cấp phát). Guard
-    /// khóa **vẫn giữ trong prepared** sau swap như genesis:
-    /// composite gán aggregate chuyển két xong mới drop, nên
-    /// không observer nào thấy promote một phía. Gọi đúng một
-    /// lần.
-    pub(crate) fn commit(&mut self) -> DeviceRegistryOutcome {
-        self.swap_next();
-        self.outcome
-            .take()
-            .expect("prepared promote outcome present")
-    }
-
-    /// Swap giá trị đã chuẩn bị vào slot đã tồn tại;
-    /// `AlreadyApplied` (`next` là `None`) không swap.
-    fn swap_next(&mut self) {
-        if let Some(next) = self.next.take() {
-            let slot = self
-                .bundles
-                .get_mut(&self.account_id)
-                .expect("prepared promote slot present");
-            *slot = next;
+    /// Consume once. Exact retry has no next rows, so does not swap.
+    pub(crate) fn commit(mut self) -> DeviceRegistryOutcome {
+        if let Some(next) = self.next {
+            replace_prepared_registry_rows(&mut self.bundles, self.account_id, next);
         }
+        self.outcome
     }
+}
+
+/// A prepared mutation checked the account slot while acquiring this same
+/// mutex guard; there is no removal/re-entry before commit. Fail loudly if
+/// that invariant is broken, before changing any destination.
+fn replace_prepared_registry_rows(
+    bundles: &mut HashMap<AccountId, StoredDeviceRegistry>,
+    account_id: AccountId,
+    next: StoredRegistryRows,
+) {
+    let slot = bundles
+        .get_mut(&account_id)
+        .expect("prepared registry slot invariant: same locked account must exist");
+    slot.rows = next;
 }
 
 /// Composite effectuate → promote → complete phía bundle đã
@@ -1429,7 +1593,7 @@ impl PreparedPromotePrimary<'_> {
 /// giữ completed staged transfer + effects ba pha tách riêng.
 /// [`Self::commit_promoted`] trích effects + transfer trước
 /// swap rồi swap registry infallible; endpoint gán transfer
-/// ngay sau và drop prepared — commit point infallible duy
+/// ngay sau và drop committed guard — commit point infallible duy
 /// nhất, không điểm panic tường minh giữa swap và gán. Drop
 /// prepared là abort sạch (không swap, ba operation id không
 /// cháy ở bundle; bản staged bị hủy cùng prepared). Trường
@@ -1439,9 +1603,9 @@ pub(crate) struct PreparedEffectuatePromoteComplete<'a> {
     bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
     _sessions: crate::session_registry::SessionLedgerGuard<'a>,
     account_id: AccountId,
-    next: Option<StoredDeviceRegistry>,
-    transfer: Option<VaultTransfer>,
-    outcome: Option<EffectuatePromoteCompleteOutcome>,
+    next: StoredRegistryRows,
+    transfer: VaultTransfer,
+    outcome: EffectuatePromoteCompleteOutcome,
 }
 
 impl fmt::Debug for PreparedEffectuatePromoteComplete<'_> {
@@ -1450,40 +1614,38 @@ impl fmt::Debug for PreparedEffectuatePromoteComplete<'_> {
     }
 }
 
-impl PreparedEffectuatePromoteComplete<'_> {
-    /// Completed staged transfer đã chuẩn bị (chưa gán vào
-    /// aggregate gốc của caller, registry chưa swap; getter
-    /// test).
+/// After replacement the caller must assign the staged transfer before
+/// dropping this guard. It contains no commit method or prepared data.
+#[must_use]
+pub(crate) struct CommittedVaultPromotion<'a> {
+    _bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
+    _sessions: crate::session_registry::SessionLedgerGuard<'a>,
+}
+
+impl<'a> PreparedEffectuatePromoteComplete<'a> {
     #[cfg(test)]
-    pub(crate) fn transfer(&self) -> &VaultTransfer {
-        self.transfer
-            .as_ref()
-            .expect("prepared composite transfer present")
+    pub(crate) const fn transfer(&self) -> &VaultTransfer {
+        &self.transfer
     }
 
-    /// Trích effects ba pha + completed staged transfer
-    /// **trước** swap, rồi swap registry vào slot đã tồn tại.
-    /// Infallible: mọi kiểm đã xong ở pha chuẩn bị, các
-    /// `expect` nằm trước mọi gán. Guard khóa vẫn giữ trong
-    /// prepared sau swap: caller gán transfer xong mới drop,
-    /// nên không observer nào thấy một phía đã commit. Gọi
-    /// đúng một lần.
-    pub(crate) fn commit_promoted(&mut self) -> (EffectuatePromoteCompleteOutcome, VaultTransfer) {
-        let outcome = self
-            .outcome
-            .take()
-            .expect("prepared composite outcome present");
-        let transfer = self
-            .transfer
-            .take()
-            .expect("prepared composite transfer present");
-        let next = self.next.take().expect("prepared composite bundle present");
-        let slot = self
-            .bundles
-            .get_mut(&self.account_id)
-            .expect("prepared composite slot present");
-        *slot = next;
-        (outcome, transfer)
+    /// Move rows/transfer/outcome once. The committed guard retains both
+    /// locks until the caller's adjacent transfer assignment.
+    pub(crate) fn commit_promoted(
+        mut self,
+    ) -> (
+        EffectuatePromoteCompleteOutcome,
+        VaultTransfer,
+        CommittedVaultPromotion<'a>,
+    ) {
+        replace_prepared_registry_rows(&mut self.bundles, self.account_id, self.next);
+        (
+            self.outcome,
+            self.transfer,
+            CommittedVaultPromotion {
+                _bundles: self.bundles,
+                _sessions: self._sessions,
+            },
+        )
     }
 }
 
@@ -1518,11 +1680,94 @@ impl GenesisBundleProbe<'_> {
 #[must_use]
 pub(crate) struct PresenterDeviceProbe<'a> {
     _bundles: MutexGuard<'a, HashMap<AccountId, StoredDeviceRegistry>>,
+    authority: DeviceRegistrySnapshot,
+    generation: u64,
+}
+
+/// Sealed read-only join facts tied to the live primary probe guard.
+pub(crate) struct ResolvedJoinAuthority<'a> {
+    owner: AccountId,
+    candidate: AccountId,
+    owner_restriction: AccountRestriction,
+    // None denotes an unavailable or invalid candidate, never Active.
+    candidate_facts: Option<(AccountState, AccountRestriction)>,
+    _guard_lifetime: std::marker::PhantomData<&'a ()>,
+}
+
+impl ResolvedJoinAuthority<'_> {
+    pub(crate) const fn owner(&self) -> AccountId {
+        self.owner
+    }
+    pub(crate) const fn candidate(&self) -> AccountId {
+        self.candidate
+    }
+    pub(crate) const fn owner_restriction(&self) -> AccountRestriction {
+        self.owner_restriction
+    }
+    pub(crate) const fn candidate_facts(&self) -> Option<(AccountState, AccountRestriction)> {
+        self.candidate_facts
+    }
+}
+
+impl PresenterDeviceProbe<'_> {
+    pub(crate) const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) const fn restriction(&self) -> AccountRestriction {
+        self.authority.restriction
+    }
+
+    /// Resolve the candidate with the same already-held mutex; never lock
+    /// bundles a second time. The capability cannot outlive this guard.
+    /// Preserve the sealed owner/candidate binding even if candidate facts
+    /// are unavailable, so the store can classify a presented grant before
+    /// rejecting an invalid candidate. None never grants candidate authority.
+    pub(crate) fn resolve_join_candidate(
+        &self,
+        candidate: AccountId,
+        now: UnixSeconds,
+    ) -> ResolvedJoinAuthority<'_> {
+        let candidate_facts = self._bundles.get(&candidate).and_then(|stored| {
+            resolve_authority(stored, candidate, now)
+                .ok()
+                .map(|(_, authority)| (authority.account_state, authority.restriction))
+        });
+        ResolvedJoinAuthority {
+            owner: self.authority.account_id,
+            candidate,
+            owner_restriction: self.authority.restriction,
+            candidate_facts,
+            _guard_lifetime: std::marker::PhantomData,
+        }
+    }
 }
 
 impl fmt::Debug for PresenterDeviceProbe<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PresenterDeviceProbe(..)")
+    }
+}
+
+/// Scoped authority for the space-creation domain plan. Fields are private;
+/// only the canonical resolver constructs it while the bundle lock is held.
+pub(crate) struct ResolvedSpaceCreationAuthority<'a> {
+    registry: &'a AccountDeviceRegistry,
+    closure: &'a AccountClosure,
+    email: &'a AccountEmailChange,
+}
+
+impl ResolvedSpaceCreationAuthority<'_> {
+    pub(crate) fn for_plan<'a>(
+        &'a self,
+        cloud: &'a duovault_domain::cloud_connection::AccountCloudConnection,
+    ) -> duovault_domain::space_creation::SpaceCreationAuthority<'a> {
+        duovault_domain::space_creation::SpaceCreationAuthority {
+            device_registry: self.registry,
+            account_closure: self.closure,
+            email_change: self.email,
+            cloud_connection: cloud,
+        }
     }
 }
 
@@ -1709,11 +1954,14 @@ impl DeviceRegistryBundleStore {
         bundles.insert(
             bundle.head.account_id,
             StoredDeviceRegistry {
-                bundle,
-                operation_refs,
-                // Seed không rõ provenance genesis: probe
-                // exact-retry fail-closed không ack.
-                genesis_operation_id: None,
+                authority: tests::seed_authority(&bundle),
+                rows: StoredRegistryRows {
+                    bundle,
+                    operation_refs,
+                    // Seed không rõ provenance genesis: probe
+                    // exact-retry fail-closed không ack.
+                    genesis_operation_id: None,
+                },
             },
         );
         Ok(())
@@ -1787,12 +2035,14 @@ impl DeviceRegistryBundleStore {
                 // ledger: hai phía bind cùng operation từ
                 // cùng một plan.
                 genesis_operation_id: parts.fingerprint.operation_id(),
-                bundle: Some(next),
+                bundle: next,
+                authority: AccountAuthority::new(
+                    parts.email_change,
+                    parts.account_closure,
+                    parts.account_lock,
+                ),
             },
             AccountCreationRemainderParts {
-                email_change: parts.email_change,
-                account_closure: parts.account_closure,
-                account_lock: parts.account_lock,
                 vault_backup: parts.vault_backup,
                 audit_log: parts.audit_log,
                 quota_ledger: parts.quota_ledger,
@@ -1961,14 +2211,10 @@ impl DeviceRegistryBundleStore {
         let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?;
-        let head = &stored.bundle.head;
-        let expected = ExpectedDeviceBinding {
-            account_id,
-            generation: u64::try_from(head.generation)
-                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
-            primary_device_id: head.primary_device_id,
-        };
-        let aggregate = derive_registry(&stored.bundle, &expected, now)?;
+        let (aggregate, authority) = resolve_authority(stored, account_id, now)?;
+        if authority.account_state != AccountState::Active {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
         let trust = aggregate.trust_state(Some(device_id));
         let accepted = if primary_only {
             trust == DeviceTrustState::TrustedPrimary
@@ -1981,7 +2227,79 @@ impl DeviceRegistryBundleStore {
         if !accepted {
             return Err(DeviceRegistryBundleError::ScopeDeviceMismatch);
         }
-        Ok(PresenterDeviceProbe { _bundles: bundles })
+        Ok(PresenterDeviceProbe {
+            _bundles: bundles,
+            authority,
+            generation: aggregate.generation(),
+        })
+    }
+
+    /// Test seam only: app does not yet own the sealed email-change mint.
+    /// Domain tests exercise actual initiate/cancel. G1 facade must cover the
+    /// real Pending -> cancel -> complete_join transaction before routes.
+    #[cfg(test)]
+    pub(crate) fn set_pending_email_test_seam(
+        &self,
+        account_id: AccountId,
+        pending: Option<duovault_domain::sensitive_action::RestrictionInitiator>,
+    ) {
+        let mut bundles = self.lock().unwrap();
+        bundles
+            .get_mut(&account_id)
+            .unwrap()
+            .authority
+            .pending_email_test_seam = pending;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mutate_account_lock_for_test(
+        &self,
+        account_id: AccountId,
+        mutate: impl FnOnce(&mut AccountAccountLock, &AccountEmailChange),
+    ) {
+        let mut bundles = self.lock().unwrap();
+        let authority = &mut bundles.get_mut(&account_id).unwrap().authority;
+        mutate(&mut authority.account_lock, &authority.email_change);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inspect_account_lock_for_test(
+        &self,
+        account_id: AccountId,
+        inspect: impl FnOnce(&AccountAccountLock),
+    ) {
+        let bundles = self.lock().unwrap();
+        inspect(&bundles.get(&account_id).unwrap().authority.account_lock);
+    }
+
+    /// Resolve account creation authority under the same bundle lock. Never
+    /// call back into bundles/sessions inside the closure; dev store acquires
+    /// its own inner and session locks in the established forward order.
+    pub(crate) fn with_space_creation_authority<T>(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        expected_generation: u64,
+        now: UnixSeconds,
+        use_authority: impl FnOnce(ResolvedSpaceCreationAuthority<'_>) -> T,
+    ) -> Result<T, DeviceRegistryBundleError> {
+        let bundles = self.lock()?;
+        let stored = bundles
+            .get(&account_id)
+            .ok_or(DeviceRegistryBundleError::NotFound)?;
+        let (registry, authority) = resolve_authority(stored, account_id, now)?;
+        if registry.generation() != expected_generation
+            || registry.trust_state(Some(device_id)) != DeviceTrustState::TrustedPrimary
+            || authority.account_state != AccountState::Active
+            || authority.restriction != AccountRestriction::None
+        {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        Ok(use_authority(ResolvedSpaceCreationAuthority {
+            registry: &registry,
+            closure: &stored.authority.account_closure,
+            email: &stored.authority.email_change,
+        }))
     }
 
     /// Seed genesis một phía cho fixture test trong crate: qua
@@ -1998,14 +2316,13 @@ impl DeviceRegistryBundleStore {
         otp: VerifiedAccountEmailOtpAssertion,
         vault: VerifiedVaultGenesisAssertion,
     ) -> Result<GenesisRegistryOutcome, GenesisRegistryError> {
-        let (mut prepared, parts) = self.prepare_genesis_registry(request, otp, vault)?;
-        let generation = prepared.commit();
+        let (prepared, parts) = self.prepare_genesis_registry(request, otp, vault)?;
+        let committed = prepared.commit();
+        let generation = committed.generation();
+        drop(committed);
         Ok(GenesisRegistryOutcome {
             generation,
             remainder: AccountCreationRemainder {
-                email_change: parts.email_change,
-                account_closure: parts.account_closure,
-                account_lock: parts.account_lock,
                 vault_backup: parts.vault_backup,
                 audit_log: parts.audit_log,
                 quota_ledger: parts.quota_ledger,
@@ -2189,8 +2506,7 @@ impl DeviceRegistryBundleStore {
     /// (endpoint chuyển két fake; aggregate chuyển két không nằm
     /// trong store này). Phiên lệch/hết hạn/đã thu hồi là
     /// `ScopeSessionMismatch`, thiết bị trình diện đã `Revoked`
-    /// trong sổ là `ScopeDeviceMismatch` (entries thô, không
-    /// derivation); `operation` không chạy khi kiểm thất bại.
+    /// trong sổ là `ScopeDeviceMismatch` sau derivation đầy đủ; `operation` không chạy khi kiểm thất bại.
     /// `operation` cấm gọi lại cả hai store lẫn sổ phiên dùng
     /// chung (deadlock `Mutex` không reentrant; guard sổ phiên
     /// giữ suốt closure nên thu hồi phía kho dev không chen
@@ -2198,14 +2514,14 @@ impl DeviceRegistryBundleStore {
     ///
     /// # Errors
     /// `NotFound`, `ScopeSessionMismatch`, `ScopeDeviceMismatch`,
-    /// `Poisoned`.
+    /// `Poisoned`, hoặc bundle invalid/unsupported.
     pub(crate) fn with_live_presenter_session<T>(
         &self,
         account_id: AccountId,
         scope_device_id: DeviceId,
         scope_session_id: AuthSessionId,
         now: UnixSeconds,
-        operation: impl FnOnce() -> T,
+        operation: impl FnOnce(&AccountDeviceRegistry, &DeviceRegistrySnapshot) -> T,
     ) -> Result<T, DeviceRegistryBundleError> {
         let bundles = self.lock()?;
         let stored = bundles
@@ -2222,10 +2538,11 @@ impl DeviceRegistryBundleStore {
             scope_device_id,
             now,
         )?;
-        if device_is_revoked(&stored.bundle.entries, scope_device_id) {
+        let (registry, authority) = resolve_authority(stored, account_id, now)?;
+        if registry.trust_state(Some(scope_device_id)) == DeviceTrustState::Revoked {
             return Err(DeviceRegistryBundleError::ScopeDeviceMismatch);
         }
-        let outcome = operation();
+        let outcome = operation(&registry, &authority);
         drop(sessions);
         drop(bundles);
         Ok(outcome)
@@ -2321,6 +2638,7 @@ impl DeviceRegistryBundleStore {
         let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
+            .rows
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
@@ -2345,13 +2663,22 @@ impl DeviceRegistryBundleStore {
         if bundle.head.generation != expected_generation {
             return Err(DeviceRegistryBundleError::CasConflict);
         }
+        let (mut aggregate, authority) = resolve_authority(
+            bundles
+                .get(&account_id)
+                .ok_or(DeviceRegistryBundleError::NotFound)?,
+            account_id,
+            now,
+        )?;
+        if *snapshot != authority {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        let snapshot = &authority;
         let expected = ExpectedDeviceBinding {
             account_id,
-            generation: u64::try_from(expected_generation)
-                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
-            primary_device_id: snapshot.primary_device_id,
+            generation: aggregate.generation(),
+            primary_device_id: aggregate.primary_device_id(),
         };
-        let mut aggregate = derive_registry(&bundle, &expected, now)?;
         check_scope_device(
             &aggregate,
             scope_device_id,
@@ -2421,14 +2748,14 @@ impl DeviceRegistryBundleStore {
             ..expected
         };
         derive_registry(&next, &next_expected, now)?;
-        bundles.insert(
-            account_id,
-            StoredDeviceRegistry {
-                bundle: next,
-                operation_refs,
-                genesis_operation_id,
-            },
-        );
+        bundles
+            .get_mut(&account_id)
+            .expect("validated slot present")
+            .rows = StoredRegistryRows {
+            bundle: next,
+            operation_refs,
+            genesis_operation_id,
+        };
         Ok(outcome)
     }
 
@@ -2467,6 +2794,7 @@ impl DeviceRegistryBundleStore {
         let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
+            .rows
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
@@ -2491,13 +2819,17 @@ impl DeviceRegistryBundleStore {
         if bundle.head.generation != expected_generation {
             return Err(DeviceRegistryBundleError::CasConflict);
         }
-        let expected = ExpectedDeviceBinding {
+        let (mut aggregate, authority) = resolve_authority(
+            bundles
+                .get(&account_id)
+                .ok_or(DeviceRegistryBundleError::NotFound)?,
             account_id,
-            generation: u64::try_from(expected_generation)
-                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
-            primary_device_id: snapshot.primary_device_id,
-        };
-        let mut aggregate = derive_registry(&bundle, &expected, now)?;
+            now,
+        )?;
+        if *snapshot != authority {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        let snapshot = &authority;
         check_scope_device(
             &aggregate,
             scope_device_id,
@@ -2534,14 +2866,14 @@ impl DeviceRegistryBundleStore {
         {
             sessions.revoke_for_device(account_id, candidate_device_id);
         }
-        bundles.insert(
-            account_id,
-            StoredDeviceRegistry {
-                bundle: next,
-                operation_refs,
-                genesis_operation_id,
-            },
-        );
+        bundles
+            .get_mut(&account_id)
+            .expect("validated slot present")
+            .rows = StoredRegistryRows {
+            bundle: next,
+            operation_refs,
+            genesis_operation_id,
+        };
         Ok(outcome)
     }
 
@@ -2578,6 +2910,7 @@ impl DeviceRegistryBundleStore {
         let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
+            .rows
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
@@ -2625,13 +2958,17 @@ impl DeviceRegistryBundleStore {
         if bundle.head.generation != expected_generation {
             return Err(DeviceRegistryBundleError::CasConflict);
         }
-        let expected = ExpectedDeviceBinding {
+        let (mut aggregate, authority) = resolve_authority(
+            bundles
+                .get(&account_id)
+                .ok_or(DeviceRegistryBundleError::NotFound)?,
             account_id,
-            generation: u64::try_from(expected_generation)
-                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
-            primary_device_id: snapshot.primary_device_id,
-        };
-        let mut aggregate = derive_registry(&bundle, &expected, now)?;
+            now,
+        )?;
+        if *snapshot != authority {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        let snapshot = &authority;
         match &evidence {
             EnrollmentEvidence::PrimaryDeviceApproval { assertion, grant } => {
                 // Trục identity: grant lệch tài khoản chối trước
@@ -2749,14 +3086,14 @@ impl DeviceRegistryBundleStore {
                 },
             )?;
         }
-        bundles.insert(
-            account_id,
-            StoredDeviceRegistry {
-                bundle: next,
-                operation_refs,
-                genesis_operation_id,
-            },
-        );
+        bundles
+            .get_mut(&account_id)
+            .expect("validated slot present")
+            .rows = StoredRegistryRows {
+            bundle: next,
+            operation_refs,
+            genesis_operation_id,
+        };
         Ok(outcome)
     }
 
@@ -2803,6 +3140,7 @@ impl DeviceRegistryBundleStore {
         let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
+            .rows
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
@@ -2827,13 +3165,17 @@ impl DeviceRegistryBundleStore {
         if bundle.head.generation != expected_generation {
             return Err(DeviceRegistryBundleError::CasConflict);
         }
-        let expected = ExpectedDeviceBinding {
+        let (mut aggregate, authority) = resolve_authority(
+            bundles
+                .get(&account_id)
+                .ok_or(DeviceRegistryBundleError::NotFound)?,
             account_id,
-            generation: u64::try_from(expected_generation)
-                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
-            primary_device_id: snapshot.primary_device_id,
-        };
-        let mut aggregate = derive_registry(&bundle, &expected, now)?;
+            now,
+        )?;
+        if *snapshot != authority {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        let snapshot = &authority;
         if grant.account_id() != account_id
             || grant.device_id() != Some(scope_device_id)
             || scope_device_id == target_device_id
@@ -2922,14 +3264,14 @@ impl DeviceRegistryBundleStore {
         // phiên của actor/thiết bị khác không đổi, mọi lỗi trước
         // đây giữ phiên đích nguyên vẹn.
         sessions.revoke_for_device(account_id, target_device_id);
-        bundles.insert(
-            account_id,
-            StoredDeviceRegistry {
-                bundle: next,
-                operation_refs,
-                genesis_operation_id,
-            },
-        );
+        bundles
+            .get_mut(&account_id)
+            .expect("validated slot present")
+            .rows = StoredRegistryRows {
+            bundle: next,
+            operation_refs,
+            genesis_operation_id,
+        };
         Ok(outcome)
     }
 
@@ -2966,7 +3308,7 @@ impl DeviceRegistryBundleStore {
         policy: DeviceRegistryPolicy,
         now: UnixSeconds,
     ) -> Result<DeviceRegistryOutcome, DeviceRegistryBundleError> {
-        let mut prepared = self.prepare_promote_primary(
+        let prepared = self.prepare_promote_primary(
             account_id,
             scope_device_id,
             scope_session_id,
@@ -3015,6 +3357,7 @@ impl DeviceRegistryBundleStore {
         let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
+            .rows
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
@@ -3050,13 +3393,17 @@ impl DeviceRegistryBundleStore {
         if bundle.head.generation != expected_generation {
             return Err(DeviceRegistryBundleError::CasConflict);
         }
-        let expected = ExpectedDeviceBinding {
+        let (mut aggregate, authority) = resolve_authority(
+            bundles
+                .get(&account_id)
+                .ok_or(DeviceRegistryBundleError::NotFound)?,
             account_id,
-            generation: u64::try_from(expected_generation)
-                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
-            primary_device_id: snapshot.primary_device_id,
-        };
-        let mut aggregate = derive_registry(&bundle, &expected, now)?;
+            now,
+        )?;
+        if *snapshot != authority {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        let snapshot = &authority;
         match &evidence {
             PromotionEvidence::BackupRestore { assertion, receipt } => {
                 if assertion.destination_device_id() != destination_device_id
@@ -3098,7 +3445,7 @@ impl DeviceRegistryBundleStore {
                 account_id,
                 next: None,
                 _aggregate: aggregate,
-                outcome: Some(outcome),
+                outcome,
             });
         }
         if !matches!(outcome, DeviceRegistryOutcome::Promoted { .. }) {
@@ -3121,13 +3468,13 @@ impl DeviceRegistryBundleStore {
             bundles,
             _sessions: sessions,
             account_id,
-            next: Some(StoredDeviceRegistry {
+            next: Some(StoredRegistryRows {
                 bundle: next,
                 operation_refs,
                 genesis_operation_id,
             }),
             _aggregate: aggregate,
-            outcome: Some(outcome),
+            outcome,
         })
     }
     /// Pha chuẩn bị composite effectuate → promote → complete
@@ -3191,6 +3538,7 @@ impl DeviceRegistryBundleStore {
         let stored = bundles
             .get(&account_id)
             .ok_or(DeviceRegistryBundleError::NotFound)?
+            .rows
             .clone();
         let bundle = stored.bundle;
         let operation_refs = stored.operation_refs;
@@ -3220,13 +3568,25 @@ impl DeviceRegistryBundleStore {
         if bundle.head.generation != expected_generation {
             return Err(DeviceRegistryBundleError::CasConflict);
         }
-        let expected = ExpectedDeviceBinding {
+        let (mut aggregate, authority) = resolve_authority(
+            bundles
+                .get(&account_id)
+                .ok_or(DeviceRegistryBundleError::NotFound)?,
             account_id,
-            generation: u64::try_from(expected_generation)
-                .map_err(|_| DeviceRegistryBundleError::InvalidBundle)?,
-            primary_device_id: registry_snapshot.primary_device_id,
-        };
-        let mut aggregate = derive_registry(&bundle, &expected, now)?;
+            now,
+        )?;
+        if *registry_snapshot != authority {
+            return Err(DeviceRegistryBundleError::SnapshotMismatch);
+        }
+        let registry_snapshot = &authority;
+        let resolved_transfer_snapshot = resolve_transfer_snapshot(
+            &aggregate,
+            registry_snapshot,
+            staged_transfer.source_device_id(),
+            staged_transfer.destination_device_id(),
+            transfer_snapshot,
+        )?;
+        let transfer_snapshot = &resolved_transfer_snapshot;
         check_scope_device(&aggregate, scope_device_id, &[scope_device_id], true)?;
         check_operation_reuse(
             &operation_refs,
@@ -3263,13 +3623,13 @@ impl DeviceRegistryBundleStore {
             bundles,
             _sessions: sessions,
             account_id,
-            next: Some(StoredDeviceRegistry {
+            next: StoredRegistryRows {
                 bundle: next,
                 operation_refs,
                 genesis_operation_id,
-            }),
-            transfer: Some(staged_transfer),
-            outcome: Some(outcome),
+            },
+            transfer: staged_transfer,
+            outcome,
         })
     }
 }
@@ -4359,6 +4719,23 @@ mod tests {
             at(1_000_000_000),
         );
         session_id
+    }
+
+    pub(super) fn seed_authority(bundle: &DeviceRegistryBundle) -> AccountAuthority {
+        let f = Fx {
+            account: bundle.head.account_id,
+            primary: bundle.head.primary_device_id,
+            ..fx()
+        };
+        let (request, otp, vault) = genesis_args(&f, f.primary, 0);
+        let parts = plan_account_creation(request, otp, vault)
+            .unwrap()
+            .into_parts();
+        AccountAuthority::new(
+            parts.email_change,
+            parts.account_closure,
+            parts.account_lock,
+        )
     }
 
     fn genesis_ok(store: &DeviceRegistryBundleStore, f: &Fx) -> GenesisRegistryOutcome {
@@ -6682,11 +7059,181 @@ mod tests {
         );
     }
 
+    /// Seed fake historical authority through real domain operations. Earlier
+    /// genesis (distinct email) plus a completed lock/unlock episode leaves
+    /// no active restriction but retains non-default epoch/history. No
+    /// production seam and no cloning of AccountAuthority.
+    fn m5_seed_historical_authority(
+        store: &DeviceRegistryBundleStore,
+        f: &Fx,
+    ) -> (
+        EmailIdentityId,
+        duovault_domain::account_lock::AccountAccountLockRecord,
+    ) {
+        use duovault_domain::account_lock::{
+            AccountLockAuthority, AccountLockPasskeyState, AccountLockReason, AccountLockSnapshot,
+            AccountUnlockAuthority,
+        };
+        use duovault_domain::ids::{AccountLockId, AccountLockOperationId};
+        let historical = Fx {
+            email: EmailIdentityId::new(),
+            operation: AccountCreationOperationId::new(),
+            ..*f
+        };
+        let (request, otp, vault) = genesis_args(&historical, f.primary, -100_000);
+        let parts = plan_account_creation(request, otp, vault)
+            .unwrap()
+            .into_parts();
+        let mut authority = AccountAuthority::new(
+            parts.email_change,
+            parts.account_closure,
+            parts.account_lock,
+        );
+        let lock_id = AccountLockId::new();
+        let operation = AccountLockOperationId::new();
+        let unlock_operation = AccountLockOperationId::new();
+        let mut snapshot = AccountLockSnapshot {
+            account_id: f.account,
+            account_state: AccountState::Active,
+            device_id: Some(f.primary),
+            device_trust: DeviceTrustState::TrustedPrimary,
+            restriction: AccountRestriction::None,
+            current_email_identity: historical.email,
+            current_recovery_key_version: 1,
+            defensive_passkey_state: AccountLockPasskeyState::Active,
+        };
+        let mint = |operation: AccountLockOperationId, action, restriction, now: i64| {
+            authorize_sensitive_action(
+                SensitiveActionContext {
+                    account_id: f.account,
+                    account_state: AccountState::Active,
+                    device_id: Some(f.primary),
+                    device_trust: DeviceTrustState::TrustedPrimary,
+                    session_authentication: SessionAuthentication::TrustedDevice,
+                    restriction,
+                },
+                action,
+                Some(
+                    VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                        f.account,
+                        Some(f.primary),
+                        SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                        action,
+                        ReauthenticationMethod::VaultPassword,
+                        at(now),
+                        at(now + 300),
+                        SensitiveGrantBinding {
+                            param_digest: [1; 32],
+                            fence_digest: [2; 32],
+                            audience_digest: [3; 32],
+                            digest_version: 1,
+                        },
+                        fixture_session_id(f.account, f.primary).session_binding(),
+                    ),
+                ),
+                SensitiveActionPolicy {
+                    max_reauthentication_window_secs: 300,
+                },
+                at(now),
+            )
+            .unwrap()
+        };
+        authority
+            .account_lock
+            .lock_account(
+                operation,
+                lock_id,
+                AccountLockReason::Precautionary,
+                AccountLockAuthority::TrustedDevice(mint(
+                    operation,
+                    SensitiveAction::LockAccount,
+                    AccountRestriction::None,
+                    -99_990,
+                )),
+                &snapshot,
+                at(-99_990),
+            )
+            .unwrap();
+        snapshot.restriction = authority.account_lock.restriction(None);
+        authority
+            .account_lock
+            .initiate_unlock(
+                unlock_operation,
+                lock_id,
+                AccountUnlockAuthority::TrustedPrimary(mint(
+                    unlock_operation,
+                    SensitiveAction::UnlockAccount { lock: lock_id },
+                    snapshot.restriction,
+                    -99_980,
+                )),
+                &snapshot,
+                at(-99_980),
+            )
+            .unwrap();
+        authority
+            .account_lock
+            .effectuate_unlock(AccountLockOperationId::new(), lock_id, at(-99_980 + 86_400))
+            .unwrap();
+        assert_eq!(
+            authority.account_lock.restriction(None),
+            AccountRestriction::None
+        );
+        assert_eq!(authority.account_lock.lock_epoch(), 2);
+        assert_eq!(authority.account_lock.generation(), 4);
+        let lock_record = authority.account_lock.to_record();
+        store.lock().unwrap().get_mut(&f.account).unwrap().authority = authority;
+        (historical.email, lock_record)
+    }
+
+    fn m5_assert_historical_authority(
+        store: &DeviceRegistryBundleStore,
+        f: &Fx,
+        expected: &(
+            EmailIdentityId,
+            duovault_domain::account_lock::AccountAccountLockRecord,
+        ),
+    ) {
+        let bundles = store.lock().unwrap();
+        let a = &bundles.get(&f.account).unwrap().authority;
+        let e = &a.email_change;
+        assert_eq!(e.account_id(), f.account);
+        assert_eq!(e.current_email_identity(), expected.0);
+        assert_eq!(e.generation(), 1);
+        assert_eq!(e.created_at(), at(-100_000));
+        assert_eq!(e.last_event_at(), at(-100_000));
+        assert_eq!(e.restriction(), AccountRestriction::None);
+        assert!(e.pending_change().is_none());
+        assert!(e.last_operation().is_none());
+        assert!(e.initiation_history().is_empty());
+        assert!(e.last_cancelled_at().is_none());
+        let c = &a.account_closure;
+        assert_eq!(c.account_id(), f.account);
+        assert!(c.state() == AccountClosureState::Active);
+        assert_eq!(c.generation(), 1);
+        assert_eq!(c.created_at(), at(-100_000));
+        assert_eq!(c.last_event_at(), at(-100_000));
+        assert!(c.last_operation().is_none());
+        assert!(c.obligations().is_empty());
+        assert!(c.connections().is_empty());
+        assert!(c.retained_connections().is_empty());
+        assert_eq!(a.account_lock.to_record(), expected.1);
+    }
+
     #[test]
     fn prepare_promote_drop_aborts_commit_swaps_already_applied_no_swap() {
+        prepare_promote_with_authority(false);
+    }
+
+    #[test]
+    fn m5_nondefault_authority_survives_promote() {
+        prepare_promote_with_authority(true);
+    }
+
+    fn prepare_promote_with_authority(historical: bool) {
         let f = fx();
         let store = new_store();
         store.seed_bundle(revoked_primary_bundle(&f)).unwrap();
+        let authority = historical.then(|| m5_seed_historical_authority(&store, &f));
         let operation = DeviceOperationId::new();
         let snapshot_id = VaultSnapshotId::new();
         let begin_op = VaultBackupOperationId::new();
@@ -6776,7 +7323,7 @@ mod tests {
 
         // Prepare lại cùng operation + commit: swap đúng một
         // generation, primary mới.
-        let mut prepared = store
+        let prepared = store
             .prepare_promote_primary(
                 f.account,
                 f.secondary,
@@ -6791,8 +7338,10 @@ mod tests {
             )
             .unwrap();
         let outcome = prepared.commit();
+        if let Some(expected) = &authority {
+            m5_assert_historical_authority(&store, &f, expected);
+        }
         assert!(matches!(outcome, DeviceRegistryOutcome::Promoted { .. }));
-        drop(prepared);
         assert_eq!(
             store
                 .generation(
@@ -6829,7 +7378,7 @@ mod tests {
         );
         let mut snap = snapshot(&f);
         snap.primary_device_id = f.secondary;
-        let mut prepared = store
+        let prepared = store
             .prepare_promote_primary(
                 f.account,
                 f.secondary,
@@ -6849,8 +7398,10 @@ mod tests {
             DeviceTrustState::TrustedPrimary
         );
         let outcome = prepared.commit();
+        if let Some(expected) = &authority {
+            m5_assert_historical_authority(&store, &f, expected);
+        }
         assert!(matches!(outcome, DeviceRegistryOutcome::AlreadyApplied));
-        drop(prepared);
         assert_eq!(
             store
                 .generation(
@@ -7446,6 +7997,15 @@ mod tests {
 
     #[test]
     fn direct_promote_composite_presenter_destination_only_session_and_cas_ids_reusable() {
+        direct_promote_composite_with_authority(false);
+    }
+
+    #[test]
+    fn m5_nondefault_authority_survives_composite() {
+        direct_promote_composite_with_authority(true);
+    }
+
+    fn direct_promote_composite_with_authority(historical: bool) {
         // Convert từ test token-binding cũ sang composite-level:
         // token không còn nộp qua bundle được, binding suy từ
         // scope session. Presenter máy nguồn bị chối
@@ -7459,6 +8019,7 @@ mod tests {
         let f = fx();
         let store = new_store();
         genesis_ok(&store, &f);
+        let authority = historical.then(|| m5_seed_historical_authority(&store, &f));
         let pending_id = PendingDeviceEnrollmentId::new();
         store
             .begin_pending_device(
@@ -7555,7 +8116,7 @@ mod tests {
         // Cùng ba id qua được: abort không đốt id. Prepared giữ
         // completed staged transfer + effects ba pha, registry
         // chưa swap tới commit.
-        let mut prepared = prepare_direct_composite(
+        let prepared = prepare_direct_composite(
             &store,
             &f,
             f.secondary,
@@ -7571,8 +8132,12 @@ mod tests {
             prepared.transfer().phase(),
             duovault_domain::vault_transfer::VaultTransferPhase::Completed
         );
-        let (outcome, transfer) = prepared.commit_promoted();
-        drop(prepared);
+        let (outcome, transfer, committed) = prepared.commit_promoted();
+        assert!(store.bundles.try_lock().is_err());
+        drop(committed);
+        if let Some(expected) = &authority {
+            m5_assert_historical_authority(&store, &f, expected);
+        }
         assert_eq!(outcome.effectuate_effects.len(), 1);
         assert_eq!(outcome.promote_effects.len(), 3);
         assert_eq!(outcome.complete_effects.len(), 2);
@@ -7601,6 +8166,31 @@ mod tests {
             .unwrap();
         assert_eq!(aggregate.primary_device_id(), f.secondary);
         assert_eq!(aggregate.last_operation().unwrap().id, promote_op);
+    }
+
+    #[test]
+    fn m5_genesis_commit_is_single_use_and_retains_guard() {
+        let f = fx();
+        let store = new_store();
+        let (request, otp, vault) = genesis_args(&f, f.primary, 0);
+        let (prepared, _) = store.prepare_genesis_registry(request, otp, vault).unwrap();
+        let committed = prepared.commit();
+        assert_eq!(committed.generation(), 1);
+        assert!(store.bundles.try_lock().is_err());
+        drop(committed);
+        assert!(store.bundles.try_lock().is_ok());
+        // Type-level pins: the function pointer must consume the token.
+        let _: fn(PreparedGenesisRegistry<'static>) -> CommittedGenesisRegistry<'static> =
+            PreparedGenesisRegistry::commit;
+        let _: fn(PreparedPromotePrimary<'static>) -> DeviceRegistryOutcome =
+            PreparedPromotePrimary::commit;
+        let _: fn(
+            PreparedEffectuatePromoteComplete<'static>,
+        ) -> (
+            EffectuatePromoteCompleteOutcome,
+            VaultTransfer,
+            CommittedVaultPromotion<'static>,
+        ) = PreparedEffectuatePromoteComplete::commit_promoted;
     }
 
     #[test]
@@ -7657,22 +8247,26 @@ mod tests {
         let store = new_store();
         let outcome = genesis_ok(&store, &f);
         assert_eq!(outcome.generation(), 1);
-        // Remainder: tám aggregate cùng tài khoản/mốc genesis,
+        // Genesis: ba aggregate authority trong bundle, năm remainder,
         // generation 6x1 + audit/operation 2, fingerprint exact.
         let remainder = outcome.remainder();
-        assert_eq!(remainder.email_change().account_id(), f.account);
-        assert_eq!(remainder.email_change().generation(), 1);
-        assert_eq!(remainder.email_change().created_at(), at(0));
-        assert_eq!(remainder.account_closure().account_id(), f.account);
-        assert_eq!(remainder.account_closure().generation(), 1);
-        assert_eq!(remainder.account_closure().created_at(), at(0));
-        assert_eq!(remainder.account_lock().account_id(), f.account);
-        assert_eq!(
-            remainder.account_lock().state(),
-            duovault_domain::account_lock::AccountLockState::Unlocked
-        );
-        assert_eq!(remainder.account_lock().lock_epoch(), 0);
-        assert_eq!(remainder.account_lock().generation(), 1);
+        {
+            let bundles = store.lock().unwrap();
+            let authority = &bundles.get(&f.account).unwrap().authority;
+            assert_eq!(authority.email_change.account_id(), f.account);
+            assert_eq!(authority.email_change.generation(), 1);
+            assert_eq!(authority.email_change.created_at(), at(0));
+            assert_eq!(authority.account_closure.account_id(), f.account);
+            assert_eq!(authority.account_closure.generation(), 1);
+            assert_eq!(authority.account_closure.created_at(), at(0));
+            assert_eq!(authority.account_lock.account_id(), f.account);
+            assert_eq!(
+                authority.account_lock.state(),
+                duovault_domain::account_lock::AccountLockState::Unlocked
+            );
+            assert_eq!(authority.account_lock.lock_epoch(), 0);
+            assert_eq!(authority.account_lock.generation(), 1);
+        }
         assert_eq!(remainder.vault_backup().account_id(), f.account);
         assert_eq!(remainder.vault_backup().generation(), 1);
         assert_eq!(remainder.vault_backup().created_at(), at(0));
@@ -9788,6 +10382,199 @@ mod tests {
     }
 
     #[test]
+    fn join4_closed_candidate_real_aggregate_denied_without_new_seam() {
+        use duovault_domain::account_closure::{
+            AccountClosurePolicy, AccountClosureSnapshot, ActiveVaultTransferState,
+            BackupDisposition, ClosureConfirmationEvidence, PlanItem,
+        };
+        use duovault_domain::ids::{AccountClosureId, AccountClosureOperationId};
+        crate::session_ledger_cross_tests::join_review::assert_join4_closed_candidate_denied(
+            |store, candidate| {
+                let operation = AccountClosureOperationId::new();
+                let action = SensitiveAction::DeleteAccount;
+                let grant = authorize_sensitive_action(
+                    SensitiveActionContext {
+                        account_id: candidate.account_id(),
+                        account_state: AccountState::Active,
+                        device_id: Some(candidate.device_id()),
+                        device_trust: DeviceTrustState::TrustedPrimary,
+                        session_authentication: SessionAuthentication::TrustedDevice,
+                        restriction: AccountRestriction::None,
+                    },
+                    action,
+                    Some(
+                        VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                            candidate.account_id(),
+                            Some(candidate.device_id()),
+                            SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                            action,
+                            ReauthenticationMethod::VaultPassword,
+                            at(250),
+                            at(550),
+                            SensitiveGrantBinding {
+                                param_digest: [1; 32],
+                                fence_digest: [2; 32],
+                                audience_digest: [3; 32],
+                                digest_version: 1,
+                            },
+                            candidate.session_id().session_binding(),
+                        ),
+                    ),
+                    SensitiveActionPolicy {
+                        max_reauthentication_window_secs: 300,
+                    },
+                    at(250),
+                )
+                .unwrap();
+                // This is inside the store's existing private test module:
+                // mutate the real aggregate via its domain API, no new seam.
+                let mut bundles = store.lock().unwrap();
+                let authority = &mut bundles.get_mut(&candidate.account_id()).unwrap().authority;
+                let snapshot = AccountClosureSnapshot::new(
+                    candidate.account_id(),
+                    AccountState::Active,
+                    AccountRestriction::None,
+                    authority.email_change.current_email_identity(),
+                    ActiveVaultTransferState::None,
+                    Some(candidate.device_id()),
+                    DeviceTrustState::TrustedPrimary,
+                );
+                let outcome = authority
+                    .account_closure
+                    .confirm_closure(
+                        &snapshot,
+                        operation,
+                        AccountClosureId::new(),
+                        vec![PlanItem::Backup {
+                            disposition: BackupDisposition::NoBackup,
+                        }],
+                        vec![],
+                        ClosureConfirmationEvidence::FreshGrant(grant),
+                        AccountClosurePolicy {
+                            max_grant_window_secs: 300,
+                            max_evidence_window_secs: 900,
+                            max_plan_items: 10,
+                        },
+                        at(250),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    authority.account_closure.account_state(),
+                    AccountState::Inactive
+                );
+                // No closure facade/effect dispatch yet. Even retaining the
+                // fake live session, canonical closed state must deny join.
+                drop(outcome);
+            },
+        );
+    }
+
+    #[test]
+    fn m3_snapshot_before_account_locked_cannot_begin_pending_device() {
+        use duovault_domain::account_lock::{
+            AccountLockAuthority, AccountLockPasskeyState, AccountLockReason, AccountLockSnapshot,
+        };
+        use duovault_domain::ids::{AccountLockId, AccountLockOperationId};
+        let f = fx();
+        let store = new_store();
+        let _genesis = genesis_ok(&store, &f);
+        let stale = snapshot(&f);
+        let operation = AccountLockOperationId::new();
+        let action = SensitiveAction::LockAccount;
+        let grant = authorize_sensitive_action(
+            SensitiveActionContext {
+                account_id: f.account,
+                account_state: AccountState::Active,
+                device_id: Some(f.primary),
+                device_trust: DeviceTrustState::TrustedPrimary,
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction: AccountRestriction::None,
+            },
+            action,
+            Some(
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    f.account,
+                    Some(f.primary),
+                    SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                    action,
+                    ReauthenticationMethod::VaultPassword,
+                    at(10),
+                    at(100),
+                    SensitiveGrantBinding {
+                        param_digest: [1; 32],
+                        fence_digest: [2; 32],
+                        audience_digest: [3; 32],
+                        digest_version: 1,
+                    },
+                    fixture_session_id(f.account, f.primary).session_binding(),
+                ),
+            ),
+            SensitiveActionPolicy {
+                max_reauthentication_window_secs: 300,
+            },
+            at(10),
+        )
+        .unwrap();
+        {
+            let mut bundles = store.lock().unwrap();
+            let authority = &mut bundles.get_mut(&f.account).unwrap().authority;
+            authority
+                .account_lock
+                .lock_account(
+                    operation,
+                    AccountLockId::new(),
+                    AccountLockReason::Precautionary,
+                    AccountLockAuthority::TrustedDevice(grant),
+                    &AccountLockSnapshot {
+                        account_id: f.account,
+                        account_state: AccountState::Active,
+                        device_id: Some(f.primary),
+                        device_trust: DeviceTrustState::TrustedPrimary,
+                        restriction: AccountRestriction::None,
+                        current_email_identity: f.email,
+                        current_recovery_key_version: 1,
+                        defensive_passkey_state: AccountLockPasskeyState::Active,
+                    },
+                    at(10),
+                )
+                .unwrap();
+            assert!(matches!(
+                authority.account_lock.restriction(None),
+                AccountRestriction::Locked { .. }
+            ));
+        }
+        let result = store.begin_pending_device(
+            f.account,
+            f.secondary,
+            test_session(&store, f.account, f.secondary),
+            1,
+            &stale,
+            assertion(&f, PendingDeviceEnrollmentId::new(), f.secondary, 100),
+            policy(),
+            at(100),
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn m1_live_presenter_corrupt_bundle_denies_before_operation() {
+        let f = fx();
+        let store = new_store();
+        let mut bundle = legacy_two_bundle(&f);
+        bundle.entries.push(entry(&f, f.primary, 0));
+        bundle.entries = sorted_entries(bundle.entries);
+        store.seed_bundle(bundle).unwrap();
+        let session = test_session(&store, f.account, f.primary);
+        let mut ran = false;
+        let result =
+            store.with_live_presenter_session(f.account, f.primary, session, at(100), |_, _| {
+                ran = true;
+            });
+        assert!(result.is_err());
+        assert!(!ran);
+    }
+
+    #[test]
     fn probe_owner_primary_device_corrupt_and_grandfather_fail_closed() {
         // Entry trùng: raw head trỏ primary + entry Active
         // trông đúng, derivation vẫn chối (cấm đọc head thô).
@@ -9816,6 +10603,7 @@ mod tests {
             .unwrap()
             .get_mut(&f.account)
             .unwrap()
+            .rows
             .bundle
             .head
             .account_id = AccountId::new();
@@ -10002,6 +10790,7 @@ mod tests {
             .unwrap()
             .get_mut(&f.account)
             .unwrap()
+            .rows
             .bundle
             .head
             .account_id = AccountId::new();
@@ -10138,7 +10927,7 @@ mod tests {
         // Promote secondary gen 6 qua composite bundle
         // presenter máy đích: primary genesis rời ghế.
         let promote_operation = DeviceOperationId::new();
-        let mut prepared = prepare_direct_composite(
+        let prepared = prepare_direct_composite(
             &store,
             &f,
             f.secondary,
@@ -10150,8 +10939,9 @@ mod tests {
             500,
         )
         .unwrap();
-        let (_outcome, _transfer) = prepared.commit_promoted();
-        drop(prepared);
+        let (_outcome, _transfer, committed) = prepared.commit_promoted();
+        assert!(store.bundles.try_lock().is_err());
+        drop(committed);
         assert!(probe(&store));
         // Revoke chính thiết bị ceremony gen 7 bởi primary mới.
         let mut snap = snapshot(&f);

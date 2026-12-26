@@ -1,6 +1,6 @@
 # Design note: PostgreSQL migration runner (discovery, plan, verify)
 
-> Cập nhật kiểm chứng: [fixture chạy PostgreSQL 17 thật](../verification/pg17-disposable-apply.md). Các giới hạn/chú thích ban đầu bên dưới mô tả thời điểm viết slice; chưa có executor production, không ký gate.
+> Cập nhật kiểm chứng: [fixture chạy PostgreSQL 17 thật](../verification/pg17-disposable-apply.md). Các giới hạn/chú thích ban đầu bên dưới mô tả thời điểm viết slice; executor đã có từ 25/12/2026, xem mục [Executor](#executor); không ký gate.
 
 - **Issue/Epic:** DuetVault backend persistence, chạy migration có kiểm soát
 - **Tác giả:** Dev (phần migration runner)
@@ -474,6 +474,49 @@ traffic, guard 0032 nhằm ngăn quần thể lớn thêm (khẳng định
 chưa chứng minh), và residual còn mở tới khi chứng minh trên
 PostgreSQL 17 thật/quần thể thật + Dot cross-review — không tick
 gate, không nâng AC.
+
+## Executor
+
+`backend/db/migration_executor.py` hiện thực hợp đồng ở trên. Các câu "tương
+lai/chưa code" trong note này là lịch sử. Phần dưới chỉ ghi những gì hợp đồng
+để ngỏ và đã phải chọn.
+
+- **Đường kết nối:** `docker exec` vào container postgres, `psql` qua socket,
+  user `duetvault_migrator`. Login này không có mật khẩu nên không có bí mật
+  nào để giữ, và không có đường mạng. Executor không nhận host, DSN hay mật
+  khẩu; biến `PG*` và mật khẩu Compose không được truyền cho tiến trình con.
+  Người chạy phải có quyền Docker, vốn đã cao hơn quyền migrator.
+- **`psql` thay driver:** `\bind` gửi tham số của câu INSERT/verify, `\gexec`
+  gửi nguyên file thành một simple-query. Không thêm phụ thuộc.
+- **ROLLBACK:** `ON_ERROR_STOP=1`; lỗi SQL làm `psql` thoát mã 3, đóng kết nối,
+  và server bỏ transaction. Không gửi `ROLLBACK;` riêng. Mọi kiểu kết thúc khác
+  là kết cục không biết: kết nối lại đúng một lần, lấy lock, assert, đọc sổ, báo
+  kết quả rồi **dừng** (mã 7). Hợp đồng nói re-plan nhưng không nói có chạy tiếp
+  không; chọn không.
+- **Warning:** file phải sinh đúng một warning `25001` của `BEGIN;` lồng. Thiếu,
+  thừa hay khác đều dừng run. File đã commit lúc đó, nên thông báo nói rõ như
+  vậy. Notice chỉ ghi lại. Trước khi lấy lock, executor kiểm major 17,
+  `client_min_messages = notice` và `lc_messages` tiếng Anh, vì `psql` in mức
+  warning theo ngôn ngữ của server.
+- **Timeout:** đặt trong session, không theo role (0019 khẳng định `setconfig`):
+  `lock_timeout` 10 giây, `idle_in_transaction_session_timeout` 60 giây.
+  `statement_timeout` để nguyên của server; giá trị vẫn chờ quyết định G1/G6.
+- **Thư mục (F5):** resolve thành phần cha, mở bằng `O_NOFOLLOW`, `fchdir` vào
+  descriptor đó; mọi lần liệt kê và đọc sau đều tương đối với nó.
+- **Sau apply:** nhả lock rồi mở kết nối mới chỉ đọc để kiểm lại toàn bộ sổ.
+- **Preflight grandfather:** chạy trong mọi lượt plan/apply khi sổ đã gồm 0032.
+  Đếm khác 0 thì từ chối (mã 6), migration đã commit giữ nguyên. Việc này không
+  thay lượt đếm lúc mở G1.
+- **Thông báo lỗi:** chỉ in thông điệp của `P0001`, nhóm `42` và `00000`; mã
+  khác có thể trích giá trị hàng nên chỉ in SQLSTATE. Không in `DETAIL`.
+
+**Chưa làm được:** hợp đồng đòi đặt migrator `NOLOGIN` và xoay credential giữa
+các đợt. Executor không có quyền admin nên không tự làm; Compose hiện để `LOGIN`
+không mật khẩu. Sao lưu trước apply cũng là việc của người vận hành.
+
+Kiểm chứng: `test_migration_executor.py` (session giả, từng đường từ chối) và
+`tools/db/executor_checks.py` trên PostgreSQL 17 thật, chạy trong
+`tools/db/test_pg17.py`. Không phải bằng chứng G1, không tick gate.
 
 ## CLI plan/verify và applied-state JSON
 

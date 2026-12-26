@@ -1,0 +1,38 @@
+{
+  "sourceLanguage": "vi",
+  "strings": {
+    "release.locked.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vault locked"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Két đang khóa"
+          }
+        }
+      }
+    },
+    "release.locked.body": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vault unlocking is not available in this build."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tính năng mở két chưa khả dụng trong bản này."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

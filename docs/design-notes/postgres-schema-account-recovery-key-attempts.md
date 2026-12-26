@@ -6,7 +6,7 @@
 - **Tác giả:** Dev (phần schema recovery key attempts)
 - **Người duyệt:** Tech Lead (đã chốt slice 0021
   `recovery_key_attempts`, không BLOCK; quyết CTO:
-  0019 bất biến, slice sau 0019 tự mang ACL/grant bảng mình +
+  0019 không sửa để thêm bảng/grant (ngoại lệ 25/12/2026 tại backend/db/README.md), slice sau 0019 tự mang ACL/grant bảng mình +
   bump inventory state theo mẫu append-after-grants); Reviewer /
   Security Bug Hunter / Tester duyệt tiếp trong vòng vai
 - **Trạng thái:** Nháp
@@ -71,7 +71,7 @@ chạm bảng này — domain chỉ nhận kết cục đóng đúng/sai từ
 tầng gọi).
 
 Slice này là slice **append-after-grants thứ hai** theo mẫu
-0020 chốt: 0019 bất biến, không sửa để thêm bảng mới; slice
+0020 chốt: 0019 không sửa để thêm bảng/grant (ngoại lệ 25/12/2026 tại backend/db/README.md), không sửa để thêm bảng mới; slice
 tự mang (1) preflight fail-closed khẳng định session/role
 exact, đúng 21 hàng state gồm hàng của chính nó (inventory
 bump 20→21 ở 0021), tiền điều kiện `accounts` + `guard_fail`

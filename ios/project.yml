@@ -39,6 +39,12 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: com.duovault.app
         TARGETED_DEVICE_FAMILY: "1"
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG"
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""
+          EXCLUDED_SOURCE_FILE_NAMES: "DemoData.swift DemoStateChips.swift ShellView.swift ShellViewModel.swift LockGateView.swift VaultView.swift SpacesView.swift SpaceDetailView.swift SpaceMemberLabel.swift SettingsView.swift QuotaView.swift PrivacyCoverView.swift Localizable.xcstrings"
   DuoVaultTests:
     type: bundle.unit-test
     platform: iOS
