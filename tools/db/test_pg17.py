@@ -13,6 +13,7 @@ import uuid
 
 DB = Path(__file__).resolve().parents[2] / "backend" / "db"
 sys.path.insert(0, str(DB))
+import executor_checks  # noqa: E402
 import migration_runner as runner  # noqa: E402
 
 DATABASE = "duetvault_fixture"
@@ -4940,6 +4941,11 @@ def main():
         check_preflight_plants(cid, 32, PLANTS_0032)
         run(cid, [LAST_MIGRATION])
         run(cid, ())
+        executor_checks.check_seeded(cid, DATABASE)
+    # The product executor, from an empty cluster of its own.
+    with fixture() as cid:
+        executor_checks.check(cid, DATABASE, psql(cid, "postgres"))
+    print("executor checks: all passed", flush=True)
 
 
 if __name__ == "__main__":

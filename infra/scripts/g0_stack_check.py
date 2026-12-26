@@ -8,7 +8,8 @@ Thứ tự: up từ volume trống, smoke, /v1/ready phải là 503 khi chưa c�
 thứ vẫn đúng. Cuối cùng xóa project duetvault-dev do chính lượt này tạo.
 
 Từ chối chạy nếu project đã có container hoặc volume: không xóa dữ liệu của
-người khác. Chỉ dữ liệu giả. Đây không phải executor migration production.
+người khác. Chỉ dữ liệu giả. Migration được xem và áp bằng đúng lệnh vận hành
+db-migrate.sh; sổ migration được đọc lại bằng đường riêng của fixture PG17.
 """
 
 import argparse
@@ -24,6 +25,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 DEV = str(ROOT / "infra" / "scripts" / "dev.sh")
+MIGRATE = str(ROOT / "infra" / "scripts" / "db-migrate.sh")
 PROJECT = "duetvault-dev"
 READY = "http://127.0.0.1:18080/v1/ready"
 SERVICES = {"postgres", "app", "token-broker", "proxy", "relay", "caddy", "mailpit"}
@@ -31,7 +33,7 @@ SERVICES = {"postgres", "app", "token-broker", "proxy", "relay", "caddy", "mailp
 sys.path.insert(0, str(ROOT / "tools" / "db"))
 import test_pg17 as pg17  # noqa: E402
 
-# Cùng đường áp migration với fixture PG17, nhưng trên CSDL của Compose.
+# Đọc sổ migration bằng Session/plan của fixture PG17, trên CSDL của Compose.
 pg17.DATABASE = "duovault"
 
 results = []
@@ -53,6 +55,15 @@ def out(*args):
 
 def dev(*args):
     subprocess.run(["bash", DEV, *args], check=True, cwd=ROOT)
+
+
+def migrate(command, applied, pending):
+    # Không giữ stderr: lý do từ chối phải hiện ra log.
+    text = subprocess.run(["bash", MIGRATE, PROJECT, command], check=True, cwd=ROOT,
+                          stdout=subprocess.PIPE, text=True).stdout.strip()
+    print(text, flush=True)
+    expected = f"migration-executor: applied={applied} pending={pending}"
+    require(text.splitlines()[-1] == expected, f"db-migrate {command}: cần '{expected}'")
 
 
 def project_objects(kind):
@@ -118,11 +129,12 @@ def check():
     wait_ready(503)
     passed("GET /v1/ready = 503 khi chưa có schema")
     postgres = rows["postgres"]["Id"]
-    # final=False: bỏ phần kiểm catalog/plant của fixture, vốn cần hàng seed.
-    # Ở đây /v1/ready đối chiếu dấu vân tay catalog.
-    pg17.run(postgres, range(1, pg17.LAST_MIGRATION + 1), final=False)
+    last = pg17.LAST_MIGRATION
+    migrate("plan", 0, last)
+    migrate("apply", last, 0)
+    migrate("apply", last, 0)
     require_nothing_pending(postgres)
-    passed(f"áp {pg17.LAST_MIGRATION} migration, chạy lại 0 pending")
+    passed(f"db-migrate.sh: plan báo {last} đang chờ, áp {last} migration, chạy lại 0 pending")
     wait_ready(200)
     passed("GET /v1/ready = 200 sau migration, app dùng login duetvault_app")
 

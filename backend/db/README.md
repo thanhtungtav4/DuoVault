@@ -142,7 +142,9 @@ trên PG17 tạm; pin ACL kiểu được sửa theo thực tế: kiểu hàng v
 kiểu mảng của bảng luôn giữ quyền mặc định, PUBLIC có `USAGE`.
 Gap chỉ đóng trên một DB cụ thể khi 0028 chạy qua ở chính DB đó.
 [Xem lệnh, kết quả và giới hạn của fixture](../../docs/verification/pg17-disposable-apply.md).
-Runner sản phẩm vẫn chỉ có plan/verify, chưa có executor vận hành.
+`migration_runner.py` vẫn chỉ có plan/verify; `migration_executor.py`
+là executor áp migration lên DB thật (mục Nội dung). Các chỗ ghi
+"executor G1 tương lai/chưa code" bên dưới là lịch sử.
 Không tick G0/G1. Các mô tả "chưa chạy" dưới đây và trong từng slice
 là trạng thái lịch sử ở thời điểm viết slice.
 
@@ -1983,6 +1985,15 @@ là trạng thái lịch sử ở thời điểm viết slice.
   JSON plan deterministic không chứa SQL và ghi rõ plan không bảo
   đảm, apply phải re-validate dưới lock. Không lệnh apply. Thiết
   kế + residual: `docs/design-notes/postgres-migration-runner.md`.
+- `migration_executor.py` + `test_migration_executor.py` — executor:
+  `plan` (mặc định, chỉ đọc) và `apply`, chạy `psql` qua socket trong
+  container postgres bằng `duetvault_migrator`; dùng lại toàn bộ logic
+  và hằng số của `migration_runner.py`, không dependency. Vận hành qua
+  `infra/scripts/db-migrate.sh` (`infra/README.md`); quyết định và
+  giới hạn ở mục "Executor" của
+  `docs/design-notes/postgres-migration-runner.md`. Kiểm trên
+  PostgreSQL 17 thật bởi `tools/db/executor_checks.py`, chạy trong
+  `tools/db/test_pg17.py`.
 - Thiết kế và giao thức CAS/giao dịch/thứ tự khóa:
   `docs/design-notes/postgres-schema-foundation.md` (slice 0001)
   `docs/design-notes/postgres-schema-device-registry.md`

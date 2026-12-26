@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parents[2]
 DEV_SH = REPO / "infra" / "scripts" / "dev.sh"
+MIGRATE_SH = REPO / "infra" / "scripts" / "db-migrate.sh"
 BASH = shutil.which("bash") or "/bin/bash"
 
 UNIX_ENDPOINT = "unix:///tmp/duetvault-fake/docker.sock"
@@ -459,6 +460,68 @@ class EnvFileTest(unittest.TestCase):
         self.assertEqual(calls[1][-6:],
                          ["exec", "-T", "postgres", "bash",
                           ROLE_SCRIPT_TARGET, "--wait"])
+
+
+class DbMigrateTest(unittest.TestCase):
+    """db-migrate.sh chỉ chọn container rồi giao cho executor."""
+
+    FAKE = """#!/bin/bash
+printf '%s\\n' "${0##*/} host=${DOCKER_HOST:-} $*" >>"$FAKE_LOG"
+case "$1" in
+  context) printf '%s\\n' "$FAKE_ENDPOINT" ;;
+  ps) printf '%b' "$FAKE_PS" ;;
+esac
+"""
+
+    def run_script(self, *args, endpoint=UNIX_ENDPOINT, ps="abc123\\n"):
+        root = Path(tempfile.mkdtemp(prefix="duetvault-migrate-guard-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        for name in ("docker", "python3"):
+            (root / name).write_text(self.FAKE)
+            (root / name).chmod(0o755)
+        (root / "dirname").symlink_to(shutil.which("dirname"))
+        log = root / "log"
+        log.touch()
+        result = subprocess.run(
+            [BASH, str(MIGRATE_SH), *args], capture_output=True, text=True,
+            timeout=60, env={"PATH": str(root), "FAKE_LOG": str(log),
+                             "FAKE_ENDPOINT": endpoint, "FAKE_PS": ps,
+                             **POISON_ENV})
+        calls = log.read_text().splitlines()
+        return result, [c for c in calls if c.startswith("docker")], \
+            [c for c in calls if c.startswith("python3")]
+
+    def test_hands_the_healthy_postgres_container_to_the_executor(self):
+        for args, command in ((["duetvault-dev"], "plan"),
+                              (["duovault", "plan"], "plan"),
+                              (["duovault", "apply"], "apply")):
+            with self.subTest(args=args):
+                result, docker, executor = self.run_script(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(docker[0].startswith("docker host= context"))
+                self.assertIn(f"compose.project={args[0]} ", docker[1])
+                self.assertIn("compose.service=postgres", docker[1])
+                self.assertIn("health=healthy", docker[1])
+                self.assertEqual(len(executor), 1)
+                self.assertTrue(executor[0].startswith(
+                    f"python3 host={UNIX_ENDPOINT} "))
+                self.assertTrue(executor[0].endswith(
+                    f"/backend/db/migration_executor.py {command} "
+                    "--container abc123 --database duovault"), executor[0])
+
+    def test_refusals_never_reach_the_executor(self):
+        for args, options in (
+                ([], {}), (["other"], {}), (["duovault", "down"], {}),
+                (["duovault", "apply", "--force"], {}),
+                (["duovault"], {"endpoint": "ssh://root@remote.invalid"}),
+                (["duovault"], {"endpoint": "tcp://127.0.0.1:2375"}),
+                (["duovault"], {"ps": ""}),
+                (["duovault"], {"ps": "abc\\ndef\\n"})):
+            with self.subTest(args=args, options=options):
+                result, _docker, executor = self.run_script(*args, **options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(executor, [])
+                self.assertNotIn("remote.invalid", result.stderr)
 
 
 ROLE_SCRIPT_TARGET = "/docker-entrypoint-initdb.d/10-db-roles.sh"
