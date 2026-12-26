@@ -48,12 +48,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    # Ép 'true' khi PR >= 3000 file (paths-filter mù) và khi không phải
-    # PR (push/bấm tay: bước filter bị bỏ qua, output rỗng -> 'true').
-    # Ngoài các trường hợp đó giữ nguyên output 'true'/'false' của filter.
+    # Chỉ cho skip theo output boolean đã kiểm tra; PR >= 3000 file,
+    # push/bấm tay chạy cả hai. Output lạ làm Docs fail-closed.
     outputs:
-      rust: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files >= 3000) && 'true') || steps.changes.outputs.rust || 'true' }}
-      android: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files >= 3000) && 'true') || steps.changes.outputs.android || 'true' }}
+      rust: ${{ steps.effective.outputs.rust }}
+      android: ${{ steps.effective.outputs.android }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -78,17 +77,28 @@ jobs:
               - '.cargo/**'
               - 'rust-toolchain'
               - 'rust-toolchain.toml'
+              - 'tools/docs/resolve_ci_checks.py'
               - '.github/workflows/ci.yml'
               - '.gitattributes'
               - '**/.gitattributes'
               - '.gitmodules'
             android:
               - 'android/**'
-              - 'tools/mobile/verify.sh'
+              - 'tools/mobile/**'
+              - 'tools/docs/resolve_ci_checks.py'
               - '.github/workflows/ci.yml'
               - '.gitattributes'
               - '**/.gitattributes'
               - '.gitmodules'
+
+      - name: Validate and resolve changed areas
+        id: effective
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          RUST_OUTPUT: ${{ steps.changes.outputs.rust }}
+          ANDROID_OUTPUT: ${{ steps.changes.outputs.android }}
+        run: python3 tools/docs/resolve_ci_checks.py
 
       - name: PR title (Conventional Commits)
         if: github.event_name == 'pull_request'
@@ -301,8 +311,19 @@ jobs:
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
+            # Native integration tests also depend on Rust sources/toolchain.
             db:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.cargo/**'
+              - 'rust-toolchain'
+              - 'rust-toolchain.toml'
+              - 'backend/domain/**'
+              - 'backend/contracts/**'
+              - 'backend/runtime/**'
+              - 'backend/postgres/**'
               - 'backend/db/**'
+              - 'infra/compose/postgres/**'
               - 'tools/db/**'
               - '.github/workflows/ci.yml'
               - '.gitattributes'
@@ -455,6 +476,7 @@ jobs:
       #   (validate ở trên đã bảo đảm db đúng 'true'/'false' và
       #   changed_files là số nguyên không âm trên PR).
       - name: Apply bootstrap and migrations on a disposable PostgreSQL 17
+        id: pg17_apply
         if: success() && (github.event_name != 'pull_request' || (github.event_name == 'pull_request' && github.event.pull_request.changed_files >= 3000) || steps.changes.outputs.db != 'false')
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -480,6 +502,36 @@ jobs:
           echo "PostgreSQL 17 fresh apply and resume: event=\"$EVENT_NAME\" sha=\"$COMMIT_SHA\" changed_files=\"$PR_CHANGED_FILES\" head=\"$PR_HEAD_SHA\" base=\"$PR_BASE_SHA\" - completed successfully"
           echo "- Completed: success" >> "$GITHUB_STEP_SUMMARY"
 
+      # Only after the real apply path succeeded (not its skipped path).
+      # Native runner creates its own disposable fixture and binds a random
+      # loopback port. Cargo must have locked dependencies before its offline run.
+      - name: Install pinned toolchain for PostgreSQL integration tests
+        if: success() && steps.pg17_apply.outcome == 'success'
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: success() && steps.pg17_apply.outcome == 'success'
+        with:
+          shared-key: pg17-native
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Fetch locked dependencies for PostgreSQL integration tests
+        if: success() && steps.pg17_apply.outcome == 'success'
+        run: cargo fetch --locked
+      - name: Run native Rust integration tests against PostgreSQL 17
+        if: success() && steps.pg17_apply.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp "$RUNNER_TEMP/pg17-native.XXXXXX")"
+          trap 'rm -f "$log"' EXIT
+          /usr/bin/python3 -Bu tools/db/test_pg17.py --postgres-tests 2>&1 | tee "$log"
+          # Cargo may report success for an entirely ignored suite. Require
+          # all currently expected tests (or more) to actually run and pass.
+          if [ "$(grep -Ec '^test result: ok\. [1-9][0-9]+ passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$log" || true)" != 1 ]; then
+            echo "::error::Native PostgreSQL integration suite did not report at least 10 passed and zero ignored/failed/filtered tests"
+            exit 1
+          fi
+          echo "- Native Rust integration tests: all passed (at least 10; none ignored)" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Skip PostgreSQL 17 (no DB changes)
         if: success() && (github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.changes.outputs.db == 'false')
         env:
@@ -489,7 +541,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          echo "PostgreSQL 17 fresh apply and resume: event=\"$EVENT_NAME\" sha=\"$COMMIT_SHA\" changed_files=\"$PR_CHANGED_FILES\" head=\"$PR_HEAD_SHA\" base=\"$PR_BASE_SHA\" - skipped, no changes to backend/db, tools/db, .github/workflows/ci.yml, .gitattributes (root or any level), or .gitmodules"
+          echo "PostgreSQL 17 fresh apply and resume: event=\"$EVENT_NAME\" sha=\"$COMMIT_SHA\" changed_files=\"$PR_CHANGED_FILES\" head=\"$PR_HEAD_SHA\" base=\"$PR_BASE_SHA\" - skipped, no changes to the declared PostgreSQL integration paths"
           {
             echo "### PostgreSQL 17 fresh apply and resume"
             echo ""
@@ -498,5 +550,5 @@ jobs:
             echo "- PR head SHA: \`$PR_HEAD_SHA\`"
             echo "- PR base SHA: \`$PR_BASE_SHA\`"
             echo "- PR changed files: \`$PR_CHANGED_FILES\`"
-            echo "- Result: skipped - no changes to \`backend/db\`, \`tools/db\`, \`.github/workflows/ci.yml\`, \`.gitattributes\` (root or any level), or \`.gitmodules\`"
+            echo "- Result: skipped - no changes matched the PostgreSQL integration paths filter"
           } >> "$GITHUB_STEP_SUMMARY"

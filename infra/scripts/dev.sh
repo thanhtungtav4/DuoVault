@@ -521,8 +521,7 @@ print("smoke: ps OK - " + ", ".join(f"{s}=running/healthy" for s in sorted(expec
   # DATABASE_URL của app. Biến mật khẩu chỉ bung trong container. Smoke không áp migration;
   # đây KHÔNG phải bằng chứng migration đã chạy.
   local select_one
-  select_one="$(compose exec -T postgres sh -c \
-    'PGPASSWORD="$DUETVAULT_APP_PASSWORD" psql -XqAtw -h postgres -U duetvault_app -d duovault -c "SELECT 1"')"
+  select_one="$(compose exec -T postgres /duetvault/db-healthcheck.sh)"
   if [[ "$select_one" != "1" ]]; then
     echo "smoke: FAIL psql SELECT 1 trả về '$(sanitize_for_log "$select_one")'" >&2
     exit 1

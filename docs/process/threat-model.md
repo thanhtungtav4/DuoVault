@@ -65,6 +65,8 @@ Các điểm dưới đây không chặn việc ghi nhận G0 nhưng phải thà
 - **Xóa vật lý trên relay có versioning:** xóa lưu tạm relay phải xóa thật gồm mọi phiên bản đối tượng, delete marker và phần tải dở (multipart) trên Object Storage, có cách xác minh đã xóa — ghi ở [data-map.md](data-map.md) mục 6, kiểm thử âm ở spike S6.
 - **Tài khoản thử tách khỏi cá nhân và xóa máy sau spike:** tài khoản thử Apple/Google không dùng tài khoản cá nhân, máy thử được xóa sạch sau spike — ghi ở [test-devices.md](test-devices.md), điều kiện trước khi chạy spike.
 
+- **Khóa băm login ở RAM server (điểm mở G2/B-S3, chốt ngoại lệ dev 26/12/2026):** process dev được phép giữ `DigestKey` cả đời process nếu facade cần, chỉ dùng dữ liệu giả và đăng nhập bật riêng dev; hiện startup chỉ kiểm rồi drop khóa. Kẻ có quyền đọc heap/stack/môi trường process, core dump hoặc swap có thể lấy key dù kiểu zeroize sau drop; có cả key và dữ liệu tag thì tăng rủi ro dò OTP/email. Không coi zeroization là chống trích xuất bộ nhớ. Trước khi cho staging/production bật đăng nhập, Ember phải chốt secret store (OCI Vault), phạm vi/thời hạn cache khóa, kiểm soát quyền đọc process, tắt/hạn chế core dump và bảo vệ swap, cùng kiểm chứng độc lập G2. Email lookup pin version 1 khớp CSDL 0033; xoay thực phải triển khai keyring/lookup giữ duy nhất identity và thay pin CSDL trong cùng slice. Không thêm mã TM, không tick gate/AC hay chốt crypto.
+
 ## Ngoài bảng 9 mã
 
 - **Chuỗi cung ứng và bí mật vận hành** (thư viện, build, khóa ký app, bí mật server) được xử lý ở spec §4.4 và [security-rules.md](../standards/security-rules.md) §6–§7, kiểm toán ở G5. Việc bổ sung mã TM-010 hay gộp vào mã hiện có là quyết định kỹ thuật của Ember CTO; đợt đồng bộ này không tự thêm mã vì bản gốc chỉ có TM-001…TM-009.
