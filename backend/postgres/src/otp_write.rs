@@ -4,13 +4,14 @@
 use duovault_domain::ids::{AccountId, EmailIdentityId, OtpChallengeId, OtpVerificationAttemptId};
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::otp_passkey_defence::{
-    AccountOtpDefence, OtpDefenceEffect, OtpIssueOutcome, OtpPurpose, OtpRecordedOutcome,
+    AccountOtpDefence, OtpBeginOutcome, OtpDefenceEffect, OtpIssueOutcome, OtpPurpose,
+    OtpRecordOutcome, OtpRecordedOutcome, OtpVerificationOutcome,
 };
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::otp_read::{self, purpose_label};
-use crate::{OtpLoginBinding, StoreError, StoreTransaction};
+use crate::{OtpLoginBinding, PgStore, StoreError, StoreTransaction};
 
 const INVALID: StoreError = StoreError::InvalidStoredState;
 
@@ -36,7 +37,33 @@ pub enum OtpIssueWriteOutcome {
     Issued,
     NotIssued,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtpRejectedWriteOutcome {
+    Recorded,
+    NotAvailable,
+}
+
+/// Ticket non-Clone từ Tx1 đã commit; không chứa mã/thẻ mã và
+/// không tự cấp quyền/phiên. Tx2 vẫn phải đọc lại binding và admission.
+pub struct OtpAdmissionTicket {
+    request_tag: [u8; 32],
+    binding: OtpLoginBinding,
+    attempt: OtpVerificationAttemptId,
+    admission_expires_at: UnixSeconds,
+}
+impl OtpAdmissionTicket {
+    #[must_use]
+    pub const fn attempt_id(&self) -> OtpVerificationAttemptId {
+        self.attempt
+    }
+    #[must_use]
+    pub const fn expires_at(&self) -> UnixSeconds {
+        self.admission_expires_at
+    }
+}
+
 struct LockedAccount {
+    audit_available: bool,
     defence: Option<AccountOtpDefence>,
     now: UnixSeconds,
 }
@@ -49,8 +76,17 @@ async fn lock_account(
     account: AccountId,
     identity: EmailIdentityId,
 ) -> Result<Option<LockedAccount>, StoreError> {
-    let _audit: Option<Uuid> = sqlx::query_scalar(
-        "SELECT account_id FROM app.account_audit_logs WHERE account_id=$1 FOR UPDATE",
+    // Bound for exact admitted sign-in over both calls before TTL 30s:
+    // at most one burn witness per account/24h, plus one success-after-failure
+    // entry. Reserve two slots conservatively, including other purpose slots.
+    // A later concurrent append can still exhaust headroom: Tx2 rolls back,
+    // leaving durable in-flight; never compare before confirmed Tx1 commit.
+    let audit: Option<bool> = sqlx::query_scalar(
+        "SELECT phase='open' AND max_tracked_entries-(last_sequence-purged_count)>=2
+        AND generation<=999999998 AND last_sequence<=999999998
+        AND last_occurred_at<=date_trunc('second',clock_timestamp())
+        AND last_operation_recorded_at<=date_trunc('second',clock_timestamp())
+        FROM app.account_audit_logs WHERE account_id=$1 FOR UPDATE",
     )
     .bind(account.as_uuid())
     .fetch_optional(&mut *conn)
@@ -84,7 +120,11 @@ async fn lock_account(
         return Ok(None);
     }
     let now = db_now(conn).await?;
-    Ok(Some(LockedAccount { defence, now }))
+    Ok(Some(LockedAccount {
+        audit_available: audit == Some(true),
+        defence,
+        now,
+    }))
 }
 
 async fn db_now(conn: &mut PgConnection) -> Result<UnixSeconds, StoreError> {
@@ -122,12 +162,20 @@ enum Mutation {
         challenge: OtpChallengeId,
         identity: EmailIdentityId,
     },
+    Begin {
+        challenge: OtpChallengeId,
+        identity: EmailIdentityId,
+        attempt: OtpVerificationAttemptId,
+    },
+    Failed(OtpVerificationAttemptId),
 }
 impl Mutation {
     fn label_and_id(self) -> (&'static str, Option<Uuid>) {
         match self {
             Self::Observe => ("time_observed", None),
             Self::Issue { challenge, .. } => ("challenge_issued", Some(challenge.as_uuid())),
+            Self::Begin { attempt, .. } => ("verification_begun", Some(attempt.as_uuid())),
+            Self::Failed(attempt) => ("outcome_failed", Some(attempt.as_uuid())),
         }
     }
 }
@@ -237,13 +285,26 @@ async fn persist_transition(
         return Err(INVALID);
     }
     // Reference immediately follows its own CAS, never after the next CAS.
-    if let Mutation::Issue {
-        challenge,
-        identity,
-    } = mutation
-    {
-        sqlx::query("INSERT INTO app.account_otp_defence_refs(account_id,identifier,identifier_kind,purpose,email_identity_id,recorded_at,resulting_generation) VALUES($1,$2,'challenge','sign_in',$3,to_timestamp($4),$5)")
-            .bind(record.account_id.as_uuid()).bind(challenge.as_uuid()).bind(identity.as_uuid()).bind(record.last_event_at.get()).bind(generation).execute(conn).await?;
+    let reference = match mutation {
+        Mutation::Issue {
+            challenge,
+            identity,
+        } => Some((challenge.as_uuid(), "challenge", identity, None)),
+        Mutation::Begin {
+            challenge,
+            identity,
+            attempt,
+        } => Some((
+            attempt.as_uuid(),
+            "attempt",
+            identity,
+            Some(challenge.as_uuid()),
+        )),
+        Mutation::Observe | Mutation::Failed(_) => None,
+    };
+    if let Some((identifier, kind, identity, challenge)) = reference {
+        sqlx::query("INSERT INTO app.account_otp_defence_refs(account_id,identifier,identifier_kind,purpose,email_identity_id,challenge_id,recorded_at,resulting_generation) VALUES($1,$2,$3,'sign_in',$4,$5,to_timestamp($6),$7)")
+            .bind(record.account_id.as_uuid()).bind(identifier).bind(kind).bind(identity.as_uuid()).bind(challenge).bind(record.last_event_at.get()).bind(generation).execute(conn).await?;
     }
     Ok(())
 }
@@ -334,5 +395,160 @@ impl StoreTransaction {
             })
         })
         .await
+    }
+
+    /// Tx2 persistence primitive 7b for a rejected fake comparison outcome.
+    /// No actual code comparison or session path; 7c must wire atomic effects.
+    /// # Errors
+    /// Lỗi PG/record hoặc hiệu ứng pending; admission Tx1 remains durable.
+    pub async fn record_rejected_otp_login(
+        &mut self,
+        ticket: OtpAdmissionTicket,
+    ) -> Result<OtpRejectedWriteOutcome, StoreError> {
+        self.run(async |conn| {
+            let Some(request) = otp_read::read_request(conn, &ticket.request_tag).await? else {
+                return Ok(OtpRejectedWriteOutcome::NotAvailable);
+            };
+            let binding = ticket.binding;
+            let attempt = ticket.attempt;
+            if request.binding() != Some(binding) {
+                return Ok(OtpRejectedWriteOutcome::NotAvailable);
+            }
+            let Some(locked) =
+                lock_account(conn, binding.account_id, binding.email_identity_id).await?
+            else {
+                return Ok(OtpRejectedWriteOutcome::NotAvailable);
+            };
+            let now = locked.now;
+            let Some(mut defence) = locked.defence else {
+                return Err(INVALID);
+            };
+            let existing = defence.to_record().challenges.iter().any(|c| {
+                c.challenge_id == binding.challenge_id
+                    && c.purpose == OtpPurpose::SignIn
+                    && c.email_identity == binding.email_identity_id
+                    && c.in_flight_attempt_id == Some(attempt)
+            });
+            if !existing {
+                return Ok(OtpRejectedWriteOutcome::NotAvailable);
+            }
+            let previous = defence.generation();
+            let outcome = defence.record_outcome(
+                binding.challenge_id,
+                attempt,
+                OtpVerificationOutcome::CodeRejected,
+                now,
+            );
+            reject_effects(outcome.effects())?;
+            let failed = matches!(outcome, OtpRecordOutcome::Failed { .. });
+            persist_transition(
+                conn,
+                previous,
+                &defence,
+                if failed {
+                    Mutation::Failed(attempt)
+                } else {
+                    Mutation::Observe
+                },
+            )
+            .await?;
+            Ok(if failed {
+                OtpRejectedWriteOutcome::Recorded
+            } else {
+                OtpRejectedWriteOutcome::NotAvailable
+            })
+        })
+        .await
+    }
+}
+impl PgStore {
+    /// Own Tx1. Fresh server attempt, audit preflight and admission commit
+    /// before giving caller ticket. Unknown commit returns error, no ticket.
+    /// Caller must already have committed rate-limit transaction (L1).
+    /// No comparison, no route until 7c/L6.
+    /// # Errors
+    /// Lỗi PG/record, effect pending hoặc commit không chắc chắn.
+    pub async fn begin_otp_login_attempt(
+        &self,
+        request_tag: &[u8; 32],
+    ) -> Result<Option<OtpAdmissionTicket>, StoreError> {
+        let mut tx = self.begin().await?;
+        let outcome = tx
+            .run(async |conn| {
+                let Some(request) = otp_read::read_request(conn, request_tag).await? else {
+                    return Ok(None);
+                };
+                let Some(binding) = request.binding() else {
+                    return Ok(None);
+                };
+                let Some(locked) =
+                    lock_account(conn, binding.account_id, binding.email_identity_id).await?
+                else {
+                    return Ok(None);
+                };
+                if !locked.audit_available {
+                    return Ok(None);
+                }
+                let now = locked.now;
+                let Some(mut defence) = locked.defence else {
+                    return Err(INVALID);
+                };
+                // 0033 FK alone does not prove request timestamps/purpose equal
+                // the live challenge; reject malformed binding before admission.
+                if let Some(challenge) = defence
+                    .to_record()
+                    .challenges
+                    .iter()
+                    .find(|c| c.challenge_id == binding.challenge_id)
+                    && (challenge.purpose != OtpPurpose::SignIn
+                        || challenge.email_identity != binding.email_identity_id
+                        || challenge.issued_at != request.created_at()
+                        || challenge.expires_at != request.expires_at())
+                {
+                    return Err(INVALID);
+                }
+                let attempt = OtpVerificationAttemptId::new();
+                let previous = defence.generation();
+                let began = defence.begin_verification(
+                    binding.challenge_id,
+                    attempt,
+                    OtpPurpose::SignIn,
+                    binding.email_identity_id,
+                    now,
+                );
+                reject_effects(began.effects())?;
+                let admission_expires_at = match &began {
+                    OtpBeginOutcome::Admitted { admission, .. } => {
+                        Some(admission.admission_expires_at())
+                    }
+                    _ => None,
+                };
+                persist_transition(
+                    conn,
+                    previous,
+                    &defence,
+                    if admission_expires_at.is_some() {
+                        Mutation::Begin {
+                            challenge: binding.challenge_id,
+                            identity: binding.email_identity_id,
+                            attempt,
+                        }
+                    } else {
+                        Mutation::Observe
+                    },
+                )
+                .await?;
+                Ok(
+                    admission_expires_at.map(|admission_expires_at| OtpAdmissionTicket {
+                        request_tag: *request_tag,
+                        binding,
+                        attempt,
+                        admission_expires_at,
+                    }),
+                )
+            })
+            .await?;
+        tx.commit().await?;
+        Ok(outcome)
     }
 }

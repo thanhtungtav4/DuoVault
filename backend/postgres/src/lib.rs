@@ -34,7 +34,9 @@ pub use auth_session::OtpSession;
 pub use config::{ConfigError, DATABASE_URL_VAR, DatabaseConfig};
 pub use error::{SqlState, StoreError};
 pub use otp_read::{OtpLoginBinding, StoredOtpLoginRequest};
-pub use otp_write::{OtpIssueWriteOutcome, OtpRequestTags};
+pub use otp_write::{
+    OtpAdmissionTicket, OtpIssueWriteOutcome, OtpRejectedWriteOutcome, OtpRequestTags,
+};
 pub use pool::{ConnectError, PgStore, StoreTransaction};
 pub use role::{APP_ROLE, RoleRefusal};
 pub use schema::{EXPECTED_MIGRATION_VERSION, EXPECTED_SCHEMA_SHA256, NotReady};

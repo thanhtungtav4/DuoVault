@@ -1,7 +1,7 @@
 //! Fake PG17 write protocol fixture; no route or comparison code.
 use super::*;
 use duovault_domain::ids::{EmailIdentityId, OtpChallengeId};
-use duovault_postgres::{OtpIssueWriteOutcome, OtpRequestTags};
+use duovault_postgres::{OtpIssueWriteOutcome, OtpRejectedWriteOutcome, OtpRequestTags};
 
 async fn seed_login_account(store: &PgStore, audit_cap: i64) -> (AccountId, EmailIdentityId) {
     let account = AccountId::new();
@@ -162,4 +162,166 @@ async fn otp_write_issues_once_and_persists_ref_under_two_instances() {
             .await
             .unwrap();
     assert_eq!(count, 1);
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_write_wrong_attempts_commit_across_reconnect_and_effects_fail_closed() {
+    let store1 = store().await;
+    let (account, identity) = seed_login_account(&store1, 100).await;
+    let challenge = OtpChallengeId::new();
+    let request = random_tag();
+    let code = random_tag();
+    let mut tx = store1.begin().await.unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            account,
+            identity,
+            challenge,
+            OtpRequestTags::new(&request, &code, 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::Issued
+    );
+    tx.commit().await.unwrap();
+    store1.close().await;
+    let mut store2 = store().await;
+    for n in 1..=4 {
+        let ticket = store2
+            .begin_otp_login_attempt(&request)
+            .await
+            .unwrap()
+            .unwrap();
+        let attempt = ticket.attempt_id();
+        store2.close().await;
+        // Tx1 has committed before caller receives an admission. A second pool
+        // sees it and cannot begin another admission while the first is live.
+        let other = store().await;
+        assert!(
+            other
+                .begin_otp_login_attempt(&request)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let mut tx = other.begin().await.unwrap();
+        let head = tx
+            .lock_otp_defence(account)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_record();
+        assert_eq!(head.challenges[0].in_flight_attempt_id, Some(attempt));
+        let begun = head.challenges[0]
+            .in_flight_begun_at
+            .expect("committed admission timestamp");
+        assert_eq!(
+            begun.get() + duovault_domain::cto_policy::OTP_VERIFICATION_ADMISSION_TTL_SECS,
+            ticket.expires_at().get()
+        );
+        assert_eq!(head.last_event_at, begun);
+        assert_eq!(head.challenges[0].failed_attempts, n - 1);
+        tx.commit().await.unwrap();
+        let mut tx = other.begin().await.unwrap();
+        assert_eq!(
+            tx.record_rejected_otp_login(ticket).await.unwrap(),
+            OtpRejectedWriteOutcome::Recorded
+        );
+        tx.commit().await.unwrap();
+        store2 = store().await;
+        let mut tx = store2.begin().await.unwrap();
+        let head = tx
+            .lock_otp_defence(account)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_record();
+        assert_eq!(head.challenges[0].failed_attempts, n);
+        assert_eq!(head.generation, u64::from(n) * 2 + 2);
+        assert_eq!(head.last_attempt_id, Some(attempt));
+        assert_eq!(head.last_attempt_challenge_id, Some(challenge));
+        assert_eq!(
+            head.last_attempt_outcome,
+            Some(duovault_domain::otp_passkey_defence::OtpRecordedOutcome::Failed)
+        );
+        assert!(head.challenges[0].in_flight_attempt_id.is_none());
+        assert!(head.challenges[0].in_flight_begun_at.is_none());
+        tx.commit().await.unwrap();
+        other.close().await;
+    }
+    // 7b has no comparison path/effect writer; fifth outcome must not commit
+    // without audit+notification. The durable admission remains after rollback.
+    let ticket = store2
+        .begin_otp_login_attempt(&request)
+        .await
+        .unwrap()
+        .unwrap();
+    let attempt = ticket.attempt_id();
+    let mut tx = store2.begin().await.unwrap();
+    assert_eq!(
+        tx.record_rejected_otp_login(ticket).await,
+        Err(StoreError::OtpEffectsPending)
+    );
+    assert_eq!(tx.commit().await, Err(StoreError::TransactionFailed));
+    let mut tx = store2.begin().await.unwrap();
+    let head = tx
+        .lock_otp_defence(account)
+        .await
+        .unwrap()
+        .unwrap()
+        .to_record();
+    assert_eq!(head.challenges[0].failed_attempts, 4);
+    assert_eq!(head.challenges[0].in_flight_attempt_id, Some(attempt));
+    assert_eq!(head.generation, 11);
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM app.account_otp_defence_refs WHERE account_id=$1")
+            .bind(account.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert_eq!(count, 6); // 1 issue + 5 committed admissions.
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_audit_preflight_denies_full_or_insufficient_headroom_without_admission() {
+    let store = store().await;
+    for cap in [1, 2] {
+        let (account, identity) = seed_login_account(&store, cap).await;
+        let request = random_tag();
+        let code = random_tag();
+        let mut tx = store.begin().await.unwrap();
+        assert_eq!(
+            tx.issue_sign_in_otp(
+                account,
+                identity,
+                OtpChallengeId::new(),
+                OtpRequestTags::new(&request, &code, 1)
+            )
+            .await
+            .unwrap(),
+            OtpIssueWriteOutcome::Issued
+        );
+        tx.commit().await.unwrap();
+        assert!(
+            store
+                .begin_otp_login_attempt(&request)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let mut tx = store.begin().await.unwrap();
+        let record = tx
+            .lock_otp_defence(account)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_record();
+        assert_eq!(record.generation, 2);
+        assert_eq!(record.challenges[0].failed_attempts, 0);
+        assert!(record.challenges[0].in_flight_attempt_id.is_none());
+        tx.commit().await.unwrap();
+    }
 }
