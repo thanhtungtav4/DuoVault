@@ -27,6 +27,14 @@
 //!
 //! - Khóa được xóa khỏi bộ nhớ khi hủy, nhưng `hmac` 0.12 không xóa trạng thái
 //!   trung gian suy từ khóa mà nó để trên stack.
+//! - Ngoại lệ có điều kiện của server login: khi facade cần khóa, `DigestKey`
+//!   được phép tồn tại suốt đời process chỉ ở dev với dữ liệu giả tới
+//!   G2/B-S3 (security-rules §2.2); startup hiện kiểm rồi drop khóa.
+//!   Zeroize khi drop không che được process env, core dump, swap hay mọi
+//!   bản sao trung gian. Staging/production phải dùng secret store và có
+//!   kiểm soát bộ nhớ được G2 chốt trước khi bật; không phải quyết định
+//!   mật mã hoặc cơ chế xoay khóa thật.
+
 //! - Mã OTP ngắn chỉ an toàn chừng nào khóa còn bí mật: ai có cả CSDL và khóa
 //!   thì dò được hết mã.
 #![forbid(unsafe_code)]

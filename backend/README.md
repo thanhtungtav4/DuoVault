@@ -32,6 +32,21 @@ App đọc các biến này một lần lúc khởi động; sai thì thoát, th
 
 Hiện **chưa có route đăng nhập nào**: bật cờ chỉ làm app kiểm khóa lúc khởi động.
 
+- Riêng `DEV_DIGEST_KEY_EMAIL_LOOKUP` **phải version 1** để khớp
+  `email_identities.tag_key_version` pin của schema 0033. Version khác bị từ
+  chối lúc khởi động (lỗi chỉ nêu tên biến và yêu cầu tĩnh, không giá trị).
+  Bốn tag khác vẫn có miền phiên bản như hiện tại; đây không phải cơ chế
+  xoay khóa. Xoay lookup key thật cần keyring/lookup và thay pin CSDL cùng
+  một slice đã duyệt, giữ tính duy nhất identity trong chuyển tiếp.
+- Ngoại lệ có điều kiện: khi facade cần khóa, `DigestKey` server được phép
+  giữ trong RAM suốt đời process **chỉ tại dev** khi đăng nhập bật, dữ liệu
+  giả, trước quyết định B-S3/G2 về nơi giữ khóa. Hiện chưa có route: startup
+  kiểm cấu hình rồi drop khóa ngay. Zeroize khi hủy không bảo đảm xóa mọi bản sao stack/env,
+  core dump hoặc swap. Staging/production hiện luôn từ chối bật đăng nhập;
+  trước khi mở, secret store (OCI Vault theo quy tắc vận hành) và kiểm
+  soát dump/swap phải được thẩm định G2. Không mở ngoại lệ cho khóa két.
+
+
 ## CSDL của `app`
 
 - `DATABASE_URL` bắt buộc, phải ghi rõ user, host, database; chỉ nhận thêm `sslmode`. Bản build chưa có TLS nên `sslmode=require`/`verify-*` bị từ chối, còn mặc định là **không mã hóa**: chỉ dùng trong mạng nội bộ tin cậy.
