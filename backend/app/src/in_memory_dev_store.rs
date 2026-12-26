@@ -3936,7 +3936,8 @@ impl InMemoryDevStore {
         // restore bundle nguyên trạng, grant chưa prepare nên
         // không cháy, không ghi cấu hình/audit/hai sổ/journal,
         // lời mời giữ `Pending`; chủ phải `reject_join` riêng
-        // trước. Chỉ `Active` ở đuôi mới hủy thật exact
+        // trước. Guard này bắt buộc cùng giao dịch CSDL ở G1.
+        // Chỉ `Active` ở đuôi mới hủy thật exact
         // `Cancelled`; vắng/trạng thái cuối là no-op đã xử lý.
         let invite_state_at_now = bundle
             .invite_slot

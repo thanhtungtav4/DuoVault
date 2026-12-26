@@ -1271,6 +1271,39 @@ redacted_debug!(
     PendingLocalDeleteRequest,
 );
 
+/// Kết quả chuyển chủ đồng bộ ô lời mời. Invite terminal vẫn mang
+/// chủ lịch sử; audit phân biệt việc reject do chuyển chủ. Không Clone.
+#[must_use]
+pub struct OwnershipTransferWithInviteOutcome {
+    transition: TransitionOutcome,
+    terminal_invite: Option<crate::invite::Invite>,
+    invite_audit: Option<crate::invite::OwnershipTransferInviteAuditKind>,
+}
+
+impl std::fmt::Debug for OwnershipTransferWithInviteOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnershipTransferWithInviteOutcome(..)")
+    }
+}
+
+impl OwnershipTransferWithInviteOutcome {
+    #[must_use]
+    pub const fn transition(&self) -> &TransitionOutcome {
+        &self.transition
+    }
+
+    #[must_use]
+    pub fn into_parts(
+        self,
+    ) -> (
+        TransitionOutcome,
+        Option<crate::invite::Invite>,
+        Option<crate::invite::OwnershipTransferInviteAuditKind>,
+    ) {
+        (self.transition, self.terminal_invite, self.invite_audit)
+    }
+}
+
 /// Aggregate vòng đời của một space. Không `Clone`, không `Default`:
 /// dựng tường minh khi tạo space hoặc `SpaceLifecycle::rehydrate` từ
 /// bản ghi CSDL trong giao dịch của thao tác.
@@ -3327,6 +3360,88 @@ impl SpaceLifecycle {
         ))
     }
 
+    /// Commit chuyển chủ và terminal hóa ô lời mời cùng một bước.
+    /// Kiểm slot đúng space/chủ hiện tại trước, stage vòng đời bằng
+    /// rehydrate nội bộ (không mở API sealed), prevalidate ô, rồi
+    /// chỉ swap không thể thất bại. Lỗi giữ nguyên cả hai aggregate.
+    /// Exact retry không xóa lời mời mới của chủ mới và không phát lại audit.
+    ///
+    /// G1 **bắt buộc** giữ cùng một transaction cho hàng rào app,
+    /// sổ hạn mức, cấu hình, membership, vòng đời, slot cùng bản
+    /// ghi invite terminal và audit riêng do chuyển chủ. Không
+    /// nối facade trước cross-review đầy đủ điều kiện này.
+    ///
+    /// # Errors
+    /// Snapshot, slot binding, lifecycle/evidence hoặc invite không hợp lệ.
+    ///
+    /// ```compile_fail
+    /// use duovault_domain::lifecycle::SpaceLifecycle;
+    /// fn bypass(lifecycle: &mut SpaceLifecycle) {
+    ///     let _ = lifecycle.commit_transfer(todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!());
+    /// }
+    /// ```
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_transfer_with_invite(
+        &mut self,
+        invite_slot: &mut crate::invite::SpaceInviteSlot,
+        snapshot: &LifecycleSnapshot,
+        operation_id: LifecycleOperationId,
+        evidence: &SensitiveOperationEvidence,
+        verification: &CopyVerification,
+        capacity: &RecipientCapacityEvidence,
+        ownership: &RecipientOwnershipEvidence,
+        now: UnixSeconds,
+    ) -> Result<OwnershipTransferWithInviteOutcome, LifecycleError> {
+        if invite_slot.space_id() != self.space_id
+            || invite_slot.owner_id() != self.owner
+            || invite_slot.current().is_some_and(|invite| {
+                invite.space_id() != self.space_id || invite.owner_id() != self.owner
+            })
+        {
+            return Err(LifecycleError::SnapshotMismatch);
+        }
+        let mut staged = Self::rehydrate(
+            self.to_record(),
+            &ExpectedLifecycleBinding {
+                space_id: self.space_id,
+                owner: self.owner,
+                member: self.member,
+                epoch: self.epoch,
+                policy_version: self.policy_version,
+            },
+            now,
+        )?;
+        let transition = staged.commit_transfer(
+            snapshot,
+            operation_id,
+            evidence,
+            verification,
+            capacity,
+            ownership,
+            now,
+        )?;
+        if matches!(transition, TransitionOutcome::AlreadyApplied) {
+            return Ok(OwnershipTransferWithInviteOutcome {
+                transition,
+                terminal_invite: None,
+                invite_audit: None,
+            });
+        }
+        if !matches!(transition, TransitionOutcome::Applied { .. }) || staged.owner == self.owner {
+            return Err(LifecycleError::InvalidRecord);
+        }
+        let plan = invite_slot
+            .prepare_owner_transfer(self.space_id, self.owner, staged.owner, now)
+            .map_err(|_| LifecycleError::InvalidRecord)?;
+        let (terminal_invite, invite_audit) = plan.commit();
+        *self = staged;
+        Ok(OwnershipTransferWithInviteOutcome {
+            transition,
+            terminal_invite,
+            invite_audit,
+        })
+    }
+
     /// Commit chuyển chủ, chung đường tự nguyện/đóng tài khoản: xác thực
     /// lại của người nhận, bản chép kiểm chứng đủ đúng tổng đã chốt lúc
     /// bắt đầu chép và đích còn kết nối, bằng chứng sở hữu/dung lượng
@@ -3351,7 +3466,7 @@ impl SpaceLifecycle {
     /// Ảnh chụp/bằng chứng lệch, bản chép chưa đủ, đích mất kết nối, sai
     /// pha hoặc quá hạn đóng tài khoản.
     #[allow(clippy::too_many_arguments)]
-    pub fn commit_transfer(
+    pub(crate) fn commit_transfer(
         &mut self,
         snapshot: &LifecycleSnapshot,
         operation_id: LifecycleOperationId,
