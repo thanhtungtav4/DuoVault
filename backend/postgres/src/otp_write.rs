@@ -1,15 +1,16 @@
 //! Ghi đầu sổ OTP và ref trong thứ tự 0022, trước hàng yêu cầu 0033.
-//! Chưa có đường so mã. 7b từ chối mọi mutation có hiệu ứng audit/thông
-//! báo cho tới khi 7c nối chúng cùng giao dịch; không mở route.
+//! Tx1 commit admission trước khi Tx2 so mã; hiệu ứng ghi cùng giao dịch.
+//! Không cấp phiên hoặc mở route (caller L6 ghi phiên trong Tx2).
 use duovault_domain::ids::{AccountId, EmailIdentityId, OtpChallengeId, OtpVerificationAttemptId};
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::otp_passkey_defence::{
-    AccountOtpDefence, OtpBeginOutcome, OtpDefenceEffect, OtpIssueOutcome, OtpPurpose,
-    OtpRecordOutcome, OtpRecordedOutcome, OtpVerificationOutcome,
+    AccountOtpDefence, OtpBeginOutcome, OtpIssueOutcome, OtpPurpose, OtpRecordOutcome,
+    OtpRecordedOutcome, OtpVerificationOutcome, VerifiedOtpAssertion,
 };
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::otp_effects::write_effects;
 use crate::otp_read::{self, purpose_label};
 use crate::{OtpLoginBinding, PgStore, StoreError, StoreTransaction};
 
@@ -37,9 +38,10 @@ pub enum OtpIssueWriteOutcome {
     Issued,
     NotIssued,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OtpRejectedWriteOutcome {
-    Recorded,
+#[must_use]
+pub enum OtpVerificationWriteOutcome {
+    Verified { assertion: VerifiedOtpAssertion },
+    Failed,
     NotAvailable,
 }
 
@@ -68,7 +70,7 @@ struct LockedAccount {
     now: UnixSeconds,
 }
 
-// Combined canonical order: prior audit head, account lock, OTP head,
+// Combined canonical order: device registry, audit head, account lock, OTP head,
 // closure head, email change row (0022 + 0015). Same-account exclusive
 // account_locks lock serializes all sign-in writers, including lazy genesis.
 async fn lock_account(
@@ -81,6 +83,15 @@ async fn lock_account(
     // entry. Reserve two slots conservatively, including other purpose slots.
     // A later concurrent append can still exhaust headroom: Tx2 rolls back,
     // leaving durable in-flight; never compare before confirmed Tx1 commit.
+    let registry: Option<Uuid> = sqlx::query_scalar(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR SHARE",
+    )
+    .bind(account.as_uuid())
+    .fetch_optional(&mut *conn)
+    .await?;
+    if registry.is_none() {
+        return Ok(None);
+    }
     let audit: Option<bool> = sqlx::query_scalar(
         "SELECT phase='open' AND max_tracked_entries-(last_sequence-purged_count)>=2
         AND generation<=999999998 AND last_sequence<=999999998
@@ -147,14 +158,6 @@ async fn create_defence(
     Ok(AccountOtpDefence::genesis(account, now))
 }
 
-fn reject_effects(effects: &[OtpDefenceEffect]) -> Result<(), StoreError> {
-    if effects.is_empty() {
-        Ok(())
-    } else {
-        Err(StoreError::OtpEffectsPending)
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Mutation {
     Observe,
@@ -168,6 +171,7 @@ enum Mutation {
         attempt: OtpVerificationAttemptId,
     },
     Failed(OtpVerificationAttemptId),
+    Verified(OtpVerificationAttemptId),
 }
 impl Mutation {
     fn label_and_id(self) -> (&'static str, Option<Uuid>) {
@@ -176,6 +180,7 @@ impl Mutation {
             Self::Issue { challenge, .. } => ("challenge_issued", Some(challenge.as_uuid())),
             Self::Begin { attempt, .. } => ("verification_begun", Some(attempt.as_uuid())),
             Self::Failed(attempt) => ("outcome_failed", Some(attempt.as_uuid())),
+            Self::Verified(attempt) => ("outcome_verified", Some(attempt.as_uuid())),
         }
     }
 }
@@ -300,7 +305,7 @@ async fn persist_transition(
             identity,
             Some(challenge.as_uuid()),
         )),
-        Mutation::Observe | Mutation::Failed(_) => None,
+        Mutation::Observe | Mutation::Failed(_) | Mutation::Verified(_) => None,
     };
     if let Some((identifier, kind, identity, challenge)) = reference {
         sqlx::query("INSERT INTO app.account_otp_defence_refs(account_id,identifier,identifier_kind,purpose,email_identity_id,challenge_id,recorded_at,resulting_generation) VALUES($1,$2,$3,'sign_in',$4,$5,to_timestamp($6),$7)")
@@ -359,7 +364,6 @@ impl StoreTransaction {
             };
             let previous = defence.generation();
             let outcome = defence.issue(challenge, OtpPurpose::SignIn, identity, now);
-            reject_effects(outcome.effects())?;
             let issued = matches!(outcome, OtpIssueOutcome::Issued { .. });
             persist_transition(
                 conn,
@@ -373,6 +377,14 @@ impl StoreTransaction {
                 } else {
                     Mutation::Observe
                 },
+            )
+            .await?;
+            write_effects(
+                conn,
+                account,
+                identity,
+                defence.to_record().last_event_at,
+                outcome.effects(),
             )
             .await?;
             if issued {
@@ -397,65 +409,109 @@ impl StoreTransaction {
         .await
     }
 
-    /// Tx2 persistence primitive 7b for a rejected fake comparison outcome.
-    /// No actual code comparison or session path; 7c must wire atomic effects.
+    /// Tx2 must be committed by caller with session insertion (L6) only for
+    /// `Verified`. Comparator receives opaque stored tag/version once, under
+    /// locks, after confirmed Tx1 commit. Any error poisons Tx2; admission
+    /// remains durable and expires as a failed attempt. No secrets logged.
     /// # Errors
-    /// Lỗi PG/record hoặc hiệu ứng pending; admission Tx1 remains durable.
-    pub async fn record_rejected_otp_login(
+    /// Lỗi PG/record/comparator/effect; transaction is poisoned.
+    pub async fn complete_otp_login(
         &mut self,
         ticket: OtpAdmissionTicket,
-    ) -> Result<OtpRejectedWriteOutcome, StoreError> {
+        compare: impl FnOnce(&[u8; 32], i32) -> Result<bool, StoreError> + Send,
+    ) -> Result<OtpVerificationWriteOutcome, StoreError> {
         self.run(async |conn| {
             let Some(request) = otp_read::read_request(conn, &ticket.request_tag).await? else {
-                return Ok(OtpRejectedWriteOutcome::NotAvailable);
+                return Ok(OtpVerificationWriteOutcome::NotAvailable);
             };
             let binding = ticket.binding;
             let attempt = ticket.attempt;
             if request.binding() != Some(binding) {
-                return Ok(OtpRejectedWriteOutcome::NotAvailable);
+                return Ok(OtpVerificationWriteOutcome::NotAvailable);
             }
             let Some(locked) =
                 lock_account(conn, binding.account_id, binding.email_identity_id).await?
             else {
-                return Ok(OtpRejectedWriteOutcome::NotAvailable);
+                return Ok(OtpVerificationWriteOutcome::NotAvailable);
             };
+            if !locked.audit_available {
+                return Err(StoreError::OtpAuditUnavailable);
+            }
             let now = locked.now;
             let Some(mut defence) = locked.defence else {
                 return Err(INVALID);
             };
-            let existing = defence.to_record().challenges.iter().any(|c| {
-                c.challenge_id == binding.challenge_id
-                    && c.purpose == OtpPurpose::SignIn
-                    && c.email_identity == binding.email_identity_id
-                    && c.in_flight_attempt_id == Some(attempt)
-            });
-            if !existing {
-                return Ok(OtpRejectedWriteOutcome::NotAvailable);
+            let record = defence.to_record();
+            let Some(challenge) = record
+                .challenges
+                .iter()
+                .find(|c| c.challenge_id == binding.challenge_id)
+            else {
+                return Ok(OtpVerificationWriteOutcome::NotAvailable);
+            };
+            if challenge.purpose != OtpPurpose::SignIn
+                || challenge.email_identity != binding.email_identity_id
+                || challenge.issued_at != request.created_at()
+                || challenge.expires_at != request.expires_at()
+                || challenge.in_flight_attempt_id != Some(attempt)
+            {
+                return Ok(OtpVerificationWriteOutcome::NotAvailable);
             }
+            let begun = challenge.in_flight_begun_at.ok_or(INVALID)?;
+            let expected_expiry = begun
+                .get()
+                .checked_add(duovault_domain::cto_policy::OTP_VERIFICATION_ADMISSION_TTL_SECS)
+                .ok_or(INVALID)?
+                .min(challenge.expires_at.get());
+            if expected_expiry != ticket.admission_expires_at.get()
+                || now < record.last_event_at
+                || now < begun
+            {
+                return Ok(OtpVerificationWriteOutcome::NotAvailable);
+            }
+            let stale = now >= ticket.admission_expires_at;
+            // Expired admissions are observed fail-closed, never compared.
+            let matched = if stale {
+                false
+            } else {
+                compare(request.code_tag(), request.tag_key_version())?
+            };
             let previous = defence.generation();
             let outcome = defence.record_outcome(
                 binding.challenge_id,
                 attempt,
-                OtpVerificationOutcome::CodeRejected,
+                if matched {
+                    OtpVerificationOutcome::CodeMatched
+                } else {
+                    OtpVerificationOutcome::CodeRejected
+                },
                 now,
             );
-            reject_effects(outcome.effects())?;
-            let failed = matches!(outcome, OtpRecordOutcome::Failed { .. });
             persist_transition(
                 conn,
                 previous,
                 &defence,
-                if failed {
-                    Mutation::Failed(attempt)
-                } else {
-                    Mutation::Observe
+                match &outcome {
+                    OtpRecordOutcome::Failed { .. } => Mutation::Failed(attempt),
+                    OtpRecordOutcome::Verified { .. } => Mutation::Verified(attempt),
+                    _ => Mutation::Observe,
                 },
             )
             .await?;
-            Ok(if failed {
-                OtpRejectedWriteOutcome::Recorded
-            } else {
-                OtpRejectedWriteOutcome::NotAvailable
+            write_effects(
+                conn,
+                binding.account_id,
+                binding.email_identity_id,
+                defence.to_record().last_event_at,
+                outcome.effects(),
+            )
+            .await?;
+            Ok(match outcome {
+                OtpRecordOutcome::Verified { assertion, .. } => {
+                    OtpVerificationWriteOutcome::Verified { assertion }
+                }
+                OtpRecordOutcome::Failed { .. } => OtpVerificationWriteOutcome::Failed,
+                _ => OtpVerificationWriteOutcome::NotAvailable,
             })
         })
         .await
@@ -465,9 +521,9 @@ impl PgStore {
     /// Own Tx1. Fresh server attempt, audit preflight and admission commit
     /// before giving caller ticket. Unknown commit returns error, no ticket.
     /// Caller must already have committed rate-limit transaction (L1).
-    /// No comparison, no route until 7c/L6.
+    /// No comparison or route in Tx1.
     /// # Errors
-    /// Lỗi PG/record, effect pending hoặc commit không chắc chắn.
+    /// Lỗi PG/record/effect hoặc commit không chắc chắn.
     pub async fn begin_otp_login_attempt(
         &self,
         request_tag: &[u8; 32],
@@ -516,7 +572,6 @@ impl PgStore {
                     binding.email_identity_id,
                     now,
                 );
-                reject_effects(began.effects())?;
                 let admission_expires_at = match &began {
                     OtpBeginOutcome::Admitted { admission, .. } => {
                         Some(admission.admission_expires_at())
@@ -536,6 +591,14 @@ impl PgStore {
                     } else {
                         Mutation::Observe
                     },
+                )
+                .await?;
+                write_effects(
+                    conn,
+                    binding.account_id,
+                    binding.email_identity_id,
+                    defence.to_record().last_event_at,
+                    began.effects(),
                 )
                 .await?;
                 Ok(
