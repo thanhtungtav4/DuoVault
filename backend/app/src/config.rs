@@ -4,6 +4,7 @@
 //! - Đăng nhập tắt mặc định và chỉ bật được ở `dev`. `staging` và `production`
 //!   từ chối khởi động nếu cờ bật (ADR-0014).
 //! - Đăng nhập bật thì phải có đủ năm khóa, đúng độ dài và khác nhau.
+//!   Tra danh tính email chỉ chấp nhận version 1 theo pin CSDL 0033.
 //! - Lỗi chỉ nêu **tên** biến, không bao giờ nêu giá trị đã đọc.
 
 use std::ffi::OsString;
@@ -60,6 +61,8 @@ pub enum AppConfigError {
     MissingKey(&'static str),
     #[error("{0} must be <version>:<64 hex digits>, with a version from 1 to 2147483647")]
     InvalidKey(&'static str),
+    #[error("{0} must use key version 1")]
+    EmailLookupVersion(&'static str),
     #[error("{0} and {1} hold the same key")]
     DuplicateKey(&'static str, &'static str),
 }
@@ -138,10 +141,17 @@ impl LoginKeys {
             let var = key_var(purpose);
             let value = lookup(var).ok_or(AppConfigError::MissingKey(var))?;
             let value = value.into_string().map(Zeroizing::new);
-            value
+            let key = value
                 .ok()
                 .and_then(|value| parse_key(purpose, &value))
-                .ok_or(AppConfigError::InvalidKey(var))
+                .ok_or(AppConfigError::InvalidKey(var))?;
+            // 0033 pins email_identities.tag_key_version = 1. A new
+            // lookup-key version without the matching keyring/schema
+            // slice can split one normalized email into two identities.
+            if purpose == DigestPurpose::EmailLookup && key.version().get() != 1 {
+                return Err(AppConfigError::EmailLookupVersion(var));
+            }
+            Ok(key)
         };
         let keys = Self {
             email_lookup: load(DigestPurpose::EmailLookup)?,
@@ -278,9 +288,30 @@ mod tests {
     }
 
     #[test]
+    fn login_email_lookup_requires_database_pinned_version_one() {
+        let var = key_var(DigestPurpose::EmailLookup);
+        let mut rejected = Vec::new();
+        for version in [2, 7, 2_147_483_647] {
+            let mut vars = dev_login();
+            let value = format!("{version}:{}", "ef".repeat(32));
+            vars.insert(var, value.clone());
+            let result = load(&vars);
+            if let Err(error) = &result {
+                assert_eq!(*error, AppConfigError::EmailLookupVersion(var));
+                let shown = format!("{error} {error:?}");
+                assert!(shown.contains(var));
+                assert!(!shown.contains(&value));
+                assert!(!shown.contains(&"ef".repeat(32)));
+            }
+            rejected.push(result.is_err());
+        }
+        assert_eq!(rejected, [true, true, true]);
+    }
+
+    #[test]
     fn dev_login_loads_each_key_for_its_own_purpose() {
         let mut vars = dev_login();
-        vars.insert("DEV_DIGEST_KEY_OTP_CODE", format!("7:{}", "AB".repeat(32)));
+        vars.insert("DEV_DIGEST_KEY_OTP_CODE", format!("1:{}", "AB".repeat(32)));
         let keys = load(&vars).unwrap().login.unwrap();
         let loaded = [
             &keys.email_lookup,
@@ -290,13 +321,52 @@ mod tests {
             &keys.rate_limit,
         ];
         assert_eq!(loaded.map(DigestKey::purpose), DigestPurpose::ALL);
-        assert_eq!(loaded.map(|key| key.version().get()), [1, 7, 1, 1, 1]);
+        assert_eq!(loaded.map(|key| key.version().get()), [1, 1, 1, 1, 1]);
         let expected = DigestKey::new(
             DigestPurpose::OtpCode,
-            KeyVersion::new(7).unwrap(),
+            KeyVersion::new(1).unwrap(),
             &[0xab; 32],
         );
         assert!(keys.otp_code.has_same_material(&expected.unwrap()));
+    }
+
+    #[test]
+    fn email_pin_does_not_restrict_other_digest_purposes() {
+        let mut vars = dev_login();
+        // The singleton DB pin applies to identity lookup, not transient
+        // OTP/token/request/rate-limit tags. No real key rotation enabled.
+        for purpose in DigestPurpose::ALL
+            .into_iter()
+            .filter(|p| *p != DigestPurpose::EmailLookup)
+        {
+            let var = key_var(purpose);
+            let (_, material) = vars.get(var).unwrap().split_once(':').unwrap();
+            let updated = format!("2:{material}");
+            vars.insert(var, updated);
+        }
+        let keys = load(&vars).unwrap().login.unwrap();
+        assert_eq!(
+            [
+                &keys.email_lookup,
+                &keys.otp_code,
+                &keys.session_token,
+                &keys.login_request,
+                &keys.rate_limit
+            ]
+            .map(|key| key.version().get()),
+            [1, 2, 2, 2, 2]
+        );
+    }
+
+    #[test]
+    fn disabled_login_ignores_email_key_version() {
+        let mut vars = dev_login();
+        vars.insert(LOGIN_ENABLED_VAR, "false".to_owned());
+        vars.insert(
+            key_var(DigestPurpose::EmailLookup),
+            format!("7:{}", "fe".repeat(32)),
+        );
+        assert!(load(&vars).unwrap().login.is_none());
     }
 
     #[test]
