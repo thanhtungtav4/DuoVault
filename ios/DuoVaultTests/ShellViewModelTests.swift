@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import DuoVault
 
@@ -44,6 +45,24 @@ final class ShellViewModelTests: XCTestCase {
         let model = ShellViewModel()
         model.lock()
         XCTAssertEqual(model.state, .initial)
+    }
+
+    func testBackgroundLocksAndResetsNavigation() {
+        let model = unlockedModel()
+        model.selectTab(.spaces)
+        model.openSpaceDetail()
+        model.scenePhaseChanged(to: .background)
+        XCTAssertEqual(model.state, .initial)
+    }
+
+    func testInactiveAndActiveKeepUnlockedState() {
+        let model = unlockedModel()
+        model.selectTab(.spaces)
+        model.openSpaceDetail()
+        let before = model.state
+        model.scenePhaseChanged(to: .inactive)
+        model.scenePhaseChanged(to: .active)
+        XCTAssertEqual(model.state, before)
     }
 
     func testSelectTabSwitchesTabs() {

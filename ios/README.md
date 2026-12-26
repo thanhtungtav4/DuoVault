@@ -22,6 +22,7 @@ bash tools/mobile/verify.sh ios "$SIMULATOR_UDID" "$(mktemp -d)"
 cho `xcodebuild test`. Cả hai dùng app demo, không cần ký hay backend.
 
 - `DuoVault/App/` điểm vào app; `Features/Shell|Vault|Spaces|Settings|Shared/` khung demo DuetVault (cổng khóa, tab Két/Space/Cài đặt, màn dung lượng; dữ liệu giả `DemoData`, chưa mã hóa, không máy chủ, điều hướng bằng trạng thái của `ShellViewModel`); `DesignSystem/` token màu từ mockup v2 và `Components/` dùng chung; `Resources/Localizable.xcstrings` chuỗi tiếng Việt và tiếng Anh. Tên hiển thị DuetVault, bundle/target giữ nguyên.
+- `Features/Privacy/` che nội dung khi scene không active, khi màn hình đang bị ghi/phản chiếu, và sau tín hiệu chụp màn hình. iOS không cho app chặn chụp màn hình; tín hiệu đến sau khi ảnh đã lưu. Lớp che nằm trong `ShellView`, nên sheet/alert hiển thị phía trên phải tự che.
 - Chưa gắn lõi Rust: đóng gói XCFramework và gọi qua UniFFI là phần của spike S8.
 - Bundle ID `com.duovault.app` là tạm, đổi theo tên miền thật trước khi tạo App ID trên Apple Developer.
 
