@@ -15,6 +15,7 @@ import uuid
 
 DB = Path(__file__).resolve().parents[2] / "backend" / "db"
 sys.path.insert(0, str(DB))
+import db_roles_checks  # noqa: E402
 import executor_checks  # noqa: E402
 import login_checks  # noqa: E402
 import lock_privilege_checks  # noqa: E402
@@ -5020,6 +5021,21 @@ def main():
     with fixture() as cid:
         executor_checks.check(cid, DATABASE, psql(cid, "postgres"))
     print("executor checks: all passed", flush=True)
+    db_roles_only()
+
+
+def db_roles_only():
+    with fixture() as cid:
+        cmd = psql(cid, "postgres")
+        version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
+        require(170000 <= int(version) < 180000, "PG major must be 17")
+        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(),
+                       check=True)
+        db_roles_checks.check(cid, DATABASE, psql)
+        run(cid, range(1, 19), final=False)
+        db_roles_checks.check_pre_grants(cid, DATABASE, psql)
+        run(cid, range(19, LAST_MIGRATION + 1), final=False)
+        db_roles_checks.check_migrated(cid, DATABASE, psql)
 
 
 def ready_drift_only(all_tests=False):
@@ -5058,6 +5074,9 @@ def ready_drift_only(all_tests=False):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--db-roles-only"]:
+        db_roles_only()
+        sys.exit(0)
     if sys.argv[1:] == ["--ready-drift-only"]:
         sys.exit(ready_drift_only())
     if sys.argv[1:] == ["--postgres-tests"]:
