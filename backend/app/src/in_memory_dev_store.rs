@@ -672,7 +672,7 @@
 //! `invite_slot_generation` arity 3, `issue_invite` arity 8,
 //! `consume_invite` arity 7, `consume_invite_bound` arity 7,
 //! `cancel_invite_bound` arity 4, `reject_join_bound` arity 6,
-//! `complete_join_bound` arity 12,
+//! `complete_join_bound` arity 14,
 //! `change_configuration_bound` arity 8,
 //! `lookup_account_operation` arity 8,
 //! `record_account_operation` arity 4,
@@ -775,8 +775,8 @@
 //! use duovault_app::InMemoryDevStore;
 //! fn complete_bound(store: &InMemoryDevStore) {
 //!     let _ = store.complete_join_bound(
-//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
-//!         todo!(), todo!(), todo!(),
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
+//!         todo!(), todo!(), todo!(), todo!(), todo!(), todo!(), todo!(),
 //!     );
 //! }
 //! ```
@@ -836,14 +836,15 @@ use duovault_domain::invite::{
     JoinOutcome, JoinOutcomeRecorder, SpaceInviteSlot, SpaceJoinContext, UnixSeconds,
 };
 use duovault_domain::lease::{AccountState, DeviceState, MembershipState, PolicyVersion};
+#[cfg(test)]
+use duovault_domain::lifecycle::TransitionOutcome;
 use duovault_domain::lifecycle::{
-    DeleteMode, LifecycleEffect, LifecycleEventKind, LifecycleOperationKind, LifecycleSnapshot,
-    NotifyTarget, OperationParameters, RecordedOutcome as LifecycleRecordedOutcome, SpaceLifecycle,
-    TransitionOutcome,
+    DeleteMode, LifecycleEventKind, LifecycleOperationKind, LifecycleSnapshot, OperationParameters,
+    RecordedOutcome as LifecycleRecordedOutcome, SpaceLifecycle,
 };
 use duovault_domain::membership::{
-    MembershipEffect, MembershipOutcome, MembershipPolicy, MembershipRecordedOutcome,
-    SpaceMembership, VerifiedMemberKeyProvisionAssertion,
+    MembershipOutcome, MembershipPolicy, SpaceMembership, VerifiedMemberKeyProvisionAssertion,
+    prepare_membership_join,
 };
 use duovault_domain::operation_ledger::{
     AccountCreationOperationKind, AccountCreationRecordedOutcome, AccountOperationLedger,
@@ -884,7 +885,8 @@ use crate::atomic_grant::{
 #[cfg(test)]
 use crate::auth_scope::VerifiedSpaceOwnershipAssertion;
 use crate::auth_scope::{AuthSessionId, AuthenticatedScope};
-use crate::device_registry_bundle::PlannedOperationLedgerGenesis;
+use crate::device_registry_bundle::{PlannedOperationLedgerGenesis, ResolvedJoinAuthority};
+use crate::invite_endpoint::JoinExpectedBinding;
 use crate::session_registry::{RegisterSessionError, SessionLedger};
 
 /// Trần số slot của kho dev, tầng gọi truyền tường minh. Mọi trần phải
@@ -3197,37 +3199,18 @@ impl InMemoryDevStore {
     /// `u64::MAX` của tham gia mới; exact-retry ở fence `MAX`
     /// vẫn `AlreadyJoined`).
     ///
-    /// Sau pre-validate mới gọi `membership.complete_join`:
-    /// lỗi domain restore nguyên trạng generic;
-    /// `AlreadyApplied` bắt buộc tra cứu `ExactRetry` trước đó
-    /// (nếu `Unseen` thì bundle/sổ bất nhất: poison slot space,
-    /// generic, không ack), hợp lệ là `AlreadyJoined` fence
-    /// nguyên; `Joined` bắt buộc `Unseen` trước đó (ngược lại
-    /// poison), kiểm đúng bốn hiệu ứng membership theo thứ tự/
-    /// trục rồi thực thi cùng khóa: ghi `Accepted` bởi chủ
-    /// (lỗi là poison slot), composite vòng đời + audit tại
-    /// đúng vị trí quan sát trần cũ phải `Applied` đúng bốn
-    /// hiệu ứng audit/notify chủ/notify thành viên/hủy lời mời
-    /// và append đúng một entry audit `MemberJoined` (khác là
-    /// poison; đích đã pre-validate nên lỗi tại đây là bất
-    /// nhất nội bộ), hàng rào epoch nguyên/`policy_version`
-    /// +1/thành viên đúng ứng viên (lệch poison), ghi đúng bốn
-    /// bản ghi journal fake đúng thứ tự hiệu ứng (đích chủ/ứng
-    /// viên đã resolve, audit/hủy lời mời không đích, mốc
-    /// `now`; không enqueue/dispatch notification, hiệu ứng
-    /// hủy lời mời chỉ là bản ghi thứ tư — lời mời hiện tại
-    /// giữ `Consumed Accepted` làm bằng chứng exact-retry,
-    /// không trả hiệu ứng/audit sequence ra caller) +
-    /// `config_member_joined_at = Some(joined_at)`, kiểm bất
-    /// biến cuối, rồi mới
-    /// mint khẳng định ghi sổ ứng viên **chỉ tại điểm này**
-    /// (ứng viên, UUID thao tác, `Membership`/`Join`, đích
-    /// trên, không cặp nhạy cảm, fingerprint,
-    /// `Membership(Joined)`,
-    /// `resulting_generation = membership.generation()`) và ghi
-    /// phải `Applied` (khác là poison cả slot space lẫn sổ ứng
-    /// viên). Thành công fence space +1 và fence sổ ứng viên
-    /// +1, restore cả hai, trả `Joined`.
+    /// Sau pre-validate: đường retry đọc-only yêu cầu ExactRetry và
+    /// grant Applied exact; Accepted+Unseen bất nhất bị poison bằng
+    /// facts đã có, không xuất phát từ staged mutation.
+    /// Đường mới prepare toàn bộ membership, invite, lifecycle/audit,
+    /// sổ ứng viên qua rehydrate nội bộ domain, kiểm exact hiệu ứng và
+    /// bản ghi. Lỗi bước nào cũng restore bundle/sổ nguyên trạng, grant
+    /// đúng chưa bị tiêu thụ. Journal và box chuẩn bị trước commit.
+    /// Commit chỉ chuyển giá trị đã chuẩn bị, tăng hai fence, ghi grant
+    /// cuối cùng khi vẫn giữ khóa bundles → dev → session → grant.
+    /// Không expect/unwrap/Result sau mutation đầu tiên.
+    /// Journal fake không enqueue/dispatch; invite Accepted là bằng
+    /// chứng retry, không trả hiệu ứng/audit sequence ra ngoài.
     ///
     /// # Errors
     ///
@@ -3248,16 +3231,65 @@ impl InMemoryDevStore {
         candidate: AccountId,
         attempt: JoinAttemptId,
         alias: WatermarkAliasId,
-        candidate_account_state: AccountState,
-        snapshot: LifecycleSnapshot,
+        authority: &ResolvedJoinAuthority<'_>,
+        expected: JoinExpectedBinding,
         lifecycle_operation_id: LifecycleOperationId,
         ledger_fingerprint: OperationIntentFingerprint,
         key_assertion: VerifiedMemberKeyProvisionAssertion,
+        grant: &SensitiveActionGrant,
+        expected_grant_binding: ServerExpectedGrantBinding,
         now: UnixSeconds,
     ) -> Result<(u64, CompleteJoinOutcome), StoreError> {
         let operation_id = key_assertion.operation_id();
         let mut inner = self.lock()?;
         let _sessions = self.check_presenter_session(&inner, scope, now)?;
+        if authority.owner() != scope.account_id() || authority.candidate() != candidate {
+            return Err(StoreError::CasConflict);
+        }
+        // Lock order: bundles -> dev inner -> live session -> grant ledger.
+        // Bind grant to the exact membership operation, owner session, action
+        // and independent binding before any domain mutation.
+        let grant_operation =
+            duovault_domain::ids::SensitiveOperationId::from_uuid(operation_id.as_uuid())
+                .ok_or(StoreError::CasConflict)?;
+        let reservation = self
+            .grant_ledger
+            .prepare_locked(
+                grant,
+                grant_operation,
+                ExpectedGrantUse {
+                    account_id: scope.account_id(),
+                    device_id: Some(scope.device_id()),
+                    session_id: scope.session_id(),
+                    action: SensitiveAction::ConfirmMember {
+                        space: space_id,
+                        member: candidate,
+                    },
+                    binding: expected_grant_binding.binding(),
+                    pending_email_change_retry: false,
+                },
+                now,
+            )
+            .map_err(|_| StoreError::CasConflict)?;
+        match reservation.kind() {
+            PreparedGrantKind::BurnMismatch | PreparedGrantKind::BurnOutsideWindow => {
+                reservation.commit();
+                return Err(StoreError::CasConflict);
+            }
+            PreparedGrantKind::AlreadyConsumed {
+                ack_candidate: false,
+            } => return Err(StoreError::CasConflict),
+            _ => {}
+        }
+        // Account and restriction come from actual owner/candidate under one
+        // bundle guard. Valid fresh grant is not burned on any such denial.
+        if authority.owner_restriction() != AccountRestriction::None
+            || authority.candidate_state() != AccountState::Active
+            || authority.candidate_restriction() != AccountRestriction::None
+        {
+            return Err(StoreError::CasConflict);
+        }
+        let candidate_account_state = authority.candidate_state();
         let slot = inner
             .spaces
             .get_mut(&space_id)
@@ -3272,25 +3304,39 @@ impl InMemoryDevStore {
         // Claim đối chiếu trạng thái lưu: lệch restore generic,
         // không poison/fence, sổ ứng viên chưa bị chạm.
         let claim_matches = scope.account_id() == owner_id
-            && snapshot.space_id == space_id
-            && snapshot.actor == scope.account_id()
-            && snapshot.device_id == scope.device_id()
-            && snapshot.expected_owner == owner_id
-            && snapshot.expected_member == bundle.lifecycle.member()
-            && snapshot.epoch == bundle.lifecycle.epoch()
-            && snapshot.policy_version == bundle.lifecycle.policy_version()
+            && expected.space_id == space_id
+            && expected.actor == scope.account_id()
+            && expected.device_id == scope.device_id()
+            && expected.expected_owner == owner_id
+            && expected.expected_member == bundle.lifecycle.member()
+            && expected.epoch == bundle.lifecycle.epoch()
+            && expected.policy_version == bundle.lifecycle.policy_version()
             && key_assertion.space_id() == space_id
             && key_assertion.owner() == owner_id
             && key_assertion.owner_device_id() == scope.device_id()
             && key_assertion.candidate() == candidate
             && key_assertion.invite_id() == invite_id
             && key_assertion.join_attempt_id() == attempt
-            && key_assertion.epoch() == snapshot.epoch
-            && key_assertion.policy_version() == snapshot.policy_version;
+            && key_assertion.epoch() == expected.epoch
+            && key_assertion.policy_version() == expected.policy_version;
         if !claim_matches {
             restore_taken_space_bundle(&mut inner, space_id, bundle);
             return Err(StoreError::CasConflict);
         }
+        let snapshot = LifecycleSnapshot {
+            space_id,
+            actor: owner_id,
+            device_id: scope.device_id(),
+            account: AccountState::Active,
+            membership: MembershipState::Active(Role::Owner),
+            member_permissions: bundle.config.config().member_permissions(),
+            device: DeviceState::Active(DeviceContext::Primary),
+            expected_owner: owner_id,
+            expected_member: bundle.lifecycle.member(),
+            epoch: bundle.lifecycle.epoch(),
+            policy_version: bundle.lifecycle.policy_version(),
+            restriction: authority.owner_restriction(),
+        };
         // Exact invite: ô rỗng cũng lệch, restore generic không
         // poison/fence (khuôn bound consume/cancel/reject).
         if bundle.invite_slot.current().map(|invite| invite.id()) != Some(invite_id) {
@@ -3304,7 +3350,7 @@ impl InMemoryDevStore {
             return Err(StoreError::NotFound);
         };
         let ledger_fence = ledger_slot.fence;
-        let mut ledger = match take_ledger(ledger_slot, candidate) {
+        let ledger = match take_ledger(ledger_slot, candidate) {
             Ok(ledger) => ledger,
             Err(error) => {
                 restore_taken_space_bundle(&mut inner, space_id, bundle);
@@ -3373,6 +3419,19 @@ impl InMemoryDevStore {
                 }
             }
             OperationLookupOutcome::Unseen => {}
+        }
+
+        if exact_retry
+            && !matches!(
+                reservation.kind(),
+                PreparedGrantKind::AlreadyConsumed {
+                    ack_candidate: true
+                }
+            )
+            || !exact_retry && !matches!(reservation.kind(), PreparedGrantKind::WouldApply)
+        {
+            restore_space_and_ledger(&mut inner, space_id, bundle, candidate, &ledger)?;
+            return Err(StoreError::CasConflict);
         }
 
         // Đếm suất + alias trên mọi bundle lành + tombstone
@@ -3523,249 +3582,136 @@ impl InMemoryDevStore {
             next_fences = Some(fences);
         }
 
-        let membership_result = bundle.membership.complete_join(
-            operation_id,
-            &bundle.lifecycle,
+        // Already accepted invite: domain only permits an exact read-only
+        // retry. Seeded accepted+unseen remains a poisoned inconsistency,
+        // using facts of the *existing* bundle, never staged joined facts.
+        if exact_retry || accepted_exact {
+            let Some(current_invite) = bundle.invite_slot.current() else {
+                restore_space_and_ledger(&mut inner, space_id, bundle, candidate, &ledger)?;
+                return Err(StoreError::CasConflict);
+            };
+            let membership_result = bundle.membership.complete_join(
+                operation_id,
+                &bundle.lifecycle,
+                &snapshot,
+                candidate,
+                candidate_account_state,
+                eligibility,
+                current_invite,
+                alias,
+                key_assertion,
+                MembershipPolicy::cto(),
+                now,
+            );
+            return match membership_result {
+                Ok(MembershipOutcome::AlreadyApplied) if exact_retry => {
+                    restore_space_and_ledger(&mut inner, space_id, bundle, candidate, &ledger)?;
+                    Ok((space_fence, CompleteJoinOutcome::AlreadyJoined))
+                }
+                Ok(MembershipOutcome::AlreadyApplied) => {
+                    poison_space_and_restore_ledger(
+                        &mut inner, space_id, &bundle, candidate, &ledger,
+                    )?;
+                    Err(StoreError::Poisoned)
+                }
+                _ => {
+                    restore_space_and_ledger(&mut inner, space_id, bundle, candidate, &ledger)?;
+                    Err(StoreError::CasConflict)
+                }
+            };
+        }
+        let Some((next_space_fence, next_ledger_fence)) = next_fences else {
+            restore_space_and_ledger(&mut inner, space_id, bundle, candidate, &ledger)?;
+            return Err(StoreError::CasConflict);
+        };
+        // Prepare the full new journal/box before the domain token borrows
+        // live destinations. Existing invariants + exact checked effects +
+        // the four prevalidated unique journal records preserve the complete
+        // bundle invariant; no fallible post-commit verifier is necessary.
+        let mut journal = bundle.join_effect_journal.clone();
+        journal.extend([
+            JoinEffectRecord {
+                lifecycle_operation_id,
+                kind: JoinEffectKind::AuditMemberJoined,
+                target_account: None,
+                occurred_at: now,
+            },
+            JoinEffectRecord {
+                lifecycle_operation_id,
+                kind: JoinEffectKind::NotifyOwner,
+                target_account: Some(owner_id),
+                occurred_at: now,
+            },
+            JoinEffectRecord {
+                lifecycle_operation_id,
+                kind: JoinEffectKind::NotifyMember,
+                target_account: Some(candidate),
+                occurred_at: now,
+            },
+            JoinEffectRecord {
+                lifecycle_operation_id,
+                kind: JoinEffectKind::CancelInvites,
+                target_account: None,
+                occurred_at: now,
+            },
+        ]);
+        let mut boxed = Box::new(bundle);
+        // All domain actions (membership, invite, lifecycle/audit, account
+        // ledger) run against validated staged values, not the live ones.
+        let prepared = match prepare_membership_join(
+            &mut boxed.membership,
+            &mut boxed.lifecycle,
+            &mut boxed.invite_slot,
+            &mut boxed.audit_log,
+            &ledger,
             &snapshot,
             candidate,
             candidate_account_state,
             eligibility,
-            bundle
-                .invite_slot
-                .current()
-                .expect("exact invite checked above"),
             alias,
+            lifecycle_operation_id,
+            ledger_fingerprint,
             key_assertion,
-            MembershipPolicy::cto(),
             now,
-        );
-        match membership_result {
+        ) {
+            Ok(prepared) => prepared,
             Err(_) => {
-                restore_space_and_ledger(&mut inner, space_id, bundle, candidate, &ledger)?;
-                Err(StoreError::CasConflict)
+                restore_space_and_ledger(&mut inner, space_id, *boxed, candidate, &ledger)?;
+                return Err(StoreError::CasConflict);
             }
-            Ok(MembershipOutcome::AlreadyApplied) => {
-                if !exact_retry {
-                    // Đã joined phía membership mà sổ ứng viên
-                    // Unseen: bất nhất, poison slot, không ack.
-                    poison_space_and_restore_ledger(
-                        &mut inner, space_id, &bundle, candidate, &ledger,
-                    )?;
-                    return Err(StoreError::Poisoned);
-                }
-                restore_space_and_ledger(&mut inner, space_id, bundle, candidate, &ledger)?;
-                Ok((space_fence, CompleteJoinOutcome::AlreadyJoined))
-            }
-            Ok(MembershipOutcome::Joined { effects }) => {
-                if exact_retry {
-                    poison_space_and_restore_ledger(
-                        &mut inner, space_id, &bundle, candidate, &ledger,
-                    )?;
-                    return Err(StoreError::Poisoned);
-                }
-                let Some((next_space_fence, next_ledger_fence)) = next_fences else {
-                    // Joined ngoài đường Pending+Unseen đã
-                    // pre-validate là bất nhất nội bộ.
-                    poison_space_and_restore_ledger(
-                        &mut inner, space_id, &bundle, candidate, &ledger,
-                    )?;
-                    return Err(StoreError::Poisoned);
-                };
-                let expected_policy_version = PolicyVersion::new(snapshot.policy_version.get() + 1);
-                let expected_effects = [
-                    MembershipEffect::RecordInviteAccepted {
-                        invite_id,
-                        join_attempt_id: attempt,
-                        member: candidate,
-                    },
-                    MembershipEffect::ApplyLifecycleMemberJoined {
-                        member: candidate,
-                        joined_at: now,
-                        expected_epoch: snapshot.epoch,
-                        expected_policy_version,
-                    },
-                    MembershipEffect::ConsumeJoinedSpaceSlot { member: candidate },
-                    MembershipEffect::AssignWatermarkAlias {
-                        member: candidate,
-                        alias,
-                    },
-                ];
-                if effects.as_slice() != expected_effects
-                    || bundle
-                        .invite_slot
-                        .record_current_join_outcome(
-                            JoinOutcomeRecorder::Owner(scope.account_id()),
-                            JoinOutcome::Accepted,
-                        )
-                        .is_err()
-                {
-                    poison_space_and_restore_ledger(
-                        &mut inner, space_id, &bundle, candidate, &ledger,
-                    )?;
-                    return Err(StoreError::Poisoned);
-                }
-                // Composite domain vòng đời + audit tại đúng vị
-                // trí quan sát trần cũ, cùng critical section:
-                // plan append audit trước, quan sát Applied đúng
-                // bốn hiệu ứng, commit append một entry
-                // MemberJoined (actor ứng viên) — app không mint
-                // khẳng định/không append trực tiếp, đích đã
-                // pre-validate ở trên nên lỗi tại đây là bất
-                // nhất nội bộ (poison như quan sát trần cũ).
-                let lifecycle_result = bundle.lifecycle.observe_member_joined_with_audit(
-                    &mut bundle.audit_log,
-                    lifecycle_operation_id,
-                    candidate,
-                    now,
-                );
-                let expected_lifecycle_effects = [
-                    LifecycleEffect::Audit(LifecycleEventKind::MemberJoined),
-                    LifecycleEffect::Notify {
-                        target: NotifyTarget::Owner,
-                        kind: LifecycleEventKind::MemberJoined,
-                    },
-                    LifecycleEffect::Notify {
-                        target: NotifyTarget::Member,
-                        kind: LifecycleEventKind::MemberJoined,
-                    },
-                    LifecycleEffect::CancelInvites,
-                ];
-                let lifecycle_applied = matches!(
-                    &lifecycle_result,
-                    Ok(TransitionOutcome::Applied { effects })
-                        if effects.as_slice() == expected_lifecycle_effects
-                );
-                if !lifecycle_applied
-                    || bundle.lifecycle.epoch() != snapshot.epoch
-                    || bundle.lifecycle.policy_version() != expected_policy_version
-                    || bundle.lifecycle.member() != Some(candidate)
-                {
-                    poison_space_and_restore_ledger(
-                        &mut inner, space_id, &bundle, candidate, &ledger,
-                    )?;
-                    return Err(StoreError::Poisoned);
-                }
-                // Ghi đúng bốn bản ghi journal hiệu ứng tham
-                // gia fake trong kho, đúng thứ tự hiệu ứng vòng
-                // đời vừa kiểm, đích đã resolve (chủ/ứng viên;
-                // audit/hủy lời mời không đích): bản ghi
-                // `AuditMemberJoined` là bằng chứng journal của
-                // entry audit domain composite vừa append đồng
-                // bộ ở trên (journal giữ nguyên bốn bản ghi/trần
-                // 64, không rút bản ghi audit khỏi journal),
-                // không enqueue/dispatch thông báo, không gọi
-                // hủy lời mời hiện tại (lời mời `Consumed
-                // Accepted` giữ nguyên làm bằng chứng
-                // exact-retry), không trả hiệu ứng/audit
-                // sequence ra caller (residual doc module).
-                bundle.join_effect_journal.extend([
-                    JoinEffectRecord {
-                        lifecycle_operation_id,
-                        kind: JoinEffectKind::AuditMemberJoined,
-                        target_account: None,
-                        occurred_at: now,
-                    },
-                    JoinEffectRecord {
-                        lifecycle_operation_id,
-                        kind: JoinEffectKind::NotifyOwner,
-                        target_account: Some(owner_id),
-                        occurred_at: now,
-                    },
-                    JoinEffectRecord {
-                        lifecycle_operation_id,
-                        kind: JoinEffectKind::NotifyMember,
-                        target_account: Some(candidate),
-                        occurred_at: now,
-                    },
-                    JoinEffectRecord {
-                        lifecycle_operation_id,
-                        kind: JoinEffectKind::CancelInvites,
-                        target_account: None,
-                        occurred_at: now,
-                    },
-                ]);
-                bundle.config_member_joined_at = Some(now);
-                if !space_bundle_invariant_holds(&bundle, space_id, owner_id) {
-                    poison_space_and_restore_ledger(
-                        &mut inner, space_id, &bundle, candidate, &ledger,
-                    )?;
-                    return Err(StoreError::Poisoned);
-                }
-                // Mint khẳng định ghi sổ chỉ tại điểm này, sau
-                // khi mọi aggregate nguồn đã áp dụng trong khóa.
-                let record_assertion = VerifiedOperationRecordAssertion::from_server_verification(
-                    candidate,
-                    operation_id.as_uuid(),
-                    OperationFamily::Membership,
-                    OperationKind::Membership(MembershipOperationKind::Join),
-                    target,
-                    None,
-                    ledger_fingerprint,
-                    OperationRecordedOutcome::Membership(MembershipRecordedOutcome::Joined),
-                    Some(bundle.membership.generation()),
-                );
-                let expected_sequence = ledger.last_sequence() + 1;
-                let record_result = ledger.record(record_assertion, now);
-                let record_applied = matches!(
-                    &record_result,
-                    Ok(AccountOperationLedgerOutcome::Applied { effects })
-                        if matches!(
-                            effects.as_slice(),
-                            [AccountOperationLedgerEffect::OperationRecorded { sequence }]
-                                if *sequence == expected_sequence
-                        )
-                );
-                if !record_applied {
-                    // Ghi sổ khác Applied sau mutation: poison
-                    // cả slot space (tombstone trích từ bundle đã
-                    // mutate) lẫn sổ ứng viên, generic.
-                    poison_space_slot(
-                        inner.spaces.get_mut(&space_id).expect("space slot present"),
-                        SpacePoisonFacts::from_bundle(&bundle),
-                    );
-                    inner
-                        .ledgers
-                        .get_mut(&candidate)
-                        .expect("candidate ledger slot present")
-                        .state = LedgerSlotState::Poisoned;
-                    return Err(StoreError::Poisoned);
-                }
-                // Tombstone trích từ bundle đã mutate trước khi
-                // bundle move trở lại slot, để đường poison dưới
-                // đây (restore sổ lệch) vẫn giữ đúng facts sau
-                // mutation thay vì khai unknown.
-                let poison_facts = SpacePoisonFacts::from_bundle(&bundle);
-                restore_taken_space_bundle(&mut inner, space_id, bundle);
-                let ledger_slot = inner
-                    .ledgers
-                    .get_mut(&candidate)
-                    .expect("candidate ledger slot present");
-                if restore_ledger(ledger_slot, &ledger, true).is_err() {
-                    poison_space_slot(
-                        inner.spaces.get_mut(&space_id).expect("space slot present"),
-                        poison_facts,
-                    );
-                    return Err(StoreError::Poisoned);
-                }
-                inner
-                    .spaces
-                    .get_mut(&space_id)
-                    .expect("space slot present")
-                    .fence = next_space_fence;
-                inner
-                    .ledgers
-                    .get_mut(&candidate)
-                    .expect("candidate ledger slot present")
-                    .fence = next_ledger_fence;
-                Ok((next_space_fence, CompleteJoinOutcome::Joined))
-            }
-            Ok(_) => {
-                // Kết cục membership khác Joined/AlreadyApplied
-                // không tới được từ complete_join; fail-closed.
-                poison_space_and_restore_ledger(&mut inner, space_id, &bundle, candidate, &ledger)?;
-                Err(StoreError::Poisoned)
-            }
+        };
+        let Inner {
+            spaces, ledgers, ..
+        } = &mut *inner;
+        // Destinations were checked and taken under this same mutex; no
+        // lock released, insert/remove or callback can invalidate the slots.
+        let Some(space_slot) = spaces.get_mut(&space_id) else {
+            return Err(StoreError::Poisoned);
+        };
+        let Some(ledger_slot) = ledgers.get_mut(&candidate) else {
+            return Err(StoreError::Poisoned);
+        };
+        let staged_record = prepared.ledger_record();
+        if ledger_slot.domain_generation.checked_add(1) != Some(staged_record.generation)
+            || ledger_slot.policy != staged_record.policy
+        {
+            drop(prepared);
+            restore_space_bundle(space_slot, *boxed);
+            restore_ledger(ledger_slot, &ledger, false)?;
+            return Err(StoreError::CasConflict);
         }
+        // Infallible commit point: no expect/unwrap/Result after first live
+        // mutation. Grant lock remains held until the final record write.
+        let record = prepared.commit();
+        boxed.join_effect_journal = journal;
+        boxed.config_member_joined_at = Some(now);
+        space_slot.state = SpaceSlotState::Active(Some(boxed));
+        space_slot.fence = next_space_fence;
+        ledger_slot.domain_generation = record.generation;
+        ledger_slot.state = LedgerSlotState::Active(Some(record));
+        ledger_slot.fence = next_ledger_fence;
+        reservation.commit();
+        Ok((next_space_fence, CompleteJoinOutcome::Joined))
     }
 
     /// Đổi cấu hình space **composite** bind exact

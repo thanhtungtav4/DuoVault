@@ -630,6 +630,31 @@ impl PreparedGrantConsumption {
     }
 }
 
+/// Reservation giữ sổ grant trong toàn giao dịch join. Thứ tự khóa
+/// bundle -> dev -> session -> grant. Drop không ghi bản ghi.
+#[must_use]
+pub(crate) struct LockedGrantPreparation<'a> {
+    inner: MutexGuard<'a, Inner>,
+    kind: PreparedGrantKind,
+    record: Option<(ConsumedGrantRecord, u64)>,
+}
+
+impl LockedGrantPreparation<'_> {
+    pub(crate) const fn kind(&self) -> PreparedGrantKind {
+        self.kind
+    }
+
+    /// Commit bản ghi đã tiền kiểm, no-op nếu khóa đã tiêu hao.
+    pub(crate) fn commit(mut self) {
+        if let Some((record, next_generation)) = self.record.take() {
+            self.inner
+                .records
+                .insert((record.account_id, record.operation_id), record);
+            self.inner.next_generation = next_generation;
+        }
+    }
+}
+
 impl fmt::Debug for PreparedGrantConsumption {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PreparedGrantConsumption(..)")
@@ -933,6 +958,16 @@ impl AtomicGrantLedger {
         now: UnixSeconds,
     ) -> Result<PreparedGrantConsumption, AtomicGrantError> {
         let inner = self.lock()?;
+        self.prepare_in(&inner, grant, expected, now)
+    }
+
+    fn prepare_in(
+        &self,
+        inner: &Inner,
+        grant: &SensitiveActionGrant,
+        expected: ExpectedGrantUse,
+        now: UnixSeconds,
+    ) -> Result<PreparedGrantConsumption, AtomicGrantError> {
         let key = (grant.account_id(), grant.operation_id());
         let binding = grant.binding();
         let in_window = grant.observed_at() <= now && now < grant.valid_until();
@@ -977,6 +1012,81 @@ impl AtomicGrantLedger {
             observed_at: grant.observed_at(),
             valid_until: grant.valid_until(),
             consumed_at: now,
+        })
+    }
+
+    /// Phân loại grant, tiền kiểm capacity/generation và giữ khóa sổ.
+    /// Caller không gọi lại sổ grant khi reservation sống.
+    pub(crate) fn prepare_locked(
+        &self,
+        grant: &SensitiveActionGrant,
+        expected_operation: SensitiveOperationId,
+        expected: ExpectedGrantUse,
+        now: UnixSeconds,
+    ) -> Result<LockedGrantPreparation<'_>, AtomicGrantError> {
+        let mut inner = self.lock()?;
+        let prepared = self.prepare_in(&inner, grant, expected, now)?;
+        let kind = match prepared.kind {
+            PreparedGrantKind::AlreadyConsumed { ack_candidate } => {
+                PreparedGrantKind::AlreadyConsumed {
+                    ack_candidate: ack_candidate
+                        && prepared.operation_id == expected_operation
+                        && inner
+                            .records
+                            .get(&(prepared.account_id, prepared.operation_id))
+                            .is_some_and(|record| {
+                                record.binding == prepared.binding
+                                    && record.pending_email_change_retry
+                                        == prepared.pending_email_change_retry
+                            }),
+                }
+            }
+            PreparedGrantKind::WouldApply if prepared.operation_id != expected_operation => {
+                PreparedGrantKind::BurnMismatch
+            }
+            kind => kind,
+        };
+        let record_outcome = match kind {
+            PreparedGrantKind::WouldApply => Some(GrantConsumptionOutcome::Applied),
+            PreparedGrantKind::BurnMismatch => Some(GrantConsumptionOutcome::BurnedMismatch),
+            PreparedGrantKind::BurnOutsideWindow => {
+                Some(GrantConsumptionOutcome::BurnedOutsideWindow)
+            }
+            PreparedGrantKind::AlreadyConsumed { .. } => None,
+        };
+        let record = if let Some(outcome) = record_outcome {
+            inner
+                .records
+                .try_reserve(1)
+                .map_err(|_| AtomicGrantError::LedgerFull)?;
+            let generation = inner.next_generation;
+            let next_generation = generation
+                .checked_add(1)
+                .ok_or(AtomicGrantError::GenerationExhausted)?;
+            Some((
+                ConsumedGrantRecord {
+                    account_id: prepared.account_id,
+                    device_id: prepared.device_id,
+                    operation_id: prepared.operation_id,
+                    action: prepared.action,
+                    method: prepared.method,
+                    binding: prepared.binding,
+                    pending_email_change_retry: prepared.pending_email_change_retry,
+                    observed_at: prepared.observed_at,
+                    valid_until: prepared.valid_until,
+                    consumed_at: prepared.consumed_at,
+                    outcome,
+                    generation,
+                },
+                next_generation,
+            ))
+        } else {
+            None
+        };
+        Ok(LockedGrantPreparation {
+            inner,
+            kind,
+            record,
         })
     }
 
