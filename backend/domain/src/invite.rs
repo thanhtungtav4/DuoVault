@@ -770,6 +770,34 @@ pub struct SpaceInviteSlot {
     current: Option<Invite>,
 }
 
+/// Phân loại audit riêng của chuyển chủ; không dùng loại reject thường.
+/// Adapter G1 lưu effect cùng bản ghi invite terminal và commit chuyển chủ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnershipTransferInviteAuditKind {
+    ActiveCancelledOnOwnershipTransfer,
+    PendingRejectedOnOwnershipTransfer,
+}
+
+/// Kế hoạch terminal hóa ô; giữ mượn exclusive ô đến lúc commit.
+/// Chỉ lifecycle composite gọi; drop không làm thay đổi ô.
+pub(crate) struct PreparedInviteOwnerTransfer<'a> {
+    slot: &'a mut SpaceInviteSlot,
+    new_owner: AccountId,
+    terminal: Option<InviteState>,
+    audit: Option<OwnershipTransferInviteAuditKind>,
+}
+
+impl PreparedInviteOwnerTransfer<'_> {
+    pub(crate) fn commit(self) -> (Option<Invite>, Option<OwnershipTransferInviteAuditKind>) {
+        let mut terminal = self.slot.current.take();
+        if let (Some(invite), Some(state)) = (&mut terminal, self.terminal) {
+            invite.state = state;
+        }
+        self.slot.owner_id = self.new_owner;
+        (terminal, self.audit)
+    }
+}
+
 impl SpaceInviteSlot {
     /// Ô lời mời rỗng genesis đúng space/chủ, một phần bundle của kế
     /// hoạch [`crate::space_creation::plan_space_creation`]; tự thân
@@ -850,6 +878,60 @@ impl SpaceInviteSlot {
     #[must_use]
     pub const fn current(&self) -> Option<&Invite> {
         self.current.as_ref()
+    }
+
+    /// Validate exact old ownership and terminal state without mutation.
+    pub(crate) fn prepare_owner_transfer(
+        &mut self,
+        space: SpaceId,
+        old_owner: AccountId,
+        new_owner: AccountId,
+        now: UnixSeconds,
+    ) -> Result<PreparedInviteOwnerTransfer<'_>, InviteError> {
+        if self.space_id != space {
+            return Err(InviteError::WrongSpace);
+        }
+        if self.owner_id != old_owner {
+            return Err(InviteError::WrongOwner);
+        }
+        let (terminal, audit) = if let Some(invite) = &self.current {
+            if invite.space_id != space {
+                return Err(InviteError::WrongSpace);
+            }
+            if invite.owner_id != old_owner {
+                return Err(InviteError::WrongOwner);
+            }
+            if invite.created_at > now {
+                return Err(InviteError::NotYetValid);
+            }
+            match invite.state_at(now) {
+                InviteState::Active => (
+                    Some(InviteState::Cancelled),
+                    Some(OwnershipTransferInviteAuditKind::ActiveCancelledOnOwnershipTransfer),
+                ),
+                InviteState::Consumed {
+                    by,
+                    attempt,
+                    outcome: JoinOutcome::Pending,
+                } => (
+                    Some(InviteState::Consumed {
+                        by,
+                        attempt,
+                        outcome: JoinOutcome::Rejected,
+                    }),
+                    Some(OwnershipTransferInviteAuditKind::PendingRejectedOnOwnershipTransfer),
+                ),
+                state => (Some(state), None),
+            }
+        } else {
+            (None, None)
+        };
+        Ok(PreparedInviteOwnerTransfer {
+            slot: self,
+            new_owner,
+            terminal,
+            audit,
+        })
     }
 
     /// Phát hành lời mời mới trực tiếp trong ô (đường ưu tiên: không có đối

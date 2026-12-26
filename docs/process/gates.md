@@ -38,6 +38,8 @@ Ký duyệt kỹ thuật (Ember CTO): ____________________ Ngày: __________ · 
 
 ## G1 — Prototype kỹ thuật
 
+G1 ownership-transfer facade: cross-review bắt buộc một transaction/CAS cho hàng rào app, sổ hạn mức, cấu hình, thành viên, lifecycle, slot invite, invite terminal giữ chủ lịch sử và audit phân biệt reject do chuyển chủ. Domain composite không tự chứng minh G1. Guard không đổi cấu hình trong lúc Consumed Pending phải nằm cùng transaction CSDL.
+
 - [ ] Đầu G1: staging trên VPS dựng xong và smoke test đạt, **trước** khi kết luận S6, S10 hoặc bất kỳ spike server thật nào (D10). Mua VPS do Smith quyết/chi; ADR-0005: một VPS Singapore cho dev/staging/beta kín **dữ liệu giả/tài khoản thử**, không production công khai, không chứa dữ liệu thật (D12).
 - [ ] Báo cáo spike S1–S11 nằm trong `docs/spikes/`.
 - [ ] Ma trận iOS→iOS, Android→Android, iOS↔Android cho từng provider (spec §19 G1).
