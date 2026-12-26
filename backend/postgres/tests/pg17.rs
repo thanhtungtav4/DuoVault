@@ -24,6 +24,9 @@ use tower::ServiceExt;
 use url::Url;
 use uuid::Uuid;
 
+#[path = "pg17/otp_write.rs"]
+mod otp_write;
+
 const ADMIN_URL_VAR: &str = "DUETVAULT_TEST_PG17_ADMIN_URL";
 const APP_URL_VAR: &str = "DUETVAULT_TEST_PG17_APP_URL";
 
