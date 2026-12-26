@@ -64,8 +64,6 @@
     <string name="quota_percent_format">%1$d%% used in owned space (sample)</string>
     <string name="quota_used_format">Used in owned space (sample): %1$s</string>
     <string name="quota_used_breakdown_format">Includes %1$s from you + %2$s from the other member (sample)</string>
-    <string name="quota_bytes_format">%1$s GiB (%2$s bytes)</string>
-    <string name="quota_gib_format">%1$s GiB</string>
     <string name="quota_note">Quota applies only to the owned space and includes storage members contribute to that space; it excludes spaces you joined. An unaccepted invite does not count toward joined slots — a slot counts only once the invite is accepted/consumed. Sample demo figures; no plan is for sale and nothing is charged.</string>
     <string name="demo_chip_empty">Empty (demo)</string>
     <string name="demo_chip_error">Error (demo)</string>

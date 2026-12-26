@@ -3,4 +3,6 @@
     <string name="app_name" translatable="false">DuetVault</string>
     <string name="release_locked_title">Két đang khóa</string>
     <string name="release_locked_body">Tính năng mở két chưa khả dụng trong bản này.</string>
+    <string name="quota_bytes_format">%1$s GiB (%2$s byte)</string>
+    <string name="quota_gib_format">%1$s GiB</string>
 </resources>

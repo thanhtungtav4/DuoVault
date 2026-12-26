@@ -63,8 +63,6 @@
     <string name="quota_percent_format">%1$d%% đã dùng trong Space sở hữu (mẫu)</string>
     <string name="quota_used_format">Đã dùng trong Space sở hữu (mẫu): %1$s</string>
     <string name="quota_used_breakdown_format">Gồm %1$s của bạn + %2$s của thành viên còn lại (mẫu)</string>
-    <string name="quota_bytes_format">%1$s GiB (%2$s byte)</string>
-    <string name="quota_gib_format">%1$s GiB</string>
     <string name="quota_note">Quota chỉ tính cho Space sở hữu và gồm dung lượng thành viên đóng góp vào Space đó; không gồm Space bạn tham gia. Lời mời chưa chấp nhận không tính suất tham gia — suất chỉ tính từ khi chấp nhận/tiêu hao lời mời. Số liệu mẫu của bản demo; chưa bán gói và chưa thu tiền.</string>
     <string name="demo_chip_empty">Rỗng (demo)</string>
     <string name="demo_chip_error">Lỗi (demo)</string>
