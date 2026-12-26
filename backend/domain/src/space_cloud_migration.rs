@@ -481,7 +481,7 @@
 //! A/B/C)
 //!
 //! `SpaceCloudStorage::create`,
-//! `VerifiedMigrationReauthenticationAssertion::from_server_verification`,
+//! `VerifiedMigrationReauthenticationAssertion::from_server_verification_with_session`,
 //! `VerifiedFallbackConsentAssertion::from_server_verification`,
 //! `VerifiedSourceInventoryAssertion::from_server_verification`,
 //! `VerifiedDestinationFreeSpaceAssertion::from_server_verification`,
@@ -516,7 +516,16 @@
 //! ```
 //!
 //! ```compile_fail
+//! let _ = duovault_domain::space_cloud_migration::VerifiedMigrationReauthenticationAssertion::from_server_verification_with_session;
+//! ```
+//! ```compile_fail
 //! let _ = duovault_domain::space_cloud_migration::VerifiedMigrationReauthenticationAssertion::from_server_verification;
+//! ```
+//! ```compile_fail
+//! use duovault_domain::space_cloud_migration::SpaceCloudMigrationBeginAuthority;
+//! let _ = SpaceCloudMigrationBeginAuthority::Manual {
+//!     assertion: todo!(), expected_session_binding: None,
+//! };
 //! ```
 //!
 //! ```compile_fail
@@ -568,7 +577,8 @@ use crate::invite::UnixSeconds;
 use crate::lease::{AccountState, PolicyVersion};
 use crate::lifecycle::LifecyclePhase;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SessionAuthentication,
+    AccountRestriction, DeviceTrustState, GrantSessionBinding, ReauthenticationMethod,
+    SessionAuthentication,
 };
 use crate::space::Epoch;
 use crate::status::{LockReason, SpaceStatus};
@@ -1080,8 +1090,9 @@ macro_rules! assertion_getters {
 /// chốt yêu cầu xác thực lại + máy chính. OTP/passkey không có biến
 /// thể phương thức ở đây; khóa khôi phục/`Unknown` bị aggregate từ
 /// chối. Trường riêng tư, không `Clone`/`Copy`/`Serialize`, `Debug`
-/// đã che, đường dựng duy nhất `from_server_verification`; tiêu hao
-/// theo giá trị khi trình kể cả bị từ chối. Không chứa mật khẩu/khóa/
+/// đã che; đường dựng duy nhất `from_server_verification_with_session`
+/// buộc binding phiên presenter, tiêu hao theo giá trị kể cả bị từ chối.
+/// Không chứa mật khẩu/khóa/
 /// sinh trắc nào.
 pub struct VerifiedMigrationReauthenticationAssertion {
     owner: AccountId,
@@ -1095,6 +1106,7 @@ pub struct VerifiedMigrationReauthenticationAssertion {
     method: ReauthenticationMethod,
     observed_at: UnixSeconds,
     valid_until: UnixSeconds,
+    session_binding: GrantSessionBinding,
 }
 
 impl VerifiedMigrationReauthenticationAssertion {
@@ -1109,7 +1121,7 @@ impl VerifiedMigrationReauthenticationAssertion {
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     #[allow(dead_code)] // chưa wiring adapter ngoài crate; re-widen khi có caller hợp lệ, xem tripwire doc module
-    pub(crate) const fn from_server_verification(
+    pub(crate) const fn from_server_verification_with_session(
         owner: AccountId,
         device_id: DeviceId,
         space_id: SpaceId,
@@ -1121,6 +1133,7 @@ impl VerifiedMigrationReauthenticationAssertion {
         method: ReauthenticationMethod,
         observed_at: UnixSeconds,
         valid_until: UnixSeconds,
+        session_binding: GrantSessionBinding,
     ) -> Self {
         Self {
             owner,
@@ -1134,6 +1147,7 @@ impl VerifiedMigrationReauthenticationAssertion {
             method,
             observed_at,
             valid_until,
+            session_binding,
         }
     }
 
@@ -1209,9 +1223,14 @@ impl VerifiedFallbackConsentAssertion {
 /// Đường thẩm quyền bắt đầu đóng: thủ công kèm khẳng định xác thực
 /// lại cục bộ, hoặc tự động kèm khẳng định đồng ý dự phòng. Không
 /// biến thể nào mang cờ tự khai; khẳng định tiêu hao theo giá trị kể
-/// cả khi bắt đầu bị từ chối.
+/// cả khi bắt đầu bị từ chối. Manual cần binding phiên presenter kỳ
+/// vọng non-Option, suy độc lập từ phiên sống server, không từ khẳng định.
+/// Automatic là đường hệ thống với consent, không giả lập phiên presenter.
 pub enum SpaceCloudMigrationBeginAuthority {
-    Manual(VerifiedMigrationReauthenticationAssertion),
+    Manual {
+        assertion: VerifiedMigrationReauthenticationAssertion,
+        expected_session_binding: GrantSessionBinding,
+    },
     Automatic(VerifiedFallbackConsentAssertion),
 }
 
@@ -1219,7 +1238,7 @@ impl SpaceCloudMigrationBeginAuthority {
     #[must_use]
     pub const fn mode(&self) -> SpaceCloudMigrationMode {
         match self {
-            Self::Manual(_) => SpaceCloudMigrationMode::Manual,
+            Self::Manual { .. } => SpaceCloudMigrationMode::Manual,
             Self::Automatic(_) => SpaceCloudMigrationMode::Automatic,
         }
     }
@@ -2895,8 +2914,14 @@ impl SpaceCloudStorage {
         Self::check_account_authority(snapshot, AuthorityPath::BeginOrCommit)?;
         let mode = authority.mode();
         let (actor, device_id, method) = match &authority {
-            SpaceCloudMigrationBeginAuthority::Manual(assertion) => {
+            SpaceCloudMigrationBeginAuthority::Manual {
+                assertion,
+                expected_session_binding,
+            } => {
                 let device = self.check_owner_primary(snapshot)?;
+                if &assertion.session_binding != expected_session_binding {
+                    return Err(SpaceCloudMigrationError::AssertionMismatch);
+                }
                 (Some(self.owner), Some(device), Some(assertion.method))
             }
             SpaceCloudMigrationBeginAuthority::Automatic(_) => {
@@ -2940,7 +2965,7 @@ impl SpaceCloudStorage {
         let is_retry = self.identify_retry(operation_id, &kind)?;
         // Gắn kết exact mọi khẳng định trước cửa sổ.
         let authority_binding_ok = match &authority {
-            SpaceCloudMigrationBeginAuthority::Manual(assertion) => {
+            SpaceCloudMigrationBeginAuthority::Manual { assertion, .. } => {
                 assertion.owner == self.owner
                     && assertion.device_id == device_id.expect("primary checked")
                     && assertion.space_id == self.space_id
@@ -2981,7 +3006,7 @@ impl SpaceCloudStorage {
             return Err(SpaceCloudMigrationError::AssertionMismatch);
         }
         let (authority_observed, authority_valid) = match &authority {
-            SpaceCloudMigrationBeginAuthority::Manual(assertion) => {
+            SpaceCloudMigrationBeginAuthority::Manual { assertion, .. } => {
                 (assertion.observed_at, assertion.valid_until)
             }
             SpaceCloudMigrationBeginAuthority::Automatic(assertion) => {
@@ -5042,13 +5067,26 @@ mod tests {
         SpaceCloudDestination::of_connection(connection)
     }
 
+    fn presenter_session_binding() -> GrantSessionBinding {
+        GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(0x5052_4553_454e_5431))
+            .unwrap()
+    }
+    fn manual_authority(
+        assertion: VerifiedMigrationReauthenticationAssertion,
+    ) -> SpaceCloudMigrationBeginAuthority {
+        SpaceCloudMigrationBeginAuthority::Manual {
+            assertion,
+            expected_session_binding: presenter_session_binding(),
+        }
+    }
+
     fn reauth(
         operation: SpaceCloudMigrationOperationId,
         from: SpaceCloudDestination,
         to: SpaceCloudDestination,
         now: i64,
     ) -> VerifiedMigrationReauthenticationAssertion {
-        VerifiedMigrationReauthenticationAssertion::from_server_verification(
+        VerifiedMigrationReauthenticationAssertion::from_server_verification_with_session(
             owner(),
             primary(),
             space(),
@@ -5060,6 +5098,7 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
             at(now),
             at(now + 100),
+            presenter_session_binding(),
         )
     }
 
@@ -5173,7 +5212,7 @@ mod tests {
             operation,
             migration,
             snapshot,
-            SpaceCloudMigrationBeginAuthority::Manual(parts.reauth),
+            manual_authority(parts.reauth),
             parts.inventory,
             parts.free,
             &parts.quota,
@@ -5420,6 +5459,83 @@ mod tests {
         assert_eq!(
             SpaceCloudStorage::create(op(0), space(), owner(), &locked, at(1000)).unwrap_err(),
             SpaceCloudMigrationError::DestinationNotUsable
+        );
+    }
+
+    #[test]
+    fn manual_migration_requires_presenter_session_binding() {
+        let (mut agg, source, dest) = genesis();
+        let generation = agg.generation();
+        let wrong = |parts: BeginParts| SpaceCloudMigrationBeginAuthority::Manual {
+            assertion: parts.reauth,
+            expected_session_binding: GrantSessionBinding::from_server_session(
+                uuid::Uuid::from_u128(99),
+            )
+            .unwrap(),
+        };
+        // Use the same complete fresh intent and change only presenter session.
+        let parts = begin_parts(op(1), &source, &dest, 1010);
+        let wrong_authority = SpaceCloudMigrationBeginAuthority::Manual {
+            assertion: reauth(op(1), pair(&source), pair(&dest), 1010),
+            expected_session_binding: GrantSessionBinding::from_server_session(
+                uuid::Uuid::from_u128(99),
+            )
+            .unwrap(),
+        };
+        assert_eq!(
+            agg.begin(
+                op(1),
+                mig(1),
+                &manual_snap(),
+                wrong_authority,
+                parts.inventory,
+                parts.free,
+                &parts.quota,
+                &source,
+                &dest,
+                policy(),
+                at(1010)
+            )
+            .unwrap_err(),
+            SpaceCloudMigrationError::AssertionMismatch
+        );
+        assert_eq!(agg.generation(), generation);
+        begin_ok(&mut agg, &source, &dest);
+        let after = copy_last_operation(agg.last_operation());
+        let parts = begin_parts(op(1), &source, &dest, 1012);
+        let authority = wrong(begin_parts(op(1), &source, &dest, 1012));
+        assert_eq!(
+            agg.begin(
+                op(1),
+                mig(1),
+                &manual_snap(),
+                authority,
+                parts.inventory,
+                parts.free,
+                &parts.quota,
+                &source,
+                &dest,
+                policy(),
+                at(1012)
+            )
+            .unwrap_err(),
+            SpaceCloudMigrationError::AssertionMismatch
+        );
+        assert_eq!(agg.last_operation(), &after);
+        let parts = begin_parts(op(1), &source, &dest, 1012);
+        assert_eq!(
+            begin_with_parts(
+                &mut agg,
+                op(1),
+                mig(1),
+                &manual_snap(),
+                parts,
+                &source,
+                &dest,
+                1012
+            )
+            .unwrap(),
+            SpaceCloudMigrationOutcome::AlreadyApplied
         );
     }
 
@@ -6030,7 +6146,7 @@ mod tests {
                 op(1),
                 mig(1),
                 &manual_snap(),
-                SpaceCloudMigrationBeginAuthority::Manual(parts.reauth),
+                manual_authority(parts.reauth),
                 parts.inventory,
                 parts.free,
                 &parts.quota,
@@ -6074,19 +6190,21 @@ mod tests {
         // còn lại cùng valid 1110).
         let (mut agg, source, dest) = genesis();
         let mut parts = begin_parts(op(1), &source, &dest, 1010);
-        parts.reauth = VerifiedMigrationReauthenticationAssertion::from_server_verification(
-            owner(),
-            primary(),
-            space(),
-            pair(&source),
-            pair(&dest),
-            epoch(),
-            pv(),
-            op(1),
-            ReauthenticationMethod::VaultPassword,
-            at(1010),
-            at(1310),
-        );
+        parts.reauth =
+            VerifiedMigrationReauthenticationAssertion::from_server_verification_with_session(
+                owner(),
+                primary(),
+                space(),
+                pair(&source),
+                pair(&dest),
+                epoch(),
+                pv(),
+                op(1),
+                ReauthenticationMethod::VaultPassword,
+                at(1010),
+                at(1310),
+                presenter_session_binding(),
+            );
         assert!(
             begin_with_parts(
                 &mut agg,
@@ -6260,7 +6378,7 @@ mod tests {
                 op(1),
                 mig(1),
                 &manual_snap(),
-                SpaceCloudMigrationBeginAuthority::Manual(parts.reauth),
+                manual_authority(parts.reauth),
                 parts.inventory,
                 parts.free,
                 &parts.quota,
@@ -6282,7 +6400,7 @@ mod tests {
                     op(1),
                     mig(1),
                     &manual_snap(),
-                    SpaceCloudMigrationBeginAuthority::Manual(parts.reauth),
+                    manual_authority(parts.reauth),
                     parts.inventory,
                     parts.free,
                     &parts.quota,
@@ -11397,19 +11515,21 @@ mod tests {
             actor: Some(new_owner()),
             ..manual_axes()
         });
-        let reauth_new = VerifiedMigrationReauthenticationAssertion::from_server_verification(
-            new_owner(),
-            primary(),
-            space(),
-            pair(&new_dest),
-            pair(&newer_dest),
-            epoch(),
-            pv(),
-            op(2),
-            ReauthenticationMethod::BiometricCurrentSet,
-            at(1020),
-            at(1120),
-        );
+        let reauth_new =
+            VerifiedMigrationReauthenticationAssertion::from_server_verification_with_session(
+                new_owner(),
+                primary(),
+                space(),
+                pair(&new_dest),
+                pair(&newer_dest),
+                epoch(),
+                pv(),
+                op(2),
+                ReauthenticationMethod::BiometricCurrentSet,
+                at(1020),
+                at(1120),
+                presenter_session_binding(),
+            );
         let inventory_new = VerifiedSourceInventoryAssertion::from_server_verification(
             space(),
             new_owner(),
@@ -11439,7 +11559,7 @@ mod tests {
             op(2),
             mig(1),
             &new_owner_snap,
-            SpaceCloudMigrationBeginAuthority::Manual(reauth_new),
+            manual_authority(reauth_new),
             inventory_new,
             free_new,
             &quota_new,
