@@ -9,11 +9,8 @@
 #   không publish ≠ không tới được — container cùng mạng broker (app, proxy)
 #   gọi được token-broker, và từ host có thể tới qua IP bridge của container tùy cấu
 #   hình Docker. Dev chỉ dữ liệu giả nên chấp nhận; xem evidence.
-# - Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail,
-#   không có luồng OTP-mail nào chạy qua đây. Mailpit KHÔNG ở mạng nào
-#   của bản gốc (không khai networks nên vào mạng default riêng của project):
-#   nó không gọi được token-broker/postgres và ngược lại. Khi app gửi mail
-#   thật sẽ tạo mạng riêng chỉ app+mailpit, không dùng edge/broker/db.
+# - Mailpit chỉ nhận thư giả; mạng mail riêng chỉ app và mailpit.
+#   Host SMTP vẫn dành cho smoke hạ tầng, không chứng minh app gửi OTP.
 name: duetvault-dev
 
 x-backend-healthcheck: &backend-healthcheck
@@ -42,6 +39,13 @@ services:
     environment:
       # Giá trị cố định, không đọc từ shell hay .env.dev.
       APP_ENV: dev
+      LOGIN_ENABLED: "${LOGIN_ENABLED:-false}"
+      DEV_DIGEST_KEY_EMAIL_LOOKUP: "${DEV_DIGEST_KEY_EMAIL_LOOKUP:-}"
+      DEV_DIGEST_KEY_OTP_CODE: "${DEV_DIGEST_KEY_OTP_CODE:-}"
+      DEV_DIGEST_KEY_SESSION_TOKEN: "${DEV_DIGEST_KEY_SESSION_TOKEN:-}"
+      DEV_DIGEST_KEY_LOGIN_REQUEST: "${DEV_DIGEST_KEY_LOGIN_REQUEST:-}"
+      DEV_DIGEST_KEY_RATE_LIMIT: "${DEV_DIGEST_KEY_RATE_LIMIT:-}"
+    networks: [edge, broker, db, mail]
 
   token-broker:
     # Không mở cổng ra host kể cả localhost (security-rules §3).
@@ -85,13 +89,13 @@ services:
       # gửi từ trong, và container app distroless cũng không có shell/python.
       # Không publish ra interface nào khác ngoài 127.0.0.1.
       - "127.0.0.1:11025:1025"
-    # Không khai networks: mailpit ở mạng default riêng của project, tách
-    # khỏi edge/broker/db của 6 service còn lại (postgres/app/token-broker/
-    # proxy/relay/caddy) nên không tới được token-broker/postgres. Khi app
-    # gửi mail thật: tạo mạng riêng chỉ app+mailpit.
+    networks: [mail]
     healthcheck:
       test: ["CMD", "/mailpit", "readyz"]
       interval: 5s
       timeout: 3s
       retries: 12
       start_period: 5s
+
+networks:
+  mail:

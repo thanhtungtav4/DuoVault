@@ -37,12 +37,10 @@ Lệnh `docker compose` gọi tay không đi qua khóa; không chạy song song 
   nhưng không publish ≠ không tới được: container cùng mạng `broker`
   (app, proxy) gọi được nó, và từ host có thể tới qua IP bridge của container tùy cấu
   hình Docker. Dev chỉ dữ liệu giả nên chấp nhận giới hạn này.
-- Mailpit không ở mạng nào của bản gốc: nó vào mạng `default` riêng của
-  project nên không gọi được `token-broker`/`postgres` (và ngược lại), chỉ
-  nhận/gửi qua cổng localhost ở trên. Khi app gửi mail thật sẽ tạo mạng
-  riêng chỉ app+mailpit. Lưu ý egress: `default`, `edge` và `broker` là
-  bridge thường nên mọi service trừ postgres vẫn gọi ra Internet/LAN được;
-  dev dữ liệu giả nên chấp nhận.
+- Mailpit dùng mạng riêng `mail`, chỉ chung với `app`; không chung mạng
+  `edge`, `broker` hay `db`. Hộp thư giả vẫn publish UI/API và SMTP trên
+  loopback để smoke cục bộ; không cấu hình relay/gửi thư thật. Các mạng
+  bridge thường có egress, nên đây không phải ranh giới chống code độc.
 - Secret dev nằm ở `infra/compose/.env.dev` (đã gitignore, `chmod 600`),
   `dev.sh` sinh ngẫu nhiên tại máy. Không commit, không in ra log (kể cả
   khi chạy `bash -x`: script tắt xtrace ngay từ đầu). Trước mọi lệnh
@@ -50,7 +48,12 @@ Lệnh `docker compose` gọi tay không đi qua khóa; không chạy song song 
   sinh (`POSTGRES_PASSWORD=` và `DUETVAULT_APP_PASSWORD=`, hai giá trị khác
   nhau, mỗi khóa 64 hex thường, đúng 1 dòng, entropy đủ —
   ≥10 ký tự phân biệt, không lặp chu kỳ ≤16, ≥40/61 4-gram phân biệt;
-  `SITE_ADDRESS=:80` và `RUST_LOG=info` tùy chọn, tối đa 1 dòng mỗi khóa).
+  năm `DEV_DIGEST_KEY_*` dạng `1:<64 hex thường>` sinh riêng, không trùng
+  nhau hay mật khẩu CSDL; `LOGIN_ENABLED=true|false` tùy chọn và mặc định
+  tắt, `SITE_ADDRESS=:80`, `RUST_LOG=info` tùy chọn, tối đa 1 dòng mỗi khóa).
+  File canonical cũ chưa có khóa digest được bổ sung đủ năm khóa, giữ
+  nguyên mật khẩu/giá trị cũ. Thiếu một phần khóa bị từ chối, không tự đổi.
+  Khóa và cờ chỉ được truyền vào app ở override dev, không vào bản gốc.
   Byte NUL bất kỳ đâu (kiểm tra ở mức byte trước khi đọc dòng), dòng trùng,
   `export`, khoảng trắng đầu, quote, `${}` expansion, CRLF, khóa lạ, mật
   khẩu yếu/lặp chu kỳ ngắn, giá trị mẫu `.env.example` hay symlink đều bị
@@ -58,7 +61,8 @@ Lệnh `docker compose` gọi tay không đi qua khóa; không chạy song song 
   không ghi đè/truncate khi race. Chỉ sau validate đó, `.env.dev` mới là
   nguồn duy nhất: script truyền `--env-file .env.dev` và `-p duetvault-dev`
   cho mọi lệnh compose, đồng thời unset khỏi môi trường shell
-  `POSTGRES_PASSWORD`/`DUETVAULT_APP_PASSWORD`/`SITE_ADDRESS`/`RUST_LOG` (biến shell thắng
+  `POSTGRES_PASSWORD`/`DUETVAULT_APP_PASSWORD`/`SITE_ADDRESS`/`RUST_LOG`/`LOGIN_ENABLED`/
+  năm `DEV_DIGEST_KEY_*` (biến shell thắng
   `--env-file` khi nội suy), `DOCKER_HOST`/`DOCKER_CONTEXT`/`DOCKER_CONFIG`
   (không nhận daemon/context từ biến môi trường; endpoint lấy từ context
   đang chọn, verify local rồi ghim `-H` — xem mục provider dưới),
