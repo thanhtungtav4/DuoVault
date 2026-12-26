@@ -15,14 +15,14 @@ Hướng phụ thuộc: `app`, `token-broker`, `proxy`, `relay` → `runtime`, `
 
 ```bash
 cargo test --workspace
-DATABASE_URL=postgres://duetvault_app:…@127.0.0.1:5432/<db> BIND_ADDR=127.0.0.1:8080 cargo run -p duovault-app
+DATABASE_URL='postgres://duetvault_app:…@127.0.0.1:5432/<db>?sslmode=disable' BIND_ADDR=127.0.0.1:8080 cargo run -p duovault-app
 curl http://127.0.0.1:8080/v1/health   # process còn sống, không hỏi CSDL
 curl http://127.0.0.1:8080/v1/ready    # CSDL trả lời và đúng mức migration; không thì 503
 ```
 
 ## CSDL của `app`
 
-- `DATABASE_URL` bắt buộc, phải ghi rõ user, host, database; chỉ nhận thêm `sslmode`. Bản build chưa có TLS nên `sslmode=require`/`verify-*` bị từ chối, còn mặc định là **không mã hóa**: chỉ dùng trong mạng nội bộ tin cậy.
+- `DATABASE_URL` bắt buộc, phải ghi rõ user, host, database; chỉ nhận thêm `sslmode`. Bản build chưa có TLS, bắt buộc ghi rõ `?sslmode=disable` **chỉ trong mạng dev nội bộ tin cậy**. Thiếu mode, `allow`/`prefer`, mode trùng hoặc `require`/`verify-*` đều bị từ chối; không fallback plaintext. TLS thật vẫn là phần việc trước môi trường ngoài mạng dev.
 - App không khởi động nếu role không phải `duetvault_app`, hoặc role đó là superuser, có `BYPASSRLS`, sở hữu object, là thành viên role khác, có CREATE/TEMP database, CREATE schema hay USAGE schema ngoài app (trừ schema hệ thống). Mọi kết nối mới và readiness trên kết nối đã mở kiểm lại role. Không ép đúng migration ngay lúc connect.
 - `duetvault_app` không đọc được `migration.applied_migrations` (0019), nên `/v1/ready` so fingerprint cấu trúc app cùng ACL database/schema/relation/column/function/type ở namespace ngoài hệ thống, default ACL và RLS policy (kể cả đang tắt RLS). Dùng role names và quyền chuẩn hóa, không OID hay tên DB. Hàng sổ migration và migration audit-only không đổi catalog vẫn ngoài phạm vi. ACL drift chi tiết làm readiness 503, không ép schema đúng phiên bản lúc startup.
 - Test tích hợp cần chương trình PostgreSQL 17 (không cần Docker); không có thì `cargo test` báo các test đó là `ignored`:
