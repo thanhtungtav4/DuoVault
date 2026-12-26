@@ -35,6 +35,8 @@ pub enum ConfigError {
     UnsupportedParameter,
     #[error("DATABASE_URL asks for TLS, which this build does not support yet")]
     TlsUnsupported,
+    #[error("DATABASE_URL must explicitly specify sslmode=disable for this TLS-disabled build")]
+    ExplicitPlaintextRequired,
 }
 
 /// Cấu hình kết nối đã kiểm. `Debug` che toàn bộ vì kiểu bên trong của sqlx
@@ -66,7 +68,7 @@ impl DatabaseConfig {
 
     /// Kiểm và dựng cấu hình từ một chuỗi kết nối.
     ///
-    /// User, host và database phải có mặt trong chính chuỗi: nếu thiếu, driver
+    /// User, host, database và `sslmode=disable` phải có mặt trong chính chuỗi: nếu thiếu, driver
     /// sẽ âm thầm lấy từ `PG*` hoặc tên user hệ điều hành. Tham số query ngoài
     /// `sslmode` bị từ chối, vì driver ghi cả giá trị của tham số lạ ra log.
     ///
@@ -84,17 +86,28 @@ impl DatabaseConfig {
         {
             return Err(ConfigError::Incomplete);
         }
-        if url.query_pairs().any(|(key, _)| key != "sslmode") {
-            return Err(ConfigError::UnsupportedParameter);
+        let mut mode = None;
+        for (key, value) in url.query_pairs() {
+            if key != "sslmode" {
+                return Err(ConfigError::UnsupportedParameter);
+            }
+            if mode.replace(value).is_some() {
+                return Err(ConfigError::Invalid);
+            }
+        }
+        // This build has no TLS transport. Never silently accept a mode
+        // whose semantics permit fallback, nor inherit implicit PGSSLMODE.
+        match mode.as_deref() {
+            Some("disable") => {}
+            None | Some("allow" | "prefer") => return Err(ConfigError::ExplicitPlaintextRequired),
+            Some("require" | "verify-ca" | "verify-full") => {
+                return Err(ConfigError::TlsUnsupported);
+            }
+            Some(_) => return Err(ConfigError::Invalid),
         }
         let options = PgConnectOptions::from_url(&url).map_err(|_| ConfigError::Invalid)?;
-        // Driver build không có TLS: `require`/`verify-*` không thể thỏa, còn
-        // `prefer` (mặc định) nghĩa là kết nối không mã hóa.
-        if !matches!(
-            options.get_ssl_mode(),
-            PgSslMode::Disable | PgSslMode::Allow | PgSslMode::Prefer
-        ) {
-            return Err(ConfigError::TlsUnsupported);
+        if !matches!(options.get_ssl_mode(), PgSslMode::Disable) {
+            return Err(ConfigError::Invalid);
         }
         Ok(Self {
             options: options
@@ -117,14 +130,16 @@ mod tests {
 
     #[test]
     fn accepts_a_complete_url_and_sets_server_side_limits() {
-        let config =
-            DatabaseConfig::from_url("postgres://duetvault_app:pw@db.internal:6432/duetvault")
-                .unwrap();
+        let config = DatabaseConfig::from_url(
+            "postgres://duetvault_app:pw@db.internal:6432/duetvault?sslmode=disable",
+        )
+        .unwrap();
         let options = config.connect_options();
         assert_eq!(options.get_username(), "duetvault_app");
         assert_eq!(options.get_host(), "db.internal");
         assert_eq!(options.get_port(), 6432);
         assert_eq!(options.get_database(), Some("duetvault"));
+        assert!(matches!(options.get_ssl_mode(), PgSslMode::Disable));
         assert_eq!(options.get_application_name(), Some("duetvault-app"));
         let session = options.get_options().unwrap();
         for (name, value) in SESSION_LIMITS {
@@ -168,6 +183,22 @@ mod tests {
     }
 
     #[test]
+    fn no_tls_build_rejects_implicit_or_fallback_plaintext_and_duplicate_modes() {
+        for suffix in [
+            "",
+            "?sslmode=allow",
+            "?sslmode=prefer",
+            "?sslmode=disable&sslmode=prefer",
+            "?sslmode=disable&sslmode=disable",
+        ] {
+            assert!(
+                DatabaseConfig::from_url(&format!("postgres://u:p@h/db{suffix}")).is_err(),
+                "{suffix}"
+            );
+        }
+    }
+
+    #[test]
     fn tls_modes_fail_closed_until_tls_is_supported() {
         for mode in ["require", "verify-ca", "verify-full"] {
             assert_eq!(
@@ -181,9 +212,10 @@ mod tests {
 
     #[test]
     fn debug_never_prints_the_connection_details() {
-        let config =
-            DatabaseConfig::from_url(&format!("postgres://some_user:{SECRET}@some-host/some_db"))
-                .unwrap();
+        let config = DatabaseConfig::from_url(&format!(
+            "postgres://some_user:{SECRET}@some-host/some_db?sslmode=disable"
+        ))
+        .unwrap();
         assert_eq!(format!("{config:?}"), "DatabaseConfig(<redacted>)");
     }
 }

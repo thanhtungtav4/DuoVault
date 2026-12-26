@@ -1,11 +1,12 @@
 //! Kiểu dữ liệu dùng chung giữa app nghiệp vụ, token-broker, proxy, relay và app di động.
 //!
 //! Chỉ chứa kiểu và cách (de)serialize, không chứa logic nghiệp vụ (coding-standards §2).
-//! Phạm vi hiện tại gồm lỗi API công khai, health và ánh xạ transport thuần
-//! của lỗi (HTTP status/`Retry-After`/trần body, xem module `transport`);
-//! không chứa DTO endpoint,
-//! vé/token/secret hay ánh xạ lỗi domain sang lỗi API (lớp gọi tự ánh xạ qua
-//! `public_code` của domain rồi dựng [`ApiError::from_public_code`]).
+//! Phạm vi hiện tại gồm lỗi API công khai, health, ánh xạ transport thuần
+//! của lỗi (HTTP status/`Retry-After`/trần body, xem module `transport`) và
+//! kiểu request/response của đăng nhập OTP ([`login`]);
+//! không chứa vé truy cập, khóa hay ánh xạ lỗi domain sang lỗi API (lớp gọi
+//! tự ánh xạ qua `public_code` của domain rồi dựng
+//! [`ApiError::from_public_code`]).
 //!
 //! # Quy tắc phiên bản và tương thích
 //!
@@ -15,6 +16,7 @@
 //! - Khi deserialize phản hồi, trường lạ (unknown field) bị **bỏ qua** để client
 //!   cũ đọc được phản hồi mới hơn; trường bắt buộc thiếu, trùng lặp hoặc sai
 //!   kiểu vẫn bị từ chối.
+//! - Khi parse **request**, trường lạ bị **từ chối** (xem [`login`]).
 #![forbid(unsafe_code)]
 
 use std::fmt;
@@ -22,6 +24,7 @@ use std::fmt;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub mod login;
 mod transport;
 
 pub use transport::{

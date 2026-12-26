@@ -949,6 +949,16 @@ mod tests {
         let limiter = space_limiter();
         let ep = endpoint(&store, &bundle_store, &limiter);
         let intent = intent();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            ep.create_space(
+                &scope(&f).otp_only_for_test(),
+                assertion(&f, &intent, 1),
+                at(0)
+            )
+            .is_err(),
+            "otp_only create_space"
+        );
         let created = ep
             .create_space(&scope(&f), assertion(&f, &intent, 1), at(0))
             .unwrap();

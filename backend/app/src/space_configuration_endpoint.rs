@@ -2398,6 +2398,24 @@ mod tests {
         insert_slot(&store, f, healthy);
         let endpoint = SpaceConfigurationEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
         let uuid = Uuid::new_v4();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .change_configuration(
+                    &scope(f, 2990).otp_only_for_test(),
+                    assertion(
+                        f,
+                        healthy,
+                        SpaceConfigOperationId::from_uuid(uuid).unwrap(),
+                        config_with(false, true),
+                        grant_for(f, healthy, uuid, 2990, 3290, 3000),
+                        expected_binding(),
+                    ),
+                    at(3000),
+                )
+                .is_err(),
+            "otp_only change_configuration"
+        );
         let outcome = endpoint
             .change_configuration(
                 &scope(f, 2990),

@@ -4632,7 +4632,7 @@ mod tests {
                     DeviceTrustState::TrustedPrimary,
                     AccountRestriction::None,
                 ),
-                mint_grant(
+                mint_grant_in_session(
                     owner(),
                     primary(),
                     DeviceTrustState::TrustedPrimary,
@@ -4642,7 +4642,9 @@ mod tests {
                     2400,
                     AccountRestriction::None,
                     at(-800),
+                    Some(presenter_session_binding()),
                 ),
+                presenter_session_binding(),
                 CloudConnectionPolicy {
                     max_assertion_window_secs: 300,
                 },

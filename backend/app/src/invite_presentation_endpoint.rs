@@ -894,6 +894,18 @@ mod tests {
         let attempt = JoinAttemptId::new();
         let calls = Cell::new(0);
         let closure_now = Cell::new(None);
+        assert!(
+            composite
+                .present_invite(
+                    &scope.otp_only_for_test(),
+                    device_key(1),
+                    ip_key(1),
+                    at(300),
+                    |_| panic!("OTP-only must not reach resolver")
+                )
+                .is_err(),
+            "otp_only present_invite"
+        );
         let outcome = composite
             .present_invite(&scope, device_key(1), ip_key(1), at(300), |server_now| {
                 calls.set(calls.get() + 1);

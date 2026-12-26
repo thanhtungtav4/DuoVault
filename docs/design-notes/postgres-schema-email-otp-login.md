@@ -56,9 +56,7 @@ Xin mã phải ghi ref của 0022 trước hàng yêu cầu, vì có khóa ngo�
 
 1. Phiên của tài khoản đã quá hạn mà chưa thu hồi: đặt `revoked_at = now`, `revoke_reason = 'expired'`.
 2. Tìm `slot` trống nhỏ nhất từ 1 đến 5.
-3. Có chỗ thì `INSERT`. Hết chỗ thì một trong hai, **chủ dự án chưa chọn (Q13)**, schema nhận cả hai:
-   - *từ chối:* không ghi phiên. Vẫn phải commit việc đã dùng mã;
-   - *thay:* thu hồi phiên cũ nhất với lý do `session_limit`, rồi thêm phiên mới vào chỗ đó.
+3. Có chỗ thì `INSERT`. **Q13 (chủ dự án chốt 26/12/2026):** chỉ khi mã đúng, nếu vẫn đủ 5 phiên sống thì thu hồi phiên có `issued_at` sớm nhất (`session_id` nhỏ nhất khi trùng giờ) với lý do `session_limit`, rồi thêm phiên mới vào chỗ đó. Cả hai bước nằm trong giao dịch đã khóa tài khoản và ghi kết quả kiểm mã; lỗi câu lệnh hay DB rollback tại commit thì hoàn cả khối. Nếu mất phản hồi commit, kết quả chưa biết và không trả token ra ngoài. Mã sai, hết hạn hoặc chạm trần không được thu hồi phiên.
 
 Lỗi `uq_account_auth_sessions_live_slot` nghĩa là có đường ghi quên khóa tài khoản; coi là lỗi, thử lại cả giao dịch.
 
@@ -87,6 +85,7 @@ Nhờ vậy số hàng tối đa đi theo lưu lượng một giờ gần nhất
 
 ## Kiểm thử
 
-- `tools/db/login_checks.py`, chạy trong `tools/db/test_pg17.py` trên PostgreSQL 17 thật: ca từ chối cho mọi ràng buộc, quyền đúng từng cột, đăng nhập song song có và không có khóa, hai cách xử lý phiên thứ 6, đổi email đang chạy, bộ đếm song song, dọn hàng, 7 plant preflight.
+- `tools/db/login_checks.py`, chạy trong `tools/db/test_pg17.py` trên PostgreSQL 17 thật: ca từ chối cho mọi ràng buộc, quyền đúng từng cột, đăng nhập song song có và không có khóa, hai cách xử lý phiên thứ 6 mà schema cho phép, đổi email đang chạy, bộ đếm song song, dọn hàng, 7 plant preflight.
+- Test Rust `backend/postgres/tests/pg17/session_store.rs` trong lượt `--postgres-tests`: kho phiên theo Q13, hết hạn trả chỗ, thu hồi phiên cũ nhất, rollback khi INSERT lỗi, kiểm phiên cho tài khoản bị khóa/đóng và đăng xuất lặp lại. Luồng API kiểm mã thật vẫn thuộc lát L6/L7.
 - `backend/db/check_static.py`: suite 0033; ca đột biến nào cũng phải bị bắt bởi kiểm khác ngoài hash.
 - Migration sau 0033 ghim khóa ngoại của `account_otp_defence_refs` phải tính thêm hai trigger nội bộ do khóa ngoại mới tạo ra.

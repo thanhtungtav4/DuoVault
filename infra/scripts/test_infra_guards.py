@@ -614,6 +614,8 @@ def database_role_violations(config):
     if (url.username, url.password) != ("duetvault_app", APP_PASSWORD):
         found.append("app.DATABASE_URL không dùng login duetvault_app "
                      "với mật khẩu riêng")
+    if url.query != "sslmode=disable":
+        found.append("app.DATABASE_URL phải khai sslmode=disable rõ ràng cho dev hiện tại")
     return found
 
 
@@ -681,6 +683,16 @@ class ComposeGuardTest(unittest.TestCase):
                 self.assertEqual(network_violations(config), [])
                 self.assertTrue(config["networks"]["db"].get("internal"))
 
+    def test_healthcheck_command_has_no_password_material(self):
+        config = self.render_mutated([])
+        postgres = config["services"]["postgres"]
+        self.assertEqual(postgres["healthcheck"]["test"], ["CMD", "/duetvault/db-healthcheck.sh"])
+        mounts = postgres["volumes"]
+        self.assertTrue(any(v.get("target") == "/duetvault/db-healthcheck.sh" and v.get("read_only") for v in mounts))
+        for mode in ("prefer", "allow", "require"):
+            with self.subTest(mode=mode):
+                self.assertTrue(database_role_violations(self.render_mutated([("sslmode=disable", f"sslmode={mode}")])))
+
     def test_role_check_catches_superuser_url(self):
         app_url = "duetvault_app:${DUETVAULT_APP_PASSWORD:?đặt " \
             "DUETVAULT_APP_PASSWORD trong .env}@"
@@ -742,6 +754,32 @@ class EnvExampleTest(unittest.TestCase):
         for name in ("POSTGRES_PASSWORD", "DUETVAULT_APP_PASSWORD"):
             self.assertIn(f"{name}=", lines,
                           f"{name} phải có và để trống để Compose báo lỗi")
+
+
+class HealthcheckScriptTest(unittest.TestCase):
+    def test_fake_psql_receives_password_in_environment_only(self):
+        script = REPO / "infra/compose/postgres/db-healthcheck.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            psql = Path(directory) / "psql"
+            psql.write_text("#!" + shutil.which("python3") + "\n" + 'import os, sys\nexpected = os.environ["EXPECTED_TEST_PASSWORD"]\nassert os.environ["PGPASSWORD"] == expected\nassert os.environ["PGCONNECT_TIMEOUT"] == "2"\nassert os.environ["PGSSLMODE"] == "disable"\nassert sys.argv[1:] == ["-XqAtw", "-h", "postgres", "-U", "duetvault_app", "-d", "duovault", "-c", "SELECT 1"]\nassert all(expected not in arg for arg in sys.argv)\nprint("1")\n', encoding="utf-8")
+            psql.chmod(0o755)
+            env = {"PATH": directory + os.pathsep + os.environ["PATH"],
+                   "DUETVAULT_APP_PASSWORD": APP_PASSWORD,
+                   "EXPECTED_TEST_PASSWORD": APP_PASSWORD}
+            result = subprocess.run([str(script)], env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "1\n")
+            self.assertNotIn(APP_PASSWORD, result.stdout + result.stderr)
+            env.pop("DUETVAULT_APP_PASSWORD")
+            missing = subprocess.run([str(script)], env=env, text=True, capture_output=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertNotIn(APP_PASSWORD, missing.stdout + missing.stderr)
+
+    def test_g0_paths_follow_workspace_build_inputs_on_pr_and_push(self):
+        workflow = (REPO / ".github/workflows/g0-stack.yml").read_text()
+        on = workflow.split("workflow_dispatch:", 1)[0]
+        for path in ("Cargo.toml", "Cargo.lock", "core/**", "spikes/**", ".cargo/**", "rust-toolchain.toml", "backend/**", "infra/**", "tools/db/**"):
+            self.assertEqual(on.count(f"- '{path}'"), 2, path)
 
 
 class RoleScriptTest(unittest.TestCase):
