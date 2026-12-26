@@ -36,27 +36,15 @@
 //!   [`SensitiveActionGrant`], binding grant kỳ vọng server
 //!   tính độc lập ([`ServerExpectedGrantBinding`], cấm chép
 //!   từ grant/request — chép thì đối chiếu tự khớp và vô
-//!   nghĩa), và mượn `&` aggregate khóa tài khoản
-//!   [`AccountAccountLock`] + `&` aggregate đổi email
-//!   [`AccountEmailChange`] của chính chủ. Constructor
-//!   `pub(crate)` sealed ngoài crate, trường private, không
-//!   `Clone`/`Default`/`From`/getter phơi trục nhạy cảm,
-//!   `Debug` che. Thiếu record khóa là **từ chối theo kiểu**:
-//!   tham chiếu khóa bắt buộc, cấm `Option`/suy `Unlocked`
-//!   mặc định khi tài khoản cũ thiếu bản ghi (migration
-//!   tường minh fail-closed phía tầng gọi, genesis
-//!   `account_lock` trong bundle tạo tài khoản là nguồn trục
-//!   `Locked`). Caller không trình snapshot/restriction/
-//!   evidence/fingerprint/eligibility: restriction suy tại
-//!   endpoint duy nhất bằng
-//!   `lock.restriction(pending_initiator)` với initiator từ
-//!   `email_change.restriction()`, snapshot/evidence/
-//!   fingerprint suy/mint trong bound của kho.
+//!   nghĩa), generation registry kỳ vọng. Không nhận account lock/email
+//!   theo tham chiếu hay snapshot caller. Constructor `pub(crate)` sealed,
+//!   trường private, không Clone/Default/From. Restriction suy từ bundle
+//!   thật bằng helper chung dưới guard, thiếu/hỏng fail-closed; snapshot
+//!   lifecycle/evidence/fingerprint suy/mint trong bound của kho.
 //! - Thứ tự cổng cố định: (1) `require_fresh` theo
 //!   `server_now` duy nhất; (2) cổng khớp scope — chủ
-//!   assertion, `account_id` aggregate khóa và `account_id`
-//!   aggregate đổi email đều bằng `scope.account_id()` — lệch
-//!   là lỗi generic **không chạm bundle/kho dev, không đốt
+//!   assertion bằng `scope.account_id()` — lệch là lỗi generic
+//!   **không chạm bundle/kho dev, không đốt
 //!   quota**; (3) admission rate-limit đúng **một lần** trên
 //!   trục `scope.account_id()` (khóa limiter nhả trước khóa
 //!   bundle/store; tiêu hao không hoàn/reset kể cả
@@ -137,15 +125,10 @@
 //!
 //! # Giới hạn trung thực / residual
 //!
-//! - Aggregate khóa/email do caller giữ và trình theo tham
-//!   chiếu từng lần gọi: caller swap aggregate của tài khoản
-//!   khác bị cổng khớp scope chặn, nhưng swap bản cũ cùng tài
-//!   khoản (vd bản `Unlocked` trước khi khóa) hay drop
-//!   aggregate là kỷ luật caller — endpoint không có slot
-//!   account trong store để đối chiếu generation, và cố ý
-//!   không thêm slot đó ở slice fake này. G1 thật đọc record
-//!   khóa/email trong cùng một transaction CAS với năm
-//!   aggregate đích + grant + outbox.
+//! - Bundle giữ email/lock/closure cùng mutex với device registry;
+//!   probe giữ guard xuyên dev transaction fake, so generation kỳ vọng,
+//!   suy restriction hai trục. G1 thật đọc record cùng transaction CAS
+//!   với năm aggregate đích + grant + outbox; không claim G1 đã nối.
 //! - Journal hiệu ứng cấu hình là journal fake trong kho:
 //!   không phải outbox, mất khi restart như mọi dữ liệu kho,
 //!   không dispatch thông báo/xóa cache thật, không resolve
@@ -228,14 +211,14 @@
 //! use duovault_app::space_configuration_endpoint::ServerResolvedSpaceConfigurationChangeAssertion;
 //! let _minted = ServerResolvedSpaceConfigurationChangeAssertion::from_server_resolved_space_configuration_change(
 //!     todo!(), todo!(), todo!(), todo!(),
-//!     todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(),
 //! );
 //! ```
 //!
 //! ```compile_fail
 //! use duovault_app::space_configuration_endpoint::ServerResolvedSpaceConfigurationChangeAssertion;
 //! fn assert_clone<T: Clone>() {}
-//! assert_clone::<ServerResolvedSpaceConfigurationChangeAssertion<'_>>();
+//! assert_clone::<ServerResolvedSpaceConfigurationChangeAssertion>();
 //! ```
 //!
 //! ```compile_fail
@@ -252,8 +235,7 @@
 //!     proposed: todo!(),
 //!     grant: todo!(),
 //!     expected_grant_binding: todo!(),
-//!     account_lock: todo!(),
-//!     email_change: todo!(),
+//!     expected_registry_generation: todo!(),
 //! };
 //! ```
 //!
@@ -271,18 +253,16 @@
 //!         duovault_domain::ids::SpaceId,
 //!         duovault_domain::ids::AccountId,
 //!     ),
-//! ) -> ServerResolvedSpaceConfigurationChangeAssertion<'static> {
+//! ) -> ServerResolvedSpaceConfigurationChangeAssertion {
 //!     ServerResolvedSpaceConfigurationChangeAssertion::from(value)
 //! }
 //! ```
 
 use std::fmt;
 
-use duovault_domain::account_lock::AccountAccountLock;
-use duovault_domain::email_change::AccountEmailChange;
 use duovault_domain::ids::{AccountId, SpaceConfigOperationId, SpaceId};
 use duovault_domain::invite::UnixSeconds;
-use duovault_domain::sensitive_action::{AccountRestriction, SensitiveActionGrant};
+use duovault_domain::sensitive_action::SensitiveActionGrant;
 use duovault_domain::space_config::SpaceConfig;
 
 use crate::atomic_grant::ServerExpectedGrantBinding;
@@ -325,9 +305,8 @@ impl std::error::Error for SpaceConfigurationEndpointError {}
 
 /// Assertion server-resolved cho một lần đổi cấu hình: bind
 /// exact space/chủ/operation/cấu hình đề xuất, kèm grant
-/// §4.4, binding grant kỳ vọng server tính độc lập và mượn
-/// aggregate khóa + đổi email hiện tại của chính chủ để suy
-/// restriction hai trục. Trường private, `Debug` che, không
+/// §4.4, binding grant kỳ vọng server tính độc lập và generation
+/// registry kỳ vọng; restriction từ bundle, không từ assertion. Trường private, `Debug` che, không
 /// `Clone`/`Copy`/`Default`/`Serialize`, không getter phơi
 /// trục nhạy cảm, tiêu hao theo giá trị trên **mọi** đường
 /// của
@@ -337,26 +316,23 @@ impl std::error::Error for SpaceConfigurationEndpointError {}
 /// crate, kỷ luật mint call-site phía server trong crate
 /// (doc module); không mang snapshot/restriction/evidence/
 /// fingerprint/eligibility — các trục đó suy/mint trong
-/// endpoint/bound. Tham chiếu khóa bắt buộc: thiếu record
-/// khóa là assertion không dựng được, cấm `Option`/suy
-/// `Unlocked`.
-pub struct ServerResolvedSpaceConfigurationChangeAssertion<'a> {
+/// endpoint/bound. Thiếu authority lưu trữ fail-closed.
+pub struct ServerResolvedSpaceConfigurationChangeAssertion {
     space_id: SpaceId,
     owner_account_id: AccountId,
     operation_id: SpaceConfigOperationId,
     proposed: SpaceConfig,
     grant: SensitiveActionGrant,
     expected_grant_binding: ServerExpectedGrantBinding,
-    account_lock: &'a AccountAccountLock,
-    email_change: &'a AccountEmailChange,
+    expected_registry_generation: u64,
 }
 
-impl<'a> ServerResolvedSpaceConfigurationChangeAssertion<'a> {
+impl ServerResolvedSpaceConfigurationChangeAssertion {
     /// Dựng từ kết quả server đã resolve space này thuộc đúng
     /// chủ này, kèm operation/cấu hình đề xuất của đúng thao
     /// tác đã qua cổng §4.4, grant của thao tác đó, binding kỳ
     /// vọng server tự tính độc lập (cấm chép từ grant/request)
-    /// và aggregate khóa/email hiện tại của chủ; kỷ luật
+    /// và generation registry kỳ vọng; kỷ luật
     /// call-site, không phải bằng chứng mật mã (doc module).
     /// Chỉ mint sát lúc gọi, không cache qua request.
     #[must_use]
@@ -372,8 +348,7 @@ impl<'a> ServerResolvedSpaceConfigurationChangeAssertion<'a> {
         proposed: SpaceConfig,
         grant: SensitiveActionGrant,
         expected_grant_binding: ServerExpectedGrantBinding,
-        account_lock: &'a AccountAccountLock,
-        email_change: &'a AccountEmailChange,
+        expected_registry_generation: u64,
     ) -> Self {
         Self {
             space_id,
@@ -382,13 +357,12 @@ impl<'a> ServerResolvedSpaceConfigurationChangeAssertion<'a> {
             proposed,
             grant,
             expected_grant_binding,
-            account_lock,
-            email_change,
+            expected_registry_generation,
         }
     }
 }
 
-impl fmt::Debug for ServerResolvedSpaceConfigurationChangeAssertion<'_> {
+impl fmt::Debug for ServerResolvedSpaceConfigurationChangeAssertion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ServerResolvedSpaceConfigurationChangeAssertion(..)")
     }
@@ -423,41 +397,6 @@ impl fmt::Debug for SpaceConfigurationChangeOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SpaceConfigurationChangeOutcome(..)")
     }
-}
-
-/// Suy restriction hai trục duy nhất từ aggregate khóa +
-/// đổi email: initiator chờ từ `email_change.restriction()`
-/// giao vào `lock.restriction(pending_initiator)` qua phép
-/// hợp thuần [`compose_restriction`]. Trục chờ lạ
-/// (`Locked`/`Unknown` từ aggregate email, không tới được
-/// theo construction của nó) là `None` fail-closed để
-/// caller chối generic trước admission, cấm suy thấp hơn.
-fn derive_restriction(
-    account_lock: &AccountAccountLock,
-    email_change: &AccountEmailChange,
-) -> Option<AccountRestriction> {
-    compose_restriction(email_change.restriction(), account_lock)
-}
-
-/// Phép hợp thuần hai trục restriction: trục email
-/// `email_restriction` (từ `email_change.restriction()`)
-/// giao vào aggregate khóa. `Pending...` phải giữ nguyên
-/// initiator khi giao vào `account_lock.restriction(...)`
-/// — bỏ initiator (`restriction(None)`) là nới trục chờ
-/// thành không hạn chế phía thiết bị khởi tạo, test
-/// `compose_restriction_pending_initiator_axis_pinned` pin
-/// đúng dòng hợp này. Trục email lạ (`Locked`/`Unknown`)
-/// là `None` fail-closed, cấm suy thấp hơn.
-fn compose_restriction(
-    email_restriction: AccountRestriction,
-    account_lock: &AccountAccountLock,
-) -> Option<AccountRestriction> {
-    let pending_initiator = match email_restriction {
-        AccountRestriction::None => None,
-        AccountRestriction::PendingEmailChangeWithoutOldEmail { initiator } => Some(initiator),
-        AccountRestriction::Locked { .. } | AccountRestriction::Unknown => return None,
-    };
-    Some(account_lock.restriction(pending_initiator))
 }
 
 /// Endpoint đổi cấu hình space fake một thao tác phía chủ
@@ -504,7 +443,7 @@ impl<'a> SpaceConfigurationEndpoint<'a> {
     /// Chủ đổi cấu hình space exact trong assertion, chủ là
     /// tài khoản của `scope` trên máy chính hiện tại. Thứ tự
     /// cổng cố định ở doc module: scope tươi → cổng khớp
-    /// chủ/khóa/email bằng scope (lệch không đốt quota/không
+    /// chủ bằng scope (lệch không đốt quota/không
     /// chạm bundle/store) → admission rate-limit đúng một lần
     /// trục account-chủ (tiêu hao không hoàn/reset, exact-
     /// retry đốt quota, chối không ghi mốc) → probe máy chính
@@ -528,27 +467,15 @@ impl<'a> SpaceConfigurationEndpoint<'a> {
     pub fn change_configuration(
         &self,
         scope: &AuthenticatedScope,
-        assertion: ServerResolvedSpaceConfigurationChangeAssertion<'_>,
+        assertion: ServerResolvedSpaceConfigurationChangeAssertion,
         server_now: UnixSeconds,
     ) -> Result<SpaceConfigurationChangeOutcome, SpaceConfigurationEndpointError> {
         scope
             .require_fresh(server_now, self.max_scope_age_secs)
             .map_err(|_| SpaceConfigurationEndpointError)?;
-        // Cổng khớp scope trước admission: chủ assertion +
-        // account_id hai aggregate khóa/email đều bằng scope,
-        // lệch generic không chạm bundle/store, không đốt
-        // quota. Restriction suy tại đây từ chính hai aggregate
-        // đó, caller không trình giá trị restriction nào.
-        if assertion.owner_account_id != scope.account_id()
-            || assertion.account_lock.account_id() != scope.account_id()
-            || assertion.email_change.account_id() != scope.account_id()
-        {
+        if assertion.owner_account_id != scope.account_id() {
             return Err(SpaceConfigurationEndpointError);
         }
-        let Some(restriction) = derive_restriction(assertion.account_lock, assertion.email_change)
-        else {
-            return Err(SpaceConfigurationEndpointError);
-        };
         self.limiter
             .admit_space_configuration_change(scope.account_id(), server_now)?;
         // Probe máy chính sau admission, trước kho dev: mọi
@@ -561,12 +488,10 @@ impl<'a> SpaceConfigurationEndpoint<'a> {
             .bundle_store
             .probe_owner_primary_device(scope.account_id(), scope.device_id(), server_now)
             .map_err(|_| SpaceConfigurationEndpointError)?;
-        // The borrowed facts are only a consistency claim; use the
-        // restriction derived from the actual bundle while its guard is held.
-        let canonical_restriction = primary_probe.restriction();
-        if restriction != canonical_restriction {
+        if primary_probe.generation() != assertion.expected_registry_generation {
             return Err(SpaceConfigurationEndpointError);
         }
+        let canonical_restriction = primary_probe.restriction();
         let result = self.store.change_configuration_bound(
             scope,
             assertion.space_id,
@@ -594,6 +519,7 @@ mod tests {
     use super::*;
     use crate::atomic_grant::{AtomicGrantLedger, GrantConsumptionOutcome};
     use crate::auth_scope::{AuthSessionId, VerifiedSpaceOwnershipAssertion};
+    use crate::device_registry_bundle::compose_account_restriction as compose_restriction;
     use crate::device_registry_bundle::{
         DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleStore,
         DeviceRegistryBundleStoreLimits, DeviceRegistryHeadRow, DeviceStatusRow,
@@ -617,10 +543,12 @@ mod tests {
         AccountCreationPolicy, AccountCreationRequest, RecoverySetup,
         VerifiedAccountEmailOtpAssertion, VerifiedVaultGenesisAssertion, plan_account_creation,
     };
+    use duovault_domain::account_lock::{AccountAccountLock, AccountUnlockAuthority};
     use duovault_domain::account_lock::{
         AccountLockAuthority, AccountLockPasskeyState, AccountLockReason, AccountLockSnapshot,
     };
     use duovault_domain::device_directive::DeviceDirectivePolicy;
+    use duovault_domain::email_change::AccountEmailChange;
     use duovault_domain::email_change::EmailIdentityAvailability;
     use duovault_domain::ids::{
         AccountCreationOperationId, AccountLockId, AccountLockOperationId, DeviceId,
@@ -884,16 +812,13 @@ mod tests {
         DeviceRegistryBundleStore,
         SpaceConfigurationChangeRateLimiter,
         Fx,
-        AccountAccountLock,
-        AccountEmailChange,
     ) {
         let f = fx();
         let (store, bundle_store) = stores(grant_limit);
         genesis_bundle(&bundle_store, f);
         ensure_presenter(&store, f, policy_entries, 1_000_000);
         insert_slot(&store, f, f.space);
-        let (lock, email_change) = account_aggregates(f);
-        (store, bundle_store, limiter(), f, lock, email_change)
+        (store, bundle_store, limiter(), f)
     }
 
     fn binding_with(digest: u8) -> SensitiveGrantBinding {
@@ -1019,16 +944,14 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn assertion<'a>(
+    fn assertion(
         f: Fx,
         space: SpaceId,
         operation: SpaceConfigOperationId,
         proposed: SpaceConfig,
         grant: SensitiveActionGrant,
         binding: ServerExpectedGrantBinding,
-        lock: &'a AccountAccountLock,
-        email_change: &'a AccountEmailChange,
-    ) -> ServerResolvedSpaceConfigurationChangeAssertion<'a> {
+    ) -> ServerResolvedSpaceConfigurationChangeAssertion {
         ServerResolvedSpaceConfigurationChangeAssertion::from_server_resolved_space_configuration_change(
             space,
             f.owner,
@@ -1036,8 +959,7 @@ mod tests {
             proposed,
             grant,
             binding,
-            lock,
-            email_change,
+            1,
         )
     }
 
@@ -1049,8 +971,6 @@ mod tests {
         f: Fx,
         uuid: Uuid,
         proposed: SpaceConfig,
-        lock: &AccountAccountLock,
-        email_change: &AccountEmailChange,
         now_offset: i64,
     ) -> Result<SpaceConfigurationChangeOutcome, SpaceConfigurationEndpointError> {
         let endpoint = SpaceConfigurationEndpoint::new(store, bundle_store, limiter, MAX_AGE);
@@ -1070,8 +990,6 @@ mod tests {
                     now_offset,
                 ),
                 expected_binding(),
-                lock,
-                email_change,
             ),
             at(now_offset),
         )
@@ -1191,24 +1109,13 @@ mod tests {
 
     #[test]
     fn applied_fresh_with_member_cache_off_journal_notify_clear_all_advance() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let member = AccountId::new();
         store.seed_space_member_for_test(f.space, member, at(10));
         let before = inspect(&store, f, 1000).unwrap();
         let uuid = Uuid::new_v4();
         let proposed = config_with(true, false);
-        let outcome = try_change(
-            &store,
-            &bundle_store,
-            &limiter,
-            f,
-            uuid,
-            proposed,
-            &lock,
-            &email_change,
-            1000,
-        )
-        .unwrap();
+        let outcome = try_change(&store, &bundle_store, &limiter, f, uuid, proposed, 1000).unwrap();
         assert_eq!(outcome, SpaceConfigurationChangeOutcome::Applied);
         let after = inspect(&store, f, 1000).unwrap();
         assert_eq!(after.0, before.0 + 1, "fence +1");
@@ -1247,7 +1154,7 @@ mod tests {
 
     #[test]
     fn applied_fresh_member_cache_stays_on_journal_notify_only() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let member = AccountId::new();
         store.seed_space_member_for_test(f.space, member, at(10));
         let outcome = try_change(
@@ -1257,8 +1164,6 @@ mod tests {
             f,
             Uuid::new_v4(),
             config_with(false, true),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap();
@@ -1274,7 +1179,7 @@ mod tests {
 
     #[test]
     fn applied_fresh_no_member_cancels_active_invite_for_real() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         store.seed_active_invite_for_test(f.space, InviteId::new(), at(10));
         let outcome = try_change(
             &store,
@@ -1283,8 +1188,6 @@ mod tests {
             f,
             Uuid::new_v4(),
             config_with(false, true),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap();
@@ -1308,7 +1211,7 @@ mod tests {
         // Ô vắng: effect Invalidate đã xử lý no-op vẫn ghi bản
         // ghi journal theo hình đóng "(nếu có)"; bản ghi không
         // chứng minh đã hủy lời mời nào (doc module).
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let outcome = try_change(
             &store,
             &bundle_store,
@@ -1316,8 +1219,6 @@ mod tests {
             f,
             Uuid::new_v4(),
             config_with(false, false),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap();
@@ -1333,7 +1234,7 @@ mod tests {
 
     #[test]
     fn consumed_pending_invite_blocks_change_unchanged_grant_reusable_after_reject() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let invite_id = InviteId::new();
         store.seed_active_invite_for_test(f.space, invite_id, at(10));
         // Ứng viên tiêu hao thật qua InviteEndpoint thành
@@ -1353,18 +1254,8 @@ mod tests {
         // grant không cháy, quota admission đã đốt.
         let uuid = Uuid::new_v4();
         let proposed = config_with(false, true);
-        let blocked = try_change(
-            &store,
-            &bundle_store,
-            &limiter,
-            f,
-            uuid,
-            proposed,
-            &lock,
-            &email_change,
-            1000,
-        )
-        .unwrap_err();
+        let blocked =
+            try_change(&store, &bundle_store, &limiter, f, uuid, proposed, 1000).unwrap_err();
         assert_eq!(blocked.public_code(), "space.configuration_not_available");
         assert_eq!(
             inspect(&store, f, 1000).unwrap(),
@@ -1387,8 +1278,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 fake_space_config_for_test(),
-                &lock,
-                &email_change,
                 1500,
             )
             .is_err()
@@ -1408,18 +1297,7 @@ mod tests {
             attempt,
             2000,
         );
-        let outcome = try_change(
-            &store,
-            &bundle_store,
-            &limiter,
-            f,
-            uuid,
-            proposed,
-            &lock,
-            &email_change,
-            3000,
-        )
-        .unwrap();
+        let outcome = try_change(&store, &bundle_store, &limiter, f, uuid, proposed, 3000).unwrap();
         assert_eq!(outcome, SpaceConfigurationChangeOutcome::Applied);
         let after = inspect(&store, f, 3000).unwrap();
         assert_eq!(after.1, proposed);
@@ -1452,21 +1330,10 @@ mod tests {
         // reject_join xong, exact-retry cùng trục intent +
         // cùng reauth method + grant còn cửa sổ nhận ack
         // AlreadyApplied, không ghi thêm.
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let uuid = Uuid::new_v4();
         let proposed = config_with(false, true);
-        let outcome = try_change(
-            &store,
-            &bundle_store,
-            &limiter,
-            f,
-            uuid,
-            proposed,
-            &lock,
-            &email_change,
-            1000,
-        )
-        .unwrap();
+        let outcome = try_change(&store, &bundle_store, &limiter, f, uuid, proposed, 1000).unwrap();
         assert_eq!(outcome, SpaceConfigurationChangeOutcome::Applied);
         assert_eq!(grant_len(&store), 1);
         // Lời mời mới phát hành sau thao tác, ứng viên tiêu
@@ -1487,18 +1354,8 @@ mod tests {
         let account_ledger_before = store.inspect_account_ledger_for_test(f.owner).unwrap();
         // Exact-retry khi Pending: chặn trước grant/domain,
         // không ack AlreadyApplied.
-        let blocked = try_change(
-            &store,
-            &bundle_store,
-            &limiter,
-            f,
-            uuid,
-            proposed,
-            &lock,
-            &email_change,
-            2000,
-        )
-        .unwrap_err();
+        let blocked =
+            try_change(&store, &bundle_store, &limiter, f, uuid, proposed, 2000).unwrap_err();
         assert_eq!(blocked.public_code(), "space.configuration_not_available");
         assert_eq!(
             inspect(&store, f, 2000).unwrap(),
@@ -1532,18 +1389,7 @@ mod tests {
                 outcome: JoinOutcome::Rejected,
             })
         );
-        let outcome = try_change(
-            &store,
-            &bundle_store,
-            &limiter,
-            f,
-            uuid,
-            proposed,
-            &lock,
-            &email_change,
-            4000,
-        )
-        .unwrap();
+        let outcome = try_change(&store, &bundle_store, &limiter, f, uuid, proposed, 4000).unwrap();
         assert_eq!(outcome, SpaceConfigurationChangeOutcome::AlreadyApplied);
         assert_eq!(
             inspect(&store, f, 4000).unwrap(),
@@ -1556,7 +1402,7 @@ mod tests {
 
     #[test]
     fn applied_fresh_expired_invite_journal_noop_record_invite_unchanged() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         store.seed_active_invite_for_test(f.space, InviteId::new(), at(10));
         // Quá 72 giờ: trạng thái cuối Expired tại now.
         let now_offset = 10 + 72 * 60 * 60;
@@ -1569,8 +1415,6 @@ mod tests {
             f,
             Uuid::new_v4(),
             config_with(false, true),
-            &lock,
-            &email_change,
             now_offset,
         )
         .unwrap();
@@ -1587,7 +1431,7 @@ mod tests {
 
     #[test]
     fn no_change_fresh_records_both_ledgers_no_audit_no_journal() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let before = inspect(&store, f, 1000).unwrap();
         let outcome = try_change(
             &store,
@@ -1596,8 +1440,6 @@ mod tests {
             f,
             Uuid::new_v4(),
             fake_space_config_for_test(),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap();
@@ -1620,34 +1462,12 @@ mod tests {
 
     #[test]
     fn exact_retry_applied_acks_no_new_writes_burns_quota() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let uuid = Uuid::new_v4();
         let proposed = config_with(false, true);
-        let _ = try_change(
-            &store,
-            &bundle_store,
-            &limiter,
-            f,
-            uuid,
-            proposed,
-            &lock,
-            &email_change,
-            1000,
-        )
-        .unwrap();
+        let _ = try_change(&store, &bundle_store, &limiter, f, uuid, proposed, 1000).unwrap();
         let before = inspect(&store, f, 2000).unwrap();
-        let outcome = try_change(
-            &store,
-            &bundle_store,
-            &limiter,
-            f,
-            uuid,
-            proposed,
-            &lock,
-            &email_change,
-            2000,
-        )
-        .unwrap();
+        let outcome = try_change(&store, &bundle_store, &limiter, f, uuid, proposed, 2000).unwrap();
         assert_eq!(outcome, SpaceConfigurationChangeOutcome::AlreadyApplied);
         assert_eq!(inspect(&store, f, 2000).unwrap(), before, "no new writes");
         assert_eq!(grant_len(&store), 1, "no double commit");
@@ -1660,7 +1480,7 @@ mod tests {
 
     #[test]
     fn exact_retry_no_change_acks_no_new_writes() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let uuid = Uuid::new_v4();
         let _ = try_change(
             &store,
@@ -1669,8 +1489,6 @@ mod tests {
             f,
             uuid,
             fake_space_config_for_test(),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap();
@@ -1682,8 +1500,6 @@ mod tests {
             f,
             uuid,
             fake_space_config_for_test(),
-            &lock,
-            &email_change,
             2000,
         )
         .unwrap();
@@ -1694,7 +1510,7 @@ mod tests {
 
     #[test]
     fn a_b_a_retry_and_divergence_generic_unchanged() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let a = Uuid::new_v4();
         let b = Uuid::new_v4();
         let _ = try_change(
@@ -1704,8 +1520,6 @@ mod tests {
             f,
             a,
             config_with(false, true),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap();
@@ -1716,8 +1530,6 @@ mod tests {
             f,
             b,
             fake_space_config_for_test(),
-            &lock,
-            &email_change,
             2000,
         )
         .unwrap();
@@ -1731,8 +1543,6 @@ mod tests {
                 f,
                 a,
                 config_with(false, true),
-                &lock,
-                &email_change,
                 3000,
             )
             .is_err()
@@ -1746,8 +1556,6 @@ mod tests {
                 f,
                 b,
                 config_with(true, false),
-                &lock,
-                &email_change,
                 4000,
             )
             .is_err()
@@ -1756,8 +1564,8 @@ mod tests {
     }
 
     #[test]
-    fn stale_scope_and_owner_lock_email_mismatch_burn_no_quota() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+    fn stale_scope_owner_and_generation_mismatch_no_mutation() {
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let before = inspect(&store, f, 1000).unwrap();
         let endpoint = SpaceConfigurationEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
         let uuid = Uuid::new_v4();
@@ -1773,8 +1581,6 @@ mod tests {
                         config_with(false, true),
                         grant_for(f, f.space, uuid, 990, 1290, 1000),
                         expected_binding(),
-                        &lock,
-                        &email_change
                     ),
                     at(1000),
                 )
@@ -1800,8 +1606,6 @@ mod tests {
                         config_with(false, true),
                         grant_for(f, f.space, uuid, 990, 1290, 1000),
                         expected_binding(),
-                        &lock,
-                        &email_change
                     ),
                     at(1000),
                 )
@@ -1812,57 +1616,28 @@ mod tests {
             0,
             "owner mismatch burns nothing"
         );
-        // Aggregate khóa của tài khoản khác.
-        let mut other_fx = f;
-        other_fx.owner = other;
-        let (other_lock, _other_email) = account_aggregates(other_fx);
-        assert!(
-            endpoint
-                .change_configuration(
-                    &scope(f, 990),
-                    assertion(
-                        f,
-                        f.space,
-                        SpaceConfigOperationId::from_uuid(uuid).unwrap(),
-                        config_with(false, true),
-                        grant_for(f, f.space, uuid, 990, 1290, 1000),
-                        expected_binding(),
-                        &other_lock,
-                        &email_change
-                    ),
-                    at(1000),
-                )
-                .is_err()
-        );
+        // No caller lock/email inputs exist; instead, exact generation
+        // mismatch after admission is rejected without grant or state writes.
+        for stale_generation in [0, 2] {
+            let mut claim = assertion(
+                f,
+                f.space,
+                SpaceConfigOperationId::from_uuid(uuid).unwrap(),
+                config_with(false, true),
+                grant_for(f, f.space, uuid, 990, 1290, 1000),
+                expected_binding(),
+            );
+            claim.expected_registry_generation = stale_generation;
+            assert!(
+                endpoint
+                    .change_configuration(&scope(f, 990), claim, at(1000))
+                    .is_err()
+            );
+        }
         assert_eq!(
             limiter.stamp_count_for_test(f.owner),
-            0,
-            "lock mismatch burns nothing"
-        );
-        // Aggregate email của tài khoản khác.
-        let other_email = AccountEmailChange::create(other, EmailIdentityId::new(), at(0));
-        assert!(
-            endpoint
-                .change_configuration(
-                    &scope(f, 990),
-                    assertion(
-                        f,
-                        f.space,
-                        SpaceConfigOperationId::from_uuid(uuid).unwrap(),
-                        config_with(false, true),
-                        grant_for(f, f.space, uuid, 990, 1290, 1000),
-                        expected_binding(),
-                        &lock,
-                        &other_email
-                    ),
-                    at(1000),
-                )
-                .is_err()
-        );
-        assert_eq!(
-            limiter.stamp_count_for_test(f.owner),
-            0,
-            "email mismatch burns nothing"
+            2,
+            "two bad generations, no grant"
         );
         assert_eq!(inspect(&store, f, 1000).unwrap(), before, "store untouched");
         assert_eq!(grant_len(&store), 0);
@@ -1870,7 +1645,7 @@ mod tests {
 
     #[test]
     fn admission_before_probe_burns_one_stamp_store_untouched() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let before = inspect(&store, f, 1000).unwrap();
         // Scope thiết bị lạ: probe máy chính chối sau admission.
         let stranger = AuthenticatedScope::from_server_verification(
@@ -1892,8 +1667,6 @@ mod tests {
                         config_with(false, true),
                         grant_for(f, f.space, uuid, 990, 1290, 1000),
                         expected_binding(),
-                        &lock,
-                        &email_change
                     ),
                     at(1000),
                 )
@@ -1923,7 +1696,6 @@ mod tests {
             .unwrap();
         ensure_presenter(&store, f, 10, 1_000_000);
         insert_slot(&store, f, f.space);
-        let (lock, email_change) = account_aggregates(f);
         let limiter = limiter();
         let before = inspect(&store, f, 1000).unwrap();
         let err = try_change(
@@ -1933,8 +1705,6 @@ mod tests {
             f,
             Uuid::new_v4(),
             config_with(false, true),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap_err();
@@ -1950,7 +1720,7 @@ mod tests {
 
     #[test]
     fn limiter_exhausted_generic_no_new_stamp() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         for _ in 0..10 {
             limiter
                 .admit_space_configuration_change(f.owner, at(1000))
@@ -1965,8 +1735,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 config_with(false, true),
-                &lock,
-                &email_change,
                 1000,
             )
             .is_err()
@@ -1981,7 +1749,7 @@ mod tests {
 
     #[test]
     fn locked_account_rejected_including_exact_retry_grant_unburned() {
-        let (store, bundle_store, limiter, f, mut lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let uuid = Uuid::new_v4();
         let _ = try_change(
             &store,
@@ -1990,12 +1758,10 @@ mod tests {
             f,
             uuid,
             config_with(false, true),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap();
-        lock_account(&mut lock, f, 1500);
+        bundle_store.mutate_account_lock_for_test(f.owner, |lock, _| lock_account(lock, f, 1500));
         let before = inspect(&store, f, 2000).unwrap();
         // Exact-retry khi khóa: mất ack generic, không ghi thêm.
         assert!(
@@ -2006,8 +1772,6 @@ mod tests {
                 f,
                 uuid,
                 config_with(false, true),
-                &lock,
-                &email_change,
                 2000,
             )
             .is_err()
@@ -2021,8 +1785,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 fake_space_config_for_test(),
-                &lock,
-                &email_change,
                 3000,
             )
             .is_err()
@@ -2052,7 +1814,7 @@ mod tests {
                 AccountRestriction::PendingEmailChangeWithoutOldEmail {
                     initiator: RestrictionInitiator::Unknown,
                 },
-                &lock,
+                &lock
             ),
             Some(AccountRestriction::PendingEmailChangeWithoutOldEmail {
                 initiator: RestrictionInitiator::Unknown,
@@ -2103,7 +1865,7 @@ mod tests {
         // (assertion OTP domain sealed): pin trục initiator
         // trực tiếp tại bound, endpoint suy restriction từ
         // aggregate thật ở test khóa/idle.
-        let (store, _bundle_store, _limiter, f, _lock, _email) = setup(4096, 10);
+        let (store, _bundle_store, _limiter, f) = setup(4096, 10);
         let uuid = Uuid::new_v4();
         let bound = |restriction: AccountRestriction, now_offset: i64| {
             store.change_configuration_bound(
@@ -2163,7 +1925,7 @@ mod tests {
 
     #[test]
     fn burn_mismatch_and_outside_window_and_binding_axes() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let endpoint = SpaceConfigurationEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
         let before = inspect(&store, f, 1000).unwrap();
         // Binding kỳ vọng lệch: burn mismatch, domain không chạy.
@@ -2179,8 +1941,6 @@ mod tests {
                         config_with(false, true),
                         grant_for(f, f.space, uuid, 990, 1290, 1000),
                         wrong_binding(),
-                        &lock,
-                        &email_change
                     ),
                     at(1000),
                 )
@@ -2195,8 +1955,6 @@ mod tests {
                 f,
                 uuid,
                 config_with(false, true),
-                &lock,
-                &email_change,
                 2000,
             )
             .is_err()
@@ -2214,8 +1972,6 @@ mod tests {
                         config_with(false, true),
                         grant_for(f, f.space, uuid2, 1000, 1290, 1100),
                         expected_binding(),
-                        &lock,
-                        &email_change
                     ),
                     at(3000),
                 )
@@ -2234,8 +1990,6 @@ mod tests {
                         config_with(false, true),
                         grant_for(f, f.space, uuid3, 3990, 4290, 4000),
                         expected_binding(),
-                        &lock,
-                        &email_change
                     ),
                     at(4000),
                 )
@@ -2254,8 +2008,6 @@ mod tests {
                         config_with(false, true),
                         grant_for(f, SpaceId::new(), uuid4, 4990, 5290, 5000),
                         expected_binding(),
-                        &lock,
-                        &email_change
                     ),
                     at(5000),
                 )
@@ -2277,7 +2029,7 @@ mod tests {
 
     #[test]
     fn replay_wrong_binding_or_other_space_no_ack() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let uuid = Uuid::new_v4();
         let _ = try_change(
             &store,
@@ -2286,8 +2038,6 @@ mod tests {
             f,
             uuid,
             config_with(false, true),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap();
@@ -2305,8 +2055,6 @@ mod tests {
                         config_with(false, true),
                         grant_for(f, f.space, uuid, 1990, 2290, 2000),
                         wrong_binding(),
-                        &lock,
-                        &email_change
                     ),
                     at(2000),
                 )
@@ -2324,8 +2072,6 @@ mod tests {
                         config_with(false, true),
                         grant_for(f, SpaceId::new(), uuid, 2990, 3290, 3000),
                         expected_binding(),
-                        &lock,
-                        &email_change
                     ),
                     at(3000),
                 )
@@ -2340,8 +2086,6 @@ mod tests {
             f,
             uuid,
             config_with(false, true),
-            &lock,
-            &email_change,
             4000,
         )
         .unwrap();
@@ -2350,9 +2094,9 @@ mod tests {
 
     #[test]
     fn domain_rejection_grant_reusable_fresh_same_axes() {
-        let (store, bundle_store, limiter, f, mut lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let uuid = Uuid::new_v4();
-        lock_account(&mut lock, f, 500);
+        bundle_store.mutate_account_lock_for_test(f.owner, |lock, _| lock_account(lock, f, 500));
         assert!(
             try_change(
                 &store,
@@ -2361,16 +2105,71 @@ mod tests {
                 f,
                 uuid,
                 config_with(false, true),
-                &lock,
-                &email_change,
                 1000,
             )
             .is_err()
         );
         assert_eq!(grant_len(&store), 0, "grant unburned");
-        // Aggregate khóa bản genesis chưa khóa cùng tài khoản
-        // (kỷ luật caller, residual doc): cùng operation áp dụng.
-        let (fresh_lock, fresh_email) = account_aggregates(f);
+        // Unlock the actual stored aggregate through its legitimate
+        // trusted-primary gate and wait, not a replacement genesis object.
+        let mut deadline = 0;
+        bundle_store.mutate_account_lock_for_test(f.owner, |lock, email| {
+            let lock_id = lock.state().lock_id().unwrap();
+            let operation = AccountLockOperationId::new();
+            let action = SensitiveAction::UnlockAccount { lock: lock_id };
+            let restriction = lock.restriction(None);
+            let grant = authorize_sensitive_action(
+                SensitiveActionContext {
+                    account_id: f.owner,
+                    account_state: AccountState::Active,
+                    device_id: Some(f.device),
+                    device_trust: DeviceTrustState::TrustedPrimary,
+                    session_authentication: SessionAuthentication::TrustedDevice,
+                    restriction,
+                },
+                action,
+                Some(
+                    VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                        f.owner,
+                        Some(f.device),
+                        SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+                        action,
+                        ReauthenticationMethod::VaultPassword,
+                        at(1100),
+                        at(1400),
+                        binding_with(1),
+                        f.session.session_binding(),
+                    ),
+                ),
+                SensitiveActionPolicy {
+                    max_reauthentication_window_secs: 300,
+                },
+                at(1100),
+            )
+            .unwrap();
+            lock.initiate_unlock(
+                operation,
+                lock_id,
+                AccountUnlockAuthority::TrustedPrimary(grant),
+                &AccountLockSnapshot {
+                    account_id: f.owner,
+                    account_state: AccountState::Active,
+                    device_id: Some(f.device),
+                    device_trust: DeviceTrustState::TrustedPrimary,
+                    restriction,
+                    current_email_identity: email.current_email_identity(),
+                    current_recovery_key_version: 7,
+                    defensive_passkey_state: AccountLockPasskeyState::Active,
+                },
+                at(1100),
+            )
+            .unwrap();
+            let due = lock.unlock_deadline().unwrap();
+            lock.effectuate_unlock(AccountLockOperationId::new(), lock_id, due)
+                .unwrap();
+            deadline = due.get() - T0;
+            assert_eq!(lock.restriction(None), AccountRestriction::None);
+        });
         let outcome = try_change(
             &store,
             &bundle_store,
@@ -2378,9 +2177,7 @@ mod tests {
             f,
             uuid,
             config_with(false, true),
-            &fresh_lock,
-            &fresh_email,
-            2000,
+            deadline,
         )
         .unwrap();
         assert_eq!(outcome, SpaceConfigurationChangeOutcome::Applied);
@@ -2389,7 +2186,7 @@ mod tests {
 
     #[test]
     fn grant_ledger_full_generic_unchanged() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(1, 10);
+        let (store, bundle_store, limiter, f) = setup(1, 10);
         let endpoint = SpaceConfigurationEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
         let uuid = Uuid::new_v4();
         // Burn đầu lấp sổ trần 1.
@@ -2404,8 +2201,6 @@ mod tests {
                         config_with(false, true),
                         grant_for(f, f.space, uuid, 990, 1290, 1000),
                         wrong_binding(),
-                        &lock,
-                        &email_change
                     ),
                     at(1000),
                 )
@@ -2420,8 +2215,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 config_with(false, true),
-                &lock,
-                &email_change,
                 2000,
             )
             .is_err()
@@ -2431,7 +2224,7 @@ mod tests {
 
     #[test]
     fn journal_full_fresh_aborts_retry_still_acks() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let member = AccountId::new();
         store.seed_space_member_for_test(f.space, member, at(10));
         let uuid = Uuid::new_v4();
@@ -2442,8 +2235,6 @@ mod tests {
             f,
             uuid,
             config_with(true, false),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap();
@@ -2459,8 +2250,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 fake_space_config_for_test(),
-                &lock,
-                &email_change,
                 2000,
             )
             .is_err()
@@ -2475,8 +2264,6 @@ mod tests {
             f,
             uuid,
             config_with(true, false),
-            &lock,
-            &email_change,
             3000,
         )
         .unwrap();
@@ -2485,7 +2272,7 @@ mod tests {
 
     #[test]
     fn fence_overflow_fresh_aborts_no_poison_retry_at_max_acks() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let uuid = Uuid::new_v4();
         let _ = try_change(
             &store,
@@ -2494,8 +2281,6 @@ mod tests {
             f,
             uuid,
             config_with(false, true),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap();
@@ -2507,8 +2292,6 @@ mod tests {
             f,
             uuid,
             config_with(false, true),
-            &lock,
-            &email_change,
             2000,
         )
         .unwrap();
@@ -2526,8 +2309,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 fake_space_config_for_test(),
-                &lock,
-                &email_change,
                 3000,
             )
             .is_err()
@@ -2539,7 +2320,7 @@ mod tests {
 
     #[test]
     fn invariant_mismatch_poisons_healthy_space_unblocked() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let member = AccountId::new();
         store.seed_space_member_for_test(f.space, member, at(10));
         let _ = try_change(
@@ -2549,8 +2330,6 @@ mod tests {
             f,
             Uuid::new_v4(),
             config_with(true, false),
-            &lock,
-            &email_change,
             1000,
         )
         .unwrap();
@@ -2563,8 +2342,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 fake_space_config_for_test(),
-                &lock,
-                &email_change,
                 2000,
             )
             .is_err()
@@ -2585,8 +2362,6 @@ mod tests {
                     config_with(false, true),
                     grant_for(f, healthy, uuid, 2990, 3290, 3000),
                     expected_binding(),
-                    &lock,
-                    &email_change,
                 ),
                 at(3000),
             )
@@ -2596,7 +2371,7 @@ mod tests {
 
     #[test]
     fn claim_owner_mismatch_generic_no_poison() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         // Slot thuộc chủ khác nhưng assertion/scope khớp nhau:
         // claim trong bound chối, restore không poison.
         let foreign = SpaceId::new();
@@ -2617,8 +2392,6 @@ mod tests {
                         config_with(false, true),
                         grant_for(f, foreign, uuid, 990, 1290, 1000),
                         expected_binding(),
-                        &lock,
-                        &email_change
                     ),
                     at(1000),
                 )
@@ -2641,7 +2414,7 @@ mod tests {
     #[test]
     fn account_ledger_absent_or_corrupt_restores_no_heal() {
         // Vắng sổ: cổng presenter chối, bundle nguyên trạng.
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let before = inspect(&store, f, 1000).unwrap();
         store.remove_ledger_for_test(f.owner);
         assert!(
@@ -2652,15 +2425,13 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 config_with(false, true),
-                &lock,
-                &email_change,
                 1000,
             )
             .is_err()
         );
         assert_eq!(inspect(&store, f, 1000).unwrap(), before);
         // Hỏng sổ: chối + restore bundle, không heal khi thử lại.
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let before = inspect(&store, f, 1000).unwrap();
         store.corrupt_ledger_record_for_test(f.owner);
         assert!(
@@ -2671,8 +2442,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 config_with(false, true),
-                &lock,
-                &email_change,
                 1000,
             )
             .is_err()
@@ -2686,8 +2455,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 config_with(false, true),
-                &lock,
-                &email_change,
                 2000,
             )
             .is_err(),
@@ -2700,7 +2467,7 @@ mod tests {
     fn account_ledger_full_domain_rejects_grant_unburned() {
         // Sổ tài khoản trần 1 mục, genesis đã 1 mục: composite
         // chối đầy trần nguyên trạng.
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 1);
+        let (store, bundle_store, limiter, f) = setup(4096, 1);
         let before = inspect(&store, f, 1000).unwrap();
         assert!(
             try_change(
@@ -2710,8 +2477,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 config_with(false, true),
-                &lock,
-                &email_change,
                 1000,
             )
             .is_err()
@@ -2728,7 +2493,6 @@ mod tests {
         // Phiên chết trước now: cửa sổ kết thúc at(500).
         ensure_presenter(&store, f, 10, 500);
         insert_slot(&store, f, f.space);
-        let (lock, email_change) = account_aggregates(f);
         let limiter = limiter();
         let before = inspect(&store, f, 1000).unwrap();
         assert!(
@@ -2739,8 +2503,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 config_with(false, true),
-                &lock,
-                &email_change,
                 1000,
             )
             .is_err()
@@ -2751,7 +2513,7 @@ mod tests {
 
     #[test]
     fn limiter_poison_through_endpoint_generic_unchanged() {
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let before = inspect(&store, f, 1000).unwrap();
         let limiter_ref = &limiter;
         let _ = std::thread::scope(|scope| {
@@ -2767,8 +2529,6 @@ mod tests {
                 f,
                 Uuid::new_v4(),
                 config_with(false, true),
-                &lock,
-                &email_change,
                 1000,
             )
             .is_err()
@@ -2797,7 +2557,7 @@ mod tests {
                 "SpaceConfigurationChangeOutcome(..)"
             );
         }
-        let (store, bundle_store, limiter, f, lock, email_change) = setup(4096, 10);
+        let (store, bundle_store, limiter, f) = setup(4096, 10);
         let endpoint = SpaceConfigurationEndpoint::new(&store, &bundle_store, &limiter, MAX_AGE);
         assert_eq!(format!("{endpoint:?}"), "SpaceConfigurationEndpoint(..)");
         let uuid = Uuid::new_v4();
@@ -2808,8 +2568,6 @@ mod tests {
             config_with(false, true),
             grant_for(f, f.space, uuid, 990, 1290, 1000),
             expected_binding(),
-            &lock,
-            &email_change,
         );
         assert_eq!(
             format!("{assertion:?}"),
