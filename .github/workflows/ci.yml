@@ -48,12 +48,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    # Ép 'true' khi PR >= 3000 file (paths-filter mù) và khi không phải
-    # PR (push/bấm tay: bước filter bị bỏ qua, output rỗng -> 'true').
-    # Ngoài các trường hợp đó giữ nguyên output 'true'/'false' của filter.
+    # Chỉ cho skip theo output boolean đã kiểm tra; PR >= 3000 file,
+    # push/bấm tay chạy cả hai. Output lạ làm Docs fail-closed.
     outputs:
-      rust: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files >= 3000) && 'true') || steps.changes.outputs.rust || 'true' }}
-      android: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files >= 3000) && 'true') || steps.changes.outputs.android || 'true' }}
+      rust: ${{ steps.effective.outputs.rust }}
+      android: ${{ steps.effective.outputs.android }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -78,17 +77,28 @@ jobs:
               - '.cargo/**'
               - 'rust-toolchain'
               - 'rust-toolchain.toml'
+              - 'tools/docs/resolve_ci_checks.py'
               - '.github/workflows/ci.yml'
               - '.gitattributes'
               - '**/.gitattributes'
               - '.gitmodules'
             android:
               - 'android/**'
-              - 'tools/mobile/verify.sh'
+              - 'tools/mobile/**'
+              - 'tools/docs/resolve_ci_checks.py'
               - '.github/workflows/ci.yml'
               - '.gitattributes'
               - '**/.gitattributes'
               - '.gitmodules'
+
+      - name: Validate and resolve changed areas
+        id: effective
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          RUST_OUTPUT: ${{ steps.changes.outputs.rust }}
+          ANDROID_OUTPUT: ${{ steps.changes.outputs.android }}
+        run: python3 tools/docs/resolve_ci_checks.py
 
       - name: PR title (Conventional Commits)
         if: github.event_name == 'pull_request'
@@ -301,8 +311,8 @@ jobs:
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
+            # Native integration tests also depend on Rust sources/toolchain.
             db:
-              # Native integration tests also depend on Rust sources/toolchain.
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
@@ -313,6 +323,7 @@ jobs:
               - 'backend/runtime/**'
               - 'backend/postgres/**'
               - 'backend/db/**'
+              - 'infra/compose/postgres/**'
               - 'tools/db/**'
               - '.github/workflows/ci.yml'
               - '.gitattributes'
