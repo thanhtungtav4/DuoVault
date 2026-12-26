@@ -243,7 +243,8 @@ pub use atomic_grant::{
     ExpectedGrantUse, GrantConsumptionOutcome, GrantConsumptionReceipt, ServerExpectedGrantBinding,
 };
 pub use auth_scope::{
-    AuthScopeError, AuthSessionId, AuthenticatedScope, VerifiedSpaceOwnershipAssertion,
+    AuthScopeError, AuthSessionId, AuthSessionLevel, AuthenticatedScope,
+    VerifiedSpaceOwnershipAssertion,
 };
 pub use device_registry_bundle::{
     DeviceEntryRow, DeviceRegistryBundle, DeviceRegistryBundleError, DeviceRegistryBundleStore,

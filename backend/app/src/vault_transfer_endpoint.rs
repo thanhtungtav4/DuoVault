@@ -1649,6 +1649,35 @@ mod tests {
         let transfer_id = VaultTransferId::new();
         let operation = VaultTransferOperationId::new();
         let vault_snapshot = VaultSnapshotId::new();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .create_transfer(
+                    &source_scope(f).otp_only_for_test(),
+                    transfer_id,
+                    operation,
+                    grant(
+                        f,
+                        f.primary,
+                        SensitiveAction::TransferVault {
+                            destination_device: f.secondary,
+                        },
+                        operation,
+                        Some(f.source_session),
+                    ),
+                    pairing(
+                        f,
+                        transfer_id,
+                        operation,
+                        vault_snapshot,
+                        Some(f.source_session),
+                    ),
+                    &snapshot(f, f.primary, OtherActiveVaultTransfer::None),
+                    at(0),
+                )
+                .is_err(),
+            "otp_only create_transfer"
+        );
         let outcome = endpoint
             .create_transfer(
                 &source_scope(f),
@@ -1762,6 +1791,35 @@ mod tests {
         assert_eq!(transfer.generation(), 1);
 
         // Exact-retry cùng phiên nguồn: ack, không đổi trạng thái.
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .retry_create_transfer(
+                    &source_scope(&f).otp_only_for_test(),
+                    &mut transfer,
+                    operation,
+                    grant(
+                        &f,
+                        f.primary,
+                        SensitiveAction::TransferVault {
+                            destination_device: f.secondary,
+                        },
+                        operation,
+                        Some(f.source_session),
+                    ),
+                    pairing(
+                        &f,
+                        transfer_id,
+                        operation,
+                        vault_snapshot,
+                        Some(f.source_session),
+                    ),
+                    &snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
+                    at(0),
+                )
+                .is_err(),
+            "otp_only retry_create_transfer"
+        );
         let outcome = endpoint
             .retry_create_transfer(
                 &source_scope(&f),
@@ -1795,6 +1853,19 @@ mod tests {
         // máy đích khẳng định bind phiên đích, rồi initiate qua
         // endpoint bởi máy đích bind phiên đích.
         let snap = snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer);
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .begin_transfer(
+                    &source_scope(&f).otp_only_for_test(),
+                    &mut transfer,
+                    VaultTransferOperationId::new(),
+                    &snap,
+                    at(0),
+                )
+                .is_err(),
+            "otp_only begin_transfer"
+        );
         endpoint
             .begin_transfer(
                 &source_scope(&f),
@@ -1804,6 +1875,20 @@ mod tests {
                 at(0),
             )
             .unwrap();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .report_progress(
+                    &source_scope(&f).otp_only_for_test(),
+                    &mut transfer,
+                    VaultTransferOperationId::new(),
+                    100,
+                    &snap,
+                    at(0),
+                )
+                .is_err(),
+            "otp_only report_progress"
+        );
         endpoint
             .report_progress(
                 &source_scope(&f),
@@ -1815,6 +1900,26 @@ mod tests {
             )
             .unwrap();
         let confirm_operation = VaultTransferOperationId::new();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .confirm_receipt(
+                    &destination_scope(&f).otp_only_for_test(),
+                    &mut transfer,
+                    confirm_operation,
+                    receipt(
+                        &f,
+                        transfer_id,
+                        confirm_operation,
+                        vault_snapshot,
+                        Some(f.destination_session),
+                    ),
+                    &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
+                    at(0),
+                )
+                .is_err(),
+            "otp_only confirm_receipt"
+        );
         let outcome = endpoint
             .confirm_receipt(
                 &destination_scope(&f),
@@ -1837,6 +1942,28 @@ mod tests {
         ));
         assert_eq!(transfer.phase(), VaultTransferPhase::ReceivedVerified);
         let initiate_operation = VaultTransferOperationId::new();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .initiate_promotion(
+                    &destination_scope(&f).otp_only_for_test(),
+                    &mut transfer,
+                    initiate_operation,
+                    grant(
+                        &f,
+                        f.secondary,
+                        SensitiveAction::PromoteVaultTransfer {
+                            destination_device: f.secondary,
+                        },
+                        initiate_operation,
+                        Some(f.destination_session),
+                    ),
+                    &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
+                    at(0),
+                )
+                .is_err(),
+            "otp_only initiate_promotion"
+        );
         let outcome = endpoint
             .initiate_promotion(
                 &destination_scope(&f),
@@ -2828,6 +2955,20 @@ mod tests {
 
         // Sau ma trận lỗi, phiên nguồn mới + khẳng định tươi
         // bind phiên mới lưu được cùng định danh thao tác.
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .mark_stored(
+                    &scope(&f, f.primary, fresh, 0).otp_only_for_test(),
+                    &mut transfer,
+                    operation,
+                    stored(&f, transfer_id, operation, vault_snapshot, Some(fresh)),
+                    &snapshot(&f, f.primary, OtherActiveVaultTransfer::ThisTransfer),
+                    at(0),
+                )
+                .is_err(),
+            "otp_only mark_stored"
+        );
         endpoint
             .mark_stored(
                 &scope(&f, f.primary, fresh, 0),
@@ -3150,6 +3291,19 @@ mod tests {
                 .unwrap_err(),
             &f,
         );
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .begin_receipt(
+                    &destination_scope(&f).otp_only_for_test(),
+                    &mut transfer,
+                    VaultTransferOperationId::new(),
+                    &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
+                    at(0),
+                )
+                .is_err(),
+            "otp_only begin_receipt"
+        );
         endpoint
             .begin_receipt(
                 &destination_scope(&f),
@@ -3183,6 +3337,20 @@ mod tests {
                 at(0),
             )
             .unwrap();
+        // OTP-only cannot use this legacy facade even with otherwise-valid axes.
+        assert!(
+            endpoint
+                .cancel(
+                    &destination_scope(&f).otp_only_for_test(),
+                    &mut transfer,
+                    VaultTransferOperationId::new(),
+                    VaultTransferCancelReason::UserCancelled,
+                    &snapshot(&f, f.secondary, OtherActiveVaultTransfer::ThisTransfer),
+                    at(0),
+                )
+                .is_err(),
+            "otp_only cancel"
+        );
         let outcome = endpoint
             .cancel(
                 &destination_scope(&f),
@@ -3956,6 +4124,23 @@ mod tests {
         let (mut transfer, _transfer_id) = promote_pending_via_endpoint(&endpoint, &f, 30);
         let effective = 30 + 86_400;
         let generation = transfer.generation();
+        assert!(
+            endpoint
+                .effectuate_promote_complete(
+                    &scope(&f, f.secondary, f.destination_session, effective).otp_only_for_test(),
+                    &mut transfer,
+                    3,
+                    VaultTransferOperationId::new(),
+                    DeviceOperationId::new(),
+                    VaultTransferOperationId::new(),
+                    &composite_snapshot(&f),
+                    &registry_snapshot(&f),
+                    at(effective)
+                )
+                .is_err(),
+            "otp_only effectuate_promote_complete"
+        );
+        assert_eq!(transfer.generation(), generation);
         let outcome = composite_default(
             &endpoint,
             &f,
