@@ -1383,6 +1383,8 @@ failed` thì database không còn trống (ví dụ đã có schema `app`): tran
 Nếu volume cũ được tạo bằng mật khẩu mẫu `change-me`, đổi luôn mật khẩu
 admin bằng `\password duovault` trong `psql` rồi cập nhật `.env`.
 
+**Kết nối dev và healthcheck:** URL app khai rõ `sslmode=disable` cho mạng DB nội bộ của stack dev; không có fallback TLS → plaintext. Healthcheck và `dev.sh smoke` dùng cùng script `postgres/db-healthcheck.sh`, xác thực login app thật qua mạng; mật khẩu chỉ truyền nội bộ qua môi trường tiến trình `psql`, không nằm trong argv/command healthcheck, không in log. Môi trường dev vẫn có bí mật `.env`/container env, tiến trình có quyền đọc môi trường có thể truy cập; secret store và TLS thật cho môi trường khác vẫn cần hoàn tất.
+
 **Xoay mật khẩu app:** đổi `DUETVAULT_APP_PASSWORD` trong `.env` rồi chạy lại
 đúng ba lệnh trên. Lần khởi tạo volume mới bị dừng vì mật khẩu không đạt cũng
 sửa theo cách này. Bốn role tồn tại ở cluster **không** chứng minh DB đang

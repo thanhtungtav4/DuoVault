@@ -382,12 +382,15 @@ dependencies = [
  "duovault-domain",
  "duovault-postgres",
  "duovault-runtime",
+ "duovault-server-digest",
  "http-body-util",
  "serde_json",
+ "thiserror",
  "tokio",
  "tower",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -396,6 +399,8 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -463,6 +468,19 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "duovault-server-digest"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "hmac",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
