@@ -487,8 +487,8 @@ use crate::ids::{
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
 use crate::sensitive_action::{
-    AccountRestriction, DeviceTrustState, ReauthenticationMethod, SensitiveAction,
-    SensitiveActionDenial, SensitiveActionGrant, SensitiveActionPolicy,
+    AccountRestriction, DeviceTrustState, GrantSessionBinding, ReauthenticationMethod,
+    SensitiveAction, SensitiveActionDenial, SensitiveActionGrant, SensitiveActionPolicy,
     check_restriction_at_consume,
 };
 
@@ -1721,11 +1721,17 @@ impl AccountCloudConnection {
     ///
     /// [`CloudConnectionError`] theo thứ tự kiểm ở doc module; ra
     /// ngoài chỉ trả `public_code` generic.
+    /// `expected_session_binding` là phiên presenter đang sống do server
+    /// phân giải độc lập. Grant không bind hoặc sai phiên bị từ chối
+    /// kể cả exact-retry; không suy binding kỳ vọng từ grant.
+    // Keep the independent presenter session and both policies explicit.
+    #[allow(clippy::too_many_arguments)]
     pub fn disconnect(
         &mut self,
         operation_id: CloudConnectionOperationId,
         snapshot: &CloudConnectionSnapshot,
         grant: SensitiveActionGrant,
+        expected_session_binding: GrantSessionBinding,
         policy: CloudConnectionPolicy,
         sensitive_policy: SensitiveActionPolicy,
         now: UnixSeconds,
@@ -1788,6 +1794,7 @@ impl AccountCloudConnection {
             || grant.device_id() != snapshot.device_id
             || grant.operation_id().as_uuid() != operation_id.as_uuid()
             || grant.is_pending_email_change_retry()
+            || !grant.is_bound_to_session(expected_session_binding)
         {
             return Err(CloudConnectionError::GrantMismatch);
         }
@@ -2775,13 +2782,12 @@ mod tests {
             method,
             observed_at,
             valid_until,
-            None,
+            Some(presenter_session_binding()),
         )
     }
 
-    /// Như [`grant_axes`] nhưng bind exact phiên presenter (grant
-    /// trình cho sổ thiết bị); `None` chỉ còn cho fixture không
-    /// qua aggregate sổ thiết bị.
+    /// Fixture linh hoạt để thử grant đúng phiên, sai phiên và grant
+    /// cũ không bind; các đường happy path đều truyền binding riêng.
     #[allow(clippy::too_many_arguments)]
     fn grant_axes_in_session(
         operation_id: CloudConnectionOperationId,
@@ -2909,12 +2915,94 @@ mod tests {
         agg
     }
 
+    #[test]
+    fn disconnect_cloud_requires_presenter_session_binding() {
+        let mut connection = created();
+        let before = qa_unchanged(&connection);
+        let make_grant = |session_binding| {
+            grant_axes_in_session(
+                op(2),
+                owner(),
+                primary(),
+                SensitiveAction::DisconnectCloud {
+                    connection: cloud(),
+                },
+                ReauthenticationMethod::VaultPassword,
+                1010,
+                1110,
+                session_binding,
+            )
+        };
+        for session in [
+            None,
+            Some(GrantSessionBinding::from_server_session(uuid::Uuid::from_u128(99)).unwrap()),
+        ] {
+            assert_eq!(
+                connection
+                    .disconnect(
+                        op(2),
+                        &primary_snapshot(),
+                        make_grant(session),
+                        presenter_session_binding(),
+                        policy(),
+                        sensitive_policy(),
+                        at(1010)
+                    )
+                    .unwrap_err(),
+                CloudConnectionError::GrantMismatch
+            );
+            assert_eq!(qa_unchanged(&connection), before);
+        }
+        connection
+            .disconnect(
+                op(2),
+                &primary_snapshot(),
+                grant(op(2), 1010),
+                presenter_session_binding(),
+                policy(),
+                sensitive_policy(),
+                at(1010),
+            )
+            .unwrap();
+        let after = qa_unchanged(&connection);
+        assert_eq!(
+            connection
+                .disconnect(
+                    op(2),
+                    &primary_snapshot(),
+                    make_grant(None),
+                    presenter_session_binding(),
+                    policy(),
+                    sensitive_policy(),
+                    at(1011)
+                )
+                .unwrap_err(),
+            CloudConnectionError::GrantMismatch
+        );
+        assert_eq!(qa_unchanged(&connection), after);
+        assert_eq!(
+            connection
+                .disconnect(
+                    op(2),
+                    &primary_snapshot(),
+                    grant(op(2), 1011),
+                    presenter_session_binding(),
+                    policy(),
+                    sensitive_policy(),
+                    at(1011)
+                )
+                .unwrap(),
+            CloudConnectionOutcome::AlreadyApplied
+        );
+    }
+
     fn disconnected() -> AccountCloudConnection {
         let mut agg = created();
         agg.disconnect(
             op(2),
             &primary_snapshot(),
             grant(op(2), 1010),
+            presenter_session_binding(),
             policy(),
             sensitive_policy(),
             at(1010),
@@ -4023,6 +4111,7 @@ mod tests {
                     op(3),
                     &primary_snapshot(),
                     grant(op(3), 1020),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1020),
@@ -4044,6 +4133,7 @@ mod tests {
                 op(3),
                 &primary_snapshot(),
                 grant(op(3), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -4078,6 +4168,7 @@ mod tests {
                     1010,
                     1110,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -4104,6 +4195,7 @@ mod tests {
                     op(3),
                     &primary_snapshot(),
                     grant(op(3), 1020),
+                    presenter_session_binding(),
                     policy(),
                     SensitiveActionPolicy {
                         max_reauthentication_window_secs: cap,
@@ -4123,6 +4215,7 @@ mod tests {
                 op(3),
                 &primary_snapshot(),
                 grant(op(3), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -4197,6 +4290,7 @@ mod tests {
                     op(2),
                     &primary_snapshot(),
                     bad,
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1010),
@@ -4244,6 +4338,7 @@ mod tests {
                     op(2),
                     &snapshot,
                     grant(op(2), 1010),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1010),
@@ -4259,6 +4354,7 @@ mod tests {
                     op(2),
                     &primary_snapshot(),
                     grant(op(2), 1010),
+                    presenter_session_binding(),
                     CloudConnectionPolicy {
                         max_assertion_window_secs: cloud_cap,
                     },
@@ -4277,6 +4373,7 @@ mod tests {
                 op(2),
                 &primary_snapshot(),
                 grant(op(2), 1010),
+                presenter_session_binding(),
                 policy(),
                 SensitiveActionPolicy {
                     max_reauthentication_window_secs: 0,
@@ -4303,6 +4400,7 @@ mod tests {
                         observed,
                         valid,
                     ),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(now),
@@ -4626,6 +4724,7 @@ mod tests {
                 op(2),
                 &primary_snapshot(),
                 grant(op(2), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -4649,6 +4748,7 @@ mod tests {
                     1020,
                     1120,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -4670,6 +4770,7 @@ mod tests {
                     1020,
                     1120,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -4693,6 +4794,7 @@ mod tests {
                     900,
                     1000,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -4711,6 +4813,7 @@ mod tests {
                 op(2),
                 &secondary_snapshot,
                 grant(op(2), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -4840,6 +4943,7 @@ mod tests {
                     1010,
                     1110,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -4851,6 +4955,7 @@ mod tests {
                 op(2),
                 &primary_snapshot(),
                 grant(op(2), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -4944,6 +5049,7 @@ mod tests {
                 op(3),
                 &other_inactive,
                 grant(op(3), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -4974,6 +5080,7 @@ mod tests {
                     1020,
                     1120,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -5862,6 +5969,7 @@ mod tests {
                 op(2),
                 &secondary_snapshot,
                 grant(op(2), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -5880,6 +5988,7 @@ mod tests {
                 op(2),
                 &primary_from_registry,
                 grant(op(2), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -6029,6 +6138,7 @@ mod tests {
                 op(2),
                 &member_snapshot,
                 grant(op(2), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -6048,6 +6158,7 @@ mod tests {
                     1010,
                     1110,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -6066,6 +6177,7 @@ mod tests {
                 op(2),
                 &new_primary_snapshot,
                 grant(op(2), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -6091,6 +6203,7 @@ mod tests {
                     1020,
                     1120,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -6110,6 +6223,7 @@ mod tests {
             op(3),
             &primary_snapshot(),
             grant(op(3), 1020),
+            presenter_session_binding(),
             policy(),
             sensitive_policy(),
             at(1020),
@@ -6202,6 +6316,7 @@ mod tests {
             op(7),
             &primary_snapshot(),
             grant(op(7), 1060),
+            presenter_session_binding(),
             policy(),
             sensitive_policy(),
             at(1060),
@@ -6277,6 +6392,7 @@ mod tests {
                 op(2),
                 &primary_snapshot(),
                 grant(op(2), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -6385,6 +6501,7 @@ mod tests {
                 op(3),
                 &primary_snapshot(),
                 grant(op(3), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -6398,6 +6515,7 @@ mod tests {
                 op(3),
                 &primary_snapshot(),
                 grant(op(3), 1030),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1030),
@@ -6409,6 +6527,7 @@ mod tests {
                 op(4),
                 &primary_snapshot(),
                 grant(op(4), 1040),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1040),
@@ -6590,6 +6709,7 @@ mod tests {
                 op(2),
                 &primary_snapshot(),
                 grant(op(2), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -6669,6 +6789,7 @@ mod tests {
                 op(3),
                 &primary_snapshot(),
                 grant(op(3), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -6708,6 +6829,7 @@ mod tests {
                     1010,
                     1310,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -7182,6 +7304,7 @@ mod tests {
                     op(51),
                     &primary_snapshot(),
                     grant(op(51), 1020),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1020),
@@ -7210,6 +7333,7 @@ mod tests {
                 op(51),
                 &primary_snapshot(),
                 grant(op(51), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -7234,6 +7358,7 @@ mod tests {
                     1020,
                     1120,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -7288,6 +7413,7 @@ mod tests {
             op(53),
             &primary_snapshot(),
             grant(op(53), 1010),
+            presenter_session_binding(),
             policy(),
             sensitive_policy(),
             at(1010),
@@ -7313,6 +7439,7 @@ mod tests {
             op(57),
             &primary_snapshot(),
             grant(op(57), 1050),
+            presenter_session_binding(),
             policy(),
             sensitive_policy(),
             at(1050),
@@ -8115,6 +8242,7 @@ mod tests {
                     observed,
                     valid,
                 ),
+                presenter_session_binding(),
                 CloudConnectionPolicy {
                     max_assertion_window_secs: cap,
                 },
@@ -8190,6 +8318,7 @@ mod tests {
             op(94),
             &primary_snapshot(),
             grant(op(94), 1000),
+            presenter_session_binding(),
             policy(),
             sensitive_policy(),
             at(1000),
@@ -8350,6 +8479,7 @@ mod tests {
                         AccountRestriction::Unknown,
                     ),
                     grant(op(102), 0),
+                    presenter_session_binding(),
                     bad,
                     sensitive_policy(),
                     at(0),
@@ -8379,6 +8509,7 @@ mod tests {
                     op(103),
                     &primary_snapshot(),
                     grant(op(103), 1020),
+                    presenter_session_binding(),
                     CloudConnectionPolicy {
                         max_assertion_window_secs: i64::MAX,
                     },
@@ -8421,6 +8552,7 @@ mod tests {
                     1010,
                     1010 + window,
                 ),
+                presenter_session_binding(),
                 CloudConnectionPolicy {
                     max_assertion_window_secs: cloud_cap,
                 },
@@ -8544,7 +8676,7 @@ mod tests {
             session_authentication: SessionAuthentication::TrustedDevice,
             restriction: AccountRestriction::None,
         };
-        let evidence = VerifiedReauthentication::from_server_verification_with_binding(
+        let evidence = VerifiedReauthentication::from_server_verification_with_binding_and_session(
             owner(),
             Some(primary()),
             id(204, SensitiveOperationId::from_uuid),
@@ -8560,6 +8692,7 @@ mod tests {
                 audience_digest: [3; 32],
                 digest_version: 1,
             },
+            presenter_session_binding(),
         );
         let big_grant = authorize_sensitive_action(
             context,
@@ -8579,6 +8712,7 @@ mod tests {
                 op(104),
                 &primary_snapshot(),
                 big_grant,
+                presenter_session_binding(),
                 max_policy,
                 SensitiveActionPolicy {
                     max_reauthentication_window_secs: 300,
@@ -8631,6 +8765,7 @@ mod tests {
                 op(110),
                 &primary_snapshot(),
                 grant(op(110), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -8687,6 +8822,7 @@ mod tests {
                 op(2),
                 &primary_snapshot(),
                 grant(op(2), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -8729,6 +8865,7 @@ mod tests {
                 op(111),
                 &primary_snapshot(),
                 grant(op(111), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -8841,6 +8978,7 @@ mod tests {
                 op(111),
                 &primary_snapshot(),
                 grant(op(111), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -8875,6 +9013,7 @@ mod tests {
                     op(2),
                     &primary_snapshot(),
                     grant(op(2), 1020),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1020),
@@ -8929,6 +9068,7 @@ mod tests {
                 op(2),
                 &primary_snapshot(),
                 grant(op(2), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -8983,6 +9123,7 @@ mod tests {
                     1020,
                     1120,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -9004,6 +9145,7 @@ mod tests {
                     1020,
                     1120,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -9026,6 +9168,7 @@ mod tests {
                 op(3),
                 &primary_snapshot(),
                 grant(op(3), 1030),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1030),
@@ -9071,6 +9214,7 @@ mod tests {
                 op(1),
                 &primary_snapshot(),
                 grant(op(1), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -9137,6 +9281,7 @@ mod tests {
                     1010,
                     1020,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -9156,6 +9301,7 @@ mod tests {
                     },
                 ),
                 grant(op(2), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -9198,6 +9344,7 @@ mod tests {
             op(120),
             &primary_snapshot(),
             grant(op(120), 1010),
+            presenter_session_binding(),
             policy(),
             sensitive_policy(),
             at(1010),
@@ -9216,6 +9363,7 @@ mod tests {
                 op(120),
                 &primary_snapshot(),
                 grant(op(120), 1030),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1030),
@@ -9267,6 +9415,7 @@ mod tests {
                     1010,
                     1110,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -9278,6 +9427,7 @@ mod tests {
                 op(122),
                 &primary_snapshot(),
                 grant(op(122), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -9464,6 +9614,7 @@ mod tests {
                                     op(130),
                                     &snapshot,
                                     grant(op(130), 1020),
+                                    presenter_session_binding(),
                                     policy(),
                                     sensitive_policy(),
                                     at(1020),
@@ -10004,6 +10155,7 @@ mod tests {
                     op(150),
                     &primary_snapshot(),
                     bad,
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1020),
@@ -10117,6 +10269,7 @@ mod tests {
                 op(165),
                 &primary_snapshot(),
                 grant(op(165), 1060),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1060),
@@ -10138,6 +10291,7 @@ mod tests {
                 op(167),
                 &primary_snapshot(),
                 grant(op(167), 1080),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1080),
@@ -10169,6 +10323,7 @@ mod tests {
                     op(168),
                     &primary_snapshot(),
                     grant(op(168), 1020),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1020),
@@ -10281,6 +10436,7 @@ mod tests {
             op(173),
             &primary_snapshot(),
             grant(op(173), 1030),
+            presenter_session_binding(),
             policy(),
             sensitive_policy(),
             at(1030),
@@ -10411,6 +10567,7 @@ mod tests {
                     1010,
                     1110,
                 ),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -11244,6 +11401,7 @@ mod tests {
                     op(220),
                     &snapshot_from_registry(&registry, device_id),
                     grant(op(220), 1010),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1010),
@@ -11286,6 +11444,7 @@ mod tests {
                 op(220),
                 &snapshot_from_registry(&registry, Some(secondary())),
                 grant(op(220), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -11298,6 +11457,7 @@ mod tests {
                 op(220),
                 &snapshot_from_registry(&registry, Some(primary())),
                 grant(op(220), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -11459,6 +11619,7 @@ mod tests {
             op(224),
             &primary_snapshot(),
             grant(op(224), 1040),
+            presenter_session_binding(),
             policy(),
             sensitive_policy(),
             at(1040),
@@ -11917,6 +12078,7 @@ mod tests {
                 op(2),
                 &snap(pending(RestrictionInitiator::Known(Some(primary())))),
                 grant(op(2), 1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -11929,6 +12091,7 @@ mod tests {
                 op(2),
                 &primary_snapshot(),
                 grant(op(2), 1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -11950,6 +12113,7 @@ mod tests {
                     op(2),
                     &snap(pending(initiator)),
                     grant(op(2), 1010),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1010),
@@ -11990,6 +12154,7 @@ mod tests {
                     op(2),
                     &snap(restriction),
                     grant(op(2), 1010),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1010),
@@ -12035,6 +12200,7 @@ mod tests {
                     op(2),
                     &snap(restriction),
                     grant(op(2), 1020),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1020),
@@ -12117,6 +12283,7 @@ mod tests {
                 op(2),
                 &snap(pending(RestrictionInitiator::Known(Some(secondary())))),
                 secondary_grant(1010),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1010),
@@ -12129,6 +12296,7 @@ mod tests {
                 op(2),
                 &snap(pending(RestrictionInitiator::Known(Some(primary())))),
                 secondary_grant(1020),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1020),
@@ -12141,6 +12309,7 @@ mod tests {
                 op(2),
                 &primary_snapshot(),
                 grant(op(2), 1030),
+                presenter_session_binding(),
                 policy(),
                 sensitive_policy(),
                 at(1030),
@@ -12176,6 +12345,7 @@ mod tests {
                     op(2),
                     &snap(restriction),
                     grant(op(2), 1020),
+                    presenter_session_binding(),
                     policy(),
                     sensitive_policy(),
                     at(1020),
