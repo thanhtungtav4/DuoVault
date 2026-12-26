@@ -7,7 +7,7 @@ use duovault_domain::otp_passkey_defence::{
     AccountOtpDefence, AccountOtpDefenceRecord, OtpChallengeRecord, OtpIssueRecord, OtpPurpose,
     OtpRecordedOutcome,
 };
-use sqlx::{Row, postgres::PgRow};
+use sqlx::{PgConnection, Row, postgres::PgRow};
 use uuid::Uuid;
 
 use crate::{StoreError, StoreTransaction};
@@ -180,6 +180,19 @@ fn decode_defence(row: &PgRow, account_id: AccountId) -> Result<AccountOtpDefenc
     AccountOtpDefence::rehydrate(record, account_id).map_err(|_| INVALID)
 }
 
+pub(crate) async fn read_locked_defence(
+    conn: &mut PgConnection,
+    account_id: AccountId,
+) -> Result<Option<AccountOtpDefence>, StoreError> {
+    let row = sqlx::query(include_str!("otp_read.sql"))
+        .bind(account_id.as_uuid())
+        .fetch_optional(conn)
+        .await?;
+    row.as_ref()
+        .map(|row| decode_defence(row, account_id))
+        .transpose()
+}
+
 impl StoreTransaction {
     /// Đọc và khóa đầu sổ OTP hiện có. Caller bundle lấy khóa tầng
     /// trước/đầu sổ khóa tài khoản **trước** thao tác này (0022).
@@ -190,16 +203,8 @@ impl StoreTransaction {
         &mut self,
         account_id: AccountId,
     ) -> Result<Option<AccountOtpDefence>, StoreError> {
-        self.run(async |conn| {
-            let row = sqlx::query(include_str!("otp_read.sql"))
-                .bind(account_id.as_uuid())
-                .fetch_optional(conn)
-                .await?;
-            row.as_ref()
-                .map(|row| decode_defence(row, account_id))
-                .transpose()
-        })
-        .await
+        self.run(async |conn| read_locked_defence(conn, account_id).await)
+            .await
     }
 
     /// Đọc yêu cầu bất biến; cố ý không khóa hàng vì app không có
