@@ -817,9 +817,12 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
+#[cfg(test)]
 use duovault_domain::account_closure::AccountClosure;
 use duovault_domain::cloud_connection::AccountCloudConnection;
+#[cfg(test)]
 use duovault_domain::device_registry::AccountDeviceRegistry;
+#[cfg(test)]
 use duovault_domain::email_change::AccountEmailChange;
 use duovault_domain::ids::{
     AccountId, DeviceId, InviteId, JoinAttemptId, LifecycleOperationId, MembershipOperationId,
@@ -869,8 +872,8 @@ use duovault_domain::space_config::{
     SpaceConfigurationSnapshot,
 };
 use duovault_domain::space_creation::{
-    SpaceCreationAuthority, SpaceCreationEffect, SpaceCreationError, SpaceCreationFingerprint,
-    SpaceCreationRequest, plan_space_creation,
+    SpaceCreationEffect, SpaceCreationError, SpaceCreationFingerprint, SpaceCreationRequest,
+    plan_space_creation,
 };
 use duovault_domain::space_operation_ledger::{SpaceOperationLedger, SpaceOperationLedgerPolicy};
 use uuid::Uuid;
@@ -1151,9 +1154,8 @@ struct LedgerSlot {
 
 /// Đầu vào genesis space đã resolve phía server cho
 /// [`InMemoryDevStore::create_space_genesis_bound`]: mọi trục ý
-/// định tường minh + thẩm quyền theo tham chiếu (không theo giá
-/// trị: đốt aggregate sống của caller ép dựng genesis tươi thay
-/// aggregate thật). Không `owner`/`device_id`/`owned_spaces`/
+/// định tường minh + capability thẩm quyền sealed từ guard bundle
+/// và cloud tham chiếu (G1 residual). Không `owner`/`device_id`/`owned_spaces`/
 /// `now`/outcome/family/kind/target: chủ + thiết bị suy từ scope,
 /// số space sở hữu đếm trong khóa, `now` là `server_now` duy
 /// nhất, trục sổ hard-code trong kho. Chỉ trong crate; bề mặt
@@ -1172,9 +1174,7 @@ pub(crate) struct SpaceCreationGenesisInput<'a> {
     pub(crate) config_genesis_fingerprint: OperationIntentFingerprint,
     pub(crate) storage_genesis_fingerprint: OperationIntentFingerprint,
     pub(crate) ledger_fingerprint: OperationIntentFingerprint,
-    pub(crate) device_registry: &'a AccountDeviceRegistry,
-    pub(crate) account_closure: &'a AccountClosure,
-    pub(crate) email_change: &'a AccountEmailChange,
+    pub(crate) authority: crate::device_registry_bundle::ResolvedSpaceCreationAuthority<'a>,
     pub(crate) cloud_connection: &'a AccountCloudConnection,
 }
 
@@ -2518,12 +2518,7 @@ impl InMemoryDevStore {
             storage_genesis_fingerprint: input.storage_genesis_fingerprint,
             now: server_now,
         };
-        let authority = SpaceCreationAuthority {
-            device_registry: input.device_registry,
-            account_closure: input.account_closure,
-            email_change: input.email_change,
-            cloud_connection: input.cloud_connection,
-        };
+        let authority = input.authority.for_plan(input.cloud_connection);
         let bundle = match plan_space_creation(request, authority) {
             Ok(bundle) => bundle,
             Err(error) => {
@@ -3784,10 +3779,8 @@ impl InMemoryDevStore {
     /// khóa là assertion không dựng được phía endpoint, cấm
     /// suy `Unlocked`), snapshot/evidence/fingerprint suy/mint
     /// trong bound này từ bundle + scope + `restriction` đó.
-    /// Aggregate khóa/email do caller giữ theo tham chiếu ở
-    /// assertion: swap/drop giữa các lần gọi là kỷ luật caller
-    /// (residual doc endpoint), G1 thật đọc hai record trong
-    /// cùng một transaction CAS với năm aggregate đích.
+    /// Restriction canonical do probe bundle suy và giữ guard xuyên
+    /// bound này; G1 đọc cùng các record trong transaction CAS.
     ///
     /// Thứ tự kiểm cố định: khóa `inner` → phiên presenter
     /// theo `now` (trước take bundle; phiên chết nguyên trạng,
@@ -5466,7 +5459,7 @@ fn seed_space_bundle_with_audit_policy_for_test(
         storage_genesis_fingerprint: OperationIntentFingerprint::from_bytes([0x52; 32]),
         now,
     };
-    let authority = SpaceCreationAuthority {
+    let authority = duovault_domain::space_creation::SpaceCreationAuthority {
         device_registry: &device_registry,
         account_closure: &account_closure,
         email_change: &email_change,
