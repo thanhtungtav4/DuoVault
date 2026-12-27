@@ -3,7 +3,10 @@
 //! begin_otp_login_attempt. The verified outcome and session are one Tx2.
 //! Failures share a minimum latency, not a constant-time endpoint guarantee.
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    time::Duration,
+};
 
 use duovault_contracts::login::{
     IssuedSession, OtpVerification, OtpVerified, SessionLevel, SessionStatus, SessionToken,
@@ -179,15 +182,54 @@ impl<'a> DevLoginVerify<'a> {
         }
     }
 
+    // IP and token axes are separate from all OTP counters. Token rate tag
+    // is derived from the existing session HMAC tag, never raw bearer bytes.
+    fn session_ip_tag(&self, ip: IpAddr) -> DigestTag {
+        let key = &self.keys.rate_limit;
+        match ip {
+            IpAddr::V4(ip) => key.digest(&[b"session_ip", b"v4", &ip.octets()]),
+            IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+                Some(mapped) => key.digest(&[b"session_ip", b"v4", &mapped.octets()]),
+                None => key.digest(&[b"session_ip", b"v6/64", &ip.octets()[..8]]),
+            },
+        }
+    }
+
+    async fn admit_session(
+        &self,
+        store: &PgStore,
+        ip: IpAddr,
+        token: &SessionToken,
+    ) -> Result<DigestTag, VerifyError> {
+        let tag = self.keys.session_token.digest(&[token.as_bytes()]);
+        let ip_tag = self.session_ip_tag(ip);
+        let rate_tag = self
+            .keys
+            .rate_limit
+            .digest(&[b"session_token", tag.as_bytes()]);
+        if !store
+            .admit_session_request(*ip_tag.as_bytes(), *rate_tag.as_bytes())
+            .await
+            .map_err(|_| VerifyError::Unavailable)?
+        {
+            // Especially for logout: no false success; the session remains
+            // unchanged and the caller receives the same generic 503.
+            return Err(VerifyError::Unavailable);
+        }
+        Ok(tag)
+    }
+
     /// Fresh status for the presented bearer only; no authority upgrade.
+    /// Committed admission is never refunded even if lookup fails.
     /// # Errors
-    /// Generic database failure.
+    /// Generic rate cap or database failure.
     pub async fn session(
         &self,
         store: &PgStore,
+        ip: IpAddr,
         token: &SessionToken,
     ) -> Result<Option<SessionStatus>, VerifyError> {
-        let tag = self.keys.session_token.digest(&[token.as_bytes()]);
+        let tag = self.admit_session(store, ip, token).await?;
         let row = store
             .lookup_otp_session(*tag.as_bytes(), tag.version().get())
             .await
@@ -199,11 +241,16 @@ impl<'a> DevLoginVerify<'a> {
         }))
     }
 
-    /// Idempotent logout, exactly the presented token.
+    /// Idempotent logout, exactly the presented token. No mutation on cap.
     /// # Errors
-    /// Generic database failure.
-    pub async fn logout(&self, store: &PgStore, token: &SessionToken) -> Result<(), VerifyError> {
-        let tag = self.keys.session_token.digest(&[token.as_bytes()]);
+    /// Generic rate cap or database failure, never false success.
+    pub async fn logout(
+        &self,
+        store: &PgStore,
+        ip: IpAddr,
+        token: &SessionToken,
+    ) -> Result<(), VerifyError> {
+        let tag = self.admit_session(store, ip, token).await?;
         store
             .logout_otp_session(*tag.as_bytes(), tag.version().get())
             .await

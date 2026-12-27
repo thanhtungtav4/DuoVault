@@ -250,3 +250,102 @@ async fn cleanup_is_bounded_skips_locked_rows_and_keeps_live_hits() {
     assert_eq!(store.cleanup_expired_auth_rate_limits().await.unwrap(), 1);
     assert_eq!(hits("otp_request_email", live).await, Some(1));
 }
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn session_axes_caps_atomic_window_and_no_refund() {
+    let store = store().await;
+    for (axis_index, axis, cap) in [(0, "session_ip", 120), (1, "session_token", 30)] {
+        let full = tag();
+        for _ in 0..cap {
+            let mut keys = [tag(), tag()];
+            keys[axis_index] = full;
+            assert!(store.admit_session_request(keys[0], keys[1]).await.unwrap());
+        }
+        let mut denied = [tag(), tag()];
+        denied[axis_index] = full;
+        assert!(
+            !store
+                .admit_session_request(denied[0], denied[1])
+                .await
+                .unwrap()
+        );
+        assert_eq!(hits(axis, full).await, Some(cap));
+        assert_eq!(
+            hits(
+                ["session_ip", "session_token"][1 - axis_index],
+                denied[1 - axis_index]
+            )
+            .await,
+            None
+        );
+        // Exactly the lower 60-second boundary is outside the active window.
+        sqlx::query("WITH t AS MATERIALIZED (SELECT date_trunc('second',clock_timestamp())-interval '60 seconds' AS stamp) UPDATE app.auth_rate_limits SET hits=array_fill(t.stamp,ARRAY[$1]),last_hit_at=t.stamp FROM t WHERE axis=$2 AND key_tag=$3")
+            .bind(cap).bind(axis).bind(full.as_slice()).execute(&mut admin().await).await.unwrap();
+        assert!(
+            store
+                .admit_session_request(denied[0], denied[1])
+                .await
+                .unwrap()
+        );
+        assert_eq!(hits(axis, full).await, Some(1));
+    }
+    let ip = tag();
+    let token = tag();
+    assert!(store.admit_session_request(ip, token).await.unwrap());
+    // A real subsequent operation fails; the admitted count is durable.
+    let mut tx = store.begin().await.unwrap();
+    let account = AccountId::new();
+    assert!(matches!(
+        tx.insert_account_ledger_genesis(&ledger(account, Uuid::new_v4(), 1, now() - 4000))
+            .await,
+        Err(StoreError::Rejected(_))
+    ));
+    assert_eq!(tx.commit().await, Err(StoreError::TransactionFailed));
+    assert_eq!(hits("session_ip", ip).await, Some(1));
+    assert_eq!(hits("session_token", token).await, Some(1));
+    store.close().await;
+    assert_eq!(
+        store.admit_session_request(ip, token).await,
+        Err(StoreError::Unavailable)
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn session_concurrent_admission_cannot_exceed_shared_token_cap() {
+    let first = store().await;
+    let second = store().await;
+    let ip = tag();
+    let token = tag();
+    let barrier = Arc::new(Barrier::new(40));
+    let mut jobs = Vec::new();
+    for i in 0..40 {
+        let pool = if i % 2 == 0 {
+            first.clone()
+        } else {
+            second.clone()
+        };
+        let gate = barrier.clone();
+        jobs.push(tokio::spawn(async move {
+            gate.wait().await;
+            pool.admit_session_request(ip, token).await.unwrap()
+        }));
+    }
+    let mut admitted = 0;
+    for job in jobs {
+        admitted += usize::from(job.await.unwrap());
+    }
+    assert_eq!(admitted, 30);
+    assert_eq!(hits("session_ip", ip).await, Some(30));
+    assert_eq!(hits("session_token", token).await, Some(30));
+    first.close().await;
+    second.close().await;
+    assert!(
+        !store()
+            .await
+            .admit_session_request(tag(), token)
+            .await
+            .unwrap()
+    );
+}
