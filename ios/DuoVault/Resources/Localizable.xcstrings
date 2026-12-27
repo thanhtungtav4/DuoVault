@@ -241,6 +241,374 @@
         }
       }
     },
+    "devotp.checked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last checked on server"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lần kiểm tra máy chủ gần nhất"
+          }
+        }
+      }
+    },
+    "devotp.close": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close and forget local session"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đóng và quên phiên trên máy"
+          }
+        }
+      }
+    },
+    "devotp.code": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6-digit code"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mã 6 chữ số"
+          }
+        }
+      }
+    },
+    "devotp.denied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request unavailable. Try again when ready."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yêu cầu không khả dụng. Hãy thử lại khi sẵn sàng."
+          }
+        }
+      }
+    },
+    "devotp.email": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fake example.test email"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Email giả example.test"
+          }
+        }
+      }
+    },
+    "devotp.expires": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expires at"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hết hạn lúc"
+          }
+        }
+      }
+    },
+    "devotp.generic": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If this email has an account, a code will arrive shortly."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nếu email này có tài khoản, mã sẽ tới trong ít phút."
+          }
+        }
+      }
+    },
+    "devotp.invalid": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid input. Use a fake email and a correctly formatted code."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dữ liệu không hợp lệ. Chỉ dùng email giả và mã đúng định dạng."
+          }
+        }
+      }
+    },
+    "devotp.locked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The vault remains locked. Only session status and sign-out are available."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Két vẫn khóa. Chỉ xem trạng thái phiên và đăng xuất."
+          }
+        }
+      }
+    },
+    "devotp.loggedout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server confirmed sign-out."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Máy chủ đã xác nhận đăng xuất."
+          }
+        }
+      }
+    },
+    "devotp.logout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign out on server"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đăng xuất máy chủ"
+          }
+        }
+      }
+    },
+    "devotp.note": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fake example.test data only. OTP does not unlock the vault. Closing forgets the local session; it does not sign out on the server."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chỉ dữ liệu giả example.test. Phiên OTP không mở két. Đóng màn hình sẽ quên phiên trên máy, không tự đăng xuất máy chủ."
+          }
+        }
+      }
+    },
+    "devotp.open": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try dev OTP sign-in"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thử đăng nhập OTP dev"
+          }
+        }
+      }
+    },
+    "devotp.request": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request OTP"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xin mã OTP"
+          }
+        }
+      }
+    },
+    "devotp.resend": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request another code"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xin mã mới"
+          }
+        }
+      }
+    },
+    "devotp.session": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OTP-only session"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phiên OTP-only"
+          }
+        }
+      }
+    },
+    "devotp.sessionunavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Session no longer available. Sign in again."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phiên không còn khả dụng. Hãy đăng nhập lại."
+          }
+        }
+      }
+    },
+    "devotp.status": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check session"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kiểm tra phiên"
+          }
+        }
+      }
+    },
+    "devotp.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dev OTP sign-in"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đăng nhập OTP dev"
+          }
+        }
+      }
+    },
+    "devotp.unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Service unavailable. No automatic retry."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dịch vụ chưa sẵn sàng. Không tự thử lại."
+          }
+        }
+      }
+    },
+    "devotp.verify": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify code"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xác minh mã"
+          }
+        }
+      }
+    },
+    "devotp.wait %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wait %lld seconds"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chờ %lld giây"
+          }
+        }
+      }
+    },
+    "devotp.working": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Working"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang xử lý"
+          }
+        }
+      }
+    },
     "home.title": {
       "localizations": {
         "en": {

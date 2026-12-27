@@ -44,7 +44,7 @@ targets:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG"
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""
-          EXCLUDED_SOURCE_FILE_NAMES: "DemoData.swift DemoStateChips.swift ShellView.swift ShellViewModel.swift LockGateView.swift VaultView.swift SpacesView.swift SpaceDetailView.swift SpaceMemberLabel.swift SettingsView.swift QuotaView.swift PrivacyCoverView.swift DevOtpClient.swift Localizable.xcstrings"
+          EXCLUDED_SOURCE_FILE_NAMES: "DemoData.swift DemoStateChips.swift ShellView.swift ShellViewModel.swift LockGateView.swift VaultView.swift SpacesView.swift SpaceDetailView.swift SpaceMemberLabel.swift SettingsView.swift QuotaView.swift PrivacyCoverView.swift DevOtpClient.swift DevOtpViewModel.swift DevOtpView.swift Localizable.xcstrings"
   DuoVaultTests:
     type: bundle.unit-test
     platform: iOS

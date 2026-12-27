@@ -6,6 +6,17 @@ struct ShellView: View {
     @StateObject private var model: ShellViewModel
     @StateObject private var shield: PrivacyShieldModel
     @Environment(\.scenePhase) private var scenePhase
+    #if DEBUG && targetEnvironment(simulator)
+    @StateObject private var devLogin = DevOtpViewModel(client: DevOtpClient())
+    #endif
+
+    private var containsSensitiveContent: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        return !model.state.isLocked || devLogin.isVisible || shield.hasPendingScreenshot
+        #else
+        return !model.state.isLocked
+        #endif
+    }
 
     init(
         model: @autoclosure @escaping () -> ShellViewModel,
@@ -16,7 +27,7 @@ struct ShellView: View {
     }
 
     var body: some View {
-        let cover = shield.cover(scenePhase: scenePhase, isUnlocked: !model.state.isLocked)
+        let cover = shield.cover(scenePhase: scenePhase, isUnlocked: containsSensitiveContent)
         ZStack {
             if let cover {
                 // Không compose nội dung két phía sau lớp che: không hit-test,
@@ -31,14 +42,23 @@ struct ShellView: View {
         .onChange(of: scenePhase) { phase in
             model.scenePhaseChanged(to: phase)
             shield.refreshCaptureState()
+            #if DEBUG && targetEnvironment(simulator)
+            if phase != .active || shield.isCaptured { devLogin.close() }
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
             shield.refreshCaptureState()
+            #if DEBUG && targetEnvironment(simulator)
+            if shield.isCaptured { devLogin.close() }
+            #endif
         }
         .onReceive(
             NotificationCenter.default.publisher(for: UIApplication.userDidTakeScreenshotNotification)
         ) { _ in
-            shield.screenshotTaken(isUnlocked: !model.state.isLocked)
+            shield.screenshotTaken(isUnlocked: containsSensitiveContent)
+            #if DEBUG && targetEnvironment(simulator)
+            devLogin.close()
+            #endif
         }
     }
 
@@ -46,7 +66,15 @@ struct ShellView: View {
         ZStack {
             Theme.background.ignoresSafeArea()
             if model.state.isLocked {
+                #if DEBUG && targetEnvironment(simulator)
+                if devLogin.isVisible {
+                    DevOtpView(model: devLogin)
+                } else {
+                    LockGateView(onUnlock: model.unlockDemo, onDevLogin: openDevLogin)
+                }
+                #else
                 LockGateView(onUnlock: model.unlockDemo)
+                #endif
             } else {
                 VStack(spacing: 0) {
                     header
@@ -57,6 +85,14 @@ struct ShellView: View {
             }
         }
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private func openDevLogin() {
+        // Read live capture state before opening even if its notification is late.
+        guard model.state.isLocked, shield.cover(scenePhase: scenePhase, isUnlocked: true) == nil else { return }
+        devLogin.open()
+    }
+    #endif
 
     // MARK: - Đầu màn
 
