@@ -5094,7 +5094,7 @@ def db_roles_only():
         db_roles_checks.check_migrated(cid, DATABASE, psql)
 
 
-def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False, claim_fence_only=False):
+def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False, claim_fence_only=False, relay_admission_only=False):
     # Fake per-run credentials are never echoed. Native integration test
     # uses the exact same PgStore + HTTP router as the normal test harness.
     admin_password = secrets.token_hex(16)
@@ -5129,7 +5129,7 @@ def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False,
         args = ["cargo", "test", "-p", "duovault-postgres",
                 "--test", "pg17", "--locked", "--offline"]
         if not all_tests:
-            args.append("claim_fence::" if claim_fence_only else "otp_effects::projection_" if projection_only else "worker_expiry::" if worker_expiry_only else "worker_store::" if worker_only else
+            args.append("relay_admission::" if relay_admission_only else "claim_fence::" if claim_fence_only else "otp_effects::projection_" if projection_only else "worker_expiry::" if worker_expiry_only else "worker_store::" if worker_only else
                         "rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift")
         if not login_service_only and not seed_only:
             # Only the backend native integration suite receives its own
@@ -5172,6 +5172,8 @@ if __name__ == "__main__":
         sys.exit(ready_drift_only(worker_expiry_only=True))
     if sys.argv[1:] == ["--claim-fence-tests"]:
         sys.exit(ready_drift_only(claim_fence_only=True))
+    if sys.argv[1:] == ["--relay-admission-tests"]:
+        sys.exit(ready_drift_only(relay_admission_only=True))
     if sys.argv[1:] == ["--postgres-tests"]:
         sys.exit(ready_drift_only(all_tests=True))
     main()

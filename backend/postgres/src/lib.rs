@@ -29,6 +29,7 @@ mod otp_effects;
 mod otp_read;
 mod otp_write;
 mod pool;
+mod relay_admission_read;
 mod role;
 mod schema;
 mod worker;
