@@ -12,7 +12,11 @@ on:
       - 'backend/runtime/**'
       - 'backend/postgres/**'
       - 'backend/db/**'
-      - 'backend/server-digest/**'
+      - 'backend/domain/**'
+      - 'core/server-digest/**'
+      - '.dockerignore'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
       - 'infra/**'
       - 'tools/db/**'
   workflow_dispatch:
