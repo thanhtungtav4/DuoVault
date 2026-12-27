@@ -381,8 +381,7 @@ impl StoreTransaction {
             .await?;
             write_effects(
                 conn,
-                account,
-                identity,
+                &defence,
                 defence.to_record().last_event_at,
                 outcome.effects(),
             )
@@ -500,8 +499,7 @@ impl StoreTransaction {
             .await?;
             write_effects(
                 conn,
-                binding.account_id,
-                binding.email_identity_id,
+                &defence,
                 defence.to_record().last_event_at,
                 outcome.effects(),
             )
@@ -595,8 +593,7 @@ impl PgStore {
                 .await?;
                 write_effects(
                     conn,
-                    binding.account_id,
-                    binding.email_identity_id,
+                    &defence,
                     defence.to_record().last_event_at,
                     began.effects(),
                 )
