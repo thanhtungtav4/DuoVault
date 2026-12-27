@@ -174,10 +174,11 @@ Hộp dùng khóa két, bản rõ = `khóa siêu dữ liệu đã bọc | DVPK m
 
 ### Nợ từ review PR 92 (Ember, 27/12)
 
-Đã sửa: dò mã đối chiếu (H1), hạn chỉ kiểm ở bước đầu, danh sách thiết bị chỉ là lời dặn, ID phiên trùng cho phát lại điều khoản và biên nhận, đóng gói danh mục khác mốc, phần đầu sao lưu không có trần. Còn lại:
+Đã sửa: dò mã đối chiếu (H1), hạn chỉ kiểm ở bước đầu, lời mời tự ghi hạn xa tùy ý, danh sách thiết bị chỉ là lời dặn, ID phiên trùng cho phát lại điều khoản và biên nhận, đóng gói danh mục khác mốc, phần đầu sao lưu không có trần. Còn lại:
 
-- `confirm` tin rằng người dùng đã so mã. Muốn API tự ép thì phải bắt gõ mã từ máy kia; đó là quyết định trải nghiệm của Smith.
+- `send` và `confirm` tin rằng người dùng đã so mã; thư viện chỉ ép danh sách thiết bị và hạn. Muốn API tự ép thì phải bắt gõ mã từ máy kia; đó là quyết định trải nghiệm của Smith.
 - Biên nhận chứng minh tệp đã kiểm, không chứng minh tệp đã nằm bền trên đĩa. Kho két trên máy phải `fsync` rồi mới kiểm.
+- Kẻ đứng giữa không dò được mã, nhưng có thể bỏ ngang rồi thử lại, mỗi lần trúng 1/10⁸. Thư viện không đếm số lần: app và server phải giới hạn lượt ghép cặp và báo cho người dùng khi mã không khớp.
 - Biên nhận không có hạn riêng. Máy cũ phải so với điều khoản tự giữ và server phải đóng phiên theo hạn.
 - `backup::create` không mở thử được khe mật khẩu và khe khôi phục, vì lúc đó không có bí mật. App phải mở thử khi tạo khe.
 - `Backup` vẫn chạy Argon2id trước khi biết hộp có đúng không: khóa két nằm sau khe. Đã chặn theo độ dài; trần tham số là F3.

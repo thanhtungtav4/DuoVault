@@ -41,6 +41,9 @@ use crate::{Error, TransferId};
 pub const QR_LEN: usize = 8 + 16 + 32 + 32;
 /// Hạn ghép cặp (FR-02a). Server cũng phải giữ hạn này: giờ máy khách sửa được.
 pub const PAIRING_SECONDS: u64 = 15 * 60;
+/// Hạn xa nhất máy cũ chấp nhận: gấp đôi, để đồng hồ hai máy lệch nhau vẫn ghép
+/// được.
+const MAX_OFFER_SECONDS: u64 = 2 * PAIRING_SECONDS;
 
 /// X-Wing, HKDF-SHA256, Noise `NNpsk0` với X25519, ChaCha20-Poly1305 và SHA-256.
 const SUITE: u16 = 1;
@@ -295,6 +298,7 @@ impl DestinationPairing {
         }
         Ok(UnconfirmedTransfer {
             code: self.code,
+            expires_at: self.expires_at,
             transfer: IncomingTransfer::new(key, terms, source),
         })
     }
@@ -304,6 +308,7 @@ impl DestinationPairing {
 #[derive(Debug)]
 pub struct UnconfirmedTransfer {
     code: ConfirmationCode,
+    expires_at: u64,
     transfer: IncomingTransfer,
 }
 
@@ -323,8 +328,16 @@ impl UnconfirmedTransfer {
     /// `account` là khóa các thiết bị đã xác minh của tài khoản.
     ///
     /// # Errors
-    /// [`Error::ContextMismatch`] khi bên gửi không thuộc `account`.
-    pub fn confirm(self, account: &[DevicePublicKeys]) -> Result<IncomingTransfer, Error> {
+    /// [`Error::ContextMismatch`] khi bên gửi không thuộc `account`;
+    /// [`Error::Expired`].
+    pub fn confirm(
+        self,
+        account: &[DevicePublicKeys],
+        now: u64,
+    ) -> Result<IncomingTransfer, Error> {
+        if now >= self.expires_at {
+            return Err(Error::Expired);
+        }
         if account.contains(self.transfer.source()) {
             Ok(self.transfer)
         } else {
@@ -350,7 +363,8 @@ impl SourcePairing {
     /// trước bước này (FR-02a).
     ///
     /// # Errors
-    /// [`Error::Authentication`] khi lời mời không khớp QR; [`Error::Expired`].
+    /// [`Error::Authentication`] khi lời mời không khớp QR; [`Error::Expired`] khi
+    /// lời mời đã hết hạn hoặc tự ghi hạn quá xa.
     pub fn scan(qr: &[u8], offer: &[u8], now: u64) -> Result<(Self, Vec<u8>), Error> {
         Self::scan_with(qr, offer, now, None)
     }
@@ -384,7 +398,8 @@ impl SourcePairing {
             body,
             signature.try_into().map_err(|_| Error::Malformed)?,
         )?;
-        if now >= expires_at {
+        // Máy mới tự ghi hạn, nên máy cũ phải tự đặt trần.
+        if now >= expires_at || expires_at - now > MAX_OFFER_SECONDS {
             return Err(Error::Expired);
         }
         let (encapsulated, shared) = hpke()?
