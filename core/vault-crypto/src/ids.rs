@@ -38,6 +38,10 @@ id!(
     FileId
 );
 id!(DeviceId);
+id!(
+    /// Một phiên chuyển két; ID mới cho mỗi lần ghép cặp.
+    TransferId
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]

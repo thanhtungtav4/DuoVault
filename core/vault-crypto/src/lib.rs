@@ -17,9 +17,14 @@
 //! | [`slots`] | Ba đường mở khóa két: mật khẩu, khóa khôi phục, khóa phần cứng |
 //! | [`grant`] | Cấp khóa space cho thiết bị thành viên |
 //! | [`manifest`] | Danh mục có chữ ký, chuỗi băm, chống quay lại bản cũ |
+//! | [`vault`] | Nội dung một két đã khôi phục và việc kiểm đủ tệp |
+//! | [`pairing`] | Ghép cặp hai máy bằng QR, Noise và X-Wing |
+//! | [`transfer`] | Gói chuyển két và biên nhận |
+//! | [`backup`] | Phần đầu của bản sao lưu két |
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 
+pub mod backup;
 mod codec;
 mod error;
 pub mod file;
@@ -28,11 +33,14 @@ mod ids;
 pub mod keys;
 pub mod manifest;
 mod padding;
+pub mod pairing;
 mod sealed;
 pub mod slots;
+pub mod transfer;
+pub mod vault;
 
 pub use error::Error;
-pub use ids::{ContainerId, ContainerKind, DeviceId, FileId, Scope};
+pub use ids::{ContainerId, ContainerKind, DeviceId, FileId, Scope, TransferId};
 
 /// Phiên bản ghi trong mọi định dạng của crate này. Bit cao nhất đánh dấu
 /// prototype: bản phát hành chỉ được dùng `1..=0x7fff`.

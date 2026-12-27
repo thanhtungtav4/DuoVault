@@ -12,7 +12,13 @@ use duovault_vault_crypto::file::{ContentSuite, EncryptedFile};
 use duovault_vault_crypto::grant::{DeviceIdentity, DevicePublicKeys};
 use duovault_vault_crypto::keys::{ContainerKey, FileKey};
 use duovault_vault_crypto::manifest::{Anchor, Change, Entry, Manifest};
-use duovault_vault_crypto::slots::{DeviceWrapKey, RecoveryKey, open_with_password};
+use duovault_vault_crypto::pairing::{PairingOffer, SourcePairing};
+use duovault_vault_crypto::slots::{
+    DeviceWrapKey, PasswordCost, RecoveryKey, open_with_password, seal_with_password,
+};
+use duovault_vault_crypto::transfer::{IncomingTransfer, Terms};
+use duovault_vault_crypto::vault::VaultSource;
+use duovault_vault_crypto::{Scope, TransferId, backup};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -26,6 +32,118 @@ struct Samples {
     grant: Vec<u8>,
     manifest: Vec<u8>,
     anchor: Vec<u8>,
+}
+
+/// Các chuỗi byte của một lần ghép cặp, chuyển và sao lưu.
+struct Moves {
+    phone: DeviceIdentity,
+    qr: Vec<u8>,
+    offer: Vec<u8>,
+    first: Vec<u8>,
+    reply: Vec<u8>,
+    last: Vec<u8>,
+    incoming: IncomingTransfer,
+    package: Vec<u8>,
+    terms: Terms,
+    receipt: Vec<u8>,
+    recovery: RecoveryKey,
+    backup: Vec<u8>,
+}
+
+const TRANSFER: [u8; 16] = [5; 16];
+
+fn empty_vault(owner: &DeviceIdentity) -> (ContainerKey, Vec<u8>, Vec<u8>) {
+    let key = ContainerKey::generate(vault()).unwrap();
+    let (_, metadata) = key.create_metadata_key().unwrap();
+    let manifest = Manifest::sign(owner, None, change(vault()), Vec::new()).unwrap();
+    (key, metadata, manifest)
+}
+
+fn new_offer(phone: &DeviceIdentity) -> PairingOffer {
+    PairingOffer::create(phone, TransferId::new(TRANSFER).unwrap(), 0).unwrap()
+}
+
+fn moves() -> &'static Moves {
+    static MOVES: OnceLock<Moves> = OnceLock::new();
+    MOVES.get_or_init(|| {
+        let owner = DeviceIdentity::generate(device(1)).unwrap();
+        let phone = DeviceIdentity::generate(device(2)).unwrap();
+        let (key, metadata, manifest) = empty_vault(&owner);
+        let source = VaultSource {
+            key: &key,
+            wrapped_metadata_key: &metadata,
+            manifest: &manifest,
+            signer: owner.public(),
+        };
+        let pairing = new_offer(&phone);
+        let (qr, offer) = (pairing.qr().to_vec(), pairing.offer().to_vec());
+        let (scanned, first) = SourcePairing::scan(&qr, &offer, 0).unwrap();
+        let (destination, reply) = pairing.respond(&first, 0).unwrap();
+        let sent = scanned
+            .read_reply(&reply)
+            .unwrap()
+            .send(&owner, &source)
+            .unwrap();
+        let incoming = destination
+            .receive(&sent.message, &phone)
+            .unwrap()
+            .confirm();
+        let (_, receipt) = incoming
+            .open_package(&sent.package)
+            .unwrap()
+            .finish(&phone)
+            .unwrap();
+        let recovery = RecoveryKey::generate().unwrap();
+        let slots = backup::BackupSlots {
+            password: &seal_with_password(&key, "fake", PasswordCost::MINIMUM, 1).unwrap(),
+            password_version: 1,
+            recovery: &recovery.seal_vault_key(&key, 1).unwrap(),
+            recovery_version: 1,
+        };
+        let backup = backup::create(&source, &slots, 1, 0).unwrap();
+        Moves {
+            phone,
+            qr,
+            offer,
+            first,
+            reply,
+            last: sent.message,
+            incoming,
+            package: sent.package,
+            terms: sent.terms,
+            receipt,
+            recovery,
+            backup,
+        }
+    })
+}
+
+fn assert_move_rejected(bytes: &[u8]) {
+    let m = moves();
+    assert!(SourcePairing::scan(&m.qr, bytes, 0).is_err());
+    assert!(new_offer(&m.phone).respond(bytes, 0).is_err());
+    let session = || {
+        let offer = new_offer(&m.phone);
+        let (source, first) = SourcePairing::scan(&offer.qr(), offer.offer(), 0).unwrap();
+        (source, offer.respond(&first, 0).unwrap().0)
+    };
+    let (source, destination) = session();
+    assert!(source.read_reply(bytes).is_err());
+    assert!(destination.receive(bytes, &m.phone).is_err());
+    assert!(m.incoming.open_package(bytes).is_err());
+    assert!(m.terms.verify_receipt(bytes, m.phone.public()).is_err());
+    let opened = backup::Backup::read(bytes, vault().id())
+        .and_then(|backup| backup.open_with_recovery_key(&m.recovery, 0));
+    assert!(opened.is_err());
+}
+
+fn change(scope: Scope) -> Change {
+    Change {
+        scope,
+        policy_version: 1,
+        membership_version: 1,
+        created_at: 1,
+    }
 }
 
 fn samples() -> &'static Samples {
@@ -44,13 +162,7 @@ fn samples() -> &'static Samples {
             wrapped_key: wrapped.clone(),
             sealed_metadata: metadata_key.seal(&context, b"fake.jpg").unwrap(),
         };
-        let change = Change {
-            scope: space(1),
-            policy_version: 1,
-            membership_version: 1,
-            created_at: 1,
-        };
-        let manifest = Manifest::sign(&identity, None, change, vec![entry]).unwrap();
+        let manifest = Manifest::sign(&identity, None, change(space(1)), vec![entry]).unwrap();
         let (_, anchor, _) =
             Manifest::open(&manifest, &space(1), None, &[], |_| Some(identity.public())).unwrap();
         Samples {
@@ -120,6 +232,27 @@ proptest! {
         let sample = [&s.file, &s.wrapped, &s.grant, &s.manifest][which];
         if let Some(bytes) = mutate(sample, &edits) {
             assert_rejected(&bytes);
+        }
+    }
+
+    #[test]
+    fn arbitrary_bytes_never_pair_or_restore(bytes in vec(any::<u8>(), 0..1500)) {
+        assert_move_rejected(&bytes);
+        prop_assert!(SourcePairing::scan(&bytes, &moves().offer, 0).is_err());
+        prop_assert!(Terms::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn mutated_moves_are_rejected(
+        which in 0..7usize,
+        edits in vec((any::<u8>(), any::<Index>(), vec(any::<u8>(), 0..40)), 1..4),
+    ) {
+        let m = moves();
+        let sample = [
+            &m.offer, &m.first, &m.reply, &m.last, &m.package, &m.receipt, &m.backup,
+        ][which];
+        if let Some(bytes) = mutate(sample, &edits) {
+            assert_move_rejected(&bytes);
         }
     }
 

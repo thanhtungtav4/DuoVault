@@ -22,8 +22,8 @@ const GRANT_MAGIC: [u8; 4] = *b"DVGR";
 const PUBLIC_MAGIC: [u8; 4] = *b"DVPK";
 /// X-Wing (X25519 + ML-KEM-768), HKDF-SHA256, ChaCha20-Poly1305, ký Ed25519.
 const SUITE: u16 = 1;
-const KEM_PUBLIC_LEN: usize = 1216;
-const ENCAPSULATED_LEN: usize = 1120;
+pub(crate) const KEM_PUBLIC_LEN: usize = 1216;
+pub(crate) const ENCAPSULATED_LEN: usize = 1120;
 const SEALED_KEY_LEN: usize = 32 + 16;
 pub(crate) const SIGNATURE_LEN: usize = 64;
 
@@ -40,6 +40,8 @@ pub struct DevicePublicKeys {
 }
 
 impl DevicePublicKeys {
+    pub(crate) const ENCODED_LEN: usize = 8 + 16 + 32 + KEM_PUBLIC_LEN;
+
     #[must_use]
     pub const fn device(&self) -> DeviceId {
         self.device
@@ -124,19 +126,13 @@ impl DeviceIdentity {
         signing_seed: &Secret,
         kem_seed: Secret,
     ) -> Result<Self, Error> {
-        let (kem, kem_public) = hpke()?
-            .derive_key_pair(kem_seed.expose())
-            .map_err(|_| Error::Malformed)?
-            .into_keys();
-        if kem_public.as_slice().len() != KEM_PUBLIC_LEN {
-            return Err(Error::Malformed);
-        }
+        let (kem, kem_public) = derive_kem(&kem_seed)?;
         let signing = SigningKey::from_bytes(signing_seed.expose());
         Ok(Self {
             public: DevicePublicKeys {
                 device,
                 signing: signing.verifying_key(),
-                kem: kem_public.as_slice().to_vec(),
+                kem: kem_public,
             },
             signing,
             kem_seed,
@@ -328,7 +324,19 @@ impl GrantHeader {
     }
 }
 
-fn hpke() -> Result<Hpke<HpkeLibcrux>, Error> {
+pub(crate) fn derive_kem(seed: &Secret) -> Result<(HpkePrivateKey, Vec<u8>), Error> {
+    let (private, public) = hpke()?
+        .derive_key_pair(seed.expose())
+        .map_err(|_| Error::Malformed)?
+        .into_keys();
+    let public = public.as_slice().to_vec();
+    if public.len() != KEM_PUBLIC_LEN {
+        return Err(Error::Malformed);
+    }
+    Ok((private, public))
+}
+
+pub(crate) fn hpke() -> Result<Hpke<HpkeLibcrux>, Error> {
     Hpke::try_new(
         Mode::Base,
         KemAlgorithm::XWingDraft06,

@@ -1,0 +1,706 @@
+//! Ghép cặp hai máy, chuyển két và sao lưu, gồm các kịch bản server độc hại và
+//! người chụp lén mã QR.
+#![allow(clippy::unwrap_used)]
+mod common;
+
+use common::{content, device, encrypt, file_in, scope, space, vault};
+use duovault_vault_crypto::backup::{self, Backup, BackupSlots};
+use duovault_vault_crypto::file::{ContentSuite, EncryptedFile};
+use duovault_vault_crypto::grant::DeviceIdentity;
+use duovault_vault_crypto::keys::ContainerKey;
+use duovault_vault_crypto::manifest::{Change, Entry, Manifest};
+use duovault_vault_crypto::pairing::{
+    DestinationPairing, PAIRING_SECONDS, PairingOffer, SourcePairing, UnconfirmedTransfer,
+    VerifiedDestination,
+};
+use duovault_vault_crypto::slots::{DeviceWrapKey, PasswordCost, RecoveryKey, seal_with_password};
+use duovault_vault_crypto::transfer::{IncomingTransfer, OutgoingTransfer, Terms};
+use duovault_vault_crypto::vault::VaultSource;
+use duovault_vault_crypto::{ContainerId, ContainerKind, Error, FileId, Scope, TransferId};
+
+const NOW: u64 = 1_800_000_000;
+
+struct Fixture {
+    owner: DeviceIdentity,
+    key: ContainerKey,
+    wrapped_metadata_key: Vec<u8>,
+    manifest: Vec<u8>,
+    files: Vec<(FileId, Vec<u8>)>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::in_scope(vault())
+    }
+
+    fn in_scope(scope: Scope) -> Self {
+        let owner = DeviceIdentity::generate(device(1)).unwrap();
+        let key = ContainerKey::generate(scope).unwrap();
+        let (metadata_key, wrapped_metadata_key) = key.create_metadata_key().unwrap();
+        let mut files = Vec::new();
+        let mut entries = Vec::new();
+        for (id, len) in [(1, 70_000), (2, 10), (3, 10)] {
+            let context = file_in(scope, id);
+            let (bytes, file_key, digest) =
+                encrypt(context, ContentSuite::Aes256Gcm, &content(len));
+            entries.push(Entry {
+                file: context,
+                digest,
+                wrapped_key: key.wrap_file_key(&file_key, &context).unwrap(),
+                sealed_metadata: metadata_key.seal(&context, b"fake.jpg").unwrap(),
+            });
+            files.push((context.file, bytes));
+        }
+        let change = Change {
+            scope,
+            policy_version: 1,
+            membership_version: 1,
+            created_at: NOW,
+        };
+        let manifest = Manifest::sign(&owner, None, change, entries).unwrap();
+        Self {
+            owner,
+            key,
+            wrapped_metadata_key,
+            manifest,
+            files,
+        }
+    }
+
+    fn source(&self) -> VaultSource<'_> {
+        VaultSource {
+            key: &self.key,
+            wrapped_metadata_key: &self.wrapped_metadata_key,
+            manifest: &self.manifest,
+            signer: self.owner.public(),
+        }
+    }
+}
+
+fn new_phone() -> DeviceIdentity {
+    DeviceIdentity::generate(device(2)).unwrap()
+}
+
+fn transfer_id(id: u8) -> TransferId {
+    TransferId::new([id; 16]).unwrap()
+}
+
+fn offer(phone: &DeviceIdentity) -> PairingOffer {
+    PairingOffer::create(phone, transfer_id(5), NOW).unwrap()
+}
+
+fn pair(phone: &DeviceIdentity) -> (VerifiedDestination, DestinationPairing) {
+    let offer = offer(phone);
+    let (source, first) = SourcePairing::scan(&offer.qr(), offer.offer(), NOW).unwrap();
+    let (destination, reply) = offer.respond(&first, NOW).unwrap();
+    (source.read_reply(&reply).unwrap(), destination)
+}
+
+fn send(fixture: &Fixture, phone: &DeviceIdentity) -> (OutgoingTransfer, UnconfirmedTransfer) {
+    let (source, destination) = pair(phone);
+    let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
+    let incoming = destination.receive(&outgoing.message, phone).unwrap();
+    (outgoing, incoming)
+}
+
+fn transferred(fixture: &Fixture, phone: &DeviceIdentity) -> (OutgoingTransfer, IncomingTransfer) {
+    let (outgoing, incoming) = send(fixture, phone);
+    (outgoing, incoming.confirm())
+}
+
+fn flipped(bytes: &[u8], at: usize) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    out[at] ^= 1;
+    out
+}
+
+#[test]
+fn a_vault_moves_to_the_new_phone() {
+    let (fixture, phone) = (Fixture::new(), new_phone());
+    let (source, destination) = pair(&phone);
+    assert_eq!(source.code(), destination.code());
+    let code = source.code().as_str().to_owned();
+    assert_eq!(code.len(), 9);
+    assert!(code.bytes().all(|c| c.is_ascii_digit() || c == b' '));
+    assert_eq!(source.destination(), phone.public());
+
+    let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
+    let unconfirmed = destination.receive(&outgoing.message, &phone).unwrap();
+    assert_eq!(unconfirmed.code().as_str(), code);
+    assert_eq!(unconfirmed.source(), fixture.owner.public());
+    let incoming = unconfirmed.confirm();
+    assert_eq!(incoming.terms(), &outgoing.terms);
+    assert_eq!(incoming.source(), fixture.owner.public());
+    assert_eq!(incoming.terms().transfer(), transfer_id(5));
+    assert_eq!(incoming.terms().objects(), 3);
+    let total: usize = fixture.files.iter().map(|(_, bytes)| bytes.len()).sum();
+    assert_eq!(incoming.terms().object_bytes(), total as u64);
+
+    let mut received = incoming.open_package(&outgoing.package).unwrap();
+    for (file, bytes) in &fixture.files {
+        received.verify_object(file, &bytes.as_slice()).unwrap();
+    }
+    let (vault, receipt) = received.finish(&phone).unwrap();
+    outgoing
+        .terms
+        .verify_receipt(&receipt, phone.public())
+        .unwrap();
+
+    let entry = vault.manifest.find(&fixture.files[0].0).unwrap();
+    let file_key = vault
+        .key
+        .unwrap_file_key(&entry.wrapped_key, &entry.file)
+        .unwrap();
+    let mut file =
+        EncryptedFile::open(fixture.files[0].1.as_slice(), &file_key, &entry.file).unwrap();
+    let mut out = vec![0; 70_000];
+    file.read_at(0, &mut out).unwrap();
+    assert_eq!(out, content(70_000));
+    assert_eq!(
+        vault
+            .metadata_key
+            .open(&entry.file, &entry.sealed_metadata)
+            .unwrap()
+            .as_slice(),
+        b"fake.jpg"
+    );
+}
+
+#[test]
+fn a_swapped_or_edited_offer_never_matches_the_qr() {
+    let phone = new_phone();
+    let honest = offer(&phone);
+    let qr = honest.qr();
+    // Server tráo lời mời của máy nó, cùng ID phiên.
+    let server = offer(&new_phone());
+    assert_eq!(
+        SourcePairing::scan(&qr, server.offer(), NOW).err(),
+        Some(Error::Authentication)
+    );
+    for at in 0..honest.offer().len() {
+        let edited = flipped(honest.offer(), at);
+        assert!(SourcePairing::scan(&qr, &edited, NOW).is_err(), "byte {at}");
+    }
+    // Phần đầu, ID phiên và mã băm sai bị chặn ngay lúc quét.
+    for at in 0..56 {
+        assert!(SourcePairing::scan(&flipped(&qr, at), honest.offer(), NOW).is_err());
+    }
+    assert!(SourcePairing::scan(&qr[..qr.len() - 1], honest.offer(), NOW).is_err());
+    assert!(SourcePairing::scan(&[qr.as_slice(), &[0]].concat(), honest.offer(), NOW).is_err());
+}
+
+#[test]
+fn a_server_without_the_qr_secret_cannot_pair() {
+    let phone = new_phone();
+    // Server biết trọn lời mời và mã băm, chỉ thiếu bí mật trong QR.
+    for at in 56..88 {
+        let offer = offer(&phone);
+        let guess = flipped(&offer.qr(), at);
+        let (_, first) = SourcePairing::scan(&guess, offer.offer(), NOW).unwrap();
+        assert_eq!(
+            offer.respond(&first, NOW).err(),
+            Some(Error::Authentication)
+        );
+    }
+}
+
+#[test]
+fn an_offer_expires_on_both_phones() {
+    let phone = new_phone();
+    let end = NOW + PAIRING_SECONDS;
+    let old = offer(&phone);
+    assert_eq!(
+        SourcePairing::scan(&old.qr(), old.offer(), end).err(),
+        Some(Error::Expired)
+    );
+    let (_, first) = SourcePairing::scan(&old.qr(), old.offer(), end - 1).unwrap();
+    assert_eq!(old.respond(&first, end).err(), Some(Error::Expired));
+    let fresh = offer(&phone);
+    let (_, first) = SourcePairing::scan(&fresh.qr(), fresh.offer(), end - 1).unwrap();
+    fresh.respond(&first, end - 1).unwrap();
+}
+
+#[test]
+fn edited_handshake_messages_are_rejected() {
+    let phone = new_phone();
+    let first_len = 8 + 1120 + 48;
+    let late = first_len - 60..first_len;
+    for at in (0..first_len).step_by(37).chain(late) {
+        let offer = offer(&phone);
+        let (_, first) = SourcePairing::scan(&offer.qr(), offer.offer(), NOW).unwrap();
+        assert_eq!(first.len(), first_len);
+        assert!(offer.respond(&flipped(&first, at), NOW).is_err(), "{at}");
+    }
+    for at in 0..56 {
+        let offer = offer(&phone);
+        let (source, first) = SourcePairing::scan(&offer.qr(), offer.offer(), NOW).unwrap();
+        let (_, reply) = offer.respond(&first, NOW).unwrap();
+        assert!(source.read_reply(&flipped(&reply, at)).is_err(), "{at}");
+    }
+    let fixture = Fixture::new();
+    for at in (0..1500).step_by(23) {
+        let (source, destination) = pair(&phone);
+        let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
+        assert!(
+            destination
+                .receive(&flipped(&outgoing.message, at), &phone)
+                .is_err()
+        );
+    }
+}
+
+/// Người chụp lén QR đóng vai máy cũ được, nhưng không cho ra được mã mà máy cũ
+/// thật đang hiện, và máy cũ thật không ghép được nữa.
+#[test]
+fn a_photographed_qr_shows_a_different_code() {
+    let phone = new_phone();
+    let offer = offer(&phone);
+    let qr = offer.qr();
+    let public = offer.offer().to_vec();
+    let (honest, _) = SourcePairing::scan(&qr, &public, NOW).unwrap();
+    let (thief, thief_first) = SourcePairing::scan(&qr, &public, NOW).unwrap();
+    let (destination, reply) = offer.respond(&thief_first, NOW).unwrap();
+    assert_eq!(honest.read_reply(&reply).err(), Some(Error::Authentication));
+    let thief = thief.read_reply(&reply).unwrap();
+    assert_eq!(thief.code(), destination.code());
+
+    // Kẻ gửi bị lộ danh tính: app so khóa này với danh sách thiết bị tài khoản.
+    let stranger = Fixture::new();
+    let outgoing = thief.send(&stranger.owner, &stranger.source()).unwrap();
+    let received = destination.receive(&outgoing.message, &phone).unwrap();
+    assert_eq!(received.source(), stranger.owner.public());
+}
+
+#[test]
+fn codes_differ_between_sessions() {
+    let phone = new_phone();
+    let codes: Vec<_> = (0..4).map(|_| pair(&phone).0.code().clone()).collect();
+    for (i, code) in codes.iter().enumerate() {
+        assert!(!codes[..i].contains(code));
+    }
+}
+
+#[test]
+fn a_final_message_belongs_to_one_session_and_one_phone() {
+    let (fixture, phone) = (Fixture::new(), new_phone());
+    let (source, _) = pair(&phone);
+    let (_, other_session) = pair(&phone);
+    let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
+    assert_eq!(
+        other_session.receive(&outgoing.message, &phone).err(),
+        Some(Error::Authentication)
+    );
+
+    let (source, destination) = pair(&phone);
+    let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
+    assert_eq!(
+        destination.receive(&outgoing.message, &new_phone()).err(),
+        Some(Error::ContextMismatch)
+    );
+
+    // Không tự chuyển cho chính mình.
+    let same = DeviceIdentity::generate(device(1)).unwrap();
+    let (source, destination) = pair(&same);
+    let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
+    assert_eq!(
+        destination.receive(&outgoing.message, &same).err(),
+        Some(Error::ContextMismatch)
+    );
+}
+
+#[test]
+fn packages_reject_tampering_and_other_sessions() {
+    let (fixture, phone) = (Fixture::new(), new_phone());
+    let (outgoing, incoming) = transferred(&fixture, &phone);
+    let (other, _) = transferred(&fixture, &phone);
+    assert_eq!(
+        incoming.open_package(&other.package).err(),
+        Some(Error::Authentication)
+    );
+    for at in 0..outgoing.package.len() {
+        assert!(
+            incoming
+                .open_package(&flipped(&outgoing.package, at))
+                .is_err(),
+            "byte {at}"
+        );
+    }
+    assert!(incoming.open_package(&outgoing.package[1..]).is_err());
+    assert!(
+        incoming
+            .open_package(&outgoing.package[..outgoing.package.len() - 1])
+            .is_err()
+    );
+    incoming.open_package(&outgoing.package).unwrap();
+}
+
+#[test]
+fn a_transfer_finishes_only_with_every_object_intact() {
+    let (fixture, phone) = (Fixture::new(), new_phone());
+    let (outgoing, incoming) = transferred(&fixture, &phone);
+    let mut received = incoming.open_package(&outgoing.package).unwrap();
+    let [(first, big), (second, small), (third, other)] = &fixture.files[..] else {
+        unreachable!()
+    };
+    assert_eq!(small.len(), other.len());
+    for at in [0, 143, big.len() / 2, big.len() - 1] {
+        assert_eq!(
+            received.verify_object(first, &flipped(big, at).as_slice()),
+            Err(Error::Authentication)
+        );
+    }
+    // Relay tráo hai tệp cùng độ dài, hoặc cắt đuôi.
+    assert_eq!(
+        received.verify_object(second, &other.as_slice()),
+        Err(Error::Authentication)
+    );
+    assert_eq!(
+        received.verify_object(first, &&big[..big.len() - 1]),
+        Err(Error::LengthMismatch)
+    );
+    let stranger = FileId::new([0x77; 16]).unwrap();
+    assert_eq!(
+        received.verify_object(&stranger, &small.as_slice()),
+        Err(Error::ContextMismatch)
+    );
+    received.verify_object(first, &big.as_slice()).unwrap();
+    received.verify_object(second, &small.as_slice()).unwrap();
+    assert_eq!(
+        received.checklist().remaining().collect::<Vec<_>>(),
+        [third]
+    );
+    assert_eq!(received.finish(&phone).err(), Some(Error::Incomplete));
+}
+
+#[test]
+fn a_stored_session_resumes_only_on_the_same_phone() {
+    let (fixture, phone) = (Fixture::new(), new_phone());
+    let (outgoing, incoming) = transferred(&fixture, &phone);
+    let wrap = DeviceWrapKey::generate(device(2)).unwrap();
+    let stored = incoming.seal(&wrap).unwrap();
+    drop(incoming);
+
+    let resumed = IncomingTransfer::open(&stored, &wrap, transfer_id(5)).unwrap();
+    assert_eq!(resumed.terms(), &outgoing.terms);
+    assert_eq!(resumed.source(), fixture.owner.public());
+    let mut received = resumed.open_package(&outgoing.package).unwrap();
+    for (file, bytes) in &fixture.files {
+        received.verify_object(file, &bytes.as_slice()).unwrap();
+    }
+    received.finish(&phone).unwrap();
+
+    assert!(IncomingTransfer::open(&stored, &wrap, transfer_id(6)).is_err());
+    for other in [device(2), device(3)] {
+        let other = DeviceWrapKey::generate(other).unwrap();
+        assert!(IncomingTransfer::open(&stored, &other, transfer_id(5)).is_err());
+    }
+    for at in 0..stored.len() {
+        assert!(IncomingTransfer::open(&flipped(&stored, at), &wrap, transfer_id(5)).is_err());
+    }
+}
+
+#[test]
+fn receipts_prove_one_transfer_by_one_phone() {
+    let (fixture, phone) = (Fixture::new(), new_phone());
+    let finish = |incoming: &IncomingTransfer, package: &[u8], who: &DeviceIdentity| {
+        let mut received = incoming.open_package(package).unwrap();
+        for (file, bytes) in &fixture.files {
+            received.verify_object(file, &bytes.as_slice()).unwrap();
+        }
+        received.finish(who).map(|(_, receipt)| receipt)
+    };
+    let (outgoing, incoming) = transferred(&fixture, &phone);
+    let receipt = finish(&incoming, &outgoing.package, &phone).unwrap();
+    let terms = &outgoing.terms;
+    terms.verify_receipt(&receipt, phone.public()).unwrap();
+    for at in 0..receipt.len() {
+        assert!(
+            terms
+                .verify_receipt(&flipped(&receipt, at), phone.public())
+                .is_err()
+        );
+    }
+    assert!(terms.verify_receipt(&receipt[1..], phone.public()).is_err());
+
+    // Cùng ID thiết bị, khác khóa: máy bị cài lại hoặc server tráo khóa.
+    let impostor = new_phone();
+    assert_eq!(
+        terms.verify_receipt(&receipt, impostor.public()),
+        Err(Error::ContextMismatch)
+    );
+    assert_eq!(
+        finish(&incoming, &outgoing.package, &impostor).err(),
+        Some(Error::ContextMismatch)
+    );
+
+    // Biên nhận của két cũ không chứng minh cho danh mục mới hơn.
+    let later = Fixture::new();
+    let (newer, _) = transferred(&later, &phone);
+    assert_eq!(
+        newer.terms.verify_receipt(&receipt, phone.public()),
+        Err(Error::ContextMismatch)
+    );
+}
+
+#[test]
+fn terms_have_one_encoding_and_only_cover_vaults() {
+    let (outgoing, _) = send(&Fixture::new(), &new_phone());
+    let bytes = outgoing.terms.to_bytes();
+    assert_eq!(Terms::from_bytes(&bytes).unwrap(), outgoing.terms);
+    for at in 0..bytes.len() {
+        if let Ok(terms) = Terms::from_bytes(&flipped(&bytes, at)) {
+            assert_eq!(terms.to_bytes(), flipped(&bytes, at));
+        }
+    }
+    assert!(Terms::from_bytes(&[bytes.as_slice(), &[0]].concat()).is_err());
+    let kind = 8 + 16 + 32 + 8;
+    let mut space = bytes;
+    assert_eq!(space[kind], ContainerKind::Vault as u8);
+    space[kind] = ContainerKind::Space as u8;
+    assert_eq!(Terms::from_bytes(&space), Err(Error::Malformed));
+}
+
+/// Gói hỏng phải lộ ra ở máy còn giữ két.
+#[test]
+fn broken_vaults_are_refused_before_packing() {
+    let (fixture, phone) = (Fixture::new(), new_phone());
+    let refused = |source: &VaultSource<'_>| {
+        let (pairing, _) = pair(&phone);
+        let sent = pairing.send(&fixture.owner, source).err();
+        let password = seal_with_password(source.key, "fake", cost(), 1).unwrap();
+        let recovery = RecoveryKey::generate()
+            .unwrap()
+            .seal_vault_key(source.key, 1)
+            .unwrap();
+        let slots = slots(&password, &recovery);
+        assert_eq!(sent, backup::create(source, &slots, 1, NOW).err());
+        sent
+    };
+    let good = fixture.source();
+    let stranger = new_phone();
+    let other_key = ContainerKey::generate(vault()).unwrap();
+    let (_, other_metadata) = other_key.create_metadata_key().unwrap();
+    assert!(
+        refused(&VaultSource {
+            signer: stranger.public(),
+            ..good
+        })
+        .is_some()
+    );
+    assert!(
+        refused(&VaultSource {
+            key: &other_key,
+            ..good
+        })
+        .is_some()
+    );
+    assert!(
+        refused(&VaultSource {
+            wrapped_metadata_key: &other_metadata,
+            ..good
+        })
+        .is_some()
+    );
+    // Khóa siêu dữ liệu đúng nhưng khóa tệp thuộc két khác.
+    assert!(
+        refused(&VaultSource {
+            key: &other_key,
+            wrapped_metadata_key: &other_metadata,
+            ..good
+        })
+        .is_some()
+    );
+    // Danh mục rỗng của epoch khác: không có khóa tệp nào để lộ ra sai lệch.
+    let change = Change {
+        scope: scope(ContainerKind::Vault, 9, 2),
+        policy_version: 1,
+        membership_version: 1,
+        created_at: NOW,
+    };
+    let other_epoch = Manifest::sign(&fixture.owner, None, change, Vec::new()).unwrap();
+    assert!(
+        refused(&VaultSource {
+            manifest: &other_epoch,
+            ..good
+        })
+        .is_some()
+    );
+    // Đường này không bao giờ mang khóa space.
+    let space = Fixture::in_scope(space(1));
+    assert_eq!(
+        pair(&phone).0.send(&space.owner, &space.source()).err(),
+        Some(Error::ContextMismatch)
+    );
+}
+
+fn cost() -> PasswordCost {
+    PasswordCost::new(19_456, 2, 1).unwrap()
+}
+
+fn slots<'a>(password: &'a [u8], recovery: &'a [u8]) -> BackupSlots<'a> {
+    BackupSlots {
+        password,
+        password_version: 1,
+        recovery,
+        recovery_version: 1,
+    }
+}
+
+struct Stored {
+    fixture: Fixture,
+    recovery: RecoveryKey,
+    password_slot: Vec<u8>,
+    recovery_slot: Vec<u8>,
+}
+
+impl Stored {
+    fn new() -> Self {
+        let fixture = Fixture::new();
+        let recovery = RecoveryKey::generate().unwrap();
+        Self {
+            password_slot: seal_with_password(&fixture.key, "mật khẩu giả", cost(), 1).unwrap(),
+            recovery_slot: recovery.seal_vault_key(&fixture.key, 1).unwrap(),
+            fixture,
+            recovery,
+        }
+    }
+
+    fn slots(&self) -> BackupSlots<'_> {
+        slots(&self.password_slot, &self.recovery_slot)
+    }
+
+    fn backup(&self, version: u64) -> Vec<u8> {
+        backup::create(&self.fixture.source(), &self.slots(), version, NOW).unwrap()
+    }
+}
+
+#[test]
+fn a_backup_opens_with_the_password_or_the_recovery_key() {
+    let stored = Stored::new();
+    let bytes = stored.backup(3);
+    let backup = Backup::read(&bytes, vault().id()).unwrap();
+    assert_eq!((backup.version(), backup.created_at()), (3, NOW));
+    for opened in [
+        backup.open_with_password("mật khẩu giả", 0).unwrap(),
+        backup.open_with_recovery_key(&stored.recovery, 3).unwrap(),
+    ] {
+        assert_eq!(opened.manifest.entries().len(), 3);
+        let mut checklist = opened.checklist();
+        assert_eq!(checklist.finish(), Err(Error::Incomplete));
+        for (file, bytes) in &stored.fixture.files {
+            checklist.verify(file, &bytes.as_slice()).unwrap();
+            // Kiểm hai lần một tệp không bù cho tệp khác.
+            assert!(checklist.verify(file, &bytes.as_slice()).is_err());
+        }
+        checklist.finish().unwrap();
+    }
+}
+
+#[test]
+fn backups_reject_wrong_secrets_vaults_and_rollback() {
+    let stored = Stored::new();
+    let bytes = stored.backup(3);
+    let backup = Backup::read(&bytes, vault().id()).unwrap();
+    assert_eq!(
+        backup.open_with_password("sai", 0).err(),
+        Some(Error::Authentication)
+    );
+    let stranger = RecoveryKey::generate().unwrap();
+    assert_eq!(
+        backup.open_with_recovery_key(&stranger, 0).err(),
+        Some(Error::Authentication)
+    );
+    assert_eq!(
+        backup.open_with_recovery_key(&stored.recovery, 4).err(),
+        Some(Error::RolledBack)
+    );
+    let other = ContainerId::new([0x55; 16]).unwrap();
+    assert_eq!(
+        Backup::read(&bytes, other).err(),
+        Some(Error::ContextMismatch)
+    );
+    assert!(backup::create(&stored.fixture.source(), &stored.slots(), 0, NOW).is_err());
+    let mut unnumbered = bytes.clone();
+    unnumbered[33..41].fill(0);
+    assert_eq!(
+        Backup::read(&unnumbered, vault().id()).err(),
+        Some(Error::Malformed)
+    );
+}
+
+#[test]
+fn every_byte_of_a_backup_is_authenticated() {
+    let stored = Stored::new();
+    let bytes = stored.backup(3);
+    let open = |bytes: &[u8]| {
+        Backup::read(bytes, vault().id())
+            .and_then(|b| b.open_with_recovery_key(&stored.recovery, 0))
+            .map(drop)
+    };
+    open(&bytes).unwrap();
+    for at in 0..bytes.len() {
+        assert!(open(&flipped(&bytes, at)).is_err(), "byte {at}");
+    }
+    for len in (0..bytes.len()).step_by(41) {
+        assert!(open(&bytes[..len]).is_err());
+    }
+    assert!(open(&[bytes.as_slice(), &[0]].concat()).is_err());
+}
+
+/// Kho lưu trữ ghép khe mật khẩu cũ vào bản mới để mật khẩu cũ mở được dữ liệu mới.
+#[test]
+fn an_old_password_slot_cannot_be_moved_into_a_new_backup() {
+    let mut stored = Stored::new();
+    let old = stored.backup(1);
+    stored.password_slot = seal_with_password(&stored.fixture.key, "mới", cost(), 1).unwrap();
+    let new = stored.backup(2);
+    let slot = 8 + 25 + 32;
+    let end = slot + stored.password_slot.len();
+    assert_eq!(new[slot..end], stored.password_slot);
+    let mut spliced = new.clone();
+    spliced[slot..end].copy_from_slice(&old[slot..end]);
+    let open = |bytes: &[u8], password: &str| {
+        Backup::read(bytes, vault().id())
+            .unwrap()
+            .open_with_password(password, 0)
+            .map(drop)
+    };
+    assert_eq!(open(&spliced, "mật khẩu giả"), Err(Error::Authentication));
+    assert_eq!(open(&new, "mật khẩu giả"), Err(Error::Authentication));
+    open(&new, "mới").unwrap();
+}
+
+#[test]
+fn a_backup_refuses_slots_of_the_wrong_shape() {
+    let stored = Stored::new();
+    let (password, recovery) = (&stored.password_slot, &stored.recovery_slot);
+    for slots in [
+        slots(&password[1..], recovery),
+        slots(password, &recovery[1..]),
+        slots(recovery, password),
+    ] {
+        assert_eq!(
+            backup::create(&stored.fixture.source(), &slots, 1, NOW).err(),
+            Some(Error::Malformed)
+        );
+    }
+}
+
+#[test]
+fn a_backup_of_a_space_is_refused_on_read() {
+    let stored = Stored::new();
+    let mut bytes = stored.backup(1);
+    assert_eq!(bytes[8], ContainerKind::Vault as u8);
+    bytes[8] = ContainerKind::Space as u8;
+    let id = scope(ContainerKind::Space, 9, 1).id();
+    assert_eq!(Backup::read(&bytes, id).err(), Some(Error::ContextMismatch));
+}
+
+/// FR-02a: gói không quá dung lượng két + 5% + 16 MiB.
+#[test]
+fn packaging_stays_within_the_transfer_allowance() {
+    let (outgoing, _) = send(&Fixture::new(), &new_phone());
+    let extra = outgoing.package.len() + outgoing.message.len();
+    // Khoảng 1 KiB cho mỗi tệp và 3 KiB cố định.
+    assert!(extra < 3 * 1024 + 3 * 1024, "{extra}");
+}

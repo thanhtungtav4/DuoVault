@@ -36,6 +36,9 @@ pub(crate) enum Purpose {
     VaultKeyByRecovery = 5,
     VaultKeyByDevice = 6,
     DeviceIdentity = 7,
+    TransferPackage = 8,
+    IncomingTransfer = 9,
+    Backup = 10,
 }
 
 /// Hộp này chứa gì, của ai. Người mở phải tự biết trước và đưa vào.
