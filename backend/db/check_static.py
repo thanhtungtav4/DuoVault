@@ -35954,10 +35954,10 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 63
-_RECFIELD_TRIGGERS = 120
-_RECFIELD_FUNCTIONS = 87
-_RECFIELD_MULTI_TABLE = 20
+_RECFIELD_TABLES = 64
+_RECFIELD_TRIGGERS = 123
+_RECFIELD_FUNCTIONS = 89
+_RECFIELD_MULTI_TABLE = 21
 
 
 def _recfield_chain_text() -> str:
@@ -36420,6 +36420,54 @@ def mutation_fixtures_0037(sql):
     ]
 
 
+# 0038: exact source projection, column ACL, guard and trigger shape.
+MIGRATION_0038 = MIGRATIONS_DIR / "0038_notification_eligibility_projection.sql"
+_EXPECTED_0038_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "76b855c03640a35bb9178859c6fbc464b821ce8670ef0f9a467ef4b4764162fd",
+    "1e17302566e77b890c28c3b39fa0104e4386d46f2c8ceb3778f24288ee8f8882",
+    "69f180328dbc244df4ccf421a17f70bfa78672d7d6cba8b74b700ff768fc67e3",
+    "70cbb22e399489b6894f603e785eb051934b244662f383ac367d3295ddeab95b",
+    "4f51ed4b6715e518b083b01a19d10e379e3fb76725cb7c656e057f32997dd68f",
+    "b240a2a17f01187fe3869ba887181a60df4140de82a093400107c98eead40350",
+    "523d7caebe3afd2f9dc4ce83cc64a2033390eae04c8d8056f0240da95c30264f",
+    "fc24d2006533463a599d39b726b0d7df8e7aa166f7d2e1f2a99ad7b5777ca7be",
+    "5aa380377b38b7a088137a6c35b11f65babc717a01a4d1c83966a781e8d22067",
+    "cd1d2588b64e34de434fbca006cddc94b46f39346370740c7f00d961ab6c4bd3",
+    "3a45cd420048c84362b83c4cf65d8ce1ee1ad88d1cda96d2adf5e3606a496e24",
+    "35aecdc213af96c6b8f987808701feca206d6515ce7941d34c541cef389a2a4b",
+    "ba62226debef96dbd7d1a1430b5539a861a97be6df1ef0f2ffc64bb327c0091d",
+    "412c46e34fbd9f93e8982db0f547642e64f60866e24e0b78112c039f9ca71570",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+
+def validate_0038(sql: str):
+    checker = _Checker()
+    statements = _grant_statements(sql)
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in statements)
+    checker.check(actual == _EXPECTED_0038_STATEMENTS,
+                  "0038 exact preflight, projection, source guards, triggers and ACL")
+    checker.check("docs/design-notes/postgres-schema-notification-eligibility.md" in sql,
+                  "0038 names design note")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0038(sql):
+    return [
+        ("0038 old catalog pin changed", sql.replace("cb6c4fc9ff074c5559c1b287c4edd749d5d99f75348c9ffd569d2a2dbc8ab0ba", "0" * 64), True),
+        ("0038 worker UPDATE", sql.replace("GRANT SELECT ON app.notification_eligibility TO duetvault_worker", "GRANT SELECT, UPDATE ON app.notification_eligibility TO duetvault_worker"), True),
+        ("0038 broaden app UPDATE", sql.replace("UPDATE (eligible, version)", "UPDATE"), True),
+        ("0038 source lock removed", sql.replace("FOR SHARE;", ";", 1), True),
+        ("0038 same transaction disabled", sql.replace("parent_row.row_xmin IS DISTINCT FROM current_xid", "false"), True),
+        ("0038 stale event authority", sql.replace("a.xmin = current_xid", "true"), True),
+        ("0038 advisory fence removed", sql.replace("pg_catalog.pg_advisory_xact_lock", "pg_catalog.pg_try_advisory_xact_lock"), True),
+        ("0038 isolation changed", sql.replace("'read committed'", "'serializable'"), True),
+        ("0038 source trigger omitted", sql.replace("AFTER UPDATE OF current_identity_id", "AFTER INSERT"), True),
+        ("0038 comment only", sql + "\n-- reviewed\n", False),
+    ]
+
+
 # Cross-file role/trigger/lock check. Derive effective top-level grants and
 # latest function/trigger definitions. This is a deliberately conservative
 # check for the project's SQL grammar, not a PostgreSQL parser. Existing
@@ -36642,6 +36690,7 @@ def main() -> int:
          mutation_fixtures_0035),
         ("0036_session_rate_limits", MIGRATION_0036, validate_0036, mutation_fixtures_0036),
         ("0037_notification_claim_expiry", MIGRATION_0037, validate_0037, mutation_fixtures_0037),
+        ("0038_notification_eligibility_projection", MIGRATION_0038, validate_0038, mutation_fixtures_0038),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "

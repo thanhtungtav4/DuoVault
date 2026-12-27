@@ -42,6 +42,7 @@ async fn worker_role_cannot_read_app_or_migration_tables_or_create_rows() {
         "SELECT count(*) FROM app.notification_deliveries",
         "SELECT count(*) FROM app.outbox_events",
         "SELECT count(*) FROM app.notification_delivery_undeleted_refs",
+        "SELECT count(*) FROM app.notification_eligibility",
     ] {
         let _: i64 = sqlx::query_scalar(query)
             .fetch_one(&mut conn)
@@ -59,6 +60,15 @@ async fn worker_role_cannot_read_app_or_migration_tables_or_create_rows() {
     );
     for query in [
         "SELECT count(*) FROM app.accounts",
+        "SELECT count(*) FROM app.account_email_changes",
+        "SELECT count(*) FROM app.account_closures",
+        "SELECT count(*) FROM app.account_otp_defences",
+        "SELECT count(*) FROM app.account_otp_defence_refs",
+        "SELECT count(*) FROM app.account_audit_log_entries",
+        "SELECT delivery_id FROM app.notification_eligibility FOR SHARE",
+        "UPDATE app.notification_eligibility SET eligible=false WHERE false",
+        "INSERT INTO app.notification_eligibility DEFAULT VALUES",
+        "DELETE FROM app.notification_eligibility WHERE false",
         "SELECT count(*) FROM migration.applied_migrations",
         "INSERT INTO app.notification_deliveries DEFAULT VALUES",
         "DELETE FROM app.notification_deliveries WHERE false",
@@ -94,6 +104,23 @@ async fn worker_startup_and_existing_pool_fail_closed_on_role_or_acl_drift() {
         .unwrap();
     assert_eq!(readiness, Err(NotReady::SchemaMismatch));
     assert_eq!(startup, WorkerConnectError::Role(RoleRefusal::BypassRls));
+    assert_eq!(worker.check_ready().await, Ok(()));
+
+    sqlx::query("GRANT UPDATE(eligible) ON app.notification_eligibility TO duetvault_worker")
+        .execute(&mut root)
+        .await
+        .unwrap();
+    let projection_drift = worker.check_ready().await;
+    let projection_startup = WorkerPgStore::connect(&config).await;
+    sqlx::query("REVOKE UPDATE(eligible) ON app.notification_eligibility FROM duetvault_worker")
+        .execute(&mut root)
+        .await
+        .unwrap();
+    assert_eq!(projection_drift, Err(NotReady::SchemaMismatch));
+    assert_eq!(
+        projection_startup.unwrap_err(),
+        WorkerConnectError::Schema(NotReady::SchemaMismatch)
+    );
     assert_eq!(worker.check_ready().await, Ok(()));
 
     sqlx::query("GRANT SELECT ON app.accounts TO duetvault_worker")
