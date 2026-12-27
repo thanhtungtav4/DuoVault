@@ -5270,15 +5270,25 @@ def relay_capacity_tests():
             a.send(f"UPDATE app.relay_storage_reservations SET state='released',generation=2 WHERE account_id='{first[0]}' AND transfer_id='{first[1]}';")
             require(any("55000" in err for err in a.errors),"release before cleanup accepted")
             lock_privilege_checks.checked(a,"ROLLBACK;")
-            a.send(f"UPDATE app.account_relay_admission_meters SET used_bytes=61,generation=2 WHERE account_id='{first[0]}' AND transfer_id='{first[1]}';")
-            require(any("55000" in err for err in a.errors),"meter exceeded physical allocation")
-            lock_privilege_checks.checked(a,f"UPDATE app.account_relay_admission_meters SET used_bytes=60,generation=2 WHERE account_id='{first[0]}' AND transfer_id='{first[1]}';")
+            # Ingress counts attempted wire bytes, not physical allocation.
+            lock_privilege_checks.checked(a,f"UPDATE app.account_relay_admission_meters SET used_bytes=61,generation=2 WHERE account_id='{first[0]}' AND transfer_id='{first[1]}';")
+            require(a.send(f"SELECT used_bytes,generation FROM app.account_relay_admission_meters WHERE account_id='{first[0]}' AND transfer_id='{first[1]}';")==["61|2"],"retry wire bytes incorrectly bounded by disk allocation")
+            a.send("UPDATE app.relay_storage_budget SET limit_bytes=200,generation=generation+1 WHERE singleton;")
+            require(any("42501" in err for err in a.errors),"app changed storage limit")
+            with contextlib.closing(Session(cid,user="postgres",on_error_stop=False)) as owner:
+                lock_privilege_checks.checked(owner,"SET ROLE duetvault_owner;")
+                lock_privilege_checks.checked(owner,"\\set VERBOSITY verbose")
+                owner.send("UPDATE app.relay_storage_budget SET limit_bytes=99,generation=generation+1 WHERE singleton;")
+                require(any("55000" in err for err in owner.errors),"owner underfunded storage")
+                lock_privilege_checks.checked(owner,"UPDATE app.relay_storage_budget SET limit_bytes=120,pg_margin_bytes=11,generation=generation+1 WHERE singleton;")
+                require(owner.send("SELECT limit_bytes,pg_margin_bytes,reserved_bytes,generation FROM app.relay_storage_budget;")==["120|11|100|4"],"owner resize changed reservations")
+                lock_privilege_checks.checked(owner,"UPDATE app.relay_storage_budget SET limit_bytes=100,generation=generation+1 WHERE singleton;")
             # Standalone counter decrease cannot commit without reservation release.
             begin(a)
             increment(a,-1)
             a.send("COMMIT;")
             require(any("55000" in err for err in a.errors),"unbundled counter drift committed")
-            require(a.send("SELECT reserved_bytes,generation FROM app.relay_storage_budget;")==["100|3"],"rejected update changed global counter")
+            require(a.send("SELECT reserved_bytes,generation FROM app.relay_storage_budget;")==["100|5"],"rejected update changed global counter")
             # A terminal cancellation of a paired transfer with zero durable
             # payload (not_required) still needs the app's separate absence
             # proof; in this SQL fixture no file was ever created. Commit the
@@ -5296,7 +5306,7 @@ def relay_capacity_tests():
             lock_privilege_checks.checked(b,"COMMIT;")
         with contextlib.closing(Session(cid,user="duetvault_app",on_error_stop=False)) as reopened:
             lock_privilege_checks.checked(reopened,"\\set VERBOSITY verbose")
-            require(reopened.send("SELECT reserved_bytes,generation FROM app.relay_storage_budget;")==["60|4"],"terminal capacity release lost after reconnect")
+            require(reopened.send("SELECT reserved_bytes,generation FROM app.relay_storage_budget;")==["60|6"],"terminal capacity release lost after reconnect")
             require(reopened.send(f"SELECT state,generation FROM app.relay_storage_reservations WHERE account_id='{account}' AND transfer_id='{transfer}';")==["released|2"],"released reservation lost")
             reopened.send(f"UPDATE app.account_relay_admission_meters SET used_bytes=1,generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}';")
             require(any("55000" in err for err in reopened.errors),"released meter allowed another spend")
@@ -5304,8 +5314,8 @@ def relay_capacity_tests():
             require(any("55000" in err for err in reopened.errors),"released capacity reactivated")
             reopened.send(f"UPDATE app.relay_storage_reservations SET state='released',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}';")
             require(any("55000" in err for err in reopened.errors),"released capacity released twice")
-            require(reopened.send("SELECT reserved_bytes,generation FROM app.relay_storage_budget;")==["60|4"],"denied writes changed capacity")
-        print("0040 real capacity checks: role ACL/empty config, cap+1, observed two-account lock, exact cap, cleanup precondition, physical meter cap, atomic sum, terminal release/reconnect, no reactivation/double release",flush=True)
+            require(reopened.send("SELECT reserved_bytes,generation FROM app.relay_storage_budget;")==["60|6"],"denied writes changed capacity")
+        print("0040 real capacity checks: role ACL/empty config, cap+1, observed two-account lock, exact cap, cleanup precondition, separate wire meter, owner resize, atomic sum, terminal release/reconnect, no reactivation/double release",flush=True)
 
 
 if __name__ == "__main__":
