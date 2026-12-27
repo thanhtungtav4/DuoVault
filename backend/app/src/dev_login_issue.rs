@@ -70,10 +70,10 @@ pub struct DevLoginIssue<'a> {
 impl<'a> DevLoginIssue<'a> {
     #[must_use]
     pub fn from_config(config: &'a AppConfig) -> Option<Self> {
-        if config.env != AppEnv::Dev {
+        if config.env() != AppEnv::Dev {
             return None;
         }
-        config.login.as_ref().map(|keys| Self { keys })
+        config.login_keys().map(|keys| Self { keys })
     }
 
     /// IP must be supplied by a trusted transport adapter, never a request

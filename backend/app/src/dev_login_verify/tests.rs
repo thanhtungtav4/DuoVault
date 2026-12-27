@@ -27,22 +27,15 @@ fn wrong(code: &[u8]) -> Zeroizing<[u8; 6]> {
 }
 
 fn config() -> AppConfig {
-    AppConfig {
-        env: AppEnv::Dev,
-        login: Some(keys()),
-    }
+    AppConfig::for_test(AppEnv::Dev, Some(keys()))
 }
 
 #[test]
 fn verification_refuses_nondev_and_disabled() {
     for env in [AppEnv::Dev, AppEnv::Staging, AppEnv::Production] {
-        assert!(DevLoginVerify::from_config(&AppConfig { env, login: None }).is_none());
+        assert!(DevLoginVerify::from_config(&AppConfig::for_test(env, None)).is_none());
         assert_eq!(
-            DevLoginVerify::from_config(&AppConfig {
-                env,
-                login: Some(keys())
-            })
-            .is_some(),
+            DevLoginVerify::from_config(&AppConfig::for_test(env, Some(keys()))).is_some(),
             env == AppEnv::Dev
         );
     }
@@ -73,7 +66,7 @@ async fn counts(account: AccountId) -> (i64, i64) {
 async fn real_pg17_verify_wrong_correct_restart_replay_logout() {
     let store1 = store().await;
     let cfg = config();
-    let keys = cfg.login.as_ref().unwrap();
+    let keys = cfg.login_keys().unwrap();
     let svc = DevLoginVerify::from_config(&cfg).unwrap();
     let email = format!("verify-{}@example.test", Uuid::new_v4());
     let account = seed(&store1, keys, &email).await;
@@ -150,7 +143,7 @@ async fn real_pg17_verify_wrong_correct_restart_replay_logout() {
 async fn real_pg17_decoy_match_and_audit_full_never_admit_or_create_session() {
     let store = store().await;
     let cfg = config();
-    let keys = cfg.login.as_ref().unwrap();
+    let keys = cfg.login_keys().unwrap();
     let svc = DevLoginVerify::from_config(&cfg).unwrap();
     let ip = Ipv4Addr::new(192, 0, 2, 82);
     let decoy = LoginRequestRef::from_random(random_256().unwrap());
@@ -205,7 +198,7 @@ async fn real_pg17_decoy_match_and_audit_full_never_admit_or_create_session() {
 async fn real_pg17_measure_failure_branches_and_apply_floor() {
     let store = store().await;
     let cfg = config();
-    let keys = cfg.login.as_ref().unwrap();
+    let keys = cfg.login_keys().unwrap();
     let svc = DevLoginVerify::from_config(&cfg).unwrap();
     let ip = Ipv4Addr::new(192, 0, 2, 83);
     let audit_email = format!("timing-audit-{}@example.test", Uuid::new_v4());
@@ -318,7 +311,7 @@ async fn real_pg17_measure_failure_branches_and_apply_floor() {
 async fn real_pg17_fifth_wrong_burns_and_correct_only_evicts_oldest() {
     let store = store().await;
     let cfg = config();
-    let keys = cfg.login.as_ref().unwrap();
+    let keys = cfg.login_keys().unwrap();
     let svc = DevLoginVerify::from_config(&cfg).unwrap();
     let ip = Ipv4Addr::new(192, 0, 2, 85);
     let email = format!("burn-fixture-{}@example.test", Uuid::new_v4());

@@ -10,18 +10,18 @@ fn sender_requires_dev_and_enabled_login() {
     let key =
         |purpose, byte| DigestKey::new(purpose, KeyVersion::new(1).unwrap(), &[byte; 32]).unwrap();
     for env in [AppEnv::Dev, AppEnv::Staging, AppEnv::Production] {
-        let config = AppConfig { env, login: None };
+        let config = AppConfig::for_test(env, None);
         assert!(MailpitSender::from_config(&config).is_none());
-        let config = AppConfig {
+        let config = AppConfig::for_test(
             env,
-            login: Some(LoginKeys {
+            Some(LoginKeys {
                 email_lookup: key(DigestPurpose::EmailLookup, 1),
                 otp_code: key(DigestPurpose::OtpCode, 2),
                 session_token: key(DigestPurpose::SessionToken, 3),
                 login_request: key(DigestPurpose::LoginRequest, 4),
                 rate_limit: key(DigestPurpose::RateLimitKey, 5),
             }),
-        };
+        );
         assert_eq!(
             MailpitSender::from_config(&config).is_some(),
             env == AppEnv::Dev
