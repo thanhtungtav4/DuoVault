@@ -92,7 +92,7 @@ fn moves() -> &'static Moves {
         let incoming = destination
             .receive(&sent.message, &phone, 0)
             .unwrap()
-            .confirm(&account)
+            .confirm(&account, 0)
             .unwrap();
         let (_, receipt) = incoming
             .open_package(&sent.package)

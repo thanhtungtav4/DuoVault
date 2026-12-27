@@ -296,7 +296,7 @@ fn pairing_and_transfer_match() {
     let incoming = pairing
         .receive(&hex(&case["final"]), &phone, expires_at - 1)
         .unwrap()
-        .confirm(&[owner])
+        .confirm(&[owner], expires_at - 1)
         .unwrap();
     assert_eq!(incoming.terms().to_bytes(), hex(&case["terms"]));
     let mut received = incoming.open_package(&hex(&case["package"])).unwrap();

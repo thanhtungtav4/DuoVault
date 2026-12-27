@@ -130,7 +130,9 @@ fn send(fixture: &Fixture, phone: &DeviceIdentity) -> (OutgoingTransfer, Unconfi
 
 fn transferred(fixture: &Fixture, phone: &DeviceIdentity) -> (OutgoingTransfer, IncomingTransfer) {
     let (outgoing, incoming) = send(fixture, phone);
-    let incoming = incoming.confirm(&account(&fixture.owner, phone)).unwrap();
+    let incoming = incoming
+        .confirm(&account(&fixture.owner, phone), NOW)
+        .unwrap();
     (outgoing, incoming)
 }
 
@@ -162,7 +164,7 @@ fn a_vault_moves_to_the_new_phone() {
     assert_eq!(unconfirmed.code().as_str(), code);
     assert_eq!(unconfirmed.source(), fixture.owner.public());
     let incoming = unconfirmed
-        .confirm(&account(&fixture.owner, &phone))
+        .confirm(&account(&fixture.owner, &phone), NOW)
         .unwrap();
     assert_eq!(incoming.terms(), &outgoing.terms);
     assert_eq!(incoming.source(), fixture.owner.public());
@@ -272,6 +274,24 @@ fn an_offer_expires_on_both_phones() {
         destination.receive(&sent.message, &phone, end).err(),
         Some(Error::Expired)
     );
+    let (sent, received) = send(&fixture, &phone);
+    assert_eq!(received.confirm(&account, end).err(), Some(Error::Expired));
+    drop(sent);
+}
+
+/// Máy mới tự ghi hạn; máy cũ không được tin một hạn xa tùy ý.
+#[test]
+fn an_offer_cannot_grant_itself_a_long_life() {
+    let phone = new_phone();
+    let limit = NOW + PAIRING_SECONDS;
+    let scan = |made_at| {
+        let offer = PairingOffer::create(&phone, transfer_id(5), made_at).unwrap();
+        SourcePairing::scan(&offer.qr(), offer.offer(), NOW).err()
+    };
+    // Đồng hồ máy mới chạy nhanh tới 15 phút thì vẫn ghép được.
+    assert_eq!(scan(limit), None);
+    assert_eq!(scan(limit + 1), Some(Error::Expired));
+    assert_eq!(scan(u64::MAX), Some(Error::Expired));
 }
 
 #[test]
@@ -345,7 +365,7 @@ fn a_photographed_qr_shows_a_different_code() {
     assert_eq!(received.source(), stranger.owner.public());
     let account = account(&Fixture::new().owner, &phone);
     assert_eq!(
-        received.confirm(&account).err(),
+        received.confirm(&account, NOW).err(),
         Some(Error::ContextMismatch)
     );
 }
