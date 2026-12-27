@@ -28,6 +28,10 @@ class ReleaseArtifactTest(unittest.TestCase):
             path = Path(directory) / "fake.apk"
             for name, marker in (("classes.dex", "DevOtpEmulatorTransport"),
                                  ("classes.dex", "http://10.0.2.2:18080"),
+                                 ("classes.dex", "DevOtpViewModel"),
+                                 ("classes.dex", "DevOtpScreen"),
+                                 ("resources.arsc", "dev_otp_open"),
+                                 ("resources.arsc", "dev_otp_title"),
                                  ("resources.arsc", "dev_otp_network_security_config"),
                                  ("AndroidManifest.xml", "dev_otp_network_security_config"),
                                  ("res/xml/dev_otp_network_security_config.xml", "fake")):

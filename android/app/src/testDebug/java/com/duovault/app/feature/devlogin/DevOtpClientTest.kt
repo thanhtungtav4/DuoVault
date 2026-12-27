@@ -73,6 +73,10 @@ class DevOtpClientTest {
         denied(DevOtpError.INVALID_RESPONSE) { client.verify(DevOtpReference(reference), "123456", installation) }
         f.level = "otp_only"; f.expiry = 1234567880; f.reply(200)
         denied(DevOtpError.INVALID_RESPONSE) { client.status(DevOtpToken(token)) }
+        f.expiry = Long.MAX_VALUE; f.reply(200)
+        denied(DevOtpError.INVALID_RESPONSE) { client.status(DevOtpToken(token)) }
+        f.reply(200)
+        denied(DevOtpError.INVALID_RESPONSE) { client.verify(DevOtpReference(reference), "123456", installation) }
     }
     @Test fun malformedLogoutAndGenericDenial() = runBlocking {
         val f = Fixture()
