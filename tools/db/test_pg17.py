@@ -5038,7 +5038,7 @@ def db_roles_only():
         db_roles_checks.check_migrated(cid, DATABASE, psql)
 
 
-def ready_drift_only(all_tests=False):
+def ready_drift_only(all_tests=False, login_issue_only=False):
     # Fake per-run credentials are never echoed. Native integration test
     # uses the exact same PgStore + HTTP router as the normal test harness.
     admin_password = secrets.token_hex(16)
@@ -5070,7 +5070,14 @@ def ready_drift_only(all_tests=False):
                 "--test", "pg17", "--locked", "--offline"]
         if not all_tests:
             args.append("readiness_detects_every_kind_of_schema_drift")
-        return subprocess.run(args, cwd=DB.parents[1], env=env).returncode
+        if not login_issue_only:
+            result = subprocess.run(args, cwd=DB.parents[1], env=env).returncode
+            if result or not all_tests:
+                return result
+        # Explicit ignored test, run only in this disposable PG17 fixture.
+        login_args = ["cargo", "test", "-p", "duovault-app", "--lib", "--locked",
+                      "--offline", "dev_login_issue::tests::real_pg17_", "--", "--ignored"]
+        return subprocess.run(login_args, cwd=DB.parents[1], env=env).returncode
 
 
 if __name__ == "__main__":
@@ -5079,6 +5086,8 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:] == ["--ready-drift-only"]:
         sys.exit(ready_drift_only())
+    if sys.argv[1:] == ["--login-issue-tests"]:
+        sys.exit(ready_drift_only(login_issue_only=True))
     if sys.argv[1:] == ["--postgres-tests"]:
         sys.exit(ready_drift_only(all_tests=True))
     main()

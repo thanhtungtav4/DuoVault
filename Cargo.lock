@@ -385,6 +385,7 @@ dependencies = [
  "duovault-server-digest",
  "http-body-util",
  "serde_json",
+ "sqlx",
  "thiserror",
  "tokio",
  "tower",
