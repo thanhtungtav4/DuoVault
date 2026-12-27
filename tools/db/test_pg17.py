@@ -239,7 +239,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 42
+LAST_MIGRATION = 43
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -438,9 +438,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["72|72|70"], "table inventory or app grants mismatch")
+        require(stats == ["75|75|72"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["104"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["110"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -450,10 +450,10 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["191|142"], "index or user-trigger inventory mismatch")
+            == ["196|148"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
-        projection_checks.check_catalog(DB, s, version=42)
-        print("catalog: 72 app tables; 104 functions; 191 indexes; 142 user triggers; exact ACL/catalog; state schema private",
+        projection_checks.check_catalog(DB, s, version=43)
+        print("catalog: 75 app tables; 110 functions; 196 indexes; 148 user triggers; exact ACL/catalog; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -4760,7 +4760,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 42,
+    require(files[-1].version == LAST_MIGRATION == 43,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5053,6 +5053,11 @@ def main():
             ("0042 old layout guard drift", "ALTER TABLE app.relay_upload_packages DISABLE TRIGGER trg_relay_upload_packages_guard;"),
             ("0042 old meter guard drift", "ALTER TABLE app.account_relay_admission_meters DISABLE TRIGGER trg_relay_storage_meter_guard;"),
         ])
+        run(cid, [42], final=False)
+        check_preflight_plants(cid, 43, [
+            ("0043 old attempt guard drift", "ALTER TABLE app.relay_upload_attempts DISABLE TRIGGER trg_relay_upload_attempts_guard;"),
+            ("0043 old layout ACL drift", "GRANT UPDATE ON app.relay_upload_objects TO duetvault_app;"),
+        ])
         run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
@@ -5099,6 +5104,7 @@ def check_historical_claims():
     relay_capacity_tests()
     relay_layout_tests()
     relay_attempt_tests()
+    relay_egress_tests()
 
 
 def db_roles_only():
@@ -5413,7 +5419,7 @@ def relay_attempt_tests():
         version=subprocess.check_output([*cmd,"-c","SHOW server_version_num;"],text=True)
         require(170000<=int(version)<180000,"PG major must be 17")
         subprocess.run([*cmd,"-f","-"],input=(DB/"bootstrap/0000_roles.sql").read_bytes(),check=True)
-        run(cid,range(1,LAST_MIGRATION+1),final=False)
+        run(cid,range(1,43),final=False)
         with contextlib.closing(Session(cid,user="duetvault_app",on_error_stop=False)) as a, contextlib.closing(Session(cid,user="duetvault_app",on_error_stop=False)) as b:
             for app in (a,b):
                 lock_privilege_checks.checked(app,"\\set VERBOSITY sqlstate")
@@ -5517,7 +5523,122 @@ def relay_attempt_tests():
         print("0042 real attempt journal: atomic meter/attempt, no refund, retry classification, exact prefix, observed two-session writer lock, attempt-limit boundary, terminal drain gate, worker ACL and reconnect",flush=True)
 
 
+def relay_egress_smoke():
+    """Draft PG17 apply and exact observed catalog, fake disposable DB only."""
+    with fixture() as cid:
+        cmd=psql(cid,"postgres")
+        version=subprocess.check_output([*cmd,"-c","SHOW server_version_num;"],text=True)
+        require(170000<=int(version)<180000,"PG major must be 17")
+        subprocess.run([*cmd,"-f","-"],input=(DB/"bootstrap/0000_roles.sql").read_bytes(),check=True)
+        run(cid,range(1,44),final=False)
+        with contextlib.closing(Session(cid,user="duetvault_app")) as s:
+            print("0043 real PG17 fingerprint:",s.send(projection_checks.fingerprint_sql(DB)),flush=True)
+            print("0043 inventory:",s.send("SELECT count(*),count(*) FILTER(WHERE has_table_privilege('duetvault_app',oid,'SELECT')),count(*) FILTER(WHERE has_table_privilege('duetvault_app',oid,'INSERT')) FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';"),s.send("SELECT count(*) FROM pg_proc WHERE pronamespace='app'::regnamespace;"),s.send("SELECT (SELECT count(*) FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='i'),(SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);"),flush=True)
+            require(s.send("SELECT count(*) FROM app.relay_egress_allowances;")==["0"],"0043 seeded policy")
+            require(s.send("SELECT has_table_privilege('duetvault_app','app.relay_egress_allowances','INSERT'),has_table_privilege('duetvault_worker','app.relay_egress_readers','SELECT');")==["f|f"],"0043 allowance or worker ACL")
+
+def relay_egress_tests():
+    """Real role/transaction egress checks; arbitrary fake cap only, no route/PoP."""
+    with fixture() as cid:
+        cmd=psql(cid,"postgres")
+        require(170000<=int(subprocess.check_output([*cmd,"-c","SHOW server_version_num;"],text=True))<180000,"PG major must be 17")
+        subprocess.run([*cmd,"-f","-"],input=(DB/"bootstrap/0000_roles.sql").read_bytes(),check=True)
+        run(cid,range(1,44),final=False)
+        with contextlib.closing(Session(cid,user="duetvault_app",on_error_stop=False)) as a, contextlib.closing(Session(cid,user="duetvault_app",on_error_stop=False)) as b:
+            for app in (a,b):
+                lock_privilege_checks.checked(app,"\\set VERBOSITY sqlstate")
+                lock_privilege_checks.checked(app,"SET search_path='';")
+            account,transfer=relay_fixture_pair(a)
+            with contextlib.closing(Session(cid,user="postgres")) as owner:
+                owner.send("SET ROLE duetvault_owner; INSERT INTO app.relay_storage_budget VALUES(true,10000,100,0,1); INSERT INTO app.relay_upload_layout_limits VALUES(true,1000,1,1,1,1,1,1);")
+            obj=str(uuid.uuid4());part=str(uuid.uuid4());attempt=str(uuid.uuid4());fence=str(uuid.uuid4())
+            def checked(s,sql): return lock_privilege_checks.checked(s,sql)
+            def reject(s,sql,code="55000"):
+                s.send(sql);require(any(code in err for err in s.errors),"0043 invalid statement accepted: expected SQLSTATE "+code)
+            def begin(s): checked(s,"BEGIN;")
+            def op(s,kind,phase,generation,seq,ledger_generation,extra="",actor="source_device_id"):
+                oid=str(uuid.uuid4())
+                checked(s,f"UPDATE app.account_vault_transfers SET phase='{phase}',generation={generation},last_event_at={_INSTANT_0031},last_operation_id='{oid}',last_operation_kind='{kind}',last_operation_actor_device_id={actor}{extra} WHERE account_id='{account}' AND transfer_id='{transfer}';")
+                checked(s,f"INSERT INTO app.account_vault_transfer_operations VALUES('{account}','{oid}','{transfer}','{kind}',{generation},{_INSTANT_0031});")
+                checked(s,f"INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES('{account}','{oid}',{seq},decode(repeat('06',32),'hex'),'vault_transfer','{kind}','applied',{generation},{_INSTANT_0031});")
+                checked(s,_0031_ledger_head_update(account,ledger_generation,seq))
+            def egress_meter(s,used,generation): checked(s,f"UPDATE app.relay_egress_meters SET used_bytes={used},generation={generation} WHERE account_id='{account}' AND transfer_id='{transfer}';")
+            def reader(rid,length,off=0,lease=5):
+                return f"INSERT INTO app.relay_egress_readers(account_id,transfer_id,request_id,object_id,owner_fence,offset_bytes,range_bytes,lease_until,state,generation) VALUES('{account}','{transfer}','{rid}','{obj}','{fence}',{off},{length},date_trunc('second',clock_timestamp())+interval '{lease} seconds','reserved',1);"
+            def finish(s,rid,state): checked(s,f"UPDATE app.relay_egress_readers SET state='{state}',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}' AND request_id='{rid}';")
+            def spent(s): return s.send(f"SELECT used_bytes,generation FROM app.relay_egress_meters WHERE account_id='{account}' AND transfer_id='{transfer}';")
+            begin(a)
+            checked(a,f"INSERT INTO app.relay_storage_reservations VALUES('{account}','{transfer}',3000,'reserved',1);")
+            checked(a,"UPDATE app.relay_storage_budget SET reserved_bytes=3000,generation=2 WHERE singleton;")
+            checked(a,f"INSERT INTO app.relay_upload_packages VALUES('{account}','{transfer}',1000,1,1,1000,1,3);")
+            checked(a,f"INSERT INTO app.relay_upload_objects VALUES('{account}','{transfer}','{obj}','key_package',1000,decode(repeat('01',32),'hex'));")
+            op(a,"begin_transfer","transferring",2,4,5)
+            checked(a,f"INSERT INTO app.relay_upload_progress VALUES('{account}','{transfer}','{obj}',0,1,NULL);")
+            checked(a,"COMMIT;")
+            begin(a);checked(a,f"INSERT INTO app.relay_upload_parts VALUES('{account}','{transfer}','{part}','{obj}',0,1000,decode(repeat('05',32),'hex'),'pending',1);")
+            checked(a,f"INSERT INTO app.relay_upload_attempts VALUES('{account}','{transfer}','{part}','{attempt}','{fence}',1000,'initial','reserved',1);")
+            checked(a,f"UPDATE app.account_relay_admission_meters SET used_bytes=1000,generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}';");checked(a,"COMMIT;")
+            begin(a);checked(a,f"UPDATE app.relay_upload_attempts SET state='committed',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}' AND attempt_id='{attempt}';")
+            checked(a,f"UPDATE app.relay_upload_parts SET state='committed',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}' AND part_id='{part}';")
+            checked(a,f"UPDATE app.relay_upload_progress SET committed_bytes=1000,generation=2,last_part_id='{part}' WHERE account_id='{account}' AND transfer_id='{transfer}' AND object_id='{obj}';");checked(a,"COMMIT;")
+            begin(a);op(a,"report_progress","transferring",3,5,6,",sent_bytes=1000");checked(a,"COMMIT;")
+            begin(a);op(a,"mark_stored","stored_on_relay",4,6,7,f",stored_at={_INSTANT_0031},retention_deadline={_INSTANT_0031}+interval '604800 seconds'");checked(a,"COMMIT;")
+            reject(a,f"INSERT INTO app.relay_egress_meters VALUES('{account}','{transfer}',0,1);")
+            reject(a,f"INSERT INTO app.relay_egress_allowances VALUES('{account}','{transfer}',1500,5);","42501")
+            with contextlib.closing(Session(cid,user="postgres")) as owner:
+                owner.send(f"SET ROLE duetvault_owner; INSERT INTO app.relay_egress_allowances VALUES('{account}','{transfer}',1500,5);")
+            checked(a,f"INSERT INTO app.relay_egress_meters VALUES('{account}','{transfer}',0,1);")
+            rid=str(uuid.uuid4());rid2=str(uuid.uuid4());rid3=str(uuid.uuid4())
+            begin(a);reject(a,reader(rid,2,999));checked(a,"ROLLBACK;")
+            begin(a);reject(a,reader(rid,1,0,6));checked(a,"ROLLBACK;")
+            begin(a);egress_meter(a,1,2);reject(a,"COMMIT;");require(spent(a)==["0|1"],"unbundled egress spent")
+            begin(a);checked(a,reader(rid,1000));reject(a,"COMMIT;");require(spent(a)==["0|1"],"unmetered reader committed")
+            begin(a);checked(a,reader(rid,1000));egress_meter(a,1000,2)
+            begin(b);pid=int(b.send("SELECT pg_backend_pid();")[0]);owner=int(a.send("SELECT pg_backend_pid();")[0]);result=queue.SimpleQueue()
+            def contender():
+                try:b.send(reader(rid2,1));result.put(list(b.errors))
+                except BaseException as exc:result.put(exc)
+            thread=threading.Thread(target=contender);thread.start();until=time.monotonic()+2;waited=False
+            while time.monotonic()<until:
+                waited=a.send(f"SELECT {owner}=ANY(pg_blocking_pids({pid}));")==["t"]
+                if waited or not result.empty():break
+                time.sleep(.02)
+            require(waited and result.empty(),"0043 reader did not contend on meter")
+            checked(a,"COMMIT;");thread.join(10);require(not thread.is_alive(),"reader waiter stuck")
+            errors=result.get();require(isinstance(errors,list) and any("23505" in e for e in errors),"second reader admitted")
+            checked(b,"ROLLBACK;");require(spent(a)==["1000|2"],"reader race charged wrong")
+            checked(a,"SELECT pg_sleep(5.2);")
+            reject(a,f"UPDATE app.relay_egress_readers SET state='completed',generation=2 WHERE request_id='{rid}';")
+            finish(a,rid,"aborted");require(spent(a)==["1000|2"],"abort refunded egress")
+            begin(a);checked(a,reader(rid2,499));egress_meter(a,1499,3);checked(a,"COMMIT;")
+            finish(a,rid2,"completed");require(spent(a)==["1499|3"],"completion refunded egress")
+            begin(a);checked(a,reader(rid3,2));reject(a,f"UPDATE app.relay_egress_meters SET used_bytes=1501,generation=4 WHERE account_id='{account}' AND transfer_id='{transfer}';");checked(a,"ROLLBACK;")
+            require(spent(a)==["1499|3"],"egress cap+1 changed meter")
+            begin(a);checked(a,reader(rid3,1));egress_meter(a,1500,4);checked(a,"COMMIT;")
+            # Synthetic DB fixture never created physical files. Simulate
+            # domain terminal + confirmed absence to isolate reader drain gate;
+            # no real cleanup assertion or receipt is minted by this SQL test.
+            begin(a);op(a,"cancel","cancelled",5,7,8,",relay_cleanup='pending',last_operation_reason='user_cancelled'");checked(a,f"UPDATE app.account_relay_admission_ledgers SET active_store_forward_transfer_id=NULL,generation=3 WHERE account_id='{account}';");checked(a,"COMMIT;")
+            begin(a);op(a,"confirm_relay_cleanup","cancelled",6,8,9,",relay_cleanup='confirmed',last_operation_reason=NULL","NULL");checked(a,"COMMIT;")
+            begin(a);reject(a,f"UPDATE app.relay_storage_reservations SET state='released',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}';");checked(a,"ROLLBACK;")
+            finish(a,rid3,"aborted");require(spent(a)==["1500|4"],"terminal drain refunded egress")
+            begin(a);checked(a,f"UPDATE app.relay_storage_reservations SET state='released',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}';");checked(a,"UPDATE app.relay_storage_budget SET reserved_bytes=0,generation=3 WHERE singleton;");checked(a,"COMMIT;")
+            require(a.send(f"SELECT used_bytes,generation FROM app.account_relay_admission_meters WHERE account_id='{account}' AND transfer_id='{transfer}';")==["1000|2"],"egress changed ingress")
+        with contextlib.closing(Session(cid,user="duetvault_app")) as reopened:
+            require(reopened.send("SELECT used_bytes,generation FROM app.relay_egress_meters;")==["1500|4"],"egress lost across reconnect")
+            require(reopened.send("SELECT count(*),sum(range_bytes) FROM app.relay_egress_readers;")==["3|1500"],"egress history lost")
+        with contextlib.closing(Session(cid,user="duetvault_worker",on_error_stop=False)) as worker:
+            worker.send("\\set VERBOSITY sqlstate");worker.send("SELECT count(*) FROM app.relay_egress_readers;")
+            require(any("42501" in e for e in worker.errors),"worker can read egress")
+        print("0043 real fake egress: owner allowance, separate exact sum, range/lease/cap+1, observed concurrent reader lock, expired completion denial, no refund and reconnect",flush=True)
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--relay-egress-tests"]:
+        relay_egress_tests()
+        sys.exit(0)
+    if sys.argv[1:] == ["--relay-egress-smoke"]:
+        relay_egress_smoke()
+        sys.exit(0)
     if sys.argv[1:] == ["--relay-attempt-tests"]:
         relay_attempt_tests()
         sys.exit(0)
