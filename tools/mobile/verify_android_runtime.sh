@@ -6,6 +6,15 @@ if [[ $(uname -s) != Linux || ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMEN
   echo 'Run only in the isolated Linux Actions job with Android SDK and RUNNER_TEMP.' >&2
   exit 2
 fi
+# Normal runtime always runs unchanged; only the fixed owned wrapper may request
+# extra native OTP evidence. The inherited flock must be valid in this process.
+native_otp=0
+if [[ $# == 1 && "$1" == --dev-otp-evidence ]]; then
+  python3 -Bu "$root/infra/scripts/g0_stack_lock.py" --verify-inherited
+  native_otp=1
+elif [[ $# != 0 ]]; then
+  echo 'Unexpected runtime mode' >&2; exit 2
+fi
 if [[ ! "$GITHUB_RUN_ID" =~ ^[0-9]+$ || ! "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]; then
   echo 'Invalid run identifier.' >&2
   exit 2
@@ -96,12 +105,18 @@ export ANDROID_SERIAL="$serial"
 results="$root/android/app/build/outputs/androidTest-results/connected/debug"
 [[ ! -e "$results" ]] || { echo 'Stale connected results directory; refuse to reuse evidence.' >&2; exit 1; }
 cd "$root/android"
+gradle_args=(--no-daemon --console=plain)
+result_args=()
+if [[ "$native_otp" == 1 ]]; then
+  gradle_args+=(-PduetvaultMobileOtpEvidence=true)
+  result_args+=(--native-otp)
+fi
 rc=0
-./gradlew --no-daemon --console=plain connectedDebugAndroidTest || rc=$?
+./gradlew "${gradle_args[@]}" connectedDebugAndroidTest || rc=$?
 # Only synthetic capture status messages, no screenshots or app/user data.
 timeout 10 "$adb" -s "$serial" logcat -d -s 'DuoVaultSecureTest:I' '*:S' | \
   grep -E 'DuoVaultSecureTest.*(space-detail|quota): (capture unavailable|app content redacted)$' || true
 # A failing Gradle run remains a failure, even when diagnostic logging succeeds.
 if (( rc != 0 )); then exit "$rc"; fi
 cd "$root"
-python3 tools/mobile/check_runtime_results.py android "$results"
+python3 tools/mobile/check_runtime_results.py android "$results" "${result_args[@]}"

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from check_runtime_results import ANDROID_REQUIRED, check_android, check_ios
+from check_runtime_results import ANDROID_NATIVE_OTP, ANDROID_REQUIRED, check_android, check_ios
 
 
 class RuntimeResultsTest(unittest.TestCase):
@@ -17,6 +17,33 @@ class RuntimeResultsTest(unittest.TestCase):
                 ET.SubElement(root, "testcase", classname=cls, name=name)
             ET.ElementTree(root).write(path / "report.xml")
             self.assertEqual(check_android(path), len(ANDROID_REQUIRED))
+
+    def test_native_otp_requires_original_suite_and_extra_case(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            root = ET.Element("testsuite")
+            for cls, name in sorted(ANDROID_REQUIRED):
+                ET.SubElement(root, "testcase", classname=cls, name=name)
+            report = path / "report.xml"
+            ET.ElementTree(root).write(report)
+            self.assertEqual(check_android(path), len(ANDROID_REQUIRED))
+            with self.assertRaises(ValueError):
+                check_android(path, require_native_otp=True)
+            cls, name = ANDROID_NATIVE_OTP
+            native = ET.SubElement(root, "testcase", classname=cls, name=name)
+            ET.ElementTree(root).write(report)
+            self.assertEqual(check_android(path, require_native_otp=True), len(ANDROID_REQUIRED) + 1)
+            with self.assertRaises(ValueError):
+                check_android(path)
+            ET.SubElement(native, "skipped")
+            ET.ElementTree(root).write(report)
+            with self.assertRaises(ValueError):
+                check_android(path, require_native_otp=True)
+            native.remove(native[0])
+            root.remove(root[0])
+            ET.ElementTree(root).write(report)
+            with self.assertRaises(ValueError):
+                check_android(path, require_native_otp=True)
 
     def test_android_missing_duplicate_failed_skipped_or_no_xml(self):
         with tempfile.TemporaryDirectory() as work:
