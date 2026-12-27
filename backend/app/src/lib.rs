@@ -208,6 +208,7 @@ pub mod auth_scope;
 pub mod caller_guard;
 pub mod config;
 pub mod dev_login_issue;
+pub mod dev_login_verify;
 pub mod dev_mailpit;
 pub mod device_registry_bundle;
 pub mod device_registry_endpoint;

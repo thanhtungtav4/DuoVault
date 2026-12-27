@@ -11,7 +11,7 @@ use duovault_server_digest::{DigestKey, DigestPurpose, KeyVersion};
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
-fn keys() -> LoginKeys {
+pub(crate) fn keys() -> LoginKeys {
     let key =
         |purpose, byte| DigestKey::new(purpose, KeyVersion::new(1).unwrap(), &[byte; 32]).unwrap();
     LoginKeys {
@@ -23,7 +23,7 @@ fn keys() -> LoginKeys {
     }
 }
 
-fn request(email: &str, installation: Uuid) -> OtpRequest {
+pub(crate) fn request(email: &str, installation: Uuid) -> OtpRequest {
     OtpRequest::from_json_bytes(
         format!(r#"{{"email":"{email}","installation_id":"{installation}"}}"#).as_bytes(),
     )
@@ -45,13 +45,13 @@ fn service_refuses_disabled_and_nondev_config() {
     }
 }
 
-async fn store() -> PgStore {
+pub(crate) async fn store() -> PgStore {
     let config =
         DatabaseConfig::from_url(&std::env::var("DUETVAULT_TEST_PG17_APP_URL").unwrap()).unwrap();
     PgStore::connect(&config).await.unwrap()
 }
 
-async fn admin() -> PgConnection {
+pub(crate) async fn admin() -> PgConnection {
     PgConnection::connect(&std::env::var("DUETVAULT_TEST_PG17_ADMIN_URL").unwrap())
         .await
         .map_err(|_| "fixture connection")
@@ -60,7 +60,16 @@ async fn admin() -> PgConnection {
 
 // This is a disposable integration fixture, not the product seed command.
 // The latter must use plan_account_creation and all genesis heads.
-async fn seed(store: &PgStore, keys: &LoginKeys, email: &str) -> AccountId {
+pub(crate) async fn seed(store: &PgStore, keys: &LoginKeys, email: &str) -> AccountId {
+    seed_with_audit_cap(store, keys, email, 100).await
+}
+
+pub(crate) async fn seed_with_audit_cap(
+    store: &PgStore,
+    keys: &LoginKeys,
+    email: &str,
+    audit_cap: i64,
+) -> AccountId {
     let account = AccountId::new();
     let identity = EmailIdentityId::new();
     let device = Uuid::new_v4();
@@ -99,8 +108,8 @@ async fn seed(store: &PgStore, keys: &LoginKeys, email: &str) -> AccountId {
         .bind(account.as_uuid()).bind(device).bind(at).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO app.account_devices(account_id,device_id,status,enrolled_at) VALUES($1,$2,'active',to_timestamp($3))")
         .bind(account.as_uuid()).bind(device).bind(at).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO app.account_audit_logs(account_id,phase,max_tracked_entries,retention_seconds,generation,first_sequence,last_sequence,purged_count,created_at,last_occurred_at,last_operation_kind,last_operation_id,last_operation_recorded_at,last_operation_source_kind,last_operation_entry_kind,last_operation_actor_kind,last_operation_actor_device_id,last_operation_subject_kind,last_operation_subject_id,last_operation_sequence) VALUES($1,'open',100,31536000,2,1,1,0,to_timestamp($2),to_timestamp($2),'append',$3,to_timestamp($2),'genesis','account_created','account',$4,'device',$4,1)")
-        .bind(account.as_uuid()).bind(at).bind(operation).bind(device).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO app.account_audit_logs(account_id,phase,max_tracked_entries,retention_seconds,generation,first_sequence,last_sequence,purged_count,created_at,last_occurred_at,last_operation_kind,last_operation_id,last_operation_recorded_at,last_operation_source_kind,last_operation_entry_kind,last_operation_actor_kind,last_operation_actor_device_id,last_operation_subject_kind,last_operation_subject_id,last_operation_sequence) VALUES($1,'open',$5,31536000,2,1,1,0,to_timestamp($2),to_timestamp($2),'append',$3,to_timestamp($2),'genesis','account_created','account',$4,'device',$4,1)")
+        .bind(account.as_uuid()).bind(at).bind(operation).bind(device).bind(audit_cap).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO app.account_audit_log_entries(account_id,sequence,source_kind,source_operation_id,kind,actor_kind,actor_device_id,subject_kind,subject_id,occurred_at) VALUES($1,1,'genesis',$2,'account_created','account',$3,'device',$3,to_timestamp($4))")
         .bind(account.as_uuid()).bind(operation).bind(device).bind(at).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();

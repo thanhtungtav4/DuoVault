@@ -36,6 +36,11 @@ pub struct PendingOtpMail {
 }
 
 impl PendingOtpMail {
+    #[cfg(test)]
+    pub(crate) fn code_for_test(&self) -> &[u8] {
+        self.code.as_bytes()
+    }
+
     /// Consume once, only after the generic HTTP acceptance has been returned.
     /// # Errors
     /// Generic SMTP failure; do not retry or replace the acceptance.
@@ -168,4 +173,4 @@ impl<'a> DevLoginIssue<'a> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
