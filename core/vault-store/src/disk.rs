@@ -1,0 +1,209 @@
+//! Ranh giới với hệ tệp. Tách ra để kiểm thử cắt điện ở **từng** thao tác, thứ
+//! không làm được trên đĩa thật.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use duovault_vault_crypto::file::ReadAt;
+
+use crate::Error;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Dir {
+    Root,
+    /// Tệp đã kiểm. Tên là ID ngẫu nhiên.
+    Objects,
+    /// Tệp đang ghi dở.
+    Incoming,
+}
+
+/// Hệ tệp tối thiểu. Chỉ hai thao tác cho tính bền: [`Disk::sync`] với nội dung
+/// tệp và [`Disk::sync_dir`] với tên tệp; thiếu một trong hai thì mất điện có thể
+/// làm mất dữ liệu dù mọi lần gọi đều báo thành công.
+pub trait Disk: Clone {
+    type Writer: Write;
+    type Reader: ReadAt;
+
+    /// Tạo tệp mới; lỗi nếu đã có.
+    ///
+    /// # Errors
+    /// Lỗi của hệ tệp, như mọi hàm dưới đây.
+    fn create(&self, dir: Dir, name: &str) -> io::Result<Self::Writer>;
+    /// Mở tệp đang có để ghi tiếp vào cuối, kèm độ dài hiện tại.
+    ///
+    /// # Errors
+    /// [`io::ErrorKind::NotFound`].
+    fn append(&self, dir: Dir, name: &str) -> io::Result<(Self::Writer, u64)>;
+    /// Đưa nội dung xuống đĩa bền.
+    ///
+    /// # Errors
+    /// Sau một lần lỗi, nội dung tệp không còn đáng tin.
+    fn sync(&self, file: &mut Self::Writer) -> io::Result<()>;
+    /// # Errors
+    /// [`io::ErrorKind::NotFound`].
+    fn open(&self, dir: Dir, name: &str) -> io::Result<Self::Reader>;
+    /// Nguyên tử, ghi đè đích.
+    ///
+    /// # Errors
+    /// Khi lỗi, không được giả định là chưa đổi tên.
+    fn rename(&self, from: (Dir, &str), to: (Dir, &str)) -> io::Result<()>;
+    /// # Errors
+    /// [`io::ErrorKind::NotFound`].
+    fn remove(&self, dir: Dir, name: &str) -> io::Result<()>;
+    /// Tên và độ dài mọi tệp thường trong thư mục.
+    ///
+    /// # Errors
+    /// Lỗi của hệ tệp.
+    fn list(&self, dir: Dir) -> io::Result<Vec<(String, u64)>>;
+    /// Đưa các lần tạo, đổi tên và xóa trong thư mục xuống đĩa bền.
+    ///
+    /// # Errors
+    /// Lỗi của hệ tệp.
+    fn sync_dir(&self, dir: Dir) -> io::Result<()>;
+    /// Số byte app còn được ghi, `None` khi không biết. Lấy từ API nền tảng: iOS
+    /// có thể tự dọn chỗ cho app nên con số của hệ tệp không đúng.
+    fn available(&self) -> Option<u64>;
+}
+
+/// Thư mục riêng của app. Lớp gọi chọn nơi không bị sao lưu lên cloud của hệ điều
+/// hành và bật lớp bảo vệ dữ liệu của nền tảng.
+#[derive(Clone)]
+pub struct StdDisk(Arc<Inner>);
+
+struct Inner {
+    root: PathBuf,
+    available: Box<dyn Fn() -> Option<u64> + Send + Sync>,
+    // Khóa mất khi mọi bản sao của đĩa bị hủy, hoặc khi tiến trình chết.
+    _lock: File,
+}
+
+const LOCK: &str = "lock";
+
+impl StdDisk {
+    /// # Errors
+    /// [`Error::InUse`] khi tiến trình khác đang mở; lỗi của hệ tệp.
+    pub fn open(
+        root: impl Into<PathBuf>,
+        available: impl Fn() -> Option<u64> + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
+        let root = root.into();
+        fs::create_dir_all(&root)?;
+        let lock = options().create(true).open(root.join(LOCK))?;
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => Error::InUse,
+            TryLockError::Error(error) => error.into(),
+        })?;
+        let disk = Self(Arc::new(Inner {
+            root,
+            available: Box::new(available),
+            _lock: lock,
+        }));
+        for dir in [Dir::Objects, Dir::Incoming] {
+            fs::create_dir_all(disk.dir(dir))?;
+        }
+        disk.sync_dir(Dir::Root)?;
+        if let Some(parent) = disk.0.root.parent().filter(|p| !p.as_os_str().is_empty()) {
+            sync_path(parent)?;
+        }
+        Ok(disk)
+    }
+
+    fn dir(&self, dir: Dir) -> PathBuf {
+        match dir {
+            Dir::Root => self.0.root.clone(),
+            Dir::Objects => self.0.root.join("objects"),
+            Dir::Incoming => self.0.root.join("incoming"),
+        }
+    }
+
+    fn path(&self, dir: Dir, name: &str) -> PathBuf {
+        self.dir(dir).join(name)
+    }
+}
+
+fn options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).mode(0o600);
+    options
+}
+
+fn sync_path(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+impl Disk for StdDisk {
+    type Writer = File;
+    type Reader = StoredFile;
+
+    fn create(&self, dir: Dir, name: &str) -> io::Result<File> {
+        options().create_new(true).open(self.path(dir, name))
+    }
+
+    fn append(&self, dir: Dir, name: &str) -> io::Result<(File, u64)> {
+        let file = OpenOptions::new().append(true).open(self.path(dir, name))?;
+        let len = file.metadata()?.len();
+        Ok((file, len))
+    }
+
+    /// Trên iOS và macOS thư viện chuẩn dùng `F_FULLFSYNC`, xả cả bộ đệm của ổ.
+    fn sync(&self, file: &mut File) -> io::Result<()> {
+        file.sync_all()
+    }
+
+    fn open(&self, dir: Dir, name: &str) -> io::Result<StoredFile> {
+        File::open(self.path(dir, name)).map(StoredFile)
+    }
+
+    fn rename(&self, from: (Dir, &str), to: (Dir, &str)) -> io::Result<()> {
+        fs::rename(self.path(from.0, from.1), self.path(to.0, to.1))
+    }
+
+    fn remove(&self, dir: Dir, name: &str) -> io::Result<()> {
+        fs::remove_file(self.path(dir, name))
+    }
+
+    fn list(&self, dir: Dir) -> io::Result<Vec<(String, u64)>> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(self.dir(dir))? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            // Tên không phải UTF-8 không do kho này tạo ra.
+            if let (true, Ok(name)) = (meta.is_file(), entry.file_name().into_string()) {
+                files.push((name, meta.len()));
+            }
+        }
+        Ok(files)
+    }
+
+    fn sync_dir(&self, dir: Dir) -> io::Result<()> {
+        sync_path(&self.dir(dir))
+    }
+
+    fn available(&self) -> Option<u64> {
+        (self.0.available)()
+    }
+}
+
+/// Tệp mã hóa đã lưu.
+#[derive(Debug)]
+pub struct StoredFile(File);
+
+impl ReadAt for StoredFile {
+    fn len(&self) -> Result<u64, duovault_vault_crypto::Error> {
+        self.0
+            .metadata()
+            .map(|meta| meta.len())
+            .map_err(|_| duovault_vault_crypto::Error::Io)
+    }
+
+    fn read_exact_at(
+        &self,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<(), duovault_vault_crypto::Error> {
+        FileExt::read_exact_at(&self.0, out, offset).map_err(|_| duovault_vault_crypto::Error::Io)
+    }
+}

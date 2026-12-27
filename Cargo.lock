@@ -882,6 +882,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "duovault-vault-store"
+version = "0.1.0"
+dependencies = [
+ "duovault-vault-crypto",
+ "sha2 0.11.3",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "ecdsa"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

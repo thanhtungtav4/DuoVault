@@ -64,6 +64,10 @@ pub struct Vault {
     pub metadata_key: MetadataKey,
     pub manifest: Manifest,
     pub anchor: Anchor,
+    /// Bản bọc và chuỗi byte đã ký, để máy nhận lưu nguyên thay vì tự tạo lại.
+    pub wrapped_metadata_key: Vec<u8>,
+    pub signed_manifest: Vec<u8>,
+    pub signer: DevicePublicKeys,
 }
 
 impl Vault {
@@ -78,7 +82,7 @@ impl Vault {
     fn assemble(
         key: ContainerKey,
         wrapped_metadata_key: &[u8],
-        manifest: &[u8],
+        signed_manifest: &[u8],
         signer: &DevicePublicKeys,
     ) -> Result<Self, Error> {
         let scope = key.scope();
@@ -86,7 +90,8 @@ impl Vault {
             return Err(Error::ContextMismatch);
         }
         let metadata_key = key.unwrap_metadata_key(wrapped_metadata_key)?;
-        let (manifest, anchor, _) = Manifest::open(manifest, &scope, None, &[], |_| Some(signer))?;
+        let (manifest, anchor, _) =
+            Manifest::open(signed_manifest, &scope, None, &[], |_| Some(signer))?;
         if manifest.head().scope != scope {
             return Err(Error::ContextMismatch);
         }
@@ -98,6 +103,9 @@ impl Vault {
             metadata_key,
             manifest,
             anchor,
+            wrapped_metadata_key: wrapped_metadata_key.to_vec(),
+            signed_manifest: signed_manifest.to_vec(),
+            signer: signer.clone(),
         })
     }
 

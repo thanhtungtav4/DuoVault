@@ -1,0 +1,16 @@
+[package]
+name = "duovault-vault-store"
+description = "Kho két trên máy: nhập, xem, xóa, khôi phục, chịu được mất điện; prototype tới cổng G2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+duovault-vault-crypto = { path = "../vault-crypto" }
+sha2 = "0.11"
+thiserror.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

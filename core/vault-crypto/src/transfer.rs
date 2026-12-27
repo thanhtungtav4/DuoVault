@@ -11,7 +11,7 @@ use crate::codec::{Reader, Writer};
 use crate::file::ReadAt;
 use crate::grant::{DeviceIdentity, DevicePublicKeys, SIGNATURE_LEN};
 use crate::keys::{ContainerKey, Secret, opaque_debug};
-use crate::manifest::{ANCHOR_LEN, Anchor};
+use crate::manifest::{ANCHOR_LEN, Anchor, Manifest};
 use crate::sealed::{self, Label, Purpose};
 use crate::slots::DeviceWrapKey;
 use crate::vault::{Checklist, Vault, VaultSource, encode_with_key};
@@ -296,6 +296,11 @@ impl ReceivedVault {
     /// Xem [`Checklist::verify`].
     pub fn verify_object(&mut self, file: &FileId, source: &impl ReadAt) -> Result<(), Error> {
         self.checklist.verify(file, source)
+    }
+
+    #[must_use]
+    pub const fn manifest(&self) -> &Manifest {
+        &self.vault.manifest
     }
 
     #[must_use]

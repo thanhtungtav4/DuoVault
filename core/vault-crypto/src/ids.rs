@@ -37,6 +37,14 @@ id!(
     /// Một đối tượng mã hóa: bản gốc, bản tối ưu hay ảnh thu nhỏ.
     FileId
 );
+impl FileId {
+    /// # Errors
+    /// [`Error::Random`].
+    pub fn generate() -> Result<Self, Error> {
+        Self::new(crate::random()?)
+    }
+}
+
 id!(DeviceId);
 id!(
     /// Một phiên chuyển két; ID mới cho mỗi lần ghép cặp.

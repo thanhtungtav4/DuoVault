@@ -1,0 +1,188 @@
+//! Hệ tệp thật: khóa thư mục, quyền tệp, và giết tiến trình giữa lúc ghi.
+#![allow(clippy::unwrap_used)]
+mod support;
+
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use duovault_vault_crypto::DeviceId;
+use duovault_vault_crypto::slots::{DeviceWrapKey, RecoveryKey};
+use duovault_vault_store::disk::StdDisk;
+use duovault_vault_store::{AnchorStore, Error, LockedVault, Store};
+use support::{Phone, content, contents, import};
+
+/// Mốc trong tệp bên cạnh, thay cho Keychain.
+struct FileAnchors(PathBuf);
+
+impl AnchorStore for FileAnchors {
+    fn load(&self) -> Result<Option<Vec<u8>>, Error> {
+        Ok(fs::read(&self.0).ok())
+    }
+
+    fn save(&self, anchor: &[u8]) -> Result<(), Error> {
+        let next = self.0.with_extension("next");
+        fs::write(&next, anchor)?;
+        Ok(fs::rename(next, &self.0)?)
+    }
+}
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("duovault-{name}-{}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn disk(folder: &Path) -> Result<StdDisk, Error> {
+    StdDisk::open(folder.join("vault"), || None)
+}
+
+fn anchors(folder: &Path) -> FileAnchors {
+    FileAnchors(folder.join("anchor"))
+}
+
+#[test]
+fn a_real_folder_behaves_like_the_model() {
+    let folder = Folder::new("real");
+    let phone = Phone::new(1);
+    let mut store = phone
+        .create(disk(&folder.0).unwrap(), anchors(&folder.0))
+        .unwrap();
+    assert_eq!(disk(&folder.0).err(), Some(Error::InUse));
+    let big = content(1, 3_000_000);
+    let ids = import(
+        &mut store,
+        phone.signing(),
+        &[("to", &big), ("nhỏ", b"n"), ("bỏ", b"b")],
+    )
+    .unwrap();
+    store.remove(&ids[2..], phone.signing()).unwrap();
+    let expected = contents(&store);
+    assert_eq!(expected["to"], big);
+    drop(store);
+
+    let root = folder.0.join("vault");
+    assert_eq!(fs::read_dir(root.join("objects")).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(root.join("incoming")).unwrap().count(), 0);
+    for entry in fs::read_dir(root.join("objects"))
+        .unwrap()
+        .chain(fs::read_dir(&root).unwrap())
+    {
+        let meta = entry.unwrap().metadata().unwrap();
+        if meta.is_file() {
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
+    }
+    let (store, report) = phone
+        .open(disk(&folder.0).unwrap(), anchors(&folder.0))
+        .unwrap();
+    assert_eq!(report, duovault_vault_store::Report::default());
+    assert_eq!(contents(&store), expected);
+}
+
+const CHILD: &str = "DUOVAULT_STORE_TEST_FOLDER";
+const DEVICE: [u8; 16] = [1; 16];
+
+/// Không phải bài kiểm: tiến trình con của bài dưới, nhập mãi tới khi bị giết.
+#[test]
+fn child_process() {
+    let Ok(folder) = std::env::var(CHILD) else {
+        return;
+    };
+    let folder = PathBuf::from(folder);
+    let wrap = DeviceId::new(DEVICE).unwrap();
+    let wrap = DeviceWrapKey::from_hardware(wrap, &fs::read(folder.join("wrap")).unwrap()).unwrap();
+    let identity = duovault_vault_crypto::grant::DeviceIdentity::open(
+        &fs::read(folder.join("identity")).unwrap(),
+        &wrap,
+    )
+    .unwrap();
+    let phone = Phone {
+        identity,
+        wrap,
+        recovery: RecoveryKey::generate().unwrap(),
+    };
+    let (mut store, _) = phone
+        .open(disk(&folder).unwrap(), anchors(&folder))
+        .unwrap();
+    for turn in 0u8.. {
+        let name = format!("{}-{turn}", std::process::id());
+        import(
+            &mut store,
+            phone.signing(),
+            &[(&name, &content(turn, 150_000))],
+        )
+        .unwrap();
+        println!("\nđã nhập {name}");
+    }
+}
+
+/// `SIGKILL` lúc bất kỳ, nhiều lần trên cùng một két: mọi tệp tiến trình con đã
+/// báo xong đều còn và đọc được. Không thay được bài cắt điện, vì nhân hệ điều
+/// hành vẫn sống; nó kiểm khóa thư mục và đường dọn dẹp trên hệ tệp thật.
+#[test]
+fn killing_the_process_never_loses_a_reported_import() {
+    let folder = Folder::new("kill");
+    let phone = Phone::new(1);
+    drop(
+        phone
+            .create(disk(&folder.0).unwrap(), anchors(&folder.0))
+            .unwrap(),
+    );
+    fs::write(folder.0.join("wrap"), phone.wrap.expose_for_hardware()).unwrap();
+    fs::write(
+        folder.0.join("identity"),
+        phone.identity.seal(&phone.wrap).unwrap(),
+    )
+    .unwrap();
+
+    let mut reported = Vec::new();
+    for round in 0..8u64 {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["child_process", "--exact", "--nocapture"])
+            .env(CHILD, &folder.0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut done = || {
+            lines
+                .by_ref()
+                .map_while(Result::ok)
+                .find_map(|line| line.strip_prefix("đã nhập ").map(str::to_owned))
+        };
+        reported.push(done().unwrap());
+        std::thread::sleep(Duration::from_millis(7 * round + 3));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        reported.extend(std::iter::from_fn(done));
+    }
+
+    let locked = LockedVault::open(disk(&folder.0).unwrap()).unwrap();
+    let key = locked.key_from_device(&phone.wrap).unwrap();
+    let (store, report): (Store<_, _>, _) = locked
+        .open_with(key, anchors(&folder.0), &phone.keys())
+        .unwrap();
+    assert!(report.missing.is_empty() && report.damaged.is_empty());
+    let found = contents(&store);
+    for name in &reported {
+        let turn: u8 = name.split('-').next_back().unwrap().parse().unwrap();
+        assert_eq!(found[name], content(turn, 150_000), "{name}");
+    }
+    assert!(reported.len() >= 8);
+    // Mỗi lần bị giết nhiều nhất có một tệp đã vào két mà chưa kịp báo.
+    assert!(found.len() <= reported.len() + 8);
+}
