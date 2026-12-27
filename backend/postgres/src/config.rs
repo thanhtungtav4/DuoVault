@@ -117,6 +117,16 @@ impl DatabaseConfig {
         })
     }
 
+    /// Fixed disposable Compose host; no arbitrary remote database for seed.
+    #[cfg(feature = "dev-seed")]
+    #[must_use]
+    pub fn is_dev_seed_target(&self) -> bool {
+        self.options.get_host() == "postgres"
+            && self.options.get_port() == 5432
+            && self.options.get_username() == "duetvault_app"
+            && self.options.get_database() == Some("duovault")
+    }
+
     pub(crate) fn connect_options(&self) -> &PgConnectOptions {
         &self.options
     }

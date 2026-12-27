@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+dev-seed = []
+
 [dependencies]
 duovault-domain.workspace = true
 sqlx.workspace = true
