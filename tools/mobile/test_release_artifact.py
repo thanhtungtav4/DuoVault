@@ -14,6 +14,7 @@ class ReleaseArtifactTest(unittest.TestCase):
             for marker, accepted in (("release_locked_title", True), ("unlockDemo", False), ("unrelated", False)):
                 with ZipFile(path, "w") as apk:
                     apk.writestr("classes.dex", b"fake-dex")
+                    apk.writestr("AndroidManifest.xml", b"fake-manifest")
                     apk.writestr("resources.arsc", marker.encode("utf-16-le"))
                 with self.subTest(marker=marker):
                     if accepted:
@@ -21,6 +22,24 @@ class ReleaseArtifactTest(unittest.TestCase):
                     else:
                         with self.assertRaises(SystemExit):
                             check_android(path)
+
+    def test_android_rejects_dev_otp_code_and_network_configuration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fake.apk"
+            for name, marker in (("classes.dex", "DevOtpEmulatorTransport"),
+                                 ("classes.dex", "http://10.0.2.2:18080"),
+                                 ("resources.arsc", "dev_otp_network_security_config"),
+                                 ("AndroidManifest.xml", "dev_otp_network_security_config"),
+                                 ("res/xml/dev_otp_network_security_config.xml", "fake")):
+                with self.subTest(name=name, marker=marker):
+                    entries = {"classes.dex": b"fake-dex", "resources.arsc": b"release_locked_title",
+                               "AndroidManifest.xml": b"fake-manifest"}
+                    entries[name] = entries.get(name, b"") + marker.encode()
+                    with ZipFile(path, "w") as apk:
+                        for entry, content in entries.items():
+                            apk.writestr(entry, content)
+                    with self.assertRaisesRegex(SystemExit, "unexpectedly contains demo marker"):
+                        check_android(path)
 
     def test_ios_rejects_debug_localizations_and_demo_symbols(self):
         with tempfile.TemporaryDirectory() as directory:
