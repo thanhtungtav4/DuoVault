@@ -96,6 +96,12 @@ export ANDROID_SERIAL="$serial"
 results="$root/android/app/build/outputs/androidTest-results/connected/debug"
 [[ ! -e "$results" ]] || { echo 'Stale connected results directory; refuse to reuse evidence.' >&2; exit 1; }
 cd "$root/android"
-./gradlew --no-daemon --console=plain connectedDebugAndroidTest
+rc=0
+./gradlew --no-daemon --console=plain connectedDebugAndroidTest || rc=$?
+# Only synthetic capture status messages, no screenshots or app/user data.
+timeout 10 "$adb" -s "$serial" logcat -d -s 'DuoVaultSecureTest:I' '*:S' | \
+  grep -E 'DuoVaultSecureTest.*(space-detail|quota): (capture unavailable|app content redacted)$' || true
+# A failing Gradle run remains a failure, even when diagnostic logging succeeds.
+if (( rc != 0 )); then exit "$rc"; fi
 cd "$root"
 python3 tools/mobile/check_runtime_results.py android "$results"
