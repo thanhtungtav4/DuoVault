@@ -75,4 +75,27 @@
     <string name="error_title">Couldn\'t load data</string>
     <string name="error_body">Something went wrong while showing this demo. The state of real data has not been verified.</string>
     <string name="error_action">Retry (demo)</string>
+    <string name="dev_otp_open">Try dev OTP sign-in</string>
+    <string name="dev_otp_title">Dev OTP sign-in</string>
+    <string name="dev_otp_close">Close and forget local session</string>
+    <string name="dev_otp_note">Fake example.test data only. OTP does not unlock the vault. Closing forgets the local session; it does not sign out on the server.</string>
+    <string name="dev_otp_email">Fake example.test email</string>
+    <string name="dev_otp_request">Request OTP</string>
+    <string name="dev_otp_generic">If this email has an account, a code will arrive shortly.</string>
+    <string name="dev_otp_code">6-digit code</string>
+    <string name="dev_otp_verify">Verify code</string>
+    <string name="dev_otp_resend">Request another code</string>
+    <string name="dev_otp_wait">Wait %1$d seconds</string>
+    <string name="dev_otp_session">OTP-only session</string>
+    <string name="dev_otp_locked">The vault remains locked. Only session status and sign-out are available.</string>
+    <string name="dev_otp_expires">Expires at %1$s</string>
+    <string name="dev_otp_checked">Last checked on server %1$s</string>
+    <string name="dev_otp_status">Check session</string>
+    <string name="dev_otp_logout">Sign out on server</string>
+    <string name="dev_otp_working">Working</string>
+    <string name="dev_otp_invalid">Invalid input. Use a fake email and a correctly formatted code.</string>
+    <string name="dev_otp_denied">Request unavailable. Try again when ready.</string>
+    <string name="dev_otp_unavailable">Service unavailable. No automatic retry.</string>
+    <string name="dev_otp_loggedout">Server confirmed sign-out.</string>
+    <string name="dev_otp_sessionunavailable">Session no longer available. Sign in again.</string>
 </resources>

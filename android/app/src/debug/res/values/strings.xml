@@ -74,4 +74,27 @@
     <string name="error_title">Không tải được dữ liệu</string>
     <string name="error_body">Đã xảy ra lỗi khi hiển thị bản demo. Trạng thái dữ liệu thật chưa được xác minh.</string>
     <string name="error_action">Thử lại (demo)</string>
+    <string name="dev_otp_open">Thử đăng nhập OTP dev</string>
+    <string name="dev_otp_title">Đăng nhập OTP dev</string>
+    <string name="dev_otp_close">Đóng và quên phiên trên máy</string>
+    <string name="dev_otp_note">Chỉ dữ liệu giả example.test. Phiên OTP không mở két. Đóng màn hình sẽ quên phiên trên máy, không tự đăng xuất máy chủ.</string>
+    <string name="dev_otp_email">Email giả example.test</string>
+    <string name="dev_otp_request">Xin mã OTP</string>
+    <string name="dev_otp_generic">Nếu email này có tài khoản, mã sẽ tới trong ít phút.</string>
+    <string name="dev_otp_code">Mã 6 chữ số</string>
+    <string name="dev_otp_verify">Xác minh mã</string>
+    <string name="dev_otp_resend">Xin mã mới</string>
+    <string name="dev_otp_wait">Chờ %1$d giây</string>
+    <string name="dev_otp_session">Phiên OTP-only</string>
+    <string name="dev_otp_locked">Két vẫn khóa. Chỉ xem trạng thái phiên và đăng xuất.</string>
+    <string name="dev_otp_expires">Hết hạn lúc %1$s</string>
+    <string name="dev_otp_checked">Lần kiểm tra máy chủ gần nhất %1$s</string>
+    <string name="dev_otp_status">Kiểm tra phiên</string>
+    <string name="dev_otp_logout">Đăng xuất máy chủ</string>
+    <string name="dev_otp_working">Đang xử lý</string>
+    <string name="dev_otp_invalid">Dữ liệu không hợp lệ. Chỉ dùng email giả và mã đúng định dạng.</string>
+    <string name="dev_otp_denied">Yêu cầu không khả dụng. Hãy thử lại khi sẵn sàng.</string>
+    <string name="dev_otp_unavailable">Dịch vụ chưa sẵn sàng. Không tự thử lại.</string>
+    <string name="dev_otp_loggedout">Máy chủ đã xác nhận đăng xuất.</string>
+    <string name="dev_otp_sessionunavailable">Phiên không còn khả dụng. Hãy đăng nhập lại.</string>
 </resources>

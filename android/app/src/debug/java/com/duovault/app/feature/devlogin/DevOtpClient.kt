@@ -42,10 +42,7 @@ internal interface DevOtpCodec {
 }
 internal class DevOtpClient(private val transport: DevOtpTransport, private val codec: DevOtpCodec) {
     suspend fun request(email: String, installationId: UUID): DevOtpAccepted {
-        val parts = email.split('@')
-        if (email.length > 254 || parts.size != 2 || parts[0].isEmpty() ||
-            !parts[1].equals("example.test", ignoreCase = true) || email.any { it.code !in 33..126 }
-        ) throw DevOtpException(DevOtpError.INVALID_INPUT)
+        if (!acceptsDevOtpEmail(email)) throw DevOtpException(DevOtpError.INVALID_INPUT)
         val wire = decode(call("POST", "/v1/auth/otp/requests", mapOf(
             "email" to email, "installation_id" to installationId.toString(),
         ), 1024), 202, codec::accepted)
@@ -60,13 +57,13 @@ internal class DevOtpClient(private val transport: DevOtpTransport, private val 
         val wire = decode(call("POST", "/v1/auth/otp/verifications", mapOf(
             "login_request" to reference.value, "code" to code, "installation_id" to installationId.toString(),
         ), 512), 200, codec::verified)
-        if (!opaque(wire.token) || wire.level != "otp_only" || wire.expires <= 0) invalidResponse()
+        if (!opaque(wire.token) || wire.level != "otp_only" || wire.expires !in 1..MAX_DEV_OTP_EPOCH) invalidResponse()
         return DevOtpSession(DevOtpToken(wire.token), wire.expires)
     }
 
     suspend fun status(token: DevOtpToken): DevOtpStatus {
         val wire = decode(call("GET", "/v1/session", token = token), 200, codec::status)
-        if (wire.level != "otp_only" || wire.serverTime <= 0 || wire.expires <= wire.serverTime) invalidResponse()
+        if (wire.level != "otp_only" || wire.serverTime !in 1..MAX_DEV_OTP_EPOCH || wire.expires !in 1..MAX_DEV_OTP_EPOCH || wire.expires <= wire.serverTime) invalidResponse()
         return DevOtpStatus(wire.expires, wire.serverTime)
     }
 
@@ -110,5 +107,13 @@ internal class DevOtpClient(private val transport: DevOtpTransport, private val 
     }
 }
 
+// Upper bound for safe platform date formatting (UTC year 9999).
+private const val MAX_DEV_OTP_EPOCH = 253402300799L
 private fun opaque(value: String) = value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
 internal fun invalidResponse(): Nothing = throw DevOtpException(DevOtpError.INVALID_RESPONSE)
+
+internal fun acceptsDevOtpEmail(email: String): Boolean {
+    val parts = email.split('@')
+    return email.length <= 254 && parts.size == 2 && parts[0].isNotEmpty() &&
+        parts[1].equals("example.test", ignoreCase = true) && email.all { it.code in 33..126 }
+}
