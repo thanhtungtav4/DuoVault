@@ -17,6 +17,9 @@ use zeroize::Zeroizing;
 pub const APP_ENV_VAR: &str = "APP_ENV";
 /// `true` hoặc `false`; không đặt là `false`.
 pub const LOGIN_ENABLED_VAR: &str = "LOGIN_ENABLED";
+/// Optional assertion of the fixed development SMTP address, never a selector.
+pub const DEV_MAILPIT_ADDRESS_VAR: &str = "DEV_MAILPIT_ADDRESS";
+pub(crate) const MAILPIT_ADDRESS: &str = "mailpit:1025";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppEnv {
@@ -57,6 +60,8 @@ pub enum AppConfigError {
     InvalidLoginFlag,
     #[error("LOGIN_ENABLED must not be true when APP_ENV is {0}")]
     LoginNotAllowed(AppEnv),
+    #[error("DEV_MAILPIT_ADDRESS must be the fixed dev Mailpit destination")]
+    InvalidMailpitAddress,
     #[error("{0} is not set")]
     MissingKey(&'static str),
     #[error("{0} must be <version>:<64 hex digits>, with a version from 1 to 2147483647")]
@@ -113,7 +118,12 @@ impl AppConfig {
         // Kiểm môi trường trước khi đọc khóa.
         let login = match (login_enabled, env) {
             (false, _) => None,
-            (true, AppEnv::Dev) => Some(LoginKeys::from_lookup(lookup)?),
+            (true, AppEnv::Dev) => {
+                if lookup(DEV_MAILPIT_ADDRESS_VAR).is_some_and(|value| value != MAILPIT_ADDRESS) {
+                    return Err(AppConfigError::InvalidMailpitAddress);
+                }
+                Some(LoginKeys::from_lookup(lookup)?)
+            }
             (true, AppEnv::Staging | AppEnv::Production) => {
                 return Err(AppConfigError::LoginNotAllowed(env));
             }
@@ -285,6 +295,24 @@ mod tests {
                 AppConfigError::LoginNotAllowed(env)
             );
         }
+    }
+
+    #[test]
+    fn dev_login_rejects_non_mailpit_destination_without_echo() {
+        for destination in ["", "smtp.example.test:25", "mailpit:25", "127.0.0.1:1025"] {
+            let mut vars = dev_login();
+            vars.insert("DEV_MAILPIT_ADDRESS", destination.to_owned());
+            let result = load(&vars);
+            assert!(result.is_err());
+            let rendered = format!("{}", result.unwrap_err());
+            assert!(rendered.contains("DEV_MAILPIT_ADDRESS"));
+            if !destination.is_empty() {
+                assert!(!rendered.contains(destination));
+            }
+        }
+        let mut vars = dev_login();
+        vars.insert("DEV_MAILPIT_ADDRESS", "mailpit:1025".to_owned());
+        assert!(load(&vars).is_ok());
     }
 
     #[test]

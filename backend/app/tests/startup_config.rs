@@ -65,6 +65,29 @@ fn login_starts_only_in_dev_with_five_distinct_keys() {
         "app: DEV_DIGEST_KEY_EMAIL_LOOKUP is not set\n"
     );
 
+    for address in ["mailpit:1025", "other.example.test:1025"] {
+        let result = start(
+            &[
+                &[
+                    ("APP_ENV", "dev"),
+                    ("LOGIN_ENABLED", "true"),
+                    ("DEV_MAILPIT_ADDRESS", address),
+                ],
+                keys.as_slice(),
+            ]
+            .concat(),
+        );
+        if address == "mailpit:1025" {
+            assert_eq!(result, CONFIG_ACCEPTED);
+        } else {
+            assert_eq!(
+                result,
+                "app: DEV_MAILPIT_ADDRESS must be the fixed dev Mailpit destination\n"
+            );
+            assert!(!result.contains(address));
+        }
+    }
+
     let mut short = keys.clone();
     short[4].1 = "1:c4c4c4";
     let mut repeated = keys.clone();
