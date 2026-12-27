@@ -31,6 +31,7 @@ mod otp_write;
 mod pool;
 mod role;
 mod schema;
+mod worker;
 
 pub use account_ledger::LedgerGenesisOutcome;
 pub use auth_session::OtpSession;
@@ -41,5 +42,10 @@ pub use otp_write::{
     OtpAdmissionTicket, OtpIssueWriteOutcome, OtpRequestTags, OtpVerificationWriteOutcome,
 };
 pub use pool::{ConnectError, PgStore, StoreTransaction};
-pub use role::{APP_ROLE, RoleRefusal};
+pub use role::{APP_ROLE, RoleRefusal, WORKER_ROLE};
 pub use schema::{EXPECTED_MIGRATION_VERSION, EXPECTED_SCHEMA_SHA256, NotReady};
+
+pub use worker::{
+    WORKER_DATABASE_URL_VAR, WorkerConfigError, WorkerConnectError, WorkerDatabaseConfig,
+    WorkerPgStore,
+};

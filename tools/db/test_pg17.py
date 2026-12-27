@@ -5051,11 +5051,12 @@ def db_roles_only():
         db_roles_checks.check_migrated(cid, DATABASE, psql)
 
 
-def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False):
+def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False):
     # Fake per-run credentials are never echoed. Native integration test
     # uses the exact same PgStore + HTTP router as the normal test harness.
     admin_password = secrets.token_hex(16)
     app_password = secrets.token_hex(16)
+    worker_password = secrets.token_hex(16) if all_tests or worker_only else None
     with fixture(loopback_password=admin_password) as cid:
         cmd = psql(cid, "postgres")
         version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
@@ -5067,13 +5068,16 @@ def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False,
                              f"REVOKE ALL ON DATABASE {DATABASE}_drift FROM PUBLIC;\n"
                              f"GRANT CONNECT ON DATABASE {DATABASE}_drift TO duetvault_app, duetvault_worker, duetvault_migrator;\n"
                              f"GRANT CREATE ON DATABASE {DATABASE}_drift TO duetvault_owner;\n"
-                             f"ALTER ROLE duetvault_app PASSWORD '{app_password}';\n",
+                             f"ALTER ROLE duetvault_app PASSWORD '{app_password}';\n"
+                             + (f"ALTER ROLE duetvault_worker PASSWORD '{worker_password}';\n"
+                                if worker_password is not None else ""),
                        stdout=subprocess.DEVNULL)
         address = docker("port", cid, "5432/tcp", capture_output=True, text=True).stdout.strip()
         require(re.fullmatch(r"127\.0\.0\.1:[0-9]+", address) is not None, "unsafe test listener")
         port = int(address.rsplit(":", 1)[1])
         require(port != 5432 and 0 < port < 65536, "unsafe test port")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PG")
+               and k not in ("WORKER_DATABASE_URL", "DUETVAULT_TEST_PG17_WORKER_URL")}
         env.update({
             "RUST_TEST_THREADS": "1",
             "DUETVAULT_TEST_PG17_ADMIN_URL": f"postgres://postgres:{admin_password}@{address}/{DATABASE}?sslmode=disable",
@@ -5082,9 +5086,15 @@ def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False,
         args = ["cargo", "test", "-p", "duovault-postgres",
                 "--test", "pg17", "--locked", "--offline"]
         if not all_tests:
-            args.append("rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift")
+            args.append("worker_store::" if worker_only else
+                        "rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift")
         if not login_service_only and not seed_only:
-            result = subprocess.run(args, cwd=DB.parents[1], env=env).returncode
+            # Only the backend native integration suite receives its own
+            # disposable worker secret; do not pass it to app/seed tests.
+            native_env = dict(env)
+            if worker_password is not None:
+                native_env["DUETVAULT_TEST_PG17_WORKER_URL"] = f"postgres://duetvault_worker:{worker_password}@{address}/{DATABASE}?sslmode=disable"
+            result = subprocess.run(args, cwd=DB.parents[1], env=native_env).returncode
             if result or (not all_tests and not session_rate_only):
                 return result
         # Explicit ignored test, run only in this disposable PG17 fixture.
@@ -5111,6 +5121,8 @@ if __name__ == "__main__":
         sys.exit(ready_drift_only(session_rate_only=True))
     if sys.argv[1:] == ["--dev-seed-tests"]:
         sys.exit(ready_drift_only(seed_only=True))
+    if sys.argv[1:] == ["--worker-store-tests"]:
+        sys.exit(ready_drift_only(worker_only=True))
     if sys.argv[1:] == ["--postgres-tests"]:
         sys.exit(ready_drift_only(all_tests=True))
     main()
