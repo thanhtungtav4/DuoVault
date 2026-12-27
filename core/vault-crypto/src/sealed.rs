@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 
 use crate::codec::{Reader, Writer};
 use crate::keys::MAX_SEALED_METADATA_LEN;
+use crate::manifest::MAX_MANIFEST_LEN;
 use crate::{Error, Scope, random};
 
 const MAGIC: [u8; 4] = *b"DVSB";
@@ -48,6 +49,8 @@ impl Purpose {
     const fn max_plaintext(self) -> usize {
         match self {
             Self::Metadata => MAX_SEALED_METADATA_LEN - OVERHEAD,
+            // Danh mục cộng khóa công khai và vài khóa đã bọc.
+            Self::TransferPackage | Self::Backup => MAX_MANIFEST_LEN + 4096,
             _ => 4096,
         }
     }

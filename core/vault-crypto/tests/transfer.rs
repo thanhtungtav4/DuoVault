@@ -34,12 +34,16 @@ impl Fixture {
     }
 
     fn in_scope(scope: Scope) -> Self {
+        Self::with_files(scope, &[(1, 70_000), (2, 10), (3, 10)])
+    }
+
+    fn with_files(scope: Scope, sizes: &[(u8, usize)]) -> Self {
         let owner = DeviceIdentity::generate(device(1)).unwrap();
         let key = ContainerKey::generate(scope).unwrap();
         let (metadata_key, wrapped_metadata_key) = key.create_metadata_key().unwrap();
         let mut files = Vec::new();
         let mut entries = Vec::new();
-        for (id, len) in [(1, 70_000), (2, 10), (3, 10)] {
+        for &(id, len) in sizes {
             let context = file_in(scope, id);
             let (bytes, file_key, digest) =
                 encrypt(context, ContentSuite::Aes256Gcm, &content(len));
@@ -703,4 +707,22 @@ fn packaging_stays_within_the_transfer_allowance() {
     let extra = outgoing.package.len() + outgoing.message.len();
     // Khoảng 1 KiB cho mỗi tệp và 3 KiB cố định.
     assert!(extra < 3 * 1024 + 3 * 1024, "{extra}");
+}
+
+#[test]
+fn a_larger_vault_still_fits_in_a_package_and_a_backup() {
+    let sizes: Vec<_> = (1..=60).map(|id| (id, 10)).collect();
+    let fixture = Fixture::with_files(vault(), &sizes);
+    let (outgoing, incoming) = transferred(&fixture, &new_phone());
+    let received = incoming.open_package(&outgoing.package).unwrap();
+    assert_eq!(received.checklist().remaining().len(), 60);
+    let recovery = RecoveryKey::generate().unwrap();
+    let password = seal_with_password(&fixture.key, "fake", cost(), 1).unwrap();
+    let slot = recovery.seal_vault_key(&fixture.key, 1).unwrap();
+    let head = backup::create(&fixture.source(), &slots(&password, &slot), 1, NOW).unwrap();
+    let opened = Backup::read(&head, vault().id())
+        .unwrap()
+        .open_with_recovery_key(&recovery, 0)
+        .unwrap();
+    assert_eq!(opened.checklist().remaining().len(), 60);
 }

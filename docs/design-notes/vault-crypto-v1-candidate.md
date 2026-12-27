@@ -79,7 +79,7 @@ HPKE Base không chứng thực người gửi. Không có chữ ký thì server
 - Phần đầu: `mở đầu 8 | phạm vi 25 | số thứ tự u64 | policy u64 | thành viên u64 | thời điểm u64 | băm phần đầu trước 32 | máy ký 16 | số mục u32 | băm các mục 32`, rồi chữ ký 64, rồi các mục xếp tăng theo ID tệp.
 - Mục: `ngữ cảnh 50 | độ dài bản mã u64 | SHA-256 bản mã 32 | khóa tệp đã bọc | độ dài u32 | siêu dữ liệu kín`.
 - Nhãn: `"duetvault/manifest/v1/"` + `sign`, `head`, `entries`.
-- Trần 100.000 mục và 128 MiB, kiểm trước mọi phép mật mã. Hộp kín có trần theo mục đích: 4 KiB cho khóa, cỡ siêu dữ liệu tối đa cho mục đích 3.
+- Trần 100.000 mục và 128 MiB, kiểm trước mọi phép mật mã. Hộp kín có trần theo mục đích: 4 KiB cho khóa, cỡ siêu dữ liệu tối đa cho mục đích 3, cỡ danh mục tối đa cộng 4 KiB cho mục đích 8 và 10.
 - Mốc: `mở đầu 8 | phạm vi 25 | số thứ tự | policy | thành viên | băm phần đầu 32`.
 
 ### Ghép cặp hai máy (FR-02a)
