@@ -124,9 +124,16 @@ def sql(cid, query):
     # Only owned disposable Postgres, narrow app role, query strings built
     # entirely from generated UUIDs and fake HMAC tags. No SQL/secret logs.
     proc = subprocess.run(["docker", "exec", "-i", cid, "psql", "-U", "duetvault_app",
-                           "-d", "duetvault", "-Atq", "-v", "ON_ERROR_STOP=1", "-f", "-"],
+                           "-d", "duetvault", "-Atq", "-v", "ON_ERROR_STOP=1",
+                           "-v", "VERBOSITY=terse", "-f", "-"],
                           input=query, capture_output=True, text=True, check=False)
-    require(proc.returncode == 0, "disposable SQL fixture/check failed")
+    if proc.returncode != 0:
+        # Diagnose only the first error line; omit DETAIL/CONTEXT/SQL.
+        # All fixture values are synthetic, but do not disclose them anyway.
+        line = next((line for line in proc.stderr.splitlines()
+                     if "ERROR:" in line or "FATAL:" in line), "psql failed")
+        line = re.sub(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32,}", "[redacted]", line)
+        raise RuntimeError("disposable SQL fixture/check failed: " + line[:240])
     return proc.stdout.strip()
 
 
