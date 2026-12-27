@@ -4,9 +4,9 @@ use duovault_postgres::{
     WorkerConfigError, WorkerConnectError, WorkerDatabaseConfig, WorkerPgStore,
 };
 
-const WORKER_URL_VAR: &str = "DUETVAULT_TEST_PG17_WORKER_URL";
+pub(super) const WORKER_URL_VAR: &str = "DUETVAULT_TEST_PG17_WORKER_URL";
 
-fn worker_config() -> WorkerDatabaseConfig {
+pub(super) fn worker_config() -> WorkerDatabaseConfig {
     WorkerDatabaseConfig::from_url(url(WORKER_URL_VAR).as_str()).unwrap()
 }
 
