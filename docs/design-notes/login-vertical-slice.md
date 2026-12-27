@@ -58,7 +58,8 @@ dịch** nữa. Giao dịch đầu kiểm khả năng ghi audit và lưu in-flig
 so mã, commit; giao dịch sau so mã, ghi kết quả/audit/hiệu ứng bắt buộc và
 cấp phiên nếu đúng, cùng commit. Lỗi giao dịch sau không cấp token; lượt
 in-flight hết hạn tính một lần sai. Hàng giả so thẻ giả, không tạo phiên;
-audit-full trước admission không đốt lượt. Giao dịch phát hành gửi bằng
+audit đầy trước cấp vé in-flight không tăng số lần sai; lượt rate đã commit
+không hoàn lại. Giao dịch phát hành gửi bằng
 queue hữu hạn sau khi response acceptance được chuyển cho HTTP transport,
 không phải sau TCP ACK của thiết bị; mất thư thì dùng cooldown hiện có.
 Các khóa, mã OTP và Mailpit chỉ cho dev, không chốt crypto.
