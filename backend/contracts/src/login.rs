@@ -319,6 +319,9 @@ fn parse_object<T: serde::de::DeserializeOwned>(
 }
 
 /// Thân `202`, giống nhau dù email có tài khoản hay không.
+/// App phải giữ `login_request` đi cùng mã đang chờ, khóa nút gửi lại
+/// đến `resend_after_seconds`. Xin lại sớm có thể nhận ref giả mới,
+/// trong khi mã đã gửi vẫn chỉ thuộc ref trước đó.
 #[derive(Debug, Serialize)]
 pub struct OtpRequestAccepted {
     pub login_request: LoginRequestRef,
