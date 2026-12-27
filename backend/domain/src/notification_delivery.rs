@@ -47,9 +47,16 @@
 //! của các kind còn lại vẫn đóng fail-closed chờ Smith chốt tập
 //! thông báo; domain chỉ ép ràng buộc cấu trúc dạng người nhận ↔
 //! họ hiệu ứng (ma trận
-//! dưới) và nội dung allowlist. Bản ghi chỉ giữ kind đóng bọc nguyên
-//! các enum kind hiện có + định danh ngữ cảnh tối thiểu: không chuỗi
-//! tự do, không kind lượt xem (§11 không push từng lượt xem), không
+//! dưới) và nội dung allowlist.
+//! Ma trận không chứng minh vai trò owner/member/former hoặc danh
+//! tính email cũ/mới từ chính bản ghi giao. Adapter phải resolve từ
+//! ảnh chụp aggregate nguồn có thẩm quyền trong giao dịch nguồn,
+//! không dùng lại người nhận trình để tự làm bằng chứng, không suy
+//! former từ vai trò hiện tại. Giữ residual này đến khi từng resolver
+//! thật được nối và kiểm thử; không mở đường enqueue tổng quát.
+//!
+//! Bản ghi chỉ giữ kind đóng bọc nguyên các enum kind hiện có
+//! cùng định danh ngữ cảnh tối thiểu: không chuỗi tự do, không kind lượt xem (§11 không push từng lượt xem), không
 //! `item_id` (hiệu ứng xóa tệp/tải lên cố ý không mang; deep link tối
 //! đa tới space), không tên tệp/ảnh/tên space/tên thành viên/địa chỉ
 //! email/token push/IP/PII trong bản ghi, khẳng định, hiệu ứng, lỗi
