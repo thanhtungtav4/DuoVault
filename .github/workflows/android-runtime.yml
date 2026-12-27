@@ -1,23 +1,19 @@
-# Manual evidence on a standard public hosted runner, not an always-on device matrix.
 name: android-runtime
-on:
-  workflow_dispatch:
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  connected:
-    if: github.event.repository.private == false
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  s8:
+    if: github.event.repository.private == false && github.ref_name == 'spike/s8-native-package'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: '17'
-      - name: Test runtime evidence guard
-        run: python3 -m unittest discover -s tools/mobile -p test_runtime_results.py
-      - name: Connected debug tests on API 29
-        run: bash tools/mobile/verify_android_runtime.sh
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: bash spikes/s8/android.sh

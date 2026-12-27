@@ -1,0 +1,35 @@
+name: S8Probe
+options:
+  bundleIdPrefix: com.duovault.spike
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    GENERATE_INFOPLIST_FILE: YES
+targets:
+  S8Probe:
+    type: application
+    platform: iOS
+    sources: [Probe]
+    dependencies:
+      - framework: DuoVaultCore.xcframework
+        embed: false
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.duovault.spike.s8
+  S8ProbeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [ProbeTests]
+    dependencies:
+      - target: S8Probe
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.duovault.spike.s8.tests
+schemes:
+  S8Probe:
+    build:
+      targets:
+        S8Probe: all
+        S8ProbeTests: [test]
+    test:
+      targets: [S8ProbeTests]
