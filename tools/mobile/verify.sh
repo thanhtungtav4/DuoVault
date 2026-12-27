@@ -6,7 +6,7 @@ cd "$root"
 case "${1:-}" in
   android)
     shift
-    python3 -m unittest discover -s tools/mobile -p test_release_artifact.py
+    python3 -m unittest discover -s tools/mobile -p 'test_*.py'
     cd android
     ./gradlew --no-daemon --console=plain assembleDebug testDebugUnitTest lintDebug assembleRelease lintRelease "$@"
     exec python3 "$root/tools/mobile/check_release_artifact.py" android \
