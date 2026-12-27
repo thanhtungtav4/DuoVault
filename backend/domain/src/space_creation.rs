@@ -935,6 +935,38 @@ fn map_space_operation_ledger_create_error(error: SpaceOperationLedgerError) -> 
     }
 }
 
+/// Production genesis planner: require post-genesis audit and operation
+/// ledger headroom before the atomic, authority-checked bundle escapes.
+/// Call only for new creation after the exact-retry check, not to restore
+/// existing rows or re-evaluate committed policies.
+///
+/// # Errors
+/// Existing creation errors, including the generic invalid policy errors
+/// when the resulting genesis has insufficient free capacity.
+pub fn plan_production_space_creation(
+    request: SpaceCreationRequest,
+    authority: SpaceCreationAuthority<'_>,
+) -> Result<SpaceCreationBundle, SpaceCreationError> {
+    let bundle = plan_space_creation(request, authority)?;
+    let audit = bundle.audit_log();
+    if audit
+        .policy()
+        .max_tracked_entries
+        .saturating_sub(audit.tracked_count())
+        < crate::cto_policy::SPACE_GENESIS_MIN_AUDIT_FREE_ENTRIES
+    {
+        return Err(SpaceCreationError::InvalidAuditPolicy);
+    }
+    let ledger = bundle.space_operation_ledger();
+    if !crate::cto_policy::production_ledger_has_headroom(
+        ledger.policy().max_tracked_entries,
+        ledger.tracked_count(),
+    ) {
+        return Err(SpaceCreationError::InvalidSpaceOperationLedgerPolicy);
+    }
+    Ok(bundle)
+}
+
 /// Lập kế hoạch tạo một space: xét quyền tạo trên aggregate thẩm
 /// quyền thật rồi dựng bundle genesis nguyên tử, theo đúng thứ tự
 /// kiểm cố định và hợp đồng tầng gọi ở doc module. Thuần và xác
@@ -947,6 +979,10 @@ fn map_space_operation_ledger_create_error(error: SpaceOperationLedgerError) -> 
 /// [`SpaceCreationError`] phân biệt lý do cho phía server theo thứ tự
 /// kiểm ở doc module; ra ngoài chỉ trả `public_code`. Mọi lỗi đều
 /// không trả bundle một phần.
+///
+/// Structural planner for fixtures/in-memory dev. Real newly persisted
+/// genesis must use [plan_production_space_creation] after exact-retry
+/// lookup, not this lower-level planner directly.
 pub fn plan_space_creation(
     request: SpaceCreationRequest,
     authority: SpaceCreationAuthority<'_>,
@@ -1925,6 +1961,54 @@ mod tests {
         fn plan_default(&self) -> SpaceCreationBundle {
             self.plan(request()).unwrap()
         }
+    }
+
+    #[test]
+    fn production_space_genesis_requires_post_genesis_headroom_only_for_new_creation() {
+        let fixture = Fixture::new();
+        let plan = |audit_cap, ledger_cap| {
+            let mut req = request();
+            req.audit_policy.max_tracked_entries = audit_cap;
+            req.space_operation_ledger_policy.max_tracked_entries = ledger_cap;
+            plan_production_space_creation(req, fixture.authority())
+        };
+        assert_eq!(
+            plan(1, 20).err(),
+            Some(SpaceCreationError::InvalidAuditPolicy)
+        );
+        assert_eq!(
+            plan(2, 19).err(),
+            Some(SpaceCreationError::InvalidSpaceOperationLedgerPolicy)
+        );
+        let accepted = plan(2, 20).unwrap();
+        assert_eq!(accepted.audit_log().tracked_count(), 1);
+        assert_eq!(accepted.audit_log().policy().max_tracked_entries, 2);
+        assert_eq!(accepted.space_operation_ledger().tracked_count(), 2);
+        assert_eq!(
+            accepted
+                .space_operation_ledger()
+                .policy()
+                .max_tracked_entries,
+            20
+        );
+        plan(
+            crate::cto_policy::SPACE_AUDIT_MAX_ENTRIES,
+            crate::cto_policy::SPACE_OPERATION_LEDGER_MAX_ENTRIES,
+        )
+        .unwrap();
+
+        let mut tiny = request();
+        tiny.audit_policy.max_tracked_entries = 1;
+        tiny.space_operation_ledger_policy.max_tracked_entries = 2;
+        let existing = fixture.plan(tiny).unwrap();
+        assert_eq!(existing.audit_log().tracked_count(), 1);
+        assert_eq!(existing.space_operation_ledger().tracked_count(), 2);
+        assert_eq!(
+            accepted
+                .fingerprint()
+                .classify_retry(existing.fingerprint()),
+            SpaceCreationRetryClassification::ExactRetry
+        );
     }
 
     fn assert_genesis_exact(bundle: &SpaceCreationBundle) {

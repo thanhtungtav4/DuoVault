@@ -6,7 +6,8 @@ use duovault_domain::{
     account_audit_log::AccountAuditLogPolicy,
     account_creation::{
         AccountCreationPolicy, AccountCreationRequest, RecoverySetup,
-        VerifiedAccountEmailOtpAssertion, VerifiedVaultGenesisAssertion, plan_account_creation,
+        VerifiedAccountEmailOtpAssertion, VerifiedVaultGenesisAssertion,
+        plan_production_account_creation,
     },
     device_directive::DeviceDirectivePolicy,
     email_address::NormalizedEmail,
@@ -69,7 +70,7 @@ impl PgStore {
         let identity = EmailIdentityId::new();
         let device = DeviceId::new();
         let backup_operation = VaultBackupOperationId::new();
-        let bundle = plan_account_creation(
+        let bundle = plan_production_account_creation(
             AccountCreationRequest {
                 operation_id: operation,
                 account_id: account,

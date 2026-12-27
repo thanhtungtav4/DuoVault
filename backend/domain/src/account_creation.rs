@@ -1107,6 +1107,40 @@ fn map_vault_backup_create_error(error: VaultBackupError) -> AccountCreationErro
     }
 }
 
+/// Production genesis planner: require actual post-genesis headroom before
+/// yielding a bundle to a persistence adapter. The underlying pure planner
+/// validates authority/intent and builds an atomic bundle; on insufficient
+/// capacity the bundle never escapes. Existing exact retries are classified
+/// before invoking this function, with no policy re-evaluation.
+///
+/// # Errors
+/// Existing creation errors, including generic invalid audit or ledger policy
+/// if the constructed genesis lacks the minimum free capacity.
+pub fn plan_production_account_creation(
+    request: AccountCreationRequest,
+    email_otp_assertion: VerifiedAccountEmailOtpAssertion,
+    vault_assertion: VerifiedVaultGenesisAssertion,
+) -> Result<AccountCreationBundle, AccountCreationError> {
+    let bundle = plan_account_creation(request, email_otp_assertion, vault_assertion)?;
+    let audit = bundle.audit_log();
+    if audit
+        .policy()
+        .max_tracked_entries
+        .saturating_sub(audit.tracked_count())
+        < crate::cto_policy::ACCOUNT_GENESIS_MIN_AUDIT_FREE_ENTRIES
+    {
+        return Err(AccountCreationError::InvalidAuditPolicy);
+    }
+    let ledger = bundle.operation_ledger();
+    if !crate::cto_policy::production_ledger_has_headroom(
+        ledger.policy().max_tracked_entries,
+        ledger.entry_count(),
+    ) {
+        return Err(AccountCreationError::InvalidOperationLedgerPolicy);
+    }
+    Ok(bundle)
+}
+
 /// Lập kế hoạch tạo một tài khoản: xét hai khẳng định genesis đã xác
 /// minh rồi dựng bundle genesis nguyên tử, theo đúng thứ tự kiểm cố
 /// định và hợp đồng tầng gọi ở doc module. Thuần và xác định, không
@@ -1120,6 +1154,10 @@ fn map_vault_backup_create_error(error: VaultBackupError) -> AccountCreationErro
 /// [`AccountCreationError`] phân biệt lý do cho phía server theo thứ
 /// tự kiểm ở doc module; ra ngoài chỉ trả `public_code`. Mọi lỗi đều
 /// không trả bundle một phần.
+///
+/// Structural planner for fixtures/in-memory dev and reusable domain validation.
+/// Real newly persisted genesis must use [plan_production_account_creation]
+/// after exact-retry lookup, not this lower-level planner directly.
 pub fn plan_account_creation(
     request: AccountCreationRequest,
     email_otp_assertion: VerifiedAccountEmailOtpAssertion,
@@ -1782,6 +1820,55 @@ mod tests {
             at(-60),
             at(240),
         )
+    }
+
+    #[test]
+    fn production_account_genesis_requires_post_genesis_headroom_only_for_new_creation() {
+        let plan = |audit_cap, ledger_cap| {
+            let mut req = request();
+            req.audit_policy.max_tracked_entries = audit_cap;
+            req.operation_ledger_policy.max_tracked_entries = ledger_cap;
+            plan_production_account_creation(
+                req,
+                otp_assertion(),
+                vault_assertion(RecoverySetup::File),
+            )
+        };
+        assert_eq!(
+            plan(2, 20).err(),
+            Some(AccountCreationError::InvalidAuditPolicy)
+        );
+        assert_eq!(
+            plan(3, 19).err(),
+            Some(AccountCreationError::InvalidOperationLedgerPolicy)
+        );
+        let accepted = plan(3, 20).unwrap();
+        assert_eq!(accepted.audit_log().tracked_count(), 1);
+        assert_eq!(accepted.audit_log().policy().max_tracked_entries, 3);
+        assert_eq!(accepted.operation_ledger().entry_count(), 1);
+        assert_eq!(accepted.operation_ledger().policy().max_tracked_entries, 20);
+        plan(
+            crate::cto_policy::SECURITY_AUDIT_MAX_ENTRIES,
+            crate::cto_policy::ACCOUNT_OPERATION_LEDGER_MAX_ENTRIES,
+        )
+        .unwrap();
+
+        // The structural planner remains suitable for intentional tiny-cap fixtures.
+        // A later server-policy change cannot invalidate an exact committed retry.
+        let mut tiny = request();
+        tiny.audit_policy.max_tracked_entries = 1;
+        tiny.operation_ledger_policy.max_tracked_entries = 1;
+        let existing =
+            plan_account_creation(tiny, otp_assertion(), vault_assertion(RecoverySetup::File))
+                .unwrap();
+        assert_eq!(existing.audit_log().tracked_count(), 1);
+        assert_eq!(existing.operation_ledger().entry_count(), 1);
+        assert_eq!(
+            accepted
+                .fingerprint()
+                .classify_retry(existing.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
     }
 
     fn plan_default(setup: RecoverySetup) -> AccountCreationBundle {

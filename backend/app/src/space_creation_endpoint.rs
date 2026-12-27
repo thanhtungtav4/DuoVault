@@ -3,6 +3,10 @@
 //! sáu aggregate + sổ khử trùng lặp cấp tài khoản, một critical
 //! section). Seed `insert_space_slot` của kho chỉ còn `cfg(test)`.
 //!
+//! The future real persistence adapter must use the domain production space
+//! genesis planner after exact retry lookup; this facade intentionally remains
+//! fake and supports the existing small-policy fixtures.
+//!
 //! # Hợp đồng
 //!
 //! - [`SpaceCreationEndpoint`] mượn kho dev và bundle tài khoản,
