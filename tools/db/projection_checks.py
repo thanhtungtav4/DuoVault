@@ -13,7 +13,8 @@ def fingerprint_sql(db_dir):
 def check_catalog(db_dir, s, version=39):
     """Pin observed PG17 exact schema, not only privileges inferred from SQL."""
     expected = {38: 'c360f120069f6b635dc055f6c17891f4a5302766bb20c08330d1c9a944b31804',
-                39: '926877fdabc20e4c0e0fe2003ac76127e0474e5bd2a11a5b833d59ce2e534abd'}[version]
+                39: '926877fdabc20e4c0e0fe2003ac76127e0474e5bd2a11a5b833d59ce2e534abd',
+                40: 'c170721cb319ee32a5055cb4e5dafd9c4cb825f51125bf8911028fc46ce356bb'}[version]
     if s.send(fingerprint_sql(db_dir)) != [expected]:
         raise RuntimeError('0038 catalog fingerprint drift')
     rows = s.send("""SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull,
@@ -44,7 +45,7 @@ def check_catalog(db_dir, s, version=39):
         raise RuntimeError('0038 invoker function ACL drift')
     print('0038 exact projection catalog, 3 columns, invoker functions and app/worker ACL',flush=True)
 
-    if version == 39:
+    if version >= 39:
         rows = s.send("""SELECT pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull,a.atthasdef,
             pg_catalog.has_column_privilege('duetvault_app',a.attrelid,a.attname,'UPDATE'),
             pg_catalog.has_column_privilege('duetvault_worker',a.attrelid,a.attname,'UPDATE')
