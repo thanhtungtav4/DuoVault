@@ -35,10 +35,10 @@ pub struct DevLoginVerify<'a> {
 impl<'a> DevLoginVerify<'a> {
     #[must_use]
     pub fn from_config(config: &'a AppConfig) -> Option<Self> {
-        if config.env != AppEnv::Dev {
+        if config.env() != AppEnv::Dev {
             return None;
         }
-        config.login.as_ref().map(|keys| Self { keys })
+        config.login_keys().map(|keys| Self { keys })
     }
 
     /// None is a uniform authentication failure; unavailable is generic 503.

@@ -765,6 +765,20 @@ class ComposeGuardTest(unittest.TestCase):
         for port in dev["services"]["mailpit"]["ports"]:
             self.assertEqual(port["host_ip"], "127.0.0.1")
 
+    def test_dev_login_network_only_caddy_and_app(self):
+        base = self.render(BASE)
+        self.assertNotIn("login", base["networks"])
+        dev = self.render(DEV)
+        self.assertTrue(dev["networks"]["login"]["internal"])
+        self.assertEqual({name for name, svc in dev["services"].items()
+                          if "login" in (svc.get("networks") or {})}, {"caddy", "app"})
+        self.assertEqual(dev["services"]["caddy"]["networks"]["login"]["ipv4_address"], "172.30.254.2")
+        self.assertEqual(dev["services"]["app"]["networks"]["login"]["ipv4_address"], "172.30.254.3")
+        self.assertIn("app-login", dev["services"]["app"]["networks"]["login"]["aliases"])
+        caddy = (REPO / "infra" / "compose" / "Caddyfile.dev").read_text()
+        self.assertIn("header_up X-DuetVault-Client-IP {remote_host}", caddy)
+        self.assertIn("reverse_proxy app-login:8080", caddy)
+
     def test_healthcheck_command_has_no_password_material(self):
         config = self.render_mutated([])
         postgres = config["services"]["postgres"]

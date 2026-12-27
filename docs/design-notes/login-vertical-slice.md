@@ -49,6 +49,29 @@ Cả bốn bảng nằm trong một migration `0033_email_otp_login.sql`. Mốc 
 - `account_otp_defences` (0022) dùng nguyên. 0022 cố ý không lưu thẻ mã, nên thẻ nằm ở `otp_login_requests`.
 - `leases.session_id` là phiên **xem nội dung**, không phải phiên đăng nhập; không nối hai thứ này.
 
+### Cập nhật triển khai dev (27/12/2026)
+
+Mô tả giao dịch bên dưới là thiết kế ban đầu. Bản triển khai dùng quyết
+định sau đó của Ember được duyệt theo ủy quyền CTO: admission rate riêng
+commit trước rồi mới xử lý nghiệp vụ; kiểm OTP thực sự chia **hai giao
+dịch** nữa. Giao dịch đầu kiểm khả năng ghi audit và lưu in-flight trước khi
+so mã, commit; giao dịch sau so mã, ghi kết quả/audit/hiệu ứng bắt buộc và
+cấp phiên nếu đúng, cùng commit. Lỗi giao dịch sau không cấp token; lượt
+in-flight hết hạn tính một lần sai. Hàng giả so thẻ giả, không tạo phiên;
+audit đầy trước cấp vé in-flight không tăng số lần sai; lượt rate đã commit
+không hoàn lại. Giao dịch phát hành gửi bằng
+queue hữu hạn sau khi response acceptance được chuyển cho HTTP transport,
+không phải sau TCP ACK của thiết bị; mất thư thì dùng cooldown hiện có.
+Các khóa, mã OTP và Mailpit chỉ cho dev, không chốt crypto.
+
+Đọc phiên/logout cũng phải admission commit riêng: 0036 thêm hai trục
+IP (120/phút) và HMAC token (30/phút), cửa sổ half-open, generic 503 kể cả
+logout không được nhận. IP chỉ từ peer Caddy cố định và header được ghi
+đè trên mạng login nội bộ. Theo Q10 OTP dùng IPv4; đọc phiên/logout hỗ trợ
+IPv6 /64 và quy IPv4-mapped về IPv4. Không mở route staging/production.
+Xem hướng dẫn vận hành ở [infra README](../../infra/README.md); không nâng
+AC/gate chỉ vì có route.
+
 ### Giao dịch
 
 **Xin mã**

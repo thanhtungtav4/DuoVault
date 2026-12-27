@@ -33,13 +33,9 @@ pub(crate) fn request(email: &str, installation: Uuid) -> OtpRequest {
 #[test]
 fn service_refuses_disabled_and_nondev_config() {
     for env in [AppEnv::Dev, AppEnv::Production, AppEnv::Staging] {
-        assert!(DevLoginIssue::from_config(&AppConfig { env, login: None }).is_none());
+        assert!(DevLoginIssue::from_config(&AppConfig::for_test(env, None)).is_none());
         assert_eq!(
-            DevLoginIssue::from_config(&AppConfig {
-                env,
-                login: Some(keys())
-            })
-            .is_some(),
+            DevLoginIssue::from_config(&AppConfig::for_test(env, Some(keys()))).is_some(),
             env == AppEnv::Dev,
         );
     }
@@ -120,12 +116,9 @@ pub(crate) async fn seed_with_audit_cap(
 #[ignore = "requires disposable PostgreSQL 17 via tools/db/test_pg17.py --login-issue-tests"]
 async fn real_pg17_issue_commits_real_and_decoy_and_rate_cap() {
     let store = store().await;
-    let cfg = AppConfig {
-        env: AppEnv::Dev,
-        login: Some(keys()),
-    };
+    let cfg = AppConfig::for_test(AppEnv::Dev, Some(keys()));
     let service = DevLoginIssue::from_config(&cfg).unwrap();
-    let keys = cfg.login.as_ref().unwrap();
+    let keys = cfg.login_keys().unwrap();
     let email = format!("fixture-{}@example.test", Uuid::new_v4());
     let account = seed(&store, keys, &email).await;
     let install = Uuid::new_v4();
@@ -248,12 +241,9 @@ async fn real_pg17_issue_commits_real_and_decoy_and_rate_cap() {
 #[ignore = "requires disposable PostgreSQL 17 via tools/db/test_pg17.py --login-issue-tests"]
 async fn real_pg17_nonfake_recipient_is_decoy_and_failure_is_generic() {
     let store = store().await;
-    let cfg = AppConfig {
-        env: AppEnv::Dev,
-        login: Some(keys()),
-    };
+    let cfg = AppConfig::for_test(AppEnv::Dev, Some(keys()));
     let service = DevLoginIssue::from_config(&cfg).unwrap();
-    let keys = cfg.login.as_ref().unwrap();
+    let keys = cfg.login_keys().unwrap();
     // Reserved .invalid, not a real mailbox; deliberately outside the only
     // allowed fake mail suffix. Even an accidental DB match must not issue.
     let email = format!("fixture-{}@example.invalid", Uuid::new_v4());

@@ -85,12 +85,27 @@ pub struct LoginKeys {
 
 #[derive(Debug)]
 pub struct AppConfig {
-    pub env: AppEnv,
+    env: AppEnv,
     /// `None` khi đăng nhập tắt.
-    pub login: Option<LoginKeys>,
+    login: Option<LoginKeys>,
 }
 
 impl AppConfig {
+    #[must_use]
+    pub const fn env(&self) -> AppEnv {
+        self.env
+    }
+
+    #[must_use]
+    pub const fn login_keys(&self) -> Option<&LoginKeys> {
+        self.login.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn for_test(env: AppEnv, login: Option<LoginKeys>) -> Self {
+        Self { env, login }
+    }
+
     /// Đọc từ môi trường của process.
     ///
     /// # Errors

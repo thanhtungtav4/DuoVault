@@ -85,8 +85,9 @@ Lệnh `docker compose` gọi tay không đi qua khóa; không chạy song song 
   Mật khẩu mới không khớp volume `pgdata` đã init bằng mật khẩu cũ, nên
   `up` lại sẽ lỗi xác thực DB: khôi phục `.env.dev` cũ, hoặc
   `clean --yes` để xóa volume rồi `up` từ đầu.
-- Mailpit chỉ là hộp thư giả để smoke SMTP/API; app chưa gửi mail, chưa có
-  luồng OTP-mail nào chạy qua đây. Ba lớp bằng chứng DB tách riêng:
+- Mailpit chỉ là hộp thư giả. Smoke SMTP/API của hạ tầng không chứng minh
+  app gửi OTP. Luồng OTP cục bộ, khi bật cờ rõ ràng, dùng đích cố định
+  Mailpit theo mục "Kiểm thử đăng nhập OTP" dưới đây. Ba lớp bằng chứng DB tách riêng:
   (1) `psql SELECT 1` trong smoke chỉ kiểm tra kết nối DB; (2) Mốc code
   `9dc17f5` gồm PR #22 (docs 1.45), #23 (app dùng login CSDL ít quyền), #24
   (app nối PostgreSQL, `GET /v1/ready`) và #26 (kiểm tra G0 bằng Docker
@@ -1469,3 +1470,43 @@ tài khoản. Binary không có trong image app bình thường. Seed đi qua
 plan_account_creation với chứng thực giả chỉ trong feature dev-seed, lưu
 đủ các đầu sổ trong một giao dịch; không phải luồng tạo tài khoản thật hay
 bằng chứng G2. Không dùng với staging, production hoặc dữ liệu thật.
+
+
+### Kiểm thử đăng nhập OTP (chỉ dev cục bộ)
+
+Route mặc định không đăng ký. Để kiểm thủ công bằng dữ liệu giả trên stack
+dev riêng, sau khi `dev.sh up` sinh file canonical `.env.dev`, áp migration
+bằng `infra/scripts/db-migrate.sh duetvault-dev apply`. Thêm hoặc sửa **một**
+dòng `LOGIN_ENABLED=true` trong file này (không đổi/in khóa), chạy lại
+`infra/scripts/dev.sh up`, rồi `infra/scripts/dev.sh seed tester@example.test`.
+Không bật cờ trên staging/production: binary phải từ chối khởi động trước khi
+kết nối CSDL. Khi kiểm xong, đặt `LOGIN_ENABLED=false` và chạy lại `dev.sh up`
+hoặc `dev.sh down`.
+
+- API qua Caddy cục bộ `http://127.0.0.1:18080`: POST
+  `/v1/auth/otp/requests` nhận email giả + installation UUID, trả ref mờ
+  và thời gian chờ 60 giây; POST `/v1/auth/otp/verifications` nhận ref,
+  mã sáu chữ số và installation UUID. Đọc mã từ Mailpit UI
+  `http://127.0.0.1:18025`. Không gửi thư thật.
+- GET/DELETE `/v1/session` dùng một bearer token, không body; trạng thái
+  chỉ `otp_only`, không nâng quyền. Chạm trần IP/token: 503 chung, không
+  Retry-After, không giả thành công logout. Không ghi mã, email hoặc token
+  vào báo cáo, lịch sử terminal hay log.
+- Caddy dùng mạng login riêng với app; nguồn Caddy cố định
+  `172.30.254.2`, app `172.30.254.3`, ghi đè client-IP header. Nếu subnet
+  xung đột, stack từ chối chạy; không tin header trực tiếp thay thế.
+  Đây là ranh giới dev local, không phải cấu hình proxy production.
+
+Để chạy **E2E tự động** thay vì dùng stack đang phát triển:
+
+```sh
+python3 -Bu infra/scripts/dev_login_check.py
+```
+
+Chỉ chạy ở worktree sạch chưa có `infra/compose/.env.dev`, project
+`duetvault-dev` trống, daemon local. Checker giữ khóa, dựng/áp schema/smoke
+mới, bật cờ trong file giả của chính lượt chạy, seed giả, kiểm HTTP và
+Mailpit thật kể cả thời hạn mã 600 giây; mất ít nhất 10 phút. Không chạy
+song song dev.sh hoặc Docker Compose thủ công. Checker chỉ tự dọn tài
+nguyên và file env do nó tạo; không xóa project/volume có sẵn. Kết quả chỉ
+chứng minh dev local fake data, không tuyên bố G2/G5, AC hay phát hành thật.

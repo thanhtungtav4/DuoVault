@@ -41,7 +41,8 @@ pub struct MailpitSender {
 impl MailpitSender {
     #[must_use]
     pub fn from_config(config: &AppConfig) -> Option<Self> {
-        (config.env == AppEnv::Dev && config.login.is_some()).then_some(Self { _dev_enabled: () })
+        (config.env() == AppEnv::Dev && config.login_keys().is_some())
+            .then_some(Self { _dev_enabled: () })
     }
 
     /// Sends one fake email from memory; no response body or address is logged.
