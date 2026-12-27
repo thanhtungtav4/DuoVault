@@ -919,6 +919,23 @@ pub(crate) const fn ledger_record_limit(cap: u64, emergency: bool) -> u64 {
     }
 }
 
+// Production-only minimum free capacity after genesis. The existing upper
+// bounds, reserve calculation and structural validation remain unchanged.
+/// At least two account audit slots remain after creation (OTP Tx1 headroom).
+pub const ACCOUNT_GENESIS_MIN_AUDIT_FREE_ENTRIES: u64 = 2;
+/// At least one space audit slot remains after creation.
+pub const SPACE_GENESIS_MIN_AUDIT_FREE_ENTRIES: u64 = 1;
+/// At least one normal operation ledger slot after genesis.
+pub const GENESIS_MIN_LEDGER_NORMAL_FREE_ENTRIES: u64 = 1;
+/// An actual emergency lane must exist; do not round a zero reserve up.
+pub const GENESIS_MIN_LEDGER_EMERGENCY_FREE_ENTRIES: u64 = 1;
+
+pub(crate) const fn production_ledger_has_headroom(cap: u64, used: u64) -> bool {
+    let normal_limit = ledger_record_limit(cap, false);
+    normal_limit.saturating_sub(used) >= GENESIS_MIN_LEDGER_NORMAL_FREE_ENTRIES
+        && cap.saturating_sub(normal_limit) >= GENESIS_MIN_LEDGER_EMERGENCY_FREE_ENTRIES
+}
+
 // --- CTO-NOTIFY-01: thông báo ---
 
 /// Số lần thử giao thông báo tối đa (CTO-NOTIFY-01; khớp
@@ -1447,6 +1464,21 @@ mod tests {
         assert_eq!(RELAY_REALTIME_RETRY_PERCENT, 10);
         assert_eq!(ACCOUNT_CLOSURE_DELETION_SECS, 2_592_000);
         assert_eq!(CLOSED_ACCOUNT_EMAIL_QUARANTINE_SECS, 2_592_000);
+    }
+
+    #[test]
+    fn production_genesis_headroom_boundaries_preserve_existing_emergency_fraction() {
+        assert_eq!(ACCOUNT_GENESIS_MIN_AUDIT_FREE_ENTRIES, 2);
+        assert_eq!(SPACE_GENESIS_MIN_AUDIT_FREE_ENTRIES, 1);
+        assert_eq!(GENESIS_MIN_LEDGER_NORMAL_FREE_ENTRIES, 1);
+        assert_eq!(GENESIS_MIN_LEDGER_EMERGENCY_FREE_ENTRIES, 1);
+        assert!(!production_ledger_has_headroom(0, 0));
+        assert!(!production_ledger_has_headroom(19, 1)); // no emergency reserve
+        assert!(production_ledger_has_headroom(20, 1));
+        assert!(production_ledger_has_headroom(20, 2));
+        assert!(production_ledger_has_headroom(20, 18)); // exactly one normal slot
+        assert!(!production_ledger_has_headroom(20, 19)); // no normal headroom
+        assert!(!production_ledger_has_headroom(20, u64::MAX));
     }
 
     #[test]
