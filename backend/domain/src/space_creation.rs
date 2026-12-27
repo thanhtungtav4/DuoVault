@@ -127,17 +127,17 @@
 //! [`SpaceCreationFingerprint`] giữ mọi trục **ý định** tạo:
 //! `operation_id`, `space_id`, `owner`, `device_id`, `config`,
 //! `delete_mode`, cặp đích cloud (`CloudConnectionId` +
-//! `StorageConnectionId` của kết nối đích), trần nhật ký trong
-//! policy, `storage_operation_id`, `config_operation_id`,
+//! `StorageConnectionId` của kết nối đích), `storage_operation_id`,
+//! `config_operation_id`,
 //! `config_genesis_fingerprint`, `storage_genesis_fingerprint`. Cố ý
 //! **không** chứa `owned_spaces`, `max_owned_spaces`, trạng thái phục
-//! vụ cloud hay `now`: đó là ảnh chụp tại lần xét đầu, không phải ý
-//! định; thử lại exact sau commit phải khớp dù các giá trị đó đã đổi.
+//! vụ cloud, `now` hay chính sách sổ audit/operation do server cấp:
+//! đó là ảnh chụp tại lần xét đầu, không phải ý định; thử lại exact sau commit phải khớp dù các giá trị đó đã đổi.
 //! [`SpaceCreationFingerprint::classify_retry`] phân loại fingerprint
 //! đã lưu so với fingerprint trình lại: exact mọi trục là
 //! `ExactRetry`, lệch bất kỳ trục nào là `Conflict`, không nới theo
-//! loại trục. Hàng sổ hỏng/cấu trúc bất khả thi (trần nhật ký 0, ba
-//! UUID thao tác va nhau, cấu hình không nhất quán/thời hạn không
+//! loại trục. Hàng sổ hỏng/cấu trúc bất khả thi (fingerprint mờ toàn 0,
+//! ba UUID thao tác va nhau, cấu hình không nhất quán/thời hạn không
 //! dương — không bao giờ sinh ra từ kế hoạch này) bị
 //! `SpaceCreationFingerprint::from_storage` từ chối ngay khi đọc
 //! sổ, và phân loại thử lại cũng kiểm cấu trúc cả hai phía nên trình
@@ -316,7 +316,7 @@
 //!
 //! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
 //!
-//! `SpaceCreationFingerprint::from_storage` (arity 13)
+//! `SpaceCreationFingerprint::from_storage` (arity 12)
 //! đã thu xuống `pub(crate)` (cặp record/aggregate
 //! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
 //! không có. Mỗi block `compile_fail` dưới đây gọi đúng
@@ -342,7 +342,7 @@
 //! let _ = SpaceCreationFingerprint::from_storage(
 //!     todo!(), todo!(), todo!(), todo!(),
 //!     todo!(), todo!(), todo!(), todo!(),
-//!     todo!(), todo!(), todo!(), todo!(), todo!(),
+//!     todo!(), todo!(), todo!(), todo!(),
 //! );
 //! ```
 
@@ -446,8 +446,10 @@ pub struct SpaceCreationAuthority<'a> {
 /// trùng lặp vĩnh viễn `(owner, operation_id)` của tầng gọi. Cố ý
 /// không chứa ảnh chụp thẩm quyền nhất thời (`owned_spaces`,
 /// `max_owned_spaces`, trạng thái phục vụ cloud, `now`) và không
-/// chứa chính sách sổ khử trùng lặp phía space (giá trị cấu hình
-/// thẩm quyền); thử lại exact sau commit khớp dù policy đó đã đổi.
+/// chứa chính sách sổ audit và sổ khử trùng lặp phía space (giá trị
+/// cấu hình server tại lần đầu); thử lại exact sau commit khớp dù
+/// các policy đó đã đổi. Trần audit vẫn lưu và kiểm trong aggregate
+/// audit genesis, không phải trục ý định trình lại.
 /// Hai fingerprint genesis mờ của sổ space thuộc ý định, phải khớp
 /// cả classifier lẫn hai mục genesis đã lưu. Không
 /// `Clone`/`Copy`/`Default`/`Serialize`, `Debug` đã che; tầng gọi
@@ -464,7 +466,6 @@ pub struct SpaceCreationFingerprint {
     delete_mode: DeleteMode,
     cloud_connection_id: CloudConnectionId,
     storage_connection_id: StorageConnectionId,
-    audit_max_tracked_entries: u64,
     storage_operation_id: SpaceCloudMigrationOperationId,
     config_operation_id: SpaceConfigOperationId,
     config_genesis_fingerprint: OperationIntentFingerprint,
@@ -479,10 +480,10 @@ impl SpaceCreationFingerprint {
     /// định đó ở tầng gọi trước khi gọi kế hoạch), không chép từ hàng
     /// sổ đã lưu.
     ///
-    /// `None` khi hàng cấu trúc bất khả thi — trần nhật ký 0, ba UUID
+    /// `None` khi hàng cấu trúc bất khả thi — ba UUID
     /// thao tác (tạo/storage/config) va nhau từng cặp, fingerprint
-    /// genesis toàn 0, hoặc cấu hình không nhất quán (`TimeLimited` không thời hạn, thời hạn không
-    /// dương): các trục đó không bao giờ sinh ra từ
+    /// genesis toàn 0, hoặc cấu hình không nhất quán (`TimeLimited`
+    /// không thời hạn, thời hạn không dương): các trục đó không bao giờ sinh ra từ
     /// [`plan_space_creation`], nên hàng như vậy là sổ hỏng và tầng
     /// gọi phải từ chối generic, không "sửa" thành fingerprint tin
     /// được. Không phân biệt lý do nào hỏng ra ngoài hàm này.
@@ -498,7 +499,6 @@ impl SpaceCreationFingerprint {
         delete_mode: DeleteMode,
         cloud_connection_id: CloudConnectionId,
         storage_connection_id: StorageConnectionId,
-        audit_max_tracked_entries: u64,
         storage_operation_id: SpaceCloudMigrationOperationId,
         config_operation_id: SpaceConfigOperationId,
         config_genesis_fingerprint: OperationIntentFingerprint,
@@ -513,7 +513,6 @@ impl SpaceCreationFingerprint {
             delete_mode,
             cloud_connection_id,
             storage_connection_id,
-            audit_max_tracked_entries,
             storage_operation_id,
             config_operation_id,
             config_genesis_fingerprint,
@@ -523,14 +522,13 @@ impl SpaceCreationFingerprint {
     }
 
     /// Cấu trúc ý định khả thi duy nhất mà [`plan_space_creation`] có
-    /// thể sinh: trần nhật ký dương, ba UUID thao tác đôi một khác
+    /// thể sinh: ba UUID thao tác đôi một khác
     /// nhau ([`operation_ids_distinct`]), cấu hình nhất quán
     /// ([`config_is_consistent`]). Các định danh còn lại đã tự từ
     /// chối UUID nil ở kiểu của chúng. Hai fingerprint genesis mờ phải
     /// khác 0; không tự thay giá trị từ sổ cũ khi dựng lại.
     fn is_structurally_valid(&self) -> bool {
-        self.audit_max_tracked_entries > 0
-            && !self.config_genesis_fingerprint.is_zero()
+        !self.config_genesis_fingerprint.is_zero()
             && !self.storage_genesis_fingerprint.is_zero()
             && operation_ids_distinct(
                 self.operation_id,
@@ -557,7 +555,6 @@ impl SpaceCreationFingerprint {
             delete_mode: request.delete_mode,
             cloud_connection_id: cloud_connection.cloud_connection_id(),
             storage_connection_id: cloud_connection.storage_connection_id(),
-            audit_max_tracked_entries: request.audit_policy.max_tracked_entries,
             storage_operation_id: request.storage_operation_id,
             config_operation_id: request.config_operation_id,
             config_genesis_fingerprint: request.config_genesis_fingerprint,
@@ -626,11 +623,6 @@ impl SpaceCreationFingerprint {
     #[must_use]
     pub const fn storage_connection_id(&self) -> StorageConnectionId {
         self.storage_connection_id
-    }
-
-    #[must_use]
-    pub const fn audit_max_tracked_entries(&self) -> u64 {
-        self.audit_max_tracked_entries
     }
 
     #[must_use]
@@ -1378,7 +1370,6 @@ fn fingerprint_matches_intent(
         && fingerprint.delete_mode() == request.delete_mode
         && fingerprint.cloud_connection_id() == cloud_connection.cloud_connection_id()
         && fingerprint.storage_connection_id() == cloud_connection.storage_connection_id()
-        && fingerprint.audit_max_tracked_entries() == request.audit_policy.max_tracked_entries
         && fingerprint.storage_operation_id() == request.storage_operation_id
         && fingerprint.config_operation_id() == request.config_operation_id
         && fingerprint.config_genesis_fingerprint() == request.config_genesis_fingerprint
@@ -2067,7 +2058,7 @@ mod tests {
         assert_eq!(fingerprint.delete_mode(), DeleteMode::Recovery24h);
         assert_eq!(fingerprint.cloud_connection_id(), cloud_id());
         assert_eq!(fingerprint.storage_connection_id(), storage_id());
-        assert_eq!(fingerprint.audit_max_tracked_entries(), 100);
+        assert_eq!(bundle.audit_log().policy().max_tracked_entries, 100);
         assert_eq!(
             fingerprint.storage_operation_id(),
             id(1001, SpaceCloudMigrationOperationId::from_uuid)
@@ -2403,7 +2394,6 @@ mod tests {
             fingerprint.delete_mode(),
             fingerprint.cloud_connection_id(),
             fingerprint.storage_connection_id(),
-            fingerprint.audit_max_tracked_entries(),
             fingerprint.storage_operation_id(),
             fingerprint.config_operation_id(),
             fingerprint.config_genesis_fingerprint(),
@@ -2446,7 +2436,6 @@ mod tests {
                 DeleteMode::Recovery24h,
                 cloud_id(),
                 storage_id(),
-                100,
                 id(1001, SpaceCloudMigrationOperationId::from_uuid),
                 id(1002, SpaceConfigOperationId::from_uuid),
                 OperationIntentFingerprint::from_bytes([41; 32]),
@@ -2462,7 +2451,6 @@ mod tests {
                 DeleteMode::Recovery24h,
                 cloud_id(),
                 storage_id(),
-                100,
                 id(1001, SpaceCloudMigrationOperationId::from_uuid),
                 id(1002, SpaceConfigOperationId::from_uuid),
                 OperationIntentFingerprint::from_bytes([41; 32]),
@@ -2478,7 +2466,6 @@ mod tests {
                 DeleteMode::Recovery24h,
                 cloud_id(),
                 storage_id(),
-                100,
                 id(1001, SpaceCloudMigrationOperationId::from_uuid),
                 id(1002, SpaceConfigOperationId::from_uuid),
                 OperationIntentFingerprint::from_bytes([41; 32]),
@@ -2494,7 +2481,6 @@ mod tests {
                 DeleteMode::Recovery24h,
                 cloud_id(),
                 storage_id(),
-                100,
                 id(1001, SpaceCloudMigrationOperationId::from_uuid),
                 id(1002, SpaceConfigOperationId::from_uuid),
                 OperationIntentFingerprint::from_bytes([41; 32]),
@@ -2510,7 +2496,6 @@ mod tests {
                 DeleteMode::Recovery24h,
                 cloud_id(),
                 storage_id(),
-                100,
                 id(1001, SpaceCloudMigrationOperationId::from_uuid),
                 id(1002, SpaceConfigOperationId::from_uuid),
                 OperationIntentFingerprint::from_bytes([41; 32]),
@@ -2526,7 +2511,6 @@ mod tests {
                 DeleteMode::Immediate,
                 cloud_id(),
                 storage_id(),
-                100,
                 id(1001, SpaceCloudMigrationOperationId::from_uuid),
                 id(1002, SpaceConfigOperationId::from_uuid),
                 OperationIntentFingerprint::from_bytes([41; 32]),
@@ -2542,7 +2526,6 @@ mod tests {
                 DeleteMode::Recovery24h,
                 id(210, CloudConnectionId::from_uuid),
                 storage_id(),
-                100,
                 id(1001, SpaceCloudMigrationOperationId::from_uuid),
                 id(1002, SpaceConfigOperationId::from_uuid),
                 OperationIntentFingerprint::from_bytes([41; 32]),
@@ -2558,7 +2541,6 @@ mod tests {
                 DeleteMode::Recovery24h,
                 cloud_id(),
                 id(211, StorageConnectionId::from_uuid),
-                100,
                 id(1001, SpaceCloudMigrationOperationId::from_uuid),
                 id(1002, SpaceConfigOperationId::from_uuid),
                 OperationIntentFingerprint::from_bytes([41; 32]),
@@ -2574,10 +2556,9 @@ mod tests {
                 DeleteMode::Recovery24h,
                 cloud_id(),
                 storage_id(),
-                101,
                 id(1001, SpaceCloudMigrationOperationId::from_uuid),
                 id(1002, SpaceConfigOperationId::from_uuid),
-                OperationIntentFingerprint::from_bytes([41; 32]),
+                OperationIntentFingerprint::from_bytes([43; 32]),
                 OperationIntentFingerprint::from_bytes([42; 32]),
             )
             .unwrap(),
@@ -2590,7 +2571,6 @@ mod tests {
                 DeleteMode::Recovery24h,
                 cloud_id(),
                 storage_id(),
-                100,
                 id(1009, SpaceCloudMigrationOperationId::from_uuid),
                 id(1002, SpaceConfigOperationId::from_uuid),
                 OperationIntentFingerprint::from_bytes([41; 32]),
@@ -2606,7 +2586,6 @@ mod tests {
                 DeleteMode::Recovery24h,
                 cloud_id(),
                 storage_id(),
-                100,
                 id(1001, SpaceCloudMigrationOperationId::from_uuid),
                 id(1009, SpaceConfigOperationId::from_uuid),
                 OperationIntentFingerprint::from_bytes([41; 32]),
@@ -3120,7 +3099,7 @@ mod tests {
             req.audit_policy.max_tracked_entries = cap;
             let bundle = fixture.plan(req).unwrap();
             assert_eq!(bundle.audit_log().tracked_count(), 1);
-            assert_eq!(bundle.fingerprint().audit_max_tracked_entries(), cap);
+            assert_eq!(bundle.audit_log().policy().max_tracked_entries, cap);
         }
     }
 
@@ -3386,12 +3365,14 @@ mod tests {
             // loại phải tự chặn kể cả khi fingerprint hỏng đã ở trong
             // bộ nhớ.
             let make = |config: SpaceConfig,
-                        cap: u64,
+                        intent_byte: u8,
                         storage_op: u128,
                         config_op: u128|
              -> SpaceCreationFingerprint {
                 SpaceCreationFingerprint {
-                    config_genesis_fingerprint: OperationIntentFingerprint::from_bytes([41; 32]),
+                    config_genesis_fingerprint: OperationIntentFingerprint::from_bytes(
+                        [intent_byte; 32],
+                    ),
                     storage_genesis_fingerprint: OperationIntentFingerprint::from_bytes([42; 32]),
                     operation_id: id(1000, SpaceCreationOperationId::from_uuid),
                     space_id: space(),
@@ -3401,7 +3382,7 @@ mod tests {
                     delete_mode: DeleteMode::Recovery24h,
                     cloud_connection_id: cloud_id(),
                     storage_connection_id: storage_id(),
-                    audit_max_tracked_entries: cap,
+
                     storage_operation_id: id(storage_op, SpaceCloudMigrationOperationId::from_uuid),
                     config_operation_id: id(config_op, SpaceConfigOperationId::from_uuid),
                 }
@@ -3431,11 +3412,10 @@ mod tests {
                     stored.delete_mode(),
                     stored.cloud_connection_id(),
                     stored.storage_connection_id(),
-                    stored.audit_max_tracked_entries(),
                     stored.storage_operation_id(),
                     stored.config_operation_id(),
-                    OperationIntentFingerprint::from_bytes([41; 32]),
-                    OperationIntentFingerprint::from_bytes([42; 32]),
+                    stored.config_genesis_fingerprint(),
+                    stored.storage_genesis_fingerprint(),
                 )
                 .is_none(),
                 "from_storage phải từ chối fingerprint cấu trúc hỏng"
@@ -3604,11 +3584,10 @@ mod tests {
                 stored.delete_mode(),
                 stored.cloud_connection_id(),
                 stored.storage_connection_id(),
-                stored.audit_max_tracked_entries(),
                 stored.storage_operation_id(),
                 stored.config_operation_id(),
-                OperationIntentFingerprint::from_bytes([41; 32]),
-                OperationIntentFingerprint::from_bytes([42; 32]),
+                stored.config_genesis_fingerprint(),
+                stored.storage_genesis_fingerprint(),
             )
             .unwrap();
             assert_eq!(
@@ -3632,11 +3611,10 @@ mod tests {
             stored.delete_mode(),
             stored.cloud_connection_id(),
             stored.storage_connection_id(),
-            stored.audit_max_tracked_entries(),
             stored.storage_operation_id(),
             stored.config_operation_id(),
-            OperationIntentFingerprint::from_bytes([41; 32]),
-            OperationIntentFingerprint::from_bytes([42; 32]),
+            stored.config_genesis_fingerprint(),
+            stored.storage_genesis_fingerprint(),
         )
         .unwrap();
         for config in [
@@ -3653,11 +3631,10 @@ mod tests {
                 stored.delete_mode(),
                 stored.cloud_connection_id(),
                 stored.storage_connection_id(),
-                stored.audit_max_tracked_entries(),
                 stored.storage_operation_id(),
                 stored.config_operation_id(),
-                OperationIntentFingerprint::from_bytes([41; 32]),
-                OperationIntentFingerprint::from_bytes([42; 32]),
+                stored.config_genesis_fingerprint(),
+                stored.storage_genesis_fingerprint(),
             )
             .unwrap();
             assert_eq!(
@@ -3811,7 +3788,7 @@ mod tests {
     #[test]
     fn security_poc_recheck_corrupt_variants_asymmetric_and_valid_extremes() {
         // Recheck độc lập sau sửa BLOCK, biến thể ngoài PoC cũ:
-        // hỏng kết hợp (cap 0 + va UUID + config hỏng cùng lúc),
+        // hỏng kết hợp (opaque zero + va UUID + config hỏng cùng lúc),
         // duration cực trị âm, mọi cặp va UUID kể cả cả ba bằng
         // nhau, và bất đối xứng stored/presented (một phía hỏng, một
         // phía hợp lệ) — mọi đường đều `None`/`Conflict` duy nhất,
@@ -3839,13 +3816,15 @@ mod tests {
         };
         // Dựng trực tiếp bỏ qua `from_storage` như PoC cũ.
         let make = |config: SpaceConfig,
-                    cap: u64,
+                    intent_byte: u8,
                     operation: u128,
                     storage_op: u128,
                     config_op: u128|
          -> SpaceCreationFingerprint {
             SpaceCreationFingerprint {
-                config_genesis_fingerprint: OperationIntentFingerprint::from_bytes([41; 32]),
+                config_genesis_fingerprint: OperationIntentFingerprint::from_bytes(
+                    [intent_byte; 32],
+                ),
                 storage_genesis_fingerprint: OperationIntentFingerprint::from_bytes([42; 32]),
                 operation_id: id(operation, SpaceCreationOperationId::from_uuid),
                 space_id: space(),
@@ -3855,13 +3834,13 @@ mod tests {
                 delete_mode: DeleteMode::Recovery24h,
                 cloud_connection_id: cloud_id(),
                 storage_connection_id: storage_id(),
-                audit_max_tracked_entries: cap,
+
                 storage_operation_id: id(storage_op, SpaceCloudMigrationOperationId::from_uuid),
                 config_operation_id: id(config_op, SpaceConfigOperationId::from_uuid),
             }
         };
         let corrupt = vec![
-            // Cả ba UUID thao tác bằng nhau; cap 0 kèm va từng cặp.
+            // Cả ba UUID thao tác bằng nhau; opaque zero kèm va từng cặp.
             make(valid_config(), 100, 1000, 1000, 1000),
             make(valid_config(), 0, 1000, 1000, 1002),
             make(valid_config(), 0, 1000, 1001, 1000),
@@ -3926,11 +3905,10 @@ mod tests {
                     bad.delete_mode(),
                     bad.cloud_connection_id(),
                     bad.storage_connection_id(),
-                    bad.audit_max_tracked_entries(),
                     bad.storage_operation_id(),
                     bad.config_operation_id(),
-                    OperationIntentFingerprint::from_bytes([41; 32]),
-                    OperationIntentFingerprint::from_bytes([42; 32]),
+                    bad.config_genesis_fingerprint(),
+                    bad.storage_genesis_fingerprint(),
                 )
                 .is_none(),
                 "biến thể hỏng {index} phải bị from_storage từ chối"
@@ -3974,8 +3952,8 @@ mod tests {
         };
         let valid_extremes = [
             make(valid_config(), 1, 1000, 1001, 1002),
-            make(valid_config(), u64::MAX, 1000, 1001, 1002),
-            make(valid_config(), u64::MAX - 1, 1000, 1001, 1002),
+            make(valid_config(), u8::MAX, 1000, 1001, 1002),
+            make(valid_config(), u8::MAX - 1, 1000, 1001, 1002),
             make(
                 valid_config_variant(
                     AccessMode::TimeLimited,
@@ -4027,11 +4005,10 @@ mod tests {
                 good.delete_mode(),
                 good.cloud_connection_id(),
                 good.storage_connection_id(),
-                good.audit_max_tracked_entries(),
                 good.storage_operation_id(),
                 good.config_operation_id(),
-                OperationIntentFingerprint::from_bytes([41; 32]),
-                OperationIntentFingerprint::from_bytes([42; 32]),
+                good.config_genesis_fingerprint(),
+                good.storage_genesis_fingerprint(),
             )
             .unwrap_or_else(|| panic!("cực trị hợp lệ {index} phải được nhận"));
             assert_eq!(
@@ -4162,7 +4139,6 @@ mod tests {
             assert_eq!(bundle.audit_log().policy().max_tracked_entries, cap);
             assert_eq!(bundle.audit_log().tracked_count(), 1);
             assert_eq!(bundle.audit_log().last_sequence(), 1);
-            assert_eq!(bundle.fingerprint().audit_max_tracked_entries(), cap);
             assert_eq!(
                 fingerprint_axes(bundle.fingerprint()).classify_retry(bundle.fingerprint()),
                 SpaceCreationRetryClassification::ExactRetry
@@ -4427,7 +4403,6 @@ mod tests {
                                 DeleteMode::Recovery24h,
                                 cloud_id(),
                                 storage_id(),
-                                100,
                                 id(1001, SpaceCloudMigrationOperationId::from_uuid),
                                 id(1002, SpaceConfigOperationId::from_uuid),
                                 OperationIntentFingerprint::from_bytes([41; 32]),
@@ -4839,7 +4814,6 @@ mod tests {
             DeleteMode::Immediate,
             id(u128::MAX - 6, CloudConnectionId::from_uuid),
             id(u128::MAX - 7, StorageConnectionId::from_uuid),
-            u64::MAX,
             id(u128::MAX - 1, SpaceCloudMigrationOperationId::from_uuid),
             id(u128::MAX - 2, SpaceConfigOperationId::from_uuid),
             OperationIntentFingerprint::from_bytes([41; 32]),
@@ -4863,7 +4837,14 @@ mod tests {
             stored.storage_connection_id(),
             id(u128::MAX - 7, StorageConnectionId::from_uuid)
         );
-        assert_eq!(stored.audit_max_tracked_entries(), u64::MAX);
+        assert_eq!(
+            stored.config_genesis_fingerprint(),
+            OperationIntentFingerprint::from_bytes([41; 32])
+        );
+        assert_eq!(
+            stored.storage_genesis_fingerprint(),
+            OperationIntentFingerprint::from_bytes([42; 32])
+        );
         assert_eq!(
             stored.storage_operation_id(),
             id(u128::MAX - 1, SpaceCloudMigrationOperationId::from_uuid)
@@ -4931,11 +4912,10 @@ mod tests {
                 stored.delete_mode(),
                 stored.cloud_connection_id(),
                 stored.storage_connection_id(),
-                stored.audit_max_tracked_entries(),
                 stored.storage_operation_id(),
                 stored.config_operation_id(),
-                OperationIntentFingerprint::from_bytes([41; 32]),
-                OperationIntentFingerprint::from_bytes([42; 32]),
+                stored.config_genesis_fingerprint(),
+                stored.storage_genesis_fingerprint(),
             )
             .unwrap();
             assert_eq!(
@@ -4962,11 +4942,10 @@ mod tests {
                 stored.delete_mode(),
                 stored.cloud_connection_id(),
                 stored.storage_connection_id(),
-                stored.audit_max_tracked_entries(),
                 stored.storage_operation_id(),
                 stored.config_operation_id(),
-                OperationIntentFingerprint::from_bytes([41; 32]),
-                OperationIntentFingerprint::from_bytes([42; 32]),
+                stored.config_genesis_fingerprint(),
+                stored.storage_genesis_fingerprint(),
             )
             .unwrap()
         };
@@ -5006,7 +4985,7 @@ mod tests {
             bundle.cloud_storage().generation(),
             bundle.audit_log().generation(),
             bundle.fingerprint().operation_id(),
-            bundle.fingerprint().audit_max_tracked_entries(),
+            bundle.audit_log().policy().max_tracked_entries,
         );
         assert_eq!(
             bundle.effects(),
@@ -5027,7 +5006,7 @@ mod tests {
                 parts.cloud_storage.generation(),
                 parts.audit_log.generation(),
                 parts.fingerprint.operation_id(),
-                parts.fingerprint.audit_max_tracked_entries(),
+                parts.audit_log.policy().max_tracked_entries,
             ),
             axes
         );
@@ -5468,7 +5447,7 @@ mod tests {
             parts.space_operation_ledger.record(assertion, at(1)).err(),
             Some(SpaceOperationLedgerError::LedgerFull)
         );
-        // Trần cực đại và hai fingerprint genesis bằng nhau/hoán đổi
+        // Trần policy cực đại và hai fingerprint genesis bằng nhau/hoán đổi
         // đều là trục mờ hợp lệ, ghi nguyên vào hai mục genesis.
         let mut req = request();
         req.space_operation_ledger_policy.max_tracked_entries = 200_000;
@@ -5575,7 +5554,6 @@ mod tests {
                     stored.delete_mode(),
                     stored.cloud_connection_id(),
                     stored.storage_connection_id(),
-                    stored.audit_max_tracked_entries(),
                     stored.storage_operation_id(),
                     stored.config_operation_id(),
                     config_arg,
@@ -5599,5 +5577,28 @@ mod tests {
                 SpaceCreationRetryClassification::Conflict
             );
         }
+    }
+
+    #[test]
+    fn audit_policy_changes_do_not_change_genesis_retry_intent() {
+        let fixture = Fixture::new();
+        let first = fixture.plan_default();
+        let mut changed = request();
+        changed.audit_policy.max_tracked_entries = 200;
+        let presented = fixture.plan(changed).unwrap();
+        assert_eq!(
+            first.fingerprint().classify_retry(presented.fingerprint()),
+            SpaceCreationRetryClassification::ExactRetry
+        );
+        assert_eq!(first.audit_log().policy().max_tracked_entries, 100);
+        assert_eq!(presented.audit_log().policy().max_tracked_entries, 200);
+        assert_eq!(first.audit_log().last_sequence(), 1);
+        assert_eq!(presented.audit_log().last_sequence(), 1);
+        let mut invalid = request();
+        invalid.audit_policy.max_tracked_entries = 0;
+        assert_eq!(
+            fixture.plan(invalid).unwrap_err(),
+            SpaceCreationError::InvalidAuditPolicy
+        );
     }
 }
