@@ -11,7 +11,7 @@ import kotlinx.coroutines.withContext
 /** Unreachable outside the debug source set; actual emulator only, fixed host bridge. */
 private class DevOtpEmulatorTransport : DevOtpTransport {
     override suspend fun send(request: DevOtpRequest): DevOtpHttpResponse = withContext(Dispatchers.IO) {
-        if (Build.HARDWARE !in setOf("ranchu", "goldfish") || CookieHandler.getDefault() != null) {
+        if (!devOtpEmulatorAvailable() || CookieHandler.getDefault() != null) {
             throw DevOtpException(DevOtpError.UNAVAILABLE)
         }
         if ((request.method to request.path) !in setOf(
@@ -60,3 +60,5 @@ private class DevOtpEmulatorTransport : DevOtpTransport {
 }
 
 internal fun devOtpClient() = DevOtpClient(DevOtpEmulatorTransport(), AndroidOtpJsonCodec)
+
+internal fun devOtpEmulatorAvailable() = Build.HARDWARE in setOf("ranchu", "goldfish")

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,7 +31,7 @@ import com.duovault.app.ui.theme.DuoVaultTheme
 
 /** Cổng khóa: trạng thái mặc định mỗi lần mở app. Bản demo chưa có xác thực thật. */
 @Composable
-fun LockGateScreen(onUnlock: () -> Unit) {
+fun LockGateScreen(onUnlock: () -> Unit, onDevLogin: (() -> Unit)? = null) {
     Column(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -78,6 +79,9 @@ fun LockGateScreen(onUnlock: () -> Unit) {
         )
         Spacer(Modifier.height(24.dp))
         PrimaryButton(titleRes = R.string.lock_unlock, onClick = onUnlock)
+        if (onDevLogin != null) {
+            TextButton(onClick = onDevLogin) { Text(stringResource(R.string.dev_otp_open), color = DuoVaultColors.Accent) }
+        }
         Spacer(Modifier.height(16.dp))
         Text(
             text = stringResource(R.string.lock_note),

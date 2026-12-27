@@ -35,6 +35,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.duovault.app.R
+import com.duovault.app.feature.devlogin.DevOtpPhase
+import com.duovault.app.feature.devlogin.DevOtpScreen
+import com.duovault.app.feature.devlogin.DevOtpViewModel
 import com.duovault.app.feature.settings.QuotaScreen
 import com.duovault.app.feature.settings.SettingsScreen
 import com.duovault.app.feature.shared.DemoData
@@ -49,9 +52,10 @@ import com.duovault.app.ui.theme.DuoVaultTheme
  * Điều hướng hoàn toàn bằng trạng thái của ShellViewModel.
  */
 @Composable
-fun ShellScreen(model: ShellViewModel = viewModel()) {
+internal fun ShellScreen(model: ShellViewModel = viewModel(), otpModel: DevOtpViewModel = viewModel()) {
     val state by model.state.collectAsState()
     val covered by model.privacyCovered.collectAsState()
+    val otpState by otpModel.state.collectAsState()
     // The covered branch never composes vault content or unlock controls.
     // FLAG_SECURE still protects platform screenshots and Recents snapshots.
     if (covered) {
@@ -65,7 +69,11 @@ fun ShellScreen(model: ShellViewModel = viewModel()) {
     }
 
     if (state.isLocked) {
-        LockGateScreen(onUnlock = model::unlockDemo)
+        if (otpState.phase != DevOtpPhase.CLOSED) {
+            DevOtpScreen(otpModel)
+        } else {
+            LockGateScreen(onUnlock = model::unlockDemo, onDevLogin = if (otpModel.canOpen()) otpModel::open else null)
+        }
         return
     }
 

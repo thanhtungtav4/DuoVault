@@ -11,6 +11,7 @@ DEMO_MARKERS = (
     "DevOtpClient", "DevOtpLoopbackTransport", "http://127.0.0.1:18080",
     "DevOtpEmulatorTransport", "http://10.0.2.2:18080", "dev_otp_network_security_config",
     "DevOtpViewModel", "DevOtpView", "devotp.open",
+    "DevOtpScreen", "dev_otp_open", "dev_otp_title",
 )
 RELEASE_MARKERS = ("release_locked_title", "release.locked.title", "Vault locked", "Két đang khóa")
 
