@@ -48,7 +48,7 @@ Luật rút ra từ trật tự đó:
 
 - `Ok` nghĩa là danh mục mới đã bền trên đĩa. App chỉ được hỏi xóa ảnh gốc khi `Ok` **và** `is_settled()`, tức là mốc cũng đã lưu.
 - **Đổi tên xuyên thư mục phải `fsync` cả hai thư mục**, đích trước. Chỉ `fsync` đích thì sau mất điện tệp có thể còn cả tên cũ, và lần dọn kế tiếp xóa tên cũ kéo theo cả tệp.
-- **Một thư mục có một chủ**, kể cả trong cùng tiến trình (`Lease`). Hai két mở cùng lúc sẽ ghi đè danh mục của nhau. Lần nhập đang chạy cũng giữ quyền này, vì mở lại két sẽ dọn mất tệp nó đang ghi: app khóa két thì phải hủy các lần nhập trước khi mở lại, nếu không sẽ gặp `InUse`.
+- **Một thư mục có một chủ**, kể cả trong cùng tiến trình (`Lease`). Hai két mở cùng lúc sẽ ghi đè danh mục của nhau. Lần nhập đang chạy cũng giữ quyền này, vì mở lại két sẽ dọn mất tệp nó đang ghi: app khóa két thì phải hủy các lần nhập trước khi mở lại, nếu không sẽ gặp `InUse`. Khóa tệp `lock` cũng nằm trong `Lease`, nên một người ghi bị bỏ quên vẫn chặn được cả tiến trình khác, kể cả khi mọi bản sao của đĩa đã bị hủy.
 - Lần ghi `keys` đầu tiên đi bản chính trước. Ghi bản sao trước thì một lần tạo báo lỗi vẫn để lại két mở được.
 - Một bản không đọc được thì dùng bản kia, nhưng không dọn tệp lạ. Cả hai chưa đọc được là `Io`, không phải `Damaged`: hệ điều hành có thể chỉ đang khóa tệp.
 - Mốc chậm nhất một bước. Keychain chưa ghi được thì thay đổi kế tiếp bị từ chối, vì chậm hai bước là không nối được chuỗi.
@@ -64,7 +64,7 @@ Kiểm trước cho cả tệp, tính cả những lần nhập khác đang ch�
 
 ### Khôi phục
 
-`Restore` nhận bản mã theo từng đoạn, nối tiếp được sau khi app tắt, và kiểm lại từng tệp có sẵn thay vì tin cờ "đã nhận". `keys` được ghi sau cùng nên không có trạng thái khôi phục một phần mà trông như đủ. Mỗi tệp chỉ có một người ghi, và danh mục được đối chiếu là đúng chuỗi byte đã ký sẽ nằm trên đĩa: phải bằng trọn danh mục lúc bắt đầu, cùng epoch với khóa két, và khóa két sẽ được ghi phải mở được khóa của mọi tệp. Tệp không được băm lại lần nữa ở `finish`: từ lúc kiểm tới lúc đó thư mục chỉ có một chủ và không còn ai ghi.
+`Restore` nhận bản mã theo từng đoạn, nối tiếp được sau khi app tắt, và kiểm lại từng tệp có sẵn thay vì tin cờ "đã nhận". `keys` được ghi sau cùng nên không có trạng thái khôi phục một phần mà trông như đủ. Mỗi tệp chỉ có một người ghi, và danh mục được đối chiếu là đúng chuỗi byte đã ký sẽ nằm trên đĩa: phải bằng trọn danh mục lúc bắt đầu, cùng epoch với khóa két, và hai khóa sẽ được ghi phải mở được khóa và siêu dữ liệu của mọi tệp. Tệp không được băm lại lần nữa ở `finish`: từ lúc kiểm tới lúc đó thư mục chỉ có một chủ và không còn ai ghi.
 
 **Biên nhận chỉ được gửi khi `finish` trả `Ok` và `is_settled()`.** `Ok` mà chưa ghi được bản sao của `keys` nghĩa là máy mới chỉ có một bản khóa; máy cũ phải giữ két tới khi `retry_pending` xong. Dùng chung cho gói chuyển máy và bản sao lưu.
 

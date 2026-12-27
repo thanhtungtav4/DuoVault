@@ -246,7 +246,7 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         }
         let scope = Scope::new(ContainerKind::Vault, vault, 1)?;
         let key = ContainerKey::generate(scope)?;
-        let (_, metadata_key) = key.create_metadata_key()?;
+        let (_, wrapped) = key.create_metadata_key()?;
         let change = Change {
             scope,
             policy_version: 1,
@@ -255,8 +255,8 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         };
         let signed = Manifest::sign(signing.identity, None, change, Vec::new())?;
         let signers = std::slice::from_ref(signing.identity.public());
-        let catalog = SignedCatalog::open(signed, &key, signers)?;
-        let ring = KeyRing::new(scope, metadata_key);
+        let catalog = SignedCatalog::open(signed, &key, &wrapped, signers)?;
+        let ring = KeyRing::new(scope, wrapped);
         establish(disk, held, key, ring, catalog, secrets, anchors, signers)
     }
 
@@ -657,6 +657,7 @@ impl SignedCatalog {
     pub(crate) fn open(
         signed: Vec<u8>,
         key: &ContainerKey,
+        wrapped_metadata_key: &[u8],
         signers: &[DevicePublicKeys],
     ) -> Result<Self, Error> {
         let scope = key.scope();
@@ -669,8 +670,11 @@ impl SignedCatalog {
         }
         // Chữ ký không nói gì về khóa két: khóa của một két khác cùng ID và epoch
         // vẫn đi tới đây được, rồi không mở nổi ảnh nào.
+        // Khóa siêu dữ liệu cũng vậy: bọc đúng chưa chắc là khóa đã dùng.
+        let metadata_key = key.unwrap_metadata_key(wrapped_metadata_key)?;
         for entry in manifest.entries() {
             key.unwrap_file_key(&entry.wrapped_key, &entry.file)?;
+            metadata_key.open(&entry.file, &entry.sealed_metadata)?;
         }
         Ok(Self {
             manifest,

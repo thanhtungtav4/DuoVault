@@ -10,10 +10,11 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use duovault_vault_crypto::DeviceId;
+use duovault_vault_crypto::backup::Backup;
 use duovault_vault_crypto::slots::{DeviceWrapKey, RecoveryKey};
 use duovault_vault_store::disk::{Dir, Disk, StdDisk};
-use duovault_vault_store::{AnchorStore, Error, LockedVault, Store};
-use support::{Phone, content, contents, import};
+use duovault_vault_store::{AnchorStore, Error, LockedVault, Progress, Restore, Store};
+use support::{ModelDisk, Phone, content, contents, import};
 
 /// Mốc trong tệp bên cạnh, thay cho Keychain.
 struct FileAnchors(PathBuf);
@@ -91,6 +92,30 @@ fn a_real_folder_behaves_like_the_model() {
         .unwrap();
     assert_eq!(report, duovault_vault_store::Report::default());
     assert_eq!(contents(&store), expected);
+}
+
+/// Người ghi còn sống sau khi lần khôi phục của nó bị bỏ vẫn giữ khóa thư mục.
+/// Nếu không, lần khôi phục sau kiểm xong tệp rồi nó mới ghi thêm vào.
+#[test]
+fn a_leftover_writer_keeps_the_folder_locked() {
+    let folder = Folder::new("leftover");
+    let phone = Phone::new(1);
+    let mut store = phone
+        .create(ModelDisk::default(), anchors(&folder.0))
+        .unwrap();
+    let file = import(&mut store, phone.signing(), &[("a", b"a")]).unwrap()[0];
+    let head = store.backup(1, support::NOW).unwrap();
+    let backup = Backup::read(&head, support::vault_id()).unwrap();
+    let vault = backup.open_with_password(support::PASSWORD, 0).unwrap();
+
+    let restore = Restore::begin(disk(&folder.0).unwrap(), &vault.manifest).unwrap();
+    let mut writer = restore.receive(&file).unwrap();
+    drop(restore);
+    assert_eq!(disk(&folder.0).err(), Some(Error::InUse));
+    writer.write(b"x").unwrap();
+    drop(writer);
+    let restore = Restore::begin(disk(&folder.0).unwrap(), &vault.manifest).unwrap();
+    assert_eq!(restore.progress(&file).unwrap(), Progress::Partial(1));
 }
 
 /// Liên kết không do kho tạo ra: không ghi hay đọc xuyên qua nó.

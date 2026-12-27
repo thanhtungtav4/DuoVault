@@ -318,7 +318,7 @@ impl<D: Disk> Restore<D> {
     ///
     /// `signers` gồm máy này và máy đã ký danh mục. Thứ được đối chiếu là đúng
     /// chuỗi byte đã ký sẽ được ghi, không phải bản đã đọc sẵn trong `vault`; và
-    /// đúng khóa két sẽ được ghi phải mở được khóa của mọi tệp.
+    /// đúng hai khóa sẽ được ghi phải mở được khóa và siêu dữ liệu của mọi tệp.
     ///
     /// # Errors
     /// [`CryptoError::Incomplete`] khi còn tệp chưa kiểm trong lần chạy này;
@@ -334,7 +334,12 @@ impl<D: Disk> Restore<D> {
         signers: &[DevicePublicKeys],
     ) -> Result<Store<D, A>, Error> {
         let scope = vault.key.scope();
-        let catalog = SignedCatalog::open(vault.signed_manifest, &vault.key, signers)?;
+        let catalog = SignedCatalog::open(
+            vault.signed_manifest,
+            &vault.key,
+            &vault.wrapped_metadata_key,
+            signers,
+        )?;
         if catalog.manifest != self.manifest {
             return Err(CryptoError::ContextMismatch.into());
         }

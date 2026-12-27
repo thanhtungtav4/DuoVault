@@ -26,7 +26,15 @@ pub enum Dir {
 /// đang mở trên một thư mục sẽ ghi đè danh mục của nhau và dọn mất tệp của nhau.
 /// Mọi bản sao của một [`Disk`] phải trả về cùng một `Lease`.
 #[derive(Clone, Default)]
-pub struct Lease(Arc<AtomicBool>);
+pub struct Lease(Arc<Folder>);
+
+#[derive(Default)]
+struct Folder {
+    taken: AtomicBool,
+    // Nằm ở đây chứ không ở đĩa: người ghi có thể sống lâu hơn mọi bản sao của
+    // đĩa, và tới lúc đó thư mục vẫn chưa được mở lại. Tiến trình chết thì mất.
+    _lock: Option<File>,
+}
 
 /// Quyền làm chủ, trả lại khi két và mọi lần nhập hay khôi phục của nó đã xong.
 pub(crate) struct Held {
@@ -35,8 +43,15 @@ pub(crate) struct Held {
 }
 
 impl Lease {
+    fn locked(lock: File) -> Self {
+        Self(Arc::new(Folder {
+            taken: AtomicBool::new(false),
+            _lock: Some(lock),
+        }))
+    }
+
     pub(crate) fn take(self) -> Result<Arc<Held>, Error> {
-        if self.0.swap(true, Ordering::SeqCst) {
+        if self.0.taken.swap(true, Ordering::SeqCst) {
             Err(Error::InUse)
         } else {
             Ok(Arc::new(Held {
@@ -49,7 +64,7 @@ impl Lease {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.lease.0.store(false, Ordering::SeqCst);
+        self.lease.0.taken.store(false, Ordering::SeqCst);
     }
 }
 
@@ -114,8 +129,6 @@ struct Inner {
     root: PathBuf,
     available: Box<dyn Fn() -> Option<u64> + Send + Sync>,
     lease: Lease,
-    // Khóa mất khi mọi bản sao của đĩa bị hủy, hoặc khi tiến trình chết.
-    _lock: File,
 }
 
 const LOCK: &str = "lock";
@@ -137,8 +150,7 @@ impl StdDisk {
         let disk = Self(Arc::new(Inner {
             root,
             available: Box::new(available),
-            lease: Lease::default(),
-            _lock: lock,
+            lease: Lease::locked(lock),
         }));
         for dir in [Dir::Objects, Dir::Incoming] {
             create_dir(&disk.dir(dir))?;

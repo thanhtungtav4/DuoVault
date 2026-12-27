@@ -346,6 +346,10 @@ fn a_restore_refuses_a_key_that_does_not_open_the_files() {
     key.key = stranger.key;
     key.wrapped_metadata_key = stranger.wrapped_metadata_key;
 
+    // Khóa siêu dữ liệu bọc đúng bằng khóa két, nhưng không phải khóa đã dùng.
+    let mut metadata = read(&old);
+    metadata.wrapped_metadata_key = metadata.key.create_metadata_key().unwrap().1;
+
     // Danh mục ký thật, nhưng ở epoch sau.
     let mut epoch = read(&old);
     let change = Change {
@@ -364,6 +368,7 @@ fn a_restore_refuses_a_key_that_does_not_open_the_files() {
 
     for (vault, reason) in [
         (key, CryptoError::Authentication),
+        (metadata, CryptoError::Authentication),
         (epoch, CryptoError::ContextMismatch),
     ] {
         let disk = ModelDisk::default();
