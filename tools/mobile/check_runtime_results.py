@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 ANDROID_REQUIRED = {
     ("com.duovault.app.DemoUiSmokeTest", "lockSpaceDetailsBackQuotaAndLockAgain"),
     ("com.duovault.app.DemoUiSmokeTest", "packagedMemberResourcesForEnglishAndVietnamese"),
+    ("com.duovault.app.DemoUiSmokeTest", "redactionOracleRejectsNonBlackContentAndInvalidBounds"),
     ("com.duovault.app.feature.devlogin.AndroidOtpJsonCodecTest", "exactWireObjects"),
     ("com.duovault.app.feature.devlogin.AndroidOtpJsonCodecTest", "rejectCoercionExtrasDuplicateMissingAndTrailing"),
     ("com.duovault.app.feature.devlogin.AndroidOtpJsonCodecTest", "cleartextRestrictedToEmulatorBridge"),
