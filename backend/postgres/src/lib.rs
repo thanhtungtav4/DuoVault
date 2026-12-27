@@ -22,6 +22,8 @@ mod account_ledger;
 mod auth_rate_limits;
 mod auth_session;
 mod config;
+#[cfg(feature = "dev-seed")]
+mod dev_seed;
 mod error;
 mod otp_effects;
 mod otp_read;

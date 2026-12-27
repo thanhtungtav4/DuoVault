@@ -5,6 +5,7 @@
 #   infra/scripts/dev.sh up          # sinh secret cục bộ nếu chưa có, build + chờ healthy
 #   infra/scripts/dev.sh smoke       # health qua Caddy, ps healthy, psql SELECT 1, thư giả Mailpit
 #   infra/scripts/dev.sh db-roles    # volume cũ thiếu role CSDL: tạo role, đặt mật khẩu app
+#   infra/scripts/dev.sh seed tester@example.test # seed fake only, after migration
 #   infra/scripts/dev.sh down        # dừng, giữ volume
 #   infra/scripts/dev.sh clean --yes # down -v (xóa volume của project duetvault-dev)
 #
@@ -51,7 +52,7 @@ case "$-" in *x*) set +x ;; esac
 
 # Các lệnh đổi stack chia khóa với g0_stack_check.py. Khóa kernel tự nhả khi
 # tiến trình chết, kể cả SIGKILL; caller đang giữ khóa truyền FD kế thừa.
-if [[ "${1:-}" == up || "${1:-}" == down || "${1:-}" == clean || "${1:-}" == db-roles ]]; then
+if [[ "${1:-}" == up || "${1:-}" == down || "${1:-}" == clean || "${1:-}" == db-roles || "${1:-}" == seed ]]; then
   if [[ "${DUETVAULT_STACK_LOCK_INTERNAL:-}" == "1" ]]; then
     # Không tin riêng cờ nội bộ: FD phải thực sự giữ khóa của stack.
     python3 "$(dirname "${BASH_SOURCE[0]}")/g0_stack_lock.py" --verify-inherited
@@ -515,6 +516,23 @@ cmd_db_roles() {
   compose exec -T postgres bash /docker-entrypoint-initdb.d/10-db-roles.sh --wait
 }
 
+# No production service/route; seed image is isolated to the dev DB network.
+cmd_seed() {
+  local email="${1:-}"
+  local fake_email_re='^[A-Za-z0-9._+-]+@example[.]test$'
+  if [[ ! "$email" =~ $fake_email_re || "${#email}" -gt 254 ]]; then
+    echo "dev.sh: seed requires fake @example.test email" >&2
+    exit 2
+  fi
+  prepare
+  if ! grep -qx 'LOGIN_ENABLED=true' "$ENV_FILE"; then
+    echo "dev.sh: seed requires LOGIN_ENABLED=true in canonical dev env" >&2
+    exit 1
+  fi
+  compose -f "$COMPOSE_DIR/docker-compose.seed.yml" run --rm --build --no-deps \
+    --env "DEV_SEED_EMAIL=$email" dev-seed
+}
+
 check_health_url() {
   local url="$1" expect_service="$2" body
   body="$(curl -fsS --max-time 10 "$url")"
@@ -639,10 +657,11 @@ case "${1:-}" in
   up) cmd_up ;;
   smoke) cmd_smoke ;;
   db-roles) cmd_db_roles ;;
+  seed) [[ $# -eq 2 ]] || exit 2; cmd_seed "$2" ;;
   down) cmd_down ;;
   clean) cmd_clean "${2:-}" ;;
   *)
-    echo "Cách dùng: $0 up|smoke|db-roles|down|clean --yes" >&2
+    echo "Cách dùng: $0 up|smoke|db-roles|seed tester@example.test|down|clean --yes" >&2
     exit 2
     ;;
 esac
