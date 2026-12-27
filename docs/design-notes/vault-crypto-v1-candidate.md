@@ -100,7 +100,7 @@ Noise e, ee ─────────── DVP2 ─────────�
 - Noise = `Noise_NNpsk0_25519_ChaChaPoly_SHA256`, máy cũ là bên khởi tạo. `bí mật KEM = HPKE Export(info = "kem" | mã băm lời mời, ngữ cảnh rỗng, 32)`. `PSK = HKDF-SHA256(salt = bí mật QR, ikm = bí mật KEM, "psk" | mã băm lời mời | enc)`. Prologue = `"prologue" | mã băm lời mời | enc`.
 - Mã đối chiếu = 8 byte đầu của `SHA-256("code" | mã băm lời mời | DVP1 | số đã cam kết)`, lấy dư cho 10^8.
 - **Vì sao phải cam kết trước.** Bản đầu tính mã từ mã băm bắt tay. Kẻ đứng giữa tráo QR của máy mới bằng QR của nó sẽ có hai phiên; nó chạy xong phiên với máy mới, biết mã đang hiện, rồi thử khoảng 10^8 khóa tạm trong DVP2 cho tới khi máy cũ hiện đúng mã đó. Nay phía hiện QR bị buộc vào số của nó trước khi thấy DVP1, còn phía quét gửi DVP1 khi chưa biết số. Mỗi lần người dùng quét, kẻ gian trúng với xác suất 10^-8 (Ember, review PR 92, lỗi H1).
-- Hạn trong lời mời được kiểm ở mọi bước của cả hai máy. Hai máy từ chối nhau khi khóa bên kia không nằm trong danh sách thiết bị đã xác minh do lớp gọi đưa vào.
+- Hạn trong lời mời được mỗi máy kiểm bằng giờ của chính nó ở từng bước bắt tay, tới lúc máy cũ gửi `DVP3` và máy mới xác nhận xong. Từ đó về sau (mở gói chuyển, nhận tệp) crate không kiểm hạn nữa. Hai máy từ chối nhau khi khóa bên kia không nằm trong danh sách thiết bị đã xác minh do lớp gọi đưa vào.
 - `DVP3`: `mở đầu 8 | tin Noise của (khóa chuyển 32 | DVTT | DVPK máy cũ | Ed25519 64)`. Chữ ký phủ `"source" | mã băm bắt tay | phần đứng trước`.
 - Mọi nhãn trên có tiền tố `duetvault/pairing/v1/`; chữ ký lời mời dùng nhãn `offer`.
 
@@ -142,7 +142,7 @@ Hộp dùng khóa két, bản rõ = `khóa siêu dữ liệu đã bọc | DVPK m
 - Khe mật khẩu cũ vẫn mở được bằng mật khẩu cũ. Nghi lộ thì phải xoay khóa két và khóa tệp.
 - Quyền ký và đối chiếu khóa công khai do lớp gọi quyết định qua `authorize`.
 - **Ảnh chụp lén QR.** Người có ảnh đóng vai máy cũ được và đẩy sang một két lạ. Chỉ mã đối chiếu và danh sách thiết bị của tài khoản chặn việc đó, nên màn hình phải bắt người dùng so mã, không cho bỏ qua.
-- Hạn 15 phút dựa vào giờ máy; server phải giữ hạn riêng và hủy phiên sau lần dùng đầu.
+- Hạn 15 phút dựa vào giờ máy. Máy cũ nhận lời mời còn hạn tới 30 phút, để hai đồng hồ lệch nhau tối đa 15 phút vẫn ghép được; nghĩa là theo giờ máy cũ, một lời mời có thể sống tới 30 phút. Server phải giữ hạn riêng và hủy phiên sau lần dùng đầu.
 - Máy cũ phải xác thực lại người dùng trước khi gửi. Danh sách thiết bị đưa vào `send` và `confirm` phải là danh sách đã xác minh: server mà tự thêm được máy vào đó thì bước này vô nghĩa.
 - Biên nhận không cho phép xóa két cũ. Việc đó chờ promote và cửa sổ hủy.
 - Kho sao lưu đưa lại bản cũ: chỉ phát hiện được khi app biết phiên bản mới nhất. Luôn hiện thời điểm sao lưu.
