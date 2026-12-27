@@ -20,8 +20,8 @@ ndk_build=(env -i "HOME=$HOME" "PATH=$PATH" "CARGO_HOME=$CARGO_HOME" "RUSTUP_HOM
   RUSTUP_TOOLCHAIN=1.90.0 "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" "ANDROID_HOME=$ANDROID_HOME"
   "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" LANG=C.UTF-8 cargo ndk
   --target arm64-v8a --target x86_64 --platform 29 --output-dir "$out/native" build --locked --package duovault-core)
-timed android-clean "\${ndk_build[@]}"
-timed android-repeat "\${ndk_build[@]}"
+timed android-clean "${ndk_build[@]}"
+timed android-repeat "${ndk_build[@]}"
 for abi in arm64-v8a x86_64; do
   lib="$out/native/$abi/libduovault_core.so"
   test -s "$lib"
