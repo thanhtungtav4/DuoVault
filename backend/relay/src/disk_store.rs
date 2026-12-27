@@ -192,6 +192,51 @@ fn verify(file: &mut File, meta: PartMetadata) -> Result<(), DiskError> {
     }
     Ok(())
 }
+/// Local filesystem observation. Neither a reservation nor a policy cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapacityObservation {
+    pub available_bytes: u64,
+    pub available_inodes: u64,
+}
+
+/// Conservative admission precheck, to run while the caller owns the SQL
+/// global budget lock and the disk owner. Counting the whole outstanding
+/// allocation again against current free bytes can refuse early, but never
+/// makes an already-written byte available to another reservation. No default
+/// capacity or fallback for unknown space, checked arithmetic throughout.
+#[must_use]
+pub fn can_reserve_capacity(
+    observation: CapacityObservation,
+    outstanding_bytes: u64,
+    allocation_bytes: u64,
+    configured_limit_bytes: u64,
+    pg_margin_bytes: u64,
+    outstanding_inodes: u64,
+    allocation_inodes: u64,
+) -> bool {
+    if allocation_bytes == 0
+        || configured_limit_bytes == 0
+        || pg_margin_bytes == 0
+        || allocation_inodes == 0
+        || observation.available_bytes == 0
+        || observation.available_inodes == 0
+    {
+        return false;
+    }
+    let Some(total) = outstanding_bytes.checked_add(allocation_bytes) else {
+        return false;
+    };
+    let Some(required_free) = total.checked_add(pg_margin_bytes) else {
+        return false;
+    };
+    let Some(required_inodes) = outstanding_inodes.checked_add(allocation_inodes) else {
+        return false;
+    };
+    total <= configured_limit_bytes
+        && required_free <= observation.available_bytes
+        && required_inodes <= observation.available_inodes
+}
+
 impl DiskPartStore {
     /// `root` must be on a service-owned local filesystem. Parent components
     /// must not be writable by untrusted principals; the service account and
@@ -227,6 +272,25 @@ impl DiskPartStore {
         Ok(Self {
             root,
             _owner: owner,
+        })
+    }
+    /// Read actual service filesystem capacity from the already-held owner
+    /// descriptor rather than following another path. A failure is fatal
+    /// to new admission; this snapshot alone never grants a reservation.
+    /// # Errors
+    /// Unavailable/invalid filesystem observation or overflow.
+    pub fn observe_capacity(&self) -> Result<CapacityObservation, DiskError> {
+        let stats = rustix::fs::fstatvfs(&self._owner).map_err(|_| DiskError::Unavailable)?;
+        let available_bytes = stats
+            .f_bavail
+            .checked_mul(stats.f_frsize)
+            .ok_or(DiskError::Unavailable)?;
+        if stats.f_frsize == 0 {
+            return Err(DiskError::Unavailable);
+        }
+        Ok(CapacityObservation {
+            available_bytes,
+            available_inodes: stats.f_favail,
         })
     }
     fn session(&self, account: AccountId, transfer: VaultTransferId) -> PathBuf {
@@ -509,6 +573,144 @@ mod tests {
         sync_dir(&dir).unwrap();
     }
 
+    // Actual child process shares only a fake temp root and fixed synthetic
+    // bytes. Parent kills this child at a deterministic filesystem boundary.
+    const CHILD_TASK: &str = "DUETVAULT_RELAY_DISK_TEST_CHILD";
+    const CHILD_ROOT: &str = "DUETVAULT_RELAY_DISK_TEST_ROOT";
+    const CHILD_BYTES: &[u8] = b"synthetic child ciphertext";
+
+    fn child_key() -> PartKey {
+        PartKey::from_ids(
+            AccountId::from_uuid(Uuid::from_u128(11)).unwrap(),
+            VaultTransferId::from_uuid(Uuid::from_u128(12)).unwrap(),
+            Uuid::from_u128(13),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    #[ignore = "spawned by process_kill_reopens_owner_and_recovers_part"]
+    fn child_at_part_boundary() {
+        let mode = std::env::var(CHILD_TASK).unwrap();
+        let root = PathBuf::from(std::env::var(CHILD_ROOT).unwrap());
+        assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix("dot-relay-test-"))
+                .is_some_and(|id| Uuid::parse_str(id).is_ok())
+        );
+        let store = DiskPartStore::open(&root).unwrap();
+        let key = child_key();
+        if mode == "partial" {
+            raw_stage(&store, key, &CHILD_BYTES[..7]);
+        } else if mode == "synced_unlinked" {
+            raw_stage(&store, key, CHILD_BYTES);
+        } else {
+            assert_eq!(mode, "linked");
+            raw_stage(&store, key, CHILD_BYTES);
+            let (dir, stage, final_path) = store.paths(key);
+            fs::hard_link(stage, final_path).unwrap();
+            sync_dir(&dir).unwrap();
+        }
+        fs::write(root.join("child-ready"), b"ready").unwrap();
+        // Never relinquish the owner lock voluntarily. This is a true kill.
+        loop {
+            std::thread::park_timeout(std::time::Duration::from_secs(1));
+        }
+    }
+
+    struct KillChild(std::process::Child);
+    impl Drop for KillChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn process_kill_reopens_owner_and_recovers_part() {
+        use std::{
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+        for mode in ["partial", "synced_unlinked", "linked"] {
+            let root = FakeRoot::new();
+            let mut child = KillChild(
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "disk_store::tests::child_at_part_boundary",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env(CHILD_TASK, mode)
+                    .env(CHILD_ROOT, &root.0)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            let until = Instant::now() + Duration::from_secs(5);
+            while !root.0.join("child-ready").is_file() {
+                assert!(
+                    child.0.try_wait().unwrap().is_none(),
+                    "fixture child exited early"
+                );
+                assert!(
+                    Instant::now() < until,
+                    "fixture child did not reach boundary"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(
+                DiskPartStore::open(&root.0).unwrap_err(),
+                DiskError::Unavailable
+            );
+            child.0.kill().unwrap();
+            assert!(!child.0.wait().unwrap().success());
+            let key = child_key();
+            let mut reopened = DiskPartStore::open(&root.0).unwrap();
+            if mode != "linked" {
+                assert_eq!(
+                    reopened.recover(key, meta(CHILD_BYTES)),
+                    Err(DiskError::Conflict)
+                );
+                reopened.discard_partial(key).unwrap();
+                reopened
+                    .publish(key, meta(CHILD_BYTES), CHILD_BYTES)
+                    .unwrap();
+            } else {
+                reopened.recover(key, meta(CHILD_BYTES)).unwrap();
+            }
+            let mut out = vec![0; CHILD_BYTES.len()];
+            reopened
+                .read_range(key, meta(CHILD_BYTES), 0, &mut out)
+                .unwrap();
+            assert_eq!(out, CHILD_BYTES);
+            reopened.erase_session(key.account, key.transfer).unwrap();
+        }
+    }
+
+    #[test]
+    fn capacity_probe_reads_actual_owned_filesystem_and_checked_bounds() {
+        let root = FakeRoot::new();
+        let store = DiskPartStore::open(&root.0).unwrap();
+        let observed = store.observe_capacity().unwrap();
+        assert!(observed.available_bytes > 0);
+        assert!(observed.available_inodes > 0);
+        let exact = CapacityObservation {
+            available_bytes: 110,
+            available_inodes: 10,
+        };
+        assert!(can_reserve_capacity(exact, 60, 40, 100, 10, 6, 4));
+        assert!(!can_reserve_capacity(exact, 60, 41, 101, 10, 6, 4));
+        assert!(!can_reserve_capacity(exact, 60, 40, 99, 10, 6, 4));
+        assert!(!can_reserve_capacity(exact, 60, 40, 100, 10, 6, 5));
+        assert!(!can_reserve_capacity(exact, u64::MAX, 1, u64::MAX, 1, 0, 1));
+        assert!(!can_reserve_capacity(exact, 0, 1, 100, 0, 0, 1));
+        assert!(!can_reserve_capacity(exact, 0, 1, 100, 1, u64::MAX, 1));
+    }
     #[test]
     fn exclusive_owner_reopen_and_immutable_range() {
         let root = FakeRoot::new();
