@@ -142,8 +142,27 @@ def digest(keys, purpose, field):
     labels = {"DEV_DIGEST_KEY_EMAIL_LOOKUP": b"email-lookup\0",
               "DEV_DIGEST_KEY_SESSION_TOKEN": b"session-token\0",
               "DEV_DIGEST_KEY_LOGIN_REQUEST": b"login-request\0"}
-    return hmac.new(material, b"duovault/server-digest/v1\0" + labels[purpose]
+    return hmac.new(material, b"duetvault/server-digest/v1\0" + labels[purpose]
                     + len(field).to_bytes(8, "big") + field, hashlib.sha256).hexdigest()
+
+
+def check_fixture_digest_vectors():
+    # Pin the test-only Python fixture encoding against the same checked-in
+    # synthetic vectors used by the Rust implementation, before Docker.
+    vectors = json.loads((g.ROOT / "core/test-vectors/server-digest-v1.json").read_text())["cases"]
+    purposes = {"email-lookup": "DEV_DIGEST_KEY_EMAIL_LOOKUP",
+                "session-token": "DEV_DIGEST_KEY_SESSION_TOKEN",
+                "login-request": "DEV_DIGEST_KEY_LOGIN_REQUEST"}
+    checked = set()
+    for case in vectors:
+        if case["purpose"] in purposes:
+            purpose = purposes[case["purpose"]]
+            require(len(case["fields"]) == 1, "unexpected fixture digest vector")
+            fixture = {purpose: "1:" + case["mac_input_key"]}
+            require(digest(fixture, purpose, bytes.fromhex(case["fields"][0])) == case["mac"],
+                    "test fixture digest differs from repository vector")
+            checked.add(case["purpose"])
+    require(checked == set(purposes), "fixture digest vectors incomplete")
 
 
 def account_for(cid, keys, email):
@@ -152,6 +171,7 @@ def account_for(cid, keys, email):
         FROM app.account_email_changes a JOIN app.email_identities e
         ON a.current_identity_id=e.identity_id
         WHERE e.tag_key_version=1 AND e.lookup_tag=decode('{tag}','hex');""")
+    require(len(row.split("|")) == 2, "expected exactly one current seeded identity")
     account, identity = row.split("|")
     return str(uuid.UUID(account)), str(uuid.UUID(identity))
 
@@ -374,6 +394,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--summary",type=Path)
     args = parser.parse_args()
+    check_fixture_digest_vectors()
     require(not ENVFILE.exists() and not ENVFILE.is_symlink(), "fresh worktree .env.dev required")
     with g.g0_stack_lock.acquire() as lock:
         g._run_lock = lock
