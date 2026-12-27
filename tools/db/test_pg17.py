@@ -5051,12 +5051,12 @@ def db_roles_only():
         db_roles_checks.check_migrated(cid, DATABASE, psql)
 
 
-def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False):
+def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False):
     # Fake per-run credentials are never echoed. Native integration test
     # uses the exact same PgStore + HTTP router as the normal test harness.
     admin_password = secrets.token_hex(16)
     app_password = secrets.token_hex(16)
-    worker_password = secrets.token_hex(16) if all_tests or worker_only else None
+    worker_password = secrets.token_hex(16) if all_tests or worker_only or worker_expiry_only else None
     with fixture(loopback_password=admin_password) as cid:
         cmd = psql(cid, "postgres")
         version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
@@ -5086,7 +5086,7 @@ def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False,
         args = ["cargo", "test", "-p", "duovault-postgres",
                 "--test", "pg17", "--locked", "--offline"]
         if not all_tests:
-            args.append("worker_store::" if worker_only else
+            args.append("worker_expiry::" if worker_expiry_only else "worker_store::" if worker_only else
                         "rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift")
         if not login_service_only and not seed_only:
             # Only the backend native integration suite receives its own
@@ -5123,6 +5123,8 @@ if __name__ == "__main__":
         sys.exit(ready_drift_only(seed_only=True))
     if sys.argv[1:] == ["--worker-store-tests"]:
         sys.exit(ready_drift_only(worker_only=True))
+    if sys.argv[1:] == ["--worker-expiry-tests"]:
+        sys.exit(ready_drift_only(worker_expiry_only=True))
     if sys.argv[1:] == ["--postgres-tests"]:
         sys.exit(ready_drift_only(all_tests=True))
     main()
