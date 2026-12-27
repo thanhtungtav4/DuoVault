@@ -8,6 +8,104 @@ use duovault_postgres::{OtpIssueWriteOutcome, OtpRequestTags, OtpVerificationWri
 
 #[tokio::test]
 #[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_burn_recipients_resolved_from_source_account_not_request_identity() {
+    let store = store().await;
+    let (account, identity) = seed_login_account(&store, 100).await;
+    let (other_account, other_identity) = seed_login_account(&store, 100).await;
+    let mut admin_conn = admin().await;
+    let source_device: Uuid = sqlx::query_scalar(
+        "SELECT primary_device_id FROM app.account_device_registries WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut admin_conn)
+    .await
+    .unwrap();
+    let other_device: Uuid = sqlx::query_scalar(
+        "SELECT primary_device_id FROM app.account_device_registries WHERE account_id=$1",
+    )
+    .bind(other_account.as_uuid())
+    .fetch_one(&mut admin_conn)
+    .await
+    .unwrap();
+    assert_ne!(source_device, other_device);
+
+    let challenge = OtpChallengeId::new();
+    let tag = random_tag();
+    let code = random_tag();
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            account,
+            other_identity,
+            challenge,
+            OtpRequestTags::new(&tag, &code, 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::NotIssued
+    );
+    tx.commit().await.unwrap();
+    assert!(store.begin_otp_login_attempt(&tag).await.unwrap().is_none());
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            account,
+            identity,
+            challenge,
+            OtpRequestTags::new(&tag, &code, 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::Issued
+    );
+    tx.commit().await.unwrap();
+    let mut last_attempt = None;
+    for _ in 0..5 {
+        let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+        last_attempt = Some(ticket.attempt_id());
+        let mut tx = store.begin().await.unwrap();
+        assert!(matches!(
+            tx.complete_otp_login(ticket, |_, _| Ok(false))
+                .await
+                .unwrap(),
+            OtpVerificationWriteOutcome::Failed
+        ));
+        tx.commit().await.unwrap();
+    }
+    // Query by source operation, not by expected recipient, so extra or wrong
+    // accounts cannot be hidden by the assertion's filter.
+    type RecipientRow = (String, Uuid, Option<Uuid>, Option<Uuid>, Uuid);
+    let snapshots: Vec<RecipientRow> = sqlx::query_as(
+        "SELECT recipient_kind,recipient_account_id,recipient_device_id,recipient_identity_id,context_account_id FROM app.notification_deliveries WHERE source_kind='otp_attempt' AND source_operation_id=$1 ORDER BY recipient_kind",
+    )
+    .bind(last_attempt.unwrap().as_uuid())
+    .fetch_all(&mut admin_conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        snapshots,
+        vec![
+            (
+                "email_identity".into(),
+                account.as_uuid(),
+                None,
+                Some(identity.as_uuid()),
+                account.as_uuid()
+            ),
+            (
+                "push_device".into(),
+                account.as_uuid(),
+                Some(source_device),
+                None,
+                account.as_uuid()
+            ),
+        ]
+    );
+    assert_eq!(otp_effect_counts(other_account).await, (0, 0, 0));
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
 async fn otp_fifth_failed_tx2_rolls_back_but_expired_admission_burns_and_records_witness() {
     use duovault_postgres::OtpVerificationWriteOutcome;
     let store = store().await;
