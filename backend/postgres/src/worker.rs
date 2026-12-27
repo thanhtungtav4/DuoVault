@@ -13,6 +13,9 @@ use crate::pool::ConnectError;
 use crate::role::{self, RoleRefusal, WORKER_ROLE};
 use crate::schema::{self, NotReady};
 
+mod expiry;
+pub use expiry::NotificationExpiryOutcome;
+
 pub const WORKER_DATABASE_URL_VAR: &str = "WORKER_DATABASE_URL";
 const WORKER_APPLICATION_NAME: &str = "duetvault-worker";
 const MAX_CONNECTIONS: u32 = 2;
