@@ -51,6 +51,9 @@ services:
       db: {}
       mail: {}
       login:
+        # Both addresses fixed: app starts first and must not consume
+        # Caddy's trusted .2 address from the dynamic pool.
+        ipv4_address: 172.30.254.3
         aliases: [app-login]
 
   token-broker:
