@@ -14,8 +14,14 @@ timed cargo-ndk-install cargo install cargo-ndk --version 4.1.2 --locked --root 
 export PATH="$out/ndk-tool/bin:$PATH"
 cargo ndk --version
 mkdir -p "$out/native"
-timed android-clean cargo ndk -t arm64-v8a -t x86_64 -p 29 -o "$out/native" build --locked -p duovault-core
-timed android-repeat cargo ndk -t arm64-v8a -t x86_64 -p 29 -o "$out/native" build --locked -p duovault-core
+# cargo-ndk 4.1.2 uses --platform/-P; lower-case -p selects the Cargo package.
+# Limit the environment inherited by the third-party tool: its panic hook dumps env.
+ndk_build=(env -i "HOME=$HOME" "PATH=$PATH" "CARGO_HOME=$CARGO_HOME" "RUSTUP_HOME=$RUSTUP_HOME"
+  RUSTUP_TOOLCHAIN=1.90.0 "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" "ANDROID_HOME=$ANDROID_HOME"
+  "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" LANG=C.UTF-8 cargo ndk
+  --target arm64-v8a --target x86_64 --platform 29 --output-dir "$out/native" build --locked --package duovault-core)
+timed android-clean "\${ndk_build[@]}"
+timed android-repeat "\${ndk_build[@]}"
 for abi in arm64-v8a x86_64; do
   lib="$out/native/$abi/libduovault_core.so"
   test -s "$lib"
