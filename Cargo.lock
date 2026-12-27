@@ -454,7 +454,9 @@ dependencies = [
  "duovault-domain",
  "duovault-runtime",
  "serde",
+ "sha2",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
