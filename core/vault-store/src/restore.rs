@@ -6,8 +6,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Write};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use duovault_vault_crypto::file::ReadAt;
+use duovault_vault_crypto::file::{EncryptedDigest, ReadAt};
 use duovault_vault_crypto::grant::DevicePublicKeys;
 use duovault_vault_crypto::manifest::Manifest;
 use duovault_vault_crypto::transfer::ReceivedVault;
@@ -15,14 +16,34 @@ use duovault_vault_crypto::vault::{Checklist, Vault};
 use duovault_vault_crypto::{Error as CryptoError, FileId};
 
 use crate::Error;
-use crate::disk::{Dir, Disk};
+use crate::disk::{Dir, Disk, Held};
 use crate::files::{KEYS, object_name, part_name, remove_if_present};
 use crate::import::KEEP_FREE;
 use crate::ring::KeyRing;
-use crate::store::{AnchorStore, Secrets, Store, establish};
+use crate::store::{AnchorStore, Secrets, SignedCatalog, Store, establish, sync_moved};
 
-/// Thứ biết mã băm đúng của từng tệp. Chỉ hai kiểu của `vault-crypto` có nghĩa.
-pub trait Checker {
+mod sealed {
+    use super::{Checklist, EncryptedDigest, FileId, ReceivedVault};
+
+    pub trait Sealed {
+        fn digest(&self, file: &FileId) -> Option<EncryptedDigest>;
+    }
+
+    impl Sealed for Checklist {
+        fn digest(&self, file: &FileId) -> Option<EncryptedDigest> {
+            Self::digest(self, file)
+        }
+    }
+
+    impl Sealed for ReceivedVault {
+        fn digest(&self, file: &FileId) -> Option<EncryptedDigest> {
+            self.checklist().digest(file)
+        }
+    }
+}
+
+/// Thứ biết mã băm đúng của từng tệp: chỉ hai kiểu của `vault-crypto`.
+pub trait Checker: sealed::Sealed {
     /// # Errors
     /// Khi tệp không khớp danh mục.
     fn check(&mut self, file: &FileId, source: &impl ReadAt) -> Result<(), CryptoError>;
@@ -53,31 +74,55 @@ pub enum Progress {
 
 pub struct Restore<D: Disk> {
     disk: D,
-    expected: BTreeMap<FileId, u64>,
+    held: Arc<Held>,
+    expected: BTreeMap<FileId, EncryptedDigest>,
     accepted: HashSet<FileId>,
+    writing: Writing,
+}
+
+/// Tệp đang có người ghi. Hai người ghi cùng tệp thì người thứ hai có thể ghi
+/// thêm **sau khi** tệp đã được kiểm.
+type Writing = Arc<Mutex<HashSet<FileId>>>;
+
+fn lock(writing: &Writing) -> MutexGuard<'_, HashSet<FileId>> {
+    writing.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl<D: Disk> Restore<D> {
     /// Bắt đầu hoặc tiếp tục. Tệp của một lần khôi phục khác bị xóa.
     ///
     /// # Errors
-    /// [`Error::AlreadyExists`] khi máy đã có két; [`Error::StorageFull`].
+    /// [`Error::AlreadyExists`] khi máy đã có két; [`Error::StorageFull`];
+    /// [`Error::InUse`] khi lần khôi phục khác, hoặc một [`RestoringObject`] của
+    /// nó, còn sống.
     pub fn begin(disk: D, manifest: &Manifest) -> Result<Self, Error> {
+        let held = disk.lease().take()?;
         if KEYS.exists(&disk)? {
             return Err(Error::AlreadyExists);
         }
         let expected: BTreeMap<_, _> = manifest
             .entries()
             .iter()
-            .map(|entry| (entry.file.file, entry.digest.encrypted_len))
+            .map(|entry| (entry.file.file, entry.digest))
             .collect();
+        // Mất điện giữa lúc đổi tên có thể để lại hai tên cho một tệp, và xóa tên
+        // này làm hỏng tên kia. Không biết giữ bên nào thì tải lại.
+        for file in expected.keys() {
+            let (part, object) = (part_name(file), object_name(file));
+            if length(&disk, Dir::Incoming, &part)?.is_some()
+                && length(&disk, Dir::Objects, &object)?.is_some()
+            {
+                remove_if_present(&disk, Dir::Incoming, &part)?;
+                remove_if_present(&disk, Dir::Objects, &object)?;
+            }
+        }
         let objects: BTreeMap<_, _> = expected
             .iter()
-            .map(|(file, len)| (object_name(file), *len))
+            .map(|(file, len)| (object_name(file), len.encrypted_len))
             .collect();
         let parts: BTreeMap<_, _> = expected
             .iter()
-            .map(|(file, len)| (part_name(file), *len))
+            .map(|(file, len)| (part_name(file), len.encrypted_len))
             .collect();
         let mut have = 0u64;
         for (dir, wanted) in [(Dir::Objects, &objects), (Dir::Incoming, &parts)] {
@@ -91,23 +136,29 @@ impl<D: Disk> Restore<D> {
         }
         let need = expected
             .values()
-            .fold(KEEP_FREE, |sum, len| sum.saturating_add(*len))
+            .fold(KEEP_FREE, |sum, digest| {
+                sum.saturating_add(digest.encrypted_len)
+            })
             .saturating_sub(have);
         if disk.available().is_some_and(|free| free < need) {
             return Err(Error::StorageFull);
         }
         Ok(Self {
             disk,
+            held,
             expected,
             accepted: HashSet::new(),
+            writing: Writing::default(),
         })
     }
 
     /// Bỏ một lần khôi phục dở dang.
     ///
     /// # Errors
-    /// [`Error::AlreadyExists`] khi máy đã có két: hàm này không xóa két.
+    /// [`Error::AlreadyExists`] khi máy đã có két: hàm này không xóa két;
+    /// [`Error::InUse`].
     pub fn discard(disk: &D) -> Result<(), Error> {
+        let _held = disk.lease().take()?;
         if KEYS.exists(disk)? {
             return Err(Error::AlreadyExists);
         }
@@ -130,7 +181,7 @@ impl<D: Disk> Restore<D> {
         if self.accepted.contains(file) {
             return Ok(Progress::Accepted);
         }
-        if length(&self.disk, Dir::Objects, &object_name(file))? == Some(*expected) {
+        if length(&self.disk, Dir::Objects, &object_name(file))? == Some(expected.encrypted_len) {
             return Ok(Progress::Stored);
         }
         Ok(match length(&self.disk, Dir::Incoming, &part_name(file))? {
@@ -142,9 +193,26 @@ impl<D: Disk> Restore<D> {
     /// Nhận tiếp bản mã của một tệp từ byte [`RestoringObject::written`].
     ///
     /// # Errors
-    /// [`Error::NotFound`] khi tệp không có trong danh mục.
+    /// [`Error::NotFound`] khi tệp không có trong danh mục;
+    /// [`Error::AlreadyExists`] khi tệp đã kiểm xong; [`Error::InUse`] khi đang có
+    /// một [`RestoringObject`] khác của tệp này.
     pub fn receive(&self, file: &FileId) -> Result<RestoringObject<D>, Error> {
-        let expected = *self.expected.get(file).ok_or(Error::NotFound)?;
+        let expected = self
+            .expected
+            .get(file)
+            .ok_or(Error::NotFound)?
+            .encrypted_len;
+        if self.accepted.contains(file) {
+            return Err(Error::AlreadyExists);
+        }
+        if !lock(&self.writing).insert(*file) {
+            return Err(Error::InUse);
+        }
+        let turn = Turn {
+            file: *file,
+            writing: self.writing.clone(),
+            _held: self.held.clone(),
+        };
         let name = part_name(file);
         let (writer, written) = match self.disk.append(Dir::Incoming, &name) {
             Ok(found) => found,
@@ -155,9 +223,9 @@ impl<D: Disk> Restore<D> {
         };
         Ok(RestoringObject {
             writer,
-            file: *file,
             written,
             expected,
+            turn,
         })
     }
 
@@ -165,22 +233,35 @@ impl<D: Disk> Restore<D> {
     ///
     /// # Errors
     /// [`CryptoError::Incomplete`] khi còn thiếu byte (phần đã nhận được giữ);
-    /// lỗi của [`Checker`] khi nội dung sai, và phần đã nhận bị xóa để tải lại.
+    /// lỗi của [`Checker`] khi nội dung sai, và phần đã nhận bị xóa để tải lại;
+    /// [`CryptoError::ContextMismatch`] khi `object` của lần khôi phục khác, hoặc
+    /// `checker` theo danh mục khác.
     pub fn accept(
         &mut self,
         mut object: RestoringObject<D>,
         checker: &mut impl Checker,
     ) -> Result<(), Error> {
+        if !Arc::ptr_eq(&object.turn.writing, &self.writing) {
+            return Err(CryptoError::ContextMismatch.into());
+        }
         self.disk.sync(&mut object.writer)?;
-        let (file, complete) = (object.file, object.written == object.expected);
-        drop(object);
-        if !complete {
+        let RestoringObject {
+            writer,
+            written,
+            expected,
+            turn,
+        } = object;
+        drop(writer);
+        // Giữ lượt tới khi tệp đã rời `incoming`.
+        let file = turn.file;
+        if written != expected {
             return Err(CryptoError::Incomplete.into());
         }
         let part = part_name(&file);
         self.check(Dir::Incoming, &part, &file, checker)?;
         self.disk
             .rename((Dir::Incoming, &part), (Dir::Objects, &object_name(&file)))?;
+        drop(turn);
         // Tên tệp được đưa xuống đĩa bền một lần, trong `finish`.
         self.accepted.insert(file);
         Ok(())
@@ -206,6 +287,9 @@ impl<D: Disk> Restore<D> {
         file: &FileId,
         checker: &mut impl Checker,
     ) -> Result<(), Error> {
+        if checker.digest(file) != self.expected.get(file).copied() {
+            return Err(CryptoError::ContextMismatch.into());
+        }
         let stored = self.disk.open(dir, name)?;
         checker.check(file, &stored).map_err(|error| {
             // Lỗi đọc có thể tạm thời; chỉ xóa khi biết chắc nội dung sai.
@@ -219,11 +303,14 @@ impl<D: Disk> Restore<D> {
     /// Ghi danh mục rồi khóa; từ đây máy này có két. Chỉ gửi biên nhận cho máy cũ
     /// sau khi hàm này trả `Ok`.
     ///
-    /// `signers` gồm máy này và máy đã ký danh mục.
+    /// `signers` gồm máy này và máy đã ký danh mục. Thứ được đối chiếu là đúng
+    /// chuỗi byte đã ký sẽ được ghi, không phải bản đã đọc sẵn trong `vault`.
     ///
     /// # Errors
     /// [`CryptoError::Incomplete`] khi còn tệp chưa kiểm trong lần chạy này;
-    /// [`CryptoError::ContextMismatch`] khi `vault` khác danh mục lúc bắt đầu.
+    /// [`CryptoError::ContextMismatch`] khi `vault` khác danh mục lúc bắt đầu;
+    /// [`Error::InUse`] khi còn một [`RestoringObject`]; [`Error::ReopenRequired`]
+    /// khi không rõ đã xong chưa. Với mọi lỗi khác thì máy này chưa có két.
     pub fn finish<A: AnchorStore>(
         self,
         vault: Vault,
@@ -231,28 +318,27 @@ impl<D: Disk> Restore<D> {
         anchors: A,
         signers: &[DevicePublicKeys],
     ) -> Result<Store<D, A>, Error> {
-        let entries = vault.manifest.entries();
+        let scope = vault.key.scope();
+        let catalog = SignedCatalog::open(vault.signed_manifest, scope, signers)?;
+        let entries = catalog.manifest.entries();
         let same = entries.len() == self.expected.len()
             && entries
                 .iter()
-                .all(|e| self.expected.get(&e.file.file) == Some(&e.digest.encrypted_len));
+                .all(|e| self.expected.get(&e.file.file) == Some(&e.digest));
         if !same {
             return Err(CryptoError::ContextMismatch.into());
         }
         if self.accepted.len() != self.expected.len() {
             return Err(CryptoError::Incomplete.into());
         }
+        if !lock(&self.writing).is_empty() {
+            return Err(Error::InUse);
+        }
         // Gồm cả tệp được đổi tên ở lần chạy trước.
-        self.disk.sync_dir(Dir::Objects)?;
-        let ring = KeyRing::new(vault.key.scope(), vault.wrapped_metadata_key);
+        sync_moved(&self.disk)?;
+        let ring = KeyRing::new(scope, vault.wrapped_metadata_key);
         establish(
-            self.disk,
-            vault.key,
-            ring,
-            vault.signed_manifest,
-            secrets,
-            anchors,
-            signers,
+            self.disk, self.held, vault.key, ring, catalog, secrets, anchors, signers,
         )
     }
 }
@@ -268,9 +354,23 @@ fn length<D: Disk>(disk: &D, dir: Dir, name: &str) -> Result<Option<u64>, Error>
 /// Bản mã đang tới. Hủy giữa chừng thì phần đã ghi được giữ để nối tiếp.
 pub struct RestoringObject<D: Disk> {
     writer: D::Writer,
-    file: FileId,
     written: u64,
     expected: u64,
+    turn: Turn,
+}
+
+/// Lượt ghi một tệp. Giữ cả quyền làm chủ thư mục, nên không lần khôi phục nào
+/// bắt đầu được khi tệp này còn đang mở để ghi.
+struct Turn {
+    file: FileId,
+    writing: Writing,
+    _held: Arc<Held>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        lock(&self.writing).remove(&self.file);
+    }
 }
 
 impl<D: Disk> RestoringObject<D> {

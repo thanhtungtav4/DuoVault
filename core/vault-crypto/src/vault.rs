@@ -157,6 +157,12 @@ impl Checklist {
         Ok(())
     }
 
+    /// Mã băm phải có của một tệp **chưa** kiểm.
+    #[must_use]
+    pub fn digest(&self, file: &FileId) -> Option<EncryptedDigest> {
+        self.pending.get(file).copied()
+    }
+
     #[must_use]
     pub fn remaining(&self) -> impl ExactSizeIterator<Item = &FileId> {
         self.pending.keys()

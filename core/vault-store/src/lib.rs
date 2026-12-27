@@ -12,11 +12,11 @@
 //! `catalog` được đổi tên. Trước đó là chưa có gì, sau đó là đã xong.
 //!
 //! ```text
-//! incoming/ID.part ── fsync, đọc lại, xác thực ──▶ objects/ID ── fsync thư mục
+//! incoming/ID.part ── fsync, đọc lại, xác thực ──▶ objects/ID ── fsync hai thư mục
 //!        ──▶ catalog.copy ──▶ catalog  (điểm cam kết) ──▶ mốc ở nơi an toàn
 //! ```
 //!
-//! - Trả `Ok` nghĩa là đã nằm trên đĩa bền, ở cả hai bản danh mục.
+//! - Trả `Ok` nghĩa là thay đổi đã nằm trên đĩa bền.
 //! - Mốc đi sau danh mục nhiều nhất một bước, nên khi mở lại vẫn nối được.
 //! - Bản rõ không bao giờ chạm đĩa; khóa của tệp đang nhập chỉ ở trong bộ nhớ,
 //!   nên lần nhập bị ngắt thì làm lại từ đầu và tệp tạm được dọn khi mở két.

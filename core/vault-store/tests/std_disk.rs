@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use duovault_vault_crypto::DeviceId;
 use duovault_vault_crypto::slots::{DeviceWrapKey, RecoveryKey};
-use duovault_vault_store::disk::StdDisk;
+use duovault_vault_store::disk::{Dir, Disk, StdDisk};
 use duovault_vault_store::{AnchorStore, Error, LockedVault, Store};
 use support::{Phone, content, contents, import};
 
@@ -91,6 +91,29 @@ fn a_real_folder_behaves_like_the_model() {
         .unwrap();
     assert_eq!(report, duovault_vault_store::Report::default());
     assert_eq!(contents(&store), expected);
+}
+
+/// Liên kết không do kho tạo ra: không ghi hay đọc xuyên qua nó.
+#[test]
+fn a_planted_link_is_never_followed() {
+    let folder = Folder::new("link");
+    let disk = disk(&folder.0).unwrap();
+    let victim = folder.0.join("victim");
+    fs::write(&victim, b"nguyen").unwrap();
+    std::os::unix::fs::symlink(&victim, folder.0.join("vault/incoming/x")).unwrap();
+    assert!(disk.append(Dir::Incoming, "x").is_err());
+    assert!(disk.open(Dir::Incoming, "x").is_err());
+    assert!(disk.create(Dir::Incoming, "x").is_err());
+    assert_eq!(fs::read(&victim).unwrap(), b"nguyen");
+    let mode = fs::metadata(folder.0.join("vault")).unwrap().permissions();
+    assert_eq!(mode.mode() & 0o777, 0o700);
+
+    // Bản sao của một đĩa là cùng một thư mục, nên vẫn chỉ có một chủ.
+    let phone = Phone::new(1);
+    let store = phone.create(disk.clone(), anchors(&folder.0)).unwrap();
+    assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::InUse));
+    drop(store);
+    LockedVault::open(disk).unwrap();
 }
 
 const CHILD: &str = "DUOVAULT_STORE_TEST_FOLDER";

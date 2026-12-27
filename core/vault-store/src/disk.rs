@@ -1,15 +1,17 @@
 //! Ranh giới với hệ tệp. Tách ra để kiểm thử cắt điện ở **từng** thao tác, thứ
 //! không làm được trên đĩa thật.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use duovault_vault_crypto::file::ReadAt;
 
 use crate::Error;
+use crate::import::Budget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Dir {
@@ -18,6 +20,45 @@ pub enum Dir {
     Objects,
     /// Tệp đang ghi dở.
     Incoming,
+}
+
+/// Mỗi thư mục két chỉ có một chủ mỗi lúc, kể cả trong cùng tiến trình: hai két
+/// đang mở trên một thư mục sẽ ghi đè danh mục của nhau và dọn mất tệp của nhau.
+/// Mọi bản sao của một [`Disk`] phải trả về cùng một `Lease`.
+#[derive(Clone, Default)]
+pub struct Lease(Arc<LeaseState>);
+
+#[derive(Default)]
+struct LeaseState {
+    taken: AtomicBool,
+    budget: Budget,
+}
+
+/// Quyền làm chủ, trả lại khi bị hủy.
+pub(crate) struct Held(Lease);
+
+impl Lease {
+    pub(crate) fn take(self) -> Result<Arc<Held>, Error> {
+        if self.0.taken.swap(true, Ordering::SeqCst) {
+            Err(Error::InUse)
+        } else {
+            Ok(Arc::new(Held(self)))
+        }
+    }
+}
+
+impl Held {
+    /// Đi theo thư mục chứ không theo lần mở: một lần nhập có thể còn chạy khi
+    /// két được đóng rồi mở lại.
+    pub(crate) fn budget(&self) -> &Budget {
+        &self.0.0.budget
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.0.taken.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Hệ tệp tối thiểu. Chỉ hai thao tác cho tính bền: [`Disk::sync`] với nội dung
@@ -45,7 +86,8 @@ pub trait Disk: Clone {
     /// # Errors
     /// [`io::ErrorKind::NotFound`].
     fn open(&self, dir: Dir, name: &str) -> io::Result<Self::Reader>;
-    /// Nguyên tử, ghi đè đích.
+    /// Nguyên tử, ghi đè đích. Xuyên thư mục thì phải [`Self::sync_dir`] **cả
+    /// hai**, đích trước.
     ///
     /// # Errors
     /// Khi lỗi, không được giả định là chưa đổi tên.
@@ -66,6 +108,8 @@ pub trait Disk: Clone {
     /// Số byte app còn được ghi, `None` khi không biết. Lấy từ API nền tảng: iOS
     /// có thể tự dọn chỗ cho app nên con số của hệ tệp không đúng.
     fn available(&self) -> Option<u64>;
+    /// Quyền làm chủ của thư mục này.
+    fn lease(&self) -> Lease;
 }
 
 /// Thư mục riêng của app. Lớp gọi chọn nơi không bị sao lưu lên cloud của hệ điều
@@ -76,6 +120,7 @@ pub struct StdDisk(Arc<Inner>);
 struct Inner {
     root: PathBuf,
     available: Box<dyn Fn() -> Option<u64> + Send + Sync>,
+    lease: Lease,
     // Khóa mất khi mọi bản sao của đĩa bị hủy, hoặc khi tiến trình chết.
     _lock: File,
 }
@@ -90,7 +135,7 @@ impl StdDisk {
         available: impl Fn() -> Option<u64> + Send + Sync + 'static,
     ) -> Result<Self, Error> {
         let root = root.into();
-        fs::create_dir_all(&root)?;
+        create_dir(&root)?;
         let lock = options().create(true).open(root.join(LOCK))?;
         lock.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => Error::InUse,
@@ -99,10 +144,11 @@ impl StdDisk {
         let disk = Self(Arc::new(Inner {
             root,
             available: Box::new(available),
+            lease: Lease::default(),
             _lock: lock,
         }));
         for dir in [Dir::Objects, Dir::Incoming] {
-            fs::create_dir_all(disk.dir(dir))?;
+            create_dir(&disk.dir(dir))?;
         }
         disk.sync_dir(Dir::Root)?;
         if let Some(parent) = disk.0.root.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -130,6 +176,20 @@ fn options() -> OpenOptions {
     options
 }
 
+fn create_dir(path: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+/// Kho không bao giờ tạo liên kết, nên gặp liên kết là có người đặt vào: không
+/// ghi hay đọc xuyên qua nó.
+fn regular(path: PathBuf) -> io::Result<PathBuf> {
+    if fs::symlink_metadata(&path)?.is_file() {
+        Ok(path)
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
 fn sync_path(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
@@ -143,7 +203,9 @@ impl Disk for StdDisk {
     }
 
     fn append(&self, dir: Dir, name: &str) -> io::Result<(File, u64)> {
-        let file = OpenOptions::new().append(true).open(self.path(dir, name))?;
+        let file = OpenOptions::new()
+            .append(true)
+            .open(regular(self.path(dir, name))?)?;
         let len = file.metadata()?.len();
         Ok((file, len))
     }
@@ -154,7 +216,7 @@ impl Disk for StdDisk {
     }
 
     fn open(&self, dir: Dir, name: &str) -> io::Result<StoredFile> {
-        File::open(self.path(dir, name)).map(StoredFile)
+        File::open(regular(self.path(dir, name))?).map(StoredFile)
     }
 
     fn rename(&self, from: (Dir, &str), to: (Dir, &str)) -> io::Result<()> {
@@ -184,6 +246,10 @@ impl Disk for StdDisk {
 
     fn available(&self) -> Option<u64> {
         (self.0.available)()
+    }
+
+    fn lease(&self) -> Lease {
+        self.0.lease.clone()
     }
 }
 

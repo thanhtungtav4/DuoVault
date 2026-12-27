@@ -10,8 +10,8 @@ use duovault_vault_crypto::{DeviceId, Error as CryptoError, FileId};
 use duovault_vault_store::disk::Dir;
 use duovault_vault_store::{Error, LockedVault, Report, Store};
 use support::{
-    Fault, ModelAnchors, ModelDisk, PASSWORD, Phone, Survives, content, contents, import, new_file,
-    seal,
+    Fault, ModelAnchors, ModelDisk, PASSWORD, Phone, Survives, content, contents, hex, import,
+    new_file, seal,
 };
 
 type Vault = Store<ModelDisk, ModelAnchors>;
@@ -24,10 +24,6 @@ fn vault() -> (Phone, ModelDisk, ModelAnchors, Vault, Vec<FileId>) {
     let files = [("một", &content(1, 100_000)[..]), ("hai", b"xin chao")];
     let ids = import(&mut store, phone.signing(), &files).unwrap();
     (phone, disk, anchors, store, ids)
-}
-
-fn hex(file: &FileId) -> String {
-    file.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[test]
@@ -514,4 +510,147 @@ fn viewing_continues_while_importing() {
     let sealed = long.seal().unwrap();
     store.commit_imports(vec![sealed], phone.signing()).unwrap();
     assert_eq!(contents(&store)["dài"], content(5, 100_000));
+}
+
+/// Hai két đang mở trên một thư mục sẽ ghi đè danh mục của nhau: lần nhập đã báo
+/// xong ở két này bị két kia coi là tệp lạ và xóa.
+#[test]
+fn one_folder_has_one_owner_even_inside_a_process() {
+    let (phone, disk, anchors, store, _) = vault();
+    let import_running = store
+        .start_import(&support::new_file(100_000, b"m"))
+        .unwrap();
+    assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::InUse));
+    assert_eq!(
+        phone.create(disk.clone(), anchors.clone()).err(),
+        Some(Error::InUse)
+    );
+    drop(store);
+    // Một nửa đường mở cũng đã là chủ; mở hỏng thì trả lại quyền.
+    let locked = LockedVault::open(disk.clone()).unwrap();
+    assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::InUse));
+    assert!(locked.key_from_password("sai").is_err());
+    drop(locked);
+    let (store, _) = phone.open(disk.clone(), anchors.clone()).unwrap();
+
+    // Lần nhập của lần mở trước vẫn tính vào chỗ trống, và không vào két được.
+    disk.set_free(Some(16 * 1024 * 1024 + 150_000));
+    let new = support::new_file(100_000, b"m");
+    assert_eq!(store.start_import(&new).err(), Some(Error::StorageFull));
+    drop(import_running);
+    store.start_import(&new).unwrap();
+}
+
+#[test]
+fn an_unreadable_copy_never_hides_the_good_one() {
+    let (phone, disk, anchors, store, ids) = vault();
+    let expected = contents(&store);
+    drop(store);
+    for (main, copy) in [("catalog", "catalog.copy"), ("keys", "keys.copy")] {
+        for name in [main, copy] {
+            for broken in [ModelDisk::spoil, ModelDisk::lock] {
+                let disk = disk.fork();
+                // Tệp lạ chỉ được dọn khi bản chính đọc được.
+                disk.overwrite(Dir::Objects, "tệp lạ", vec![1]);
+                broken(&disk, Dir::Root, name);
+                let (store, report) = phone.open(disk.clone(), anchors.on(&disk)).unwrap();
+                assert!(report.repaired, "{name}");
+                assert_eq!(report.removed_orphans, usize::from(name != "catalog"));
+                assert_eq!(contents(&store), expected);
+            }
+        }
+        // Cả hai chưa đọc được: có thể chỉ là tạm thời, không được nói là hỏng.
+        let disk = disk.fork();
+        disk.lock(Dir::Root, main);
+        disk.lock(Dir::Root, copy);
+        let opened = phone.open(disk.clone(), anchors.on(&disk));
+        assert_eq!(opened.err(), Some(Error::Io));
+        disk.unlock();
+        let (store, report) = phone.open(disk.clone(), anchors.on(&disk)).unwrap();
+        assert!(!report.repaired);
+        assert_eq!(store.files().len(), ids.len());
+        // Một bản hỏng thật, bản kia chưa đọc được: vẫn chưa biết.
+        drop(store);
+        disk.overwrite(Dir::Root, main, vec![0; 200]);
+        disk.lock(Dir::Root, copy);
+        let opened = phone.open(disk.clone(), anchors.on(&disk));
+        assert_eq!(opened.err(), Some(Error::Io));
+    }
+}
+
+#[test]
+fn a_leftover_half_written_file_is_cleared() {
+    let (phone, disk, anchors, store, _) = vault();
+    drop(store);
+    let parts = [
+        "catalog.part",
+        "catalog.copy.part",
+        "keys.part",
+        "keys.copy.part",
+    ];
+    for name in parts {
+        disk.overwrite(Dir::Root, name, vec![7; 90]);
+    }
+    phone.open(disk.clone(), anchors).unwrap();
+    let left = disk.names(Dir::Root);
+    assert!(
+        parts
+            .iter()
+            .all(|part| !left.iter().any(|name| name == part))
+    );
+}
+
+#[test]
+fn a_change_is_settled_only_once_the_anchor_is_saved() {
+    let (phone, _, anchors, mut store, ids) = vault();
+    assert!(store.is_settled());
+    anchors.refuse.store(true, Ordering::SeqCst);
+    store.set_metadata(&ids[0], b"a", phone.signing()).unwrap();
+    assert!(!store.is_settled());
+    assert_eq!(store.retry_pending(), Err(Error::Io));
+    anchors.refuse.store(false, Ordering::SeqCst);
+    store.retry_pending().unwrap();
+    assert!(store.is_settled());
+}
+
+/// Báo lỗi chắc chắn khi tạo thì không được để lại két nào.
+#[test]
+fn a_creation_that_reports_failure_leaves_no_vault() {
+    let phone = Phone::new(1);
+    for fault in [Fault::Fails, Fault::LiesAboutFailing, Fault::Full] {
+        for step in 0.. {
+            let disk = ModelDisk::default();
+            let anchors = ModelAnchors::new(&disk);
+            disk.inject(step, fault);
+            let mut fired = true;
+            let result = phone
+                .create(disk.clone(), anchors.clone())
+                .map(|mut store| {
+                    fired = disk.fired();
+                    // Két đã có nhưng còn thiếu bản sao: phải nói ra, rồi ghi bù.
+                    let both = disk.names(Dir::Root).contains(&"keys.copy".to_owned());
+                    assert!(both || !store.is_settled(), "{fault:?} {step}");
+                    disk.heal();
+                    store.retry_pending().unwrap();
+                    assert_eq!(
+                        disk.read(Dir::Root, "keys"),
+                        disk.read(Dir::Root, "keys.copy")
+                    );
+                });
+            disk.heal();
+            match result {
+                Ok(()) => drop(phone.open(disk, anchors).unwrap()),
+                Err(Error::ReopenRequired) => {}
+                Err(_) => {
+                    let opened = LockedVault::open(disk.clone()).err();
+                    assert_eq!(opened, Some(Error::NoVault), "{fault:?} {step}");
+                    drop(phone.create(disk, anchors).unwrap());
+                }
+            }
+            if !fired {
+                assert!(step > 10);
+                break;
+            }
+        }
+    }
 }

@@ -12,7 +12,7 @@ use duovault_vault_crypto::file::{ChunkSize, ContentKind, ContentSuite, ReadAt};
 use duovault_vault_crypto::grant::{DeviceIdentity, DevicePublicKeys};
 use duovault_vault_crypto::slots::{DeviceWrapKey, PasswordCost, RecoveryKey};
 use duovault_vault_crypto::{ContainerId, DeviceId, Error as CryptoError, FileId};
-use duovault_vault_store::disk::{Dir, Disk};
+use duovault_vault_store::disk::{Dir, Disk, Lease};
 use duovault_vault_store::{
     AnchorStore, Error, LockedVault, NewFile, Report, SealedImport, Secrets, Signing, Store,
 };
@@ -25,9 +25,10 @@ struct Inode {
     synced: Vec<u8>,
 }
 
-/// Một thao tác lên thư mục; các thay đổi bên trong là nguyên tử.
+/// Thay đổi trong **một** thư mục, nguyên tử. Đổi tên xuyên thư mục là hai thay
+/// đổi rời nhau: POSIX không hứa thư mục này bền thì thư mục kia cũng bền.
 #[derive(Clone)]
-struct Pending(Vec<(Name, Option<usize>)>);
+struct Pending(Dir, Vec<(Name, Option<usize>)>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -60,17 +61,25 @@ struct State {
     dead: bool,
     full: bool,
     free: Option<u64>,
+    /// Vùng đĩa hỏng: mở được nhưng đọc thì lỗi.
+    unreadable: Vec<usize>,
+    /// Không mở được, ví dụ khi hệ điều hành đang khóa tệp.
+    locked: Vec<Name>,
 }
 
 #[derive(Clone, Default)]
-pub struct ModelDisk(Arc<Mutex<State>>);
+pub struct ModelDisk(Arc<Mutex<State>>, Lease);
 
 pub struct ModelWriter {
     disk: ModelDisk,
     inode: usize,
 }
 
-pub struct ModelReader(Vec<u8>);
+/// Đọc thẳng inode đang sống, như một tệp đang mở thật.
+pub struct ModelReader {
+    disk: ModelDisk,
+    inode: usize,
+}
 
 enum Outcome {
     Run,
@@ -99,7 +108,7 @@ impl ModelDisk {
         let mut state = self.state().clone();
         state.steps = 0;
         state.fault = None;
-        Self(Arc::new(Mutex::new(state)))
+        Self(Arc::new(Mutex::new(state)), Lease::default())
     }
 
     pub fn inject(&self, step: u64, fault: Fault) {
@@ -132,7 +141,7 @@ impl ModelDisk {
             _ => 1,
         };
         let mut names = old.durable.clone();
-        for Pending(changes) in &old.pending {
+        for Pending(_, changes) in &old.pending {
             let kept = match survives {
                 Survives::Nothing => false,
                 Survives::Everything => true,
@@ -170,13 +179,14 @@ impl ModelDisk {
                 }
             })
             .collect();
-        Self(Arc::new(Mutex::new(State {
+        let state = State {
             inodes,
             live: names.clone(),
             durable: names,
             free: old.free,
             ..State::default()
-        })))
+        };
+        Self(Arc::new(Mutex::new(state)), Lease::default())
     }
 
     pub fn names(&self, dir: Dir) -> Vec<String> {
@@ -213,6 +223,22 @@ impl ModelDisk {
         if let Some(byte) = inode.synced.get_mut(at) {
             *byte ^= 1;
         }
+    }
+
+    /// Đọc tệp này sẽ lỗi, dù mở được.
+    pub fn spoil(&self, dir: Dir, name: &str) {
+        let mut state = self.state();
+        let inode = state.live[&(dir, name.to_owned())];
+        state.unreadable.push(inode);
+    }
+
+    /// Mở tệp này sẽ lỗi, cho tới [`Self::unlock`].
+    pub fn lock(&self, dir: Dir, name: &str) {
+        self.state().locked.push((dir, name.to_owned()));
+    }
+
+    pub fn unlock(&self) {
+        self.state().locked.clear();
     }
 
     pub fn delete(&self, dir: Dir, name: &str) {
@@ -256,13 +282,39 @@ impl ModelDisk {
 
     fn change(&self, changes: Vec<(Name, Option<usize>)>) -> io::Result<()> {
         let (mut state, outcome) = self.step()?;
+        // Đổi tên bền một nửa để lại hai tên mà inode vẫn đếm một liên kết: xóa
+        // một tên là thu hồi inode, tên kia chỉ còn vỏ.
+        if let [(name, None)] = changes.as_slice()
+            && let Some(inode) = state.live.get(name).copied()
+            && state.live.values().filter(|at| **at == inode).count() > 1
+        {
+            state.inodes[inode] = Inode::default();
+        }
         for (name, target) in &changes {
-            match target {
+            let old = match target {
                 Some(inode) => state.live.insert(name.clone(), *inode),
                 None => state.live.remove(name),
             };
+            // Không còn tên nào trỏ tới thì chỗ của nó được trả lại.
+            if let Some(old) = old.filter(|old| {
+                !state.live.values().any(|inode| inode == old)
+                    && !changes.iter().any(|(_, target)| target == &Some(*old))
+            }) {
+                let len = state.inodes[old].data.len() as u64;
+                state.free = state.free.map(|free| free + len);
+            }
         }
-        state.pending.push(Pending(changes));
+        // Đích trước nguồn; mỗi thư mục một thay đổi riêng.
+        for dir in [Dir::Objects, Dir::Incoming, Dir::Root] {
+            let part: Vec<_> = changes
+                .iter()
+                .filter(|((at, _), _)| *at == dir)
+                .cloned()
+                .collect();
+            if !part.is_empty() {
+                state.pending.push(Pending(dir, part));
+            }
+        }
         finish(&outcome)
     }
 
@@ -308,11 +360,18 @@ impl Write for ModelWriter {
 
 impl ReadAt for ModelReader {
     fn len(&self) -> Result<u64, CryptoError> {
-        ReadAt::len(&self.0.as_slice())
+        Ok(self.disk.state().inodes[self.inode].data.len() as u64)
     }
 
     fn read_exact_at(&self, offset: u64, out: &mut [u8]) -> Result<(), CryptoError> {
-        self.0.as_slice().read_exact_at(offset, out)
+        let state = self.disk.state();
+        if state.unreadable.contains(&self.inode) {
+            return Err(CryptoError::Io);
+        }
+        state.inodes[self.inode]
+            .data
+            .as_slice()
+            .read_exact_at(offset, out)
     }
 }
 
@@ -351,8 +410,12 @@ impl Disk for ModelDisk {
     }
 
     fn open(&self, dir: Dir, name: &str) -> io::Result<ModelReader> {
+        if self.state().locked.contains(&(dir, name.to_owned())) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let inode = self.find(dir, name)?;
-        Ok(ModelReader(self.state().inodes[inode].data.clone()))
+        let disk = self.clone();
+        Ok(ModelReader { disk, inode })
     }
 
     fn rename(&self, from: (Dir, &str), to: (Dir, &str)) -> io::Result<()> {
@@ -385,8 +448,8 @@ impl Disk for ModelDisk {
         let (mut state, outcome) = self.step()?;
         let pending = std::mem::take(&mut state.pending);
         for op in pending {
-            if op.0.iter().any(|((at, _), _)| *at == dir) {
-                for (name, target) in op.0 {
+            if op.0 == dir {
+                for (name, target) in op.1 {
                     match target {
                         Some(inode) => state.durable.insert(name, inode),
                         None => state.durable.remove(&name),
@@ -401,6 +464,10 @@ impl Disk for ModelDisk {
 
     fn available(&self) -> Option<u64> {
         self.state().free
+    }
+
+    fn lease(&self) -> Lease {
+        self.1.clone()
     }
 }
 
@@ -567,4 +634,8 @@ pub fn contents<D: Disk, A: AnchorStore>(store: &Store<D, A>) -> BTreeMap<String
             (name, content)
         })
         .collect()
+}
+
+pub fn hex(file: &FileId) -> String {
+    file.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }

@@ -4,6 +4,7 @@ mod support;
 
 use duovault_vault_crypto::backup::Backup;
 use duovault_vault_crypto::file::ReadAt;
+use duovault_vault_crypto::manifest::{Change, Manifest};
 use duovault_vault_crypto::pairing::{PairingOffer, SourcePairing};
 use duovault_vault_crypto::transfer::{OutgoingTransfer, ReceivedVault};
 use duovault_vault_crypto::vault::Checklist;
@@ -59,7 +60,7 @@ impl Old {
         let received = destination
             .receive(&sent.message, &new.identity, NOW)
             .unwrap()
-            .confirm(&account)
+            .confirm(&account, NOW)
             .unwrap()
             .open_package(&sent.package)
             .unwrap();
@@ -106,7 +107,8 @@ fn a_vault_moves_between_two_real_stores() {
     let anchors = ModelAnchors::new(&disk);
     let mut restore = Restore::begin(disk.clone(), received.manifest()).unwrap();
     old.feed(&mut restore, &mut received).unwrap();
-    assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::NoVault));
+    // Chưa có tệp khóa thì chưa có két.
+    assert_eq!(LockedVault::open(disk.fork()).err(), Some(Error::NoVault));
 
     let (vault, receipt) = received.finish(&new.identity).unwrap();
     let signers = [new.keys(), old.phone.keys()].concat();
@@ -227,21 +229,173 @@ fn a_restore_with_a_missing_or_wrong_file_is_not_a_vault() {
 
 #[test]
 fn a_restore_only_finishes_with_the_vault_it_started() {
+    let (mut old, new) = (Old::new(), Phone::new(2));
+    let signers = [new.keys(), old.phone.keys()].concat();
+    let read = |old: &Old| {
+        let head = old.store.backup(1, NOW).unwrap();
+        let backup = Backup::read(&head, support::vault_id()).unwrap();
+        backup.open_with_password(PASSWORD, 0).unwrap()
+    };
+    let old_backup = old.store.backup(1, NOW).unwrap();
+    let before = read(&old);
+    old.store
+        .set_metadata(
+            &before.manifest.entries()[0].file.file,
+            b"x",
+            old.phone.signing(),
+        )
+        .unwrap();
+    import(&mut old.store, old.phone.signing(), &[("c", b"c")]).unwrap();
+    let after = read(&old);
+
+    let disk = ModelDisk::default();
+    let mut restore = Restore::begin(disk.clone(), &before.manifest).unwrap();
+    // Người kiểm theo danh mục khác không có quyền nói gì về lần này.
+    let (files, mut done) = (
+        restore.files().copied().collect::<Vec<_>>(),
+        before.checklist(),
+    );
+    let bytes = old.object(&files[0]);
+    done.verify(&files[0], &bytes.as_slice()).unwrap();
+    let mut object = restore.receive(&files[0]).unwrap();
+    object.write(&bytes).unwrap();
+    assert_eq!(
+        restore.accept(object, &mut done),
+        Err(Error::Crypto(CryptoError::ContextMismatch))
+    );
+    assert_eq!(
+        restore.progress(&files[0]).unwrap(),
+        Progress::Partial(bytes.len() as u64)
+    );
+    old.feed(&mut restore, &mut before.checklist()).unwrap();
+
+    drop(restore);
+
+    // Bản đã đọc là A nhưng chuỗi byte đã ký là B, chữ ký đều thật. Kể cả khi B
+    // chỉ khác mã băm của một tệp cùng độ dài.
+    let mut entries = before.manifest.entries().to_vec();
+    entries[0].digest.encrypted_sha256[0] ^= 1;
+    let change = Change {
+        scope: before.key.scope(),
+        policy_version: 1,
+        membership_version: 1,
+        created_at: NOW,
+    };
+    let resigned = Manifest::sign(&old.phone.identity, None, change, entries).unwrap();
+    let head = old_backup;
+    for signed in [after.signed_manifest, resigned] {
+        let backup = Backup::read(&head, support::vault_id()).unwrap();
+        let mut mixed = backup.open_with_password(PASSWORD, 0).unwrap();
+        mixed.signed_manifest = signed;
+        let mut restore = Restore::begin(disk.clone(), &mixed.manifest).unwrap();
+        old.feed(&mut restore, &mut mixed.checklist()).unwrap();
+        assert_eq!(
+            restore
+                .finish(mixed, &new.secrets(), ModelAnchors::new(&disk), &signers)
+                .err(),
+            Some(Error::Crypto(CryptoError::ContextMismatch))
+        );
+    }
+    assert_eq!(LockedVault::open(disk).err(), Some(Error::NoVault));
+}
+
+/// Người ghi thứ hai có thể ghi thêm vào tệp **sau khi** nó đã được kiểm.
+#[test]
+fn a_file_has_one_writer_and_none_once_it_is_checked() {
     let (old, new) = (Old::new(), Phone::new(2));
     let (_, mut received) = old.send_to(&new);
     let disk = ModelDisk::default();
     let mut restore = Restore::begin(disk.clone(), received.manifest()).unwrap();
-    old.feed(&mut restore, &mut received).unwrap();
-    let head = Old::new().store.backup(1, NOW).unwrap();
-    let other = Backup::read(&head, support::vault_id()).unwrap();
-    let other = other.open_with_password(PASSWORD, 0).unwrap();
+    let files: Vec<_> = restore.files().copied().collect();
+    let mut object = restore.receive(&files[0]).unwrap();
+    assert_eq!(restore.receive(&files[0]).err(), Some(Error::InUse));
+    object.write(&old.object(&files[0])).unwrap();
+    restore.accept(object, &mut received).unwrap();
+    assert_eq!(restore.receive(&files[0]).err(), Some(Error::AlreadyExists));
+
+    // Người ghi còn sống giữ cả thư mục, kể cả khi lần khôi phục đã bị bỏ.
+    let mut stale = restore.receive(&files[1]).unwrap();
+    stale.write(b"x").unwrap();
+    drop(restore);
+    assert_eq!(
+        Restore::begin(disk.clone(), received.manifest()).err(),
+        Some(Error::InUse)
+    );
+    assert_eq!(Restore::discard(&disk), Err(Error::InUse));
+
+    // Và không nộp được cho lần khôi phục khác, dù ở thư mục khác.
+    let elsewhere = ModelDisk::default();
+    let mut other = Restore::begin(elsewhere, received.manifest()).unwrap();
+    assert_eq!(
+        other.accept(stale, &mut received),
+        Err(Error::Crypto(CryptoError::ContextMismatch))
+    );
+    Restore::begin(disk, received.manifest()).unwrap();
+}
+
+#[test]
+fn a_restore_does_not_finish_while_a_writer_is_open() {
+    let (mut old, new) = (Old::new(), Phone::new(2));
     let signers = [new.keys(), old.phone.keys()].concat();
+    let ids: Vec<_> = old.store.files().iter().map(|e| e.file.file).collect();
+    old.store.remove(&ids[1..], old.phone.signing()).unwrap();
+    let (_, mut received) = old.send_to(&new);
+    let disk = ModelDisk::default();
+    let mut restore = Restore::begin(disk.clone(), received.manifest()).unwrap();
+    let object = restore.receive(&ids[0]).unwrap();
+    // Tệp đủ byte từ lần trước được kiểm lại trong khi vẫn có người đang ghi nó.
+    disk.overwrite(Dir::Objects, &support::hex(&ids[0]), old.object(&ids[0]));
+    restore.recheck(&ids[0], &mut received).unwrap();
+    let (vault, _) = received.finish(&new.identity).unwrap();
     assert_eq!(
         restore
-            .finish(other, &new.secrets(), ModelAnchors::new(&disk), &signers)
+            .finish(vault, &new.secrets(), ModelAnchors::new(&disk), &signers)
             .err(),
-        Some(Error::Crypto(CryptoError::ContextMismatch))
+        Some(Error::InUse)
     );
+    drop(object);
+    assert_eq!(LockedVault::open(disk).err(), Some(Error::NoVault));
+}
+
+/// Báo lỗi chắc chắn thì không được có két: máy cũ vẫn đang giữ bản chính, hai
+/// két cùng ID mà rẽ nhánh thì không gộp lại được.
+#[test]
+fn a_restore_that_reports_failure_leaves_no_vault() {
+    let (old, new) = (Old::new(), Phone::new(2));
+    let signers = [new.keys(), old.phone.keys()].concat();
+    let ready = ModelDisk::default();
+    {
+        let (_, mut received) = old.send_to(&new);
+        let mut restore = Restore::begin(ready.clone(), received.manifest()).unwrap();
+        old.feed(&mut restore, &mut received).unwrap();
+    }
+    for fault in [Fault::Fails, Fault::LiesAboutFailing, Fault::Full] {
+        for step in 0.. {
+            let disk = ready.fork();
+            let anchors = ModelAnchors::new(&disk);
+            let (_, mut received) = old.send_to(&new);
+            let mut restore = Restore::begin(disk.clone(), received.manifest()).unwrap();
+            old.feed(&mut restore, &mut received).unwrap();
+            let (vault, _) = received.finish(&new.identity).unwrap();
+            disk.inject(step, fault);
+            let result = restore
+                .finish(vault, &new.secrets(), anchors, &signers)
+                .map(drop);
+            let fired = disk.fired();
+            disk.heal();
+            let opened = LockedVault::open(disk).map(drop);
+            match result {
+                Ok(()) => opened.unwrap(),
+                Err(Error::ReopenRequired) => {}
+                Err(_) => assert_eq!(opened, Err(Error::NoVault), "{fault:?} {step}"),
+            }
+            if !fired {
+                result.unwrap();
+                assert!(step > 10);
+                break;
+            }
+        }
+    }
 }
 
 #[test]
@@ -261,6 +415,7 @@ fn a_restore_needs_room_only_for_what_is_missing() {
     let mut restore = Restore::begin(disk.clone(), received.manifest()).unwrap();
     assert!(disk.names(Dir::Objects).is_empty() && disk.names(Dir::Incoming).is_empty());
     old.feed(&mut restore, &mut received).unwrap();
+    drop(restore);
     disk.set_free(Some(16 * MIB));
     Restore::begin(disk, received.manifest()).unwrap();
 }

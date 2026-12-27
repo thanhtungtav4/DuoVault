@@ -1,6 +1,7 @@
 //! Két đang mở và mọi thay đổi trong đó.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use duovault_vault_crypto::backup::{self, BackupSlots};
 use duovault_vault_crypto::file::{EncryptedFile, ReadAt};
@@ -13,9 +14,9 @@ use duovault_vault_crypto::{ContainerId, ContainerKind, Error as CryptoError, Fi
 use zeroize::Zeroizing;
 
 use crate::Error;
-use crate::disk::{Dir, Disk};
+use crate::disk::{Dir, Disk, Held};
 use crate::files::{CATALOG, KEYS, object_name, part_name};
-use crate::import::{self, Budget, Import, KEEP_FREE, NewFile, SealedImport};
+use crate::import::{self, Import, KEEP_FREE, NewFile, SealedImport};
 use crate::ring::{KeyRing, MAX_RING_LEN};
 
 /// Nơi giữ mốc: Keychain hoặc Keystore, **ngoài** thư mục két, để ai chép lại thư
@@ -64,6 +65,7 @@ pub struct Report {
 /// Két trên đĩa, chưa có khóa.
 pub struct LockedVault<D: Disk> {
     disk: D,
+    held: Arc<Held>,
     ring: KeyRing,
     ring_intact: bool,
 }
@@ -71,8 +73,10 @@ pub struct LockedVault<D: Disk> {
 impl<D: Disk> LockedVault<D> {
     /// # Errors
     /// [`Error::NoVault`] khi máy chưa có két hoặc lần tạo, khôi phục trước chưa
-    /// xong; [`Error::Damaged`] khi cả hai bản khóa đều hỏng.
+    /// xong; [`Error::Damaged`] khi cả hai bản khóa đều hỏng; [`Error::Io`] khi
+    /// chưa đọc được lúc này; [`Error::InUse`] khi két đang mở.
     pub fn open(disk: D) -> Result<Self, Error> {
+        let held = disk.lease().take()?;
         if !KEYS.exists(&disk)? {
             return Err(Error::NoVault);
         }
@@ -81,6 +85,7 @@ impl<D: Disk> LockedVault<D> {
             .map_err(unreadable)?;
         Ok(Self {
             disk,
+            held,
             ring: loaded.value,
             ring_intact: loaded.same,
         })
@@ -162,6 +167,7 @@ impl<D: Disk> LockedVault<D> {
         let anchored = trust == Trust::Anchored;
         let mut store = Store {
             disk: self.disk,
+            held: self.held,
             anchors,
             key,
             metadata_key,
@@ -175,7 +181,6 @@ impl<D: Disk> LockedVault<D> {
             anchored,
             uncertain: false,
             signers: signers.to_vec(),
-            budget: Budget::default(),
         };
         let mut report = Report {
             repaired: !(store.ring_written && store.catalog_written),
@@ -184,6 +189,8 @@ impl<D: Disk> LockedVault<D> {
         // Sửa bản sao trước khi dọn, để không bản nào còn nhắc tới tệp sắp xóa.
         let settled = anchored && store.settle().is_ok();
         store.inspect(settled && loaded.from_main, &mut report)?;
+        CATALOG.clear_partial(&store.disk);
+        KEYS.clear_partial(&store.disk);
         Ok((store, report))
     }
 }
@@ -201,6 +208,7 @@ fn unreadable(error: Error) -> Error {
 #[allow(clippy::struct_excessive_bools)]
 pub struct Store<D: Disk, A> {
     pub(crate) disk: D,
+    pub(crate) held: Arc<Held>,
     anchors: A,
     pub(crate) key: ContainerKey,
     pub(crate) metadata_key: MetadataKey,
@@ -216,7 +224,6 @@ pub struct Store<D: Disk, A> {
     /// Một lần đổi tên không rõ kết quả: thứ trong bộ nhớ có thể cũ hơn đĩa.
     uncertain: bool,
     signers: Vec<DevicePublicKeys>,
-    pub(crate) budget: Budget,
 }
 
 impl<D: Disk, A: AnchorStore> Store<D, A> {
@@ -224,7 +231,8 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     ///
     /// # Errors
     /// [`Error::AlreadyExists`] khi thư mục đã có két hoặc còn tệp của lần khôi
-    /// phục dở; [`Error::ReopenRequired`] khi không rõ đã tạo xong chưa.
+    /// phục dở; [`Error::ReopenRequired`] khi không rõ đã tạo xong chưa. Với mọi
+    /// lỗi khác thì chắc chắn chưa có két.
     pub fn create(
         disk: D,
         vault: ContainerId,
@@ -232,6 +240,7 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         signing: Signing<'_>,
         anchors: A,
     ) -> Result<Self, Error> {
+        let held = disk.lease().take()?;
         if KEYS.exists(&disk)? || !disk.list(Dir::Objects)?.is_empty() {
             return Err(Error::AlreadyExists);
         }
@@ -245,15 +254,10 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
             created_at: signing.now,
         };
         let signed = Manifest::sign(signing.identity, None, change, Vec::new())?;
-        establish(
-            disk,
-            key,
-            KeyRing::new(scope, metadata_key),
-            signed,
-            secrets,
-            anchors,
-            std::slice::from_ref(signing.identity.public()),
-        )
+        let signers = std::slice::from_ref(signing.identity.public());
+        let catalog = SignedCatalog::open(signed, scope, signers)?;
+        let ring = KeyRing::new(scope, metadata_key);
+        establish(disk, held, key, ring, catalog, secrets, anchors, signers)
     }
 
     /// Mọi tệp trong két, theo ID.
@@ -271,6 +275,27 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     #[must_use]
     pub const fn is_anchored(&self) -> bool {
         self.anchored
+    }
+
+    /// Mọi thứ đã bền, gồm cả bản sao và mốc. Một thay đổi trả `Ok` thì đã bền
+    /// trên đĩa, nhưng nếu Keychain chưa ghi được thì mốc còn chậm một bước: tới
+    /// lúc hàm này trả `true`, ai chép lại thư mục của bước trước vẫn chưa bị
+    /// phát hiện.
+    #[must_use]
+    pub const fn is_settled(&self) -> bool {
+        self.anchored
+            && !self.uncertain
+            && self.anchor_saved
+            && self.catalog_written
+            && self.ring_written
+    }
+
+    /// Thử ghi nốt những gì [`Self::is_settled`] còn thiếu.
+    ///
+    /// # Errors
+    /// Khi vẫn chưa ghi được; két không đổi.
+    pub fn retry_pending(&mut self) -> Result<(), Error> {
+        self.ready()
     }
 
     /// Nhận danh mục hiện tại làm mốc. Chỉ gọi khi người dùng đã xác nhận đây là
@@ -298,7 +323,8 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     /// Đưa các tệp đã kiểm vào két, tất cả hoặc không tệp nào: ảnh gốc và ảnh thu
     /// nhỏ của nó không bao giờ lẻ cặp.
     ///
-    /// Chỉ khi hàm này trả `Ok` app mới được hỏi xóa bản gốc trong thư viện.
+    /// Chỉ khi hàm này trả `Ok` **và** [`Self::is_settled`] app mới được hỏi xóa
+    /// bản gốc trong thư viện.
     ///
     /// # Errors
     /// [`Error::ReopenRequired`] khi không rõ kết quả; lỗi khác thì két không đổi.
@@ -334,8 +360,7 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
                 (Dir::Objects, &object_name(&id)),
             )?;
         }
-        self.disk.sync_dir(Dir::Objects)?;
-        Ok(())
+        sync_moved(&self.disk)
     }
 
     /// Xóa khỏi két: danh mục trước, tệp sau. Khóa tệp mất cùng mục danh mục.
@@ -605,19 +630,56 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     }
 }
 
+/// Bền hóa các lần đổi tên từ `incoming` sang `objects`. Đích trước để tệp không
+/// lúc nào mất cả hai tên; nguồn sau, vì còn sót tên cũ thì lần dọn kế tiếp xóa
+/// tên đó và có thể kéo theo cả tệp.
+pub(crate) fn sync_moved<D: Disk>(disk: &D) -> Result<(), Error> {
+    disk.sync_dir(Dir::Objects)?;
+    disk.sync_dir(Dir::Incoming)?;
+    Ok(())
+}
+
+/// Danh mục đã kiểm chữ ký, cùng đúng chuỗi byte sẽ được ghi.
+pub(crate) struct SignedCatalog {
+    pub(crate) manifest: Manifest,
+    anchor: Anchor,
+    signed: Vec<u8>,
+}
+
+impl SignedCatalog {
+    pub(crate) fn open(
+        signed: Vec<u8>,
+        scope: Scope,
+        signers: &[DevicePublicKeys],
+    ) -> Result<Self, Error> {
+        let (manifest, anchor, _) = Manifest::open(&signed, &scope, None, &[], |head| {
+            signers.iter().find(|keys| keys.device() == head.signer)
+        })?;
+        Ok(Self {
+            manifest,
+            anchor,
+            signed,
+        })
+    }
+}
+
 /// Danh mục, mốc, rồi mới tới khóa: có tệp khóa nghĩa là có trọn két.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn establish<D: Disk, A: AnchorStore>(
     disk: D,
+    held: Arc<Held>,
     key: ContainerKey,
     mut ring: KeyRing,
-    signed: Vec<u8>,
+    catalog: SignedCatalog,
     secrets: &Secrets<'_>,
     anchors: A,
     signers: &[DevicePublicKeys],
 ) -> Result<Store<D, A>, Error> {
-    let (catalog, anchor, _) = Manifest::open(&signed, &key.scope(), None, &[], |head| {
-        signers.iter().find(|keys| keys.device() == head.signer)
-    })?;
+    let SignedCatalog {
+        manifest: catalog,
+        anchor,
+        signed,
+    } = catalog;
     ring.set_password(&key, secrets.password, secrets.cost)?;
     ring.set_recovery(&key, secrets.recovery)?;
     if secrets.device.is_some() {
@@ -632,14 +694,16 @@ pub(crate) fn establish<D: Disk, A: AnchorStore>(
             other => other,
         })?;
     anchors.save(&anchor.to_bytes())?;
-    KEYS.replace(&disk, &ring.encode())?;
+    // Bản sao chưa ghi được thì két vẫn đã có; thay đổi kế tiếp ghi lại.
+    let ring_written = KEYS.establish(&disk, &ring.encode())?;
     Ok(Store {
         disk,
+        held,
         anchors,
         key,
         metadata_key,
         ring,
-        ring_written: true,
+        ring_written,
         catalog,
         signed,
         catalog_written: true,
@@ -648,6 +712,5 @@ pub(crate) fn establish<D: Disk, A: AnchorStore>(
         anchored: true,
         uncertain: false,
         signers: signers.to_vec(),
-        budget: Budget::default(),
     })
 }

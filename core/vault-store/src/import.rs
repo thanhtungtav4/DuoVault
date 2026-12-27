@@ -235,7 +235,10 @@ pub(crate) fn start<D: Disk, A>(
     };
     let sealed_metadata = store.metadata_key.seal(&context, new.metadata)?;
     let encrypted_len = Layout::new(new.content_len, new.chunk)?.encrypted_len();
-    let space = store.budget.reserve(&store.disk, encrypted_len, floor)?;
+    let space = store
+        .held
+        .budget()
+        .reserve(&store.disk, encrypted_len, floor)?;
     let file = store
         .disk
         .create(Dir::Incoming, &part_name(&context.file))?;

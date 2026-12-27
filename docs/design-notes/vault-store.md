@@ -32,8 +32,8 @@ Mốc chống quay lui nằm **ngoài** thư mục này, ở Keychain hoặc Key
 Mỗi thay đổi ký một danh mục mới rồi thay tệp `catalog` bằng một lần đổi tên. Đó là điểm cam kết duy nhất.
 
 ```text
-nhập:  mã hóa vào incoming → fsync → đọc lại, xác thực trọn tệp → objects → fsync thư mục
-       → catalog.copy → catalog → mốc
+nhập:  mã hóa vào incoming → fsync → đọc lại, xác thực trọn tệp → objects
+       → fsync objects → fsync incoming → catalog.copy → catalog → mốc
 xóa:   catalog.copy → catalog → mốc → xóa tệp
 ```
 
@@ -42,11 +42,15 @@ xóa:   catalog.copy → catalog → mốc → xóa tệp
 | Trước khi đổi tên `catalog` | Két như cũ; tệp dở và tệp lạ được dọn |
 | Sau khi đổi tên, trước khi lưu mốc | Két mới; mốc tiến một bước |
 | Giữa lúc đổi tên, không rõ kết quả | API báo `ReopenRequired`; mở lại để đọc từ đĩa, không đoán |
-| Trong lúc tạo hoặc khôi phục | Chưa có `keys` thì chưa có két; làm lại hoặc làm tiếp |
+| Trong lúc tạo hoặc khôi phục | Chưa có `keys` thì chưa có két; làm lại hoặc làm tiếp. Báo lỗi nào khác `ReopenRequired` thì chắc chắn chưa có két |
 
 Luật rút ra từ trật tự đó:
 
-- `Ok` nghĩa là cả hai bản đều mới và đã `fsync`. Chỉ khi đó app mới được hỏi xóa ảnh gốc trong thư viện.
+- `Ok` nghĩa là danh mục mới đã bền trên đĩa. App chỉ được hỏi xóa ảnh gốc khi `Ok` **và** `is_settled()`, tức là mốc cũng đã lưu.
+- **Đổi tên xuyên thư mục phải `fsync` cả hai thư mục**, đích trước. Chỉ `fsync` đích thì sau mất điện tệp có thể còn cả tên cũ, và lần dọn kế tiếp xóa tên cũ kéo theo cả tệp.
+- **Một thư mục có một chủ**, kể cả trong cùng tiến trình (`Lease`). Hai két mở cùng lúc sẽ ghi đè danh mục của nhau.
+- Lần ghi `keys` đầu tiên đi bản chính trước. Ghi bản sao trước thì một lần tạo báo lỗi vẫn để lại két mở được.
+- Một bản không đọc được thì dùng bản kia, nhưng không dọn tệp lạ. Cả hai chưa đọc được là `Io`, không phải `Damaged`: hệ điều hành có thể chỉ đang khóa tệp.
 - Mốc chậm nhất một bước. Keychain chưa ghi được thì thay đổi kế tiếp bị từ chối, vì chậm hai bước là không nối được chuỗi.
 - **Chỉ dọn tệp lạ khi danh mục đọc từ bản chính và nối đúng mốc.** Với danh mục cũ, mọi ảnh mới hơn đều trông như tệp lạ; dọn lúc đó là xóa ảnh thật.
 - Mất mốc thì két chỉ xem được, tới khi người dùng xác nhận (`trust_current`).
@@ -59,7 +63,7 @@ Kiểm trước cho cả tệp, tính cả những lần nhập khác đang ch�
 
 ### Khôi phục
 
-`Restore` nhận bản mã theo từng đoạn, nối tiếp được sau khi app tắt, và kiểm lại từng tệp có sẵn thay vì tin cờ "đã nhận". `keys` được ghi sau cùng nên không có trạng thái khôi phục một phần mà trông như đủ. Dùng chung cho gói chuyển máy và bản sao lưu.
+`Restore` nhận bản mã theo từng đoạn, nối tiếp được sau khi app tắt, và kiểm lại từng tệp có sẵn thay vì tin cờ "đã nhận". `keys` được ghi sau cùng nên không có trạng thái khôi phục một phần mà trông như đủ. Mỗi tệp chỉ có một người ghi, và danh mục được đối chiếu là đúng chuỗi byte đã ký sẽ nằm trên đĩa, gồm cả mã băm từng tệp. Dùng chung cho gói chuyển máy và bản sao lưu.
 
 ## Bảo mật và riêng tư
 
@@ -67,7 +71,7 @@ Kiểm trước cho cả tệp, tính cả những lần nhập khác đang ch�
 - Lỗi không mang đường dẫn, tên tệp hay ID.
 - Người có quyền đọc thư mục thấy: số tệp, độ dài đã đệm, thời điểm sửa, ID két và ID tệp.
 - Xóa tệp không hứa byte cũ biến mất khỏi chip nhớ. Khóa tệp mất cùng mục danh mục, nhưng danh mục cũ có thể còn trên chip và khóa két vẫn mở được nó.
-- Chép lại `keys` cũ vào máy làm mật khẩu cũ dùng lại được: tệp này không có mốc. Cần quyết có đưa phiên bản khe vào mốc không.
+- Chép lại `keys` cũ vào máy làm mật khẩu cũ dùng lại được: tệp này không có mốc. Ember đề nghị đưa phiên bản khe vào mốc. Việc đó chặn được trên app, nhưng **không** chặn người có cả tệp `keys` cũ lẫn mật khẩu cũ: họ mở được khóa két ở máy khác, vì đổi mật khẩu không đổi khóa két. Muốn chặn thật phải xoay khóa két (epoch mới). Quyết định gộp hai việc này ở G2.
 
 **App phải lo:** đặt thư mục ở nơi không bị iCloud hoặc Google sao lưu, bật bảo vệ dữ liệu của nền tảng, trả đúng khóa thiết bị của tài khoản, và ký lại danh mục (`adopt`) sau khi chuyển máy, trước khi gỡ máy cũ.
 
@@ -80,7 +84,7 @@ Ghi chú này **không** sửa kế hoạch. Chọn hẳn thì cần ADR.
 
 ## Kiểm thử
 
-`tests/support` mô phỏng một đĩa tách "đã ghi" khỏi "đã bền": nội dung chưa `fsync` và tên chưa `fsync` thư mục có thể mất hết, còn hết, hoặc còn một phần bất kỳ. `tests/power_loss.rs` cắt điện, báo lỗi giả, "làm xong mà báo lỗi" và làm đầy đĩa ở **từng** thao tác của nhập, xóa, đổi tên, đổi mật khẩu, tạo két; `tests/restore.rs` làm vậy với khôi phục. Sau mỗi lần, két phải đúng trạng thái trước hoặc sau, và dùng tiếp được.
+`tests/support` mô phỏng một đĩa tách "đã ghi" khỏi "đã bền": nội dung chưa `fsync` và tên chưa `fsync` thư mục có thể mất hết, còn hết, hoặc còn một phần bất kỳ. Đổi tên xuyên thư mục là hai thay đổi rời nhau, và một inode còn hai tên thì xóa một tên là mất dữ liệu. `tests/power_loss.rs` cắt điện, báo lỗi giả, "làm xong mà báo lỗi" và làm đầy đĩa ở **từng** thao tác của nhập, xóa, đổi tên, đổi mật khẩu, tạo két; `tests/restore.rs` làm vậy với khôi phục. Sau mỗi lần, két phải đúng trạng thái trước hoặc sau, và dùng tiếp được.
 
 `tests/std_disk.rs` chạy trên hệ tệp thật và giết tiến trình bằng `SIGKILL` nhiều lần.
 

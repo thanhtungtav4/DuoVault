@@ -29,44 +29,59 @@ impl Pair {
     /// là lần đổi tên bản chính.
     pub(crate) fn replace<D: Disk>(&self, disk: &D, bytes: &[u8]) -> Result<(), Error> {
         write(disk, self.copy, bytes).map_err(Failed::definite)?;
-        write(disk, self.main, bytes).map_err(|failed| match failed {
-            Failed::Before(error) => error,
-            // Đã gọi đổi tên: đĩa có thể giữ bản cũ hoặc bản mới.
-            Failed::Unknown(_) => Error::ReopenRequired,
-        })
+        write(disk, self.main, bytes).map_err(Failed::reopen)
+    }
+
+    /// Lần ghi đầu, khi chưa có bản nào. Bản chính trước: nếu lỗi thì chắc chắn
+    /// chưa có gì, không để lại một bản sao trông như két đã tạo xong. Trả về
+    /// bản sao đã ghi được chưa.
+    pub(crate) fn establish<D: Disk>(&self, disk: &D, bytes: &[u8]) -> Result<bool, Error> {
+        write(disk, self.main, bytes).map_err(Failed::reopen)?;
+        Ok(write(disk, self.copy, bytes).is_ok())
+    }
+
+    /// Bỏ tệp tạm của lần ghi bị ngắt; trong đó có thể có khe chưa từng có hiệu
+    /// lực. Không bao giờ được đọc nên luôn xóa được.
+    pub(crate) fn clear_partial<D: Disk>(&self, disk: &D) {
+        for name in [self.main, self.copy] {
+            let _ = disk.remove(Dir::Root, &part_of(name));
+        }
     }
 
     /// Thử bản chính rồi bản sao. Trả kèm việc hai bản có giống nhau không và
-    /// bản dùng được có phải bản chính không.
+    /// bản dùng được có phải bản chính không. Một bản không đọc được thì vẫn dùng
+    /// bản kia; [`Error::Io`] thắng mọi lỗi khác, vì chưa đọc được thì chưa thể
+    /// nói là hỏng.
     pub(crate) fn read<D: Disk, T>(
         &self,
         disk: &D,
         max: usize,
         parse: impl Fn(&[u8]) -> Result<T, Error>,
     ) -> Result<Loaded<T>, Error> {
-        let main = read_all(disk, Dir::Root, self.main, max)?;
-        let copy = read_all(disk, Dir::Root, self.copy, max)?;
-        let same = main == copy;
-        let first = main.map(|bytes| parse(&bytes).map(|value| (value, bytes)));
-        if let Some(Ok((value, bytes))) = first {
-            return Ok(Loaded {
-                value,
-                bytes,
-                from_main: true,
-                same,
-            });
+        let main = read_all(disk, self.main, max);
+        let copy = read_all(disk, self.copy, max);
+        let same = main.is_ok() && main == copy;
+        let mut failure = None;
+        for (from_main, read) in [(true, main), (false, copy)] {
+            let parsed = match read {
+                Ok(None) => continue,
+                Ok(Some(bytes)) => parse(&bytes).map(|value| (value, bytes)),
+                Err(error) => Err(error),
+            };
+            match parsed {
+                Ok((value, bytes)) => {
+                    return Ok(Loaded {
+                        value,
+                        bytes,
+                        from_main,
+                        same,
+                    });
+                }
+                Err(Error::Io) => failure = Some(Error::Io),
+                Err(error) => failure = failure.or(Some(error)),
+            }
         }
-        let second = copy.map(|bytes| parse(&bytes).map(|value| (value, bytes)));
-        match (first, second) {
-            (_, Some(Ok((value, bytes)))) => Ok(Loaded {
-                value,
-                bytes,
-                from_main: false,
-                same,
-            }),
-            (Some(Err(error)), _) | (None, Some(Err(error))) => Err(error),
-            _ => Err(Error::NotFound),
-        }
+        Err(failure.unwrap_or(Error::NotFound))
     }
 
     pub(crate) fn exists<D: Disk>(&self, disk: &D) -> Result<bool, Error> {
@@ -95,10 +110,22 @@ impl Failed {
             Self::Before(error) | Self::Unknown(error) => error,
         }
     }
+
+    /// Đã gọi đổi tên thì đĩa có thể giữ bản cũ hoặc bản mới.
+    fn reopen(self) -> Error {
+        match self {
+            Self::Before(error) => error,
+            Self::Unknown(_) => Error::ReopenRequired,
+        }
+    }
+}
+
+fn part_of(name: &str) -> String {
+    format!("{name}.part")
 }
 
 fn write<D: Disk>(disk: &D, name: &str, bytes: &[u8]) -> Result<(), Failed> {
-    let part = format!("{name}.part");
+    let part = part_of(name);
     let staged = remove_if_present(disk, Dir::Root, &part).and_then(|()| {
         let mut file = disk.create(Dir::Root, &part)?;
         file.write_all(bytes)?;
@@ -121,18 +148,21 @@ pub(crate) fn remove_if_present<D: Disk>(disk: &D, dir: Dir, name: &str) -> io::
 }
 
 /// `None` khi không có tệp, hoặc tệp dài quá mức có thể đúng.
-fn read_all<D: Disk>(disk: &D, dir: Dir, name: &str, max: usize) -> Result<Option<Vec<u8>>, Error> {
-    let file = match disk.open(dir, name) {
+fn read_all<D: Disk>(disk: &D, name: &str, max: usize) -> Result<Option<Vec<u8>>, Error> {
+    let file = match disk.open(Dir::Root, name) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    let Some(len) = usize::try_from(file.len()?).ok().filter(|len| *len <= max) else {
+    let Some(len) = usize::try_from(file.len().map_err(|_| Error::Io)?)
+        .ok()
+        .filter(|len| *len <= max)
+    else {
         return Ok(None);
     };
     let mut bytes = vec![0; len];
-    // Vùng đĩa hỏng làm việc đọc lỗi; bản kia có thể vẫn lành.
-    Ok(file.read_exact_at(0, &mut bytes).is_ok().then_some(bytes))
+    file.read_exact_at(0, &mut bytes).map_err(|_| Error::Io)?;
+    Ok(Some(bytes))
 }
 
 pub(crate) fn object_name(file: &FileId) -> String {
