@@ -36337,6 +36337,59 @@ def mutation_fixtures_0035(sql):
     ]
 
 
+# 0036 extends only the exact 0033 cap matrix, with closed preflight.
+MIGRATION_0036 = MIGRATIONS_DIR / "0036_session_rate_limits.sql"
+_PREFLIGHT_0036 = """DO $preflight$
+BEGIN
+    IF (SELECT count(*) FROM pg_catalog.pg_constraint
+        WHERE conrelid = 'app.auth_rate_limits'::regclass
+          AND conname = 'ck_auth_rate_limits_axis_cap'
+          AND contype = 'c' AND convalidated
+          AND pg_catalog.md5(pg_catalog.pg_get_constraintdef(oid))
+            = '57e9bfac8ef4ab1d944b3b6b60a4838a') <> 1 THEN
+        RAISE EXCEPTION 'duetvault session rate limits preflight failed';
+    END IF;
+END;
+$preflight$"""
+_DROP_0036 = "ALTER TABLE app.auth_rate_limits DROP CONSTRAINT ck_auth_rate_limits_axis_cap"
+_ADD_0036 = """ALTER TABLE app.auth_rate_limits ADD CONSTRAINT ck_auth_rate_limits_axis_cap CHECK (
+    CASE axis
+        WHEN 'otp_request_email' THEN cardinality(hits) <= 5
+        WHEN 'otp_request_device' THEN cardinality(hits) <= 5
+        WHEN 'otp_request_ip' THEN cardinality(hits) <= 20
+        WHEN 'otp_verify_device' THEN cardinality(hits) <= 20
+        WHEN 'otp_verify_ip' THEN cardinality(hits) <= 60
+        WHEN 'session_ip' THEN cardinality(hits) <= 120
+        WHEN 'session_token' THEN cardinality(hits) <= 30
+        ELSE false
+    END
+)"""
+
+
+def validate_0036(sql: str):
+    checker = _Checker()
+    checker.check(_grant_statements(sql) == [
+        "begin", normalize(_PREFLIGHT_0036), normalize(_DROP_0036),
+        normalize(_ADD_0036), "commit"
+    ], "0036 exact old preflight and seven-axis cap; no grant or other DDL")
+    checker.check("docs/design-notes/postgres-schema-session-rate-limits.md" in sql,
+                  "0036 names design note")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0036(sql):
+    return [
+        ("0036 missing preflight", sql.replace(_PREFLIGHT_0036 + ";", ""), True),
+        ("0036 wrong preflight", sql.replace("57e9bfac8ef4ab1d944b3b6b60a4838a", "00000000000000000000000000000000"), True),
+        ("0036 old cap widened", sql.replace("'otp_request_email' THEN cardinality(hits) <= 5", "'otp_request_email' THEN cardinality(hits) <= 6"), True),
+        ("0036 IP cap widened", sql.replace("<= 120", "<= 121"), True),
+        ("0036 token cap widened", sql.replace("<= 30", "<= 31"), True),
+        ("0036 unknown axis allowed", sql.replace("ELSE false", "ELSE true"), True),
+        ("0036 extra grant", sql.replace("COMMIT;", "GRANT UPDATE ON app.auth_rate_limits TO duetvault_worker;\nCOMMIT;"), True),
+        ("0036 comment only", sql + "\n-- reviewed\n", False),
+    ]
+
+
 # Cross-file role/trigger/lock check. Derive effective top-level grants and
 # latest function/trigger definitions. This is a deliberately conservative
 # check for the project's SQL grammar, not a PostgreSQL parser. Existing
@@ -36557,6 +36610,7 @@ def main() -> int:
          mutation_fixtures_0034),
         ("0035_space_owner_membership_trigger", MIGRATION_0035, validate_0035,
          mutation_fixtures_0035),
+        ("0036_session_rate_limits", MIGRATION_0036, validate_0036, mutation_fixtures_0036),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "
@@ -36580,7 +36634,7 @@ def main() -> int:
     inventory_mutations = [
         ("extra migration", actual | {str(MIGRATIONS_DIR / "9999_unreviewed.sql")}),
         ("extra bootstrap", actual | {str(BOOTSTRAP_0000.parent / "0000_extra.sql")}),
-        ("missing migration", actual - {str(MIGRATION_0035)}),
+        ("missing migration", actual - {str(MIGRATION_0036)}),
     ]
     for label, mutated in inventory_mutations:
         _, rejected = validate_file_inventory(expected, mutated)

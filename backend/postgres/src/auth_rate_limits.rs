@@ -14,6 +14,11 @@ const VERIFY_DEVICE_CAP: i64 = 20;
 const VERIFY_IP_CAP: i64 = 60;
 const VERIFY_WINDOW_SECS: i64 = 3600;
 
+// Session status and logout share two independent axes (approved 27/12).
+const SESSION_IP_CAP: i64 = 120;
+const SESSION_TOKEN_CAP: i64 = 30;
+const SESSION_WINDOW_SECS: i64 = 60;
+
 // Materialization samples the database clock once for each row; in particular
 // two calls to clock_timestamp() must not cross a second between hits and
 // last_hit_at. ON CONFLICT serializes both first insert and existing row.
@@ -109,6 +114,25 @@ impl PgStore {
         .await
     }
 
+    /// Admission for GET/DELETE session access. Distinct HMAC-tag axes share
+    /// one half-open 60 second window; commit both or roll back both.
+    /// # Errors
+    /// Database or uncertain commit failure; fail closed, no retry/refund.
+    pub async fn admit_session_request(
+        &self,
+        ip: [u8; 32],
+        token: [u8; 32],
+    ) -> Result<bool, StoreError> {
+        self.admit_auth_hits(
+            &[
+                ("session_ip", ip, SESSION_IP_CAP),
+                ("session_token", token, SESSION_TOKEN_CAP),
+            ],
+            SESSION_WINDOW_SECS,
+        )
+        .await
+    }
+
     async fn admit_auth_hits(
         &self,
         axes: &[(&'static str, [u8; 32], i64)],
@@ -138,7 +162,7 @@ impl PgStore {
         Ok(admitted)
     }
 
-    /// Remove at most 100 keys whose last hit is at least one hour old.
+    /// Remove at most 100 keys past their own window (OTP one hour, session one minute).
     /// Call after admission writes, in a separate transaction. The lock
     /// is shared with other login cleanup and skipped if unavailable;
     /// busy rows are skipped too. This never refunds a live count.
@@ -147,21 +171,34 @@ impl PgStore {
     /// [`StoreError`]; this cannot roll back previously committed admission.
     pub async fn cleanup_expired_auth_rate_limits(&self) -> Result<u64, StoreError> {
         let mut tx = self.begin().await?;
-        let removed = tx.run(async |conn| {
-            let locked: bool = sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_xact_lock(33, 1)")
-                .fetch_one(&mut *conn).await?;
-            if !locked {
-                return Ok(0);
-            }
-            Ok(sqlx::query(
-                "WITH dead AS MATERIALIZED (
-                    SELECT axis, key_tag FROM app.auth_rate_limits
-                    WHERE last_hit_at <= (SELECT pg_catalog.date_trunc('second',pg_catalog.clock_timestamp()) - interval '3600 seconds')
-                    ORDER BY last_hit_at LIMIT 100 FOR UPDATE SKIP LOCKED
+        let removed = tx
+            .run(async |conn| {
+                let locked: bool =
+                    sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_xact_lock(33, 1)")
+                        .fetch_one(&mut *conn)
+                        .await?;
+                if !locked {
+                    return Ok(0);
+                }
+                Ok(sqlx::query(
+                    "WITH t AS MATERIALIZED (
+                    SELECT pg_catalog.date_trunc('second',pg_catalog.clock_timestamp()) AS now
+                ), dead AS MATERIALIZED (
+                    SELECT r.axis, r.key_tag FROM app.auth_rate_limits r CROSS JOIN t
+                    WHERE r.last_hit_at <= t.now - ($1::bigint * interval '1 second')
+                      AND (r.axis IN ('session_ip','session_token')
+                        OR r.last_hit_at <= t.now - ($2::bigint * interval '1 second'))
+                    ORDER BY r.last_hit_at LIMIT 100 FOR UPDATE OF r SKIP LOCKED
                 ) DELETE FROM app.auth_rate_limits r USING dead
-                  WHERE (r.axis,r.key_tag) = (dead.axis,dead.key_tag)"
-            ).execute(conn).await?.rows_affected())
-        }).await?;
+                  WHERE (r.axis,r.key_tag) = (dead.axis,dead.key_tag)",
+                )
+                .bind(SESSION_WINDOW_SECS)
+                .bind(VERIFY_WINDOW_SECS)
+                .execute(conn)
+                .await?
+                .rows_affected())
+            })
+            .await?;
         tx.commit().await?;
         Ok(removed)
     }
