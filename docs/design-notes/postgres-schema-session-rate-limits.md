@@ -1,6 +1,6 @@
 # 0036 — rate-limit đọc phiên và đăng xuất dev
 
-Ember/Smith chốt 27/12/2026 08:31 ICT: hai trục riêng, 120 lượt/phút/IP
+Ember duyệt theo ủy quyền CTO, 27/12/2026 08:31 ICT: hai trục riêng, 120 lượt/phút/IP
 và 30 lượt/phút/token, dùng chung GET và DELETE /v1/session. Cả hai trục
 ghi atomically hoặc không ghi gì; cửa sổ (now − 60s, now], giữ mốc tương
 lai nếu DB clock lùi. Admission commit trước nghiệp vụ; lỗi hoặc hủy bước

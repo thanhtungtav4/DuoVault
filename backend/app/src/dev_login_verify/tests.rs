@@ -450,7 +450,7 @@ fn session_rate_ip_groups_ipv6_64_and_mapped_v4() {
 async fn real_pg17_session_logout_cap_preserves_session_then_expires() {
     let store = store().await;
     let cfg = config();
-    let keys = cfg.login.as_ref().unwrap();
+    let keys = cfg.login_keys().unwrap();
     let svc = DevLoginVerify::from_config(&cfg).unwrap();
     let email = format!("limit-session-{}@example.test", Uuid::new_v4());
     let account = seed(&store, keys, &email).await;
