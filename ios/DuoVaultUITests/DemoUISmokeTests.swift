@@ -26,6 +26,21 @@ final class DemoUISmokeTests: XCTestCase {
         assertText("Your vault is locked", in: app)
     }
 
+    #if targetEnvironment(simulator)
+    @MainActor
+    func testDevOtpScreenDoesNotOpenVault() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        tapButton("Try dev OTP sign-in", in: app)
+        assertText("Dev OTP sign-in", in: app)
+        XCTAssertFalse(app.buttons["Open vault (demo)"].exists)
+        XCTAssertFalse(app.buttons["Spaces"].exists)
+        tapButton("Close and forget local session", in: app)
+        assertText("Your vault is locked", in: app)
+    }
+    #endif
+
     @MainActor
     private func attachScreen(_ app: XCUIApplication, named name: String) {
         let screenshot = XCTAttachment(screenshot: app.screenshot())

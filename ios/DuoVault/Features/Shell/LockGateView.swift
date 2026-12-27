@@ -3,6 +3,9 @@ import SwiftUI
 /// Cổng khóa: trạng thái mặc định mỗi lần mở app. Bản demo chưa có xác thực thật.
 struct LockGateView: View {
     let onUnlock: @MainActor () -> Void
+    #if DEBUG && targetEnvironment(simulator)
+    var onDevLogin: (@MainActor () -> Void)? = nil
+    #endif
 
     var body: some View {
         VStack(spacing: Theme.Spacing.medium) {
@@ -25,6 +28,13 @@ struct LockGateView: View {
                 .multilineTextAlignment(.center)
             PrimaryButton(titleKey: "lock.unlock", action: onUnlock)
                 .padding(.top, Theme.Spacing.medium)
+            #if DEBUG && targetEnvironment(simulator)
+            if let onDevLogin {
+                Button("devotp.open", action: onDevLogin)
+                    .foregroundStyle(Theme.accent)
+                    .frame(minHeight: 44)
+            }
+            #endif
             Text("lock.note")
                 .font(.footnote)
                 .foregroundStyle(Theme.warning)

@@ -9,6 +9,7 @@ DEMO_MARKERS = (
     "space_demo_family", "Open vault (demo)", "Mở két (demo)",
     "Sample item", "Mục mẫu", "Gia đình mẫu", "Demo build: fake data",
     "DevOtpClient", "DevOtpLoopbackTransport", "http://127.0.0.1:18080",
+    "DevOtpViewModel", "DevOtpView", "devotp.open",
 )
 RELEASE_MARKERS = ("release_locked_title", "release.locked.title", "Vault locked", "Két đang khóa")
 
