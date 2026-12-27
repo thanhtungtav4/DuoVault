@@ -128,16 +128,20 @@ async fn real_pg17_verify_wrong_correct_restart_replay_logout() {
     store2.close().await;
     let store3 = store().await;
     let status = svc
-        .session(&store3, &verified.session_token)
+        .session(&store3, IpAddr::V4(ip), &verified.session_token)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(status.level, SessionLevel::OtpOnly);
     assert_eq!(status.expires_at, verified.session.expires_at);
-    svc.logout(&store3, &verified.session_token).await.unwrap();
-    svc.logout(&store3, &verified.session_token).await.unwrap();
+    svc.logout(&store3, IpAddr::V4(ip), &verified.session_token)
+        .await
+        .unwrap();
+    svc.logout(&store3, IpAddr::V4(ip), &verified.session_token)
+        .await
+        .unwrap();
     assert!(
-        svc.session(&store3, &verified.session_token)
+        svc.session(&store3, IpAddr::V4(ip), &verified.session_token)
             .await
             .unwrap()
             .is_none()
@@ -386,7 +390,12 @@ async fn real_pg17_fifth_wrong_burns_and_correct_only_evicts_oldest() {
     );
     assert_eq!(counts(account).await, (5, 5));
     for token in &tokens {
-        assert!(svc.session(&store, token).await.unwrap().is_some());
+        assert!(
+            svc.session(&store, IpAddr::V4(ip), token)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
     let created = svc
         .verify(
@@ -398,12 +407,22 @@ async fn real_pg17_fifth_wrong_burns_and_correct_only_evicts_oldest() {
         .unwrap()
         .unwrap();
     assert_eq!(counts(account).await, (6, 5));
-    assert!(svc.session(&store, &tokens[0]).await.unwrap().is_none());
+    assert!(
+        svc.session(&store, IpAddr::V4(ip), &tokens[0])
+            .await
+            .unwrap()
+            .is_none()
+    );
     for token in &tokens[1..] {
-        assert!(svc.session(&store, token).await.unwrap().is_some());
+        assert!(
+            svc.session(&store, IpAddr::V4(ip), token)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
     assert!(
-        svc.session(&store, &created.session_token)
+        svc.session(&store, IpAddr::V4(ip), &created.session_token)
             .await
             .unwrap()
             .is_some()
@@ -411,4 +430,89 @@ async fn real_pg17_fifth_wrong_burns_and_correct_only_evicts_oldest() {
     let reason: String = sqlx::query_scalar("SELECT revoke_reason FROM app.account_auth_sessions WHERE account_id=$1 AND revoked_at IS NOT NULL")
         .bind(account.as_uuid()).fetch_one(&mut conn).await.unwrap();
     assert_eq!(reason, "session_limit");
+}
+
+#[test]
+fn session_rate_ip_groups_ipv6_64_and_mapped_v4() {
+    let cfg = config();
+    let svc = DevLoginVerify::from_config(&cfg).unwrap();
+    let tag = |text: &str| svc.session_ip_tag(text.parse().unwrap());
+    assert_eq!(
+        tag("2001:db8:1:2::1").as_bytes(),
+        tag("2001:db8:1:2:ffff:ffff:ffff:ffff").as_bytes()
+    );
+    assert_ne!(
+        tag("2001:db8:1:2::1").as_bytes(),
+        tag("2001:db8:1:3::1").as_bytes()
+    );
+    assert_eq!(
+        tag("::ffff:192.0.2.1").as_bytes(),
+        tag("192.0.2.1").as_bytes()
+    );
+    assert_ne!(tag("192.0.2.1").as_bytes(), tag("192.0.2.2").as_bytes());
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 17: tools/db/test_pg17.py --login-service-tests"]
+async fn real_pg17_session_logout_cap_preserves_session_then_expires() {
+    let store = store().await;
+    let cfg = config();
+    let keys = cfg.login.as_ref().unwrap();
+    let svc = DevLoginVerify::from_config(&cfg).unwrap();
+    let email = format!("limit-session-{}@example.test", Uuid::new_v4());
+    let account = seed(&store, keys, &email).await;
+    let issue_ip = Ipv4Addr::new(192, 0, 2, 86);
+    let (reference, pending) = issue(&store, &cfg, &email, issue_ip).await;
+    let verified = svc
+        .verify(
+            &store,
+            issue_ip,
+            verification(&reference, pending.code_for_test(), Uuid::new_v4()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let ip1: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+    let ip2: IpAddr = "2001:db8:1:2:ffff::2".parse().unwrap();
+    for _ in 0..30 {
+        assert!(
+            svc.session(&store, ip1, &verified.session_token)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert!(matches!(
+        svc.logout(&store, ip2, &verified.session_token).await,
+        Err(VerifyError::Unavailable)
+    ));
+    let token_tag = keys
+        .session_token
+        .digest(&[verified.session_token.as_bytes()]);
+    assert!(
+        store
+            .lookup_otp_session(*token_tag.as_bytes(), token_tag.version().get())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(counts(account).await, (1, 1));
+    let rate_tag = keys
+        .rate_limit
+        .digest(&[b"session_token", token_tag.as_bytes()]);
+    // Guard-valid disposable fixture at lower half-open boundary. It is
+    // exactly the token HMAC rate tag, not the bearer or storage tag itself.
+    sqlx::query("WITH t AS MATERIALIZED (SELECT date_trunc('second',clock_timestamp())-interval '60 seconds' AS stamp) UPDATE app.auth_rate_limits SET hits=array_fill(t.stamp,ARRAY[30]),last_hit_at=t.stamp FROM t WHERE axis='session_token' AND key_tag=$1")
+        .bind(rate_tag.as_bytes().as_slice()).execute(&mut admin().await).await.unwrap();
+    svc.logout(&store, ip2, &verified.session_token)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .lookup_otp_session(*token_tag.as_bytes(), token_tag.version().get())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(counts(account).await, (1, 0));
 }

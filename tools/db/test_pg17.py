@@ -237,7 +237,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 35
+LAST_MIGRATION = 36
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -4754,7 +4754,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 35,
+    require(files[-1].version == LAST_MIGRATION == 36,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5008,6 +5008,11 @@ def main():
         run(cid, [34], final=False)
         lock_privilege_checks.check_roles(role_session, _0031_genesis_statements, before=False)
         lock_privilege_checks.check_worker(role_session, _0031_genesis_statements, before=False)
+        run(cid, [35], final=False)
+        check_preflight_plants(cid, 36, [
+            ("0036 old cap definition drift", "ALTER TABLE app.auth_rate_limits DROP CONSTRAINT ck_auth_rate_limits_axis_cap; ALTER TABLE app.auth_rate_limits ADD CONSTRAINT ck_auth_rate_limits_axis_cap CHECK (true);"),
+            ("0036 old cap not validated", "ALTER TABLE app.auth_rate_limits DROP CONSTRAINT ck_auth_rate_limits_axis_cap; ALTER TABLE app.auth_rate_limits ADD CONSTRAINT ck_auth_rate_limits_axis_cap CHECK (false) NOT VALID;"),
+        ])
         run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
@@ -5038,7 +5043,7 @@ def db_roles_only():
         db_roles_checks.check_migrated(cid, DATABASE, psql)
 
 
-def ready_drift_only(all_tests=False, login_service_only=False):
+def ready_drift_only(all_tests=False, login_service_only=False, session_rate_only=False):
     # Fake per-run credentials are never echoed. Native integration test
     # uses the exact same PgStore + HTTP router as the normal test harness.
     admin_password = secrets.token_hex(16)
@@ -5069,10 +5074,10 @@ def ready_drift_only(all_tests=False, login_service_only=False):
         args = ["cargo", "test", "-p", "duovault-postgres",
                 "--test", "pg17", "--locked", "--offline"]
         if not all_tests:
-            args.append("readiness_detects_every_kind_of_schema_drift")
+            args.append("rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift")
         if not login_service_only:
             result = subprocess.run(args, cwd=DB.parents[1], env=env).returncode
-            if result or not all_tests:
+            if result or (not all_tests and not session_rate_only):
                 return result
         # Explicit ignored test, run only in this disposable PG17 fixture.
         login_args = ["cargo", "test", "-p", "duovault-app", "--lib", "--locked",
@@ -5088,6 +5093,8 @@ if __name__ == "__main__":
         sys.exit(ready_drift_only())
     if sys.argv[1:] in (["--login-issue-tests"], ["--login-service-tests"]):
         sys.exit(ready_drift_only(login_service_only=True))
+    if sys.argv[1:] == ["--session-rate-tests"]:
+        sys.exit(ready_drift_only(session_rate_only=True))
     if sys.argv[1:] == ["--postgres-tests"]:
         sys.exit(ready_drift_only(all_tests=True))
     main()
