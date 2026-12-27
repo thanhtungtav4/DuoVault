@@ -107,7 +107,8 @@ def main():
     # /tmp keeps the socket path under the 103-byte limit on macOS.
     work = Path(tempfile.mkdtemp(prefix="dv-pg17-", dir="/tmp"))
     data, port = work / "data", free_port()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")
+           and k not in ("WORKER_DATABASE_URL", "DUETVAULT_TEST_PG17_WORKER_URL")}
     started = False
 
     def tool(name, *arguments, **kwargs):
@@ -148,7 +149,7 @@ def main():
                              f"GRANT CONNECT ON DATABASE {DATABASE}_drift TO duetvault_app, duetvault_worker, duetvault_migrator;"
                              f"GRANT CREATE ON DATABASE {DATABASE}_drift TO duetvault_owner;")
         passwords = {role: secrets.token_hex(16)
-                     for role in (ADMIN, "duetvault_app")}
+                     for role in (ADMIN, "duetvault_app", "duetvault_worker")}
         subprocess.run(psql(ADMIN, DATABASE), check=True, env=env, text=True,
                        input="".join(f"ALTER ROLE {r} PASSWORD '{p}';\n"
                                      for r, p in passwords.items()))
@@ -162,7 +163,8 @@ def main():
              *args.cargo_args], cwd=ROOT,
             env={**env, "RUST_TEST_THREADS": "1",
                  "DUETVAULT_TEST_PG17_ADMIN_URL": url(ADMIN),
-                 "DUETVAULT_TEST_PG17_APP_URL": url("duetvault_app")},
+                 "DUETVAULT_TEST_PG17_APP_URL": url("duetvault_app"),
+                 "DUETVAULT_TEST_PG17_WORKER_URL": url("duetvault_worker")},
         ).returncode
     except (subprocess.CalledProcessError, RuntimeError):
         log = work / "server.log"
