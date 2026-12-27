@@ -4,7 +4,15 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Real local-only OTP evidence is compiled only when an explicit test property is set.
+// The normal connected suite and Release artifact do not contain this fixture.
+val mobileOtpEvidence = providers.gradleProperty("duetvaultMobileOtpEvidence").orNull
+require(mobileOtpEvidence == null || mobileOtpEvidence == "true") { "Invalid OTP evidence property" }
+
 android {
+    if (mobileOtpEvidence == "true") {
+        sourceSets.getByName("androidTestDebug").java.srcDir("src/androidTestDevOtpEvidence/java")
+    }
     namespace = "com.duovault.app"
     compileSdk = 35
 

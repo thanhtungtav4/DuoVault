@@ -17,7 +17,10 @@ ANDROID_REQUIRED = {
 }
 
 
-def check_android(path: Path) -> int:
+ANDROID_NATIVE_OTP = ("com.duovault.app.feature.devlogin.NativeOtpHttpRoundTripTest", "realNativeOtpRoundTrip")
+
+
+def check_android(path: Path, require_native_otp: bool = False) -> int:
     files = sorted(path.rglob("*.xml")) if path.is_dir() else []
     if not files:
         raise ValueError("No connected Android instrumentation XML results")
@@ -38,7 +41,10 @@ def check_android(path: Path) -> int:
             if any(case.find(kind) is not None for kind in ("failure", "error", "skipped")):
                 raise ValueError(f"Android testcase did not pass: {key}")
             cases.add(key)
-    missing = ANDROID_REQUIRED - cases
+    if not require_native_otp and ANDROID_NATIVE_OTP in cases:
+        raise ValueError("Unexpected native OTP fixture in baseline runtime")
+    required = ANDROID_REQUIRED | ({ANDROID_NATIVE_OTP} if require_native_otp else set())
+    missing = required - cases
     if missing:
         raise ValueError(f"Required Android runtime cases missing: {sorted(missing)}")
     return len(cases)
@@ -62,13 +68,14 @@ def main() -> None:
     subs = parser.add_subparsers(dest="platform", required=True)
     android = subs.add_parser("android")
     android.add_argument("path", type=Path)
+    android.add_argument("--native-otp", action="store_true", help="Require the extra real OTP fixture, in addition to the baseline eight")
     ios = subs.add_parser("ios")
     ios.add_argument("path", type=Path)
     ios.add_argument("--minimum", type=int, required=True)
     args = parser.parse_args()
     try:
         if args.platform == "android":
-            count = check_android(args.path)
+            count = check_android(args.path, args.native_otp)
         else:
             if args.minimum < 1:
                 raise ValueError("XCTest minimum must be positive")
