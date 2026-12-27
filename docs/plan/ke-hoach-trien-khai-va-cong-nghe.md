@@ -345,6 +345,14 @@ Giả định đội hình ở §6. Các giai đoạn có thể chồng lấn; m
 
 Mỗi mốc kết thúc bằng bản TestFlight/Play Internal, demo, và kiểm thử AC của mốc đó.
 
+**Hạng mục mở M1, cập nhật 27/12/2026 sau #69:** luồng OTP local đã có
+bằng chứng Compose/PG17/Mailpit; chưa phải luồng production. Thiết kế và
+kiểm chứng giao OTP bền sau commit (outbox/worker, không lưu mã OTP rõ,
+không hoàn rate/kéo TTL), tách khỏi thông báo audit/burn, theo
+[tiêu chí nợ production](../design-notes/login-vertical-slice.md#nợ-production-giao-otp-bền-sau-commit-27122026-ember-duyệt-69).
+Cần CTO duyệt thiết kế, review G2 độc lập và chính sách provider/egress
+trước người dùng thật; chưa tick AC/gate.
+
 ### Giai đoạn 4 — Benchmark G3 (≈ 3 tuần, bắt đầu từ M2)
 - Đo trên máy tầm trung đại diện: mở két, lưới ảnh, khung hình đầu, tua, pin/nhiệt/RAM, chuyển két, độ trễ proxy theo vùng.
 - Chốt O9; đo P50/P95, đặt SLO và kiểm chứng đạt mục tiêu đã chốt O10 (RPO ≤ 15 phút, RTO ≤ 4 giờ — không chốt lại/hoãn sao lưu WAL ở G3); chốt kích thước phần mã hóa, tham số Argon2id; dự toán chi phí băng thông proxy/relay.
