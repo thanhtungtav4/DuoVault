@@ -17,13 +17,13 @@ use sqlx::PgConnection;
 use thiserror::Error;
 
 /// Migration cuối mà bản build này mong đợi đã áp dụng.
-pub const EXPECTED_MIGRATION_VERSION: u32 = 41;
+pub const EXPECTED_MIGRATION_VERSION: u32 = 42;
 
 /// SHA-256 của danh sách sự kiện catalog sau [`EXPECTED_MIGRATION_VERSION`]
 /// trên PostgreSQL 17. Thêm migration thì đổi cả hai hằng cùng lúc; cách lấy
 /// giá trị mới ở `backend/README.md`.
 pub const EXPECTED_SCHEMA_SHA256: &str =
-    "f28271a0c0e16c853f60d4ad592a29b16ee9491e08e4db0f151c970974be7dd8";
+    "0c86624a3a77566c6ad8baa19de0ed5ea6087a9267cb376eb68c4c5397e54577";
 
 /// Lý do chưa sẵn sàng, chỉ cho log nội bộ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

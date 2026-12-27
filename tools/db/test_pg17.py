@@ -239,7 +239,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 41
+LAST_MIGRATION = 42
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -438,9 +438,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["69|69|67"], "table inventory or app grants mismatch")
+        require(stats == ["72|72|70"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["98"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["104"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -450,10 +450,10 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["183|133"], "index or user-trigger inventory mismatch")
+            == ["191|142"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
-        projection_checks.check_catalog(DB, s, version=41)
-        print("catalog: 69 app tables; 98 functions; 183 indexes; 133 user triggers; exact ACL/catalog; state schema private",
+        projection_checks.check_catalog(DB, s, version=42)
+        print("catalog: 72 app tables; 104 functions; 191 indexes; 142 user triggers; exact ACL/catalog; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -847,8 +847,9 @@ def check_0028_catalog(s):
             # 56 internal triggers up to 0032, plus the two that the
             # 0033 foreign key puts on account_otp_defence_refs.
             # 0040 adds one user guard and two referenced-side FK
-            # triggers on account_relay_admission_meters. Exact pins.
-            == ["0|0|0|0|0|0|0|181|25|0|0|1|0|0|0|0|20|60"],
+            # triggers on account_relay_admission_meters; 0042 adds
+            # one deferred meter/attempt validator. Exact pins.
+            == ["0|0|0|0|0|0|0|181|26|0|0|1|0|0|0|0|20|60"],
             "0028 inventory, indirect-access or deep "
             "identity drift present")
     require(s.send("""SELECT count(*),
@@ -4759,7 +4760,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 41,
+    require(files[-1].version == LAST_MIGRATION == 42,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5047,6 +5048,11 @@ def main():
             ("0041 old capacity guard drift", "ALTER TABLE app.relay_storage_budget DISABLE TRIGGER trg_relay_storage_budget_guard;"),
             ("0041 old budget ACL drift", "GRANT UPDATE (limit_bytes) ON app.relay_storage_budget TO duetvault_app;"),
         ])
+        run(cid, [41], final=False)
+        check_preflight_plants(cid, 42, [
+            ("0042 old layout guard drift", "ALTER TABLE app.relay_upload_packages DISABLE TRIGGER trg_relay_upload_packages_guard;"),
+            ("0042 old meter guard drift", "ALTER TABLE app.account_relay_admission_meters DISABLE TRIGGER trg_relay_storage_meter_guard;"),
+        ])
         run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
@@ -5092,6 +5098,7 @@ def check_historical_claims():
         print("0039 original historical notification assertions preserved; apply leaves rows/NULL fences unchanged", flush=True)
     relay_capacity_tests()
     relay_layout_tests()
+    relay_attempt_tests()
 
 
 def db_roles_only():
@@ -5322,7 +5329,7 @@ def relay_layout_tests():
         version=subprocess.check_output([*cmd,"-c","SHOW server_version_num;"],text=True)
         require(170000<=int(version)<180000,"PG major must be 17")
         subprocess.run([*cmd,"-f","-"],input=(DB/"bootstrap/0000_roles.sql").read_bytes(),check=True)
-        run(cid,range(1,LAST_MIGRATION+1),final=False)
+        run(cid,range(1,42),final=False)
         with contextlib.closing(Session(cid,user="duetvault_app",on_error_stop=False)) as app:
             lock_privilege_checks.checked(app,"\\set VERBOSITY sqlstate")
             lock_privilege_checks.checked(app,"SET search_path='';")
@@ -5399,7 +5406,121 @@ def relay_layout_tests():
         print("0041 real layout checks: owner-only config/ACL, exact authority and resource bounds, deferred byte/count/key invariants, one key, same-tx child fence, immutable rows/reconnect",flush=True)
 
 
+def relay_attempt_tests():
+    """Real PG17 durable attempt and prefix checks, synthetic fixtures only."""
+    with fixture() as cid:
+        cmd=psql(cid,"postgres")
+        version=subprocess.check_output([*cmd,"-c","SHOW server_version_num;"],text=True)
+        require(170000<=int(version)<180000,"PG major must be 17")
+        subprocess.run([*cmd,"-f","-"],input=(DB/"bootstrap/0000_roles.sql").read_bytes(),check=True)
+        run(cid,range(1,LAST_MIGRATION+1),final=False)
+        with contextlib.closing(Session(cid,user="duetvault_app",on_error_stop=False)) as a, contextlib.closing(Session(cid,user="duetvault_app",on_error_stop=False)) as b:
+            for app in (a,b):
+                lock_privilege_checks.checked(app,"\\set VERBOSITY sqlstate")
+                lock_privilege_checks.checked(app,"SET search_path='';")
+            projection_checks.check_catalog(DB,a,version=42)
+            require(a.send("SELECT has_table_privilege('duetvault_app','app.relay_upload_attempts','DELETE'), has_column_privilege('duetvault_app','app.relay_upload_attempts','reserved_bytes','UPDATE'), has_column_privilege('duetvault_app','app.relay_upload_attempts','state','UPDATE'), has_table_privilege('duetvault_worker','app.relay_upload_attempts','SELECT');")==["f|f|t|f"],"0042 attempt ACL")
+            account,transfer=relay_fixture_pair(a)
+            with contextlib.closing(Session(cid,user="postgres")) as owner:
+                owner.send("SET ROLE duetvault_owner; INSERT INTO app.relay_storage_budget VALUES(true,10000,100,0,1); INSERT INTO app.relay_upload_layout_limits VALUES(true,256,3,5,5,1,1,1);")
+            key=str(uuid.uuid4()); file=str(uuid.uuid4()); part=str(uuid.uuid4()); filepart=str(uuid.uuid4())
+            initial=str(uuid.uuid4()); retry=str(uuid.uuid4()); fileattempt=str(uuid.uuid4()); competing=str(uuid.uuid4()); fence=str(uuid.uuid4())
+            def checked(app,sql): return lock_privilege_checks.checked(app,sql)
+            def begin(app): checked(app,"BEGIN;")
+            def reject(app,sql,state="55000"):
+                app.send(sql)
+                require(any(state in e for e in app.errors),"0042 invalid statement accepted: expected SQLSTATE "+state)
+            def meter(app,used,generation): checked(app,f"UPDATE app.account_relay_admission_meters SET used_bytes={used},generation={generation} WHERE account_id='{account}' AND transfer_id='{transfer}';")
+            def add_part(app,pid,oid,offset,length): checked(app,f"INSERT INTO app.relay_upload_parts VALUES('{account}','{transfer}','{pid}','{oid}',{offset},{length},decode(repeat('05',32),'hex'),'pending',1);")
+            def attempt_sql(pid,aid,length,kind): return f"INSERT INTO app.relay_upload_attempts VALUES('{account}','{transfer}','{pid}','{aid}','{fence}',{length},'{kind}','reserved',1);"
+            def attempt_state(app,aid,state): checked(app,f"UPDATE app.relay_upload_attempts SET state='{state}',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}' AND attempt_id='{aid}';")
+            def state(app): return app.send(f"SELECT used_bytes::text,generation FROM app.account_relay_admission_meters WHERE account_id='{account}' AND transfer_id='{transfer}';")
+            def operation(app,kind,phase,generation,seq,ledger_generation,reason="NULL"):
+                oid=str(uuid.uuid4())
+                checked(app,f"UPDATE app.account_vault_transfers SET phase='{phase}',generation={generation},last_event_at={_INSTANT_0031},last_operation_id='{oid}',last_operation_kind='{kind}',last_operation_reason={reason},last_operation_actor_device_id=source_device_id WHERE account_id='{account}' AND transfer_id='{transfer}';")
+                checked(app,f"INSERT INTO app.account_vault_transfer_operations VALUES('{account}','{oid}','{transfer}','{kind}',{generation},{_INSTANT_0031});")
+                checked(app,f"INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES('{account}','{oid}',{seq},decode(repeat('06',32),'hex'),'vault_transfer','{kind}','applied',{generation},{_INSTANT_0031});")
+                checked(app,_0031_ledger_head_update(account,ledger_generation,seq))
+            begin(a)
+            checked(a,f"INSERT INTO app.relay_storage_reservations VALUES('{account}','{transfer}',2000,'reserved',1);")
+            checked(a,"UPDATE app.relay_storage_budget SET reserved_bytes=2000,generation=2 WHERE singleton;")
+            checked(a,f"INSERT INTO app.relay_upload_packages VALUES('{account}','{transfer}',1000,2,5,256,5,7);")
+            checked(a,f"INSERT INTO app.relay_upload_objects VALUES('{account}','{transfer}','{key}','key_package',100,decode(repeat('01',32),'hex')),('{account}','{transfer}','{file}','ciphertext_file',900,decode(repeat('01',32),'hex'));")
+            operation(a,"begin_transfer","transferring",2,4,5)
+            checked(a,f"INSERT INTO app.relay_upload_progress VALUES('{account}','{transfer}','{key}',0,1,NULL),('{account}','{transfer}','{file}',0,1,NULL);")
+            checked(a,"COMMIT;")
+            begin(a);meter(a,100,2);reject(a,"COMMIT;");require(state(a)==["0|1"],"unbundled spend committed")
+            begin(a);add_part(a,part,key,0,100);reject(a,"COMMIT;")
+            require(a.send("SELECT count(*) FROM app.relay_upload_parts;")==["0"],"part without attempt committed")
+            begin(a);add_part(a,part,key,0,100);checked(a,attempt_sql(part,initial,100,"initial"));reject(a,"COMMIT;")
+            require(state(a)==["0|1"],"unmetered attempt committed")
+            begin(a);add_part(a,part,key,0,100);reject(a,attempt_sql(part,initial,100,"retry"));checked(a,"ROLLBACK;")
+            begin(a);add_part(a,part,key,0,100);checked(a,attempt_sql(part,initial,100,"initial"));meter(a,100,2);checked(a,"COMMIT;")
+            begin(a);attempt_state(a,initial,"aborted");checked(a,"COMMIT;")
+            require(state(a)==["100|2"],"aborted reservation refunded")
+            begin(a);checked(a,attempt_sql(part,retry,100,"retry"));meter(a,200,3);checked(a,"COMMIT;")
+            begin(a);attempt_state(a,retry,"committed");reject(a,"COMMIT;")
+            require(state(a)==["200|3"],"failed outcome changed spent meter")
+            begin(a);attempt_state(a,retry,"committed")
+            checked(a,f"UPDATE app.relay_upload_parts SET state='committed',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}' AND part_id='{part}';")
+            checked(a,f"UPDATE app.relay_upload_progress SET committed_bytes=100,generation=2,last_part_id='{part}' WHERE account_id='{account}' AND transfer_id='{transfer}' AND object_id='{key}';")
+            checked(a,"COMMIT;")
+            require(a.send(f"SELECT committed_bytes,generation FROM app.relay_upload_progress WHERE object_id='{key}';")==["100|2"],"commit did not advance exact prefix")
+            begin(a);reject(a,attempt_sql(part,str(uuid.uuid4()),100,"retry"));checked(a,"ROLLBACK;")
+            begin(a);reject(a,f"INSERT INTO app.relay_upload_parts VALUES('{account}','{transfer}','{filepart}','{file}',256,256,decode(repeat('05',32),'hex'),'pending',1);");checked(a,"ROLLBACK;")
+            # Two real connections contend for one pending writer; wait is
+            # observed in PostgreSQL, not inferred from a timed delay alone.
+            begin(a);add_part(a,filepart,file,0,256);checked(a,attempt_sql(filepart,fileattempt,256,"initial"));meter(a,456,4)
+            begin(b);pid=int(b.send("SELECT pg_backend_pid();")[0]);owner=int(a.send("SELECT pg_backend_pid();")[0]);result=queue.SimpleQueue()
+            def contender():
+                try:
+                    b.send(attempt_sql(filepart,competing,256,"retry"));result.put(list(b.errors))
+                except BaseException as exc: result.put(exc)
+            thread=threading.Thread(target=contender);thread.start();until=time.monotonic()+2;waited=False
+            while time.monotonic()<until:
+                waited=a.send(f"SELECT {owner}=ANY(pg_blocking_pids({pid}));")==["t"]
+                if waited or not result.empty():break
+                time.sleep(.02)
+            require(waited and result.empty(),"0042 missing writer serialization")
+            checked(a,"COMMIT;");thread.join(10);require(not thread.is_alive(),"writer waiter stuck")
+            errors=result.get();require(isinstance(errors,list) and any("23505" in e for e in errors),"second reserved writer accepted")
+            checked(b,"ROLLBACK;")
+            require(state(a)==["456|4"],"contender consumed meter")
+            # Fake operational attempt limit exactly five. Repeated aborted
+            # attempts consume budget, and a sixth is rejected before mint.
+            newer=str(uuid.uuid4()); newest=str(uuid.uuid4())
+            begin(a);attempt_state(a,fileattempt,"aborted");checked(a,"COMMIT;")
+            begin(a);checked(a,attempt_sql(filepart,newer,256,"retry"));meter(a,712,5);checked(a,"COMMIT;")
+            begin(a);attempt_state(a,newer,"aborted");checked(a,"COMMIT;")
+            begin(a);checked(a,attempt_sql(filepart,newest,256,"retry"));meter(a,968,6);checked(a,"COMMIT;")
+            begin(a);reject(a,attempt_sql(filepart,str(uuid.uuid4()),256,"retry"));checked(a,"ROLLBACK;")
+            require(state(a)==["968|6"],"attempt limit denial changed meter")
+            # Cancel real transfer and release admission slot; synthetic
+            # fixture has no physical file despite journal spends. 0040 would
+            # allow terminal not_required, but 0042 denies outstanding writer.
+            begin(a);operation(a,"cancel","cancelled",3,5,6,"'user_cancelled'")
+            checked(a,f"UPDATE app.account_relay_admission_ledgers SET active_store_forward_transfer_id=NULL,generation=3 WHERE account_id='{account}';")
+            checked(a,"COMMIT;")
+            begin(a);reject(a,f"UPDATE app.relay_storage_reservations SET state='released',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}';");checked(a,"ROLLBACK;")
+            begin(a);attempt_state(a,newest,"aborted")
+            checked(a,f"UPDATE app.relay_storage_reservations SET state='released',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}';")
+            checked(a,"UPDATE app.relay_storage_budget SET reserved_bytes=0,generation=3 WHERE singleton;");checked(a,"COMMIT;")
+            require(state(a)==["968|6"],"cleanup refunded ingress")
+        with contextlib.closing(Session(cid,user="duetvault_app")) as reopened:
+            require(reopened.send("SELECT reserved_bytes,generation FROM app.relay_storage_budget;")==["0|3"],"release lost after reconnect")
+            require(reopened.send("SELECT count(*),sum(reserved_bytes),count(*) FILTER(WHERE state='aborted') FROM app.relay_upload_attempts;")==["5|968|4"],"attempt history lost")
+            require(reopened.send("SELECT count(*) FROM app.relay_upload_parts WHERE state='committed';")==["1"],"prefix commit history lost")
+        with contextlib.closing(Session(cid,user="duetvault_worker",on_error_stop=False)) as worker:
+            lock_privilege_checks.checked(worker,"\\set VERBOSITY sqlstate")
+            worker.send("SELECT count(*) FROM app.relay_upload_attempts;")
+            require(any("42501" in e for e in worker.errors),"worker can read journal")
+        print("0042 real attempt journal: atomic meter/attempt, no refund, retry classification, exact prefix, observed two-session writer lock, attempt-limit boundary, terminal drain gate, worker ACL and reconnect",flush=True)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--relay-attempt-tests"]:
+        relay_attempt_tests()
+        sys.exit(0)
     if sys.argv[1:] == ["--relay-layout-tests"]:
         relay_layout_tests()
         sys.exit(0)
