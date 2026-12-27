@@ -23,6 +23,8 @@ use crate::keys::{MAX_SEALED_METADATA_LEN, WRAPPED_KEY_LEN};
 use crate::{DeviceId, Error, FileId, Scope};
 
 pub const MAX_ENTRIES: usize = 100_000;
+/// Trần cả danh mục: đủ cho [`MAX_ENTRIES`] mục có siêu dữ liệu cỡ thường.
+pub const MAX_MANIFEST_LEN: usize = 128 * 1024 * 1024;
 pub const HEAD_LEN: usize = 8 + Scope::ENCODED_LEN + 8 * 4 + 32 + 16 + 4 + 32;
 
 const HEAD_MAGIC: [u8; 4] = *b"DVMF";
@@ -159,7 +161,11 @@ pub struct SignedHead {
 
 impl SignedHead {
     /// `authorize` trả khóa công khai đã đối chiếu của người ký, **nếu** người
-    /// đó có quyền ghi tại đúng epoch, policy và membership ghi trong phần đầu.
+    /// đó có quyền ghi theo trạng thái thành viên mà lớp gọi **tự biết là đúng**.
+    ///
+    /// Lúc `authorize` chạy, chữ ký chưa được kiểm: mọi trường của phần đầu là
+    /// lời tự khai. Không được lấy epoch, policy hay membership trong đó làm căn
+    /// cứ cấp quyền; chỉ dùng để so với trạng thái đã biết, lệch thì trả `None`.
     ///
     /// # Errors
     /// [`Error::UnauthorizedSigner`] hoặc [`Error::Authentication`].
@@ -347,6 +353,9 @@ impl Manifest {
             entry.encode(&mut body)?;
         }
         let body = body.finish();
+        if HEAD_LEN + SIGNATURE_LEN + body.len() > MAX_MANIFEST_LEN {
+            return Err(Error::LimitExceeded);
+        }
         let head = Head {
             scope: change.scope,
             sequence: match anchor {
@@ -379,12 +388,15 @@ impl Manifest {
     }
 
     /// Kiểm chữ ký, nội dung và chuỗi từ `anchor`. `links` là các phần đầu nằm
-    /// giữa mốc và bản này, theo thứ tự tăng dần.
+    /// giữa mốc và bản này, theo thứ tự tăng dần; không có mốc thì phải rỗng, vì
+    /// không có gì để nối chúng vào.
     ///
     /// Trả mốc mới; lớp gọi phải lưu bền mốc đó trước khi dùng danh mục.
     ///
     /// # Errors
-    /// Xem [`SignedHead::verify`] và [`Anchor::advance`].
+    /// Xem [`SignedHead::verify`] và [`Anchor::advance`];
+    /// [`Error::ContextMismatch`] khi có `links` mà không có mốc;
+    /// [`Error::LimitExceeded`] khi vượt [`MAX_MANIFEST_LEN`].
     pub fn open<'k>(
         bytes: &[u8],
         container: &Scope,
@@ -392,6 +404,9 @@ impl Manifest {
         links: &[SignedHead],
         authorize: impl FnOnce(&Head) -> Option<&'k DevicePublicKeys>,
     ) -> Result<(Self, Anchor, Trust), Error> {
+        if bytes.len() > MAX_MANIFEST_LEN {
+            return Err(Error::LimitExceeded);
+        }
         let (signed, body) = bytes
             .split_at_checked(HEAD_LEN + SIGNATURE_LEN)
             .ok_or(Error::Malformed)?;
@@ -408,6 +423,7 @@ impl Manifest {
                 }
                 (current.advance(&signed)?, Trust::Anchored)
             }
+            None if !links.is_empty() => return Err(Error::ContextMismatch),
             None => (Anchor::at(&signed), Trust::FirstSeen),
         };
         if !bool::from(hash(ENTRIES_LABEL, body).ct_eq(&head.entries_hash)) {

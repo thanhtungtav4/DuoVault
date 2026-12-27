@@ -9,7 +9,7 @@ use duovault_vault_crypto::file::{ContentSuite, EncryptedDigest};
 use duovault_vault_crypto::grant::{DeviceIdentity, DevicePublicKeys};
 use duovault_vault_crypto::keys::ContainerKey;
 use duovault_vault_crypto::manifest::{
-    Anchor, Change, Entry, HEAD_LEN, Manifest, SignedHead, Trust,
+    Anchor, Change, Entry, HEAD_LEN, MAX_MANIFEST_LEN, Manifest, SignedHead, Trust,
 };
 use duovault_vault_crypto::slots::DeviceWrapKey;
 use duovault_vault_crypto::{ContainerId, ContainerKind, Error, FileId, Scope};
@@ -351,4 +351,25 @@ fn versions_never_go_down_and_entries_must_be_sane() {
             Some(Error::Malformed)
         );
     }
+}
+
+#[test]
+fn links_without_an_anchor_and_oversized_manifests_are_refused() {
+    let owner = identity(1);
+    let change = Change {
+        scope: space(1),
+        policy_version: 1,
+        membership_version: 1,
+        created_at: 1,
+    };
+    let mut bytes = Manifest::sign(&owner, None, change, Vec::new()).unwrap();
+    let head = Manifest::head_bytes(&bytes).unwrap();
+    let link = SignedHead::verify(head, |_| Some(owner.public())).unwrap();
+    let open = |bytes: &[u8], links: &[SignedHead]| {
+        Manifest::open(bytes, &space(1), None, links, |_| Some(owner.public())).err()
+    };
+    assert_eq!(open(&bytes, &[]), None);
+    assert_eq!(open(&bytes, &[link]), Some(Error::ContextMismatch));
+    bytes.resize(MAX_MANIFEST_LEN + 1, 0);
+    assert_eq!(open(&bytes, &[]), Some(Error::LimitExceeded));
 }
