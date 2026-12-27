@@ -124,7 +124,7 @@ def sql(cid, query):
     # Only owned disposable Postgres, narrow app role, query strings built
     # entirely from generated UUIDs and fake HMAC tags. No SQL/secret logs.
     proc = subprocess.run(["docker", "exec", "-i", cid, "psql", "-U", "duetvault_app",
-                           "-d", "duetvault", "-Atq", "-v", "ON_ERROR_STOP=1",
+                           "-d", g.pg17.DATABASE, "-Atq", "-v", "ON_ERROR_STOP=1",
                            "-v", "VERBOSITY=terse", "-f", "-"],
                           input=query, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
