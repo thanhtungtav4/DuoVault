@@ -16,7 +16,7 @@ cargo ndk --version
 mkdir -p "$out/native"
 # cargo-ndk 4.1.2 uses --platform/-P; lower-case -p selects the Cargo package.
 # Limit the environment inherited by the third-party tool: its panic hook dumps env.
-ndk_build=(env -i "HOME=$HOME" "PATH=$PATH" "CARGO_HOME=$CARGO_HOME" "RUSTUP_HOME=$RUSTUP_HOME"
+ndk_build=(env -i "HOME=$HOME" "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"
   RUSTUP_TOOLCHAIN=1.90.0 "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" "ANDROID_HOME=$ANDROID_HOME"
   "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" LANG=C.UTF-8 cargo ndk
   --target arm64-v8a --target x86_64 --platform 29 --output-dir "$out/native" build --locked --package duovault-core)
