@@ -1,0 +1,30 @@
+# Manual fake-data native Android HTTP OTP on an owned disposable dev stack.
+name: android-native-otp
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-otp:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install emulator runtime dependency
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0
+          dpkg-query -W libpulse0
+      - name: Test runtime evidence guard
+        run: |
+          python3 -m unittest discover -s tools/mobile -p test_runtime_results.py
+          python3 -m unittest discover -s infra/scripts -p test_dev_mobile_otp_check.py
+      - name: Owned dev stack and native Android OTP evidence
+        run: python3 -Bu infra/scripts/dev_mobile_otp_check.py
