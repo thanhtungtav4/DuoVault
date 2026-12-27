@@ -21,6 +21,7 @@ keys, keys.copy      khe mật khẩu, khôi phục, phần cứng; khóa siêu 
 catalog, catalog.copy  danh mục DVMF đã ký, nguyên byte
 objects/<ID>         tệp DVFC đã kiểm
 incoming/<ID>.part   tệp đang ghi
+incoming/<ID>.sync   tệp khôi phục đang fsync, không bao giờ nối tiếp
 ```
 
 Mốc chống quay lui nằm **ngoài** thư mục này, ở Keychain hoặc Keystore, qua trait `AnchorStore`.
@@ -55,7 +56,7 @@ Luật rút ra từ trật tự đó:
 - **Chỉ dọn tệp lạ khi danh mục đọc từ bản chính và nối đúng mốc.** Với danh mục cũ, mọi ảnh mới hơn đều trông như tệp lạ; dọn lúc đó là xóa ảnh thật.
 - Mất mốc thì két chỉ xem được, tới khi người dùng xác nhận (`trust_current`).
 - Khóa của tệp đang nhập chỉ có trong bộ nhớ, nên lần nhập bị ngắt phải làm lại từ đầu. Đổi lại, không có khóa nào nằm trên đĩa trước khi tệp được kiểm.
-- **`fsync` lỗi thì bỏ tệp và ghi lại, không thử `fsync` lại.** Hệ điều hành có thể đã bỏ phần chưa ghi mà vẫn cho đọc từ bộ nhớ đệm, nên lần sau báo thành công và đọc lại vẫn thấy đúng.
+- **`fsync` lỗi thì bỏ tệp và ghi lại, không thử `fsync` lại.** Hệ điều hành có thể đã bỏ phần chưa ghi mà vẫn cho đọc từ bộ nhớ đệm, nên lần sau báo thành công và đọc lại vẫn thấy đúng. Khôi phục đổi `ID.part` thành `ID.sync` **trước** khi `fsync` rồi mới đổi lại: xóa cũng lỗi, hoặc app chết lúc đó, thì tệp ấy vẫn không bao giờ được nối tiếp.
 - Khe mới được mở thử ngay lúc tạo. Đổi mật khẩu báo xong thì không bản nào trên máy còn khe cũ.
 
 ### Chỗ trống

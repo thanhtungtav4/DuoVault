@@ -17,7 +17,7 @@ use duovault_vault_crypto::{Error as CryptoError, FileId};
 
 use crate::Error;
 use crate::disk::{Dir, Disk, Held};
-use crate::files::{KEYS, object_name, part_name, remove_if_present};
+use crate::files::{KEYS, object_name, part_name, remove_if_present, syncing_name};
 use crate::import::KEEP_FREE;
 use crate::ring::KeyRing;
 use crate::store::{AnchorStore, Secrets, SignedCatalog, Store, establish, sync_moved};
@@ -109,12 +109,19 @@ impl<D: Disk> Restore<D> {
         // Mất điện giữa lúc đổi tên có thể để lại hai tên cho một tệp, và xóa tên
         // này làm hỏng tên kia. Không biết giữ bên nào thì tải lại.
         for file in expected.keys() {
-            let (part, object) = (part_name(file), object_name(file));
-            if length(&disk, Dir::Incoming, &part)?.is_some()
-                && length(&disk, Dir::Objects, &object)?.is_some()
-            {
-                remove_if_present(&disk, Dir::Incoming, &part)?;
-                remove_if_present(&disk, Dir::Objects, &object)?;
+            let names = [
+                (Dir::Incoming, part_name(file)),
+                (Dir::Incoming, syncing_name(file)),
+                (Dir::Objects, object_name(file)),
+            ];
+            let mut found = 0;
+            for (dir, name) in &names {
+                found += u8::from(length(&disk, *dir, name)?.is_some());
+            }
+            if found > 1 {
+                for (dir, name) in &names {
+                    remove_if_present(&disk, *dir, name)?;
+                }
             }
         }
         let objects: BTreeMap<_, _> = expected
@@ -242,32 +249,36 @@ impl<D: Disk> Restore<D> {
     /// `checker` theo danh mục khác.
     pub fn accept(
         &mut self,
-        mut object: RestoringObject<D>,
+        object: RestoringObject<D>,
         checker: &mut impl Checker,
     ) -> Result<(), Error> {
         if !Arc::ptr_eq(&object.turn.writing, &self.writing) {
             return Err(CryptoError::ContextMismatch.into());
         }
-        let synced = self.disk.sync(&mut object.writer);
         let RestoringObject {
-            writer,
+            mut writer,
             written,
             expected,
             turn,
         } = object;
-        drop(writer);
-        // Giữ lượt tới khi tệp đã rời `incoming`.
-        let file = turn.file;
-        let part = part_name(&file);
-        if let Err(error) = synced {
-            // Lần `sync` sau có thể báo thành công dù byte đã mất, còn đọc lại thì
-            // vẫn thấy đúng từ bộ nhớ đệm. Chỉ tải lại mới chắc.
-            let _ = self.disk.remove(Dir::Incoming, &part);
-            return Err(error.into());
-        }
         if written != expected {
             return Err(CryptoError::Incomplete.into());
         }
+        // Giữ lượt tới khi tệp đã rời `incoming`.
+        let file = turn.file;
+        let (part, syncing) = (part_name(&file), syncing_name(&file));
+        // `sync` lỗi thì lần sau có thể báo thành công dù byte đã mất, còn đọc lại
+        // thì vẫn thấy đúng từ bộ nhớ đệm. Đổi tên trước, để dù xóa cũng lỗi hay
+        // app chết ngay lúc này thì tệp vẫn không được nối tiếp.
+        self.disk
+            .rename((Dir::Incoming, &part), (Dir::Incoming, &syncing))?;
+        if let Err(error) = self.disk.sync(&mut writer) {
+            let _ = self.disk.remove(Dir::Incoming, &syncing);
+            return Err(error.into());
+        }
+        drop(writer);
+        self.disk
+            .rename((Dir::Incoming, &syncing), (Dir::Incoming, &part))?;
         self.check(Dir::Incoming, &part, &file, checker)?;
         self.disk
             .rename((Dir::Incoming, &part), (Dir::Objects, &object_name(&file)))?;

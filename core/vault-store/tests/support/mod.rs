@@ -39,6 +39,9 @@ pub enum Fault {
     Crash,
     /// Thao tác báo lỗi và không có tác dụng.
     Fails,
+    /// Mọi thao tác từ đây đều lỗi, tới [`ModelDisk::heal`]: lỗi ghi rồi xóa cũng
+    /// lỗi, hoặc app chết trước khi kịp xóa.
+    Stuck,
     /// Thao tác **có** tác dụng nhưng báo lỗi.
     LiesAboutFailing,
     /// Từ đây mọi lần ghi đều hết chỗ.
@@ -130,6 +133,10 @@ impl ModelDisk {
     pub fn fired(&self) -> bool {
         let state = self.state();
         state.fault.is_some_and(|(at, _)| state.steps > at)
+    }
+
+    pub fn steps(&self) -> u64 {
+        self.state().steps
     }
 
     pub fn set_free(&self, free: Option<u64>) {
@@ -270,12 +277,13 @@ impl ModelDisk {
         let now = state.steps;
         state.steps += 1;
         match state.fault {
+            Some((at, Fault::Stuck)) if at < now => Err(failure()),
             Some((at, fault)) if at == now => match fault {
                 Fault::Crash => {
                     state.dead = true;
                     Err(failure())
                 }
-                Fault::Fails => Err(failure()),
+                Fault::Fails | Fault::Stuck => Err(failure()),
                 Fault::LiesAboutFailing => Ok((state, Outcome::RunThenFail)),
                 Fault::Full => {
                     state.full = true;

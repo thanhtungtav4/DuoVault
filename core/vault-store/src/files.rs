@@ -178,3 +178,9 @@ pub(crate) fn object_name(file: &FileId) -> String {
 pub(crate) fn part_name(file: &FileId) -> String {
     object_name(file) + ".part"
 }
+
+/// Tên của tệp đang được đưa xuống đĩa bền. Không bao giờ được nối tiếp: nếu
+/// `sync` lỗi, hoặc app chết giữa chừng, thì không biết phần nào đã mất.
+pub(crate) fn syncing_name(file: &FileId) -> String {
+    object_name(file) + ".sync"
+}

@@ -507,10 +507,22 @@ fn a_retry_after_a_failed_write_is_really_on_the_disk() {
     let (old, new) = (Old::new(), Phone::new(2));
     let expected = contents(&old.store);
     let signers = [new.keys(), old.phone.keys()].concat();
-    for step in 0.. {
+    // Số thao tác của một lần nhận trọn, để biết đã thử hết từng bước.
+    let steps = {
+        let disk = ModelDisk::default();
+        let (_, mut received) = old.send_to(&new);
+        let mut restore = Restore::begin(disk.clone(), received.manifest()).unwrap();
+        old.feed(&mut restore, &mut received).unwrap();
+        disk.steps()
+    };
+    assert!((9..40).contains(&steps));
+    for (fault, step) in [Fault::Fails, Fault::Stuck]
+        .into_iter()
+        .flat_map(|fault| (0..40).map(move |step| (fault, step)))
+    {
         let disk = ModelDisk::default();
         let anchors = ModelAnchors::new(&disk);
-        disk.inject(step, Fault::Fails);
+        disk.inject(step, fault);
         let (_, mut received) = old.send_to(&new);
         let mut restore = Restore::begin(disk.clone(), received.manifest()).unwrap();
         let first = old.feed(&mut restore, &mut received);
@@ -531,11 +543,8 @@ fn a_retry_after_a_failed_write_is_really_on_the_disk() {
         let locked = LockedVault::open(disk).unwrap();
         let key = locked.key_from_device(&new.wrap).unwrap();
         let (store, _) = locked.open_with(key, anchors, &signers).unwrap();
-        assert_eq!(contents(&store), expected, "bước {step}");
-        if !fired {
-            assert!(step > 8);
-            break;
-        }
+        assert_eq!(contents(&store), expected, "{fault:?} bước {step}");
+        assert_eq!(fired, step < steps, "{fault:?} bước {step}");
     }
 }
 
