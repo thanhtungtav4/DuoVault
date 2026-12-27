@@ -193,13 +193,15 @@ def summary_timing(name, values):
 
 
 def check_release_image(image):
-    for env, flag, expected in [
-        ("production", "true", "LOGIN_ENABLED must not be true"),
-        ("staging", "true", "LOGIN_ENABLED must not be true"),
-        ("dev", "true", "DEV_DIGEST_KEY_EMAIL_LOOKUP is not set"),
+    for env, extra, expected in [
+        ("production", [], "LOGIN_ENABLED must not be true"),
+        ("staging", [], "LOGIN_ENABLED must not be true"),
+        ("dev", [], "DEV_DIGEST_KEY_EMAIL_LOOKUP is not set"),
+        ("dev", ["-e", "DEV_DIGEST_KEY_EMAIL_LOOKUP="], "DEV_DIGEST_KEY_EMAIL_LOOKUP must be"),
+        ("dev", ["-e", "DEV_DIGEST_KEY_EMAIL_LOOKUP=invalid"], "DEV_DIGEST_KEY_EMAIL_LOOKUP must be"),
     ]:
         run = subprocess.run(["docker", "run", "--rm", "--network", "none", "-e", f"APP_ENV={env}",
-                              "-e", f"LOGIN_ENABLED={flag}", image],
+                              "-e", "LOGIN_ENABLED=true", *extra, image],
                              capture_output=True, text=True, check=False)
         require(run.returncode == 1 and expected in run.stderr, "release image startup must refuse")
     g.passed("actual app image refuses enabled staging/production and missing dev keys")
@@ -390,6 +392,10 @@ def main():
                 ENVFILE.write_bytes(previous)
         finally:
             g.cleanup_owned()
+            # Start proved the file did not exist; the stack is now empty.
+            # Never delete any pre-existing env or credentials with a live DB.
+            if not ENVFILE.is_symlink() and ENVFILE.is_file():
+                ENVFILE.unlink()
         print(f"Dev login E2E: PASS ({time.monotonic()-started:.0f}s), no gate/AC claim",flush=True)
         if args.summary:
             with args.summary.open("a",encoding="utf-8") as report:

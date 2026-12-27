@@ -1,5 +1,5 @@
 //! Local-dev HTTP transport for OTP. The normal binary will install this
-//! only after validated dev login configuration; tests exercise it separately.
+//! only after validated dev login configuration.
 //! Request headers are untrusted except Caddy's overwrite on the private
 //! login network, with the real TCP peer checked before parsing the header.
 
@@ -17,13 +17,14 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use duovault_contracts::{
-    ApiError, ErrorTransport, OTP_NOT_AVAILABLE, REQUEST_INVALID, REQUEST_TOO_LARGE,
-    SERVICE_UNAVAILABLE,
+    AUTH_NOT_AVAILABLE, ApiError, ErrorTransport, OTP_NOT_AVAILABLE, REQUEST_INVALID,
+    REQUEST_TOO_LARGE, SERVICE_UNAVAILABLE,
     login::{
-        MAX_OTP_REQUEST_BODY_BYTES, MAX_OTP_VERIFICATION_BODY_BYTES, OtpRequest, OtpVerification,
+        MAX_OTP_REQUEST_BODY_BYTES, MAX_OTP_VERIFICATION_BODY_BYTES,
+        MAX_SESSION_REQUEST_BODY_BYTES, OtpRequest, OtpVerification, SessionToken,
     },
 };
 use duovault_postgres::PgStore;
@@ -243,6 +244,55 @@ async fn verify(State(state): State<Arc<LoginHttp>>, request: Request) -> Respon
     }
 }
 
+fn bearer(request: &Request) -> Option<SessionToken> {
+    let mut headers = request.headers().get_all(header::AUTHORIZATION).iter();
+    let token = SessionToken::from_authorization_header(headers.next()?.as_bytes())?;
+    headers.next().is_none().then_some(token)
+}
+
+// Bodyless contract applies before auth failure. Never pass raw bearer
+// to logs or the rate store, and never acknowledge a denied logout.
+async fn session_request(request: Request) -> Result<(IpAddr, SessionToken), &'static str> {
+    let ip = client_ip(&request);
+    let token = bearer(&request);
+    bounded_body(request.into_body(), MAX_SESSION_REQUEST_BODY_BYTES)
+        .await
+        .map_err(|failure| match failure {
+            BodyFailure::Invalid => REQUEST_INVALID,
+            BodyFailure::TooLarge => REQUEST_TOO_LARGE,
+        })?;
+    ip.zip(token).ok_or(AUTH_NOT_AVAILABLE)
+}
+
+async fn session(State(state): State<Arc<LoginHttp>>, request: Request) -> Response {
+    let (ip, token) = match session_request(request).await {
+        Ok(parts) => parts,
+        Err(code) => return error(code),
+    };
+    let Some(service) = DevLoginVerify::from_config(&state.config) else {
+        return error(SERVICE_UNAVAILABLE);
+    };
+    match service.session(&state.store, ip, &token).await {
+        Ok(Some(status)) => (StatusCode::OK, Json(status)).into_response(),
+        Ok(None) => error(AUTH_NOT_AVAILABLE),
+        Err(_) => error(SERVICE_UNAVAILABLE),
+    }
+}
+
+async fn logout(State(state): State<Arc<LoginHttp>>, request: Request) -> Response {
+    let (ip, token) = match session_request(request).await {
+        Ok(parts) => parts,
+        Err(code) => return error(code),
+    };
+    let Some(service) = DevLoginVerify::from_config(&state.config) else {
+        return error(SERVICE_UNAVAILABLE);
+    };
+    match service.logout(&state.store, ip, &token).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => error(SERVICE_UNAVAILABLE),
+    }
+}
+
 /// Only construct with validated dev login config. The queue is bounded and
 /// sender errors never retry, log a code/address, or change the response.
 #[must_use]
@@ -265,6 +315,7 @@ pub fn build_dev_login_router(config: AppConfig, store: PgStore) -> Option<Route
         Router::new()
             .route("/v1/auth/otp/requests", post(issue))
             .route("/v1/auth/otp/verifications", post(verify))
+            .route("/v1/session", get(session).delete(logout))
             .with_state(state)
             .layer(middleware::map_response(no_store)),
     )

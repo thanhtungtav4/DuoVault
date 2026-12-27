@@ -108,3 +108,29 @@ fn strict_single_json_content_type() {
         .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
     assert!(!json_request(&req));
 }
+
+#[tokio::test]
+async fn bearer_is_single_bodyless_and_preserves_ipv6() {
+    let mut req = request("172.30.254.2:12345", &["2001:db8:1:2::1"]);
+    let auth = HeaderValue::from_str(&format!("Bearer {}", "ab".repeat(32))).unwrap();
+    req.headers_mut()
+        .append(header::AUTHORIZATION, auth.clone());
+    let (ip, token) = session_request(req).await.unwrap();
+    assert_eq!(ip, "2001:db8:1:2::1".parse::<IpAddr>().unwrap());
+    assert_eq!(token.as_bytes(), &[0xab; 32]);
+
+    let mut req = request("172.30.254.2:12345", &["192.0.2.1"]);
+    req.headers_mut()
+        .append(header::AUTHORIZATION, auth.clone());
+    req.headers_mut()
+        .append(header::AUTHORIZATION, auth.clone());
+    assert_eq!(session_request(req).await.unwrap_err(), AUTH_NOT_AVAILABLE);
+
+    let mut req = request("172.30.254.3:12345", &["192.0.2.1"]);
+    req.headers_mut().append(header::AUTHORIZATION, auth);
+    assert_eq!(session_request(req).await.unwrap_err(), AUTH_NOT_AVAILABLE);
+
+    let mut req = request("172.30.254.2:12345", &["192.0.2.1"]);
+    *req.body_mut() = Body::from("x");
+    assert_eq!(session_request(req).await.unwrap_err(), REQUEST_TOO_LARGE);
+}
