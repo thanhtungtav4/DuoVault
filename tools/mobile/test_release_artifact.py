@@ -57,6 +57,13 @@ class ReleaseArtifactTest(unittest.TestCase):
             (path / "DuoVault").write_bytes(b"unlockDemo")
             with self.assertRaises(SystemExit):
                 check_ios(path)
+            # Keep the valid release marker while planting test-only OTP
+            # transport strings, so each failure proves the forbidden marker.
+            for marker in ("DevOtpClient", "DevOtpLoopbackTransport", "http://127.0.0.1:18080"):
+                with self.subTest(marker=marker):
+                    (path / "DuoVault").write_bytes(b"release.locked.title " + marker.encode())
+                    with self.assertRaisesRegex(SystemExit, "unexpectedly contains demo marker"):
+                        check_ios(path)
 
 
 if __name__ == "__main__":
