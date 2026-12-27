@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
 # Disposable hosted Linux emulator evidence. No real accounts or backend.
-# No argument: Android connected tests. --core-crypto: the Rust test binaries of
-# core/vault-crypto, including the shared vectors, run on the emulator instead.
+# No argument: Android connected tests. --dev-otp-evidence: the same plus the
+# native OTP case. --core-crypto: the Rust test binaries of core/vault-crypto,
+# including the shared vectors, run on the emulator instead.
 set -euo pipefail
-mode="${1:-connected}"
-if (( $# > 1 )) || [[ "$mode" != connected && "$mode" != --core-crypto ]]; then
-  echo 'Usage: verify_android_runtime.sh [--core-crypto]' >&2
-  exit 2
-fi
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [[ $(uname -s) != Linux || ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted || -z ${RUNNER_TEMP:-} || -z ${ANDROID_HOME:-} || -z ${GITHUB_RUN_ID:-} || -z ${GITHUB_RUN_ATTEMPT:-} ]]; then
   echo 'Run only in the isolated Linux Actions job with Android SDK and RUNNER_TEMP.' >&2
@@ -16,9 +12,12 @@ fi
 # Normal runtime always runs unchanged; only the fixed owned wrapper may request
 # extra native OTP evidence. The inherited flock must be valid in this process.
 native_otp=0
+core_crypto=0
 if [[ $# == 1 && "$1" == --dev-otp-evidence ]]; then
   python3 -Bu "$root/infra/scripts/g0_stack_lock.py" --verify-inherited
   native_otp=1
+elif [[ $# == 1 && "$1" == --core-crypto ]]; then
+  core_crypto=1
 elif [[ $# != 0 ]]; then
   echo 'Unexpected runtime mode' >&2; exit 2
 fi
@@ -109,7 +108,7 @@ printf 'Runtime device: %s API %s ABI %s hardware %s\n' "$serial" "$api" "$abi" 
 "$adb" -s "$serial" shell settings put global transition_animation_scale 0
 "$adb" -s "$serial" shell settings put global animator_duration_scale 0
 export ANDROID_SERIAL="$serial"
-if [[ "$mode" == --core-crypto ]]; then
+if [[ "$core_crypto" == 1 ]]; then
   export DUETVAULT_ADB="$adb"
   bash "$root/tools/mobile/verify_core_crypto.sh" x86_64-linux-android
   exit 0
