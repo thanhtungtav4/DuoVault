@@ -7,7 +7,7 @@ permissions:
 jobs:
   connected:
     if: github.event.repository.private == false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -17,6 +17,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      # SDK emulator QEMU on the current Ubuntu 24.04 standard image links
+      # libpulse.so.0 even with -no-audio; install the observed missing OS package.
+      - name: Install emulator runtime dependency
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0
+          dpkg-query -W libpulse0
       - name: Test runtime evidence guard
         run: python3 -m unittest discover -s tools/mobile -p test_runtime_results.py
       - name: Connected debug tests on API 29

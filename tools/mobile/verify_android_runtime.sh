@@ -19,9 +19,16 @@ avd_name="duetvault_api29_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
 image='system-images;android-29;google_apis;x86_64'
 adb="$ANDROID_HOME/platform-tools/adb"
 emulator="$ANDROID_HOME/emulator/emulator"
-command -v sdkmanager >/dev/null
-command -v avdmanager >/dev/null
-[[ -x "$adb" ]]
+# Hosted images need not export command-line tools on PATH.
+# Prefer the SDK's own canonical tools; no downloads or license acceptance to discover them.
+cli=""
+for candidate in "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/cmdline-tools/20.0/bin"; do
+  if [[ -x "$candidate/sdkmanager" && -x "$candidate/avdmanager" ]]; then cli="$candidate"; break; fi
+done
+[[ -n "$cli" ]] || { echo 'SDK cmdline-tools sdkmanager/avdmanager missing' >&2; exit 1; }
+export PATH="$cli:$PATH"
+printf 'SDK command-line tools: %s\n' "$cli"
+[[ -x "$adb" ]] || { echo 'SDK platform-tools adb missing' >&2; exit 1; }
 # Fail closed on adb failure, not just a nonempty listing.
 if ! listing=$("$adb" devices); then echo 'Cannot enumerate Android devices' >&2; exit 1; fi
 devices=$(printf '%s\n' "$listing" | awk 'NR > 1 && NF { print $1 }')
