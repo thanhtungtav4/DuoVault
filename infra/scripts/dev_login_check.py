@@ -287,11 +287,14 @@ def run_enabled(rows, keys):
     status = expect(exchange("GET", SESSION, token=token), 200)
     require(status["level"] == "otp_only" and status["expires_at"] == confirmed["session"]["expires_at"], "session status")
     require(expect(verify(ref, code), 404) == generic, "OTP replay accepted")
-    # Recreate app through actual stack using same database and keys.
-    g.dev("down")
-    g.dev("up")
+    # Reconnect the actual app, retaining the Caddy/host source IP and
+    # database. A full down/up may allocate a different edge subnet; that
+    # changes the legitimate IP rate key and confounds the cap regression.
+    # The G0 portion already proves full-stack down/up on the same volume.
+    app = g.containers()["app"]["Id"]
+    subprocess.run(["docker", "restart", app], check=True, capture_output=True)
     g.wait_ready(200)
-    cid = g.containers()["postgres"]["Id"]
+    require(g.containers()["postgres"]["Id"] == cid, "unexpected database restart")
     require(expect(exchange("GET", SESSION, token=token), 200)["expires_at"] == status["expires_at"], "session lost on reconnect")
     expect(exchange("DELETE", SESSION, token=token), 204)
     expect(exchange("DELETE", SESSION, token=token), 204)
@@ -343,6 +346,8 @@ def run_enabled(rows, keys):
         unknown_times.append(ms)
     while issued_requests < 20:
         request(f"fill-{issued_requests}@example.test")
+    require(sql(cid, "SELECT count(*)::text || '|' || COALESCE(sum(cardinality(hits)),0)::text FROM app.auth_rate_limits WHERE axis='otp_request_ip';") == "1|20",
+            "expected one trusted IP with exactly 20 admitted requests before spoof test")
     before = sql(cid, "SELECT count(*) FROM app.otp_login_requests;")
     for i in range(4):
         _, ms = otp_request(f"capped-{i}@example.test", **{
