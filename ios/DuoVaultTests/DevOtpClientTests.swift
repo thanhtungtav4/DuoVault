@@ -134,6 +134,25 @@ final class DevOtpClientTests: XCTestCase {
         } catch let error as DevOtpClientError { XCTAssertEqual(error, .invalidResponse) }
     }
 
+    func testRejectOutOfRangeSessionTimestamps() async throws {
+        let transport = ScriptedOtpTransport([accepted, response(200, """
+        {"session_token":"\(token)","session":{"level":"otp_only","expires_at":9223372036854775807}}
+        """), verified, response(200, """
+        {"level":"otp_only","expires_at":9223372036854775807,"server_time":1234567880}
+        """)])
+        let client = DevOtpClient(transport: transport)
+        let login = try await client.request(email: "fake@example.test", installationID: installationID)
+        do {
+            _ = try await client.verify(reference: login.reference, code: "123456", installationID: installationID)
+            XCTFail("out-of-range expiry accepted")
+        } catch let error as DevOtpClientError { XCTAssertEqual(error, .invalidResponse) }
+        let session = try await client.verify(reference: login.reference, code: "123456", installationID: installationID)
+        do {
+            _ = try await client.status(token: session.token)
+            XCTFail("out-of-range status accepted")
+        } catch let error as DevOtpClientError { XCTAssertEqual(error, .invalidResponse) }
+    }
+
     func testGenericDenialAndMalformedLogoutFailClosed() async throws {
         let transport = ScriptedOtpTransport([accepted, response(404), verified,
                                                response(204, "unexpected"), response(503, retry: "1")])

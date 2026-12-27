@@ -86,11 +86,7 @@ final class DevOtpViewModel: ObservableObject {
     @discardableResult
     func refreshStatus() -> Task<Void, Never>? {
         guard phase == .session, !isBusy, let token else { return nil }
-        return start({ [client] in try await client.status(token: token) }, onDenied: { model in
-            model.clear()
-            model.phase = .email
-            model.notice = .sessionUnavailable
-        }) { model, result in
+        return start({ [client] in try await client.status(token: token) }, onDenied: { $0.forgetUnavailable() }) { model, result in
             model.sessionExpiresAt = result.expiresAt
             model.serverTime = result.serverTime
         }
@@ -99,12 +95,18 @@ final class DevOtpViewModel: ObservableObject {
     @discardableResult
     func logout() -> Task<Void, Never>? {
         guard phase == .session, !isBusy, let token else { return nil }
-        return start({ [client] in try await client.logout(token: token) }) { model, _ in
+        return start({ [client] in try await client.logout(token: token) }, onDenied: { $0.forgetUnavailable() }) { model, _ in
             // Only confirmed 204 means logout; 503/transport errors keep session.
             model.clear()
             model.phase = .email
             model.notice = .loggedOut
         }
+    }
+
+    private func forgetUnavailable() {
+        clear()
+        phase = .email
+        notice = .sessionUnavailable
     }
 
     private func clear() {
