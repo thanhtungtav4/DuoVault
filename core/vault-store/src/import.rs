@@ -12,7 +12,7 @@ use duovault_vault_crypto::manifest::Entry;
 use duovault_vault_crypto::{Error as CryptoError, FileId};
 
 use crate::Error;
-use crate::disk::{Dir, Disk};
+use crate::disk::{Dir, Disk, Held};
 use crate::files::part_name;
 use crate::store::Store;
 
@@ -81,10 +81,12 @@ impl Drop for Reservation {
     }
 }
 
-/// Tệp trong `incoming/`, tự xóa trừ khi đã được chuyển đi.
+/// Tệp trong `incoming/`, tự xóa trừ khi đã được chuyển đi. Giữ quyền làm chủ
+/// thư mục tới khi xóa xong: két mở lại trong lúc này sẽ dọn mất tệp đang ghi.
 struct Part<D: Disk> {
     disk: D,
     file: FileId,
+    held: Arc<Held>,
 }
 
 impl<D: Disk> Drop for Part<D> {
@@ -137,7 +139,8 @@ impl<D: Disk> Write for Spool<D> {
 }
 
 /// Lần nhập đang chạy. Bỏ giữa chừng thì tệp tạm bị xóa và két không đổi. Không
-/// giữ [`Store`], nên vẫn xem được két trong lúc nhập video dài.
+/// giữ [`Store`], nên vẫn xem được két trong lúc nhập video dài; nhưng két đã đóng
+/// thì phải hủy lần nhập này mới mở lại được ([`Error::InUse`]).
 pub struct Import<D: Disk> {
     // Đóng tệp trước khi `part` xóa nó.
     encryptor: FileEncryptor<Spool<D>>,
@@ -197,7 +200,7 @@ impl<D: Disk> Import<D> {
                 wrapped_key: self.wrapped_key,
                 sealed_metadata: self.sealed_metadata,
             },
-            _part: self.part,
+            part: self.part,
         })
     }
 }
@@ -212,13 +215,17 @@ fn explain(reason: &Reason, error: CryptoError) -> Error {
 /// Tệp đã nằm bền trên đĩa và đọc lại đúng, chờ vào danh mục.
 pub struct SealedImport<D: Disk> {
     pub(crate) entry: Entry,
-    _part: Part<D>,
+    part: Part<D>,
 }
 
 impl<D: Disk> SealedImport<D> {
     #[must_use]
     pub const fn file(&self) -> FileId {
         self.entry.file.file
+    }
+
+    pub(crate) fn belongs_to(&self, held: &Arc<Held>) -> bool {
+        Arc::ptr_eq(&self.part.held, held)
     }
 }
 
@@ -237,7 +244,7 @@ pub(crate) fn start<D: Disk, A>(
     let encrypted_len = Layout::new(new.content_len, new.chunk)?.encrypted_len();
     let space = store
         .held
-        .budget()
+        .budget
         .reserve(&store.disk, encrypted_len, floor)?;
     let file = store
         .disk
@@ -245,6 +252,7 @@ pub(crate) fn start<D: Disk, A>(
     let part = Part {
         disk: store.disk.clone(),
         file: context.file,
+        held: store.held.clone(),
     };
     let reason = Reason::default();
     let spool = Spool {

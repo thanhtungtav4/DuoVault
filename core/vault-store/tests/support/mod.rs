@@ -23,6 +23,9 @@ type Name = (Dir, String);
 struct Inode {
     data: Vec<u8>,
     synced: Vec<u8>,
+    /// `sync` đã lỗi một lần. Hệ điều hành có thể bỏ phần chưa ghi mà vẫn cho đọc
+    /// từ bộ nhớ đệm, và các lần `sync` sau báo thành công.
+    lost: bool,
 }
 
 /// Thay đổi trong **một** thư mục, nguyên tử. Đổi tên xuyên thư mục là hai thay
@@ -161,6 +164,7 @@ impl ModelDisk {
             .iter()
             .map(|inode| {
                 let data = match survives {
+                    _ if inode.lost => inode.synced.clone(),
                     Survives::Nothing => inode.synced.clone(),
                     Survives::Everything => inode.data.clone(),
                     Survives::Some(_) if inode.data == inode.synced => inode.synced.clone(),
@@ -176,6 +180,7 @@ impl ModelDisk {
                 Inode {
                     synced: data.clone(),
                     data,
+                    lost: false,
                 }
             })
             .collect();
@@ -208,6 +213,7 @@ impl ModelDisk {
         state.inodes.push(Inode {
             synced: data.clone(),
             data,
+            lost: false,
         });
         let inode = state.inodes.len() - 1;
         state.live.insert((dir, name.to_owned()), inode);
@@ -403,9 +409,18 @@ impl Disk for ModelDisk {
     }
 
     fn sync(&self, file: &mut ModelWriter) -> io::Result<()> {
-        let (mut state, outcome) = self.step()?;
+        let step = self.step();
+        let (mut state, outcome) = match step {
+            Ok(step) => step,
+            Err(error) => {
+                self.state().inodes[file.inode].lost = true;
+                return Err(error);
+            }
+        };
         let inode = &mut state.inodes[file.inode];
-        inode.synced = inode.data.clone();
+        if !inode.lost {
+            inode.synced = inode.data.clone();
+        }
         finish(&outcome)
     }
 

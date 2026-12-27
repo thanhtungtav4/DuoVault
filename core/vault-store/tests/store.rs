@@ -471,6 +471,8 @@ fn leftovers_are_cleared_and_unrelated_vaults_are_refused() {
     let import = store.start_import(&new_file(100_000, b"x")).unwrap();
     std::mem::forget(import); // app bị hệ điều hành tắt
     drop(store);
+    let disk = disk.fork();
+    let anchors = anchors.on(&disk);
     disk.overwrite(Dir::Objects, &"ab".repeat(16), vec![1; 50]);
     let (store, report) = phone.open(disk.clone(), anchors.clone()).unwrap();
     assert_eq!((report.removed_partial, report.removed_orphans), (1, 1));
@@ -525,20 +527,51 @@ fn one_folder_has_one_owner_even_inside_a_process() {
         phone.create(disk.clone(), anchors.clone()).err(),
         Some(Error::InUse)
     );
+    // Két đóng rồi mà lần nhập còn chạy: mở lại sẽ dọn mất tệp nó đang ghi.
     drop(store);
+    assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::InUse));
+    let sealed = {
+        let mut import = import_running;
+        import.write(&content(1, 100_000)).unwrap();
+        import.seal().unwrap()
+    };
+    assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::InUse));
+    drop(sealed);
+    assert_eq!(disk.names(Dir::Incoming), [""; 0]);
     // Một nửa đường mở cũng đã là chủ; mở hỏng thì trả lại quyền.
     let locked = LockedVault::open(disk.clone()).unwrap();
     assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::InUse));
     assert!(locked.key_from_password("sai").is_err());
     drop(locked);
-    let (store, _) = phone.open(disk.clone(), anchors.clone()).unwrap();
+    phone.open(disk, anchors).unwrap();
+}
 
-    // Lần nhập của lần mở trước vẫn tính vào chỗ trống, và không vào két được.
-    disk.set_free(Some(16 * 1024 * 1024 + 150_000));
-    let new = support::new_file(100_000, b"m");
-    assert_eq!(store.start_import(&new).err(), Some(Error::StorageFull));
-    drop(import_running);
-    store.start_import(&new).unwrap();
+/// Cùng ID két và cùng máy, nhưng khóa két khác: danh mục sẽ ký một tệp không mở
+/// được, và tệp thì nằm ở thư mục kia.
+#[test]
+fn a_file_imported_into_another_vault_is_refused() {
+    let (phone, disk, _, mut store, ids) = vault();
+    let (_, other_disk, _, other, _) = vault();
+    let stray = seal(&other, "lạ", b"la").unwrap();
+    let own = seal(&store, "ba", b"ba").unwrap();
+    assert_eq!(
+        store.commit_imports(vec![own, stray], phone.signing()),
+        Err(Error::Crypto(CryptoError::ContextMismatch))
+    );
+    assert_eq!(store.files().len(), ids.len());
+    assert_eq!(disk.names(Dir::Objects).len(), ids.len());
+    for disk in [disk, other_disk] {
+        assert_eq!(disk.names(Dir::Incoming), [""; 0]);
+    }
+}
+
+/// Tệp đã xóa không hiện lại sau khi mất điện.
+#[test]
+fn a_removed_file_stays_removed_after_power_loss() {
+    let (phone, disk, _, mut store, ids) = vault();
+    store.remove(&ids[..1], phone.signing()).unwrap();
+    let disk = disk.after_power_loss(Survives::Nothing);
+    assert_eq!(disk.names(Dir::Objects), [hex(&ids[1])]);
 }
 
 #[test]

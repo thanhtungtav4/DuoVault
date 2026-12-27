@@ -48,13 +48,14 @@ Luật rút ra từ trật tự đó:
 
 - `Ok` nghĩa là danh mục mới đã bền trên đĩa. App chỉ được hỏi xóa ảnh gốc khi `Ok` **và** `is_settled()`, tức là mốc cũng đã lưu.
 - **Đổi tên xuyên thư mục phải `fsync` cả hai thư mục**, đích trước. Chỉ `fsync` đích thì sau mất điện tệp có thể còn cả tên cũ, và lần dọn kế tiếp xóa tên cũ kéo theo cả tệp.
-- **Một thư mục có một chủ**, kể cả trong cùng tiến trình (`Lease`). Hai két mở cùng lúc sẽ ghi đè danh mục của nhau.
+- **Một thư mục có một chủ**, kể cả trong cùng tiến trình (`Lease`). Hai két mở cùng lúc sẽ ghi đè danh mục của nhau. Lần nhập đang chạy cũng giữ quyền này, vì mở lại két sẽ dọn mất tệp nó đang ghi: app khóa két thì phải hủy các lần nhập trước khi mở lại, nếu không sẽ gặp `InUse`.
 - Lần ghi `keys` đầu tiên đi bản chính trước. Ghi bản sao trước thì một lần tạo báo lỗi vẫn để lại két mở được.
 - Một bản không đọc được thì dùng bản kia, nhưng không dọn tệp lạ. Cả hai chưa đọc được là `Io`, không phải `Damaged`: hệ điều hành có thể chỉ đang khóa tệp.
 - Mốc chậm nhất một bước. Keychain chưa ghi được thì thay đổi kế tiếp bị từ chối, vì chậm hai bước là không nối được chuỗi.
 - **Chỉ dọn tệp lạ khi danh mục đọc từ bản chính và nối đúng mốc.** Với danh mục cũ, mọi ảnh mới hơn đều trông như tệp lạ; dọn lúc đó là xóa ảnh thật.
 - Mất mốc thì két chỉ xem được, tới khi người dùng xác nhận (`trust_current`).
 - Khóa của tệp đang nhập chỉ có trong bộ nhớ, nên lần nhập bị ngắt phải làm lại từ đầu. Đổi lại, không có khóa nào nằm trên đĩa trước khi tệp được kiểm.
+- **`fsync` lỗi thì bỏ tệp và ghi lại, không thử `fsync` lại.** Hệ điều hành có thể đã bỏ phần chưa ghi mà vẫn cho đọc từ bộ nhớ đệm, nên lần sau báo thành công và đọc lại vẫn thấy đúng.
 - Khe mới được mở thử ngay lúc tạo. Đổi mật khẩu báo xong thì không bản nào trên máy còn khe cũ.
 
 ### Chỗ trống
@@ -63,7 +64,9 @@ Kiểm trước cho cả tệp, tính cả những lần nhập khác đang ch�
 
 ### Khôi phục
 
-`Restore` nhận bản mã theo từng đoạn, nối tiếp được sau khi app tắt, và kiểm lại từng tệp có sẵn thay vì tin cờ "đã nhận". `keys` được ghi sau cùng nên không có trạng thái khôi phục một phần mà trông như đủ. Mỗi tệp chỉ có một người ghi, và danh mục được đối chiếu là đúng chuỗi byte đã ký sẽ nằm trên đĩa, gồm cả mã băm từng tệp. Dùng chung cho gói chuyển máy và bản sao lưu.
+`Restore` nhận bản mã theo từng đoạn, nối tiếp được sau khi app tắt, và kiểm lại từng tệp có sẵn thay vì tin cờ "đã nhận". `keys` được ghi sau cùng nên không có trạng thái khôi phục một phần mà trông như đủ. Mỗi tệp chỉ có một người ghi, và danh mục được đối chiếu là đúng chuỗi byte đã ký sẽ nằm trên đĩa: phải bằng trọn danh mục lúc bắt đầu, cùng epoch với khóa két, và khóa két sẽ được ghi phải mở được khóa của mọi tệp. Tệp không được băm lại lần nữa ở `finish`: từ lúc kiểm tới lúc đó thư mục chỉ có một chủ và không còn ai ghi.
+
+**Biên nhận chỉ được gửi khi `finish` trả `Ok` và `is_settled()`.** `Ok` mà chưa ghi được bản sao của `keys` nghĩa là máy mới chỉ có một bản khóa; máy cũ phải giữ két tới khi `retry_pending` xong. Dùng chung cho gói chuyển máy và bản sao lưu.
 
 ## Bảo mật và riêng tư
 
@@ -96,4 +99,5 @@ Ghi chú này **không** sửa kế hoạch. Chọn hẳn thì cần ADR.
 2. Đĩa đầy hẳn thì không xóa được tệp, vì phải ghi danh mục trước. Có thể giữ sẵn một tệp dự phòng để giải phóng lúc đó.
 3. Đo với 10.000 và 100.000 mục; con số 16 MiB và 8 MiB chưa đo.
 4. Đọc lại sau `fsync` có thể lấy từ bộ nhớ đệm của hệ điều hành, nên không chứng minh chip nhớ giữ đúng.
-5. UniFFI và luồng xóa ảnh gốc của iOS, Android.
+5. `fsync` **thư mục** lỗi rồi thử lại được coi là thành công. Chưa rõ hệ tệp của iOS và Android có giữ lời ở ca này không; cần kiểm trên máy thật.
+6. UniFFI và luồng xóa ảnh gốc của iOS, Android.

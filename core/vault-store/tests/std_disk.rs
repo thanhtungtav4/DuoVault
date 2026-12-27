@@ -108,6 +108,18 @@ fn a_planted_link_is_never_followed() {
     let mode = fs::metadata(folder.0.join("vault")).unwrap().permissions();
     assert_eq!(mode.mode() & 0o777, 0o700);
 
+    // Thư mục con, hoặc cả thư mục két, bị thay bằng liên kết.
+    let elsewhere = folder.0.join("elsewhere");
+    fs::create_dir_all(elsewhere.join("objects")).unwrap();
+    let planted = folder.0.join("planted");
+    fs::create_dir(&planted).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, planted.join("objects")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, folder.0.join("whole")).unwrap();
+    for root in [planted, folder.0.join("whole")] {
+        assert_eq!(StdDisk::open(root, || None).err(), Some(Error::Io));
+    }
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
+
     // Bản sao của một đĩa là cùng một thư mục, nên vẫn chỉ có một chủ.
     let phone = Phone::new(1);
     let store = phone.create(disk.clone(), anchors(&folder.0)).unwrap();

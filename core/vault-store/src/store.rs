@@ -255,7 +255,7 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         };
         let signed = Manifest::sign(signing.identity, None, change, Vec::new())?;
         let signers = std::slice::from_ref(signing.identity.public());
-        let catalog = SignedCatalog::open(signed, scope, signers)?;
+        let catalog = SignedCatalog::open(signed, &key, signers)?;
         let ring = KeyRing::new(scope, metadata_key);
         establish(disk, held, key, ring, catalog, secrets, anchors, signers)
     }
@@ -328,6 +328,7 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     ///
     /// # Errors
     /// [`Error::ReopenRequired`] khi không rõ kết quả; lỗi khác thì két không đổi.
+    /// [`CryptoError::ContextMismatch`] khi có tệp được nhập từ két khác.
     #[allow(clippy::needless_pass_by_value)] // mỗi tệp chỉ được nhập một lần
     pub fn commit_imports(
         &mut self,
@@ -337,6 +338,9 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         self.ready()?;
         if files.is_empty() {
             return Ok(());
+        }
+        if files.iter().any(|file| !file.belongs_to(&self.held)) {
+            return Err(CryptoError::ContextMismatch.into());
         }
         let mut entries = self.catalog.entries().to_vec();
         entries.extend(files.iter().map(|file| file.entry.clone()));
@@ -381,6 +385,8 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
             // Sót lại thì lần mở sau dọn như tệp lạ.
             let _ = self.disk.remove(Dir::Objects, &object_name(file));
         }
+        // Không thì mất điện có thể làm tệp hiện lại tới lần mở sau.
+        let _ = self.disk.sync_dir(Dir::Objects);
         Ok(())
     }
 
@@ -639,7 +645,8 @@ pub(crate) fn sync_moved<D: Disk>(disk: &D) -> Result<(), Error> {
     Ok(())
 }
 
-/// Danh mục đã kiểm chữ ký, cùng đúng chuỗi byte sẽ được ghi.
+/// Danh mục đã kiểm chữ ký và mở được bằng đúng khóa két sẽ được ghi, cùng chuỗi
+/// byte sẽ được ghi.
 pub(crate) struct SignedCatalog {
     pub(crate) manifest: Manifest,
     anchor: Anchor,
@@ -649,12 +656,22 @@ pub(crate) struct SignedCatalog {
 impl SignedCatalog {
     pub(crate) fn open(
         signed: Vec<u8>,
-        scope: Scope,
+        key: &ContainerKey,
         signers: &[DevicePublicKeys],
     ) -> Result<Self, Error> {
+        let scope = key.scope();
         let (manifest, anchor, _) = Manifest::open(&signed, &scope, None, &[], |head| {
             signers.iter().find(|keys| keys.device() == head.signer)
         })?;
+        // `Manifest::open` chỉ đòi cùng két; ở đây phải cùng cả epoch.
+        if manifest.head().scope != scope {
+            return Err(CryptoError::ContextMismatch.into());
+        }
+        // Chữ ký không nói gì về khóa két: khóa của một két khác cùng ID và epoch
+        // vẫn đi tới đây được, rồi không mở nổi ảnh nào.
+        for entry in manifest.entries() {
+            key.unwrap_file_key(&entry.wrapped_key, &entry.file)?;
+        }
         Ok(Self {
             manifest,
             anchor,

@@ -26,38 +26,30 @@ pub enum Dir {
 /// đang mở trên một thư mục sẽ ghi đè danh mục của nhau và dọn mất tệp của nhau.
 /// Mọi bản sao của một [`Disk`] phải trả về cùng một `Lease`.
 #[derive(Clone, Default)]
-pub struct Lease(Arc<LeaseState>);
+pub struct Lease(Arc<AtomicBool>);
 
-#[derive(Default)]
-struct LeaseState {
-    taken: AtomicBool,
-    budget: Budget,
+/// Quyền làm chủ, trả lại khi két và mọi lần nhập hay khôi phục của nó đã xong.
+pub(crate) struct Held {
+    lease: Lease,
+    pub(crate) budget: Budget,
 }
-
-/// Quyền làm chủ, trả lại khi bị hủy.
-pub(crate) struct Held(Lease);
 
 impl Lease {
     pub(crate) fn take(self) -> Result<Arc<Held>, Error> {
-        if self.0.taken.swap(true, Ordering::SeqCst) {
+        if self.0.swap(true, Ordering::SeqCst) {
             Err(Error::InUse)
         } else {
-            Ok(Arc::new(Held(self)))
+            Ok(Arc::new(Held {
+                lease: self,
+                budget: Budget::default(),
+            }))
         }
-    }
-}
-
-impl Held {
-    /// Đi theo thư mục chứ không theo lần mở: một lần nhập có thể còn chạy khi
-    /// két được đóng rồi mở lại.
-    pub(crate) fn budget(&self) -> &Budget {
-        &self.0.0.budget
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.0.0.taken.store(false, Ordering::SeqCst);
+        self.lease.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -81,7 +73,8 @@ pub trait Disk: Clone {
     /// Đưa nội dung xuống đĩa bền.
     ///
     /// # Errors
-    /// Sau một lần lỗi, nội dung tệp không còn đáng tin.
+    /// Sau một lần lỗi, nội dung tệp không còn đáng tin: phải bỏ tệp và ghi lại,
+    /// không gọi lại hàm này.
     fn sync(&self, file: &mut Self::Writer) -> io::Result<()>;
     /// # Errors
     /// [`io::ErrorKind::NotFound`].
@@ -177,7 +170,13 @@ fn options() -> OpenOptions {
 }
 
 fn create_dir(path: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(path)
+    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    // `recursive` coi một liên kết tới thư mục là đã có sẵn.
+    if fs::symlink_metadata(path)?.is_dir() {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
 }
 
 /// Kho không bao giờ tạo liên kết, nên gặp liên kết là có người đặt vào: không

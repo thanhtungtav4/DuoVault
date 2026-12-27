@@ -75,6 +75,7 @@ pub enum Progress {
 pub struct Restore<D: Disk> {
     disk: D,
     held: Arc<Held>,
+    manifest: Manifest,
     expected: BTreeMap<FileId, EncryptedDigest>,
     accepted: HashSet<FileId>,
     writing: Writing,
@@ -146,6 +147,7 @@ impl<D: Disk> Restore<D> {
         Ok(Self {
             disk,
             held,
+            manifest: manifest.clone(),
             expected,
             accepted: HashSet::new(),
             writing: Writing::default(),
@@ -166,6 +168,7 @@ impl<D: Disk> Restore<D> {
             for (name, _) in disk.list(dir)? {
                 remove_if_present(disk, dir, &name)?;
             }
+            disk.sync_dir(dir)?;
         }
         Ok(())
     }
@@ -233,7 +236,8 @@ impl<D: Disk> Restore<D> {
     ///
     /// # Errors
     /// [`CryptoError::Incomplete`] khi còn thiếu byte (phần đã nhận được giữ);
-    /// lỗi của [`Checker`] khi nội dung sai, và phần đã nhận bị xóa để tải lại;
+    /// lỗi của [`Checker`] khi nội dung sai, hoặc [`Error::Io`] khi chưa đưa được
+    /// xuống đĩa bền, và phần đã nhận bị xóa để tải lại;
     /// [`CryptoError::ContextMismatch`] khi `object` của lần khôi phục khác, hoặc
     /// `checker` theo danh mục khác.
     pub fn accept(
@@ -244,7 +248,7 @@ impl<D: Disk> Restore<D> {
         if !Arc::ptr_eq(&object.turn.writing, &self.writing) {
             return Err(CryptoError::ContextMismatch.into());
         }
-        self.disk.sync(&mut object.writer)?;
+        let synced = self.disk.sync(&mut object.writer);
         let RestoringObject {
             writer,
             written,
@@ -254,10 +258,16 @@ impl<D: Disk> Restore<D> {
         drop(writer);
         // Giữ lượt tới khi tệp đã rời `incoming`.
         let file = turn.file;
+        let part = part_name(&file);
+        if let Err(error) = synced {
+            // Lần `sync` sau có thể báo thành công dù byte đã mất, còn đọc lại thì
+            // vẫn thấy đúng từ bộ nhớ đệm. Chỉ tải lại mới chắc.
+            let _ = self.disk.remove(Dir::Incoming, &part);
+            return Err(error.into());
+        }
         if written != expected {
             return Err(CryptoError::Incomplete.into());
         }
-        let part = part_name(&file);
         self.check(Dir::Incoming, &part, &file, checker)?;
         self.disk
             .rename((Dir::Incoming, &part), (Dir::Objects, &object_name(&file)))?;
@@ -300,15 +310,20 @@ impl<D: Disk> Restore<D> {
         })
     }
 
-    /// Ghi danh mục rồi khóa; từ đây máy này có két. Chỉ gửi biên nhận cho máy cũ
-    /// sau khi hàm này trả `Ok`.
+    /// Ghi danh mục rồi khóa; từ đây máy này có két.
+    ///
+    /// Chỉ gửi biên nhận cho máy cũ khi hàm này trả `Ok` **và**
+    /// [`Store::is_settled`]. `Ok` mà chưa đủ thì máy này mới có một bản khóa: gọi
+    /// [`Store::retry_pending`], và máy cũ vẫn phải giữ két.
     ///
     /// `signers` gồm máy này và máy đã ký danh mục. Thứ được đối chiếu là đúng
-    /// chuỗi byte đã ký sẽ được ghi, không phải bản đã đọc sẵn trong `vault`.
+    /// chuỗi byte đã ký sẽ được ghi, không phải bản đã đọc sẵn trong `vault`; và
+    /// đúng khóa két sẽ được ghi phải mở được khóa của mọi tệp.
     ///
     /// # Errors
     /// [`CryptoError::Incomplete`] khi còn tệp chưa kiểm trong lần chạy này;
-    /// [`CryptoError::ContextMismatch`] khi `vault` khác danh mục lúc bắt đầu;
+    /// [`CryptoError::ContextMismatch`] khi `vault` khác danh mục lúc bắt đầu, dù
+    /// chỉ khác siêu dữ liệu; [`CryptoError::Authentication`] khi sai khóa két;
     /// [`Error::InUse`] khi còn một [`RestoringObject`]; [`Error::ReopenRequired`]
     /// khi không rõ đã xong chưa. Với mọi lỗi khác thì máy này chưa có két.
     pub fn finish<A: AnchorStore>(
@@ -319,13 +334,8 @@ impl<D: Disk> Restore<D> {
         signers: &[DevicePublicKeys],
     ) -> Result<Store<D, A>, Error> {
         let scope = vault.key.scope();
-        let catalog = SignedCatalog::open(vault.signed_manifest, scope, signers)?;
-        let entries = catalog.manifest.entries();
-        let same = entries.len() == self.expected.len()
-            && entries
-                .iter()
-                .all(|e| self.expected.get(&e.file.file) == Some(&e.digest));
-        if !same {
+        let catalog = SignedCatalog::open(vault.signed_manifest, &vault.key, signers)?;
+        if catalog.manifest != self.manifest {
             return Err(CryptoError::ContextMismatch.into());
         }
         if self.accepted.len() != self.expected.len() {
