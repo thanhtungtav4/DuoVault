@@ -739,7 +739,7 @@ async fn fixture_change_authority(account: AccountId, identity: EmailIdentityId,
     fixture.commit().await.unwrap();
 }
 
-async fn fixture_apply_authority(
+pub(super) async fn fixture_apply_authority(
     fixture: &mut PgConnection,
     account: AccountId,
     identity: EmailIdentityId,
@@ -1040,7 +1040,7 @@ async fn projection_rows(account: AccountId) -> Vec<(String, bool, i64)> {
         .bind(account.as_uuid()).fetch_all(&mut admin().await).await.unwrap()
 }
 
-async fn prepare_burn(
+pub(super) async fn prepare_burn(
     store: &PgStore,
     account: AccountId,
     identity: EmailIdentityId,

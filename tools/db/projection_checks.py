@@ -10,9 +10,10 @@ def fingerprint_sql(db_dir):
     return match[1].replace(r'\"', '"').replace(r'\\', '\\') + ';'
 
 
-def check_catalog(db_dir, s):
+def check_catalog(db_dir, s, version=39):
     """Pin observed PG17 exact schema, not only privileges inferred from SQL."""
-    expected = 'c360f120069f6b635dc055f6c17891f4a5302766bb20c08330d1c9a944b31804'
+    expected = {38: 'c360f120069f6b635dc055f6c17891f4a5302766bb20c08330d1c9a944b31804',
+                39: '926877fdabc20e4c0e0fe2003ac76127e0474e5bd2a11a5b833d59ce2e534abd'}[version]
     if s.send(fingerprint_sql(db_dir)) != [expected]:
         raise RuntimeError('0038 catalog fingerprint drift')
     rows = s.send("""SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull,
@@ -42,3 +43,23 @@ def check_catalog(db_dir, s):
     if rows != ['guard_notification_eligibility|t|t|f|f|f', 'invalidate_notification_eligibility|t|t|f|f|f']:
         raise RuntimeError('0038 invoker function ACL drift')
     print('0038 exact projection catalog, 3 columns, invoker functions and app/worker ACL',flush=True)
+
+    if version == 39:
+        rows = s.send("""SELECT pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull,a.atthasdef,
+            pg_catalog.has_column_privilege('duetvault_app',a.attrelid,a.attname,'UPDATE'),
+            pg_catalog.has_column_privilege('duetvault_worker',a.attrelid,a.attname,'UPDATE')
+            FROM pg_catalog.pg_attribute a WHERE a.attrelid='app.notification_deliveries'::regclass
+            AND a.attname='last_claim_projection_version' AND NOT a.attisdropped;""")
+        if rows != ['bigint|f|f|f|t']:
+            raise RuntimeError('0039 exact nullable last claim fence/ACL drift')
+        rows = s.send("""SELECT p.proowner='duetvault_owner'::regrole, NOT p.prosecdef,
+            NOT has_function_privilege('public',p.oid,'EXECUTE'),
+            NOT has_function_privilege('duetvault_worker',p.oid,'EXECUTE'),
+            t.tgenabled='O',t.tgtype=23
+            FROM pg_proc p JOIN pg_trigger t ON t.tgfoid=p.oid
+            WHERE t.tgrelid='app.notification_deliveries'::regclass
+              AND t.tgname='trg_notification_deliveries_projection_fence'
+              AND p.proname='guard_notification_claim_projection_fence';""")
+        if rows != ['t|t|t|t|t|t']:
+            raise RuntimeError('0039 claim trigger/ACL drift')
+        print('0039 exact nullable claim fence, invoker trigger and unchanged projection ACL',flush=True)

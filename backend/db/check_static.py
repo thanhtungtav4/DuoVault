@@ -35955,8 +35955,8 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
 _RECFIELD_TABLES = 64
-_RECFIELD_TRIGGERS = 123
-_RECFIELD_FUNCTIONS = 89
+_RECFIELD_TRIGGERS = 124
+_RECFIELD_FUNCTIONS = 90
 _RECFIELD_MULTI_TABLE = 21
 
 
@@ -36468,6 +36468,42 @@ def mutation_fixtures_0038(sql):
     ]
 
 
+# 0039 adds a nullable fence and exact invoker guard, no extra grants.
+MIGRATION_0039 = MIGRATIONS_DIR / "0039_notification_claim_projection_fence.sql"
+_EXPECTED_0039_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "51f278d6fdd4fef5238c3df2d1836a27d57dc197a8637e76ef1bfb42f67748d4",
+    "50327ed6a044dade1ed100d882b80512bcf67c7e27591715c095d979dd964c71",
+    "9a866239d1c02914944b7f04b2e142b0fd38248d5d90606f4dae7965218a8688",
+    "f2686eac404b4283c9ed163314b35738b99d80202d7ec3bef75e63189ddd7c61",
+    "d1448861072be8589ea299b31b181bca352460367bc5538782fad35ea0924d94",
+    "c46e8a8219433599471d5dd3647659d22561d63dece9fd68b99bcaaec3978d70",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+
+def validate_0039(sql: str):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0039_STATEMENTS, "0039 exact prior catalog, nullable fence, invoker guard and no extra ACL")
+    checker.check("docs/design-notes/postgres-schema-notification-claim-projection-fence.md" in sql, "0039 names design note")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0039(sql):
+    return [
+        ("0039 prior fingerprint changed", sql.replace("c360f120069f6b635dc055f6c17891f4a5302766bb20c08330d1c9a944b31804", "0"*64), True),
+        ("0039 historical fence default", sql.replace("ADD COLUMN last_claim_projection_version bigint;", "ADD COLUMN last_claim_projection_version bigint DEFAULT 1;"), True),
+        ("0039 stale version allowed", sql.replace("current_version IS DISTINCT FROM NEW.last_claim_projection_version", "false"), True),
+        ("0039 missing eligibility allowed", sql.replace("current_eligible IS DISTINCT FROM true", "false"), True),
+        ("0039 old isolation permitted", sql.replace("'read committed'", "'repeatable read'"), True),
+        ("0039 advisory fence weakened", sql.replace("pg_catalog.pg_advisory_xact_lock", "pg_catalog.pg_try_advisory_xact_lock"), True),
+        ("0039 previous claim fence mutable", sql.replace("NEW.last_claim_projection_version IS DISTINCT FROM OLD.last_claim_projection_version", "false"), True),
+        ("0039 worker broadened", sql.replace("COMMIT;", "GRANT UPDATE ON app.notification_eligibility TO duetvault_worker;\nCOMMIT;"), True),
+        ("0039 comment only", sql + "\n-- reviewed\n", False),
+    ]
+
+
 # Cross-file role/trigger/lock check. Derive effective top-level grants and
 # latest function/trigger definitions. This is a deliberately conservative
 # check for the project's SQL grammar, not a PostgreSQL parser. Existing
@@ -36691,6 +36727,7 @@ def main() -> int:
         ("0036_session_rate_limits", MIGRATION_0036, validate_0036, mutation_fixtures_0036),
         ("0037_notification_claim_expiry", MIGRATION_0037, validate_0037, mutation_fixtures_0037),
         ("0038_notification_eligibility_projection", MIGRATION_0038, validate_0038, mutation_fixtures_0038),
+        ("0039_notification_claim_projection_fence", MIGRATION_0039, validate_0039, mutation_fixtures_0039),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "

@@ -56,12 +56,12 @@ def no_hang(seconds=5):
 
 
 class DiscoveryTests(unittest.TestCase):
-    def test_real_migrations_are_contiguous_0001_to_0038(self):
+    def test_real_migrations_are_contiguous_0001_to_0039(self):
         directory = Path(__file__).resolve().parent / "migrations"
         files = mr.discover_migrations(directory)
-        self.assertEqual([f.version for f in files], list(range(1, 39)))
+        self.assertEqual([f.version for f in files], list(range(1, 40)))
         self.assertEqual(files[0].name, "0001_foundation.sql")
-        self.assertEqual(files[-1].name, "0038_notification_eligibility_projection.sql")
+        self.assertEqual(files[-1].name, "0039_notification_claim_projection_fence.sql")
         for migration in files:
             self.assertRegex(migration.sha256, r"^[0-9a-f]{64}$")
             self.assertGreater(migration.size_bytes, 0)

@@ -239,7 +239,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 38
+LAST_MIGRATION = 39
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -440,7 +440,7 @@ def run(cid, expected_pending, final=True):
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
         require(stats == ["64|64|64"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["90"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["91"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -450,10 +450,10 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["176|123"], "index or user-trigger inventory mismatch")
+            == ["176|124"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
         projection_checks.check_catalog(DB, s)
-        print("catalog: 64 app tables; 90 functions; 176 indexes; 123 user triggers; exact previous ACL/catalog plus projection; state schema private",
+        print("catalog: 64 app tables; 91 functions; 176 indexes; 124 user triggers; exact previous ACL/catalog plus projection; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -4757,7 +4757,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 38,
+    require(files[-1].version == LAST_MIGRATION == 39,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5029,21 +5029,55 @@ def main():
             ("0038 source guard drift", "ALTER TABLE app.account_email_changes DISABLE TRIGGER trg_account_email_changes_guard;"),
             ("0038 audit guard drift", "CREATE OR REPLACE FUNCTION app.guard_fail() RETURNS void LANGUAGE plpgsql SET search_path='' AS $$ BEGIN END; $$;"),
         ])
+        run(cid, [38], final=False)
+        check_preflight_plants(cid, 39, [
+            ("0039 worker projection write drift", "GRANT UPDATE (eligible) ON app.notification_eligibility TO duetvault_worker;"),
+            ("0039 projection guard drift", "ALTER TABLE app.notification_eligibility DISABLE TRIGGER trg_notification_eligibility_guard;"),
+            ("0039 claim guard drift", "CREATE OR REPLACE FUNCTION app.guard_notification_deliveries() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$ BEGIN RETURN NEW; END $$;"),
+        ])
         run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
         executor_checks.check_seeded(cid, DATABASE)
         # Real COMMIT cases leave fake rows by design. Run after the older
         # fixture's exact row-count assertions and before disposable teardown.
-        lock_privilege_checks.check_notification_xmin(role_session, _0031_genesis_statements)
         space_owner_checks.check(role_session, _0031_genesis_statements, _PRIMARY_0031)
-        notification_claim_checks.check(role_session)
         space_owner_checks.check_fingerprint(role_session)
+    # Old raw notification claim fixtures exercise the historical 0034/0037
+    # semantics at 0038, immediately before 0039 enforces projection. The
+    # exact same assertions run, then actual migration proves no backfill.
+    check_historical_claims()
     # The product executor, from an empty cluster of its own.
     with fixture() as cid:
         executor_checks.check(cid, DATABASE, psql(cid, "postgres"))
     print("executor checks: all passed", flush=True)
     db_roles_only()
+
+
+def check_historical_claims():
+    with fixture() as cid:
+        cmd = psql(cid, "postgres")
+        version = int(subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True))
+        require(170000 <= version < 180000, "PG major must be 17")
+        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
+        run(cid, range(1, 39), final=False)
+        def role_session():
+            return Session(cid, on_error_stop=False, user="postgres")
+        lock_privilege_checks.check_notification_xmin(role_session, _0031_genesis_statements)
+        notification_claim_checks.check(role_session)
+        sql = "SELECT delivery_id,state_kind,generation,attempt_count FROM app.notification_deliveries ORDER BY delivery_id;"
+        with contextlib.closing(Session(cid,user="duetvault_worker")) as s:
+            before = s.send(sql)
+            require(bool(before) and any("|claimed|" in row for row in before), "historic fixture contains no committed claim")
+        run(cid, [39], final=False)
+        with contextlib.closing(Session(cid,user="duetvault_worker")) as s:
+            require(s.send(sql) == before, "0039 historic rows changed")
+            require(s.send("SELECT count(*) FROM app.notification_deliveries WHERE last_claim_projection_version IS NOT NULL;") == ["0"], "historic claim fence backfilled")
+            require(s.send("SELECT count(*) FROM app.notification_eligibility;") == ["0"], "historic eligibility backfilled")
+        with contextlib.closing(Session(cid)) as s:
+            s.send("SET ROLE duetvault_owner; SET search_path='';")
+            projection_checks.check_catalog(DB, s)
+        print("0039 original historical notification assertions preserved; apply leaves rows/NULL fences unchanged", flush=True)
 
 
 def db_roles_only():
@@ -5060,12 +5094,12 @@ def db_roles_only():
         db_roles_checks.check_migrated(cid, DATABASE, psql)
 
 
-def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False):
+def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False, claim_fence_only=False):
     # Fake per-run credentials are never echoed. Native integration test
     # uses the exact same PgStore + HTTP router as the normal test harness.
     admin_password = secrets.token_hex(16)
     app_password = secrets.token_hex(16)
-    worker_password = secrets.token_hex(16) if all_tests or worker_only or worker_expiry_only or projection_only else None
+    worker_password = secrets.token_hex(16) if all_tests or worker_only or worker_expiry_only or projection_only or claim_fence_only else None
     with fixture(loopback_password=admin_password) as cid:
         cmd = psql(cid, "postgres")
         version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
@@ -5095,7 +5129,7 @@ def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False,
         args = ["cargo", "test", "-p", "duovault-postgres",
                 "--test", "pg17", "--locked", "--offline"]
         if not all_tests:
-            args.append("otp_effects::projection_" if projection_only else "worker_expiry::" if worker_expiry_only else "worker_store::" if worker_only else
+            args.append("claim_fence::" if claim_fence_only else "otp_effects::projection_" if projection_only else "worker_expiry::" if worker_expiry_only else "worker_store::" if worker_only else
                         "rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift")
         if not login_service_only and not seed_only:
             # Only the backend native integration suite receives its own
@@ -5136,6 +5170,8 @@ if __name__ == "__main__":
         sys.exit(ready_drift_only(projection_only=True))
     if sys.argv[1:] == ["--worker-expiry-tests"]:
         sys.exit(ready_drift_only(worker_expiry_only=True))
+    if sys.argv[1:] == ["--claim-fence-tests"]:
+        sys.exit(ready_drift_only(claim_fence_only=True))
     if sys.argv[1:] == ["--postgres-tests"]:
         sys.exit(ready_drift_only(all_tests=True))
     main()
