@@ -144,3 +144,65 @@ fn random_values_are_filled_and_distinct() {
     assert_ne!(*first, [0; 32]);
     assert_ne!(*first, *second);
 }
+
+#[test]
+fn dev_otp_decimal_rejection_is_exactly_uniform() {
+    let mut counts = [0; 10];
+    let mut rejected = 0;
+    for byte in 0..=u8::MAX {
+        if let Some(digit) = dev_decimal_digit(byte) {
+            counts[usize::from(digit - b'0')] += 1;
+        } else {
+            rejected += 1;
+        }
+    }
+    assert_eq!(counts, [25; 10]);
+    assert_eq!(rejected, 6);
+}
+
+#[test]
+fn dev_otp_preserves_leading_zero_and_rejects_without_bias() {
+    fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+    let mut blocks = 0;
+    let code = sample_dev_otp(|| {
+        blocks += 1;
+        let mut bytes = Zeroizing::new([255; 32]);
+        if blocks == 1 {
+            bytes[30..].copy_from_slice(&[0, 1]);
+        } else if blocks == 2 {
+            bytes[..4].copy_from_slice(&[2, 3, 4, 9]);
+        }
+        Ok(bytes)
+    })
+    .unwrap();
+    assert_eq!(code.as_bytes(), b"012349");
+    assert_eq!(blocks, 2);
+    assert_eq!(format!("{code:?}"), "DevOtpCode(<redacted>)");
+    wiped_on_drop(&code.0);
+}
+
+#[test]
+fn dev_otp_random_source_errors_and_exhaustion_fail_closed() {
+    assert!(matches!(
+        sample_dev_otp(|| Err(RandomError)),
+        Err(RandomError)
+    ));
+    let mut calls = 0;
+    assert!(matches!(
+        sample_dev_otp(|| {
+            calls += 1;
+            Ok(Zeroizing::new([250; 32]))
+        }),
+        Err(RandomError)
+    ));
+    assert_eq!(calls, MAX_DEV_OTP_RANDOM_BLOCKS);
+}
+
+#[test]
+fn dev_otp_os_source_returns_six_ascii_digits() {
+    for _ in 0..64 {
+        let code = random_dev_otp_code().unwrap();
+        assert_eq!(code.as_bytes().len(), 6);
+        assert!(code.as_bytes().iter().all(u8::is_ascii_digit));
+    }
+}

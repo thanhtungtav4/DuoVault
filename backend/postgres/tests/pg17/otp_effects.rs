@@ -848,3 +848,73 @@ async fn otp_audit_fills_between_transactions_rolls_back_pending_then_expiry_cou
     tx.commit().await.unwrap();
     assert_eq!(otp_effect_counts(account).await, (0, 0, 0));
 }
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn login_email_lookup_is_current_only_and_does_not_authorize_issuance() {
+    let store = store().await;
+    let (account, identity) = seed_login_account(&store, 100).await;
+    let mut tag = [0; 32];
+    tag[..16].copy_from_slice(identity.as_uuid().as_bytes());
+    tag[16..].copy_from_slice(identity.as_uuid().as_bytes());
+    let orphan_id = EmailIdentityId::new();
+    let orphan_tag = random_tag();
+    let mut fixture = admin().await;
+    sqlx::query("INSERT INTO app.email_identities(identity_id,lookup_tag,tag_key_version,created_at) VALUES($1,$2,1,date_trunc('second',clock_timestamp()))")
+        .bind(orphan_id.as_uuid()).bind(orphan_tag.as_slice()).execute(&mut fixture).await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+    let target = tx.lookup_login_email(&tag).await.unwrap().unwrap();
+    assert_eq!(target.account_id(), account);
+    assert_eq!(target.email_identity_id(), identity);
+    assert!(tx.lookup_login_email(&orphan_tag).await.unwrap().is_none());
+    assert!(
+        tx.lookup_login_email(&random_tag())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tx.commit().await.unwrap();
+
+    // A read is only candidate resolution: changing email after lookup
+    // invalidates the old candidate under issue_sign_in_otp's own locks.
+    fixture_change_authority(account, identity, "email").await;
+    let mut tx = store.begin().await.unwrap();
+    assert!(tx.lookup_login_email(&tag).await.unwrap().is_none());
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            target.account_id(),
+            target.email_identity_id(),
+            OtpChallengeId::new(),
+            OtpRequestTags::new(&random_tag(), &random_tag(), 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::NotIssued
+    );
+    tx.commit().await.unwrap();
+
+    let new_tag: Vec<u8> = sqlx::query_scalar("SELECT e.lookup_tag FROM app.email_identities e JOIN app.account_email_changes a ON a.current_identity_id=e.identity_id WHERE a.account_id=$1")
+        .bind(account.as_uuid()).fetch_one(&mut fixture).await.unwrap();
+    let new_tag: [u8; 32] = new_tag.try_into().unwrap();
+    let mut tx = store.begin().await.unwrap();
+    let current = tx.lookup_login_email(&new_tag).await.unwrap().unwrap();
+    assert_eq!(current.account_id(), account);
+    assert_ne!(current.email_identity_id(), identity);
+    tx.commit().await.unwrap();
+    fixture_change_authority(account, current.email_identity_id(), "lock").await;
+    let mut tx = store.begin().await.unwrap();
+    // Lookup is intentionally not an authorization (locked candidate exists).
+    let current = tx.lookup_login_email(&new_tag).await.unwrap().unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            current.account_id(),
+            current.email_identity_id(),
+            OtpChallengeId::new(),
+            OtpRequestTags::new(&random_tag(), &random_tag(), 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::NotIssued
+    );
+    tx.commit().await.unwrap();
+}
