@@ -17,6 +17,7 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::codec::{Reader, Writer};
+use crate::keys::MAX_SEALED_METADATA_LEN;
 use crate::{Error, Scope, random};
 
 const MAGIC: [u8; 4] = *b"DVSB";
@@ -36,6 +37,17 @@ pub(crate) enum Purpose {
     VaultKeyByRecovery = 5,
     VaultKeyByDevice = 6,
     DeviceIdentity = 7,
+}
+
+impl Purpose {
+    /// Trần bản rõ, kiểm trước mọi phép mật mã để hộp do server đưa không bắt
+    /// máy khách làm việc vô ích.
+    const fn max_plaintext(self) -> usize {
+        match self {
+            Self::Metadata => MAX_SEALED_METADATA_LEN - OVERHEAD,
+            _ => 4096,
+        }
+    }
 }
 
 /// Hộp này chứa gì, của ai. Người mở phải tự biết trước và đưa vào.
@@ -96,6 +108,9 @@ pub(crate) fn seal_with(
     plaintext: &[u8],
     material: &Material,
 ) -> Result<Vec<u8>, Error> {
+    if plaintext.len() > label.purpose.max_plaintext() {
+        return Err(Error::LimitExceeded);
+    }
     let mut out = label.header(material);
     let okm = label.derive(key, &material.salt, out.as_slice())?;
     out.bytes(&okm[32..]);
@@ -132,6 +147,9 @@ pub(crate) fn open(
     {
         return Err(Error::ContextMismatch);
     }
+    if sealed.len() > OVERHEAD + label.purpose.max_plaintext() {
+        return Err(Error::LimitExceeded);
+    }
     let salt: [u8; 32] = input.array()?;
     let nonce: [u8; 24] = input.array()?;
     let commitment: [u8; 32] = input.array()?;
@@ -159,6 +177,29 @@ fn cipher(okm: &[u8; 64]) -> Result<XChaCha20Poly1305, Error> {
 mod tests {
     use super::*;
     use crate::{ContainerId, ContainerKind};
+
+    #[test]
+    fn oversized_boxes_are_refused_before_any_crypto() {
+        let label = Label {
+            purpose: Purpose::FileKey,
+            scope: Scope::new(ContainerKind::Vault, ContainerId::new([1; 16]).unwrap(), 1).unwrap(),
+            subject: [1; 16],
+            version: 1,
+            bound: b"",
+        };
+        let key = [4; 32];
+        let mut sealed = seal(&key, &label, &[0; 4096]).unwrap();
+        open(&key, &label, &sealed).unwrap();
+        sealed.push(0);
+        assert_eq!(
+            open(&key, &label, &sealed).err(),
+            Some(Error::LimitExceeded)
+        );
+        assert_eq!(
+            seal(&key, &label, &[0; 4097]).err(),
+            Some(Error::LimitExceeded)
+        );
+    }
 
     /// Hộp mở được bằng hai khóa phải bị chặn ở cam kết, trước khi thử AEAD.
     #[test]
