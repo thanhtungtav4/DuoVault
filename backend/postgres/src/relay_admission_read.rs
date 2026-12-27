@@ -1,6 +1,9 @@
 //! Trusted read adapter of 0023/0024, no minting or write access exposed.
 //! Retain only the policy window and active holder, while separately reading
 //! the historical admission of the requested transfer (no re-admission).
+//! The record and expected rows join the same authoritative transfer data:
+//! this checks relational consistency, not independent evidence of the
+//! transfer binding. Current device proof/phase are separate obligations.
 use duovault_domain::{
     cto_policy::RELAY_STORE_FORWARD_WINDOW_SECS,
     ids::{AccountId, VaultTransferId},
@@ -12,7 +15,10 @@ use duovault_relay::{
         ExpectedRelayAdmissionLedgerBinding, ExpectedRelaySessionBinding,
         RelayAdmissionLedgerRecord, RelayAdmissionRecord, SessionByteMeterRecord,
     },
-    persistence::{RelayAdmissionRead, validate_admission_read},
+    persistence::{
+        PresentedRelaySession, RelayAdmissionRead, StoreForwardAdmissionPlan,
+        plan_store_forward_admission, validate_admission_read,
+    },
 };
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -62,16 +68,63 @@ impl StoreTransaction {
         account: AccountId,
         transfer: VaultTransferId,
     ) -> Result<RelayAdmissionRead, StoreError> {
-        self.run(async |conn| read(conn, account, transfer).await)
-            .await
+        self.run(async |conn| {
+            let state = load(conn, account, transfer).await?;
+            validate_admission_read(
+                state.record,
+                &state.expected,
+                state.meter,
+                &state.session,
+                state.admitted,
+                state.now,
+            )
+            .map_err(|_| INVALID)
+        })
+        .await
+    }
+
+    /// Preview the existing domain admission under actual DB locks and clock.
+    /// A preview is non-authorizing and never writes, including New; a future
+    /// real mutation must re-evaluate under exclusive locks with PoP, phase and
+    /// capacity proof, then commit the whole bundle atomically. No route.
+    /// # Errors
+    /// Denial, invalid/missing state, or retryable DB race/unavailability.
+    pub async fn preview_relay_store_forward(
+        &mut self,
+        account: AccountId,
+        transfer: VaultTransferId,
+        presented: &PresentedRelaySession,
+    ) -> Result<StoreForwardAdmissionPlan, StoreError> {
+        self.run(async |conn| {
+            let state = load(conn, account, transfer).await?;
+            plan_store_forward_admission(
+                state.record,
+                &state.expected,
+                state.meter,
+                &state.session,
+                presented,
+                state.now,
+            )
+            .map_err(|_| INVALID)
+        })
+        .await
     }
 }
 
-async fn read(
+struct Snapshot {
+    record: RelayAdmissionLedgerRecord,
+    expected: ExpectedRelayAdmissionLedgerBinding,
+    meter: Option<SessionByteMeterRecord>,
+    session: ExpectedRelaySessionBinding,
+    admitted: bool,
+    now: UnixSeconds,
+}
+
+async fn load(
     conn: &mut PgConnection,
     account: AccountId,
     transfer: VaultTransferId,
-) -> Result<RelayAdmissionRead, StoreError> {
+) -> Result<Snapshot, StoreError> {
     let read_committed: bool = sqlx::query_scalar(
         "SELECT pg_catalog.current_setting('transaction_isolation') = 'read committed'",
     )
@@ -117,29 +170,32 @@ async fn read(
         .map(|id| VaultTransferId::from_uuid(id).ok_or(INVALID))
         .transpose()?;
     // DB history is append-only; do not load unbounded lifetime rows. Keep
-    // the whole longest policy window and an older active holder. A separate
-    // exact-pair lookup below prevents forgetting historical admission.
+    // the longest policy window, an older active holder, and any exact
+    // historical admission of the requested ID. The separate exact-pair
+    // existence check is a relational consistency check, not PoP proof.
     let rows: Vec<AdmissionRow> = sqlx::query_as(
         "SELECT a.transfer_id,t.channel,t.declared_vault_ciphertext_bytes::bigint,t.manifest_digest,extract(epoch FROM a.admitted_at)::bigint
          FROM app.account_relay_admissions a JOIN app.account_vault_transfers t
          ON (t.account_id,t.transfer_id)=(a.account_id,a.transfer_id)
-         WHERE a.account_id=$1 AND (a.admitted_at>to_timestamp($2::bigint) OR a.transfer_id=$3)
+         WHERE a.account_id=$1 AND (a.admitted_at>to_timestamp($2::bigint) OR a.transfer_id=$3 OR a.transfer_id=$4)
          ORDER BY a.admitted_at,(a.transfer_id=$3) NULLS FIRST,a.transfer_id",
     )
     .bind(account.as_uuid())
     .bind(cutoff)
     .bind(holder)
+    .bind(transfer.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
     let expected_rows: Vec<BindingRow> = sqlx::query_as(
         "SELECT t.transfer_id,t.channel,t.declared_vault_ciphertext_bytes::bigint,t.manifest_digest
          FROM app.account_vault_transfers t WHERE t.account_id=$1 AND EXISTS
          (SELECT 1 FROM app.account_relay_admissions a WHERE (a.account_id,a.transfer_id)=(t.account_id,t.transfer_id)
-          AND (a.admitted_at>to_timestamp($2::bigint) OR a.transfer_id=$3))",
+          AND (a.admitted_at>to_timestamp($2::bigint) OR a.transfer_id=$3 OR a.transfer_id=$4))",
     )
     .bind(account.as_uuid())
     .bind(cutoff)
     .bind(holder)
+    .bind(transfer.as_uuid())
     .fetch_all(&mut *conn)
     .await?;
     let (admitted, any_admission): (bool,bool) = sqlx::query_as(
@@ -151,7 +207,10 @@ async fn read(
     .fetch_one(&mut *conn)
     .await?;
     if head.is_none() && any_admission {
-        return Err(INVALID);
+        // Missing head cannot be row-locked: another transfer may have
+        // committed genesis between READ COMMITTED statements. Retry the
+        // whole transaction rather than labeling a valid state corruption.
+        return Err(StoreError::Unavailable);
     }
     let used: Option<i64> = sqlx::query_scalar(
         "SELECT used_bytes::bigint FROM app.account_relay_admission_meters WHERE account_id=$1 AND transfer_id=$2",
@@ -171,14 +230,14 @@ async fn read(
             })
         })
         .transpose()?;
-    validate_admission_read(
-        RelayAdmissionLedgerRecord {
+    Ok(Snapshot {
+        record: RelayAdmissionLedgerRecord {
             account_id: account,
             records: rows.into_iter().map(record).collect::<Result<_, _>>()?,
             active_store_forward: current_holder,
             last_observed: last_observed.map(UnixSeconds::new),
         },
-        &ExpectedRelayAdmissionLedgerBinding {
+        expected: ExpectedRelayAdmissionLedgerBinding {
             account_id: account,
             sessions: expected_rows
                 .into_iter()
@@ -186,9 +245,8 @@ async fn read(
                 .collect::<Result<_, _>>()?,
         },
         meter,
-        &session,
+        session,
         admitted,
         now,
-    )
-    .map_err(|_| INVALID)
+    })
 }
