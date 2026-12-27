@@ -129,6 +129,42 @@ App kết nối bằng `duetvault_app` và từ chối khởi động nếu role
 - **Khoảng trống biết trước:** không cảnh báo khi đăng nhập máy lạ, không audit đăng nhập, bearer chưa ký bằng khóa thiết bị.
 - **Hiệu ứng OTP phải ghi, không được bỏ:** CTO-AUTH-01 buộc audit + thông báo khi đốt challenge, và audit khi mã đúng sau lần sai. 0025 đã có cột/kind cho cả hai. Lát này ghi các hàng đó cùng giao dịch với đầu sổ OTP; việc **gửi** thông báo để lát sau.
 
+### Nợ production: giao OTP bền sau commit (27/12/2026, Ember duyệt #69)
+
+Luồng dev local #69 chỉ giao Mailpit từ bộ nhớ qua queue hữu hạn sau
+response acceptance. Nếu client ngắt trước khi body được chuyển cho HTTP
+transport, queue đầy hoặc process chết, thư có thể mất; vẫn giữ cooldown
+60 giây. Lỗi hợp đồng đầu vào bị từ chối trước sàn thời gian; các nhánh
+xác thực hợp lệ có sàn đã đo local, không phải chứng minh không có oracle
+trong production. Dev E2E không chứng minh giao mail bền.
+
+**Hạng mục M1 production còn mở, trước khi cho người dùng thật:** thiết kế
+outbox/giao nhận bền gắn với giao dịch phát hành OTP, tách khỏi outbox thông
+báo audit/burn hiện có. Không ghi mã OTP rõ, khóa, bearer, email rõ hoặc
+payload có thể đọc lại vào outbox, log hay bằng chứng vận hành. ADR-0014
+cấm lưu mã rõ; chưa chọn cách giữ/khôi phục dữ liệu giao, key lifecycle
+hay giao thức provider. Cần Ember duyệt design note và thẩm định G2 độc
+lập trước khi chọn phương án, không sửa ADR hoặc nới quy tắc ngầm ở đây.
+
+Tiêu chí chứng minh bằng dữ liệu giả và DB/worker thật:
+
+- Phát hành và bản ghi giao bền cùng commit hoặc cùng rollback, crash
+  sau commit trước dispatch/restart không làm mất ý định; không bù rate,
+  không tự phát mã mới hoặc kéo dài TTL khi retry.
+- Worker xác thực giới hạn claim/lease/version; concurrent claim và
+  expired/reclaimed được kiểm; mã đã bị thay thế, hết hạn, đốt, email đổi
+  hoặc tài khoản khóa/đóng thì chặn giao muộn theo chính sách đã duyệt.
+- Ca lỗi provider/ack không chắc chắn, worker crash trước/sau send,
+  retry/dead-letter, idempotency và duplicate email được quy định rõ;
+  không tuyên bố exactly-once qua mạng nếu provider không bảo đảm.
+- Không log hoặc lưu mã rõ; chứng minh xóa hết vật liệu tạm theo TTL,
+  xoay/thu hồi khóa và giới hạn quyền đọc; giữ generic response, cooldown
+  và chống enumeration. Kiểm thử chỉ đích giả, không gửi bên ngoài.
+
+Mail provider/allowlist/staging và test egress thật vẫn chờ quyền của
+Smith và cổng tương ứng. Không tick gate/AC, không chốt crypto, không
+mở route production vì hạng mục này.
+
 ### Các cổng mà lát này đi trước
 
 | Cổng | Đi trước điều gì |
