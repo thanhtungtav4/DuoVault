@@ -1,5 +1,10 @@
 # Design note: PostgreSQL schema sổ giao thông báo (slice 0014)
 
+> Historical slice 0014 contract. Claim expiry and outcome timing are
+> superseded by [slice 0037](postgres-schema-notification-claim-expiry.md):
+> the claim window is half-open and late outcomes are rejected.
+
+
 - **Issue/Epic:** DuetVault backend persistence, slice sổ giao
   thông báo (`notification_delivery`, §11)
 - **Tác giả:** Dev (phần schema notification delivery)

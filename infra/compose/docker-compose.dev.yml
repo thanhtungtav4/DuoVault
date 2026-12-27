@@ -45,7 +45,16 @@ services:
       DEV_DIGEST_KEY_SESSION_TOKEN: "${DEV_DIGEST_KEY_SESSION_TOKEN:-}"
       DEV_DIGEST_KEY_LOGIN_REQUEST: "${DEV_DIGEST_KEY_LOGIN_REQUEST:-}"
       DEV_DIGEST_KEY_RATE_LIMIT: "${DEV_DIGEST_KEY_RATE_LIMIT:-}"
-    networks: [edge, broker, db, mail]
+    networks:
+      edge: {}
+      broker: {}
+      db: {}
+      mail: {}
+      login:
+        # Both addresses fixed: app starts first and must not consume
+        # Caddy's trusted .2 address from the dynamic pool.
+        ipv4_address: 172.30.254.3
+        aliases: [app-login]
 
   token-broker:
     # Không mở cổng ra host kể cả localhost (security-rules §3).
@@ -65,6 +74,12 @@ services:
       - "127.0.0.1:18080:80"
     environment:
       SITE_ADDRESS: ":80"
+    volumes:
+      - ./Caddyfile.dev:/etc/caddy/Caddyfile:ro
+    networks:
+      edge: {}
+      login:
+        ipv4_address: 172.30.254.2
     healthcheck:
       # Admin API nội bộ của Caddy (chỉ trong container) chứng minh Caddy sống;
       # không phụ thuộc app phía sau.
@@ -98,4 +113,11 @@ services:
       start_period: 5s
 
 networks:
+  # Only trusted Caddy and app. Static source is checked by HTTP adapter.
+  # If this private subnet collides, Compose must fail; no trust fallback.
+  login:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.254.0/29
   mail:

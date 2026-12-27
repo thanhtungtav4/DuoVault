@@ -157,8 +157,9 @@
 //!
 //! [`AccountCreationFingerprint`] chỉ giữ trục **ý định**:
 //! `operation_id`, `account_id`, `email_identity`, `device_id`,
-//! `backup_operation_id`, `recovery_setup`. Cố ý không chứa khả dụng
-//! email, `now`, mốc/cửa sổ khẳng định, trần chính sách, chính sách
+//! `backup_operation_id`, `recovery_setup`, `operation_ledger_fingerprint`.
+//! Fingerprint ý định mờ phải khớp cả sổ đã ghi lẫn classifier.
+//! Cố ý không chứa khả dụng email, `now`, mốc/cửa sổ khẳng định, trần chính sách, chính sách
 //! sao lưu, chính sách sổ nhật ký hay chính sách sổ quota: đó là ảnh
 //! chụp tại lần xét
 //! đầu, không phải ý định
@@ -401,7 +402,7 @@
 //!
 //! # Tripwire visibility `rehydrate`/`from_storage` đã thu hẹp
 //!
-//! `AccountCreationFingerprint::from_storage` (arity 6)
+//! `AccountCreationFingerprint::from_storage` (arity 7)
 //! đã thu xuống `pub(crate)` (cặp record/aggregate
 //! cùng mức khi có cặp): caller hợp lệ ngoài crate hiện
 //! không có. Mỗi block `compile_fail` dưới đây gọi đúng
@@ -426,7 +427,7 @@
 //! use duovault_domain::account_creation::AccountCreationFingerprint;
 //! let _ = AccountCreationFingerprint::from_storage(
 //!     todo!(), todo!(), todo!(), todo!(),
-//!     todo!(), todo!(),
+//!     todo!(), todo!(), todo!(),
 //! );
 //! ```
 
@@ -705,6 +706,7 @@ pub struct AccountCreationFingerprint {
     device_id: DeviceId,
     backup_operation_id: VaultBackupOperationId,
     recovery_setup: RecoverySetup,
+    operation_ledger_fingerprint: OperationIntentFingerprint,
 }
 
 impl AccountCreationFingerprint {
@@ -714,8 +716,8 @@ impl AccountCreationFingerprint {
     /// ở tầng gọi, không chép từ hàng sổ đã lưu.
     ///
     /// `None` khi hàng cấu trúc bất khả thi — năm UUID không đôi một
-    /// khác nhau: các trục đó không bao giờ sinh ra từ
-    /// [`plan_account_creation`], nên hàng như vậy là sổ hỏng và tầng
+    /// khác nhau hoặc fingerprint ý định mờ toàn 0: các trục đó không
+    /// bao giờ sinh ra từ [`plan_account_creation`], nên hàng như vậy là sổ hỏng và tầng
     /// gọi phải từ chối generic, không "sửa" thành fingerprint tin
     /// được. UUID nil đã bị kiểu định danh chặn và `recovery_setup`
     /// ngoài enum đóng bị chặn khi ánh xạ lưu trữ. Không phân biệt lý
@@ -729,6 +731,7 @@ impl AccountCreationFingerprint {
         device_id: DeviceId,
         backup_operation_id: VaultBackupOperationId,
         recovery_setup: RecoverySetup,
+        operation_ledger_fingerprint: OperationIntentFingerprint,
     ) -> Option<Self> {
         let fingerprint = Self {
             operation_id,
@@ -737,6 +740,7 @@ impl AccountCreationFingerprint {
             device_id,
             backup_operation_id,
             recovery_setup,
+            operation_ledger_fingerprint,
         };
         fingerprint.is_structurally_valid().then_some(fingerprint)
     }
@@ -744,15 +748,17 @@ impl AccountCreationFingerprint {
     /// Cấu trúc ý định khả thi duy nhất mà [`plan_account_creation`]
     /// có thể sinh: năm UUID đôi một khác nhau
     /// ([`identity_uuids_distinct`]). Các định danh đã tự từ chối
-    /// UUID nil ở kiểu của chúng và `recovery_setup` là enum đóng.
+    /// UUID nil ở kiểu của chúng và `recovery_setup` là enum đóng;
+    /// fingerprint ý định mờ phải khác 0.
     fn is_structurally_valid(&self) -> bool {
-        identity_uuids_distinct(
-            self.operation_id,
-            self.account_id,
-            self.email_identity,
-            self.device_id,
-            self.backup_operation_id,
-        )
+        !self.operation_ledger_fingerprint.is_zero()
+            && identity_uuids_distinct(
+                self.operation_id,
+                self.account_id,
+                self.email_identity,
+                self.device_id,
+                self.backup_operation_id,
+            )
     }
 
     /// Fingerprint ý định của yêu cầu đã qua kiểm + lựa chọn khôi
@@ -767,6 +773,7 @@ impl AccountCreationFingerprint {
             device_id: request.device_id,
             backup_operation_id: request.backup_operation_id,
             recovery_setup,
+            operation_ledger_fingerprint: request.operation_ledger_fingerprint,
         }
     }
 
@@ -804,7 +811,8 @@ field_getters!(
     email_identity: EmailIdentityId,
     device_id: DeviceId,
     backup_operation_id: VaultBackupOperationId,
-    recovery_setup: RecoverySetup
+    recovery_setup: RecoverySetup,
+    operation_ledger_fingerprint: OperationIntentFingerprint
 );
 
 /// Kết quả phân loại thử lại tạo tài khoản trên fingerprint đã lưu
@@ -1099,6 +1107,40 @@ fn map_vault_backup_create_error(error: VaultBackupError) -> AccountCreationErro
     }
 }
 
+/// Production genesis planner: require actual post-genesis headroom before
+/// yielding a bundle to a persistence adapter. The underlying pure planner
+/// validates authority/intent and builds an atomic bundle; on insufficient
+/// capacity the bundle never escapes. Existing exact retries are classified
+/// before invoking this function, with no policy re-evaluation.
+///
+/// # Errors
+/// Existing creation errors, including generic invalid audit or ledger policy
+/// if the constructed genesis lacks the minimum free capacity.
+pub fn plan_production_account_creation(
+    request: AccountCreationRequest,
+    email_otp_assertion: VerifiedAccountEmailOtpAssertion,
+    vault_assertion: VerifiedVaultGenesisAssertion,
+) -> Result<AccountCreationBundle, AccountCreationError> {
+    let bundle = plan_account_creation(request, email_otp_assertion, vault_assertion)?;
+    let audit = bundle.audit_log();
+    if audit
+        .policy()
+        .max_tracked_entries
+        .saturating_sub(audit.tracked_count())
+        < crate::cto_policy::ACCOUNT_GENESIS_MIN_AUDIT_FREE_ENTRIES
+    {
+        return Err(AccountCreationError::InvalidAuditPolicy);
+    }
+    let ledger = bundle.operation_ledger();
+    if !crate::cto_policy::production_ledger_has_headroom(
+        ledger.policy().max_tracked_entries,
+        ledger.entry_count(),
+    ) {
+        return Err(AccountCreationError::InvalidOperationLedgerPolicy);
+    }
+    Ok(bundle)
+}
+
 /// Lập kế hoạch tạo một tài khoản: xét hai khẳng định genesis đã xác
 /// minh rồi dựng bundle genesis nguyên tử, theo đúng thứ tự kiểm cố
 /// định và hợp đồng tầng gọi ở doc module. Thuần và xác định, không
@@ -1112,6 +1154,10 @@ fn map_vault_backup_create_error(error: VaultBackupError) -> AccountCreationErro
 /// [`AccountCreationError`] phân biệt lý do cho phía server theo thứ
 /// tự kiểm ở doc module; ra ngoài chỉ trả `public_code`. Mọi lỗi đều
 /// không trả bundle một phần.
+///
+/// Structural planner for fixtures/in-memory dev and reusable domain validation.
+/// Real newly persisted genesis must use [plan_production_account_creation]
+/// after exact-retry lookup, not this lower-level planner directly.
 pub fn plan_account_creation(
     request: AccountCreationRequest,
     email_otp_assertion: VerifiedAccountEmailOtpAssertion,
@@ -1611,6 +1657,7 @@ fn fingerprint_matches_intent(
         && fingerprint.device_id() == request.device_id
         && fingerprint.backup_operation_id() == request.backup_operation_id
         && fingerprint.recovery_setup() == recovery_setup
+        && fingerprint.operation_ledger_fingerprint() == request.operation_ledger_fingerprint
 }
 
 #[cfg(test)]
@@ -1773,6 +1820,55 @@ mod tests {
             at(-60),
             at(240),
         )
+    }
+
+    #[test]
+    fn production_account_genesis_requires_post_genesis_headroom_only_for_new_creation() {
+        let plan = |audit_cap, ledger_cap| {
+            let mut req = request();
+            req.audit_policy.max_tracked_entries = audit_cap;
+            req.operation_ledger_policy.max_tracked_entries = ledger_cap;
+            plan_production_account_creation(
+                req,
+                otp_assertion(),
+                vault_assertion(RecoverySetup::File),
+            )
+        };
+        assert_eq!(
+            plan(2, 20).err(),
+            Some(AccountCreationError::InvalidAuditPolicy)
+        );
+        assert_eq!(
+            plan(3, 19).err(),
+            Some(AccountCreationError::InvalidOperationLedgerPolicy)
+        );
+        let accepted = plan(3, 20).unwrap();
+        assert_eq!(accepted.audit_log().tracked_count(), 1);
+        assert_eq!(accepted.audit_log().policy().max_tracked_entries, 3);
+        assert_eq!(accepted.operation_ledger().entry_count(), 1);
+        assert_eq!(accepted.operation_ledger().policy().max_tracked_entries, 20);
+        plan(
+            crate::cto_policy::SECURITY_AUDIT_MAX_ENTRIES,
+            crate::cto_policy::ACCOUNT_OPERATION_LEDGER_MAX_ENTRIES,
+        )
+        .unwrap();
+
+        // The structural planner remains suitable for intentional tiny-cap fixtures.
+        // A later server-policy change cannot invalidate an exact committed retry.
+        let mut tiny = request();
+        tiny.audit_policy.max_tracked_entries = 1;
+        tiny.operation_ledger_policy.max_tracked_entries = 1;
+        let existing =
+            plan_account_creation(tiny, otp_assertion(), vault_assertion(RecoverySetup::File))
+                .unwrap();
+        assert_eq!(existing.audit_log().tracked_count(), 1);
+        assert_eq!(existing.operation_ledger().entry_count(), 1);
+        assert_eq!(
+            accepted
+                .fingerprint()
+                .classify_retry(existing.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
     }
 
     fn plan_default(setup: RecoverySetup) -> AccountCreationBundle {
@@ -2594,6 +2690,7 @@ mod tests {
             device(),
             backup_operation(),
             RecoverySetup::File,
+            operation_ledger_fingerprint(),
         )
         .unwrap()
     }
@@ -2630,6 +2727,7 @@ mod tests {
                 device(),
                 backup_operation(),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             ),
             AccountCreationFingerprint::from_storage(
                 operation(),
@@ -2638,6 +2736,7 @@ mod tests {
                 device(),
                 backup_operation(),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             ),
             AccountCreationFingerprint::from_storage(
                 operation(),
@@ -2646,6 +2745,7 @@ mod tests {
                 device(),
                 backup_operation(),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             ),
             AccountCreationFingerprint::from_storage(
                 operation(),
@@ -2654,6 +2754,7 @@ mod tests {
                 other_device(),
                 backup_operation(),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             ),
             AccountCreationFingerprint::from_storage(
                 operation(),
@@ -2662,6 +2763,7 @@ mod tests {
                 device(),
                 id(1003, VaultBackupOperationId::from_uuid),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             ),
             AccountCreationFingerprint::from_storage(
                 operation(),
@@ -2670,6 +2772,7 @@ mod tests {
                 device(),
                 backup_operation(),
                 RecoverySetup::Phrase,
+                operation_ledger_fingerprint(),
             ),
         ];
         for presented in variants {
@@ -2698,6 +2801,7 @@ mod tests {
                         id(values[3], DeviceId::from_uuid),
                         id(values[4], VaultBackupOperationId::from_uuid),
                         RecoverySetup::File,
+                        operation_ledger_fingerprint(),
                     )
                     .is_none(),
                     "pair {first}/{second}"
@@ -2709,6 +2813,7 @@ mod tests {
         // tiếp trong module): trình lại y hệt vẫn Conflict cả hai
         // phía.
         let corrupt = || AccountCreationFingerprint {
+            operation_ledger_fingerprint: operation_ledger_fingerprint(),
             operation_id: operation(),
             account_id: id(1000, AccountId::from_uuid),
             email_identity: email(),
@@ -4045,6 +4150,7 @@ mod tests {
             other_device(),
             id(5003, VaultBackupOperationId::from_uuid),
             RecoverySetup::Phrase,
+            operation_ledger_fingerprint(),
         )
         .unwrap();
         assert_eq!(
@@ -4791,6 +4897,7 @@ mod tests {
                 device(),
                 backup_operation(),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             )
             .unwrap(),
             AccountCreationFingerprint::from_storage(
@@ -4800,6 +4907,7 @@ mod tests {
                 device(),
                 backup_operation(),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             )
             .unwrap(),
             AccountCreationFingerprint::from_storage(
@@ -4809,6 +4917,7 @@ mod tests {
                 device(),
                 backup_operation(),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             )
             .unwrap(),
             AccountCreationFingerprint::from_storage(
@@ -4818,6 +4927,7 @@ mod tests {
                 other_device(),
                 backup_operation(),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             )
             .unwrap(),
             AccountCreationFingerprint::from_storage(
@@ -4827,6 +4937,7 @@ mod tests {
                 device(),
                 id(1003, VaultBackupOperationId::from_uuid),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             )
             .unwrap(),
             AccountCreationFingerprint::from_storage(
@@ -4836,6 +4947,7 @@ mod tests {
                 device(),
                 backup_operation(),
                 RecoverySetup::Phrase,
+                operation_ledger_fingerprint(),
             )
             .unwrap(),
         ];
@@ -4861,6 +4973,7 @@ mod tests {
                 device(),
                 backup_operation(),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             )
             .unwrap(),
             // email <-> device
@@ -4871,6 +4984,7 @@ mod tests {
                 id(300, DeviceId::from_uuid),
                 backup_operation(),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             )
             .unwrap(),
             // device <-> backup_operation
@@ -4881,6 +4995,7 @@ mod tests {
                 id(1001, DeviceId::from_uuid),
                 id(10, VaultBackupOperationId::from_uuid),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             )
             .unwrap(),
             // operation <-> backup_operation
@@ -4891,6 +5006,7 @@ mod tests {
                 device(),
                 id(1000, VaultBackupOperationId::from_uuid),
                 RecoverySetup::File,
+                operation_ledger_fingerprint(),
             )
             .unwrap(),
         ];
@@ -4914,6 +5030,7 @@ mod tests {
                 let mut values = uuids;
                 values[second] = values[first];
                 let corrupt = || AccountCreationFingerprint {
+                    operation_ledger_fingerprint: operation_ledger_fingerprint(),
                     operation_id: id(values[0], AccountCreationOperationId::from_uuid),
                     account_id: id(values[1], AccountId::from_uuid),
                     email_identity: id(values[2], EmailIdentityId::from_uuid),
@@ -4947,6 +5064,7 @@ mod tests {
             device(),
             backup_operation(),
             RecoverySetup::Phrase,
+            operation_ledger_fingerprint(),
         )
         .unwrap();
         let phrase_bundle = plan_default(RecoverySetup::Phrase);
@@ -5479,6 +5597,12 @@ mod tests {
             other_bundle.operation_ledger().policy().max_tracked_entries,
             5
         );
+        assert_eq!(
+            bundle
+                .fingerprint()
+                .classify_retry(other_bundle.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
         assert!(matches!(
             other_bundle.operation_ledger().lookup(
                 operation().as_uuid(),
@@ -5490,5 +5614,91 @@ mod tests {
             ),
             OperationLookupOutcome::ExactRetry(_)
         ));
+    }
+
+    #[test]
+    fn genesis_opaque_intent_mismatch_conflicts_in_classifier_and_ledger() {
+        use crate::operation_ledger::{
+            AccountCreationOperationKind, OperationFamily, OperationKind, OperationLookupOutcome,
+            OperationTarget,
+        };
+        let original = plan_default(RecoverySetup::File);
+        let mut changed = request();
+        let changed_opaque = OperationIntentFingerprint::from_bytes([0xa5; 32]);
+        changed.operation_ledger_fingerprint = changed_opaque;
+        let presented = plan_account_creation(
+            changed,
+            otp_assertion(),
+            vault_assertion(RecoverySetup::File),
+        )
+        .unwrap();
+        assert_eq!(
+            original
+                .fingerprint()
+                .classify_retry(presented.fingerprint()),
+            AccountCreationRetryClassification::Conflict
+        );
+        assert_eq!(
+            original.operation_ledger().lookup(
+                operation().as_uuid(),
+                OperationFamily::AccountCreation,
+                OperationKind::AccountCreation(AccountCreationOperationKind::Create),
+                OperationTarget::Account(account()),
+                changed_opaque,
+                None
+            ),
+            OperationLookupOutcome::Conflict
+        );
+    }
+    #[test]
+    fn genesis_opaque_intent_round_trip_and_zero_rejected() {
+        let opaque = OperationIntentFingerprint::from_bytes([0xa5; 32]);
+        let stored = AccountCreationFingerprint::from_storage(
+            operation(),
+            account(),
+            email(),
+            device(),
+            backup_operation(),
+            RecoverySetup::File,
+            opaque,
+        )
+        .unwrap();
+        assert_eq!(stored.operation_ledger_fingerprint(), opaque);
+        let mut req = request();
+        req.operation_ledger_fingerprint = opaque;
+        let planned =
+            plan_account_creation(req, otp_assertion(), vault_assertion(RecoverySetup::File))
+                .unwrap();
+        assert_eq!(
+            stored.classify_retry(planned.fingerprint()),
+            AccountCreationRetryClassification::ExactRetry
+        );
+        let zero = OperationIntentFingerprint::from_bytes([0; 32]);
+        assert!(
+            AccountCreationFingerprint::from_storage(
+                operation(),
+                account(),
+                email(),
+                device(),
+                backup_operation(),
+                RecoverySetup::File,
+                zero
+            )
+            .is_none()
+        );
+        let mut corrupt = stored_fingerprint();
+        corrupt.operation_ledger_fingerprint = zero;
+        assert_eq!(
+            corrupt.classify_retry(&corrupt),
+            AccountCreationRetryClassification::Conflict
+        );
+        assert_eq!(
+            corrupt.classify_retry(&stored),
+            AccountCreationRetryClassification::Conflict
+        );
+        assert_eq!(
+            stored.classify_retry(&corrupt),
+            AccountCreationRetryClassification::Conflict
+        );
     }
 }

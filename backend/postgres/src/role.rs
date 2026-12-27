@@ -6,6 +6,23 @@ use thiserror::Error;
 
 /// Role duy nhất app được dùng.
 pub const APP_ROLE: &str = "duetvault_app";
+/// Role reserved exclusively for the queue worker.
+pub const WORKER_ROLE: &str = "duetvault_worker";
+
+#[derive(Clone, Copy)]
+enum ExpectedRole {
+    App,
+    Worker,
+}
+
+impl ExpectedRole {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::App => APP_ROLE,
+            Self::Worker => WORKER_ROLE,
+        }
+    }
+}
 
 /// Lý do từ chối role của kết nối. Cố ý không mang tên role đã đọc.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -72,7 +89,7 @@ struct RoleFacts {
 impl RoleFacts {
     /// Lý do cụ thể nhất trước, tên role cuối cùng: superuser tên lạ được báo
     /// là superuser.
-    fn refusal(&self) -> Option<RoleRefusal> {
+    fn refusal(&self, expected: ExpectedRole) -> Option<RoleRefusal> {
         if self.superuser {
             Some(RoleRefusal::Superuser)
         } else if self.bypass_rls {
@@ -83,7 +100,7 @@ impl RoleFacts {
             Some(RoleRefusal::Administrative)
         } else if self.member {
             Some(RoleRefusal::RoleMember)
-        } else if self.name != APP_ROLE || !self.session_is_current {
+        } else if self.name != expected.name() || !self.session_is_current {
             Some(RoleRefusal::UnexpectedRole)
         } else if self.unexpected_grant {
             Some(RoleRefusal::UnexpectedGrant)
@@ -95,6 +112,19 @@ impl RoleFacts {
 
 /// Kiểm role của một kết nối vừa mở và ghim `search_path` của nó.
 pub(crate) async fn refusal(conn: &mut PgConnection) -> Result<Option<RoleRefusal>, sqlx::Error> {
+    refusal_for(conn, ExpectedRole::App).await
+}
+
+pub(crate) async fn worker_refusal(
+    conn: &mut PgConnection,
+) -> Result<Option<RoleRefusal>, sqlx::Error> {
+    refusal_for(conn, ExpectedRole::Worker).await
+}
+
+async fn refusal_for(
+    conn: &mut PgConnection,
+    expected: ExpectedRole,
+) -> Result<Option<RoleRefusal>, sqlx::Error> {
     let (
         _,
         name,
@@ -117,12 +147,33 @@ pub(crate) async fn refusal(conn: &mut PgConnection) -> Result<Option<RoleRefusa
         owner,
         unexpected_grant,
     }
-    .refusal())
+    .refusal(expected))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_and_app_expected_roles_do_not_alias() {
+        let mut facts = app();
+        assert_eq!(facts.refusal(ExpectedRole::App), None);
+        assert_eq!(
+            facts.refusal(ExpectedRole::Worker),
+            Some(RoleRefusal::UnexpectedRole)
+        );
+        facts.name = WORKER_ROLE.into();
+        assert_eq!(
+            facts.refusal(ExpectedRole::App),
+            Some(RoleRefusal::UnexpectedRole)
+        );
+        assert_eq!(facts.refusal(ExpectedRole::Worker), None);
+        facts.member = true;
+        assert_eq!(
+            facts.refusal(ExpectedRole::Worker),
+            Some(RoleRefusal::RoleMember)
+        );
+    }
 
     fn app() -> RoleFacts {
         RoleFacts {
@@ -139,7 +190,7 @@ mod tests {
 
     #[test]
     fn only_the_plain_application_role_passes() {
-        assert_eq!(app().refusal(), None);
+        assert_eq!(app().refusal(ExpectedRole::App), None);
         type Change = fn(&mut RoleFacts);
         let cases: [(Change, RoleRefusal); 8] = [
             (|f| f.superuser = true, RoleRefusal::Superuser),
@@ -160,7 +211,7 @@ mod tests {
         for (change, expected) in cases {
             let mut facts = app();
             change(&mut facts);
-            assert_eq!(facts.refusal(), Some(expected));
+            assert_eq!(facts.refusal(ExpectedRole::App), Some(expected));
         }
     }
 
@@ -176,6 +227,9 @@ mod tests {
             owner: true,
             unexpected_grant: true,
         };
-        assert_eq!(facts.refusal(), Some(RoleRefusal::Superuser));
+        assert_eq!(
+            facts.refusal(ExpectedRole::App),
+            Some(RoleRefusal::Superuser)
+        );
     }
 }

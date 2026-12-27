@@ -2571,9 +2571,11 @@ impl InMemoryDevStore {
             && fingerprint.cloud_connection_id() == input.cloud_connection.cloud_connection_id()
             && fingerprint.storage_connection_id()
                 == input.cloud_connection.storage_connection_id()
-            && fingerprint.audit_max_tracked_entries() == input.audit_policy.max_tracked_entries
+            && bundle.audit_log().policy() == input.audit_policy
             && fingerprint.storage_operation_id() == input.storage_operation_id
-            && fingerprint.config_operation_id() == input.config_operation_id;
+            && fingerprint.config_operation_id() == input.config_operation_id
+            && fingerprint.config_genesis_fingerprint() == input.config_genesis_fingerprint
+            && fingerprint.storage_genesis_fingerprint() == input.storage_genesis_fingerprint;
         let parts = bundle.into_parts();
         let space_bundle = SpaceBundle {
             lifecycle: parts.lifecycle,
@@ -6213,6 +6215,16 @@ impl InMemoryDevStore {
             bundle.space_operation_ledger.generation(),
             bundle.space_operation_ledger.last_sequence(),
         ))
+    }
+
+    /// Test-only inspection of committed audit policy, not a public read API.
+    pub(crate) fn inspect_space_audit_cap_for_test(&self, space_id: SpaceId) -> Option<u64> {
+        let inner = self.inner.lock().unwrap();
+        let slot = inner.spaces.get(&space_id)?;
+        let SpaceSlotState::Active(Some(bundle)) = &slot.state else {
+            return None;
+        };
+        Some(bundle.audit_log.policy().max_tracked_entries)
     }
 
     /// Chỉ cho test: quan sát entry audit còn theo dõi không

@@ -1,0 +1,18 @@
+# Local dev only. Direct client headers never select the rate-limit IP.
+{$SITE_ADDRESS::80} {
+    @login path /v1/auth/otp/requests /v1/auth/otp/verifications /v1/session
+    handle @login {
+        reverse_proxy app-login:8080 {
+            header_up X-DuetVault-Client-IP {remote_host}
+        }
+    }
+    handle_path /proxy/* {
+        reverse_proxy proxy:8080
+    }
+    handle_path /relay/* {
+        reverse_proxy relay:8080
+    }
+    handle {
+        reverse_proxy app:8080
+    }
+}

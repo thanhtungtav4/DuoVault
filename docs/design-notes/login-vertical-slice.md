@@ -49,6 +49,29 @@ Cả bốn bảng nằm trong một migration `0033_email_otp_login.sql`. Mốc 
 - `account_otp_defences` (0022) dùng nguyên. 0022 cố ý không lưu thẻ mã, nên thẻ nằm ở `otp_login_requests`.
 - `leases.session_id` là phiên **xem nội dung**, không phải phiên đăng nhập; không nối hai thứ này.
 
+### Cập nhật triển khai dev (27/12/2026)
+
+Mô tả giao dịch bên dưới là thiết kế ban đầu. Bản triển khai dùng quyết
+định sau đó của Ember được duyệt theo ủy quyền CTO: admission rate riêng
+commit trước rồi mới xử lý nghiệp vụ; kiểm OTP thực sự chia **hai giao
+dịch** nữa. Giao dịch đầu kiểm khả năng ghi audit và lưu in-flight trước khi
+so mã, commit; giao dịch sau so mã, ghi kết quả/audit/hiệu ứng bắt buộc và
+cấp phiên nếu đúng, cùng commit. Lỗi giao dịch sau không cấp token; lượt
+in-flight hết hạn tính một lần sai. Hàng giả so thẻ giả, không tạo phiên;
+audit đầy trước cấp vé in-flight không tăng số lần sai; lượt rate đã commit
+không hoàn lại. Giao dịch phát hành gửi bằng
+queue hữu hạn sau khi response acceptance được chuyển cho HTTP transport,
+không phải sau TCP ACK của thiết bị; mất thư thì dùng cooldown hiện có.
+Các khóa, mã OTP và Mailpit chỉ cho dev, không chốt crypto.
+
+Đọc phiên/logout cũng phải admission commit riêng: 0036 thêm hai trục
+IP (120/phút) và HMAC token (30/phút), cửa sổ half-open, generic 503 kể cả
+logout không được nhận. IP chỉ từ peer Caddy cố định và header được ghi
+đè trên mạng login nội bộ. Theo Q10 OTP dùng IPv4; đọc phiên/logout hỗ trợ
+IPv6 /64 và quy IPv4-mapped về IPv4. Không mở route staging/production.
+Xem hướng dẫn vận hành ở [infra README](../../infra/README.md); không nâng
+AC/gate chỉ vì có route.
+
 ### Giao dịch
 
 **Xin mã**
@@ -105,6 +128,42 @@ App kết nối bằng `duetvault_app` và từ chối khởi động nếu role
 - Không cookie nên không có CSRF; không bật CORS.
 - **Khoảng trống biết trước:** không cảnh báo khi đăng nhập máy lạ, không audit đăng nhập, bearer chưa ký bằng khóa thiết bị.
 - **Hiệu ứng OTP phải ghi, không được bỏ:** CTO-AUTH-01 buộc audit + thông báo khi đốt challenge, và audit khi mã đúng sau lần sai. 0025 đã có cột/kind cho cả hai. Lát này ghi các hàng đó cùng giao dịch với đầu sổ OTP; việc **gửi** thông báo để lát sau.
+
+### Nợ production: giao OTP bền sau commit (27/12/2026, Ember duyệt #69)
+
+Luồng dev local #69 chỉ giao Mailpit từ bộ nhớ qua queue hữu hạn sau
+response acceptance. Nếu client ngắt trước khi body được chuyển cho HTTP
+transport, queue đầy hoặc process chết, thư có thể mất; vẫn giữ cooldown
+60 giây. Lỗi hợp đồng đầu vào bị từ chối trước sàn thời gian; các nhánh
+xác thực hợp lệ có sàn đã đo local, không phải chứng minh không có oracle
+trong production. Dev E2E không chứng minh giao mail bền.
+
+**Hạng mục M1 production còn mở, trước khi cho người dùng thật:** thiết kế
+outbox/giao nhận bền gắn với giao dịch phát hành OTP, tách khỏi outbox thông
+báo audit/burn hiện có. Không ghi mã OTP rõ, khóa, bearer, email rõ hoặc
+payload có thể đọc lại vào outbox, log hay bằng chứng vận hành. ADR-0014
+cấm lưu mã rõ; chưa chọn cách giữ/khôi phục dữ liệu giao, key lifecycle
+hay giao thức provider. Cần Ember duyệt design note và thẩm định G2 độc
+lập trước khi chọn phương án, không sửa ADR hoặc nới quy tắc ngầm ở đây.
+
+Tiêu chí chứng minh bằng dữ liệu giả và DB/worker thật:
+
+- Phát hành và bản ghi giao bền cùng commit hoặc cùng rollback, crash
+  sau commit trước dispatch/restart không làm mất ý định; không bù rate,
+  không tự phát mã mới hoặc kéo dài TTL khi retry.
+- Worker xác thực giới hạn claim/lease/version; concurrent claim và
+  expired/reclaimed được kiểm; mã đã bị thay thế, hết hạn, đốt, email đổi
+  hoặc tài khoản khóa/đóng thì chặn giao muộn theo chính sách đã duyệt.
+- Ca lỗi provider/ack không chắc chắn, worker crash trước/sau send,
+  retry/dead-letter, idempotency và duplicate email được quy định rõ;
+  không tuyên bố exactly-once qua mạng nếu provider không bảo đảm.
+- Không log hoặc lưu mã rõ; chứng minh xóa hết vật liệu tạm theo TTL,
+  xoay/thu hồi khóa và giới hạn quyền đọc; giữ generic response, cooldown
+  và chống enumeration. Kiểm thử chỉ đích giả, không gửi bên ngoài.
+
+Mail provider/allowlist/staging và test egress thật vẫn chờ quyền của
+Smith và cổng tương ứng. Không tick gate/AC, không chốt crypto, không
+mở route production vì hạng mục này.
 
 ### Các cổng mà lát này đi trước
 

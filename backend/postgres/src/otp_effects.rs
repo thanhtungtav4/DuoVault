@@ -1,10 +1,12 @@
 //! Persist only effects emitted by the locked OTP aggregate call. No public
 //! mint or generic audit append; 0025 closed mapping and one transaction.
 use duovault_domain::cto_policy::MAX_TRUSTED_DEVICES;
-use duovault_domain::ids::{AccountId, EmailIdentityId, OtpVerificationAttemptId};
+use duovault_domain::ids::{AccountId, DeviceId, EmailIdentityId, OtpVerificationAttemptId};
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::notification_delivery::NotificationDeliveryPolicy;
-use duovault_domain::otp_passkey_defence::{OtpAuditKind, OtpDefenceEffect, OtpPurpose};
+use duovault_domain::otp_passkey_defence::{
+    AccountOtpDefence, OtpAuditKind, OtpDefenceEffect, OtpPurpose, OtpRecordedOutcome,
+};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -15,15 +17,15 @@ const INVALID: StoreError = StoreError::InvalidStoredState;
 
 /// Device registry (layer 4), audit head (4b), OTP/closure/email locks (5)
 /// have already been acquired. Registry share pins active-device set;
-/// current email was reread under its own share lock. Effects must be in
+/// current email is resolved from its locked row, not the request. Effects must be in
 /// domain order: burn audit immediately followed by matching notification.
 pub(crate) async fn write_effects(
     conn: &mut PgConnection,
-    account: AccountId,
-    current_email: EmailIdentityId,
+    defence: &AccountOtpDefence,
     at: UnixSeconds,
     effects: &[OtpDefenceEffect],
 ) -> Result<(), StoreError> {
+    let account = defence.account_id();
     let mut witness = None;
     for effect in effects {
         match effect {
@@ -53,8 +55,7 @@ pub(crate) async fn write_effects(
                 }
                 enqueue_witness(
                     conn,
-                    account,
-                    current_email,
+                    defence,
                     *attempt_id,
                     *purpose,
                     *suppressed_burns_since_last_witness,
@@ -128,40 +129,97 @@ async fn append_audit(
     Ok(())
 }
 
+/// Snapshot resolved only from the source account under the canonical locks.
+/// This is a closed OTP resolver, not a generic recipient assertion or a
+/// resolver for owner/member/former or old/new email roles. In particular,
+/// no recipient identity is accepted from an OTP request or from a caller.
+struct OtpRecipientSnapshot {
+    account: AccountId,
+    devices: Vec<DeviceId>,
+    current_email: EmailIdentityId,
+}
+
+impl OtpRecipientSnapshot {
+    // lock_account already holds the registry and email-change share locks.
+    // The same transaction owns the source burn and its audit witness.
+    async fn resolve(conn: &mut PgConnection, account: AccountId) -> Result<Self, StoreError> {
+        let devices: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT device_id FROM app.account_devices WHERE account_id=$1 AND status='active' ORDER BY device_id LIMIT $2",
+        )
+        .bind(account.as_uuid())
+        .bind(i64::from(MAX_TRUSTED_DEVICES) + 1)
+        .fetch_all(&mut *conn)
+        .await?;
+        if devices.len() > MAX_TRUSTED_DEVICES as usize {
+            return Err(INVALID);
+        }
+        let devices = devices
+            .into_iter()
+            .map(|id| DeviceId::from_uuid(id).ok_or(INVALID))
+            .collect::<Result<Vec<_>, _>>()?;
+        let email: Uuid = sqlx::query_scalar(
+            "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+        )
+        .bind(account.as_uuid())
+        .fetch_one(conn)
+        .await?;
+        let current_email = EmailIdentityId::from_uuid(email).ok_or(INVALID)?;
+        Ok(Self {
+            account,
+            devices,
+            current_email,
+        })
+    }
+}
+
 async fn enqueue_witness(
     conn: &mut PgConnection,
-    account: AccountId,
-    current_email: EmailIdentityId,
+    defence: &AccountOtpDefence,
     attempt: OtpVerificationAttemptId,
     purpose: OtpPurpose,
     suppressed: u32,
     at: UnixSeconds,
 ) -> Result<(), StoreError> {
-    let devices:Vec<Uuid>=sqlx::query_scalar("SELECT device_id FROM app.account_devices WHERE account_id=$1 AND status='active' ORDER BY device_id")
-        .bind(account.as_uuid()).fetch_all(&mut *conn).await?;
-    if devices.len() > MAX_TRUSTED_DEVICES as usize {
-        return Err(INVALID);
-    }
+    let snapshot = OtpRecipientSnapshot::resolve(conn, defence.account_id()).await?;
+    // Only the currently wired sign-in witness with an exact failed attempt
+    // head can produce an eligibility projection. Other source families and
+    // overlapping unsupported witness shapes keep their durable audit/queue
+    // rows but have no eligibility (fail closed for any future dispatcher).
+    let record = defence.to_record();
+    let project_email = purpose == OtpPurpose::SignIn
+        && record.last_attempt_id == Some(attempt)
+        && record.last_attempt_outcome == Some(OtpRecordedOutcome::Failed)
+        && record.last_burn_witness_at == Some(at);
     let policy = NotificationDeliveryPolicy::cto();
-    for (kind, device, email) in devices
+    for (kind, device, email) in snapshot
+        .devices
         .into_iter()
-        .map(|d| ("push_device", Some(d), None))
+        .map(|d| ("push_device", Some(d.as_uuid()), None))
         .chain(std::iter::once((
             "email_identity",
             None,
-            Some(current_email.as_uuid()),
+            Some(snapshot.current_email.as_uuid()),
         )))
     {
         // Priority/security and recipient eligibility class derive from kind
         // at claim; 0025 genesis carries pending state, exact recipient/context.
+        let delivery_id = Uuid::new_v4();
         sqlx::query("INSERT INTO app.notification_deliveries(delivery_id,source_kind,source_operation_id,kind_otp_purpose,kind_otp_suppressed_burns,
           recipient_kind,recipient_account_id,recipient_device_id,recipient_identity_id,context_kind,context_account_id,
           policy_max_attempts,policy_initial_backoff_seconds,policy_max_backoff_seconds,policy_jitter_percent,policy_claim_ttl_seconds,policy_max_delivery_age_seconds,policy_terminal_retention_seconds,
           occurred_at,created_at,state_kind,attempt_count,next_attempt_at,generation)
           VALUES($1,'otp_attempt',$2,$3,$4,$5,$6,$7,$8,'account',$6,$9,$10,$11,$12,$13,$14,$15,to_timestamp($16),to_timestamp($16),'pending',0,to_timestamp($16),1)")
-          .bind(Uuid::new_v4()).bind(attempt.as_uuid()).bind(purpose_label(purpose)).bind(i64::from(suppressed)).bind(kind).bind(account.as_uuid()).bind(device).bind(email)
+          .bind(delivery_id).bind(attempt.as_uuid()).bind(purpose_label(purpose)).bind(i64::from(suppressed)).bind(kind).bind(snapshot.account.as_uuid()).bind(device).bind(email)
           .bind(i64::from(policy.max_attempts)).bind(policy.initial_backoff_seconds).bind(policy.max_backoff_seconds).bind(i64::from(policy.jitter_percent)).bind(policy.claim_ttl_seconds).bind(policy.max_delivery_age_seconds).bind(policy.terminal_retention_seconds).bind(at.get())
           .execute(&mut *conn).await?;
+        if project_email && email.is_some() {
+            // The SQL guard independently checks same-transaction parent,
+            // burn head, immutable attempt ref, audit and current source.
+            sqlx::query("INSERT INTO app.notification_eligibility(delivery_id,eligible,version) VALUES($1,true,1)")
+                .bind(delivery_id)
+                .execute(&mut *conn)
+                .await?;
+        }
     }
     Ok(())
 }

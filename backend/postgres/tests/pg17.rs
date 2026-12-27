@@ -24,6 +24,12 @@ use tower::ServiceExt;
 use url::Url;
 use uuid::Uuid;
 
+#[path = "pg17/worker_expiry.rs"]
+mod worker_expiry;
+
+#[path = "pg17/worker_store.rs"]
+mod worker_store;
+
 #[path = "pg17/otp_effects.rs"]
 mod otp_effects;
 

@@ -27,10 +27,10 @@ async fn main() -> ExitCode {
 
 async fn seed() -> Result<(), &'static str> {
     let config = AppConfig::from_env().map_err(|_| "invalid dev login configuration")?;
-    if config.env != AppEnv::Dev {
+    if config.env() != AppEnv::Dev {
         return Err("dev only");
     }
-    let keys = config.login.as_ref().ok_or("LOGIN_ENABLED must be true")?;
+    let keys = config.login_keys().ok_or("LOGIN_ENABLED must be true")?;
     let email = std::env::var("DEV_SEED_EMAIL").map_err(|_| "DEV_SEED_EMAIL required")?;
     let email = NormalizedEmail::parse(&email).map_err(|_| "invalid fake email")?;
     if !email.as_str().ends_with("@example.test") {

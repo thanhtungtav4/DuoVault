@@ -1,0 +1,41 @@
+# Local-only dev login; the real expiry case takes at least 10 minutes.
+name: dev-login-e2e
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/dev-login-e2e.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'backend/app/**'
+      - 'backend/contracts/**'
+      - 'backend/runtime/**'
+      - 'backend/postgres/**'
+      - 'backend/db/**'
+      - 'backend/domain/**'
+      - 'core/server-digest/**'
+      - '.dockerignore'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
+      - 'infra/**'
+      - 'tools/db/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-login-e2e-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  login:
+    name: Dev login HTTP and Mailpit on PG17
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Real local dev OTP, sessions and negative cases
+        run: python3 -Bu infra/scripts/dev_login_check.py --summary "$GITHUB_STEP_SUMMARY"

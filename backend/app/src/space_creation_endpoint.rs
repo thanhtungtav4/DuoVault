@@ -3,6 +3,10 @@
 //! sáu aggregate + sổ khử trùng lặp cấp tài khoản, một critical
 //! section). Seed `insert_space_slot` của kho chỉ còn `cfg(test)`.
 //!
+//! The future real persistence adapter must use the domain production space
+//! genesis planner after exact retry lookup; this facade intentionally remains
+//! fake and supports the existing small-policy fixtures.
+//!
 //! # Hợp đồng
 //!
 //! - [`SpaceCreationEndpoint`] mượn kho dev và bundle tài khoản,
@@ -866,7 +870,10 @@ mod tests {
                 assert_eq!(fingerprint.device_id(), f.device);
                 assert_eq!(fingerprint.config(), fake_space_config_for_test());
                 assert_eq!(fingerprint.delete_mode(), DeleteMode::Recovery24h);
-                assert_eq!(fingerprint.audit_max_tracked_entries(), 100);
+                assert_eq!(
+                    store.inspect_space_audit_cap_for_test(first.space_id),
+                    Some(100)
+                );
                 assert_eq!(
                     fingerprint.storage_operation_id(),
                     first.storage_operation_id
@@ -935,6 +942,42 @@ mod tests {
         assert!(retry.is_already_created());
         assert_eq!(retry.fence(), 0);
         assert_eq!(retry.space_id(), intent.space_id);
+    }
+
+    #[test]
+    fn exact_retry_after_server_audit_policy_change_preserves_committed_cap() {
+        let (store, bundle_store) = store();
+        let f = fx();
+        ensure_presenter(&store, &bundle_store, &f);
+        let limiter = space_limiter();
+        let ep = endpoint(&store, &bundle_store, &limiter);
+        let intent = intent();
+        let first = ep
+            .create_space(&scope(&f), assertion(&f, &intent, 1), at(0))
+            .unwrap();
+        assert!(!first.is_already_created());
+        let before = store
+            .inspect_space_audit_ledger_for_test(intent.space_id)
+            .unwrap();
+        assert_eq!(
+            store.inspect_space_audit_cap_for_test(intent.space_id),
+            Some(100)
+        );
+        let mut changed = assertion(&f, &intent, 1);
+        changed.audit_policy = SpaceAuditLogPolicy {
+            max_tracked_entries: 200,
+        };
+        let retry = ep.create_space(&scope(&f), changed, at(10)).unwrap();
+        assert!(retry.is_already_created());
+        assert_eq!(retry.space_id(), intent.space_id);
+        assert_eq!(
+            store.inspect_space_audit_cap_for_test(intent.space_id),
+            Some(100)
+        );
+        assert_eq!(
+            store.inspect_space_audit_ledger_for_test(intent.space_id),
+            Some(before)
+        );
     }
 
     #[test]

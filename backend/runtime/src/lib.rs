@@ -334,10 +334,13 @@ pub async fn run(info: ServiceInfo, routes: Router) -> Result<(), RuntimeError> 
         .await
         .map_err(|source| RuntimeError::Bind { addr, source })?;
     tracing::info!(service = info.name, version = info.version, %addr, "listening");
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(RuntimeError::Serve)?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .map_err(RuntimeError::Serve)?;
     tracing::info!(service = info.name, "stopped");
     Ok(())
 }

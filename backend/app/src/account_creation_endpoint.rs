@@ -3,6 +3,10 @@
 //! dev slot sổ khử trùng lặp), chỉ
 //! [`plan_account_creation`] mint bundle genesis.
 //!
+//! The future real persistence adapter must use the domain production account
+//! genesis planner after exact retry lookup; this facade intentionally remains
+//! fake and supports the existing small-policy fixtures.
+//!
 //! # Hợp đồng
 //!
 //! - [`AccountCreationEndpoint`] mượn cả hai store + rate-limiter

@@ -14,8 +14,8 @@
 
 use std::process::ExitCode;
 
-use duovault_app::config::AppConfig;
 use duovault_app::{SERVICE_INFO, build_router};
+use duovault_app::{config::AppConfig, dev_login_http::build_dev_login_router};
 use duovault_postgres::{DatabaseConfig, PgStore};
 use duovault_runtime::{healthcheck_exit_code, healthcheck_requested, run, with_ready};
 
@@ -34,11 +34,15 @@ async fn main() -> ExitCode {
 }
 
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    // Kiểm trước khi chạm CSDL. Chưa route đăng nhập nào dùng kết quả nên khóa
-    // được xóa khỏi bộ nhớ ngay sau khi kiểm.
-    AppConfig::from_env()?;
+    // Kiểm trước khi chạm CSDL. Chỉ cấu hình dev đã qua kiểm tra mới
+    // có thể dựng router đăng nhập; default off không đăng ký route.
+    let config = AppConfig::from_env()?;
     let store = PgStore::connect(&DatabaseConfig::from_env()?).await?;
-    let routes = with_ready(SERVICE_INFO, build_router(), {
+    let mut routes = build_router();
+    if let Some(login) = build_dev_login_router(config, store.clone()) {
+        routes = routes.merge(login);
+    }
+    let routes = with_ready(SERVICE_INFO, routes, {
         let store = store.clone();
         move || {
             let store = store.clone();

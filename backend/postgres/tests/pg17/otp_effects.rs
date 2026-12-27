@@ -8,6 +8,109 @@ use duovault_postgres::{OtpIssueWriteOutcome, OtpRequestTags, OtpVerificationWri
 
 #[tokio::test]
 #[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_burn_recipients_resolved_from_source_account_not_request_identity() {
+    let store = store().await;
+    let (account, identity) = seed_login_account(&store, 100).await;
+    let (other_account, other_identity) = seed_login_account(&store, 100).await;
+    let mut admin_conn = admin().await;
+    let source_device: Uuid = sqlx::query_scalar(
+        "SELECT primary_device_id FROM app.account_device_registries WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut admin_conn)
+    .await
+    .unwrap();
+    let other_device: Uuid = sqlx::query_scalar(
+        "SELECT primary_device_id FROM app.account_device_registries WHERE account_id=$1",
+    )
+    .bind(other_account.as_uuid())
+    .fetch_one(&mut admin_conn)
+    .await
+    .unwrap();
+    assert_ne!(source_device, other_device);
+
+    let challenge = OtpChallengeId::new();
+    let tag = random_tag();
+    let code = random_tag();
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            account,
+            other_identity,
+            challenge,
+            OtpRequestTags::new(&tag, &code, 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::NotIssued
+    );
+    tx.commit().await.unwrap();
+    assert!(store.begin_otp_login_attempt(&tag).await.unwrap().is_none());
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            account,
+            identity,
+            challenge,
+            OtpRequestTags::new(&tag, &code, 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::Issued
+    );
+    tx.commit().await.unwrap();
+    let mut last_attempt = None;
+    for _ in 0..5 {
+        let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+        last_attempt = Some(ticket.attempt_id());
+        let mut tx = store.begin().await.unwrap();
+        assert!(matches!(
+            tx.complete_otp_login(ticket, |_, _| Ok(false))
+                .await
+                .unwrap(),
+            OtpVerificationWriteOutcome::Failed
+        ));
+        tx.commit().await.unwrap();
+    }
+    // Query by source operation, not by expected recipient, so extra or wrong
+    // accounts cannot be hidden by the assertion's filter.
+    type RecipientRow = (String, Uuid, Option<Uuid>, Option<Uuid>, Uuid);
+    let snapshots: Vec<RecipientRow> = sqlx::query_as(
+        "SELECT recipient_kind,recipient_account_id,recipient_device_id,recipient_identity_id,context_account_id FROM app.notification_deliveries WHERE source_kind='otp_attempt' AND source_operation_id=$1 ORDER BY recipient_kind",
+    )
+    .bind(last_attempt.unwrap().as_uuid())
+    .fetch_all(&mut admin_conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        snapshots,
+        vec![
+            (
+                "email_identity".into(),
+                account.as_uuid(),
+                None,
+                Some(identity.as_uuid()),
+                account.as_uuid()
+            ),
+            (
+                "push_device".into(),
+                account.as_uuid(),
+                Some(source_device),
+                None,
+                account.as_uuid()
+            ),
+        ]
+    );
+    assert_eq!(
+        projection_rows(account).await,
+        vec![("email_identity".into(), true, 1)]
+    );
+    assert_eq!(otp_effect_counts(other_account).await, (0, 0, 0));
+    assert!(projection_rows(other_account).await.is_empty());
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
 async fn otp_fifth_failed_tx2_rolls_back_but_expired_admission_burns_and_records_witness() {
     use duovault_postgres::OtpVerificationWriteOutcome;
     let store = store().await;
@@ -118,6 +221,10 @@ async fn otp_fifth_failed_tx2_rolls_back_but_expired_admission_burns_and_records
     assert!(recipients[1].1.is_some());
     assert!(recipients[1].2.is_none());
     assert_eq!(otp_effect_counts(account).await, (1, 2, 0));
+    assert_eq!(
+        projection_rows(account).await,
+        vec![("email_identity".into(), true, 1)]
+    );
     // Used/burned remains unavailable, witness cannot be duplicated.
     assert!(store.begin_otp_login_attempt(&tag).await.unwrap().is_none());
     assert_eq!(otp_effect_counts(account).await, (1, 2, 0));
@@ -628,6 +735,16 @@ async fn fixture_ledger_append(
 async fn fixture_change_authority(account: AccountId, identity: EmailIdentityId, action: &str) {
     let mut conn = admin().await;
     let mut fixture = conn.begin().await.unwrap();
+    fixture_apply_authority(&mut fixture, account, identity, action).await;
+    fixture.commit().await.unwrap();
+}
+
+async fn fixture_apply_authority(
+    fixture: &mut PgConnection,
+    account: AccountId,
+    identity: EmailIdentityId,
+    action: &str,
+) {
     let at: i64 = sqlx::query_scalar(
         "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint",
     )
@@ -652,7 +769,7 @@ async fn fixture_change_authority(account: AccountId, identity: EmailIdentityId,
         }
         "close" => {
             fixture_ledger_append(
-                &mut fixture,
+                &mut *fixture,
                 account,
                 op,
                 "account_closure",
@@ -671,7 +788,7 @@ async fn fixture_change_authority(account: AccountId, identity: EmailIdentityId,
             sqlx::query("INSERT INTO app.email_identities(identity_id,lookup_tag,tag_key_version,created_at) VALUES($1,$2,1,to_timestamp($3))")
                 .bind(next.as_uuid()).bind(random_tag().as_slice()).bind(at).execute(&mut *fixture).await.unwrap();
             fixture_ledger_append(
-                &mut fixture,
+                &mut *fixture,
                 account,
                 op,
                 "account_email_change",
@@ -685,7 +802,6 @@ async fn fixture_change_authority(account: AccountId, identity: EmailIdentityId,
         }
         _ => panic!("unexpected fake transition"),
     }
-    fixture.commit().await.unwrap();
 }
 
 #[tokio::test]
@@ -917,4 +1033,273 @@ async fn login_email_lookup_is_current_only_and_does_not_authorize_issuance() {
         OtpIssueWriteOutcome::NotIssued
     );
     tx.commit().await.unwrap();
+}
+
+async fn projection_rows(account: AccountId) -> Vec<(String, bool, i64)> {
+    sqlx::query_as("SELECT d.recipient_kind,p.eligible,p.version FROM app.notification_eligibility p JOIN app.notification_deliveries d USING(delivery_id) WHERE d.recipient_account_id=$1 ORDER BY d.recipient_kind,p.version")
+        .bind(account.as_uuid()).fetch_all(&mut admin().await).await.unwrap()
+}
+
+async fn prepare_burn(
+    store: &PgStore,
+    account: AccountId,
+    identity: EmailIdentityId,
+) -> duovault_postgres::OtpAdmissionTicket {
+    let tag = random_tag();
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            account,
+            identity,
+            OtpChallengeId::new(),
+            OtpRequestTags::new(&tag, &random_tag(), 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::Issued
+    );
+    tx.commit().await.unwrap();
+    for _ in 0..4 {
+        let ticket = store.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+        let mut tx = store.begin().await.unwrap();
+        assert!(matches!(
+            tx.complete_otp_login(ticket, |_, _| Ok(false))
+                .await
+                .unwrap(),
+            OtpVerificationWriteOutcome::Failed
+        ));
+        tx.commit().await.unwrap();
+    }
+    store.begin_otp_login_attempt(&tag).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn projection_source_mutation_atomic_and_only_email_eligible() {
+    let store = store().await;
+    for action in ["email", "close", "lock"] {
+        let (account, identity) = seed_login_account(&store, 100).await;
+        let ticket = prepare_burn(&store, account, identity).await;
+        let mut tx = store.begin().await.unwrap();
+        assert!(matches!(
+            tx.complete_otp_login(ticket, |_, _| Ok(false))
+                .await
+                .unwrap(),
+            OtpVerificationWriteOutcome::Failed
+        ));
+        tx.commit().await.unwrap();
+        assert_eq!(
+            projection_rows(account).await,
+            vec![("email_identity".into(), true, 1)]
+        );
+        let mut app = PgConnection::connect(url(APP_URL_VAR).as_str())
+            .await
+            .map_err(|_| "app connection")
+            .unwrap();
+        let (delivery,push):(Uuid,Uuid)=sqlx::query_as("SELECT (SELECT delivery_id FROM app.notification_deliveries WHERE recipient_account_id=$1 AND recipient_kind='email_identity'),(SELECT delivery_id FROM app.notification_deliveries WHERE recipient_account_id=$1 AND recipient_kind='push_device')")
+            .bind(account.as_uuid()).fetch_one(&mut app).await.unwrap();
+        // Historical unsupported rows cannot be projected later.
+        let error = sqlx::query("INSERT INTO app.notification_eligibility VALUES($1,true,1)")
+            .bind(push)
+            .execute(&mut app)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("55000")
+        );
+        let expected = if action == "lock" {
+            (true, 1_i64)
+        } else {
+            (false, 2_i64)
+        };
+        let mut change = app.begin().await.unwrap();
+        fixture_apply_authority(&mut change, account, identity, action).await;
+        let inside: (bool, i64) = sqlx::query_as(
+            "SELECT eligible,version FROM app.notification_eligibility WHERE delivery_id=$1",
+        )
+        .bind(delivery)
+        .fetch_one(&mut *change)
+        .await
+        .unwrap();
+        assert_eq!(inside, expected);
+        assert_eq!(
+            projection_rows(account).await,
+            vec![("email_identity".into(), true, 1)]
+        );
+        change.rollback().await.unwrap();
+        assert_eq!(
+            projection_rows(account).await,
+            vec![("email_identity".into(), true, 1)]
+        );
+        let mut change = app.begin().await.unwrap();
+        fixture_apply_authority(&mut change, account, identity, action).await;
+        change.commit().await.unwrap();
+        assert_eq!(
+            projection_rows(account).await,
+            vec![("email_identity".into(), expected.0, expected.1)]
+        );
+        let error=sqlx::query("UPDATE app.notification_eligibility SET eligible=true,version=version+1 WHERE delivery_id=$1").bind(delivery).execute(&mut app).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("55000")
+        );
+        assert_eq!(
+            projection_rows(account).await,
+            vec![("email_identity".into(), expected.0, expected.1)]
+        );
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn projection_source_change_waits_for_otp_genesis_and_invalidates() {
+    let store = store().await;
+    let (account, identity) = seed_login_account(&store, 100).await;
+    let ticket = prepare_burn(&store, account, identity).await;
+    let mut tx = store.begin().await.unwrap();
+    assert!(matches!(
+        tx.complete_otp_login(ticket, |_, _| Ok(false))
+            .await
+            .unwrap(),
+        OtpVerificationWriteOutcome::Failed
+    ));
+    assert!(projection_rows(account).await.is_empty());
+    let mut app = PgConnection::connect(url(APP_URL_VAR).as_str())
+        .await
+        .map_err(|_| "app connection")
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut app)
+        .await
+        .unwrap();
+    sqlx::query("SET statement_timeout='15s'")
+        .execute(&mut app)
+        .await
+        .unwrap();
+    let other = tokio::spawn(async move {
+        let mut change = app.begin().await.unwrap();
+        fixture_apply_authority(&mut change, account, identity, "email").await;
+        change.commit().await.unwrap();
+    });
+    let mut observer = admin().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let blocked: bool = sqlx::query_scalar("SELECT cardinality(pg_blocking_pids($1))>0")
+                .bind(pid)
+                .fetch_one(&mut observer)
+                .await
+                .unwrap();
+            if blocked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("source update must wait on OTP source lock");
+    tx.commit().await.unwrap();
+    other.await.unwrap();
+    assert_eq!(
+        projection_rows(account).await,
+        vec![("email_identity".into(), false, 2)]
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn projection_expired_old_identity_attempt_resolves_current_email() {
+    let store = store().await;
+    let (account, old_identity) = seed_login_account(&store, 100).await;
+    let ticket = prepare_burn(&store, account, old_identity).await;
+    let attempt = ticket.attempt_id();
+    // Pending fifth attempt survives authority change; the later issue
+    // observes real expiry with current identity, not the old attempt identity.
+    let mut app = PgConnection::connect(url(APP_URL_VAR).as_str())
+        .await
+        .map_err(|_| "app connection")
+        .unwrap();
+    let mut change = app.begin().await.unwrap();
+    fixture_apply_authority(&mut change, account, old_identity, "email").await;
+    change.commit().await.unwrap();
+    let current: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut app)
+    .await
+    .unwrap();
+    assert_ne!(current, old_identity.as_uuid());
+    tokio::time::sleep(Duration::from_secs(
+        u64::try_from(duovault_domain::cto_policy::OTP_VERIFICATION_ADMISSION_TTL_SECS + 1)
+            .unwrap(),
+    ))
+    .await;
+    let mut tx = store.begin().await.unwrap();
+    let _outcome = tx
+        .issue_sign_in_otp(
+            account,
+            EmailIdentityId::from_uuid(current).unwrap(),
+            OtpChallengeId::new(),
+            OtpRequestTags::new(&random_tag(), &random_tag(), 1),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (original, recipient, eligible, version):(Uuid,Uuid,bool,i64)=sqlx::query_as("SELECT r.email_identity_id,d.recipient_identity_id,p.eligible,p.version FROM app.account_otp_defence_refs r JOIN app.notification_deliveries d ON d.recipient_account_id=r.account_id AND d.source_operation_id=r.identifier JOIN app.notification_eligibility p ON p.delivery_id=d.delivery_id WHERE r.account_id=$1 AND r.identifier=$2").bind(account.as_uuid()).bind(attempt.as_uuid()).fetch_one(&mut app).await.unwrap();
+    assert_eq!(
+        (original, recipient, eligible, version),
+        (old_identity.as_uuid(), current, true, 1)
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn projection_rejects_unwitnessed_and_historical_parent() {
+    let store = store().await;
+    let (account, identity) = seed_login_account(&store, 100).await;
+    let mut app = PgConnection::connect(url(APP_URL_VAR).as_str())
+        .await
+        .map_err(|_| "app connection")
+        .unwrap();
+    let delivery = Uuid::new_v4();
+    let operation = Uuid::new_v4();
+    let mut tx = app.begin().await.unwrap();
+    let parent = "WITH instant AS MATERIALIZED (SELECT date_trunc('second',clock_timestamp()) AS at) INSERT INTO app.notification_deliveries(delivery_id,source_kind,source_operation_id,kind_otp_purpose,kind_otp_suppressed_burns,recipient_kind,recipient_account_id,recipient_identity_id,context_kind,context_account_id,policy_max_attempts,policy_initial_backoff_seconds,policy_max_backoff_seconds,policy_jitter_percent,policy_claim_ttl_seconds,policy_max_delivery_age_seconds,policy_terminal_retention_seconds,occurred_at,created_at,state_kind,attempt_count,next_attempt_at,generation) SELECT $1,'otp_attempt',$2,'sign_in',0,'email_identity',$3,$4,'account',$3,3,1,100,0,60,3600,86400,at,at,'pending',0,at,1 FROM instant";
+    sqlx::query(parent)
+        .bind(delivery)
+        .bind(operation)
+        .bind(account.as_uuid())
+        .bind(identity.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("SAVEPOINT try_projection")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let error = sqlx::query("INSERT INTO app.notification_eligibility VALUES($1,true,1)")
+        .bind(delivery)
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("55000")
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT try_projection")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let error = sqlx::query("INSERT INTO app.notification_eligibility VALUES($1,true,1)")
+        .bind(delivery)
+        .execute(&mut app)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("55000")
+    );
+    assert!(projection_rows(account).await.is_empty());
 }
