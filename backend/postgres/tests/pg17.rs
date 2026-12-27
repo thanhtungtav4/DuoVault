@@ -24,6 +24,9 @@ use tower::ServiceExt;
 use url::Url;
 use uuid::Uuid;
 
+#[path = "pg17/claim_fence.rs"]
+mod claim_fence;
+
 #[path = "pg17/worker_expiry.rs"]
 mod worker_expiry;
 
