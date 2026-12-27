@@ -9,6 +9,7 @@ DEMO_MARKERS = (
     "space_demo_family", "Open vault (demo)", "Mở két (demo)",
     "Sample item", "Mục mẫu", "Gia đình mẫu", "Demo build: fake data",
     "DevOtpClient", "DevOtpLoopbackTransport", "http://127.0.0.1:18080",
+    "DevOtpEmulatorTransport", "http://10.0.2.2:18080", "dev_otp_network_security_config",
 )
 RELEASE_MARKERS = ("release_locked_title", "release.locked.title", "Vault locked", "Két đang khóa")
 
@@ -32,9 +33,14 @@ def check_android(path: Path):
     with ZipFile(path) as apk:
         names = apk.namelist()
         dex = [name for name in names if name.startswith("classes") and name.endswith(".dex")]
-        if not dex or "resources.arsc" not in names:
-            raise SystemExit("Not an Android APK with code and resources")
-        inspect_payloads((name, apk.read(name)) for name in [*dex, "resources.arsc"])
+        if not dex or "resources.arsc" not in names or "AndroidManifest.xml" not in names:
+            raise SystemExit("Not an Android APK with code, manifest and resources")
+        xml = [name for name in names if name.startswith("res/") and name.endswith(".xml")]
+        # Inspect packaged manifest and resource payloads too: code shrinking
+        # alone does not ensure the dev network configuration is absent.
+        if any("dev_otp_network_security_config" in name for name in names):
+            raise SystemExit("Release artifact unexpectedly contains demo marker in resource path")
+        inspect_payloads((name, apk.read(name)) for name in [*dex, "resources.arsc", "AndroidManifest.xml", *xml])
 
 
 def check_ios(path: Path):
