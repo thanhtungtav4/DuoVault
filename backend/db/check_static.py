@@ -35954,10 +35954,10 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 66
-_RECFIELD_TRIGGERS = 129
-_RECFIELD_FUNCTIONS = 94
-_RECFIELD_MULTI_TABLE = 22
+_RECFIELD_TABLES = 69
+_RECFIELD_TRIGGERS = 133
+_RECFIELD_FUNCTIONS = 97
+_RECFIELD_MULTI_TABLE = 23
 
 
 def _recfield_chain_text() -> str:
@@ -36553,6 +36553,54 @@ def mutation_fixtures_0040(sql):
         ("0040 comment only", sql + "\n-- reviewed\n", False),
     ]
 
+
+# 0041 exact immutable declaration and limits; no seeded policy.
+MIGRATION_0041 = MIGRATIONS_DIR / "0041_relay_upload_layout.sql"
+_EXPECTED_0041_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "b05da883da6f3d3aa80e5cbccb31c55468bf033ddebb64cb5824d45e34671546",
+    "61072991351a2f42e137e81834f08fe1f955dc7f2743747f3e3b0494e98bc601",
+    "328035ebf20d5cf6d7c744ecfb5224b72bc35c834bc1efc78a76d9c4d437df90",
+    "95a7117bc0d6366895c8187fd8036320b73793314a79c7b27b7e9dc762a12be1",
+    "d76cc46cba8fc50020e35b25a0b061260d4c8d56bead5f9f7341f9a9e4b5ad79",
+    "3fab1f026882bec78f928880da7d4e9e7812d974e5a1dd04e5f8f39ef3a246b4",
+    "d04e705dab0f4bc07c2254ffc72d38aff1fe31f42a28500475fa5a899a2c88b6",
+    "3704e34518f99b99f9dce4d662fc0a7510d32788e2ddb57a6d655edc348a7d7b",
+    "d20d276f527edbc34a7a3780d2ca1a41350f54e969856ec0731eeee7108de979",
+    "086db3543a729d99dfe682bd75dee4560da901c47381793392ef9619c929781a",
+    "3532d80ce6c81eedebfab524f2aa8a6bee0afe69549ae887123656fb766c7971",
+    "7b978415270373c0500bce3b2dfb6580bdf1ca6d3113b835ecb18e9bcdf5c68e",
+    "2b4bbc6ce975543ecc7760465b91a00079b7fae0102cbb27ab025ccc6525157a",
+    "a8390bf0bfd31e2e903425c40b0f31365b051f858939d643daeb8245b61d57a3",
+    "e29f4e20b6805cb04fefa8a2fbaf521353d0fa7f4c6c41616df82be65598d47c",
+    "7ae0c71e0fca3ab56851436585d4815652e7c6dfab4c536c4b98c8e32103be54",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+
+def validate_0041(sql: str):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0041_STATEMENTS, "0041 exact package/object layout, bounded config, same-tx declaration and ACL")
+    checker.check("docs/design-notes/postgres-schema-relay-upload-layout.md" in sql, "0041 names design note")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0041(sql):
+    return [
+        ("0041 old catalog pin",sql.replace("c170721cb319ee32a5055cb4e5dafd9c4cb825f51125bf8911028fc46ce356bb","0"*64),True),
+        ("0041 total authority weakened",sql.replace("expected_total IS DISTINCT FROM NEW.total_bytes::numeric","false"),True),
+        ("0041 zero meter fence dropped",sql.replace("meter_used IS DISTINCT FROM 0","false"),True),
+        ("0041 global lock weakened",sql.replace("WHERE singleton FOR UPDATE","WHERE singleton"),True),
+        ("0041 physical allocation weakened",sql.replace("required_allocation>allocation","false"),True),
+        ("0041 same transaction fence dropped",sql.replace("parent_xmin IS DISTINCT FROM pg_catalog.pg_current_xact_id()::pg_catalog.xid","false"),True),
+        ("0041 exact part count dropped",sql.replace("actual_parts IS DISTINCT FROM parent_row.part_count::numeric","false"),True),
+        ("0041 key count dropped",sql.replace("actual_keys<>1","false"),True),
+        ("0041 app owns limits",sql.replace("GRANT SELECT ON app.relay_upload_layout_limits","GRANT SELECT,UPDATE ON app.relay_upload_layout_limits"),True),
+        ("0041 worker sees objects",sql.replace("COMMIT;","GRANT SELECT ON app.relay_upload_objects TO duetvault_worker;\nCOMMIT;"),True),
+        ("0041 comment only",sql+"\n-- reviewed\n",False),
+    ]
+
 # Cross-file role/trigger/lock check. Derive effective top-level grants and
 # latest function/trigger definitions. This is a deliberately conservative
 # check for the project's SQL grammar, not a PostgreSQL parser. Existing
@@ -36778,6 +36826,7 @@ def main() -> int:
         ("0038_notification_eligibility_projection", MIGRATION_0038, validate_0038, mutation_fixtures_0038),
         ("0039_notification_claim_projection_fence", MIGRATION_0039, validate_0039, mutation_fixtures_0039),
         ("0040_relay_storage_capacity", MIGRATION_0040, validate_0040, mutation_fixtures_0040),
+        ("0041_relay_upload_layout", MIGRATION_0041, validate_0041, mutation_fixtures_0041),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "
