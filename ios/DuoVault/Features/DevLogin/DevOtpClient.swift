@@ -101,12 +101,7 @@ struct DevOtpClient: Sendable {
     init(transport: any DevOtpTransport) { self.transport = transport }
 
     func request(email: String, installationID: UUID) async throws -> DevOtpAccepted {
-        let parts = email.split(separator: "@", omittingEmptySubsequences: false)
-        guard email.utf8.count <= 254, parts.count == 2, !parts[0].isEmpty,
-              parts[1].lowercased() == "example.test",
-              email.utf8.allSatisfy({ (33...126).contains($0) }) else {
-            throw DevOtpClientError.invalidInput
-        }
+        guard Self.acceptsEmail(email) else { throw DevOtpClientError.invalidInput }
         let response = try await call("POST", "/v1/auth/otp/requests", json: [
             "email": email, "installation_id": installationID.uuidString
         ], cap: 1024)
@@ -118,6 +113,12 @@ struct DevOtpClient: Sendable {
         return DevOtpAccepted(reference: DevOtpReference(value: wire.login_request),
                               expiresInSeconds: wire.expires_in_seconds,
                               resendAfterSeconds: wire.resend_after_seconds)
+    }
+
+    static func acceptsEmail(_ email: String) -> Bool {
+        let parts = email.split(separator: "@", omittingEmptySubsequences: false)
+        return email.utf8.count <= 254 && parts.count == 2 && !parts[0].isEmpty &&
+            parts[1].lowercased() == "example.test" && email.utf8.allSatisfy { (33...126).contains($0) }
     }
 
     func verify(reference: DevOtpReference, code: String, installationID: UUID) async throws -> DevOtpSession {
