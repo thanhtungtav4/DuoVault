@@ -158,9 +158,16 @@ Hộp dùng khóa két, bản rõ = `khóa siêu dữ liệu đã bọc | DVPK m
 4. Kích thước khúc và tham số Argon2id: đo trên máy thật ở G3. Giá trị `PROVISIONAL` chưa đo.
 5. SHA-256 của bản mã nằm trong danh mục có đủ cho sao lưu hay cần cây băm để kiểm từng phần.
 6. Danh mục ghi lại toàn bộ mục mỗi lần đổi; trần 100.000 mục. Két lớn cần đo lại hoặc chia trang.
-
 7. NNpsk0 kèm KEM trộn vào PSK, hay một biến thể Noise có KEM sẵn khi `snow` hỗ trợ ổn định.
 8. Mã đối chiếu 8 chữ số (một phần 10^8 cho mỗi lần thử) có đủ, hay dùng nhóm từ tiếng Việt dễ đọc hơn.
+
+### Nợ từ review PR 91 (Ember, 27/12)
+
+- **F3:** trần Argon2id khi đọc (1 GiB, 16 lượt) quá cao cho máy yếu; khe bị tráo có thể làm app bị hệ điều hành tắt. Chốt trần theo số đo G3.
+- **F4:** chống phát lại gói cấp khóa, danh mục và khe đang dựa vào lớp gọi. Trước khi nối app, đưa epoch và phiên bản tối thiểu vào chữ ký hàm.
+- **F6:** `DVPK` chưa kiểm hệ số ML-KEM và điểm X25519 bậc nhỏ khi đọc; khóa hỏng chỉ lộ ra lúc cấp.
+- **F7:** mỗi ID tệp chỉ có một mục, nên bản gốc, bản tối ưu và ảnh thu nhỏ phải mang ID riêng, hoặc đổi khóa sắp xếp.
+- **F8:** CI chưa chạy lại `generate_vault_crypto_v1.py --check`; mới chạy trên máy tác giả.
 
 ## Phương án khác
 
