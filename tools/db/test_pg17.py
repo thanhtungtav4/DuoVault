@@ -19,6 +19,7 @@ import db_roles_checks  # noqa: E402
 import executor_checks  # noqa: E402
 import login_checks  # noqa: E402
 import lock_privilege_checks  # noqa: E402
+import notification_claim_checks  # noqa: E402
 import space_owner_checks  # noqa: E402
 import migration_runner as runner  # noqa: E402
 
@@ -237,7 +238,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 36
+LAST_MIGRATION = 37
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -4754,7 +4755,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 36,
+    require(files[-1].version == LAST_MIGRATION == 37,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5013,6 +5014,12 @@ def main():
             ("0036 old cap definition drift", "ALTER TABLE app.auth_rate_limits DROP CONSTRAINT ck_auth_rate_limits_axis_cap; ALTER TABLE app.auth_rate_limits ADD CONSTRAINT ck_auth_rate_limits_axis_cap CHECK (true);"),
             ("0036 old cap not validated", "ALTER TABLE app.auth_rate_limits DROP CONSTRAINT ck_auth_rate_limits_axis_cap; ALTER TABLE app.auth_rate_limits ADD CONSTRAINT ck_auth_rate_limits_axis_cap CHECK (false) NOT VALID;"),
         ])
+        run(cid, [36], final=False)
+        check_preflight_plants(cid, 37, [
+            ("0037 old function body drift", "CREATE OR REPLACE FUNCTION app.guard_notification_deliveries() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$ BEGIN RETURN NEW; END $$;"),
+            ("0037 extra worker execute", "GRANT EXECUTE ON FUNCTION app.guard_notification_deliveries() TO duetvault_worker;"),
+            ("0037 disabled guard", "ALTER TABLE app.notification_deliveries DISABLE TRIGGER trg_notification_deliveries_guard;"),
+        ])
         run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
@@ -5021,6 +5028,7 @@ def main():
         # fixture's exact row-count assertions and before disposable teardown.
         lock_privilege_checks.check_notification_xmin(role_session, _0031_genesis_statements)
         space_owner_checks.check(role_session, _0031_genesis_statements, _PRIMARY_0031)
+        notification_claim_checks.check(role_session)
         space_owner_checks.check_fingerprint(role_session)
     # The product executor, from an empty cluster of its own.
     with fixture() as cid:
