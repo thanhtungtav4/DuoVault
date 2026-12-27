@@ -17,4 +17,7 @@ android {
 }
 dependencies {
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+    // Generated UniFFI Android cleaner uses @RequiresApi; same annotation version
+    // already resolved transitively by the app's AndroidX Core 1.15.0.
+    compileOnly("androidx.annotation:annotation:1.8.1")
 }
