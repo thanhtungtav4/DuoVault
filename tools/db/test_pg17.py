@@ -20,6 +20,7 @@ import executor_checks  # noqa: E402
 import login_checks  # noqa: E402
 import lock_privilege_checks  # noqa: E402
 import notification_claim_checks  # noqa: E402
+import projection_checks  # noqa: E402
 import space_owner_checks  # noqa: E402
 import migration_runner as runner  # noqa: E402
 
@@ -238,7 +239,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 37
+LAST_MIGRATION = 38
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -437,9 +438,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["63|63|63"], "table inventory or app grants mismatch")
+        require(stats == ["64|64|64"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["88"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["90"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -449,9 +450,10 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["174|120"], "index or user-trigger inventory mismatch")
+            == ["176|123"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
-        print("catalog: 63 app tables; 88 functions; 174 indexes; 120 user triggers; 0020-0032 ACL/catalog exact; 0035 adds one trigger; state schema private",
+        projection_checks.check_catalog(DB, s)
+        print("catalog: 64 app tables; 90 functions; 176 indexes; 123 user triggers; exact previous ACL/catalog plus projection; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -4755,7 +4757,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 37,
+    require(files[-1].version == LAST_MIGRATION == 38,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5020,6 +5022,13 @@ def main():
             ("0037 extra worker execute", "GRANT EXECUTE ON FUNCTION app.guard_notification_deliveries() TO duetvault_worker;"),
             ("0037 disabled guard", "ALTER TABLE app.notification_deliveries DISABLE TRIGGER trg_notification_deliveries_guard;"),
         ])
+        run(cid, [37], final=False)
+        check_preflight_plants(cid, 38, [
+            ("0038 source ACL drift", "GRANT SELECT ON app.account_closures TO duetvault_worker;"),
+            ("0038 source index drift", "CREATE INDEX planted_projection_index ON app.account_email_changes(account_id);"),
+            ("0038 source guard drift", "ALTER TABLE app.account_email_changes DISABLE TRIGGER trg_account_email_changes_guard;"),
+            ("0038 audit guard drift", "CREATE OR REPLACE FUNCTION app.guard_fail() RETURNS void LANGUAGE plpgsql SET search_path='' AS $$ BEGIN END; $$;"),
+        ])
         run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
@@ -5051,12 +5060,12 @@ def db_roles_only():
         db_roles_checks.check_migrated(cid, DATABASE, psql)
 
 
-def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False):
+def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, projection_only=False):
     # Fake per-run credentials are never echoed. Native integration test
     # uses the exact same PgStore + HTTP router as the normal test harness.
     admin_password = secrets.token_hex(16)
     app_password = secrets.token_hex(16)
-    worker_password = secrets.token_hex(16) if all_tests or worker_only else None
+    worker_password = secrets.token_hex(16) if all_tests or worker_only or projection_only else None
     with fixture(loopback_password=admin_password) as cid:
         cmd = psql(cid, "postgres")
         version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
@@ -5086,7 +5095,7 @@ def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False,
         args = ["cargo", "test", "-p", "duovault-postgres",
                 "--test", "pg17", "--locked", "--offline"]
         if not all_tests:
-            args.append("worker_store::" if worker_only else
+            args.append("otp_effects::projection_" if projection_only else "worker_store::" if worker_only else
                         "rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift")
         if not login_service_only and not seed_only:
             # Only the backend native integration suite receives its own
@@ -5123,6 +5132,8 @@ if __name__ == "__main__":
         sys.exit(ready_drift_only(seed_only=True))
     if sys.argv[1:] == ["--worker-store-tests"]:
         sys.exit(ready_drift_only(worker_only=True))
+    if sys.argv[1:] == ["--projection-tests"]:
+        sys.exit(ready_drift_only(projection_only=True))
     if sys.argv[1:] == ["--postgres-tests"]:
         sys.exit(ready_drift_only(all_tests=True))
     main()

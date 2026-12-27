@@ -5,7 +5,7 @@ use duovault_domain::ids::{AccountId, DeviceId, EmailIdentityId, OtpVerification
 use duovault_domain::invite::UnixSeconds;
 use duovault_domain::notification_delivery::NotificationDeliveryPolicy;
 use duovault_domain::otp_passkey_defence::{
-    AccountOtpDefence, OtpAuditKind, OtpDefenceEffect, OtpPurpose,
+    AccountOtpDefence, OtpAuditKind, OtpDefenceEffect, OtpPurpose, OtpRecordedOutcome,
 };
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -55,7 +55,7 @@ pub(crate) async fn write_effects(
                 }
                 enqueue_witness(
                     conn,
-                    account,
+                    defence,
                     *attempt_id,
                     *purpose,
                     *suppressed_burns_since_last_witness,
@@ -174,13 +174,22 @@ impl OtpRecipientSnapshot {
 
 async fn enqueue_witness(
     conn: &mut PgConnection,
-    account: AccountId,
+    defence: &AccountOtpDefence,
     attempt: OtpVerificationAttemptId,
     purpose: OtpPurpose,
     suppressed: u32,
     at: UnixSeconds,
 ) -> Result<(), StoreError> {
-    let snapshot = OtpRecipientSnapshot::resolve(conn, account).await?;
+    let snapshot = OtpRecipientSnapshot::resolve(conn, defence.account_id()).await?;
+    // Only the currently wired sign-in witness with an exact failed attempt
+    // head can produce an eligibility projection. Other source families and
+    // overlapping unsupported witness shapes keep their durable audit/queue
+    // rows but have no eligibility (fail closed for any future dispatcher).
+    let record = defence.to_record();
+    let project_email = purpose == OtpPurpose::SignIn
+        && record.last_attempt_id == Some(attempt)
+        && record.last_attempt_outcome == Some(OtpRecordedOutcome::Failed)
+        && record.last_burn_witness_at == Some(at);
     let policy = NotificationDeliveryPolicy::cto();
     for (kind, device, email) in snapshot
         .devices
@@ -194,14 +203,23 @@ async fn enqueue_witness(
     {
         // Priority/security and recipient eligibility class derive from kind
         // at claim; 0025 genesis carries pending state, exact recipient/context.
+        let delivery_id = Uuid::new_v4();
         sqlx::query("INSERT INTO app.notification_deliveries(delivery_id,source_kind,source_operation_id,kind_otp_purpose,kind_otp_suppressed_burns,
           recipient_kind,recipient_account_id,recipient_device_id,recipient_identity_id,context_kind,context_account_id,
           policy_max_attempts,policy_initial_backoff_seconds,policy_max_backoff_seconds,policy_jitter_percent,policy_claim_ttl_seconds,policy_max_delivery_age_seconds,policy_terminal_retention_seconds,
           occurred_at,created_at,state_kind,attempt_count,next_attempt_at,generation)
           VALUES($1,'otp_attempt',$2,$3,$4,$5,$6,$7,$8,'account',$6,$9,$10,$11,$12,$13,$14,$15,to_timestamp($16),to_timestamp($16),'pending',0,to_timestamp($16),1)")
-          .bind(Uuid::new_v4()).bind(attempt.as_uuid()).bind(purpose_label(purpose)).bind(i64::from(suppressed)).bind(kind).bind(snapshot.account.as_uuid()).bind(device).bind(email)
+          .bind(delivery_id).bind(attempt.as_uuid()).bind(purpose_label(purpose)).bind(i64::from(suppressed)).bind(kind).bind(snapshot.account.as_uuid()).bind(device).bind(email)
           .bind(i64::from(policy.max_attempts)).bind(policy.initial_backoff_seconds).bind(policy.max_backoff_seconds).bind(i64::from(policy.jitter_percent)).bind(policy.claim_ttl_seconds).bind(policy.max_delivery_age_seconds).bind(policy.terminal_retention_seconds).bind(at.get())
           .execute(&mut *conn).await?;
+        if project_email && email.is_some() {
+            // The SQL guard independently checks same-transaction parent,
+            // burn head, immutable attempt ref, audit and current source.
+            sqlx::query("INSERT INTO app.notification_eligibility(delivery_id,eligible,version) VALUES($1,true,1)")
+                .bind(delivery_id)
+                .execute(&mut *conn)
+                .await?;
+        }
     }
     Ok(())
 }
