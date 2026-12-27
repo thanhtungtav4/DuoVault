@@ -46,9 +46,18 @@ python3 "$root/tools/mobile/check_runtime_results.py" ios "$out/summary.json" --
 app="$out/sim-build/Build/Products/Debug-iphonesimulator/S8Probe.app/S8Probe"
 test -s "$app"
 stat -f '%z bytes %N' "$app"
-xcrun nm -g "$app" > "$out/app-symbols.txt"
+# Xcode 16 Debug may link app code into a debug dylib, with the small executable
+# acting as a launch stub. Measure and inspect the actual linked Mach-O, not the stub.
+linked="$app"
+if [[ -f "$app.debug.dylib" ]]; then
+  linked="$app.debug.dylib"
+  stat -f '%z bytes %N' "$linked"
+fi
+file "$linked"
+xcrun otool -L "$app"
+xcrun nm "$linked" > "$out/app-symbols.txt"
 grep -m 5 'duovault_core.*core_version' "$out/app-symbols.txt"
 # Debug capability only: do not claim a live breakpoint from a symbol lookup.
-xcrun lldb --batch -o "target create \"$app\"" -o 'image lookup -rn duovault_core.*core_version' > "$out/debug-lookup.txt" 2>&1 || true
+xcrun lldb --batch -o "target create \"$linked\"" -o 'image lookup -rn duovault_core.*core_version' > "$out/debug-lookup.txt" 2>&1 || true
 cat "$out/debug-lookup.txt"
 printf 'S8 iOS packaged native linkage and simulator test PASS; physical device not run.\n'
