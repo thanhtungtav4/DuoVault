@@ -133,7 +133,7 @@ struct DevOtpClient: Sendable {
               let session = root["session"] as? [String: Any],
               Set(session.keys) == ["level", "expires_at"],
               Self.opaque(wire.session_token), wire.session.level == "otp_only",
-              wire.session.expires_at > 0 else {
+              Self.validEpoch(wire.session.expires_at) else {
             throw DevOtpClientError.invalidResponse
         }
         return DevOtpSession(token: DevOtpToken(value: wire.session_token), expiresAt: wire.session.expires_at)
@@ -142,7 +142,8 @@ struct DevOtpClient: Sendable {
     func status(token: DevOtpToken) async throws -> DevOtpSessionStatus {
         let response = try await call("GET", "/v1/session", token: token)
         let wire: StatusWire = try decode(response, status: 200, keys: ["level", "expires_at", "server_time"])
-        guard wire.level == "otp_only", wire.server_time > 0, wire.expires_at > wire.server_time else {
+        guard wire.level == "otp_only", Self.validEpoch(wire.server_time), Self.validEpoch(wire.expires_at),
+              wire.expires_at > wire.server_time else {
             throw DevOtpClientError.invalidResponse
         }
         return DevOtpSessionStatus(expiresAt: wire.expires_at, serverTime: wire.server_time)
@@ -153,6 +154,9 @@ struct DevOtpClient: Sendable {
         try check(response, status: 204)
         guard response.body.isEmpty else { throw DevOtpClientError.invalidResponse }
     }
+
+    // Match Android's upper bound for safely displaying UTC year 9999.
+    private static func validEpoch(_ value: Int64) -> Bool { (1...253_402_300_799).contains(value) }
 
     private static func opaque(_ value: String) -> Bool {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }

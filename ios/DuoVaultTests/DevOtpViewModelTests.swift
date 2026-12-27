@@ -153,6 +153,22 @@ final class DevOtpViewModelTests: XCTestCase {
         XCTAssertNil(model.verifyOtp())
     }
 
+    func testLogoutDenialForgetsLocalSessionWithoutClaimingLogout() async throws {
+        let transport = ModelOtpTransport([accepted, verified, response(404)])
+        let model = DevOtpViewModel(client: DevOtpClient(transport: transport))
+        model.open()
+        model.email = "fake@example.test"
+        try await XCTUnwrap(model.requestOtp()).value
+        model.code = "123456"
+        try await XCTUnwrap(model.verifyOtp()).value
+        try await XCTUnwrap(model.logout()).value
+        XCTAssertEqual(model.phase, .email)
+        XCTAssertEqual(model.notice, .sessionUnavailable)
+        XCTAssertNil(model.sessionExpiresAt)
+        XCTAssertNil(model.refreshStatus())
+        XCTAssertNil(model.logout())
+    }
+
     func testStatusDenialForgetsLocalSessionWithoutClaimingLogout() async throws {
         let transport = ModelOtpTransport([accepted, verified, response(404)])
         let model = DevOtpViewModel(client: DevOtpClient(transport: transport))
