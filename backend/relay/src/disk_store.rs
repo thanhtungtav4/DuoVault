@@ -35,6 +35,10 @@ impl fmt::Debug for PartKey {
     }
 }
 
+/// Hard operational safety bound for this adapter. A future route may impose
+/// a smaller approved chunk, never a larger one. Not an admission/egress cap.
+pub const MAX_PART_BYTES: u64 = 1024 * 1024;
+
 /// Metadata bound by the caller's pending journal, not a manifest proof.
 #[derive(Clone, Copy)]
 pub struct PartMetadata {
@@ -82,7 +86,9 @@ pub trait OpaquePartStore {
         meta: PartMetadata,
         reserved: &[u8],
     ) -> Result<(), DiskError>;
-    /// Reconcile an authorized pending journal after a process restart.
+    /// Reconcile an authorized journal only if final publication exists.
+    /// A stage-only inode may have experienced a failed fsync: discard and
+    /// upload again, never trust a second sync on a new FD.
     /// # Errors
     /// Missing/incomplete/conflicting bytes or unavailable disk.
     fn recover(&mut self, key: PartKey, meta: PartMetadata) -> Result<(), DiskError>;
@@ -167,7 +173,7 @@ fn open_part(path: &Path) -> Result<File, DiskError> {
     Ok(file)
 }
 fn verify(file: &mut File, meta: PartMetadata) -> Result<(), DiskError> {
-    if meta.len == 0 || file.metadata()?.len() != meta.len {
+    if meta.len == 0 || meta.len > MAX_PART_BYTES || file.metadata()?.len() != meta.len {
         return Err(DiskError::Conflict);
     }
     file.seek(SeekFrom::Start(0))?;
@@ -243,50 +249,104 @@ impl DiskPartStore {
             None => Err(DiskError::NotFound),
         }
     }
-    fn finish(
+    fn recover_published(
         dir: &Path,
         stage: &Path,
         final_path: &Path,
         meta: PartMetadata,
     ) -> Result<(), DiskError> {
-        if let Some(final_meta) = stat(final_path)? {
-            let mut file = open_part(final_path)?;
-            let partial = stat(stage)?;
-            // The only allowed hard-link pair is this exact staging/final pair.
-            match partial.as_ref() {
-                Some(m)
-                    if !private_file(m)
-                        || !same_inode(m, &final_meta)
-                        || final_meta.nlink() != 2 =>
-                {
-                    return Err(DiskError::InvalidNamespace);
-                }
-                None if final_meta.nlink() != 1 => return Err(DiskError::InvalidNamespace),
-                _ => {}
-            }
-            verify(&mut file, meta)?;
-            file.sync_all()?;
-            drop(file);
-            sync_dir(dir)?;
-            if partial.is_some() {
-                fs::remove_file(stage)?;
-                sync_dir(dir)?;
-            }
-            return Ok(());
+        if meta.len == 0 || meta.len > MAX_PART_BYTES {
+            return Err(DiskError::Conflict);
         }
-        let mut file = open_part(stage)?;
+        let Some(final_meta) = stat(final_path)? else {
+            // No link proves the only writer successfully fsynced the inode.
+            // A prior EIO can leave correct bytes in page cache; another sync
+            // on a new FD may return success without repairing those bytes.
+            return if stat(stage)?.is_some() {
+                Err(DiskError::Conflict)
+            } else {
+                Err(DiskError::NotFound)
+            };
+        };
+        let mut file = open_part(final_path)?;
+        let partial = stat(stage)?;
+        match partial.as_ref() {
+            Some(m)
+                if !private_file(m) || !same_inode(m, &final_meta) || final_meta.nlink() != 2 =>
+            {
+                return Err(DiskError::InvalidNamespace);
+            }
+            None if final_meta.nlink() != 1 => return Err(DiskError::InvalidNamespace),
+            _ => {}
+        }
+        // Publication can only follow successful sync on the original writer
+        // FD, closed before link. Never rely on re-sync as proof of data.
+        verify(&mut file, meta)?;
+        drop(file);
+        sync_dir(dir)?;
+        if partial.is_some() {
+            fs::remove_file(stage)?;
+            sync_dir(dir)?;
+        }
+        Ok(())
+    }
+
+    fn publish_with_io(
+        &mut self,
+        key: PartKey,
+        meta: PartMetadata,
+        reserved: &[u8],
+        sync_stage: impl FnOnce(&File) -> io::Result<()>,
+        unlink_failed_stage: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), DiskError> {
+        if meta.len == 0
+            || meta.len > MAX_PART_BYTES
+            || u64::try_from(reserved.len()).ok() != Some(meta.len)
+            || <[u8; 32]>::from(Sha256::digest(reserved)) != meta.sha256
+        {
+            return Err(DiskError::Conflict);
+        }
+        let (dir, stage, final_path) = self.paths(key);
+        ensure_private_dir(&dir)?;
+        if stat(&final_path)?.is_some() {
+            return Self::recover_published(&dir, &stage, &final_path, meta);
+        }
+        if stat(&stage)?.is_some() {
+            return Err(DiskError::Conflict);
+        }
+        let mut writer = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&stage)?;
+        // Crucially, publish can never link an inode whose write or original
+        // fsync failed. Best-effort unlink; if crash/deletion fails, stage-only
+        // recovery refuses regardless of hash or a later successful fsync.
+        if writer
+            .write_all(reserved)
+            .and_then(|()| sync_stage(&writer))
+            .is_err()
+        {
+            drop(writer);
+            if unlink_failed_stage(&stage).is_ok() {
+                let _ = sync_dir(&dir);
+            }
+            return Err(DiskError::Unavailable);
+        }
+        drop(writer);
+        let mut file = open_part(&stage)?;
         if file.metadata()?.nlink() != 1 {
             return Err(DiskError::InvalidNamespace);
         }
         verify(&mut file, meta)?;
-        file.sync_all()?;
-        drop(file); // writer already closed; no FD can mutate the published inode.
-        sync_dir(dir)?;
-        // Same directory, atomic no-clobber publication, unlike rename overwrite.
-        fs::hard_link(stage, final_path)?;
-        sync_dir(dir)?;
-        fs::remove_file(stage)?;
-        sync_dir(dir)
+        drop(file);
+        sync_dir(&dir)?;
+        // Same-directory atomic no-clobber publication; original FD is synced
+        // and closed, so a present final link is the durable-byte evidence.
+        fs::hard_link(&stage, &final_path)?;
+        sync_dir(&dir)?;
+        fs::remove_file(&stage)?;
+        sync_dir(&dir)
     }
 }
 impl OpaquePartStore for DiskPartStore {
@@ -296,35 +356,17 @@ impl OpaquePartStore for DiskPartStore {
         meta: PartMetadata,
         reserved: &[u8],
     ) -> Result<(), DiskError> {
-        if meta.len == 0
-            || u64::try_from(reserved.len()).ok() != Some(meta.len)
-            || <[u8; 32]>::from(Sha256::digest(reserved)) != meta.sha256
-        {
-            return Err(DiskError::Conflict);
-        }
-        let (dir, stage, final_path) = self.paths(key);
-        ensure_private_dir(&dir)?;
-        if stat(&final_path)?.is_some() {
-            return Self::finish(&dir, &stage, &final_path, meta);
-        }
-        // Existing pending file belongs to previous reservation; no overwrite.
-        if stat(&stage)?.is_some() {
-            return Err(DiskError::Conflict);
-        }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&stage)?;
-        file.write_all(reserved)?;
-        file.sync_all()?;
-        drop(file);
-        Self::finish(&dir, &stage, &final_path, meta)
+        self.publish_with_io(key, meta, reserved, File::sync_all, |path| {
+            fs::remove_file(path)
+        })
     }
     fn recover(&mut self, key: PartKey, meta: PartMetadata) -> Result<(), DiskError> {
+        if meta.len == 0 || meta.len > MAX_PART_BYTES {
+            return Err(DiskError::Conflict);
+        }
         let (dir, stage, final_path) = self.paths(key);
         Self::checked_dir(&dir)?;
-        Self::finish(&dir, &stage, &final_path, meta)
+        Self::recover_published(&dir, &stage, &final_path, meta)
     }
     fn discard_partial(&mut self, key: PartKey) -> Result<(), DiskError> {
         let (dir, stage, final_path) = self.paths(key);
@@ -352,7 +394,10 @@ impl OpaquePartStore for DiskPartStore {
         out: &mut [u8],
     ) -> Result<(), DiskError> {
         let len = u64::try_from(out.len()).map_err(|_| DiskError::InvalidRange)?;
-        if len == 0 || offset.checked_add(len).is_none_or(|end| end > meta.len) {
+        if len == 0
+            || meta.len > MAX_PART_BYTES
+            || offset.checked_add(len).is_none_or(|end| end > meta.len)
+        {
             return Err(DiskError::InvalidRange);
         }
         let (dir, _, final_path) = self.paths(key);
@@ -521,11 +566,87 @@ mod tests {
         raw_stage(&reopened, second, data);
         drop(reopened);
         let mut reopened = DiskPartStore::open(&root.0).unwrap();
-        reopened.recover(second, meta(data)).unwrap();
+        assert_eq!(
+            reopened.recover(second, meta(data)),
+            Err(DiskError::Conflict)
+        );
+        reopened.discard_partial(second).unwrap();
+        reopened.publish(second, meta(data), data).unwrap();
         reopened
             .read_range(second, meta(data), 0, &mut buf)
             .unwrap();
         assert_eq!(&buf, &data[..4]);
+    }
+    #[test]
+    fn failed_original_sync_cannot_be_rescued_by_cached_hash_or_later_sync() {
+        let root = FakeRoot::new();
+        let key = key();
+        let data = b"synthetic ciphertext";
+        let mut store = DiskPartStore::open(&root.0).unwrap();
+        // Simulate EIO and failed unlink (or process death between them).
+        assert_eq!(
+            store.publish_with_io(
+                key,
+                meta(data),
+                data,
+                |_| Err(io::Error::from_raw_os_error(5)),
+                |_| Err(io::Error::from_raw_os_error(5))
+            ),
+            Err(DiskError::Unavailable)
+        );
+        let (_, stage, final_path) = store.paths(key);
+        assert!(!final_path.exists());
+        assert_eq!(fs::read(&stage).unwrap(), data);
+        // Model the Linux failure mode: the new FD sync says OK and the
+        // cached bytes hash correctly, but prior sync failure is irreversible.
+        // The adapter must never accept this stage-only inode even then.
+        File::open(&stage).unwrap().sync_all().unwrap();
+        drop(store);
+        let mut reopened = DiskPartStore::open(&root.0).unwrap();
+        assert_eq!(reopened.recover(key, meta(data)), Err(DiskError::Conflict));
+        assert!(!final_path.exists());
+        reopened.discard_partial(key).unwrap();
+        reopened.publish(key, meta(data), data).unwrap();
+        assert!(final_path.exists());
+        // Also confirm successful best-effort cleanup on the failed sync.
+        let other = PartKey::from_ids(key.account, key.transfer, Uuid::new_v4()).unwrap();
+        assert_eq!(
+            reopened.publish_with_io(
+                other,
+                meta(data),
+                data,
+                |_| Err(io::Error::from_raw_os_error(5)),
+                |p| fs::remove_file(p)
+            ),
+            Err(DiskError::Unavailable)
+        );
+        let (_, stage, final_path) = reopened.paths(other);
+        assert!(!stage.exists() && !final_path.exists());
+        assert_eq!(
+            reopened.recover(other, meta(data)),
+            Err(DiskError::NotFound)
+        );
+    }
+    #[test]
+    fn part_adapter_enforces_one_mib_bound() {
+        let root = FakeRoot::new();
+        let key = key();
+        let mut store = DiskPartStore::open(&root.0).unwrap();
+        let bytes = vec![7u8; MAX_PART_BYTES as usize];
+        store.publish(key, meta(&bytes), &bytes).unwrap();
+        let oversized = PartMetadata {
+            len: MAX_PART_BYTES + 1,
+            sha256: [1; 32],
+        };
+        assert_eq!(
+            store.publish(key, oversized, &bytes),
+            Err(DiskError::Conflict)
+        );
+        assert_eq!(store.recover(key, oversized), Err(DiskError::Conflict));
+        assert_eq!(
+            store.read_range(key, oversized, 0, &mut [0; 1]),
+            Err(DiskError::InvalidRange)
+        );
     }
     #[test]
     fn interrupted_part_requires_discard_and_other_account_is_untouched() {
