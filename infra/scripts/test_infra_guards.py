@@ -36,6 +36,9 @@ NPIPE_ENDPOINT = "npipe:////./pipe/dockerDesktopLinuxEngine"
 # từng biến trong môi trường của lệnh gọi. Probe/inspect phải thấy tất cả
 # đã bị unset; lệnh compose phải thấy BUILDX_BUILDER/COMPOSE_BAKE bị ghi
 # đè bằng giá trị ghim local (PINNED_COMPOSE_ENV), còn lại unset.
+DIGEST_KEYS = tuple(f"DEV_DIGEST_KEY_{name}" for name in (
+    "EMAIL_LOOKUP", "OTP_CODE", "SESSION_TOKEN", "LOGIN_REQUEST", "RATE_LIMIT"))
+
 POISON_ENV = {
     "DOCKER_HOST": "ssh://poison.invalid",
     "DOCKER_CONTEXT": "poison",
@@ -48,6 +51,8 @@ POISON_ENV = {
     "PODMAN_COMPOSE_PROVIDER": "poison",
     "POSTGRES_PASSWORD": "poison",
     "DUETVAULT_APP_PASSWORD": "poison",
+    "LOGIN_ENABLED": "true",
+    **dict.fromkeys(DIGEST_KEYS, "poison"),
 }
 
 # Giá trị dev.sh phải ghim tường minh cho mọi lệnh compose (build local).
@@ -448,7 +453,11 @@ class EnvFileTest(unittest.TestCase):
         values = self.values(tree)
         passwords = [values["POSTGRES_PASSWORD"],
                      values["DUETVAULT_APP_PASSWORD"]]
-        self.assertEqual(len(set(passwords)), 2)
+        keys = [values[key] for key in DIGEST_KEYS]
+        self.assertEqual(len(set(passwords + [key[2:] for key in keys])), 7)
+        for key in keys:
+            self.assertRegex(key, r"^1:[0-9a-f]{64}$")
+            self.assertNotIn(key[2:], result.stdout + result.stderr)
         self.assertEqual(tree.env_file.stat().st_mode & 0o777, 0o600)
         for password in passwords:
             self.assertRegex(password, r"^[0-9a-f]{64}$")
@@ -462,9 +471,40 @@ class EnvFileTest(unittest.TestCase):
         upgraded = tree.env_file.read_text()
         self.assertTrue(upgraded.startswith(old), "giữ nguyên mật khẩu admin")
         self.assertRegex(upgraded[len(old):],
-                         r"^DUETVAULT_APP_PASSWORD=[0-9a-f]{64}\n$")
+                         r"^DUETVAULT_APP_PASSWORD=[0-9a-f]{64}\n")
+        self.assertEqual(set(self.values(tree)), {
+            "POSTGRES_PASSWORD", "DUETVAULT_APP_PASSWORD", "SITE_ADDRESS",
+            "RUST_LOG", *DIGEST_KEYS})
         self.assertEqual(tree.run(["down"]).returncode, 0)
         self.assertEqual(tree.env_file.read_text(), upgraded)
+
+    def test_digest_keys_are_stable_and_invalid_sets_refused(self):
+        tree = Tree(self)
+        self.assertEqual(tree.run(["up"]).returncode, 0)
+        original = tree.env_file.read_text()
+        values = self.values(tree)
+        self.assertEqual(tree.run(["down"]).returncode, 0)
+        self.assertEqual(tree.env_file.read_text(), original)
+        first, second = DIGEST_KEYS[:2]
+        for changed in (
+            original.replace(f"{first}={values[first]}\n", ""),
+            original + f"{first}={values[first]}\n",
+            original.replace(f"{first}={values[first]}", f"{first}={values[second]}"),
+            original.replace(f"{first}={values[first]}", f"{first}=2:{values[first][2:]}"),
+            original.replace(f"{first}={values[first]}", f"{first}={values[first]} "),
+            original + "LOGIN_ENABLED=yes\n",
+            original + "LOGIN_ENABLED=true\nLOGIN_ENABLED=false\n",
+        ):
+            with self.subTest(case=changed.count("\n")):
+                fresh = Tree(self)
+                fresh.env_file.write_text(changed)
+                result = fresh.run(["up"])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(compose_entries(fresh.entries()), [])
+                self.assertEqual(fresh.env_file.read_text(), changed)
+                for value in values.values():
+                    if len(value) >= 64:
+                        self.assertNotIn(value, result.stdout + result.stderr)
 
     def test_bad_app_password_rejected_before_compose(self):
         admin = f"POSTGRES_PASSWORD={self.ADMIN}\n"
@@ -682,6 +722,22 @@ class ComposeGuardTest(unittest.TestCase):
                 config = self.render(files)
                 self.assertEqual(network_violations(config), [])
                 self.assertTrue(config["networks"]["db"].get("internal"))
+
+    def test_mailpit_and_login_are_dev_only(self):
+        base = self.render(BASE)
+        self.assertNotIn("mailpit", base["services"])
+        self.assertTrue(all(key not in base["services"]["app"]["environment"] for key in DIGEST_KEYS))
+        dev = self.render(DEV)
+        self.assertEqual(network_peers(dev, "mailpit"), {"app"})
+        self.assertEqual(dev["services"]["app"]["environment"]["LOGIN_ENABLED"], "false")
+        self.assertEqual(dev["services"]["app"]["environment"]["APP_ENV"], "dev")
+        self.assertEqual(set(dev["services"]["mailpit"]["networks"]), {"mail"})
+        for key in DIGEST_KEYS:
+            self.assertIn(key, dev["services"]["app"]["environment"])
+            self.assertTrue(all(key not in (svc.get("environment") or {})
+                                for name, svc in dev["services"].items() if name != "app"))
+        for port in dev["services"]["mailpit"]["ports"]:
+            self.assertEqual(port["host_ip"], "127.0.0.1")
 
     def test_healthcheck_command_has_no_password_material(self):
         config = self.render_mutated([])

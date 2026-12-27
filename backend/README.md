@@ -62,3 +62,15 @@ Hiện **chưa có route đăng nhập nào**: bật cờ chỉ làm app kiểm 
 - Thêm migration: tăng `EXPECTED_MIGRATION_VERSION` trong `postgres/src/schema.rs`, chạy lệnh trên, lần đỏ của `application_role_connects_and_the_migrated_schema_is_ready` in ra giá trị mới cho `EXPECTED_SCHEMA_SHA256`.
 
 Chạy cả cụm bằng Docker Compose: xem `infra/README.md`.
+
+### Gửi mail OTP dev (ADR-0014)
+
+Bộ gửi chỉ dùng `mailpit:1025` khi `APP_ENV=dev`, đăng nhập bật và người nhận đã chuẩn hóa kết thúc bằng `@example.test`. Nếu đặt `DEV_MAILPIT_ADDRESS` trong môi trường process app, chỉ chấp nhận đúng địa chỉ cố định đó, không dùng để chọn đích. Không có relay tùy chỉnh, credential, fallback hoặc retry; cả lần kết nối và gửi có hạn 5 giây, lỗi chung không in địa chỉ, mã hay nội dung phản hồi SMTP. Chưa nối route HTTP; lát đăng nhập tiếp theo chỉ được gửi sau khi commit phát hành và trả phản hồi chấp nhận. Smoke SMTP hiện có từ host vào Compose **không** chứng minh app gửi OTP.
+
+Kiểm transport bằng Mailpit disposable (image `axllent/mailpit:v1.35.1`, không relay, SMTP publish cổng ngẫu nhiên chỉ `127.0.0.1`):
+
+```sh
+DUETVAULT_TEST_MAILPIT_PORT="$LOCAL_SMTP_PORT" cargo test -p duovault-app --locked --lib dev_mailpit::tests::smtp_exchange_against_disposable_mailpit -- --ignored --exact
+```
+
+Gán `LOCAL_SMTP_PORT` từ cổng SMTP loopback thực tế của container thử. Dùng Mailpit API loopback xác nhận đúng một thư giả từ test, rồi dọn container thử riêng. Test này kiểm SMTP trên TCP thật, chưa chứng minh DNS trong mạng Compose hay route đăng nhập gửi thư sau HTTP response.
