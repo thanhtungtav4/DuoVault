@@ -1,18 +1,23 @@
-# Runner macOS tính phí gấp 10 lần Linux (repo private). Build/test iOS chạy trên máy có Xcode;
-# workflow này chỉ chạy khi bấm tay (Actions → ios → Run workflow), ví dụ trước khi phát hành.
+# Manual only; standard public hosted runner. Private repositories are skipped to avoid compute charges.
 name: ios
 
 on:
   workflow_dispatch:
+    inputs:
+      run_ui_smoke:
+        description: Run the separate DuoVaultSmoke UI scheme (iOS 17+)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: github.event.repository.private == false
     name: iOS
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -20,6 +25,8 @@ jobs:
       - run: brew install xcodegen
       - name: Pick an iPhone simulator
         id: sim
+        env:
+          RUN_UI_SMOKE: ${{ inputs.run_ui_smoke }}
         shell: bash
         run: |
           set -euo pipefail
@@ -36,14 +43,23 @@ jobs:
           picked="$(
             printf '%s' "$devices_json" | python3 -c '
           import json
+          import os
           import re
           import sys
 
           devices = json.load(sys.stdin)["devices"]
+          def runtime_allowed(key):
+              if "iOS" not in key:
+                  return False
+              if os.environ.get("RUN_UI_SMOKE") != "true":
+                  return True
+              match = re.search(r"iOS-(\d+)-", key)
+              return bool(match and int(match.group(1)) >= 17)
+
           udid, name, runtime = next(
               (x["udid"], x["name"], k)
               for k, v in devices.items()
-              if "iOS" in k
+              if runtime_allowed(k)
               for x in v
               if x["name"].startswith("iPhone")
           )
@@ -104,15 +120,40 @@ jobs:
           status=0
           bash tools/mobile/verify.sh ios "$udid" "$result_dir" || status=$?
           if [[ -e "$result_dir/test.xcresult" ]]; then
-            xcrun xcresulttool get test-results summary --path "$result_dir/test.xcresult" || {
+            summary="$result_dir/test-summary.json"
+            xcrun xcresulttool get test-results summary --path "$result_dir/test.xcresult" | tee "$summary" || {
               summary_status=$?
               if (( status == 0 )); then
                 status=$summary_status
               fi
             }
+            if (( status == 0 )); then
+              # Same baseline as the actual 67/67 simulator run; no success from empty or skipped suite.
+              python3 tools/mobile/check_runtime_results.py ios "$summary" --minimum 67 || status=$?
+            fi
           elif (( status == 0 )); then
             # A green verify without the result bundle has no XCTest evidence: fail.
             printf 'verify.sh exited 0 but %s is missing; XCTest evidence is required\n' "$result_dir/test.xcresult" >&2
             status=1
           fi
           exit "$status"
+      - name: Verify iOS UI smoke
+        if: inputs.run_ui_smoke == true
+        env:
+          SIMULATOR_UDID: ${{ steps.sim.outputs.udid }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/ios-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir "$out"
+          cd ios
+          xcodebuild test -project DuoVault.xcodeproj -scheme DuoVaultSmoke \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -parallel-testing-enabled NO -derivedDataPath "$out/DerivedData" \
+            -resultBundlePath "$out/smoke.xcresult" CODE_SIGNING_ALLOWED=NO \
+            -only-testing:DuoVaultUITests/DemoUISmokeTests/testLockSpaceDetailsBackQuotaAndLockAgain \
+            -only-testing:DuoVaultUITests/DemoUISmokeTests/testDevOtpScreenDoesNotOpenVault
+          cd ..
+          test -d "$out/smoke.xcresult"
+          xcrun xcresulttool get test-results summary --path "$out/smoke.xcresult" | tee "$out/summary.json"
+          python3 tools/mobile/check_runtime_results.py ios "$out/summary.json" --minimum 2

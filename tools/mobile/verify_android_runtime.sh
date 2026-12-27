@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Disposable hosted Linux emulator evidence. No real accounts or backend.
+set -euo pipefail
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [[ $(uname -s) != Linux || ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted || -z ${RUNNER_TEMP:-} || -z ${ANDROID_HOME:-} || -z ${GITHUB_RUN_ID:-} || -z ${GITHUB_RUN_ATTEMPT:-} ]]; then
+  echo 'Run only in the isolated Linux Actions job with Android SDK and RUNNER_TEMP.' >&2
+  exit 2
+fi
+if [[ ! "$GITHUB_RUN_ID" =~ ^[0-9]+$ || ! "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]; then
+  echo 'Invalid run identifier.' >&2
+  exit 2
+fi
+work="$RUNNER_TEMP/duetvault-api29-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+mkdir "$work"
+export ANDROID_AVD_HOME="$work/avd"
+mkdir "$ANDROID_AVD_HOME"
+serial=emulator-5554
+avd_name="duetvault_api29_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+image='system-images;android-29;google_apis;x86_64'
+adb="$ANDROID_HOME/platform-tools/adb"
+emulator="$ANDROID_HOME/emulator/emulator"
+command -v sdkmanager >/dev/null
+command -v avdmanager >/dev/null
+[[ -x "$adb" ]]
+# Fail closed on adb failure, not just a nonempty listing.
+if ! listing=$("$adb" devices); then echo 'Cannot enumerate Android devices' >&2; exit 1; fi
+devices=$(printf '%s\n' "$listing" | awk 'NR > 1 && NF { print $1 }')
+if [[ -n "$devices" ]]; then
+  echo 'Preexisting Android device detected; refusing to run.' >&2
+  exit 1
+fi
+# Standard GitHub Linux host only: fail rather than use slow software CPU emulation.
+[[ -c /dev/kvm ]] || { echo 'KVM device unavailable' >&2; exit 1; }
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+  command -v setfacl >/dev/null
+  # Only this job's UID, not world-writable access, on the disposable hosted VM.
+  sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+fi
+[[ -r /dev/kvm && -w /dev/kvm ]]
+if [[ ! -x "$emulator" ]]; then
+  # Never auto-accept legal terms. Existing SDK license acceptance is required.
+  sdkmanager --install emulator </dev/null
+fi
+"$emulator" -version
+"$emulator" -accel-check
+sdkmanager --install "$image" </dev/null
+printf 'no\n' | avdmanager create avd --name "$avd_name" --package "$image"
+"$emulator" -avd "$avd_name" -port 5554 -accel on -gpu swiftshader_indirect \
+  -no-window -no-audio -no-snapshot -wipe-data -no-boot-anim > "$work/emulator.log" 2>&1 &
+pid=$!
+cleanup() {
+  # Serial alone is not ownership. Ask for the unique AVD name before sending emu kill.
+  local actual
+  if actual=$(timeout 5 "$adb" -s "$serial" emu avd name 2>/dev/null | awk 'NR == 1 { print }' | tr -d '\r') && [[ "$actual" == "$avd_name" ]]; then
+    timeout 5 "$adb" -s "$serial" emu kill >/dev/null 2>&1 || true
+  fi
+  if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; fi
+  wait "$pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+if ! timeout 180 "$adb" -s "$serial" wait-for-device; then
+  tail -n 40 "$work/emulator.log" >&2
+  exit 1
+fi
+ready=0
+deadline=$((SECONDS + 180))
+while (( SECONDS < deadline )); do
+  if [[ $(timeout 5 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; then
+    ready=1
+    break
+  fi
+  sleep 2
+done
+if [[ "$ready" != 1 ]]; then tail -n 40 "$work/emulator.log" >&2; exit 1; fi
+listing=$("$adb" devices)
+[[ $(printf '%s\n' "$listing" | awk 'NR > 1 && NF { print $1, $2 }') == "$serial device" ]]
+actual_name=$(timeout 5 "$adb" -s "$serial" emu avd name | awk 'NR == 1 { print }' | tr -d '\r')
+[[ "$actual_name" == "$avd_name" ]]
+api=$("$adb" -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r')
+abi=$("$adb" -s "$serial" shell getprop ro.product.cpu.abi | tr -d '\r')
+hardware=$("$adb" -s "$serial" shell getprop ro.hardware | tr -d '\r')
+printf 'Runtime device: %s API %s ABI %s hardware %s\n' "$serial" "$api" "$abi" "$hardware"
+[[ "$api" == 29 && "$abi" == x86_64 && ( "$hardware" == ranchu || "$hardware" == goldfish ) ]]
+"$adb" -s "$serial" shell input keyevent 82
+"$adb" -s "$serial" shell settings put global window_animation_scale 0
+"$adb" -s "$serial" shell settings put global transition_animation_scale 0
+"$adb" -s "$serial" shell settings put global animator_duration_scale 0
+export ANDROID_SERIAL="$serial"
+results="$root/android/app/build/outputs/androidTest-results/connected/debug"
+[[ ! -e "$results" ]] || { echo 'Stale connected results directory; refuse to reuse evidence.' >&2; exit 1; }
+cd "$root/android"
+./gradlew --no-daemon --console=plain connectedDebugAndroidTest
+cd "$root"
+python3 tools/mobile/check_runtime_results.py android "$results"
