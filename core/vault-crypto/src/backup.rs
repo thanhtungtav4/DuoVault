@@ -24,6 +24,8 @@ const MAGIC: [u8; 4] = *b"DVBK";
 const SUITE: u16 = 1;
 const SLOTS_AT: usize = 8 + Scope::ENCODED_LEN + 8 * 4;
 const HEADER_LEN: usize = SLOTS_AT + PASSWORD_SLOT_LEN + WRAPPED_KEY_LEN;
+/// Trần cả phần đầu, để không chạy Argon2id cho thứ chắc chắn hỏng.
+pub const MAX_BACKUP_LEN: usize = HEADER_LEN + Purpose::Backup.max_sealed();
 
 /// Các khe hiện hành của két, chép nguyên vào bản sao lưu.
 #[derive(Debug, Clone, Copy)]
@@ -85,8 +87,12 @@ impl<'a> Backup<'a> {
     /// `vault` là ID két của tài khoản này.
     ///
     /// # Errors
-    /// [`Error::Malformed`] hoặc [`Error::ContextMismatch`] khi thuộc két khác.
+    /// [`Error::Malformed`], [`Error::LimitExceeded`], hoặc
+    /// [`Error::ContextMismatch`] khi thuộc két khác.
     pub fn read(raw: &'a [u8], vault: ContainerId) -> Result<Self, Error> {
+        if raw.len() > MAX_BACKUP_LEN {
+            return Err(Error::LimitExceeded);
+        }
         let mut input = Reader::new(raw);
         if input.begin(MAGIC)? != SUITE {
             return Err(Error::UnsupportedSuite);
@@ -99,7 +105,7 @@ impl<'a> Backup<'a> {
             password_version: input.u64()?,
             recovery_version: input.u64()?,
         };
-        if backup.version == 0 || raw.len() < HEADER_LEN {
+        if backup.version == 0 || raw.len() < HEADER_LEN + sealed::OVERHEAD {
             return Err(Error::Malformed);
         }
         if backup.scope.kind() != ContainerKind::Vault || backup.scope.id() != vault {

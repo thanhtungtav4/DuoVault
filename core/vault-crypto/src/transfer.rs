@@ -28,6 +28,7 @@ pub const RECEIPT_LEN: usize = 8 + 32 + SIGNATURE_LEN;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Terms {
     transfer: TransferId,
+    session: [u8; 32],
     destination: [u8; 32],
     anchor: Anchor,
     objects: u32,
@@ -35,11 +36,18 @@ pub struct Terms {
 }
 
 impl Terms {
-    pub(crate) const ENCODED_LEN: usize = 8 + 16 + 32 + ANCHOR_LEN + 4 + 8;
+    pub(crate) const ENCODED_LEN: usize = 8 + 16 + 32 + 32 + ANCHOR_LEN + 4 + 8;
 
     #[must_use]
     pub const fn transfer(&self) -> TransferId {
         self.transfer
+    }
+
+    /// Mã băm bắt tay của lần ghép cặp. ID phiên do server cấp có thể bị cấp
+    /// lại; giá trị này thì không, nên biên nhận không dùng được cho lần khác.
+    #[must_use]
+    pub const fn session(&self) -> [u8; 32] {
+        self.session
     }
 
     /// Mã băm khóa công khai của máy nhận.
@@ -68,6 +76,7 @@ impl Terms {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer::begin(TERMS_MAGIC, SUITE);
         out.bytes(self.transfer.as_bytes())
+            .bytes(&self.session)
             .bytes(&self.destination)
             .bytes(&self.anchor.to_bytes())
             .u32(self.objects)
@@ -84,6 +93,7 @@ impl Terms {
         }
         let terms = Self {
             transfer: TransferId::new(input.array()?)?,
+            session: input.array()?,
             destination: input.array()?,
             anchor: Anchor::from_bytes(input.take(ANCHOR_LEN)?)?,
             objects: input.u32()?,
@@ -96,7 +106,7 @@ impl Terms {
         Ok(terms)
     }
 
-    fn describe(transfer: TransferId, destination: [u8; 32], vault: &Vault) -> Result<Self, Error> {
+    fn describe(session: Session, destination: [u8; 32], vault: &Vault) -> Result<Self, Error> {
         let entries = vault.manifest.entries();
         let object_bytes = entries
             .iter()
@@ -105,12 +115,20 @@ impl Terms {
             })
             .ok_or(Error::LimitExceeded)?;
         Ok(Self {
-            transfer,
+            transfer: session.transfer,
+            session: session.handshake_hash,
             destination,
             anchor: vault.anchor,
             objects: u32::try_from(entries.len()).map_err(|_| Error::LimitExceeded)?,
             object_bytes,
         })
+    }
+
+    const fn session_id(&self) -> Session {
+        Session {
+            transfer: self.transfer,
+            handshake_hash: self.session,
+        }
     }
 
     fn hash(&self) -> [u8; 32] {
@@ -123,6 +141,9 @@ impl Terms {
 
     /// Máy cũ kiểm biên nhận trước khi coi két đã sang máy mới. Biên nhận
     /// **không** cho phép xóa két cũ: việc đó chờ promote và cửa sổ hủy 24 giờ.
+    ///
+    /// `self` phải là điều khoản máy cũ tự giữ từ [`OutgoingTransfer`], không phải
+    /// bản do relay đưa lại.
     ///
     /// # Errors
     /// [`Error::ContextMismatch`] hoặc [`Error::Authentication`].
@@ -156,13 +177,20 @@ pub struct OutgoingTransfer {
     pub terms: Terms,
 }
 
+/// Đúng một lần ghép cặp.
+#[derive(Clone, Copy)]
+pub(crate) struct Session {
+    pub transfer: TransferId,
+    pub handshake_hash: [u8; 32],
+}
+
 pub(crate) fn pack(
     key: &Secret,
-    transfer: TransferId,
+    session: Session,
     destination: &DevicePublicKeys,
     source: &VaultSource<'_>,
 ) -> Result<(Terms, Vec<u8>), Error> {
-    let terms = Terms::describe(transfer, destination.fingerprint(), &source.check()?)?;
+    let terms = Terms::describe(session, destination.fingerprint(), &source.check()?)?;
     let bound = terms.to_bytes();
     let package = sealed::seal(
         key.expose(),
@@ -243,7 +271,7 @@ impl IncomingTransfer {
         let mut input = Reader::new(&plain);
         let key = ContainerKey::from_slice(self.terms.anchor.scope(), input.take(32)?)?;
         let vault = Vault::decode(key, input)?;
-        let described = Terms::describe(self.terms.transfer, self.terms.destination, &vault)?;
+        let described = Terms::describe(self.terms.session_id(), self.terms.destination, &vault)?;
         if described != self.terms {
             return Err(Error::Authentication);
         }
@@ -275,7 +303,8 @@ impl ReceivedVault {
         &self.checklist
     }
 
-    /// Trao két và ký biên nhận, chỉ khi mọi tệp đã kiểm.
+    /// Trao két và ký biên nhận, chỉ khi mọi tệp đã kiểm. Lớp gọi phải đưa tệp
+    /// xuống đĩa bền (`fsync`) **trước** khi kiểm, và kiểm đúng bản đã ghi.
     ///
     /// # Errors
     /// [`Error::Incomplete`]; [`Error::ContextMismatch`] khi không phải máy nhận.
@@ -316,9 +345,12 @@ mod tests {
     fn a_package_must_match_the_agreed_terms() {
         let owner = Owner::new();
         let phone = DeviceIdentity::generate(DeviceId::new([2; 16]).unwrap()).unwrap();
-        let transfer = TransferId::new([5; 16]).unwrap();
+        let session = Session {
+            transfer: TransferId::new([5; 16]).unwrap(),
+            handshake_hash: [6; 32],
+        };
         let key = Secret::generate().unwrap();
-        let (honest, _) = pack(&key, transfer, phone.public(), &owner.source()).unwrap();
+        let (honest, _) = pack(&key, session, phone.public(), &owner.source()).unwrap();
         let open = |terms: Terms| {
             let bound = terms.to_bytes();
             let plain = encode_with_key(&owner.source()).unwrap();

@@ -46,6 +46,10 @@ pub(crate) enum Purpose {
 impl Purpose {
     /// Trần bản rõ, kiểm trước mọi phép mật mã để hộp do server đưa không bắt
     /// máy khách làm việc vô ích.
+    pub(crate) const fn max_sealed(self) -> usize {
+        self.max_plaintext() + OVERHEAD
+    }
+
     const fn max_plaintext(self) -> usize {
         match self {
             Self::Metadata => MAX_SEALED_METADATA_LEN - OVERHEAD,

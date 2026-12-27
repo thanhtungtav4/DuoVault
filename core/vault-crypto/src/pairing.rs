@@ -15,6 +15,12 @@
 //! Máy cũ nhận diện máy mới qua mã băm lời mời trong QR. Chiều ngược lại yếu
 //! hơn: ai chụp được QR có thể đóng vai máy cũ và đẩy sang một két lạ. Vì vậy
 //! máy mới chỉ nhận sau khi người dùng thấy cùng một mã trên cả hai máy.
+//!
+//! Mã phải chịu được kẻ đứng giữa có đủ thời gian tính toán: nó chỉ có 10^8 giá
+//! trị, nên ai được chọn đầu vào sau cùng sẽ thử tới khi hai màn hình trùng nhau.
+//! Lời mời vì vậy cam kết trước một số ngẫu nhiên, tin 2 mới mở ra, và mã chỉ
+//! phụ thuộc lời mời, tin 1 và số đó. Máy mới đã bị buộc trước khi thấy tin 1;
+//! máy cũ gửi tin 1 khi chưa biết số. Mỗi lần quét kẻ gian chỉ đoán được một lần.
 
 use hpke_rs::{HpkePrivateKey, HpkePublicKey};
 use sha2::{Digest, Sha256};
@@ -28,7 +34,7 @@ use crate::grant::{
     hpke,
 };
 use crate::keys::{Secret, opaque_debug};
-use crate::transfer::{IncomingTransfer, OutgoingTransfer, Terms};
+use crate::transfer::{IncomingTransfer, OutgoingTransfer, Session, Terms};
 use crate::vault::VaultSource;
 use crate::{Error, TransferId};
 
@@ -46,11 +52,13 @@ const FINAL_MAGIC: [u8; 4] = *b"DVP3";
 const NOISE: &str = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
 /// Khóa tạm 32 byte và tag của nội dung rỗng.
 const NOISE_LEN: usize = 32 + 16;
-const OFFER_BODY_LEN: usize = 8 + 16 + 8 + DevicePublicKeys::ENCODED_LEN + KEM_PUBLIC_LEN;
+const REPLY_LEN: usize = NOISE_LEN + 32;
+const OFFER_BODY_LEN: usize = 8 + 16 + 8 + 32 + DevicePublicKeys::ENCODED_LEN + KEM_PUBLIC_LEN;
 const FINAL_BODY_LEN: usize = 32 + Terms::ENCODED_LEN + DevicePublicKeys::ENCODED_LEN;
 
 const OFFER_SIGN_LABEL: &[u8] = b"duetvault/pairing/v1/offer\0";
 const OFFER_HASH_LABEL: &[u8] = b"duetvault/pairing/v1/offer-hash\0";
+const COMMIT_LABEL: &[u8] = b"duetvault/pairing/v1/commit\0";
 const KEM_LABEL: &[u8] = b"duetvault/pairing/v1/kem\0";
 const PSK_LABEL: &[u8] = b"duetvault/pairing/v1/psk\0";
 const PROLOGUE_LABEL: &[u8] = b"duetvault/pairing/v1/prologue\0";
@@ -62,10 +70,14 @@ const SOURCE_SIGN_LABEL: &[u8] = b"duetvault/pairing/v1/source\0";
 pub struct ConfirmationCode(String);
 
 impl ConfirmationCode {
-    fn new(handshake_hash: &[u8]) -> Result<Self, Error> {
+    /// Cố ý không nhận mã băm bắt tay: nó chứa khóa tạm mà máy mới chọn sau khi
+    /// đã thấy tin 1.
+    fn new(offer_hash: &[u8; 32], first: &[u8], nonce: &Secret) -> Result<Self, Error> {
         let digest = Sha256::new()
             .chain_update(CODE_LABEL)
-            .chain_update(handshake_hash)
+            .chain_update(offer_hash)
+            .chain_update(first)
+            .chain_update(nonce.expose())
             .finalize();
         let number = Reader::new(&digest).u64()? % 100_000_000;
         Ok(Self(format!(
@@ -89,6 +101,7 @@ pub struct PairingOffer {
     offer: Vec<u8>,
     offer_hash: [u8; 32],
     secret: Secret,
+    nonce: Secret,
     kem: HpkePrivateKey,
 }
 opaque_debug!(PairingOffer);
@@ -106,6 +119,7 @@ impl PairingOffer {
             transfer,
             now.saturating_add(PAIRING_SECONDS),
             Secret::generate()?,
+            Secret::generate()?,
             &Secret::generate()?,
         )
     }
@@ -115,12 +129,14 @@ impl PairingOffer {
         transfer: TransferId,
         expires_at: u64,
         secret: Secret,
+        nonce: Secret,
         kem_seed: &Secret,
     ) -> Result<Self, Error> {
         let (kem, kem_public) = derive_kem(kem_seed)?;
         let mut out = Writer::begin(OFFER_MAGIC, SUITE);
         out.bytes(transfer.as_bytes())
             .u64(expires_at)
+            .bytes(&hash(COMMIT_LABEL, nonce.expose()))
             .bytes(&identity.public().to_bytes())
             .bytes(&kem_public);
         let signature = identity.sign(OFFER_SIGN_LABEL, out.as_slice());
@@ -132,6 +148,7 @@ impl PairingOffer {
             offer_hash: hash(OFFER_HASH_LABEL, &offer),
             offer,
             secret,
+            nonce,
             kem,
         })
     }
@@ -199,9 +216,9 @@ impl PairingOffer {
         noise
             .read_message(&message, &mut [0; NOISE_LEN])
             .map_err(|_| Error::Authentication)?;
-        let mut reply = [0; NOISE_LEN];
+        let mut reply = [0; REPLY_LEN];
         noise
-            .write_message(&[], &mut reply)
+            .write_message(self.nonce.expose(), &mut reply)
             .map_err(|_| Error::Random)?;
         let mut out = Writer::begin(REPLY_MAGIC, SUITE);
         out.bytes(&reply);
@@ -209,7 +226,8 @@ impl PairingOffer {
         Ok((
             DestinationPairing {
                 transfer: self.transfer,
-                code: ConfirmationCode::new(&handshake_hash)?,
+                expires_at: self.expires_at,
+                code: ConfirmationCode::new(&self.offer_hash, first, &self.nonce)?,
                 handshake_hash,
                 channel: noise.into_transport_mode().map_err(|_| Error::Malformed)?,
             },
@@ -221,6 +239,7 @@ impl PairingOffer {
 /// Máy mới, chờ tin 3.
 pub struct DestinationPairing {
     transfer: TransferId,
+    expires_at: u64,
     code: ConfirmationCode,
     handshake_hash: [u8; 32],
     channel: TransportState,
@@ -235,12 +254,17 @@ impl DestinationPairing {
 
     /// # Errors
     /// [`Error::Authentication`] khi tin hoặc chữ ký sai;
-    /// [`Error::ContextMismatch`] khi điều khoản dành cho phiên hay máy khác.
+    /// [`Error::ContextMismatch`] khi điều khoản dành cho phiên hay máy khác;
+    /// [`Error::Expired`].
     pub fn receive(
         mut self,
         message: &[u8],
         identity: &DeviceIdentity,
+        now: u64,
     ) -> Result<UnconfirmedTransfer, Error> {
+        if now >= self.expires_at {
+            return Err(Error::Expired);
+        }
         let sealed = begin(message, FINAL_MAGIC)?.rest();
         if sealed.len() != FINAL_BODY_LEN + SIGNATURE_LEN + 16 {
             return Err(Error::Malformed);
@@ -263,6 +287,7 @@ impl DestinationPairing {
             signature.try_into().map_err(|_| Error::Malformed)?,
         )?;
         if terms.transfer() != self.transfer
+            || terms.session() != self.handshake_hash
             || terms.destination() != identity.public().fingerprint()
             || source.device() == identity.public().device()
         {
@@ -288,22 +313,33 @@ impl UnconfirmedTransfer {
         &self.code
     }
 
-    /// Khóa của bên gửi, để đối chiếu với danh sách thiết bị của tài khoản.
+    /// Khóa của bên gửi, để hiện tên máy cho người dùng.
     #[must_use]
     pub const fn source(&self) -> &DevicePublicKeys {
         self.transfer.source()
     }
 
     /// Chỉ gọi khi người dùng đã thấy mã này trên **màn hình máy cũ**.
-    #[must_use]
-    pub fn confirm(self) -> IncomingTransfer {
-        self.transfer
+    /// `account` là khóa các thiết bị đã xác minh của tài khoản.
+    ///
+    /// # Errors
+    /// [`Error::ContextMismatch`] khi bên gửi không thuộc `account`.
+    pub fn confirm(self, account: &[DevicePublicKeys]) -> Result<IncomingTransfer, Error> {
+        if account.contains(self.transfer.source()) {
+            Ok(self.transfer)
+        } else {
+            Err(Error::ContextMismatch)
+        }
     }
 }
 
 /// Máy cũ, sau khi quét QR.
 pub struct SourcePairing {
     transfer: TransferId,
+    expires_at: u64,
+    offer_hash: [u8; 32],
+    commitment: [u8; 32],
+    first: Vec<u8>,
     destination: DevicePublicKeys,
     noise: HandshakeState,
 }
@@ -341,6 +377,7 @@ impl SourcePairing {
             return Err(Error::ContextMismatch);
         }
         let expires_at = input.u64()?;
+        let commitment = input.array()?;
         let destination = DevicePublicKeys::from_bytes(input.take(DevicePublicKeys::ENCODED_LEN)?)?;
         destination.verify(
             OFFER_SIGN_LABEL,
@@ -376,28 +413,44 @@ impl SourcePairing {
             .map_err(|_| Error::Random)?;
         let mut out = Writer::begin(FIRST_MAGIC, SUITE);
         out.bytes(&encapsulated).bytes(&first);
+        let first = out.finish();
         let pairing = Self {
             transfer,
+            expires_at,
+            offer_hash,
+            commitment,
+            first: first.clone(),
             destination,
             noise,
         };
-        Ok((pairing, out.finish()))
+        Ok((pairing, first))
     }
 
     /// # Errors
-    /// [`Error::Authentication`] khi tin 2 không đến từ máy đã hiện QR.
-    pub fn read_reply(mut self, reply: &[u8]) -> Result<VerifiedDestination, Error> {
+    /// [`Error::Authentication`] khi tin 2 không đến từ máy đã hiện QR, hoặc số
+    /// mở ra khác số đã cam kết; [`Error::Expired`].
+    pub fn read_reply(mut self, reply: &[u8], now: u64) -> Result<VerifiedDestination, Error> {
+        if now >= self.expires_at {
+            return Err(Error::Expired);
+        }
         let mut input = begin(reply, REPLY_MAGIC)?;
-        let message: [u8; NOISE_LEN] = input.array()?;
+        let message: [u8; REPLY_LEN] = input.array()?;
         input.end()?;
-        self.noise
-            .read_message(&message, &mut [0; NOISE_LEN])
+        let mut plain = Zeroizing::new([0; REPLY_LEN]);
+        let len = self
+            .noise
+            .read_message(&message, plain.as_mut())
             .map_err(|_| Error::Authentication)?;
+        let nonce = Secret::from_slice(&plain[..len])?;
+        if !bool::from(hash(COMMIT_LABEL, nonce.expose()).ct_eq(&self.commitment)) {
+            return Err(Error::Authentication);
+        }
         let handshake_hash = noise_hash(&self.noise)?;
         Ok(VerifiedDestination {
             transfer: self.transfer,
             destination: self.destination,
-            code: ConfirmationCode::new(&handshake_hash)?,
+            expires_at: self.expires_at,
+            code: ConfirmationCode::new(&self.offer_hash, &self.first, &nonce)?,
             handshake_hash,
             channel: self
                 .noise
@@ -410,6 +463,7 @@ impl SourcePairing {
 /// Máy cũ, đã chắc bên kia là máy hiện QR.
 pub struct VerifiedDestination {
     transfer: TransferId,
+    expires_at: u64,
     destination: DevicePublicKeys,
     code: ConfirmationCode,
     handshake_hash: [u8; 32],
@@ -423,25 +477,39 @@ impl VerifiedDestination {
         &self.code
     }
 
-    /// Lớp gọi phải đối chiếu đây là thiết bị đã xác minh của cùng tài khoản.
+    /// Khóa của máy nhận, để hiện tên máy cho người dùng.
     #[must_use]
     pub const fn destination(&self) -> &DevicePublicKeys {
         &self.destination
     }
 
     /// Tạo tin 3 và gói chuyển. Chỉ gọi sau khi người dùng đồng ý với đúng máy.
+    /// `account` là khóa các thiết bị đã xác minh của tài khoản.
     ///
     /// # Errors
+    /// [`Error::ContextMismatch`] khi máy nhận không thuộc `account`;
+    /// [`Error::Expired`];
     /// Lỗi của [`VaultSource`] khi két không tự mở lại được, hoặc
     /// [`Error::Random`].
     pub fn send(
         mut self,
         identity: &DeviceIdentity,
         vault: &VaultSource<'_>,
+        account: &[DevicePublicKeys],
+        now: u64,
     ) -> Result<OutgoingTransfer, Error> {
+        if now >= self.expires_at {
+            return Err(Error::Expired);
+        }
+        if !account.contains(&self.destination) {
+            return Err(Error::ContextMismatch);
+        }
         let key = Secret::generate()?;
-        let (terms, package) =
-            crate::transfer::pack(&key, self.transfer, &self.destination, vault)?;
+        let session = Session {
+            transfer: self.transfer,
+            handshake_hash: self.handshake_hash,
+        };
+        let (terms, package) = crate::transfer::pack(&key, session, &self.destination, vault)?;
         let mut body = Zeroizing::new(Vec::with_capacity(FINAL_BODY_LEN + SIGNATURE_LEN));
         body.extend_from_slice(key.expose());
         body.extend_from_slice(&terms.to_bytes());
@@ -526,7 +594,7 @@ fn hash(label: &[u8], bytes: &[u8]) -> [u8; 32] {
 pub(crate) mod tests {
     use super::*;
     use crate::keys::ContainerKey;
-    use crate::manifest::{Change, Manifest};
+    use crate::manifest::{Anchor, Change, Manifest};
     use crate::{ContainerId, ContainerKind, DeviceId, Scope};
 
     pub(crate) struct Owner {
@@ -534,6 +602,7 @@ pub(crate) mod tests {
         key: ContainerKey,
         metadata: Vec<u8>,
         manifest: Vec<u8>,
+        anchor: Anchor,
     }
 
     impl Owner {
@@ -548,9 +617,13 @@ pub(crate) mod tests {
                 membership_version: 1,
                 created_at: 1,
             };
+            let manifest = Manifest::sign(&identity, None, change, Vec::new()).unwrap();
             Self {
+                anchor: Manifest::open(&manifest, &scope, None, &[], |_| Some(identity.public()))
+                    .unwrap()
+                    .1,
                 metadata: key.create_metadata_key().unwrap().1,
-                manifest: Manifest::sign(&identity, None, change, Vec::new()).unwrap(),
+                manifest,
                 identity,
                 key,
             }
@@ -562,6 +635,7 @@ pub(crate) mod tests {
                 wrapped_metadata_key: &self.metadata,
                 manifest: &self.manifest,
                 signer: self.identity.public(),
+                anchor: &self.anchor,
             }
         }
     }
@@ -595,15 +669,20 @@ pub(crate) mod tests {
         signer: &DeviceIdentity,
         sent_as: TransferId,
         signed_hash: Option<[u8; 32]>,
+        agreed_hash: Option<[u8; 32]>,
     ) -> Result<(), Error> {
         let (owner, phone) = (Owner::new(), device(2));
         let offer = PairingOffer::create(&phone, transfer(5), 0).unwrap();
         let (source, first) = SourcePairing::scan(&offer.qr(), offer.offer(), 0).unwrap();
         let (destination, reply) = offer.respond(&first, 0).unwrap();
-        let mut source = source.read_reply(&reply).unwrap();
+        let mut source = source.read_reply(&reply, 0).unwrap();
+        let session = Session {
+            transfer: sent_as,
+            handshake_hash: agreed_hash.unwrap_or(source.handshake_hash),
+        };
         let key = Secret::generate().unwrap();
         let (terms, _) =
-            crate::transfer::pack(&key, sent_as, phone.public(), &owner.source()).unwrap();
+            crate::transfer::pack(&key, session, phone.public(), &owner.source()).unwrap();
         let mut body = [
             key.expose().as_slice(),
             &terms.to_bytes(),
@@ -617,27 +696,92 @@ pub(crate) mod tests {
         source.channel.write_message(&body, &mut sealed).unwrap();
         let mut message = Writer::begin(FINAL_MAGIC, SUITE);
         message.bytes(&sealed);
-        destination.receive(&message.finish(), &phone).map(drop)
+        destination.receive(&message.finish(), &phone, 0).map(drop)
     }
 
     #[test]
     fn a_source_must_prove_its_identity_in_this_session() {
         let (old_phone, thief) = (device(1), device(3));
         let known = old_phone.public();
-        receive_from(known, &old_phone, transfer(5), None).unwrap();
+        receive_from(known, &old_phone, transfer(5), None, None).unwrap();
         // Người chụp QR mạo nhận là máy cũ của tài khoản.
         assert_eq!(
-            receive_from(known, &thief, transfer(5), None),
+            receive_from(known, &thief, transfer(5), None, None),
             Err(Error::Authentication)
         );
         // Chữ ký thật của máy cũ, chép từ một phiên khác.
         assert_eq!(
-            receive_from(known, &old_phone, transfer(5), Some([1; 32])),
+            receive_from(known, &old_phone, transfer(5), Some([1; 32]), None),
             Err(Error::Authentication)
         );
         assert_eq!(
-            receive_from(known, &old_phone, transfer(6), None),
+            receive_from(known, &old_phone, transfer(6), None, None),
             Err(Error::ContextMismatch)
         );
+        // Điều khoản của một phiên khác cùng ID.
+        assert_eq!(
+            receive_from(known, &old_phone, transfer(5), None, Some([1; 32])),
+            Err(Error::ContextMismatch)
+        );
+    }
+
+    /// Kẻ tráo QR giữ cả lời mời giả, nên trả lời máy cũ bao nhiêu khóa tạm tùy
+    /// ý cũng được. Mã không đổi theo khóa tạm thì không có gì để dò.
+    #[test]
+    fn a_reply_cannot_be_ground_to_a_chosen_code() {
+        let thief = device(3);
+        let fresh = |nonce| {
+            PairingOffer::with_material(
+                &thief,
+                transfer(5),
+                PAIRING_SECONDS,
+                Secret::from_slice(&[7; 32]).unwrap(),
+                Secret::from_slice(&[nonce; 32]).unwrap(),
+                &Secret::from_slice(&[8; 32]).unwrap(),
+            )
+            .unwrap()
+        };
+        let shown = fresh(1);
+        let scan = || SourcePairing::scan_with(&shown.qr(), shown.offer(), 0, Some(&[9; 32]));
+        let (source, first) = scan().unwrap();
+        let mut replies = Vec::new();
+        let codes: Vec<_> = (1..=16)
+            .map(|ephemeral| {
+                let (pairing, reply) = fresh(1)
+                    .respond_with(&first, 0, Some(&[ephemeral; 32]))
+                    .unwrap();
+                assert!(!replies.contains(&reply));
+                replies.push(reply);
+                pairing.code
+            })
+            .collect();
+        assert!(codes.iter().all(|code| *code == codes[0]));
+        assert_eq!(source.read_reply(&replies[7], 0).unwrap().code, codes[0]);
+
+        // Đổi số sau khi đã thấy tin 1: mở ra không khớp cam kết.
+        let (source, first) = scan().unwrap();
+        let mut changed = fresh(1);
+        changed.nonce = Secret::from_slice(&[2; 32]).unwrap();
+        let (pairing, reply) = changed.respond(&first, 0).unwrap();
+        assert_ne!(pairing.code, codes[0]);
+        assert_eq!(
+            source.read_reply(&reply, 0).err(),
+            Some(Error::Authentication)
+        );
+    }
+
+    /// Chiều kia: người có ảnh QR chọn tin 1, nhưng số của máy mới chưa mở.
+    #[test]
+    fn the_code_depends_on_every_input() {
+        let nonce = |byte| Secret::from_slice(&[byte; 32]).unwrap();
+        let code = |offer, first: &[u8], n| ConfirmationCode::new(&[offer; 32], first, &nonce(n));
+        let base = code(1, b"first", 1).unwrap();
+        for other in [
+            code(2, b"first", 1),
+            code(1, b"other", 1),
+            code(1, b"first", 2),
+        ] {
+            assert_ne!(other.unwrap(), base);
+        }
     }
 }

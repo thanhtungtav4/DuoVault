@@ -308,16 +308,16 @@ class Noise:
         self.ck, self.k = self.hkdf(ikm, 2)
         self.n = 0
 
-    def message(self, ephemeral_public, shared=None):
-        """Token e (chế độ psk trộn cả vào khóa), tùy chọn ee, nội dung rỗng."""
+    def message(self, ephemeral_public, shared=None, payload=b""):
+        """Token e (chế độ psk trộn cả vào khóa), tùy chọn ee, rồi nội dung."""
         self.mix_hash(ephemeral_public)
         self.mix_key(ephemeral_public)
         if shared is not None:
             self.mix_key(shared)
-        tag = noise_encrypt(self.k, self.n, b"", self.h)
-        self.mix_hash(tag)
+        sealed = noise_encrypt(self.k, self.n, payload, self.h)
+        self.mix_hash(sealed)
         self.n += 1
-        return ephemeral_public + tag
+        return ephemeral_public + sealed
 
     def split(self):
         return self.hkdf(b"", 2)
@@ -421,7 +421,9 @@ def move_vault(source, destination, vault, vault_key, wrapped_metadata, signed, 
     transfer_id, expires_at = b"\x05" * 16, 1_800_000_900
     qr_secret, kem_seed = pattern(0x12, 32), pattern(0x13, 32)
     kem_public = derive_kem_public(kem_seed)
-    offer = begin(b"DVPO", 1) + transfer_id + u64(expires_at) + destination.public + kem_public
+    code_nonce = pattern(0x1C, 32)
+    offer = begin(b"DVPO", 1) + transfer_id + u64(expires_at) + sha256(p + b"commit\0", code_nonce)
+    offer += destination.public + kem_public
     offer += destination.signing.sign(p + b"offer\0" + offer)
     offer_hash = sha256(p + b"offer-hash\0", offer)
     qr = begin(b"DVQR", 1) + transfer_id + offer_hash + qr_secret
@@ -432,12 +434,15 @@ def move_vault(source, destination, vault, vault_key, wrapped_metadata, signed, 
     ephemeral, reply_ephemeral = pattern(0x15, 32), pattern(0x16, 32)
     first = begin(b"DVP1", 1) + encapsulated + noise.message(x25519_public(ephemeral))
     reply_public = x25519_public(reply_ephemeral)
-    reply = begin(b"DVP2", 1) + noise.message(reply_public, x25519(ephemeral, reply_public))
-    number = int.from_bytes(sha256(p + b"code\0", noise.h)[:8], "big") % 100_000_000
+    reply = begin(b"DVP2", 1) + noise.message(
+        reply_public, x25519(ephemeral, reply_public), code_nonce
+    )
+    number = int.from_bytes(sha256(p + b"code\0", offer_hash + first + code_nonce)[:8], "big")
+    number %= 100_000_000
     code = f"{number // 10_000:04} {number % 10_000:04}"
 
     anchor = begin(b"DVAN", 1) + vault + u64(1) + u64(1) + u64(1) + head_hash
-    terms = begin(b"DVTT", 1) + transfer_id + destination.fingerprint + anchor
+    terms = begin(b"DVTT", 1) + transfer_id + noise.h + destination.fingerprint + anchor
     terms += u32(1) + u64(total)
     transfer_key = pattern(0x17, 32)
     body = transfer_key + terms + source.public
@@ -460,6 +465,7 @@ def move_vault(source, destination, vault, vault_key, wrapped_metadata, signed, 
         "transfer_id": transfer_id.hex(),
         "expires_at": expires_at,
         "qr_secret": qr_secret.hex(),
+        "code_nonce": code_nonce.hex(),
         "offer_kem_seed": kem_seed.hex(),
         "reply_ephemeral": reply_ephemeral.hex(),
         "offer": offer.hex(),

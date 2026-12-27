@@ -69,25 +69,31 @@ fn moves() -> &'static Moves {
         let owner = DeviceIdentity::generate(device(1)).unwrap();
         let phone = DeviceIdentity::generate(device(2)).unwrap();
         let (key, metadata, manifest) = empty_vault(&owner);
+        let anchor = Manifest::open(&manifest, &vault(), None, &[], |_| Some(owner.public()))
+            .unwrap()
+            .1;
         let source = VaultSource {
             key: &key,
             wrapped_metadata_key: &metadata,
             manifest: &manifest,
             signer: owner.public(),
+            anchor: &anchor,
         };
+        let account = [owner.public().clone(), phone.public().clone()];
         let pairing = new_offer(&phone);
         let (qr, offer) = (pairing.qr().to_vec(), pairing.offer().to_vec());
         let (scanned, first) = SourcePairing::scan(&qr, &offer, 0).unwrap();
         let (destination, reply) = pairing.respond(&first, 0).unwrap();
         let sent = scanned
-            .read_reply(&reply)
+            .read_reply(&reply, 0)
             .unwrap()
-            .send(&owner, &source)
+            .send(&owner, &source, &account, 0)
             .unwrap();
         let incoming = destination
-            .receive(&sent.message, &phone)
+            .receive(&sent.message, &phone, 0)
             .unwrap()
-            .confirm();
+            .confirm(&account)
+            .unwrap();
         let (_, receipt) = incoming
             .open_package(&sent.package)
             .unwrap()
@@ -128,8 +134,8 @@ fn assert_move_rejected(bytes: &[u8]) {
         (source, offer.respond(&first, 0).unwrap().0)
     };
     let (source, destination) = session();
-    assert!(source.read_reply(bytes).is_err());
-    assert!(destination.receive(bytes, &m.phone).is_err());
+    assert!(source.read_reply(bytes, 0).is_err());
+    assert!(destination.receive(bytes, &m.phone, 0).is_err());
     assert!(m.incoming.open_package(bytes).is_err());
     assert!(m.terms.verify_receipt(bytes, m.phone.public()).is_err());
     let opened = backup::Backup::read(bytes, vault().id())

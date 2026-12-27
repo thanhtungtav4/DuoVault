@@ -94,17 +94,19 @@ Noise e, ee ─────────── DVP2 ─────────�
         ◀────────────── DVP3 ──────────────── khóa chuyển, điều khoản, chữ ký máy cũ
 ```
 
-- `DVPO`: `mở đầu 8 | ID phiên 16 | hết hạn u64 | DVPK máy mới | X-Wing dùng một lần 1216 | Ed25519 64`. Mã băm lời mời = `SHA-256("offer-hash" | DVPO)`.
+- `DVPO`: `mở đầu 8 | ID phiên 16 | hết hạn u64 | cam kết 32 | DVPK máy mới | X-Wing dùng một lần 1216 | Ed25519 64`. Cam kết = `SHA-256("commit" | số ngẫu nhiên 32)`; số đó chỉ mở ra ở DVP2. Mã băm lời mời = `SHA-256("offer-hash" | DVPO)`.
 - QR `DVQR` (88 byte): `mở đầu 8 | ID phiên 16 | mã băm lời mời 32 | bí mật ngẫu nhiên 32`.
-- `DVP1`: `mở đầu 8 | enc 1120 | tin Noise 48`. `DVP2`: `mở đầu 8 | tin Noise 48`.
+- `DVP1`: `mở đầu 8 | enc 1120 | tin Noise 48`. `DVP2`: `mở đầu 8 | tin Noise 80`, nội dung là số đã cam kết; máy cũ kiểm lại cam kết.
 - Noise = `Noise_NNpsk0_25519_ChaChaPoly_SHA256`, máy cũ là bên khởi tạo. `bí mật KEM = HPKE Export(info = "kem" | mã băm lời mời, ngữ cảnh rỗng, 32)`. `PSK = HKDF-SHA256(salt = bí mật QR, ikm = bí mật KEM, "psk" | mã băm lời mời | enc)`. Prologue = `"prologue" | mã băm lời mời | enc`.
-- Mã đối chiếu = 8 byte đầu của `SHA-256("code" | mã băm bắt tay)`, lấy dư cho 10^8.
+- Mã đối chiếu = 8 byte đầu của `SHA-256("code" | mã băm lời mời | DVP1 | số đã cam kết)`, lấy dư cho 10^8.
+- **Vì sao phải cam kết trước.** Bản đầu tính mã từ mã băm bắt tay. Kẻ đứng giữa tráo QR của máy mới bằng QR của nó sẽ có hai phiên; nó chạy xong phiên với máy mới, biết mã đang hiện, rồi thử khoảng 10^8 khóa tạm trong DVP2 cho tới khi máy cũ hiện đúng mã đó. Nay phía hiện QR bị buộc vào số của nó trước khi thấy DVP1, còn phía quét gửi DVP1 khi chưa biết số. Mỗi lần người dùng quét, kẻ gian trúng với xác suất 10^-8 (Ember, review PR 92, lỗi H1).
+- Hạn trong lời mời được kiểm ở mọi bước của cả hai máy. Hai máy từ chối nhau khi khóa bên kia không nằm trong danh sách thiết bị đã xác minh do lớp gọi đưa vào.
 - `DVP3`: `mở đầu 8 | tin Noise của (khóa chuyển 32 | DVTT | DVPK máy cũ | Ed25519 64)`. Chữ ký phủ `"source" | mã băm bắt tay | phần đứng trước`.
 - Mọi nhãn trên có tiền tố `duetvault/pairing/v1/`; chữ ký lời mời dùng nhãn `offer`.
 
 ### Chuyển két và biên nhận
 
-- Điều khoản `DVTT`: `mở đầu 8 | ID phiên 16 | mã đối chiếu máy nhận 32 | DVAN | số tệp u32 | tổng byte bản mã u64`.
+- Điều khoản `DVTT`: `mở đầu 8 | ID phiên 16 | mã băm bắt tay 32 | mã đối chiếu máy nhận 32 | DVAN | số tệp u32 | tổng byte bản mã u64`.
 - Gói: hộp mục đích 8, khóa = khóa chuyển, bản rõ = `khóa két 32 | khóa siêu dữ liệu đã bọc | DVPK máy ký danh mục | DVMF`.
 - Biên nhận `DVRC`: `mở đầu 8 | SHA-256("duetvault/transfer/v1/terms" | DVTT) | Ed25519 64`, nhãn ký `duetvault/transfer/v1/receipt`. Chỉ tạo được khi mọi tệp đã khớp danh mục.
 - Tệp gửi nguyên bản mã. Nối lại sau khi ngắt: kiểm lại tệp đã có trên máy, không tin cờ "đã nhận".
@@ -128,8 +130,9 @@ Hộp dùng khóa két, bản rõ = `khóa siêu dữ liệu đã bọc | DVPK m
 | Giấu một tệp | `missing_from` chỉ ra ID; chuyển két và khôi phục báo `Incomplete` |
 | Tráo lời mời ghép cặp, đứng giữa hai máy | Sai mã băm trong QR hoặc sai PSK |
 | Ghi lại phiên ghép cặp, sau này có máy tính lượng tử | Còn X-Wing và bí mật QR |
+| Tráo QR, đứng giữa hai phiên và dò mã đối chiếu | Mỗi lần quét chỉ đoán được một lần, trúng 10^-8 |
 | Máy lạ hiện QR với khóa của máy đã xác minh | Sai chữ ký lời mời |
-| Trả gói, tệp hoặc biên nhận của phiên khác | Lỗi xác thực hoặc `ContextMismatch` |
+| Cấp lại ID phiên cũ, trả gói, tệp hoặc biên nhận của phiên khác | Lỗi xác thực hoặc `ContextMismatch` |
 | Ghép khe mật khẩu cũ vào bản sao lưu mới | Lỗi xác thực |
 
 **Không chống được, lớp gọi phải lo:**
@@ -140,7 +143,7 @@ Hộp dùng khóa két, bản rõ = `khóa siêu dữ liệu đã bọc | DVPK m
 - Quyền ký và đối chiếu khóa công khai do lớp gọi quyết định qua `authorize`.
 - **Ảnh chụp lén QR.** Người có ảnh đóng vai máy cũ được và đẩy sang một két lạ. Chỉ mã đối chiếu và danh sách thiết bị của tài khoản chặn việc đó, nên màn hình phải bắt người dùng so mã, không cho bỏ qua.
 - Hạn 15 phút dựa vào giờ máy; server phải giữ hạn riêng và hủy phiên sau lần dùng đầu.
-- Máy cũ phải xác thực lại người dùng, và so khóa máy mới với danh sách thiết bị đã xác minh, trước khi gửi.
+- Máy cũ phải xác thực lại người dùng trước khi gửi. Danh sách thiết bị đưa vào `send` và `confirm` phải là danh sách đã xác minh: server mà tự thêm được máy vào đó thì bước này vô nghĩa.
 - Biên nhận không cho phép xóa két cũ. Việc đó chờ promote và cửa sổ hủy.
 - Kho sao lưu đưa lại bản cũ: chỉ phát hiện được khi app biết phiên bản mới nhất. Luôn hiện thời điểm sao lưu.
 - Bản sao lưu cho dò mật khẩu ngoại tuyến, chỉ Argon2id cản. Đổi mật khẩu thì tạo phần đầu mới rồi xóa mọi phần đầu cũ, kể cả bản ghim.
@@ -168,6 +171,16 @@ Hộp dùng khóa két, bản rõ = `khóa siêu dữ liệu đã bọc | DVPK m
 - **F6:** `DVPK` chưa kiểm hệ số ML-KEM và điểm X25519 bậc nhỏ khi đọc; khóa hỏng chỉ lộ ra lúc cấp.
 - **F7:** mỗi ID tệp chỉ có một mục, nên bản gốc, bản tối ưu và ảnh thu nhỏ phải mang ID riêng, hoặc đổi khóa sắp xếp.
 - **F8:** CI chưa chạy lại `generate_vault_crypto_v1.py --check`; mới chạy trên máy tác giả.
+
+### Nợ từ review PR 92 (Ember, 27/12)
+
+Đã sửa: dò mã đối chiếu (H1), hạn chỉ kiểm ở bước đầu, danh sách thiết bị chỉ là lời dặn, ID phiên trùng cho phát lại điều khoản và biên nhận, đóng gói danh mục khác mốc, phần đầu sao lưu không có trần. Còn lại:
+
+- `confirm` tin rằng người dùng đã so mã. Muốn API tự ép thì phải bắt gõ mã từ máy kia; đó là quyết định trải nghiệm của Smith.
+- Biên nhận chứng minh tệp đã kiểm, không chứng minh tệp đã nằm bền trên đĩa. Kho két trên máy phải `fsync` rồi mới kiểm.
+- Biên nhận không có hạn riêng. Máy cũ phải so với điều khoản tự giữ và server phải đóng phiên theo hạn.
+- `backup::create` không mở thử được khe mật khẩu và khe khôi phục, vì lúc đó không có bí mật. App phải mở thử khi tạo khe.
+- `Backup` vẫn chạy Argon2id trước khi biết hộp có đúng không: khóa két nằm sau khe. Đã chặn theo độ dài; trần tham số là F3.
 
 ## Phương án khác
 

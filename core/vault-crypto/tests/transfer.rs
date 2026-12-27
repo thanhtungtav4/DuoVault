@@ -6,9 +6,9 @@ mod common;
 use common::{content, device, encrypt, file_in, scope, space, vault};
 use duovault_vault_crypto::backup::{self, Backup, BackupSlots};
 use duovault_vault_crypto::file::{ContentSuite, EncryptedFile};
-use duovault_vault_crypto::grant::DeviceIdentity;
+use duovault_vault_crypto::grant::{DeviceIdentity, DevicePublicKeys};
 use duovault_vault_crypto::keys::ContainerKey;
-use duovault_vault_crypto::manifest::{Change, Entry, Manifest};
+use duovault_vault_crypto::manifest::{Anchor, Change, Entry, Manifest};
 use duovault_vault_crypto::pairing::{
     DestinationPairing, PAIRING_SECONDS, PairingOffer, SourcePairing, UnconfirmedTransfer,
     VerifiedDestination,
@@ -25,6 +25,7 @@ struct Fixture {
     key: ContainerKey,
     wrapped_metadata_key: Vec<u8>,
     manifest: Vec<u8>,
+    anchor: Anchor,
     files: Vec<(FileId, Vec<u8>)>,
 }
 
@@ -62,7 +63,9 @@ impl Fixture {
             created_at: NOW,
         };
         let manifest = Manifest::sign(&owner, None, change, entries).unwrap();
+        let anchor = anchor(&manifest, scope, &owner);
         Self {
+            anchor,
             owner,
             key,
             wrapped_metadata_key,
@@ -77,8 +80,19 @@ impl Fixture {
             wrapped_metadata_key: &self.wrapped_metadata_key,
             manifest: &self.manifest,
             signer: self.owner.public(),
+            anchor: &self.anchor,
         }
     }
+}
+
+fn anchor(manifest: &[u8], scope: Scope, signer: &DeviceIdentity) -> Anchor {
+    Manifest::open(manifest, &scope, None, &[], |_| Some(signer.public()))
+        .unwrap()
+        .1
+}
+
+fn account(owner: &DeviceIdentity, phone: &DeviceIdentity) -> [DevicePublicKeys; 2] {
+    [owner.public().clone(), phone.public().clone()]
 }
 
 fn new_phone() -> DeviceIdentity {
@@ -97,19 +111,27 @@ fn pair(phone: &DeviceIdentity) -> (VerifiedDestination, DestinationPairing) {
     let offer = offer(phone);
     let (source, first) = SourcePairing::scan(&offer.qr(), offer.offer(), NOW).unwrap();
     let (destination, reply) = offer.respond(&first, NOW).unwrap();
-    (source.read_reply(&reply).unwrap(), destination)
+    (source.read_reply(&reply, NOW).unwrap(), destination)
 }
 
 fn send(fixture: &Fixture, phone: &DeviceIdentity) -> (OutgoingTransfer, UnconfirmedTransfer) {
     let (source, destination) = pair(phone);
-    let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
-    let incoming = destination.receive(&outgoing.message, phone).unwrap();
+    let outgoing = source
+        .send(
+            &fixture.owner,
+            &fixture.source(),
+            &account(&fixture.owner, phone),
+            NOW,
+        )
+        .unwrap();
+    let incoming = destination.receive(&outgoing.message, phone, NOW).unwrap();
     (outgoing, incoming)
 }
 
 fn transferred(fixture: &Fixture, phone: &DeviceIdentity) -> (OutgoingTransfer, IncomingTransfer) {
     let (outgoing, incoming) = send(fixture, phone);
-    (outgoing, incoming.confirm())
+    let incoming = incoming.confirm(&account(&fixture.owner, phone)).unwrap();
+    (outgoing, incoming)
 }
 
 fn flipped(bytes: &[u8], at: usize) -> Vec<u8> {
@@ -128,11 +150,20 @@ fn a_vault_moves_to_the_new_phone() {
     assert!(code.bytes().all(|c| c.is_ascii_digit() || c == b' '));
     assert_eq!(source.destination(), phone.public());
 
-    let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
-    let unconfirmed = destination.receive(&outgoing.message, &phone).unwrap();
+    let outgoing = source
+        .send(
+            &fixture.owner,
+            &fixture.source(),
+            &account(&fixture.owner, &phone),
+            NOW,
+        )
+        .unwrap();
+    let unconfirmed = destination.receive(&outgoing.message, &phone, NOW).unwrap();
     assert_eq!(unconfirmed.code().as_str(), code);
     assert_eq!(unconfirmed.source(), fixture.owner.public());
-    let incoming = unconfirmed.confirm();
+    let incoming = unconfirmed
+        .confirm(&account(&fixture.owner, &phone))
+        .unwrap();
     assert_eq!(incoming.terms(), &outgoing.terms);
     assert_eq!(incoming.source(), fixture.owner.public());
     assert_eq!(incoming.terms().transfer(), transfer_id(5));
@@ -222,6 +253,25 @@ fn an_offer_expires_on_both_phones() {
     let fresh = offer(&phone);
     let (_, first) = SourcePairing::scan(&fresh.qr(), fresh.offer(), end - 1).unwrap();
     fresh.respond(&first, end - 1).unwrap();
+
+    // Hạn áp cho mọi bước, không chỉ bước đầu.
+    let fixture = Fixture::new();
+    let account = account(&fixture.owner, &phone);
+    let source = fixture.source();
+    let offer = offer(&phone);
+    let (scanned, first) = SourcePairing::scan(&offer.qr(), offer.offer(), NOW).unwrap();
+    let (_, reply) = offer.respond(&first, NOW).unwrap();
+    assert_eq!(scanned.read_reply(&reply, end).err(), Some(Error::Expired));
+    let sent = pair(&phone).0.send(&fixture.owner, &source, &account, end);
+    assert_eq!(sent.err(), Some(Error::Expired));
+    let (verified, destination) = pair(&phone);
+    let sent = verified
+        .send(&fixture.owner, &source, &account, end - 1)
+        .unwrap();
+    assert_eq!(
+        destination.receive(&sent.message, &phone, end).err(),
+        Some(Error::Expired)
+    );
 }
 
 #[test]
@@ -235,19 +285,29 @@ fn edited_handshake_messages_are_rejected() {
         assert_eq!(first.len(), first_len);
         assert!(offer.respond(&flipped(&first, at), NOW).is_err(), "{at}");
     }
-    for at in 0..56 {
+    for at in 0..88 {
         let offer = offer(&phone);
         let (source, first) = SourcePairing::scan(&offer.qr(), offer.offer(), NOW).unwrap();
         let (_, reply) = offer.respond(&first, NOW).unwrap();
-        assert!(source.read_reply(&flipped(&reply, at)).is_err(), "{at}");
+        assert!(
+            source.read_reply(&flipped(&reply, at), NOW).is_err(),
+            "{at}"
+        );
     }
     let fixture = Fixture::new();
     for at in (0..1500).step_by(23) {
         let (source, destination) = pair(&phone);
-        let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
+        let outgoing = source
+            .send(
+                &fixture.owner,
+                &fixture.source(),
+                &account(&fixture.owner, &phone),
+                NOW,
+            )
+            .unwrap();
         assert!(
             destination
-                .receive(&flipped(&outgoing.message, at), &phone)
+                .receive(&flipped(&outgoing.message, at), &phone, NOW)
                 .is_err()
         );
     }
@@ -264,15 +324,43 @@ fn a_photographed_qr_shows_a_different_code() {
     let (honest, _) = SourcePairing::scan(&qr, &public, NOW).unwrap();
     let (thief, thief_first) = SourcePairing::scan(&qr, &public, NOW).unwrap();
     let (destination, reply) = offer.respond(&thief_first, NOW).unwrap();
-    assert_eq!(honest.read_reply(&reply).err(), Some(Error::Authentication));
-    let thief = thief.read_reply(&reply).unwrap();
+    assert_eq!(
+        honest.read_reply(&reply, NOW).err(),
+        Some(Error::Authentication)
+    );
+    let thief = thief.read_reply(&reply, NOW).unwrap();
     assert_eq!(thief.code(), destination.code());
 
     // Kẻ gửi bị lộ danh tính: app so khóa này với danh sách thiết bị tài khoản.
     let stranger = Fixture::new();
-    let outgoing = thief.send(&stranger.owner, &stranger.source()).unwrap();
-    let received = destination.receive(&outgoing.message, &phone).unwrap();
+    let outgoing = thief
+        .send(
+            &stranger.owner,
+            &stranger.source(),
+            &account(&stranger.owner, &phone),
+            NOW,
+        )
+        .unwrap();
+    let received = destination.receive(&outgoing.message, &phone, NOW).unwrap();
     assert_eq!(received.source(), stranger.owner.public());
+    let account = account(&Fixture::new().owner, &phone);
+    assert_eq!(
+        received.confirm(&account).err(),
+        Some(Error::ContextMismatch)
+    );
+}
+
+#[test]
+fn a_vault_only_moves_within_the_account() {
+    let (fixture, phone) = (Fixture::new(), new_phone());
+    let (source, _) = pair(&phone);
+    let known = account(&fixture.owner, &new_phone());
+    assert_eq!(
+        source
+            .send(&fixture.owner, &fixture.source(), &known, NOW)
+            .err(),
+        Some(Error::ContextMismatch)
+    );
 }
 
 #[test]
@@ -289,25 +377,48 @@ fn a_final_message_belongs_to_one_session_and_one_phone() {
     let (fixture, phone) = (Fixture::new(), new_phone());
     let (source, _) = pair(&phone);
     let (_, other_session) = pair(&phone);
-    let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
+    let outgoing = source
+        .send(
+            &fixture.owner,
+            &fixture.source(),
+            &account(&fixture.owner, &phone),
+            NOW,
+        )
+        .unwrap();
     assert_eq!(
-        other_session.receive(&outgoing.message, &phone).err(),
+        other_session.receive(&outgoing.message, &phone, NOW).err(),
         Some(Error::Authentication)
     );
 
     let (source, destination) = pair(&phone);
-    let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
+    let outgoing = source
+        .send(
+            &fixture.owner,
+            &fixture.source(),
+            &account(&fixture.owner, &phone),
+            NOW,
+        )
+        .unwrap();
     assert_eq!(
-        destination.receive(&outgoing.message, &new_phone()).err(),
+        destination
+            .receive(&outgoing.message, &new_phone(), NOW)
+            .err(),
         Some(Error::ContextMismatch)
     );
 
     // Không tự chuyển cho chính mình.
     let same = DeviceIdentity::generate(device(1)).unwrap();
     let (source, destination) = pair(&same);
-    let outgoing = source.send(&fixture.owner, &fixture.source()).unwrap();
+    let outgoing = source
+        .send(
+            &fixture.owner,
+            &fixture.source(),
+            &account(&fixture.owner, &same),
+            NOW,
+        )
+        .unwrap();
     assert_eq!(
-        destination.receive(&outgoing.message, &same).err(),
+        destination.receive(&outgoing.message, &same, NOW).err(),
         Some(Error::ContextMismatch)
     );
 }
@@ -437,6 +548,14 @@ fn receipts_prove_one_transfer_by_one_phone() {
         Some(Error::ContextMismatch)
     );
 
+    // Server cấp lại ID phiên cho cùng két, cùng máy: biên nhận cũ vô dụng.
+    let (again, _) = transferred(&fixture, &phone);
+    assert_eq!(again.terms.transfer(), terms.transfer());
+    assert_eq!(
+        again.terms.verify_receipt(&receipt, phone.public()),
+        Err(Error::ContextMismatch)
+    );
+
     // Biên nhận của két cũ không chứng minh cho danh mục mới hơn.
     let later = Fixture::new();
     let (newer, _) = transferred(&later, &phone);
@@ -457,7 +576,7 @@ fn terms_have_one_encoding_and_only_cover_vaults() {
         }
     }
     assert!(Terms::from_bytes(&[bytes.as_slice(), &[0]].concat()).is_err());
-    let kind = 8 + 16 + 32 + 8;
+    let kind = 8 + 16 + 32 + 32 + 8;
     let mut space = bytes;
     assert_eq!(space[kind], ContainerKind::Vault as u8);
     space[kind] = ContainerKind::Space as u8;
@@ -470,7 +589,14 @@ fn broken_vaults_are_refused_before_packing() {
     let (fixture, phone) = (Fixture::new(), new_phone());
     let refused = |source: &VaultSource<'_>| {
         let (pairing, _) = pair(&phone);
-        let sent = pairing.send(&fixture.owner, source).err();
+        let sent = pairing
+            .send(
+                &fixture.owner,
+                source,
+                &account(&fixture.owner, &phone),
+                NOW,
+            )
+            .err();
         let password = seal_with_password(source.key, "fake", cost(), 1).unwrap();
         let recovery = RecoveryKey::generate()
             .unwrap()
@@ -522,17 +648,40 @@ fn broken_vaults_are_refused_before_packing() {
         created_at: NOW,
     };
     let other_epoch = Manifest::sign(&fixture.owner, None, change, Vec::new()).unwrap();
+    let other_anchor = anchor(&other_epoch, change.scope, &fixture.owner);
     assert!(
         refused(&VaultSource {
             manifest: &other_epoch,
+            anchor: &other_anchor,
             ..good
         })
         .is_some()
     );
+    // Danh mục có chữ ký thật nhưng không phải bản máy này đang giữ.
+    let change = Change {
+        scope: vault(),
+        ..change
+    };
+    let stale = Manifest::sign(&fixture.owner, None, change, Vec::new()).unwrap();
+    assert_eq!(
+        refused(&VaultSource {
+            manifest: &stale,
+            ..good
+        }),
+        Some(Error::RolledBack)
+    );
     // Đường này không bao giờ mang khóa space.
     let space = Fixture::in_scope(space(1));
     assert_eq!(
-        pair(&phone).0.send(&space.owner, &space.source()).err(),
+        pair(&phone)
+            .0
+            .send(
+                &space.owner,
+                &space.source(),
+                &account(&space.owner, &phone),
+                NOW
+            )
+            .err(),
         Some(Error::ContextMismatch)
     );
 }
@@ -617,6 +766,11 @@ fn backups_reject_wrong_secrets_vaults_and_rollback() {
     assert_eq!(
         backup.open_with_recovery_key(&stored.recovery, 4).err(),
         Some(Error::RolledBack)
+    );
+    let bloated = vec![0; backup::MAX_BACKUP_LEN + 1];
+    assert_eq!(
+        Backup::read(&bloated, vault().id()).err(),
+        Some(Error::LimitExceeded)
     );
     let other = ContainerId::new([0x55; 16]).unwrap();
     assert_eq!(

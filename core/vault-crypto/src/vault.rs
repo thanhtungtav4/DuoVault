@@ -25,18 +25,25 @@ pub struct VaultSource<'a> {
     pub manifest: &'a [u8],
     /// Máy đã ký `manifest`; có thể là máy chính trước đây.
     pub signer: &'a DevicePublicKeys,
+    /// Mốc máy này đang giữ. Danh mục khác mốc là bản cũ hoặc nhánh khác.
+    pub anchor: &'a Anchor,
 }
 
 impl VaultSource<'_> {
     /// Kiểm trọn vẹn trước khi đóng gói: gói không mở được thì phải hỏng ngay
     /// ở máy còn giữ két, không phải lúc khôi phục.
     pub(crate) fn check(&self) -> Result<Vault, Error> {
-        Vault::assemble(
+        let vault = Vault::assemble(
             ContainerKey::from_slice(self.key.scope(), self.key.expose())?,
             self.wrapped_metadata_key,
             self.manifest,
             self.signer,
-        )
+        )?;
+        if vault.anchor == *self.anchor {
+            Ok(vault)
+        } else {
+            Err(Error::RolledBack)
+        }
     }
 
     pub(crate) fn encode(&self, out: &mut Writer) -> Result<(), Error> {
@@ -66,6 +73,8 @@ impl Vault {
         Self::assemble(key, wrapped_metadata_key, input.rest(), &signer)
     }
 
+    /// Không so mốc: máy nhận chưa có mốc nào. Chuyển két so với điều khoản, sao
+    /// lưu so phiên bản.
     fn assemble(
         key: ContainerKey,
         wrapped_metadata_key: &[u8],

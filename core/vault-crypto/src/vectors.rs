@@ -271,12 +271,14 @@ fn pairing_and_transfer_match() {
     let all = vectors();
     let case = &all["transfer"];
     let phone = identity(&all["devices"][1]);
+    let owner = identity(&all["devices"][0]).public().clone();
     let expires_at = int(&case["expires_at"]);
     let offer = PairingOffer::with_material(
         &phone,
         TransferId::new(array(&case["transfer_id"])).unwrap(),
         expires_at,
         Secret::from_slice(&hex(&case["qr_secret"])).unwrap(),
+        Secret::from_slice(&hex(&case["code_nonce"])).unwrap(),
         &Secret::from_slice(&hex(&case["offer_kem_seed"])).unwrap(),
     )
     .unwrap();
@@ -292,9 +294,10 @@ fn pairing_and_transfer_match() {
     assert_eq!(reply, hex(&case["reply"]));
     assert_eq!(pairing.code().as_str(), case["code"]);
     let incoming = pairing
-        .receive(&hex(&case["final"]), &phone)
+        .receive(&hex(&case["final"]), &phone, expires_at - 1)
         .unwrap()
-        .confirm();
+        .confirm(&[owner])
+        .unwrap();
     assert_eq!(incoming.terms().to_bytes(), hex(&case["terms"]));
     let mut received = incoming.open_package(&hex(&case["package"])).unwrap();
     let object = hex(&all["vault_object"]);
