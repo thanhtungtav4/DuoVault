@@ -1,10 +1,19 @@
 [package]
 name = "duovault-app"
+default-run = "duovault-app"
 description = "App nghiệp vụ: HTTP API, WebSocket, queue, workflow (Laravel Rust sau spike S11)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+[features]
+dev-seed = ["duovault-postgres/dev-seed"]
+
+[[bin]]
+name = "duovault-dev-seed"
+path = "src/bin/dev_seed.rs"
+required-features = ["dev-seed"]
 
 [dependencies]
 duovault-contracts.workspace = true

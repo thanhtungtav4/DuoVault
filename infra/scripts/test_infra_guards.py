@@ -154,6 +154,7 @@ class Tree:
             lock_source.replace(original, f"LOCK_FILE = Path({str(self.lock_file)!r})"))
         (compose_dir / "docker-compose.yml").write_text("services: {}\n")
         (compose_dir / "docker-compose.dev.yml").write_text("services: {}\n")
+        (compose_dir / "docker-compose.seed.yml").write_text("services: {}\n")
         self.env_file = compose_dir / ".env.dev"
 
         self.fakebin = self.root / "fakebin"
@@ -519,6 +520,31 @@ class EnvFileTest(unittest.TestCase):
                 tree.env_file.write_text(admin + line)
                 self.assertNotEqual(tree.run(["up"]).returncode, 0)
                 self.assertEqual(compose_entries(tree.entries()), [])
+
+    def test_seed_refuses_real_email_disabled_login_and_remote_endpoint(self):
+        for args, endpoint in [
+            (["seed", "someone@example.invalid"], UNIX_ENDPOINT),
+            (["seed", "tester@example.test"], UNIX_ENDPOINT),
+            (["seed", "tester@example.test"], "ssh://fake-host"),
+        ]:
+            with self.subTest(args=args, endpoint=endpoint):
+                tree = Tree(self)
+                self.assertNotEqual(tree.run(args, endpoint=endpoint).returncode, 0)
+                self.assertEqual(compose_entries(tree.entries()), [])
+
+    def test_seed_only_runs_fixed_dev_override_after_explicit_enablement(self):
+        tree = Tree(self)
+        self.assertEqual(tree.run(["up"]).returncode, 0)
+        with tree.env_file.open("a") as env:
+            env.write("LOGIN_ENABLED=true\n")
+        result = tree.run(["seed", "tester@example.test"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [e["args"] for e in compose_entries(tree.entries())]
+        self.assertTrue(calls[-1][-8].endswith("docker-compose.seed.yml"))
+        self.assertEqual(calls[-1][-7:], [
+            "run", "--rm", "--build", "--no-deps", "--env",
+            "DEV_SEED_EMAIL=tester@example.test", "dev-seed"
+        ])
 
     def test_db_roles_runs_script_in_postgres_container(self):
         tree = Tree(self)

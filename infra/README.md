@@ -1451,3 +1451,21 @@ thêm quyền.
 liệu trong hàng thì chỉ in mã SQLSTATE; chi tiết nằm ở log postgres.
 Mã 6 kèm `is committed, but its warnings differ` là ngoại lệ: file đó đã commit,
 chỉ các file sau bị dừng để người xem cảnh báo.
+
+### Tạo tài khoản giả cho lát dọc đăng nhập (chỉ dev)
+
+Sau khi stack dev đã lên, migration đã áp và .env.dev canonical có
+`LOGIN_ENABLED=true`, chạy:
+
+```sh
+infra/scripts/dev.sh seed tester@example.test
+```
+
+Lệnh này thêm riêng override seed, build binary có feature dev-seed và chạy
+one-shot trên mạng DB nội bộ, không publish cổng, chỉ role duetvault_app.
+Không tự lên stack, không tự bật login, không sửa mật khẩu hoặc xóa volume.
+Chỉ nhận email giả @example.test; trùng danh tính thì từ chối, không sửa
+tài khoản. Binary không có trong image app bình thường. Seed đi qua
+plan_account_creation với chứng thực giả chỉ trong feature dev-seed, lưu
+đủ các đầu sổ trong một giao dịch; không phải luồng tạo tài khoản thật hay
+bằng chứng G2. Không dùng với staging, production hoặc dữ liệu thật.

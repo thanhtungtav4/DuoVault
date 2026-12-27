@@ -1,0 +1,17 @@
+# Only dev.sh seed adds this third file. No seed binary in normal images.
+services:
+  dev-seed:
+    build:
+      context: ../..
+      dockerfile: infra/docker/dev-seed.Dockerfile
+    restart: "no"
+    environment:
+      APP_ENV: dev
+      LOGIN_ENABLED: "${LOGIN_ENABLED:-false}"
+      DEV_DIGEST_KEY_EMAIL_LOOKUP: "${DEV_DIGEST_KEY_EMAIL_LOOKUP:-}"
+      DEV_DIGEST_KEY_OTP_CODE: "${DEV_DIGEST_KEY_OTP_CODE:-}"
+      DEV_DIGEST_KEY_SESSION_TOKEN: "${DEV_DIGEST_KEY_SESSION_TOKEN:-}"
+      DEV_DIGEST_KEY_LOGIN_REQUEST: "${DEV_DIGEST_KEY_LOGIN_REQUEST:-}"
+      DEV_DIGEST_KEY_RATE_LIMIT: "${DEV_DIGEST_KEY_RATE_LIMIT:-}"
+      DATABASE_URL: postgres://duetvault_app:${DUETVAULT_APP_PASSWORD:?app password required}@postgres:5432/duovault?sslmode=disable
+    networks: [db]
