@@ -383,6 +383,7 @@ dependencies = [
  "duovault-postgres",
  "duovault-runtime",
  "duovault-server-digest",
+ "futures-util",
  "http-body-util",
  "serde_json",
  "sqlx",
