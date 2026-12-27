@@ -290,7 +290,7 @@
 //! - **Claim** chỉ từ `Pending`/`RetryScheduled` khi
 //!   `next_attempt_at <= now <= occurred_at +
 //!   max_delivery_age_seconds`, hoặc từ `Claimed` đã hết hạn claim
-//!   (`now > claim_expires_at`) để thu hồi: lần thử bị thu hồi tính
+//!   (`now >= claim_expires_at`) để thu hồi: lần thử bị thu hồi tính
 //!   là đã tiêu hao với `ClaimExpiredUnknownOutcome`; nếu đó là lần
 //!   thử cuối thì claim thu hồi chuyển thẳng `DeadLetter` (cặp hiệu
 //!   ứng dead-letter) thay vì cấp claim mới, kể cả đã quá tuổi giao
@@ -319,10 +319,10 @@
 //!   claim_ttl_seconds` checked, hiệu ứng `Dispatch` duy nhất; tầng
 //!   gọi chỉ gửi sau khi ghi claim nguyên tử. Hai claim sống cùng
 //!   lúc trên một bản ghi là bất khả thi.
-//! - **Record outcome** chỉ claim hiện hành đúng `claim_id`; ghi
-//!   muộn sau `claim_expires_at` vẫn nhận nếu claim chưa bị thu hồi
-//!   (giảm gửi trùng), thu hồi và ghi muộn tranh nhau bằng CAS
-//!   `generation`, một bên thắng. `Delivered` nghĩa là **provider đã
+//! - **Record outcome** chỉ claim hiện hành đúng `claim_id` và
+//!   `now < claim_expires_at` (cửa sổ nửa mở). Tại hoặc sau mốc
+//!   hết hạn, kể cả chưa thu hồi, từ chối generic không mutate;
+//!   exact-retry kết cục đã commit vẫn được nhận. `Delivered` nghĩa là **provider đã
 //!   chấp nhận giao** (APNs/FCM/email provider nhận), không phải đã
 //!   tới thiết bị/đã đọc; không trạng thái đã đọc/mở ở bất kỳ đường
 //!   nào. Thất bại: `RecipientUnreachable` → `Suppressed` (+
@@ -354,7 +354,8 @@
 //! - **Suppress** từ `Pending`/`RetryScheduled`/`Claimed` (claim
 //!   đang bay bị ức chế thì kết cục ghi sau của claim đó bị từ chối
 //!   sai trạng thái; tầng gọi phải ức chế trong giao dịch kiểm điều
-//!   kiện trước khi gửi, không ức chế sau khi đã gửi). Lý do phải
+//!   kiện trước khi gửi. Ức chế chỉ chặn lần gửi mới, không xác
+//!   nhận thu hồi hay hủy mail/push đã bay tới provider). Lý do phải
 //!   khớp dạng người nhận: `DeviceRevokedOrLoggedOut`/
 //!   `PushTokenMissing` chỉ push, `EmailIdentitySuperseded` chỉ
 //!   `EmailIdentity` lớp còn đủ điều kiện (không áp cựu người nhận:
@@ -2640,7 +2641,7 @@ impl NotificationDelivery {
                 claim_expires_at,
                 ..
             } => {
-                if now <= claim_expires_at {
+                if now < claim_expires_at {
                     // Claim còn sống: không hai claim cùng lúc.
                     return Err(NotificationDeliveryError::InvalidState);
                 }
@@ -2731,8 +2732,8 @@ impl NotificationDelivery {
     }
 
     /// Ghi kết cục của claim hiện hành sau khi provider trả lời,
-    /// theo thứ tự kiểm cố định ở doc module. Ghi muộn sau hết hạn
-    /// claim chưa bị thu hồi vẫn được nhận.
+    /// theo thứ tự kiểm cố định ở doc module. Chỉ ghi trước mốc hết
+    /// hạn claim; exact retry đã commit còn hợp lệ.
     ///
     /// # Errors
     ///
@@ -2769,10 +2770,14 @@ impl NotificationDelivery {
             NotificationDeliveryState::Claimed {
                 attempt,
                 claim_id: current_claim,
+                claim_expires_at,
                 ..
             } => {
                 if current_claim != claim_id {
                     return Err(NotificationDeliveryError::AssertionMismatch);
+                }
+                if now >= claim_expires_at {
+                    return Err(NotificationDeliveryError::InvalidState);
                 }
                 attempt
             }
@@ -3031,9 +3036,9 @@ impl NotificationDelivery {
                 claim_expires_at,
                 ..
             } => {
-                if now > claim_expires_at && attempt == self.policy.max_attempts {
+                if now >= claim_expires_at && attempt == self.policy.max_attempts {
                     ObservePlan::DeadLetter { attempt }
-                } else if now > claim_expires_at && self.past_age_deadline(now) {
+                } else if now >= claim_expires_at && self.past_age_deadline(now) {
                     ObservePlan::Expire {
                         attempts_done: attempt,
                     }
@@ -3278,7 +3283,7 @@ fn dead_letter_failure_feasible(
 
 /// Mốc claim sớm nhất khả thi của lần thử `attempt`: claim lần 1
 /// không trước mốc tạo; chuyển sang lần thử kế tiếp hoặc thu hồi
-/// claim hết hạn (cách ít nhất `claim_ttl + 1` giây) hoặc hẹn thử
+/// claim hết hạn (cách ít nhất `claim_ttl` giây) hoặc hẹn thử
 /// lại (cách ít nhất `backoff - bound` của lần trước, jitter âm
 /// rút ngắn tới biên đó), mỗi bước lấy đường nhanh hơn. Backoff
 /// bão hòa tại trần sau tối đa 63 lần nhân đôi nên vòng lặp bị
@@ -3291,7 +3296,7 @@ fn earliest_attempt_event_at(
 ) -> i128 {
     let mut at = i128::from(created_at.get());
     let mut remaining = u64::from(attempt.saturating_sub(1));
-    let reclaim_step = i128::from(policy.claim_ttl_seconds) + 1;
+    let reclaim_step = i128::from(policy.claim_ttl_seconds);
     let cap = i128::from(policy.max_backoff_seconds);
     let mut backoff = i128::from(policy.initial_backoff_seconds);
     while remaining > 0 {
@@ -3319,7 +3324,7 @@ fn attempt_event_time_feasible(
     attempt == 0 || i128::from(at.get()) >= earliest_attempt_event_at(policy, created_at, attempt)
 }
 
-/// Dead-letter vì claim lần cuối hết hạn chỉ khả thi sau
+/// Dead-letter vì claim lần cuối hết hạn chỉ khả thi từ
 /// `claim_expires_at` của lần thử đó.
 fn claim_expired_dead_letter_time_feasible(
     policy: NotificationDeliveryPolicy,
@@ -3328,7 +3333,7 @@ fn claim_expired_dead_letter_time_feasible(
     dead_at: UnixSeconds,
 ) -> bool {
     i128::from(dead_at.get())
-        > earliest_attempt_event_at(policy, created_at, attempts)
+        >= earliest_attempt_event_at(policy, created_at, attempts)
             + i128::from(policy.claim_ttl_seconds)
 }
 
@@ -3587,7 +3592,7 @@ impl NotificationDelivery {
                 };
                 // Đường fingerprint đã chốt cách tới claim này nên
                 // mốc claim phải khả thi theo đúng đường đó, không
-                // chỉ theo đường nhanh nhất: thu hồi phải sau
+                // chỉ theo đường nhanh nhất: thu hồi từ
                 // `claim_expires_at` của lần trước, sau retry phải
                 // chờ hết `backoff - bound` của lần trước. Quan sát đủ
                 // điều kiện phải bằng đúng mốc claim đã ghi (dung
@@ -3599,7 +3604,7 @@ impl NotificationDelivery {
                     i128::from(record.created_at.get())
                 };
                 let claimed_earliest = match reclaimed_attempt {
-                    Some(_) => previous_earliest + i128::from(policy.claim_ttl_seconds) + 1,
+                    Some(_) => previous_earliest + i128::from(policy.claim_ttl_seconds),
                     None if attempt >= 2 => {
                         previous_earliest + i128::from(min_retry_delay_seconds(policy, attempt - 1))
                     }
@@ -3845,7 +3850,7 @@ impl NotificationDelivery {
                             <= i128::from(limit.get())
                     });
                     let claimed_path = i128::from(expired_at.get())
-                        > attempt_earliest + i128::from(policy.claim_ttl_seconds);
+                        >= attempt_earliest + i128::from(policy.claim_ttl_seconds);
                     retry_path || claimed_path
                 };
                 if attempts_done != *recorded_attempts
@@ -5846,13 +5851,13 @@ mod tests {
     fn claim_expired_reclaim_consumes_attempt_and_last_attempt_dead_letters() {
         let mut delivery = default_delivery();
         applied_effects(claim_still(&mut delivery, 200, 300, OCC).unwrap());
-        // Đúng mốc hết hạn claim vẫn còn sống; sau đó thu hồi cấp
+        // Trước mốc hết hạn claim còn sống; đúng mốc thu hồi cấp
         // lần thử 2, lần thử 1 tính đã tiêu hao.
         assert_eq!(
-            claim_still(&mut delivery, 201, 301, OCC + 60).unwrap_err(),
+            claim_still(&mut delivery, 201, 301, OCC + 59).unwrap_err(),
             NotificationDeliveryError::InvalidState
         );
-        let effects = applied_effects(claim_still(&mut delivery, 201, 301, OCC + 61).unwrap());
+        let effects = applied_effects(claim_still(&mut delivery, 201, 301, OCC + 60).unwrap());
         assert!(matches!(
             effects[0],
             NotificationDeliveryEffect::Dispatch { attempt: 2, .. }
@@ -5927,10 +5932,32 @@ mod tests {
     }
 
     #[test]
-    fn record_outcome_late_after_claim_expiry_accepted_until_reclaimed() {
+    fn record_outcome_expiry_half_open_and_exact_retry() {
         let mut delivery = default_delivery();
         applied_effects(claim_still(&mut delivery, 200, 300, OCC).unwrap());
-        // Ghi muộn sau claim_expires_at chưa bị thu hồi được nhận.
+        // Exact expiry and later times are rejected without consuming id or state.
+        for at in [OCC + 60, OCC + 61, OCC + 500] {
+            let before = delivery.to_record();
+            assert_eq!(
+                delivery
+                    .record_outcome(
+                        operation_id(201),
+                        claim_id(300),
+                        NotificationAttemptOutcome::Delivered,
+                        0,
+                        ts(at)
+                    )
+                    .unwrap_err(),
+                NotificationDeliveryError::InvalidState
+            );
+            assert_eq!(delivery.state(), before.state());
+            assert_eq!(delivery.generation(), before.generation());
+            assert_eq!(
+                delivery.to_record().last_operation(),
+                before.last_operation()
+            );
+        }
+        // The final live second is accepted. A committed exact retry is still valid.
         let effects = applied_effects(
             delivery
                 .record_outcome(
@@ -5938,7 +5965,7 @@ mod tests {
                     claim_id(300),
                     NotificationAttemptOutcome::Delivered,
                     0,
-                    ts(OCC + 500),
+                    ts(OCC + 59),
                 )
                 .unwrap(),
         );
@@ -5976,7 +6003,7 @@ mod tests {
                     claim_id(300),
                     NotificationAttemptOutcome::Delivered,
                     0,
-                    ts(OCC + 500),
+                    ts(OCC + 59),
                 )
                 .unwrap(),
             NotificationDeliveryOutcome::AlreadyApplied
@@ -7695,10 +7722,10 @@ mod tests {
         });
         applied_effects(claim_still(&mut last, 200, 300, OCC).unwrap());
         assert_eq!(
-            last.observe_time(operation_id(201), ts(OCC + 60)).unwrap(),
+            last.observe_time(operation_id(201), ts(OCC + 59)).unwrap(),
             NotificationDeliveryOutcome::NoChange
         );
-        let effects = applied_effects(last.observe_time(operation_id(201), ts(OCC + 61)).unwrap());
+        let effects = applied_effects(last.observe_time(operation_id(201), ts(OCC + 60)).unwrap());
         assert_eq!(effects.len(), 2);
         assert!(matches!(
             last.state(),
@@ -8986,8 +9013,8 @@ mod tests {
             }
         }
         // Retry đến hạn đúng giây claim được (ô còn thiếu của hàng
-        // RetryScheduled); claim đang bay hết hạn đúng giây vẫn
-        // Invalid, giây sau thu hồi.
+        // RetryScheduled); claim còn sống trước giây hết hạn;
+        // đúng mốc thu hồi.
         let (mut retry, _) = retry_not_due();
         assert_eq!(
             claim_still(&mut retry, 900, 901, OCC + 9).unwrap(),
@@ -8996,10 +9023,10 @@ mod tests {
         applied_effects(claim_still(&mut retry, 900, 901, OCC + 10).unwrap());
         let (mut claimed_live, _) = claimed();
         assert_eq!(
-            claim_still(&mut claimed_live, 900, 901, OCC + 60).unwrap_err(),
+            claim_still(&mut claimed_live, 900, 901, OCC + 59).unwrap_err(),
             NotificationDeliveryError::InvalidState
         );
-        let effects = applied_effects(claim_still(&mut claimed_live, 900, 901, OCC + 61).unwrap());
+        let effects = applied_effects(claim_still(&mut claimed_live, 900, 901, OCC + 60).unwrap());
         assert!(matches!(
             effects[0],
             NotificationDeliveryEffect::Dispatch { attempt: 2, .. }
@@ -9025,7 +9052,7 @@ mod tests {
             NotificationDeliveryOutcome::NoChange
         );
         applied_effects(past.observe_time(operation_id(201), ts(OCC + 2)).unwrap());
-        // TTL 1 giây: hết hạn tại OCC+1, thu hồi tại OCC+2.
+        // TTL 1 giây: cửa sổ sống [OCC, OCC+1).
         let mut ttl_one = delivery_with_policy(NotificationDeliveryPolicy {
             claim_ttl_seconds: 1,
             ..policy()
@@ -9033,28 +9060,30 @@ mod tests {
         let effects = applied_effects(claim_still(&mut ttl_one, 200, 300, OCC).unwrap());
         assert!(matches!(
             effects[0],
-            NotificationDeliveryEffect::Dispatch {
-                claim_expires_at,
-                ..
-            } if claim_expires_at == ts(OCC + 1)
+            NotificationDeliveryEffect::Dispatch { claim_expires_at, .. }
+                if claim_expires_at == ts(OCC + 1)
         ));
         assert_eq!(
-            claim_still(&mut ttl_one, 201, 301, OCC + 1).unwrap_err(),
+            claim_still(&mut ttl_one, 201, 301, OCC).unwrap_err(),
             NotificationDeliveryError::InvalidState
         );
-        // Ghi kết cục đúng mốc hết hạn và sau đó một giây đều nhận
-        // khi chưa thu hồi.
-        applied_effects(
-            ttl_one
-                .record_outcome(
-                    operation_id(201),
-                    claim_id(300),
-                    NotificationAttemptOutcome::Delivered,
-                    0,
-                    ts(OCC + 2),
-                )
-                .unwrap(),
-        );
+        for now in [OCC + 1, OCC + 2] {
+            assert_eq!(
+                ttl_one
+                    .record_outcome(
+                        operation_id(201),
+                        claim_id(300),
+                        NotificationAttemptOutcome::Delivered,
+                        0,
+                        ts(now)
+                    )
+                    .unwrap_err(),
+                NotificationDeliveryError::InvalidState
+            );
+        }
+        applied_effects(claim_still(&mut ttl_one, 201, 301, OCC + 1).unwrap());
+        ttl_one = rehydrate_ok(&ttl_one, OCC + 1);
+        assert_eq!(ttl_one.attempts_done(), 1);
         // observed_at: chỉ bằng đúng now của claim mới được (dung
         // sai 0 giây); quan sát trước sự kiện cuối, tại sự kiện cuối
         // nhưng trước now, và sau now đều bị chối không mutate;
@@ -9300,7 +9329,7 @@ mod tests {
                         .unwrap(),
                     NotificationDeliveryOutcome::NoChange
                 );
-                now += 8;
+                now += 7;
             } else {
                 // Bound theo backoff 3/6/11/11/11 là 0/1/2/2/2.
                 let jitter = match attempt {
@@ -9958,10 +9987,10 @@ mod tests {
         // Thu hồi lần 2 trước khi claim lần 1 hết hạn (OCC+60) bất
         // khả thi dù đã qua backoff.
         assert_eq!(
-            forged_claim(2, OCC + 60, OCC + 60, Some(1), 3).unwrap_err(),
+            forged_claim(2, OCC + 59, OCC + 59, Some(1), 3).unwrap_err(),
             invalid
         );
-        forged_claim(2, OCC + 61, OCC + 61, Some(1), 3).unwrap();
+        forged_claim(2, OCC + 60, OCC + 60, Some(1), 3).unwrap();
         // Quan sát đủ điều kiện phải bằng đúng mốc claim đã ghi
         // (dung sai 0 giây): cũ hơn mốc claim dù chỉ 1 giây cũng bất
         // khả thi; bằng đúng mốc claim được.
@@ -11832,11 +11861,11 @@ mod tests {
     fn qa_pending_delivery_claim_retry_suppress_time_boundaries_ac28() {
         // QA độc lập AC-28: biên thời gian enqueue/claim/ức chế/
         // thử lại của kind pending — tuổi giao đúng mốc qua, quá
-        // một giây bị chặn; claim hết hạn đúng mốc chưa thu hồi
-        // được, quá một giây thu hồi thành lần thử hai; ức chế
+        // một giây bị chặn; claim hết hạn đúng mốc thu hồi
+        // thành lần thử hai; ức chế
         // claim đang bay tính lần thử đã tiêu hao; thử lại đúng
         // mốc hẹn qua và NoChange không tiêu hao định danh; kết
-        // cục ghi muộn sau hết hạn claim chưa thu hồi vẫn nhận.
+        // cục tại/sau hết hạn claim bị từ chối.
         let account_context = NotificationContext::Account(account(1));
         let begun = || {
             create_ok(
@@ -11946,18 +11975,18 @@ mod tests {
                 reason: NotificationSuppressionReason::EmailIdentitySuperseded,
             }]
         );
-        // Claim hết hạn: đúng mốc hết hạn chưa thu hồi được, quá
-        // một giây thu hồi thành lần thử hai; kết cục của claim cũ
+        // Claim hết hạn: trước mốc hết hạn chưa thu hồi được, đúng
+        // mốc thu hồi thành lần thử hai; kết cục của claim cũ
         // bị từ chối; ức chế claim đang bay tính hai lần thử và
         // khóa mọi đường sau đó trừ thử lại exact.
         let mut delivery = begun();
         applied_effects(claim_still(&mut delivery, 200, 300, OCC).unwrap());
         assert_eq!(
-            claim_still(&mut delivery, 201, 301, OCC + 60).map(|_| ()),
+            claim_still(&mut delivery, 201, 301, OCC + 59).map(|_| ()),
             Err(NotificationDeliveryError::InvalidState)
         );
         assert!(matches!(
-            applied_effects(claim_still(&mut delivery, 201, 301, OCC + 61).unwrap()).as_slice(),
+            applied_effects(claim_still(&mut delivery, 201, 301, OCC + 60).unwrap()).as_slice(),
             [NotificationDeliveryEffect::Dispatch { attempt: 2, .. }]
         ));
         assert_eq!(
@@ -12099,24 +12128,28 @@ mod tests {
                 ..
             }
         ));
-        // Kết cục ghi đúng mốc hết hạn claim và ghi muộn sau hết
-        // hạn claim chưa bị thu hồi đều được nhận.
+        // Kết cục tại hoặc sau mốc hết hạn bị từ chối, không tiêu hao op.
         for recorded_at in [OCC + 60, OCC + 500] {
             let mut delivery = begun();
             applied_effects(claim_still(&mut delivery, 200, 300, OCC).unwrap());
+            let before = delivery.to_record();
             assert_eq!(
-                applied_effects(
-                    delivery
-                        .record_outcome(
-                            operation_id(201),
-                            claim_id(300),
-                            NotificationAttemptOutcome::Delivered,
-                            0,
-                            ts(recorded_at),
-                        )
-                        .unwrap()
-                ),
-                vec![NotificationDeliveryEffect::NotificationDelivered { attempt: 1 }]
+                delivery
+                    .record_outcome(
+                        operation_id(201),
+                        claim_id(300),
+                        NotificationAttemptOutcome::Delivered,
+                        0,
+                        ts(recorded_at)
+                    )
+                    .unwrap_err(),
+                NotificationDeliveryError::InvalidState
+            );
+            assert_eq!(delivery.state(), before.state());
+            assert_eq!(delivery.generation(), before.generation());
+            assert_eq!(
+                delivery.to_record().last_operation(),
+                before.last_operation()
             );
         }
         // Khẳng định đủ điều kiện quan sát trước mốc sự kiện cuối

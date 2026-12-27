@@ -36390,6 +36390,36 @@ def mutation_fixtures_0036(sql):
     ]
 
 
+# 0037 replaces only the pinned 0027 guard, preserving all other DDL/ACL.
+MIGRATION_0037 = MIGRATIONS_DIR / "0037_notification_claim_expiry.sql"
+_PREFLIGHT_0037_SHA256 = "47c7ae09e43b7ff33b18c9cfa197927c06cdccab6b10c927fc5cb5349fd948fa"
+_GUARD_0037_SHA256 = "c1829320f8ce54b56bef75fc707f976d94d6230d8c5f7daea7a8146e0ef961fa"
+
+
+def validate_0037(sql: str):
+    checker = _Checker()
+    statements = _grant_statements(sql)
+    checker.check(len(statements) == 4 and statements[0] == "begin"
+                  and statements[-1] == "commit"
+                  and hashlib.sha256(statements[1].encode()).hexdigest() == _PREFLIGHT_0037_SHA256
+                  and hashlib.sha256(statements[2].encode()).hexdigest() == _GUARD_0037_SHA256,
+                  "0037 exact preflight and half-open guard only; no grants or other DDL")
+    checker.check("docs/design-notes/postgres-schema-notification-claim-expiry.md" in sql,
+                  "0037 names design note")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0037(sql):
+    return [
+        ("0037 preflight body changed", sql.replace("719f051590a59b6b37c848c37c66415e", "00000000000000000000000000000000"), True),
+        ("0037 preflight ACL changed", sql.replace("duetvault_owner:EXECUTE:false:duetvault_owner", "duetvault_worker:EXECUTE:false:duetvault_owner"), True),
+        ("0037 expiry exclusive", sql.replace(">= OLD.claim_expires_at", "> OLD.claim_expires_at"), True),
+        ("0037 ignore real expiry", sql.replace("OR pg_catalog.clock_timestamp() >= OLD.claim_expires_at", ""), True),
+        ("0037 extra grant", sql.replace("COMMIT;", "GRANT UPDATE ON app.notification_deliveries TO duetvault_app;\nCOMMIT;"), True),
+        ("0037 comment only", sql + "\n-- reviewed\n", False),
+    ]
+
+
 # Cross-file role/trigger/lock check. Derive effective top-level grants and
 # latest function/trigger definitions. This is a deliberately conservative
 # check for the project's SQL grammar, not a PostgreSQL parser. Existing
@@ -36611,6 +36641,7 @@ def main() -> int:
         ("0035_space_owner_membership_trigger", MIGRATION_0035, validate_0035,
          mutation_fixtures_0035),
         ("0036_session_rate_limits", MIGRATION_0036, validate_0036, mutation_fixtures_0036),
+        ("0037_notification_claim_expiry", MIGRATION_0037, validate_0037, mutation_fixtures_0037),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "
