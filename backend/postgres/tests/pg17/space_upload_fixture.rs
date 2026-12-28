@@ -906,3 +906,101 @@ async fn expired_reserved_upload_claims_empty_provider_objects_and_releases_only
     let final_state:(String,String)=sqlx::query_as("SELECT u.state,q.state FROM app.space_item_uploads u JOIN app.account_quota_ledger_entries q USING(upload_id) WHERE u.upload_id=$1").bind(uid).fetch_one(&mut conn).await.unwrap();
     assert_eq!(final_state, ("closed".into(), "released".into()));
 }
+
+#[tokio::test]
+async fn ticket_event_timestamp_is_db_chosen_on_real_second_rollover() {
+    use sqlx::Connection;
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let input = upload(space, 10);
+    let object = input.objects[0].object_id;
+    pg.reserve_fake_space_upload(owner, input).await.unwrap();
+    let ticket = single_byte_ticket(object, 0);
+    pg.issue_fake_write_ticket(owner, ticket).await.unwrap();
+    // Simulate the app sampling before a real second boundary. All app-role
+    // triggers remain enabled, and deadline is still 90 seconds.
+    let mut conn = admin().await;
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(owner.expected.account_id.as_uuid())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let sampled: i64 =
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    sqlx::query("SELECT pg_sleep(1.05)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let actual:i64=sqlx::query_scalar("UPDATE app.space_fixture_write_tickets SET state='in_flight',generation=generation+1,updated_at=to_timestamp($2) WHERE ticket_id=$1 RETURNING extract(epoch FROM updated_at)::bigint").bind(ticket.ticket_id).bind(sampled).fetch_one(&mut *tx).await.unwrap();
+    assert!(actual > sampled);
+    tx.commit().await.unwrap();
+    pg.finish_fake_write_ticket(ticket.ticket_id, ticket.body_digest, 1)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn orphan_scan_is_bounded_scoped_and_repeats_until_empty() {
+    use duovault_postgres::FixtureCommitUpload;
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let winner = reserve_and_fake_verify(&pg, owner, space).await;
+    for _ in 0..17 {
+        pg.reserve_fake_space_upload(owner, upload(space, 1))
+            .await
+            .unwrap();
+    }
+    assert!(
+        pg.scan_fake_upload_orphans(Some(space))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    pg.commit_fake_space_upload(
+        owner,
+        FixtureCommitUpload {
+            space_id: space,
+            upload_id: winner.upload_id,
+            operation_id: UploadOperationId::new(),
+        },
+    )
+    .await
+    .unwrap();
+    for count in [16, 1] {
+        let candidates = pg.scan_fake_upload_orphans(Some(space)).await.unwrap();
+        assert_eq!(candidates.len(), count);
+        for c in candidates {
+            assert_eq!(c.space_id, space);
+            assert_ne!(c.upload_id, winner.upload_id);
+            let claims = pg.claim_fake_upload_cleanup(c).await.unwrap();
+            assert_eq!(claims.len(), 1);
+            // Synthetic native verifier boundary; real provider is separately
+            // exercised by the TCP/Compose journey.
+            pg.mark_fake_orphan_purged(c, claims[0]).await.unwrap();
+            pg.close_fake_upload_cleanup(FixtureCommitUpload {
+                operation_id: UploadOperationId::new(),
+                ..c
+            })
+            .await
+            .unwrap();
+        }
+    }
+    assert!(
+        pg.scan_fake_upload_orphans(Some(space))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let committed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_upload_object_registry WHERE upload_id=$1 AND state='committed')").bind(winner.upload_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert!(committed);
+}

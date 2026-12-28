@@ -195,15 +195,15 @@ CREATE FUNCTION app.guard_space_upload_object_registry() RETURNS trigger LANGUAG
 DECLARE u record; s record; c record; t record; observed timestamptz;
 BEGIN
     IF TG_OP='DELETE' THEN PERFORM app.guard_fail(); END IF;
-    observed:=pg_catalog.date_trunc('second',pg_catalog.clock_timestamp());
     SELECT * INTO s FROM app.spaces WHERE space_id=NEW.space_id FOR SHARE;
     SELECT * INTO c FROM app.space_cloud_storages WHERE space_id=NEW.space_id FOR SHARE;
     SELECT * INTO u FROM app.space_item_uploads WHERE upload_id=NEW.upload_id FOR SHARE;
+    observed:=pg_catalog.date_trunc('second',pg_catalog.clock_timestamp());
     IF u.upload_id IS NULL OR s.space_id IS NULL OR c.space_id IS NULL
         OR u.space_id<>NEW.space_id OR u.destination_connection_id<>NEW.storage_connection_id
         OR NEW.ciphertext_size IS DISTINCT FROM (CASE NEW.kind WHEN 'original' THEN u.bundle_original_bytes WHEN 'optimized' THEN u.bundle_optimized_bytes ELSE u.bundle_preview_bytes END)
         OR (NEW.epoch,NEW.policy_version,NEW.reserved_at,NEW.retain_until) IS DISTINCT FROM (u.epoch,u.policy_version,u.reserved_at,u.deadline_at)
-        OR NEW.updated_at<>observed THEN PERFORM app.guard_fail(); END IF;
+        OR NEW.updated_at>observed OR NEW.updated_at<observed-interval '1 second' THEN PERFORM app.guard_fail(); END IF;
     IF TG_OP='INSERT' THEN
         IF NEW.state<>'pending' OR NEW.generation<>1 OR u.state<>'reserved'
             OR NEW.updated_at<>NEW.reserved_at OR observed>=NEW.retain_until
@@ -222,14 +222,14 @@ BEGIN
             SELECT count(*) AS total,count(*) FILTER(WHERE state='finished') AS finished,
                 sum(byte_count) AS bytes,min(byte_offset) AS start,max(byte_offset+byte_count) AS stop,max(part_index) AS max_part
                 INTO t FROM app.space_fixture_write_tickets WHERE object_id=NEW.object_id;
-            IF u.state<>'reserved' OR observed>=NEW.retain_until OR NEW.uploaded_at<>observed
+            IF u.state<>'reserved' OR observed>=NEW.retain_until OR NEW.uploaded_at<>NEW.updated_at
                 OR t.total=0 OR t.total<>t.finished OR t.bytes<>NEW.ciphertext_size OR t.start<>0
                 OR t.stop<>NEW.ciphertext_size OR t.max_part<>t.total-1
                 OR (NEW.epoch,NEW.policy_version,NEW.membership_version,NEW.manifest_version,NEW.state_version)
                     IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.generation)
             THEN PERFORM app.guard_fail(); END IF;
         ELSIF OLD.state='uploaded' AND NEW.state='committed' THEN
-            IF u.state<>'committed' OR NEW.committed_at<>observed OR u.committed_at<>observed
+            IF u.state<>'committed' OR observed>=NEW.retain_until OR NEW.committed_at<>NEW.updated_at OR u.committed_at<>NEW.updated_at
                 OR (NEW.epoch,NEW.policy_version,NEW.membership_version,NEW.manifest_version+1,NEW.state_version+1)
                     IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.generation)
             THEN PERFORM app.guard_fail(); END IF;
@@ -238,7 +238,7 @@ BEGIN
                 OR NEW.uploaded_at IS DISTINCT FROM OLD.uploaded_at THEN PERFORM app.guard_fail(); END IF;
         ELSIF OLD.state='delete_claimed' AND NEW.state='purged' THEN
             IF u.state<>'cleanup_pending' OR NEW.purge_claim_id IS DISTINCT FROM OLD.purge_claim_id
-                OR NEW.purged_at<>observed OR NEW.uploaded_at IS DISTINCT FROM OLD.uploaded_at THEN PERFORM app.guard_fail(); END IF;
+                OR NEW.purged_at<>NEW.updated_at OR NEW.uploaded_at IS DISTINCT FROM OLD.uploaded_at THEN PERFORM app.guard_fail(); END IF;
         ELSE PERFORM app.guard_fail();
         END IF;
     END IF;
@@ -251,7 +251,6 @@ CREATE FUNCTION app.guard_space_fixture_write_ticket() RETURNS trigger LANGUAGE 
 DECLARE o record; u record; s record; l record; observed timestamptz; active_count bigint; device_count bigint; recent_count bigint;
 BEGIN
     IF TG_OP='DELETE' THEN PERFORM app.guard_fail(); END IF;
-    observed:=pg_catalog.date_trunc('second',pg_catalog.clock_timestamp());
     -- Caller already holds this registry before the Space anchor; serialize
     -- globally for this account, including existing signed-ticket rows.
     PERFORM 1 FROM app.account_device_registries WHERE account_id=NEW.account_id FOR UPDATE;
@@ -260,6 +259,14 @@ BEGIN
     SELECT * INTO l FROM app.space_lifecycles WHERE space_id=NEW.space_id FOR SHARE;
     SELECT * INTO u FROM app.space_item_uploads WHERE upload_id=(SELECT upload_id FROM app.space_upload_object_registry WHERE object_id=NEW.object_id) FOR SHARE;
     SELECT * INTO o FROM app.space_upload_object_registry WHERE object_id=NEW.object_id FOR SHARE;
+    -- The database decides the event instant after the registry, Space,
+    -- upload and object locks. A second rollover between app clock
+    -- sampling and this statement cannot reject a valid ticket or move
+    -- its issue window backwards. Deadline checks still use this actual
+    -- post-lock instant; app cannot choose a future or earlier event.
+    observed:=pg_catalog.date_trunc('second',pg_catalog.clock_timestamp());
+    IF TG_OP='INSERT' THEN NEW.issued_at:=observed; END IF;
+    NEW.updated_at:=observed;
     IF o.object_id IS NULL OR u.upload_id IS NULL OR s.space_id IS NULL OR l.space_id IS NULL
         OR o.space_id<>NEW.space_id OR u.actor_account_id<>NEW.account_id OR u.device_id<>NEW.device_id
         OR NEW.byte_offset+NEW.byte_count>o.ciphertext_size

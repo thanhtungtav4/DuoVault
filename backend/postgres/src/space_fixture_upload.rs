@@ -673,3 +673,24 @@ impl PgStore {
         Ok(())
     }
 }
+
+impl PgStore {
+    /// Bounded scan of durable registry only. This returns candidates, never
+    /// deletion authority: each claim subsequently rechecks live fence and
+    /// upload state under canonical locks. No provider listing or caller
+    /// path is used. Closed/committed IDs are excluded.
+    /// # Errors
+    /// Invalid candidate binding or DB refusal.
+    pub async fn scan_fake_upload_orphans(
+        &self,
+        scope: Option<SpaceId>,
+    ) -> Result<Vec<FixtureCommitUpload>, StoreError> {
+        let mut tx = self.begin().await?;
+        let candidates=tx.run(async|conn|{
+            let rows=sqlx::query("SELECT o.space_id,o.upload_id,min(o.retain_until) AS due FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.spaces s ON s.space_id=o.space_id WHERE ($1::uuid IS NULL OR o.space_id=$1) AND ((u.state='cleanup_pending' AND o.state IN ('delete_claimed','purged')) OR (u.state='reserved' AND o.state IN ('pending','uploaded') AND (o.retain_until<=date_trunc('second',clock_timestamp()) OR (o.epoch,o.policy_version,o.membership_version,o.manifest_version,o.state_version) IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.generation)))) GROUP BY o.space_id,o.upload_id ORDER BY due,o.space_id,o.upload_id LIMIT 16").bind(scope.map(SpaceId::as_uuid)).fetch_all(conn).await?;
+            rows.iter().map(|r|Ok(FixtureCommitUpload{space_id:SpaceId::from_uuid(r.try_get("space_id")?).ok_or(INVALID)?,upload_id:UploadId::from_uuid(r.try_get("upload_id")?).ok_or(INVALID)?,operation_id:UploadOperationId::new()})).collect::<Result<Vec<_>,StoreError>>()
+        }).await?;
+        tx.commit().await?;
+        Ok(candidates)
+    }
+}

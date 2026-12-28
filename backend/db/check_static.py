@@ -35954,10 +35954,10 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 79
-_RECFIELD_TRIGGERS = 155
-_RECFIELD_FUNCTIONS = 116
-_RECFIELD_MULTI_TABLE = 25
+_RECFIELD_TABLES = 82
+_RECFIELD_TRIGGERS = 160
+_RECFIELD_FUNCTIONS = 120
+_RECFIELD_MULTI_TABLE = 26
 
 
 def _recfield_chain_text() -> str:
@@ -36971,7 +36971,7 @@ def mutation_fixtures_0050(sql):
 
 
 MIGRATION_0051 = MIGRATIONS_DIR / "0051_space_upload_object_registry.sql"
-_EXPECTED_0051_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '6bdb2132353846a1e38141bbd6761fdc9ff73dac98a62736fca547a8112410ac', 'e4a26b86f5a9b7678bf8709bb15ea09055eda4685e2d1258854725b3a3f1e2a0', '70a6140308ace04934cfd4f46d4b6ff6dab1fc19e700046ebc5857c15d6b7176', '8b2699d1c9fb3413824ea8239c06250761f9d2641a938684bf89ddeffe54a728', '7aca3fd17c4b98b4c878b2a6e3ae7180a71ca06ee69dae0cfbdfb3de0c958486', '797532a0ae902db45d5f09562989958b9d6b7bd6d5944260d1fe5615b7cf119f', 'be930d086ca956e2701b1450175003f9cd0a3aa496d23cefb44c4ca43e12d333', 'd0ca5090ac6a912d52501e56b4b6054276b5f4489d0f4ce148b3b1a8d9fc7b48', '08b02eb2ed652f8ae1979fc4c829f54d33a837eb30858b09abc29fa7ad2979b4', 'b3dbde32f8d1e0079eaae214ace6d796f7ca9a006ae479dcd9c1609608d9603c', 'ef9eaf34b15c6441a6a2451e87dfa07d33275660ab5867062e9f019fd11d5569', 'f0415aa4b8cc7782186d6f875c9e9c03a0c8388f79ca014dd11d0c3e9095d5f7', '39dbf0c82ac4257e8d10a5ce114a20cba1bf6c3840672321e0cd699d0547eb73', 'e0f045ae74afcae580be06e3a7634314b1e4767c06462707a1c85d192a4dd3ef', '4b5c1de95e884d3f9c7aa98a93dd350622d5ca564e83a016ae75f0855ae505cb', 'a5390839a2e677a35fae8d3dee59530f8366d6c2f6a73a8370220c7ce0b45fb6', '3abb7691d24a61e773b8c8214c108e422969965901f116e175048d5bd51dd792', 'e8071fc0c4151491d2d2c4586470c29226098baf26101179c17b9d7e4a21096a', '2a056797108aa682eb08eb4dd22058764a633fb908ae99517eb6e85528de1289', '98fcf180d7e4dc5d43963710beb9917fe1789f0e4c45d5087685836476881ee2', '6f65bcde52ab30735bd807b55a4ba1c296311da41bd72c71fa7d049216f19e20', '94accac9a19fb714703e92b1f91f937b67cdfd84cad233be6172959a57ffcab1', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
+_EXPECTED_0051_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '6bdb2132353846a1e38141bbd6761fdc9ff73dac98a62736fca547a8112410ac', 'e4a26b86f5a9b7678bf8709bb15ea09055eda4685e2d1258854725b3a3f1e2a0', '70a6140308ace04934cfd4f46d4b6ff6dab1fc19e700046ebc5857c15d6b7176', '8b2699d1c9fb3413824ea8239c06250761f9d2641a938684bf89ddeffe54a728', '7aca3fd17c4b98b4c878b2a6e3ae7180a71ca06ee69dae0cfbdfb3de0c958486', '797532a0ae902db45d5f09562989958b9d6b7bd6d5944260d1fe5615b7cf119f', 'af037404ff17d6d56c96c3462b1c4bed249caf6175886be8c189e25547aa60a7', 'd0ca5090ac6a912d52501e56b4b6054276b5f4489d0f4ce148b3b1a8d9fc7b48', '210ea6e389c8cff4c85593e5d62bf4f4c7a48df1e73f127c8e85754020552808', 'b3dbde32f8d1e0079eaae214ace6d796f7ca9a006ae479dcd9c1609608d9603c', 'ef9eaf34b15c6441a6a2451e87dfa07d33275660ab5867062e9f019fd11d5569', 'f0415aa4b8cc7782186d6f875c9e9c03a0c8388f79ca014dd11d0c3e9095d5f7', '39dbf0c82ac4257e8d10a5ce114a20cba1bf6c3840672321e0cd699d0547eb73', 'e0f045ae74afcae580be06e3a7634314b1e4767c06462707a1c85d192a4dd3ef', '4b5c1de95e884d3f9c7aa98a93dd350622d5ca564e83a016ae75f0855ae505cb', 'a5390839a2e677a35fae8d3dee59530f8366d6c2f6a73a8370220c7ce0b45fb6', '3abb7691d24a61e773b8c8214c108e422969965901f116e175048d5bd51dd792', 'e8071fc0c4151491d2d2c4586470c29226098baf26101179c17b9d7e4a21096a', '2a056797108aa682eb08eb4dd22058764a633fb908ae99517eb6e85528de1289', '98fcf180d7e4dc5d43963710beb9917fe1789f0e4c45d5087685836476881ee2', '6f65bcde52ab30735bd807b55a4ba1c296311da41bd72c71fa7d049216f19e20', '94accac9a19fb714703e92b1f91f937b67cdfd84cad233be6172959a57ffcab1', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
 
 def validate_0051(sql):
     checker = _Checker()
@@ -36987,6 +36987,9 @@ def mutation_fixtures_0051(sql):
         ("0051 ticket slot widened", sql.replace("device_count>=4", "device_count>=5"), True),
         ("0051 overlapping part", sql.replace("AND NEW.byte_offset<t.byte_offset+t.byte_count", "AND false"), True),
         ("0051 worker credential", sql.replace("TO duetvault_app;\nCOMMIT;", "TO duetvault_app,duetvault_worker;\nCOMMIT;"), True),
+        ("0051 clock chosen by caller", sql.replace("NEW.updated_at:=observed;", "NULL;"), True),
+        ("0051 registry future time", sql.replace("NEW.updated_at>observed", "false"), True),
+        ("0051 commit past deadline", sql.replace("observed>=NEW.retain_until OR NEW.committed_at", "false OR NEW.committed_at"), True),
         ("0051 comment only", sql+"\n-- reviewed\n",False),
     ]
 

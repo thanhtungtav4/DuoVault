@@ -1,0 +1,65 @@
+# Cùng một bộ vector mật mã chạy trên iOS và Android (security-rules §1 mục 10).
+# Chỉ chạy khi PR đụng tới lõi mật mã. Runner chuẩn của repo công khai; repo
+# riêng tư thì bỏ qua để không tốn phút.
+name: core-crypto-mobile
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'core/vault-crypto/**'
+      - 'core/vault-store/**'
+      - 'core/test-vectors/vault-crypto-*'
+      - 'core/test-vectors/vault-store-*'
+      - 'tools/mobile/verify_core_crypto.sh'
+      - 'tools/mobile/android_test_runner.sh'
+      - 'tools/mobile/verify_android_runtime.sh'
+      - '.github/workflows/core-crypto-mobile.yml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+permissions:
+  contents: read
+concurrency:
+  group: core-crypto-mobile-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  ios:
+    if: github.event.repository.private == false
+    name: Vectors on iOS simulator
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Boot an iPhone simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, found in devices.items() if "iOS" in runtime
+                     for d in found if d["name"].startswith("iPhone")))')"
+          [[ "$udid" =~ ^[A-Fa-f0-9-]{36}$ ]]
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid"
+          printf 'udid=%s\n' "$udid" >> "$GITHUB_OUTPUT"
+      - name: Run vectors
+        env:
+          SIMULATOR_UDID: ${{ steps.sim.outputs.udid }}
+        run: bash tools/mobile/verify_core_crypto.sh aarch64-apple-ios-sim "$SIMULATOR_UDID"
+  android:
+    if: github.event.repository.private == false
+    name: Vectors on Android emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install emulator runtime dependency
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0
+      - name: Run vectors
+        run: bash tools/mobile/verify_android_runtime.sh --core-crypto

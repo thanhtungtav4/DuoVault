@@ -76,6 +76,7 @@
     <string name="error_body">Something went wrong while showing this demo. The state of real data has not been verified.</string>
     <string name="error_action">Retry (demo)</string>
     <string name="dev_otp_open">Try dev OTP sign-in</string>
+    <string name="dev_vault_open">Encrypted test vault</string>
     <string name="dev_otp_title">Dev OTP sign-in</string>
     <string name="dev_otp_close">Close and forget local session</string>
     <string name="dev_otp_note">Fake example.test data only. OTP does not unlock the vault. Closing forgets the local session; it does not sign out on the server.</string>

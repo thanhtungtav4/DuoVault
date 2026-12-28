@@ -28,7 +28,7 @@ case "${1:-}" in
       exit 2
     fi
     mkdir -p -- "$out"
-    python3 -m unittest discover -s tools/mobile -p test_release_artifact.py
+    python3 -m unittest discover -s tools/mobile -p "test_*.py"
     cd ios
     xcodegen generate
     xcodebuild test -project DuoVault.xcodeproj -scheme DuoVault \

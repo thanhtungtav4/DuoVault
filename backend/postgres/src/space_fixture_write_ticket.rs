@@ -69,13 +69,13 @@ async fn object_scope(conn: &mut PgConnection, object: Uuid) -> Result<BoundObje
 async fn lock_scope(conn: &mut PgConnection, scope: &BoundObject) -> Result<(), StoreError> {
     lock_registry_pair(conn, scope.owner, scope.actor).await?;
     owner_eligible(conn, scope.owner).await?;
-    let row = lock_space(conn, scope.space).await?;
-    if row.owner != scope.owner || !(scope.actor == scope.owner || row.member == Some(scope.actor))
+    let cloud_owner:Option<Uuid>=sqlx::query_scalar("SELECT owner_account_id FROM app.account_cloud_connections WHERE cloud_connection_id=$1 AND state_kind='connected' FOR SHARE").bind(scope.storage).fetch_optional(&mut *conn).await?;
+    if cloud_owner != Some(scope.owner.as_uuid()) || scope.connection_owner != scope.owner.as_uuid()
     {
         return Err(INVALID);
     }
-    let cloud_owner:Option<Uuid>=sqlx::query_scalar("SELECT owner_account_id FROM app.account_cloud_connections WHERE cloud_connection_id=$1 AND state_kind='connected' FOR SHARE").bind(scope.storage).fetch_optional(conn).await?;
-    if cloud_owner != Some(scope.owner.as_uuid()) || scope.connection_owner != scope.owner.as_uuid()
+    let row = lock_space(conn, scope.space).await?;
+    if row.owner != scope.owner || !(scope.actor == scope.owner || row.member == Some(scope.actor))
     {
         return Err(INVALID);
     }

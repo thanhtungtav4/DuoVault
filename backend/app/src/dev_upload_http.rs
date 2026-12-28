@@ -75,6 +75,25 @@ async fn internal(
         .map_err(|_| DENY)?;
     let call: InternalCall = serde_json::from_slice(&body).map_err(|_| DENY)?;
     match call {
+        InternalCall::Scan { space } => {
+            let scope = space
+                .map(|s| SpaceId::from_uuid(s).ok_or(DENY))
+                .transpose()?;
+            let uploads =
+                f.pg.scan_fake_upload_orphans(scope)
+                    .await
+                    .map_err(|_| DENY)?;
+            internal_response(
+                uploads
+                    .iter()
+                    .map(|u| UploadRef {
+                        space_id: u.space_id.as_uuid(),
+                        upload_id: u.upload_id.as_uuid(),
+                        operation_id: u.operation_id.as_uuid(),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
         InternalCall::Consume {
             ticket,
             size,
@@ -336,8 +355,25 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
     let internal_token = token();
     let client_token = token();
     let cleanup_token = token();
-    let provider_write = token();
-    let provider_delete = token();
+    // Explicit isolated Compose companion only. Normal CI uses a fresh
+    // loopback provider server inside this test. Never accept a remote URL.
+    let compose = std::env::var("DOT_FIXTURE_UPLOAD_COMPOSE").ok().as_deref() == Some("1");
+    let provider_vars = [
+        "DOT_FIXTURE_UPLOAD_PROVIDER_ADDR",
+        "DOT_FIXTURE_UPLOAD_WRITE_TOKEN",
+        "DOT_FIXTURE_UPLOAD_DELETE_TOKEN",
+    ];
+    assert!(compose || provider_vars.iter().all(|v| std::env::var_os(v).is_none()));
+    let provider_write = if compose {
+        std::env::var(provider_vars[1]).unwrap()
+    } else {
+        token()
+    };
+    let provider_delete = if compose {
+        std::env::var(provider_vars[2]).unwrap()
+    } else {
+        token()
+    };
     let app = Router::new()
         .route("/internal/dev/upload", post(internal))
         .route("/v1/dev/upload/reserve", post(reserve))
@@ -351,10 +387,18 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
             client_token: client_token.clone(),
         }));
     let (app, a) = listen(app).await;
-    let (provider, p) = listen(
-        duovault_token_broker::fake_provider::router(&provider_write, &provider_delete).unwrap(),
-    )
-    .await;
+    let (provider, p) = if compose {
+        let addr: SocketAddr = std::env::var(provider_vars[0]).unwrap().parse().unwrap();
+        assert!(addr.ip().is_loopback() && addr.port() != 0);
+        (addr, None)
+    } else {
+        let (addr, task) = listen(
+            duovault_token_broker::fake_provider::router(&provider_write, &provider_delete)
+                .unwrap(),
+        )
+        .await;
+        (addr, Some(task))
+    };
     let (broker, audit) =
         duovault_token_broker::fake_upload_broker::loopback_routes(LoopbackConfig {
             app,
@@ -428,6 +472,17 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
             204
         );
     }
+    assert_eq!(
+        http(
+            broker,
+            "POST",
+            &format!("/v1/dev/upload/sweep/{space}"),
+            &cleanup_token,
+            &[]
+        )
+        .await,
+        204
+    );
     let good_ref = UploadRef {
         space_id: space,
         upload_id: good_upload,
@@ -486,9 +541,31 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
         http(
             broker,
             "POST",
-            "/v1/dev/upload/purge",
+            &format!("/v1/dev/upload/sweep/{space}"),
+            &client_token,
+            &[]
+        )
+        .await,
+        404
+    );
+    assert_eq!(
+        http(
+            broker,
+            "POST",
+            &format!("/v1/dev/upload/sweep/{space}"),
             &cleanup_token,
-            &encoded(&stale_ref)
+            &[]
+        )
+        .await,
+        202
+    );
+    assert_eq!(
+        http(
+            broker,
+            "POST",
+            &format!("/v1/dev/upload/sweep/{space}"),
+            &cleanup_token,
+            &[]
         )
         .await,
         204
@@ -528,6 +605,8 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
     }
     assert_eq!(audit.load(Ordering::SeqCst), 7);
     a.abort();
-    p.abort();
+    if let Some(p) = p {
+        p.abort();
+    }
     b.abort();
 }

@@ -2,13 +2,18 @@
 name: android-runtime
 on:
   workflow_dispatch:
+    inputs:
+      dev_vault:
+        description: Also build and test the encrypted test vault (Rust, JNA, Keystore)
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
   connected:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -27,4 +32,11 @@ jobs:
       - name: Test runtime evidence guard
         run: python3 -m unittest discover -s tools/mobile -p test_runtime_results.py
       - name: Connected debug tests on API 29
-        run: bash tools/mobile/verify_android_runtime.sh
+        env:
+          DEV_VAULT: ${{ inputs.dev_vault }}
+        run: |
+          if [[ "$DEV_VAULT" == true ]]; then
+            bash tools/mobile/verify_android_runtime.sh --dev-vault
+          else
+            bash tools/mobile/verify_android_runtime.sh
+          fi

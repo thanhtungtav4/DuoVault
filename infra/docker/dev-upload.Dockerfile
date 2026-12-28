@@ -5,7 +5,7 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,sharing=locked,target=/src/target \
-    cargo build --release --locked -p duovault-token-broker --features dev-upload \
+    cargo +1.90.0 build --release --locked -p duovault-token-broker --features dev-upload \
     && mkdir -p /out && cp target/release/duovault-token-broker /out/service
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /out/service /usr/local/bin/service

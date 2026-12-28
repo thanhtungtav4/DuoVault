@@ -23,7 +23,7 @@ pub const EXPECTED_MIGRATION_VERSION: u32 = 51;
 /// trên PostgreSQL 17. Thêm migration thì đổi cả hai hằng cùng lúc; cách lấy
 /// giá trị mới ở `backend/README.md`.
 pub const EXPECTED_SCHEMA_SHA256: &str =
-    "c0f1cc4c8eacc062365d2116c099c065b2c7492e14ab2a0020205ed67f9c4130";
+    "9ecab0ac28a06c182e9d016513f8ece3479c603265208acac98f7cdd572ece80";
 
 /// Lý do chưa sẵn sàng, chỉ cho log nội bộ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

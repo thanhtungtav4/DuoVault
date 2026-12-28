@@ -85,6 +85,9 @@ pub struct PurgeFacts {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InternalCall {
+    Scan {
+        space: Option<Uuid>,
+    },
     Consume {
         ticket: Uuid,
         size: u64,
@@ -363,6 +366,10 @@ async fn purge(State(b): State<Arc<Broker>>, request: Request) -> Result<StatusC
         .await
         .map_err(|_| DENY)?;
     let upload: UploadRef = serde_json::from_slice(&bytes).map_err(|_| DENY)?;
+    purge_one(&b, upload).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn purge_one(b: &Broker, upload: UploadRef) -> Result<(), StatusCode> {
     let claims: Vec<PurgeFacts> = b.call(InternalCall::Claim { upload }).await?;
     if claims.len() > 3 {
         return Err(DENY);
@@ -379,7 +386,46 @@ async fn purge(State(b): State<Arc<Broker>>, request: Request) -> Result<StatusC
         let _: () = b.call(InternalCall::Purged { upload, claim }).await?;
     }
     let _: () = b.call(InternalCall::Close { upload }).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
+}
+async fn sweep(State(b): State<Arc<Broker>>, headers: HeaderMap) -> Result<StatusCode, StatusCode> {
+    sweep_round(&b, &headers, None).await
+}
+async fn scoped_sweep(
+    State(b): State<Arc<Broker>>,
+    Path(space): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<StatusCode, StatusCode> {
+    if space.is_nil() {
+        return Err(DENY);
+    }
+    sweep_round(&b, &headers, Some(space)).await
+}
+async fn sweep_round(
+    b: &Broker,
+    headers: &HeaderMap,
+    space: Option<Uuid>,
+) -> Result<StatusCode, StatusCode> {
+    if !auth(headers, &b.cleanup_token) {
+        return Err(DENY);
+    }
+    let candidates: Vec<UploadRef> = b.call(InternalCall::Scan { space }).await?;
+    if candidates.len() > 16 {
+        return Err(DENY);
+    }
+    // One bounded round; caller repeats until a whole empty round. A
+    // failed verify remains durable for the next round, never reported
+    // purged. No provider list without a registry candidate.
+    if candidates.is_empty() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    for upload in candidates {
+        if space.is_some_and(|s| s != upload.space_id) {
+            return Err(DENY);
+        }
+        purge_one(b, upload).await?;
+    }
+    Ok(StatusCode::ACCEPTED)
 }
 async fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
@@ -422,6 +468,8 @@ pub fn loopback_routes(c: LoopbackConfig) -> Option<(Router, Arc<AtomicU64>)> {
         .route("/v1/dev/upload/parts/{ticket}", put(part))
         .route("/v1/dev/upload/complete/{object}", post(complete))
         .route("/v1/dev/upload/purge", post(purge))
+        .route("/v1/dev/upload/sweep", post(sweep))
+        .route("/v1/dev/upload/sweep/{space}", post(scoped_sweep))
         .layer(axum::middleware::map_response(no_store))
         .with_state(state);
     Some((router, audit))
