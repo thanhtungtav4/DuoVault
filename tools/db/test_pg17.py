@@ -239,7 +239,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 39
+LAST_MIGRATION = 40
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -438,9 +438,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["64|64|64"], "table inventory or app grants mismatch")
+        require(stats == ["66|66|65"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["91"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["95"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -450,10 +450,10 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["176|124"], "index or user-trigger inventory mismatch")
+            == ["179|129"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
-        projection_checks.check_catalog(DB, s)
-        print("catalog: 64 app tables; 91 functions; 176 indexes; 124 user triggers; exact previous ACL/catalog plus projection; state schema private",
+        projection_checks.check_catalog(DB, s, version=40)
+        print("catalog: 66 app tables; 95 functions; 179 indexes; 129 user triggers; exact ACL/catalog; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -846,7 +846,9 @@ def check_0028_catalog(s):
                         'account_relay_admission_meters'));""")
             # 56 internal triggers up to 0032, plus the two that the
             # 0033 foreign key puts on account_otp_defence_refs.
-            == ["0|0|0|0|0|0|0|181|24|0|0|1|0|0|0|0|20|58"],
+            # 0040 adds one user guard and two referenced-side FK
+            # triggers on account_relay_admission_meters. Exact pins.
+            == ["0|0|0|0|0|0|0|181|25|0|0|1|0|0|0|0|20|60"],
             "0028 inventory, indirect-access or deep "
             "identity drift present")
     require(s.send("""SELECT count(*),
@@ -4757,7 +4759,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 39,
+    require(files[-1].version == LAST_MIGRATION == 40,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5035,6 +5037,11 @@ def main():
             ("0039 projection guard drift", "ALTER TABLE app.notification_eligibility DISABLE TRIGGER trg_notification_eligibility_guard;"),
             ("0039 claim guard drift", "CREATE OR REPLACE FUNCTION app.guard_notification_deliveries() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$ BEGIN RETURN NEW; END $$;"),
         ])
+        run(cid, [39], final=False)
+        check_preflight_plants(cid, 40, [
+            ("0040 old meter guard drift", "ALTER TABLE app.account_relay_admission_meters DISABLE TRIGGER trg_account_relay_admission_meters_guard;"),
+            ("0040 old ACL drift", "GRANT UPDATE ON app.account_relay_admissions TO duetvault_app;"),
+        ])
         run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
@@ -5078,6 +5085,7 @@ def check_historical_claims():
             s.send("SET ROLE duetvault_owner; SET search_path='';")
             projection_checks.check_catalog(DB, s)
         print("0039 original historical notification assertions preserved; apply leaves rows/NULL fences unchanged", flush=True)
+    relay_capacity_tests()
 
 
 def db_roles_only():
@@ -5152,7 +5160,168 @@ def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False,
         return subprocess.run(seed_args, cwd=DB.parents[1], env=env).returncode
 
 
+def relay_capacity_tests():
+    """Real role/transaction checks for global capacity; no real config/data."""
+    with fixture() as cid:
+        cmd = psql(cid, "postgres")
+        version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
+        require(170000 <= int(version) < 180000, "PG major must be 17")
+        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
+        run(cid, range(1, LAST_MIGRATION + 1), final=False)
+        with contextlib.closing(Session(cid, user="duetvault_app")) as s:
+            s.send("SET search_path='';")
+            print("0040 real PG17 fingerprint:", s.send(projection_checks.fingerprint_sql(DB)), flush=True)
+            projection_checks.check_catalog(DB, s, version=40)
+            require(s.send("SELECT count(*) FROM app.relay_storage_budget;") == ["0"], "0040 preseeded budget")
+            require(s.send("""SELECT has_table_privilege('duetvault_app','app.relay_storage_budget','INSERT'),
+                has_column_privilege('duetvault_app','app.relay_storage_budget','limit_bytes','UPDATE'),
+                has_column_privilege('duetvault_app','app.relay_storage_budget','reserved_bytes','UPDATE'),
+                has_table_privilege('duetvault_worker','app.relay_storage_budget','SELECT'),
+                has_table_privilege('duetvault_worker','app.relay_storage_reservations','SELECT');""") == ["f|f|t|f|f"], "0040 capacity ACL")
+
+        def fixture_pair(s):
+            # Reuse real 0029 enrollment pattern, adding both 0023 immutable
+            # create references before commit. No disabled validators.
+            statements = _0029_bundle_statements(with_meter=True)
+            old = re.findall(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", "\n".join(statements))
+            ids = {value: str(uuid.uuid4()) for value in set(old)}
+            account = ids[_ACCOUNT_0029]
+            transfer = ids["88888888-8888-4888-8888-888888888888"]
+            operation = ids["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]
+            lock_privilege_checks.checked(s, "BEGIN; SET LOCAL search_path='';")
+            for i, stmt in enumerate(statements):
+                for src,dst in ids.items():
+                    stmt = stmt.replace(src,dst)
+                if "INSERT INTO app.account_vault_transfers" in stmt:
+                    stmt = stmt.replace("'realtime_relay'", "'store_and_forward'").replace(f"{_INSTANT_0031} + interval '3600 seconds', 1", "NULL, 1")
+                    lock_privilege_checks.checked(s,stmt)
+                    lock_privilege_checks.checked(s,f"INSERT INTO app.account_vault_transfer_operations VALUES('{account}','{operation}','{transfer}','create',1,{_INSTANT_0031});")
+                    lock_privilege_checks.checked(s,f"INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES('{account}','{operation}',3,decode(repeat('04',32),'hex'),'vault_transfer','create','applied',1,{_INSTANT_0031});")
+                    lock_privilege_checks.checked(s,_0031_ledger_head_update(account,4,3))
+                    continue
+                if i == len(statements)-1:
+                    stmt = stmt.replace("generation = 2",f"active_store_forward_transfer_id='{transfer}', generation = 2")
+                lock_privilege_checks.checked(s,stmt)
+            lock_privilege_checks.checked(s,"COMMIT;")
+            return account,transfer
+
+        with contextlib.closing(Session(cid, user="duetvault_app", on_error_stop=False)) as a, contextlib.closing(Session(cid, user="duetvault_app", on_error_stop=False)) as b:
+            for session in (a,b):
+                lock_privilege_checks.checked(session,"\\set VERBOSITY verbose")
+            first = fixture_pair(a)
+            second = fixture_pair(b)
+            def reserve(session, pair, amount):
+                account,transfer=pair
+                return session.send(f"INSERT INTO app.relay_storage_reservations VALUES('{account}','{transfer}',{amount},'reserved',1);")
+            lock_privilege_checks.checked(a,"BEGIN;")
+            reserve(a,first,60)
+            require(any("55000" in err for err in a.errors),"missing budget accepted")
+            lock_privilege_checks.checked(a,"ROLLBACK;")
+            with contextlib.closing(Session(cid,user="postgres")) as owner:
+                owner.send("SET ROLE duetvault_owner; INSERT INTO app.relay_storage_budget VALUES(true,100,10,0,1);")
+            def begin(session):
+                lock_privilege_checks.checked(session,"BEGIN;")
+            def increment(session, amount):
+                lock_privilege_checks.checked(session,f"UPDATE app.relay_storage_budget SET reserved_bytes=reserved_bytes+{amount},generation=generation+1 WHERE singleton;")
+            begin(a)
+            reserve(a,first,101)
+            require(any("55000" in err for err in a.errors),"one byte over global cap allowed")
+            lock_privilege_checks.checked(a,"ROLLBACK;")
+            begin(a)
+            reserve(a,first,60)
+            require(not a.errors,"valid reservation rejected")
+            increment(a,60)
+            begin(b)
+            bidder_pid = int(b.send("SELECT pg_backend_pid();")[0])
+            owner_pid = int(a.send("SELECT pg_backend_pid();")[0])
+            result = queue.SimpleQueue()
+            started=threading.Event()
+            def competitor():
+                started.set()
+                try:
+                    reserve(b,second,60)
+                    result.put(list(b.errors))
+                except BaseException as exc:
+                    result.put(exc)
+            thread=threading.Thread(target=competitor)
+            thread.start()
+            require(started.wait(2),"competitor did not start")
+            until = time.monotonic() + 2
+            observed_wait = False
+            while time.monotonic() < until:
+                observed_wait = a.send(f"SELECT {owner_pid}=ANY(pg_blocking_pids({bidder_pid}));") == ["t"]
+                if observed_wait or not result.empty():
+                    break
+                time.sleep(0.02)
+            require(observed_wait and result.empty(),"global capacity did not serialize competitor")
+            lock_privilege_checks.checked(a,"COMMIT;")
+            thread.join(10)
+            require(not thread.is_alive(),"capacity waiter stuck")
+            errors=result.get()
+            require(isinstance(errors,list) and any("55000" in err for err in errors),"concurrent overbooking allowed")
+            lock_privilege_checks.checked(b,"ROLLBACK;")
+            begin(b)
+            reserve(b,second,40)
+            require(not b.errors,"exact remaining cap rejected")
+            increment(b,40)
+            lock_privilege_checks.checked(b,"COMMIT;")
+            require(a.send("SELECT reserved_bytes,generation FROM app.relay_storage_budget;")==["100|3"],"capacity counter not exact")
+            begin(a)
+            a.send(f"UPDATE app.relay_storage_reservations SET state='released',generation=2 WHERE account_id='{first[0]}' AND transfer_id='{first[1]}';")
+            require(any("55000" in err for err in a.errors),"release before cleanup accepted")
+            lock_privilege_checks.checked(a,"ROLLBACK;")
+            # Ingress counts attempted wire bytes, not physical allocation.
+            lock_privilege_checks.checked(a,f"UPDATE app.account_relay_admission_meters SET used_bytes=61,generation=2 WHERE account_id='{first[0]}' AND transfer_id='{first[1]}';")
+            require(a.send(f"SELECT used_bytes,generation FROM app.account_relay_admission_meters WHERE account_id='{first[0]}' AND transfer_id='{first[1]}';")==["61|2"],"retry wire bytes incorrectly bounded by disk allocation")
+            a.send("UPDATE app.relay_storage_budget SET limit_bytes=200,generation=generation+1 WHERE singleton;")
+            require(any("42501" in err for err in a.errors),"app changed storage limit")
+            with contextlib.closing(Session(cid,user="postgres",on_error_stop=False)) as owner:
+                lock_privilege_checks.checked(owner,"SET ROLE duetvault_owner;")
+                lock_privilege_checks.checked(owner,"\\set VERBOSITY verbose")
+                owner.send("UPDATE app.relay_storage_budget SET limit_bytes=99,generation=generation+1 WHERE singleton;")
+                require(any("55000" in err for err in owner.errors),"owner underfunded storage")
+                lock_privilege_checks.checked(owner,"UPDATE app.relay_storage_budget SET limit_bytes=120,pg_margin_bytes=11,generation=generation+1 WHERE singleton;")
+                require(owner.send("SELECT limit_bytes,pg_margin_bytes,reserved_bytes,generation FROM app.relay_storage_budget;")==["120|11|100|4"],"owner resize changed reservations")
+                lock_privilege_checks.checked(owner,"UPDATE app.relay_storage_budget SET limit_bytes=100,generation=generation+1 WHERE singleton;")
+            # Standalone counter decrease cannot commit without reservation release.
+            begin(a)
+            increment(a,-1)
+            a.send("COMMIT;")
+            require(any("55000" in err for err in a.errors),"unbundled counter drift committed")
+            require(a.send("SELECT reserved_bytes,generation FROM app.relay_storage_budget;")==["100|5"],"rejected update changed global counter")
+            # A terminal cancellation of a paired transfer with zero durable
+            # payload (not_required) still needs the app's separate absence
+            # proof; in this SQL fixture no file was ever created. Commit the
+            # genuine 0023 operation reference and 0024 slot release together.
+            account,transfer = second
+            operation = str(uuid.uuid4())
+            begin(b)
+            lock_privilege_checks.checked(b,f"UPDATE app.account_vault_transfers SET phase='cancelled',generation=2,last_event_at={_INSTANT_0031},last_operation_id='{operation}',last_operation_kind='cancel',last_operation_reason='user_cancelled',last_operation_actor_device_id=source_device_id WHERE account_id='{account}' AND transfer_id='{transfer}';")
+            lock_privilege_checks.checked(b,f"INSERT INTO app.account_vault_transfer_operations VALUES('{account}','{operation}','{transfer}','cancel',2,{_INSTANT_0031});")
+            lock_privilege_checks.checked(b,f"INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES('{account}','{operation}',4,decode(repeat('05',32),'hex'),'vault_transfer','cancel','applied',2,{_INSTANT_0031});")
+            lock_privilege_checks.checked(b,_0031_ledger_head_update(account,5,4))
+            lock_privilege_checks.checked(b,f"UPDATE app.account_relay_admission_ledgers SET active_store_forward_transfer_id=NULL,generation=3 WHERE account_id='{account}';")
+            lock_privilege_checks.checked(b,f"UPDATE app.relay_storage_reservations SET state='released',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}';")
+            increment(b,-40)
+            lock_privilege_checks.checked(b,"COMMIT;")
+        with contextlib.closing(Session(cid,user="duetvault_app",on_error_stop=False)) as reopened:
+            lock_privilege_checks.checked(reopened,"\\set VERBOSITY verbose")
+            require(reopened.send("SELECT reserved_bytes,generation FROM app.relay_storage_budget;")==["60|6"],"terminal capacity release lost after reconnect")
+            require(reopened.send(f"SELECT state,generation FROM app.relay_storage_reservations WHERE account_id='{account}' AND transfer_id='{transfer}';")==["released|2"],"released reservation lost")
+            reopened.send(f"UPDATE app.account_relay_admission_meters SET used_bytes=1,generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}';")
+            require(any("55000" in err for err in reopened.errors),"released meter allowed another spend")
+            reopened.send(f"UPDATE app.relay_storage_reservations SET state='reserved',generation=1 WHERE account_id='{account}' AND transfer_id='{transfer}';")
+            require(any("55000" in err for err in reopened.errors),"released capacity reactivated")
+            reopened.send(f"UPDATE app.relay_storage_reservations SET state='released',generation=2 WHERE account_id='{account}' AND transfer_id='{transfer}';")
+            require(any("55000" in err for err in reopened.errors),"released capacity released twice")
+            require(reopened.send("SELECT reserved_bytes,generation FROM app.relay_storage_budget;")==["60|6"],"denied writes changed capacity")
+        print("0040 real capacity checks: role ACL/empty config, cap+1, observed two-account lock, exact cap, cleanup precondition, separate wire meter, owner resize, atomic sum, terminal release/reconnect, no reactivation/double release",flush=True)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--relay-capacity-tests"]:
+        relay_capacity_tests()
+        sys.exit(0)
     if sys.argv[1:] == ["--db-roles-only"]:
         db_roles_only()
         sys.exit(0)

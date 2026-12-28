@@ -490,23 +490,13 @@ async fn otp_second_issue_after_real_cooldown_supersedes_unexpired_and_failed() 
     }
 }
 
-#[tokio::test]
-#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
-async fn otp_second_issue_after_real_challenge_expiry() {
+async fn historical_sign_in_request(
+    store: &PgStore,
+    conn: &mut PgConnection,
+    at: i64,
+) -> (AccountId, EmailIdentityId, OtpChallengeId, [u8; 32]) {
     use duovault_domain::otp_passkey_defence::{AccountOtpDefence, OtpIssueOutcome, OtpPurpose};
-    // Construct a fake historical aggregate through ordinary domain and SQL
-    // guards within the permitted 300-second event window; no clock changes.
-    // The remaining ~311s elapse on actual PG17 time, allowing 10s setup
-    // margin inside the guard window rather than relying on host clock skew.
-    let store = store().await;
-    let mut conn = admin().await;
-    let at: i64 = sqlx::query_scalar(
-        "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint-290",
-    )
-    .fetch_one(&mut conn)
-    .await
-    .unwrap();
-    let (account, identity) = seed_login_account_at(&store, 100, at).await;
+    let (account, identity) = seed_login_account_at(store, 100, at).await;
     let challenge = OtpChallengeId::new();
     let tag = random_tag();
     let code = random_tag();
@@ -540,8 +530,67 @@ async fn otp_second_issue_after_real_challenge_expiry() {
         expected.to_record()
     );
     tx.commit().await.unwrap();
+    (account, identity, challenge, tag)
+}
+
+async fn request_exists(conn: &mut PgConnection, tag: &[u8; 32]) -> bool {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.otp_login_requests WHERE request_tag=$1)")
+        .bind(tag.as_slice())
+        .fetch_one(conn)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn otp_second_issue_after_real_challenge_expiry() {
+    // Construct a fake historical aggregate through ordinary domain and SQL
+    // guards within the permitted 300-second event window; no clock changes.
+    // The remaining ~311s elapse on actual PG17 time, allowing 10s setup
+    // margin inside the guard window rather than relying on host clock skew.
+    let store = store().await;
+    let mut conn = admin().await;
+    let at: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint-290",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let (account, identity, challenge, tag) =
+        historical_sign_in_request(&store, &mut conn, at).await;
+    // A separate genuine historical challenge with an abandoned fifth Tx1.
+    // Wait for both using the existing expiry wait rather than altering DB time.
+    let pending_at: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint-290",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let (pending_account, _, pending_challenge, pending_tag) =
+        historical_sign_in_request(&store, &mut conn, pending_at).await;
+    for _ in 0..4 {
+        let ticket = store
+            .begin_otp_login_attempt(&pending_tag)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut tx = store.begin().await.unwrap();
+        assert!(matches!(
+            tx.complete_otp_login(ticket, |_, _| Ok(false))
+                .await
+                .unwrap(),
+            OtpVerificationWriteOutcome::Failed
+        ));
+        tx.commit().await.unwrap();
+    }
+    let pending_ticket = store
+        .begin_otp_login_attempt(&pending_tag)
+        .await
+        .unwrap()
+        .unwrap();
+    let pending_attempt = pending_ticket.attempt_id();
     let remaining: i64 = sqlx::query_scalar("SELECT GREATEST(0,$1-extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint+1)")
-        .bind(at + duovault_domain::cto_policy::OTP_CHALLENGE_TTL_SECS).fetch_one(&mut conn).await.unwrap();
+        .bind(at.max(pending_at) + duovault_domain::cto_policy::OTP_CHALLENGE_TTL_SECS).fetch_one(&mut conn).await.unwrap();
     tokio::time::sleep(Duration::from_secs(u64::try_from(remaining).unwrap())).await;
     let expired: bool = sqlx::query_scalar(
         "SELECT expires_at <= clock_timestamp() FROM app.otp_login_requests WHERE request_tag=$1",
@@ -589,6 +638,76 @@ async fn otp_second_issue_after_real_challenge_expiry() {
             .is_some()
     );
     assert_eq!(otp_effect_counts(account).await, (0, 0, 0));
+    // No cleanup may wait on or bypass a source lock (nor delete a pending
+    // expired attempt's immutable request). Original expiry assertions above
+    // still exercised the real, retained old row.
+    let mut held = conn.begin().await.unwrap();
+    sqlx::query("SELECT account_id FROM app.account_otp_defences WHERE account_id=$1 FOR UPDATE")
+        .bind(account.as_uuid())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    assert!(store.cleanup_expired_otp_login_requests().await.unwrap() <= 100);
+    assert!(request_exists(&mut held, &tag).await);
+    assert!(request_exists(&mut held, &pending_tag).await);
+    held.rollback().await.unwrap();
+
+    assert!(store.cleanup_expired_otp_login_requests().await.unwrap() <= 100);
+    assert!(!request_exists(&mut conn, &tag).await);
+    assert!(request_exists(&mut conn, &pending_tag).await);
+    assert!(request_exists(&mut conn, &new_tag).await);
+    // Expired admission can still be resolved without ever comparing a code.
+    let mut complete = store.begin().await.unwrap();
+    assert!(matches!(
+        complete
+            .complete_otp_login(pending_ticket, |_, _| {
+                panic!("expired admission must never compare")
+            })
+            .await
+            .unwrap(),
+        OtpVerificationWriteOutcome::NotAvailable
+    ));
+    complete.commit().await.unwrap();
+    let mut tx = store.begin().await.unwrap();
+    let observed = tx
+        .lock_otp_defence(pending_account)
+        .await
+        .unwrap()
+        .unwrap()
+        .to_record();
+    assert!(observed.challenges.is_empty());
+    assert_eq!(observed.last_attempt_id, Some(pending_attempt));
+    assert_eq!(observed.last_terminal_challenge_id, Some(pending_challenge));
+    assert_eq!(
+        observed.last_attempt_outcome,
+        Some(duovault_domain::otp_passkey_defence::OtpRecordedOutcome::Failed)
+    );
+    assert!(observed.last_burn_witness_at.is_some());
+    tx.commit().await.unwrap();
+    let counts = otp_effect_counts(pending_account).await;
+    assert_eq!(counts, (1, 2, 0));
+    assert!(store.cleanup_expired_otp_login_requests().await.unwrap() <= 100);
+    assert!(!request_exists(&mut conn, &pending_tag).await);
+    // Cleanup cannot modify the authoritative defence/effects or replay them.
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.lock_otp_defence(pending_account)
+            .await
+            .unwrap()
+            .unwrap()
+            .to_record(),
+        observed
+    );
+    tx.commit().await.unwrap();
+    assert_eq!(otp_effect_counts(pending_account).await, counts);
+    let expired_witness: bool = sqlx::query_scalar("SELECT otp_attempt_expired FROM app.account_audit_log_entries WHERE account_id=$1 AND source_kind='otp_attempt' AND source_operation_id=$2 AND kind='otp_challenge_burned'")
+        .bind(pending_account.as_uuid()).bind(pending_attempt.as_uuid())
+        .fetch_one(&mut conn).await.unwrap();
+    assert!(expired_witness);
+    let refs: i64 = sqlx::query_scalar("SELECT count(*) FROM app.account_otp_defence_refs WHERE account_id=$1 AND identifier IN ($2, $3)")
+        .bind(pending_account.as_uuid()).bind(pending_challenge.as_uuid()).bind(pending_attempt.as_uuid())
+        .fetch_one(&mut conn).await.unwrap();
+    assert_eq!(refs, 2);
 }
 
 #[tokio::test]

@@ -35954,10 +35954,10 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 64
-_RECFIELD_TRIGGERS = 124
-_RECFIELD_FUNCTIONS = 90
-_RECFIELD_MULTI_TABLE = 21
+_RECFIELD_TABLES = 66
+_RECFIELD_TRIGGERS = 129
+_RECFIELD_FUNCTIONS = 94
+_RECFIELD_MULTI_TABLE = 22
 
 
 def _recfield_chain_text() -> str:
@@ -36504,6 +36504,58 @@ def mutation_fixtures_0039(sql):
     ]
 
 
+
+# 0040 exact capacity scope/guards/ACL, no preseeded limits.
+MIGRATION_0040 = MIGRATIONS_DIR / "0040_relay_storage_capacity.sql"
+_EXPECTED_0040_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "4998edc28c13f1e2e900460d40f5cda259e12b98a9f308595966da125ac49846",
+    "abf56ae6de438ea7c38d9f34c8396e26024736b10fd6ede0a1f9d6df055dae46",
+    "679acc85982a586fb283a82ba8294db4c657dc6a89e5c4f0f198cadb6aca107b",
+    "91cc1d6a57a75adbb127d13578bc7c6cef360a21aefeafa2548511f5869ed77d",
+    "57ef11e388d91fe0bc1bde75ecc18651a37e16deade1dfe6173b674011aa63a0",
+    "d53e9a2f4543911017a609053c9f4ac655b1cedaf39e4c57d28e0ce3d59e35c6",
+    "c8dd641e1ae7788f67af211c22a94f6813faa796072b8e532fe24ec1daa87def",
+    "c0953ed2f6305998e5e9df19c6e8f181002c4b7ed83f61b2c865745b794bc8ff",
+    "78398e785d72007654aaab13c3f73dcac5917b4254624ac5418ed0c4a4283e07",
+    "6c124cd714f66c898b7082dba149733d506f33be4e7ab5f99060c1ea25e16a15",
+    "f60116f37cd39b48138850607526b08597215a15255b52c78bef51cd8a050850",
+    "7255892fd81cd9fe607103ac9bea1acde10d46c7eb9582345c180d95684c2d16",
+    "16d36b9bd31c6ba4db892b4e59e2e7bcb500688ef5bf42aad40edcb91f5c8814",
+    "5c5060785c108daeac70c1ed443929714c477adcddb5f750a9b5a1f31fcbc349",
+    "b1e40bb32aa7cc127dd36cf17284ecd463d44150cdcd5d78ed7e4a8899353980",
+    "3bef1e722f35451e2c422e61eb1764d7438d01886680fb2036852fe3e7b8e0f9",
+    "38181c722429db92e7d5d2bffa7127116dd1671d2d044c261a103531b7bb50b7",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+
+def validate_0040(sql: str):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0040_STATEMENTS, "0040 exact global budget, reservation, meter fences and narrow ACL")
+    checker.check("docs/design-notes/postgres-schema-relay-storage-capacity.md" in sql, "0040 names design note")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0040(sql):
+    return [
+        ("0040 old catalog pin", sql.replace("926877fdabc20e4c0e0fe2003ac76127e0474e5bd2a11a5b833d59ce2e534abd", "0" * 64), True),
+        ("0040 global lock weakened", sql.replace("WHERE singleton FOR UPDATE", "WHERE singleton"), True),
+        ("0040 no capacity cap", sql.replace("NEW.allocation_bytes::numeric+current_reserved>current_limit", "false"), True),
+        ("0040 release without cleanup", sql.replace("cleanup_state='confirmed'", "true"), True),
+        ("0040 owner resize guard weakened", sql.replace("current_user<>'duetvault_owner'", "false"), True),
+        ("0040 owner underfunded limit", sql.replace("NEW.limit_bytes<OLD.reserved_bytes", "false"), True),
+        ("0040 wire meter tied to allocation", sql.replace("IF FOUND AND storage_state<>'reserved' THEN", "IF FOUND AND (storage_state<>'reserved' OR NEW.used_bytes>1) THEN"), True),
+        ("0040 meter after release", sql.replace("storage_state<>'reserved'", "false"), True),
+        ("0040 deferred sum weakened", sql.replace("actual_reserved IS DISTINCT FROM current_reserved::numeric", "false"), True),
+        ("0040 snapshot generation weakened", sql.replace("generation>=NEW.generation", "true"), True),
+        ("0040 expand budget update", sql.replace("UPDATE (reserved_bytes,generation)", "UPDATE"), True),
+        ("0040 worker select added", sql.replace("COMMIT;", "GRANT SELECT ON app.relay_storage_budget TO duetvault_worker;\nCOMMIT;"), True),
+        ("0040 preseed default", sql.replace("COMMIT;", "INSERT INTO app.relay_storage_budget VALUES(true,100,10,0,1);\nCOMMIT;"), True),
+        ("0040 comment only", sql + "\n-- reviewed\n", False),
+    ]
+
 # Cross-file role/trigger/lock check. Derive effective top-level grants and
 # latest function/trigger definitions. This is a deliberately conservative
 # check for the project's SQL grammar, not a PostgreSQL parser. Existing
@@ -36728,6 +36780,7 @@ def main() -> int:
         ("0037_notification_claim_expiry", MIGRATION_0037, validate_0037, mutation_fixtures_0037),
         ("0038_notification_eligibility_projection", MIGRATION_0038, validate_0038, mutation_fixtures_0038),
         ("0039_notification_claim_projection_fence", MIGRATION_0039, validate_0039, mutation_fixtures_0039),
+        ("0040_relay_storage_capacity", MIGRATION_0040, validate_0040, mutation_fixtures_0040),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "
