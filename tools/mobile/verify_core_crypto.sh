@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run core/vault-crypto tests and the core/vault-store unit tests, including the
-# shared vectors, on a mobile runtime.
+# Run core/vault-crypto tests, the core/vault-store unit tests and its tests on a
+# real file system, including the shared vectors, on a mobile runtime.
 #   verify_core_crypto.sh aarch64-apple-ios-sim SIMULATOR_UDID
 #   verify_core_crypto.sh x86_64-linux-android      (called by verify_android_runtime.sh)
 set -euo pipefail
@@ -31,7 +31,7 @@ log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 rustup target add "$target"
 cargo test --locked --target "$target" -p duovault-vault-crypto --lib --tests 2>&1 | tee "$log"
-cargo test --locked --target "$target" -p duovault-vault-store --lib 2>&1 | tee -a "$log"
+cargo test --locked --target "$target" -p duovault-vault-store --lib --test std_disk 2>&1 | tee -a "$log"
 # A green exit without these lines means the vectors never ran on the device.
 for name in files_match sealed_boxes_match key_tree_opens_the_boxes password_slot_opens \
   devices_and_grant_match manifests_match pairing_and_transfer_match backup_opens \
@@ -41,4 +41,12 @@ for name in files_match sealed_boxes_match key_tree_opens_the_boxes password_slo
     exit 1
   }
 done
-printf 'Shared crypto vectors passed on %s\n' "$target"
+# The host cannot stand in for this: std's file lock is missing on Android only.
+for name in a_real_folder_behaves_like_the_model a_leftover_writer_keeps_the_folder_locked \
+  killing_the_process_never_loses_a_reported_import; do
+  tr -d '\r' < "$log" | grep -qx "test $name ... ok" || {
+    echo "File system test did not pass on $target: $name" >&2
+    exit 1
+  }
+done
+printf 'Shared crypto vectors and file system tests passed on %s\n' "$target"

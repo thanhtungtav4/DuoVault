@@ -1,7 +1,7 @@
 //! Ranh giới với hệ tệp. Tách ra để kiểm thử cắt điện ở **từng** thao tác, thứ
 //! không làm được trên đĩa thật.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use duovault_vault_crypto::file::ReadAt;
+use rustix::fs::{FlockOperation, flock};
+use rustix::io::Errno;
 
 use crate::Error;
 use crate::import::Budget;
@@ -143,9 +145,11 @@ impl StdDisk {
         let root = root.into();
         create_dir(&root)?;
         let lock = options().create(true).open(root.join(LOCK))?;
-        lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => Error::InUse,
-            TryLockError::Error(error) => error.into(),
+        // Không dùng `File::try_lock`: thư viện chuẩn 1.90 trả `Unsupported` trên
+        // Android. Đây là cùng một khóa `flock` nó dùng ở các hệ khác.
+        flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(|error| match error {
+            Errno::WOULDBLOCK => Error::InUse,
+            error => io::Error::from(error).into(),
         })?;
         let disk = Self(Arc::new(Inner {
             root,
