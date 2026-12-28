@@ -12,9 +12,9 @@ Ký hiệu: M = thành viên, O = chủ space, D = thiết bị, fence = (epoch,
 |---|---|---|---|---|
 | 6.1 | M đang upload, đối tượng đã lên provider, chưa commit manifest; O thu hồi M | Thu hồi trước commit upload / commit trước thu hồi | Thu hồi trước: commit bị từ chối hoặc cách ly TTL ≤7 ngày tính quota, không vào manifest, M không đọc lại được. Commit trước: nội dung thuộc space, M mất quyền đọc sau thu hồi theo bound vé; orphan quét không xóa đối tượng đã commit | AC-37, AC-23 |
 | 6.2 | M upload thuộc epoch cũ, O xoay epoch/DEK giữa chừng | Xoay epoch trước commit / commit trước xoay | Trước: từ chối/cách ly, cấm promote nguyên trạng ciphertext epoch cũ, chỉ promote sau mã hóa lại DEK mới + xác minh trên thiết bị tin cậy. Sau: nội dung epoch cũ phải nằm trong diện mã hóa lại/purge của quy trình xoay | AC-66, AC-37 |
-| 6.3 | Hai thiết bị của M (hoặc M và O) commit manifest cùng fence kỳ vọng | Commit A trước B / B trước A | Đúng một thắng CAS manifest_version; bên thua bị từ chối/cách ly, không trộn một phần, không mất nội dung bên thắng, sequence đơn điệu không fork lặng lẽ | AC-52 |
+| 6.3 | Hai thiết bị của M (hoặc M và O) commit manifest cùng fence kỳ vọng, byte cả hai đã lên provider và có sổ | Commit A trước B / B trước A | Đúng một thắng CAS manifest_version; bên thua **không** bị cách ly chỉ vì manifest_version/generation đã tiến: được commit lại trên manifest mới (CAS fence mới) mà **không tải lại byte**, miễn epoch/policy/membership/state/actor không đổi và đối tượng còn đúng hash/sổ; không trộn một phần, không mất nội dung bên thắng, sequence đơn điệu không fork lặng lẽ; commit lại vẫn thua CAS thì lặp lại với manifest mới nhất, không nhân đôi mục/quota | AC-52 |
 | 6.4 | Upload gần đầy quota 5 GiB, hai upload song song cùng xin chỗ | A giữ chỗ trước B / B trước A | Tổng giữ chỗ + đã dùng không vượt quota tại mọi điểm commit; bên thua nhận lỗi quota generic, phần đã tải của bên thua thành orphan có sổ và bị dọn, không tính quota hai lần sau dọn xác minh | AC-12 |
-| 6.5 | Upload bị ngắt mạng/app bị tắt giữa multipart, rồi retry cùng object ID | Retry trước khi abort multipart cũ xong / abort xong mới retry | Không hai multipart cùng object ID cùng sống tới commit; commit chỉ nhận bộ phần đầy đủ đúng hash; phần dở bị abort + xác minh, tính orphan tới khi xác minh xong | AC-13, AC-53 |
+| 6.5 | Upload bị ngắt mạng/app bị tắt giữa multipart, vé phần tải đã lỗi/hết hạn/chưa terminal, rồi retry cùng object ID | Retry trước khi abort multipart cũ xong / abort xong mới retry; xin cấp lại vé phần lỗi với cùng range+digest / range hoặc digest khác | Không hai multipart cùng object ID cùng sống tới commit; vé phần lỗi được **cấp lại chỉ với đúng cùng object, range và digest** đã ghi sổ (cùng actor/space/fence), cấp lại không đổi đích/range/digest, không nhân đôi quota/slot, vé cũ terminal exactly-once trước hoặc cùng giao dịch cấp lại; range/digest khác bị từ chối generic, muốn đổi phải hủy upload và bắt đầu object mới; commit chỉ nhận bộ phần đầy đủ đúng hash; phần dở bị abort + xác minh, tính orphan tới khi xác minh xong | AC-13, AC-53 |
 | 6.6 | Provider trả 429/503 hàng loạt giữa upload, client retry dồn dập | Retry trong lúc provider lỗi / sau khi provider hồi | Backoff có trần, không nhân bản đối tượng, không vượt trần vé cấp 60/phút/tài khoản, lỗi generic không lộ trạng thái space; commit cuối đúng một lần | AC-54, AC-55 |
 | 6.7 | M bị thu hồi thiết bị / tài khoản bị khóa / phiên bị thu hồi khi commit đang bay | Mất điều kiện actor trước commit / commit trước | Trước: commit từ chối/cách ly như lệch fence. Sau: commit có hiệu lực, nhưng không cấp vé/lease/commit mới cho actor đó nữa | AC-37 |
 | 6.8 | Space chuyển Deleted/RecoveryHold/Locked khi upload đang bay | Chuyển trạng thái trước commit / commit trước chuyển | Trước: commit từ chối/cách ly, purge quét orphan quanh điểm tuyến tính hóa lặp tới hết. Sau: đối tượng nằm trong diện xóa/giữ của trạng thái mới, không đọc được trái trạng thái | AC-37, AC-17 |
@@ -22,6 +22,23 @@ Ký hiệu: M = thành viên, O = chủ space, D = thiết bị, fence = (epoch,
 | 6.10 | Metadata/tên tệp/GPS trong ảnh thêm vào space mặc định | Upload thường / upload khi cài đặt tắt bộ đệm hoặc đổi policy giữa chừng | Bản space không còn metadata vị trí đã hỗ trợ kiểm thử theo cài đặt tại commit; policy đổi trước commit thì commit theo policy mới hoặc bị từ chối lệch fence, không lặng lẽ theo policy cũ | AC-06, AC-68, AC-45 |
 | 6.11 | Commit upload thành công nhưng phản hồi mất, client retry commit | Retry cùng idempotency/fence / retry fence mới | Không nhân đôi mục manifest/quota; retry nhận kết quả của commit đầu hoặc từ chối lệch fence rõ ràng, không tạo bản sao thứ hai | AC-53 |
 | 6.12 | Đối tượng pending-upload quá hạn giữ, worker dọn orphan đang xóa, client commit muộn | Worker khóa/xóa trước commit / commit khóa trước worker | Đúng một thắng theo khóa hàng sổ: xóa thắng thì commit muộn bị từ chối và không hồi sinh đối tượng; commit thắng thì worker không xóa đối tượng đã commit | AC-53, CTO mục 14 |
+
+### Bảng fence việc 6 — chuyển trạng thái nào phải làm hỏng upload đang bay (CTO B4)
+
+Nguồn: CTO mục 14 hàng Commit upload/manifest (F2/B4) và Fence mọi commit; B4 mục 16. Dot viết test fence theo từng dòng, cả hai thứ tự commit. "Làm hỏng" = commit đang bay bị từ chối/cách ly, không trộn vào trạng thái mới; cấp vé/lease mới cũng bị chặn theo F1/B4.
+
+| Chuyển trạng thái commit trước commit upload | Upload đang bay | Cấp vé ghi mới |
+|---|---|---|
+| Xoay epoch/DEK | Từ chối/cách ly epoch cũ, chỉ promote sau mã hóa lại + xác minh | Chặn tới fence mới |
+| Đổi policy_version | Từ chối/cách ly lệch fence, không lặng lẽ theo policy cũ | Theo policy mới |
+| Đổi membership_version (thêm/xóa/thu hồi thành viên) | Từ chối/cách ly như lệch fence | Chặn cho actor mất membership |
+| Space → Deleted / RecoveryHold / Locked / Frozen | Từ chối/cách ly, purge quét orphan quanh điểm tuyến tính hóa lặp tới hết | Chặn (Frozen: chỉ phòng thủ/thu hồi/xóa khẩn cấp) |
+| Thu hồi thiết bị actor / mất tin cậy thiết bị | Từ chối/cách ly như lệch fence | Chặn |
+| Tài khoản actor đóng/khóa | Từ chối/cách ly; Locked/khóa tài khoản không ân hạn byte mới | Chặn |
+| Phiên actor hết hạn/bị thu hồi | Từ chối/cách ly | Chặn |
+| Thoát/mất hiện diện Cùng online (dấu thu hồi) | Vé ghi cấp trước dấu bị chặn khi tiêu thụ/commit sau dấu | Chặn tới phiên Cùng online mới |
+| Chỉ manifest_version/generation tiến vì commit ảnh khác, các fence trên không đổi | **Không** làm hỏng: bên thua CAS commit lại trên manifest mới, không tải lại byte (ca 6.3) | Không chặn |
+| Vé phần tải lỗi/hết hạn, fence không đổi | Cấp lại chỉ đúng cùng range+digest (ca 6.5), không phải hủy upload | Cấp lại trong trần 4/20/60 |
 
 ## Việc 7 — Lease, vé đọc, proxy/broker
 
