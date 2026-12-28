@@ -103,3 +103,20 @@ actual disposable PG17 catalog52
 populated history, executor and 11 role drift controls green. Static 6719
 checks /2898 mutation cases; migration runner 103 cases. No migration0051
 changes. Full native/ordinary suite receipt follows after completion.
+
+Full final local receipt: official Work6 correction `000cc73` and main
+`535ab85` have identical tree `d31b3c7b8540d9ee633289be4aaed3726ce291f5`
+(diff exit 0). The authorized ancestry-only merge keeps tested source tree
+`a96e9dc1472acec3abd399e8e099f03a0c32cdbf` byte-identical; locked metadata
+passed again. Exact native guard on PG17.12 covered 127/127 names once
+(107 PostgreSQL, 16 app, 4 seed), zero failures or ignores. Read native
+14/14, actual 301-ticket retention 1/1, actual TCP read 2/2 including child
+kill/restart; all other native groups passed. The crash/expiry test checks
+four old granted/in-flight rows before the next issue triggers purge, then
+checks old sidecars absent, permanent references retained, one new issued
+ticket and denied old replay/zero bytes. Ordinary workspace 4160 passed,
+0 failed, 62 PG opt-ins ignored; explicit dev-upload 34/34 and dev-read
+34/34 including doctests/child tests; total 4228 passed. Format, locked
+metadata, workspace/all-targets/PG-fixture/feature warning-denied Clippy,
+Docs 60/60 and native guard 9/9 passed; AC matrix unchanged. Disposable PG
+and fake transport evidence only; no real PoP, provider or G2 claim.
