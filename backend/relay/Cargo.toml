@@ -10,9 +10,14 @@ publish.workspace = true
 duovault-domain.workspace = true
 duovault-runtime.workspace = true
 tokio.workspace = true
+sha2.workspace = true
+uuid.workspace = true
 
 # Chỉ cho doctest compile-fail khẳng định không Serialize;
 # runtime không phụ thuộc serde.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+
 [dev-dependencies]
 serde.workspace = true
 
