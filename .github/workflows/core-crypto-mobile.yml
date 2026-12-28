@@ -7,7 +7,9 @@ on:
   pull_request:
     paths:
       - 'core/vault-crypto/**'
+      - 'core/vault-store/**'
       - 'core/test-vectors/vault-crypto-*'
+      - 'core/test-vectors/vault-store-*'
       - 'tools/mobile/verify_core_crypto.sh'
       - 'tools/mobile/android_test_runner.sh'
       - 'tools/mobile/verify_android_runtime.sh'

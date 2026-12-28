@@ -17,7 +17,10 @@ def check_catalog(db_dir, s, version=39):
                 40: '7a1caaf3a5050de1c57778c7d2b5de335ed1b7dd4aa633c57d742773856df18a',
                 41: '8da46738275d66ada4b58ae38a1e4d842f1f1284f53b82f6ae8dcae082dd9f38',
                 42: 'b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de',
-                43: 'a360a0669239adb64da06f62bff15225fbbd993b51f747a2e0bdf105735a1fa9'}[version]
+                43: 'a360a0669239adb64da06f62bff15225fbbd993b51f747a2e0bdf105735a1fa9',
+                44: 'c9bf8e45e4303843dd3ef5cd7060af4a92139461a2e1f9488cb9ecfdfaf608b9',
+                45: '712e80979bd01a19838208662cf9e4dfc131d8635cf1d37f7f6da9005fecdb22',
+                46: '283b782b8a587696eb09e50523b209d4c1331a4264676e45d1a5d602eaaf14f5'}[version]
     if s.send(fingerprint_sql(db_dir)) != [expected]:
         raise RuntimeError('0038 catalog fingerprint drift')
     rows = s.send("""SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull,

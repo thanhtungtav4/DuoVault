@@ -32,9 +32,27 @@ mod otp_write;
 mod pool;
 mod relay_admission_read;
 #[cfg(all(unix, pg17_tests))]
+mod relay_authority;
+#[cfg(all(unix, pg17_tests))]
+mod relay_egress_write;
+#[cfg(all(unix, pg17_tests))]
+mod relay_lifecycle;
+#[cfg(all(unix, pg17_tests))]
 mod relay_reader_recovery;
 #[cfg(all(unix, pg17_tests))]
+pub use relay_admission_read::{FixtureAdmissionOutcome, FixtureObjectDeclaration};
+#[cfg(all(unix, pg17_tests))]
+pub use relay_egress_write::{FixtureReader, FixtureReaderOutcome};
+#[cfg(all(unix, pg17_tests))]
+pub use relay_lifecycle::fake_relay_crash_checkpoint;
+#[cfg(all(unix, pg17_tests))]
 pub use relay_reader_recovery::FixtureRecoveryOwner;
+#[cfg(unix)]
+mod relay_upload_read;
+#[cfg(unix)]
+pub use relay_upload_read::{CompleteRelayObject, CompleteRelayPackage};
+#[cfg(all(unix, pg17_tests))]
+pub use relay_upload_read::{FixtureCleanupOutcome, FixtureReservation, FixtureReserveOutcome};
 mod role;
 mod schema;
 mod worker;

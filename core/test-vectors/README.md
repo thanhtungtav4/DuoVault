@@ -12,6 +12,8 @@ Vector của định dạng v1 chính thức được thêm ở Giai đoạn 2 (
 python3 core/test-vectors/generate_vault_crypto_v1.py --check
 ```
 
+`vault-store-v1.json` là tệp `keys` (`DVKR`) của `core/vault-store` ([ghi chú](../../docs/design-notes/vault-store.md)), do `generate_vault_store_v1.py` ghép từ các khe của tệp trên. Hai ca: đủ ba khe, và đã gỡ khe thiết bị.
+
 Workflow `core-crypto-mobile` chạy bộ này trên iOS simulator và Android emulator.
 
 ## Chỉ server, chỉ chạy trên Rust

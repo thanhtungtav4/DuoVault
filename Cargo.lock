@@ -729,6 +729,7 @@ dependencies = [
  "duovault-contracts",
  "duovault-domain",
  "duovault-postgres",
+ "duovault-relay",
  "duovault-runtime",
  "duovault-server-digest",
  "futures-util",
@@ -777,6 +778,7 @@ dependencies = [
  "duovault-domain",
  "duovault-relay",
  "duovault-runtime",
+ "sha2 0.10.9",
  "sqlx",
  "thiserror",
  "tokio",
@@ -882,6 +884,29 @@ dependencies = [
  "subtle",
  "thiserror",
  "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
+name = "duovault-vault-dev"
+version = "0.1.0"
+dependencies = [
+ "duovault-vault-crypto",
+ "duovault-vault-store",
+ "getrandom 0.4.4",
+ "uniffi",
+ "zeroize",
+]
+
+[[package]]
+name = "duovault-vault-store"
+version = "0.1.0"
+dependencies = [
+ "duovault-vault-crypto",
+ "rustix",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror",
  "zeroize",
 ]
 

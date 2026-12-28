@@ -207,13 +207,15 @@
 use std::fmt;
 
 use duovault_domain::cto_policy::{
-    RELAY_REALTIME_MAX_SESSIONS_PER_WINDOW, RELAY_REALTIME_RETRY_PERCENT,
-    RELAY_REALTIME_WINDOW_SECS, RELAY_STORE_FORWARD_MAX_ACTIVE_SESSIONS,
-    RELAY_STORE_FORWARD_MAX_SESSIONS_PER_WINDOW, RELAY_STORE_FORWARD_WINDOW_SECS,
+    RELAY_REALTIME_MAX_SESSIONS_PER_WINDOW, RELAY_REALTIME_WINDOW_SECS,
+    RELAY_STORE_FORWARD_MAX_ACTIVE_SESSIONS, RELAY_STORE_FORWARD_MAX_SESSIONS_PER_WINDOW,
+    RELAY_STORE_FORWARD_WINDOW_SECS,
 };
 use duovault_domain::ids::{AccountId, VaultTransferId};
 use duovault_domain::invite::UnixSeconds;
-use duovault_domain::vault_transfer::{VaultTransferChannel, relay_package_cap_bytes};
+use duovault_domain::vault_transfer::{
+    VaultTransferChannel, relay_package_cap_bytes, relay_wire_budget_from_cap,
+};
 
 const PUBLIC_CODE: &str = "vault.transfer_not_available";
 
@@ -309,20 +311,9 @@ redacted_debug!(RelayAdmissionError);
 // (`vault_transfer::relay_package_cap_bytes`): module này gọi
 // lại, không chép công thức +5% +16 MiB.
 
-/// `floor(base * percent / 100)` tính không tràn: `base =
-/// 100q + r` nên phần trăm là `q * percent + floor(r * percent
-/// / 100)`, mọi bước đều checked.
-fn percent_uplift(base: u64, percent: u32) -> Option<u64> {
-    let percent = u64::from(percent);
-    (base / 100)
-        .checked_mul(percent)?
-        .checked_add(base % 100 * percent / 100)
-}
-
 /// Ngân sách byte trên dây của một phiên theo kênh: relay
 /// realtime bằng trần gói + `floor(cap * 10 / 100)` cho retry
-/// phần đã xác minh, lưu tạm bằng đúng trần gói (không
-/// +10%), kênh cục bộ không qua relay nên `None`. Khai báo 0,
+/// phần đã xác minh; lưu tạm thêm max(16 MiB, floor(10%)), kênh cục bộ không qua relay nên `None`. Khai báo 0,
 /// vượt trần khai báo relay 5 GiB hoặc tràn `u64` trả `None`
 /// (qua [`relay_package_cap_bytes`] một nguồn ở domain).
 #[must_use]
@@ -336,19 +327,9 @@ pub fn session_byte_budget(
     )
 }
 
-/// Ngân sách từ trần gói đã tính: trục duy nhất áp +10% retry
-/// realtime, để nơi đã có trần gói (giấy nhận admission) không
-/// tính lại trần từ khai báo lần nữa.
+/// Công thức CTO-RELAY-02 chỉ ở domain; admission không chép lại.
 fn session_budget_from_cap(channel: VaultTransferChannel, cap: u64) -> Option<u64> {
-    match channel {
-        VaultTransferChannel::Local => None,
-        VaultTransferChannel::StoreAndForward => Some(cap),
-        // Tính theo hằng phần trăm retry để không lệch nếu
-        // CTO đổi số.
-        VaultTransferChannel::RealtimeRelay => {
-            cap.checked_add(percent_uplift(cap, RELAY_REALTIME_RETRY_PERCENT)?)
-        }
-    }
+    relay_wire_budget_from_cap(channel, cap)
 }
 
 /// Giấy nhận một phiên relay: trần gói + ngân sách byte trên
@@ -1211,12 +1192,12 @@ mod tests {
     }
 
     #[test]
-    fn session_budget_retry_uplift_only_realtime_relay() {
+    fn session_budget_retry_uplift_separate_store_forward_floor() {
         let declared = 100 * MIB;
         let cap = relay_package_cap_bytes(declared).expect("cap");
         assert_eq!(
             session_byte_budget(VaultTransferChannel::StoreAndForward, declared),
-            Some(cap)
+            Some(cap + 16 * MIB)
         );
         assert_eq!(
             session_byte_budget(VaultTransferChannel::RealtimeRelay, declared),
@@ -1747,7 +1728,10 @@ mod tests {
             _ => panic!("expected admission"),
         };
         let budget = admission.session_byte_budget();
-        assert_eq!(budget, relay_package_cap_bytes(declared).expect("cap"));
+        assert_eq!(
+            budget,
+            relay_package_cap_bytes(declared).expect("cap") + 16 * MIB
+        );
         let mut meter = SessionByteMeter::new(admission);
         assert_eq!(meter.transfer_id(), transfer_id);
         assert_eq!(meter.account(0), Err(RelayAdmissionError::InvalidChunk));
@@ -1854,7 +1838,10 @@ mod tests {
             );
             assert_eq!(
                 session_byte_budget(VaultTransferChannel::StoreAndForward, declared),
-                cap_expected,
+                cap_expected.and_then(|_| u64::try_from(
+                    cap_ref + (cap_ref / 10).max(u128::from(16 * MIB))
+                )
+                .ok()),
                 "declared={declared}"
             );
             let budget_ref = cap_ref + cap_ref * 10 / 100;
@@ -1938,12 +1925,12 @@ mod tests {
             _ => panic!("expected store-forward admission at declared max"),
         };
         assert_eq!(admission.package_cap_bytes(), 5_653_921_792);
-        assert_eq!(admission.session_byte_budget(), 5_653_921_792);
+        assert_eq!(admission.session_byte_budget(), 6_219_313_971);
         assert_eq!(admission.manifest_digest(), MANIFEST_DIGEST);
         let stored_id = admission.transfer_id();
         let mut meter = SessionByteMeter::new(admission);
         assert_eq!(meter.manifest_digest(), MANIFEST_DIGEST);
-        meter.account(5_653_921_792).expect("exactly cap");
+        meter.account(6_219_313_971).expect("exactly budget");
         assert_eq!(
             meter.account(1),
             Err(RelayAdmissionError::ByteBudgetExceeded)
@@ -2079,7 +2066,7 @@ mod tests {
             used_bytes: 5_653_921_792,
         })
         .unwrap();
-        assert_eq!(meter.budget_bytes(), 5_653_921_792);
+        assert_eq!(meter.budget_bytes(), 6_219_313_971);
         assert_eq!(meter.manifest_digest(), MANIFEST_DIGEST);
         assert_eq!(meter.to_record().manifest_digest, MANIFEST_DIGEST);
     }
@@ -2144,7 +2131,7 @@ mod tests {
         );
         assert_eq!(
             admission.session_byte_budget(),
-            relay_package_cap_bytes(100).expect("cap")
+            relay_package_cap_bytes(100).expect("cap") + 16 * MIB
         );
         assert_eq!(
             admit_matching_expected(
@@ -2297,7 +2284,7 @@ mod tests {
             &expected_max,
         )
         .unwrap();
-        assert_eq!(restored_max.budget_bytes(), 5_653_921_792);
+        assert_eq!(restored_max.budget_bytes(), 6_219_313_971);
     }
 
     #[test]
@@ -3459,7 +3446,7 @@ mod tests {
         // cap(max-1) = 5_653_921_790, ngân sách realtime
         // max - 1 = 6_219_313_969, max = 6_219_313_971).
         for (channel, declared, cap, budget) in [
-            (stored, max - 1, 5_653_921_790, 5_653_921_790),
+            (stored, max - 1, 5_653_921_790, 6_219_313_969),
             (realtime, max - 1, 5_653_921_790, 6_219_313_969),
             (realtime, max, 5_653_921_792, 6_219_313_971),
         ] {

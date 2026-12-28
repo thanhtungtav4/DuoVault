@@ -1,0 +1,21 @@
+[package]
+name = "duovault-vault-dev"
+description = "Cầu nối UniFFI cho két thử trên simulator; prototype tới cổng G2, không vào bản phát hành"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "duovault_vault_dev"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]
+duovault-vault-crypto = { path = "../vault-crypto" }
+duovault-vault-store = { path = "../vault-store" }
+getrandom.workspace = true
+uniffi.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

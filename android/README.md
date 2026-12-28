@@ -34,3 +34,14 @@ cd android && ./gradlew connectedDebugAndroidTest
 
 Kết quả: `app/build/reports/androidTests/connected/debug/`. Launcher dùng adaptive icon
 trong `app/src/main/res/mipmap-anydpi-v26/`, cùng biểu tượng ổ khóa với iOS.
+
+## Két thử có mã hóa
+
+Mặc định app không có két thử và không cần Rust. Muốn thử trên emulator (chỉ ảnh giả), dựng lõi cho đúng ABI của emulator rồi bật thuộc tính Gradle:
+
+```bash
+ANDROID_NDK_HOME=/đường/dẫn/ndk bash tools/mobile/build_dev_vault_android.sh arm64-v8a
+cd android && ./gradlew -PduetvaultDevVault=true installDebug
+```
+
+Emulator x86 thì đổi `arm64-v8a` thành `x86_64`. Chạy script không kèm ABI thì không cần NDK, đủ cho `./gradlew -PduetvaultDevVault=true testDebugUnitTest`. Sửa mã Rust thì chạy lại script. Thiết kế: [dev-vault](../docs/design-notes/dev-vault.md), [ADR-0015](../docs/adr/0015-uniffi-kotlin-jna.md).

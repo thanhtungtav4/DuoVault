@@ -293,7 +293,7 @@ mod tests {
                 assert_eq!(admission.transfer_id, id);
                 assert_eq!(admission.admitted_at, UnixSeconds::new(100));
                 assert_eq!(meter.used_bytes, 0);
-                assert_eq!(budget_bytes, 1000 + 50 + 16 * 1024 * 1024);
+                assert_eq!(budget_bytes, 1000 + 50 + 32 * 1024 * 1024);
             }
             StoreForwardAdmissionPlan::AlreadyAdmitted(_) => panic!("expected a new plan"),
         }
@@ -404,7 +404,7 @@ mod tests {
         let account = AccountId::new();
         let id = VaultTransferId::new();
         let expected = session(id);
-        let cap = 1000 + 50 + 16 * 1024 * 1024;
+        let cap = 1000 + 50 + 32 * 1024 * 1024;
         let (_, _, meter) = snapshot(account, id, true);
         let full = plan_store_forward_ingress(meter, &expected, cap - 321).unwrap();
         assert_eq!(full.used_bytes, cap);
