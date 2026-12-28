@@ -28,6 +28,7 @@ pub const MAX_MANIFEST_LEN: usize = 128 * 1024 * 1024;
 pub const HEAD_LEN: usize = 8 + Scope::ENCODED_LEN + 8 * 4 + 32 + 16 + 4 + 32;
 
 const HEAD_MAGIC: [u8; 4] = *b"DVMF";
+pub(crate) const ANCHOR_LEN: usize = 8 + Scope::ENCODED_LEN + 8 * 3 + 32;
 const ANCHOR_MAGIC: [u8; 4] = *b"DVAN";
 /// Ed25519. Mã 2 dành cho chữ ký lai Ed25519 + ML-DSA-65.
 const SUITE: u16 = 1;
@@ -224,6 +225,11 @@ impl Anchor {
     #[must_use]
     pub const fn head_hash(&self) -> Hash {
         self.head_hash
+    }
+
+    #[must_use]
+    pub const fn scope(&self) -> Scope {
+        self.scope
     }
 
     fn at(signed: &SignedHead) -> Self {

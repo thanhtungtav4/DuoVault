@@ -39,4 +39,10 @@ pub enum Error {
     /// Thiếu các đầu danh mục nằm giữa mốc đã neo và bản đang xét.
     #[error("vault_crypto.missing_links")]
     MissingLinks,
+    /// Lời mời ghép cặp đã quá hạn theo giờ máy này.
+    #[error("vault_crypto.expired")]
+    Expired,
+    /// Còn đối tượng chưa nhận hoặc chưa kiểm.
+    #[error("vault_crypto.incomplete")]
+    Incomplete,
 }

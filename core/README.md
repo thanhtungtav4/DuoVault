@@ -15,7 +15,7 @@ Trong `duovault-core` chưa có mã mật mã. Mọi thay đổi ở đây theo 
 
 ## `vault-crypto/`: ứng viên định dạng v1, chưa dùng
 
-Tệp mã hóa tua được, cây khóa két, cấp khóa cho thành viên space, danh mục có chữ ký chống quay lại bản cũ. Đây là bản thử để thẩm định ở G2: không crate nào phụ thuộc nó và mọi dữ liệu mang phiên bản `0x8001`. Đặc tả từng byte: [`docs/design-notes/vault-crypto-v1-candidate.md`](../docs/design-notes/vault-crypto-v1-candidate.md).
+Tệp mã hóa tua được, cây khóa két, cấp khóa cho thành viên space, danh mục có chữ ký chống quay lại bản cũ, ghép cặp hai máy bằng QR, chuyển két và bản sao lưu. Đây là bản thử để thẩm định ở G2: không crate nào phụ thuộc nó và mọi dữ liệu mang phiên bản `0x8001`. Đặc tả từng byte: [`docs/design-notes/vault-crypto-v1-candidate.md`](../docs/design-notes/vault-crypto-v1-candidate.md).
 
 ```bash
 cargo test -p duovault-vault-crypto

@@ -16,6 +16,7 @@ getrandom.workspace = true
 hkdf = "0.13"
 hpke-rs = { version = "0.8", default-features = false, features = ["std", "libcrux", "draft-ietf-hpke-pq"] }
 sha2 = "0.11"
+snow = { version = "0.10", default-features = false, features = ["default-resolver", "use-curve25519", "use-chacha20poly1305", "use-sha2", "use-getrandom", "std"] }
 subtle.workspace = true
 thiserror.workspace = true
 unicode-normalization = "0.1"

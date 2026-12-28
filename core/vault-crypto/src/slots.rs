@@ -12,13 +12,14 @@ use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 use crate::codec::{Reader, Writer};
-use crate::keys::{ContainerKey, Secret, opaque_debug};
+use crate::keys::{ContainerKey, Secret, WRAPPED_KEY_LEN, opaque_debug};
 use crate::sealed::{self, Label, Purpose};
 use crate::{ContainerKind, DeviceId, Error, Scope, random};
 
 const MAGIC: [u8; 4] = *b"DVPS";
 const ARGON2ID_V19: u16 = 1;
 const PASSWORD_HEADER_LEN: usize = 8 + 12 + 16;
+pub(crate) const PASSWORD_SLOT_LEN: usize = PASSWORD_HEADER_LEN + WRAPPED_KEY_LEN;
 const MAX_PASSWORD_BYTES: usize = 1024;
 
 /// Tham số Argon2id. Trần dưới theo OWASP; trần trên để một khe bị tráo không

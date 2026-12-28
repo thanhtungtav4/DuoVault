@@ -32,7 +32,7 @@ rustup target add "$target"
 cargo test --locked --target "$target" -p duovault-vault-crypto --lib --tests 2>&1 | tee "$log"
 # A green exit without these lines means the vectors never ran on the device.
 for name in files_match sealed_boxes_match key_tree_opens_the_boxes password_slot_opens \
-  devices_and_grant_match manifests_match; do
+  devices_and_grant_match manifests_match pairing_and_transfer_match backup_opens; do
   tr -d '\r' < "$log" | grep -qx "test vectors::$name ... ok" || {
     echo "Vector test did not pass on $target: $name" >&2
     exit 1

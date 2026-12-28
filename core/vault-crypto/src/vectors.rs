@@ -3,13 +3,16 @@
 
 use serde_json::Value;
 
+use crate::backup::Backup;
 use crate::file::{ChunkSize, ContentSuite, EncryptedFile, FileContext, FileEncryptor};
 use crate::grant::{DeviceIdentity, DevicePublicKeys};
 use crate::keys::{ContainerKey, FileKey, Secret};
 use crate::manifest::{Anchor, Change, Entry, Manifest, SignedHead, Trust};
+use crate::pairing::PairingOffer;
 use crate::sealed::{self, Label, Material, Purpose};
 use crate::slots::{DeviceWrapKey, RecoveryKey, open_with_password};
-use crate::{DeviceId, Scope, codec::Reader};
+use crate::vault::Vault;
+use crate::{DeviceId, Scope, TransferId, codec::Reader};
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!("../../test-vectors/vault-crypto-v1.json")).unwrap()
@@ -260,4 +263,82 @@ fn manifests_match() {
         anchor = Some(next);
     }
     assert_eq!(anchor.unwrap().to_bytes(), hex(&all["anchor"]));
+}
+
+/// Python đóng vai máy cũ, viết riêng cả Noise lẫn X-Wing.
+#[test]
+fn pairing_and_transfer_match() {
+    let all = vectors();
+    let case = &all["transfer"];
+    let phone = identity(&all["devices"][1]);
+    let owner = identity(&all["devices"][0]).public().clone();
+    let expires_at = int(&case["expires_at"]);
+    let offer = PairingOffer::with_material(
+        &phone,
+        TransferId::new(array(&case["transfer_id"])).unwrap(),
+        expires_at,
+        Secret::from_slice(&hex(&case["qr_secret"])).unwrap(),
+        Secret::from_slice(&hex(&case["code_nonce"])).unwrap(),
+        &Secret::from_slice(&hex(&case["offer_kem_seed"])).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(offer.offer(), hex(&case["offer"]));
+    assert_eq!(*offer.qr(), hex(&case["qr"]));
+    let (pairing, reply) = offer
+        .respond_with(
+            &hex(&case["first"]),
+            expires_at - 1,
+            Some(&array(&case["reply_ephemeral"])),
+        )
+        .unwrap();
+    assert_eq!(reply, hex(&case["reply"]));
+    assert_eq!(pairing.code().as_str(), case["code"]);
+    let incoming = pairing
+        .receive(&hex(&case["final"]), &phone, expires_at - 1)
+        .unwrap()
+        .confirm(&[owner], expires_at - 1)
+        .unwrap();
+    assert_eq!(incoming.terms().to_bytes(), hex(&case["terms"]));
+    let mut received = incoming.open_package(&hex(&case["package"])).unwrap();
+    let object = hex(&all["vault_object"]);
+    let file = *received.checklist().remaining().next().unwrap();
+    received.verify_object(&file, &object.as_slice()).unwrap();
+    let (vault, receipt) = received.finish(&phone).unwrap();
+    assert_eq!(receipt, hex(&case["receipt"]));
+    assert_vault(&vault, &object);
+}
+
+#[test]
+fn backup_opens() {
+    let all = vectors();
+    let case = &all["backup"];
+    let head = hex(&case["head"]);
+    let backup = Backup::read(&head, scope(&all["vault_scope"]).id()).unwrap();
+    assert_eq!(backup.version(), int(&case["version"]));
+    assert_eq!(backup.created_at(), int(&case["created_at"]));
+    let recovery = RecoveryKey::fixed(array(&all["recovery"]["key"]));
+    let password = all["password"]["password"].as_str().unwrap();
+    for vault in [
+        backup.open_with_password(password, 9).unwrap(),
+        backup.open_with_recovery_key(&recovery, 9).unwrap(),
+    ] {
+        assert_vault(&vault, &hex(&all["vault_object"]));
+    }
+}
+
+fn assert_vault(vault: &Vault, object: &[u8]) {
+    let entry = &vault.manifest.entries()[0];
+    let key = vault
+        .key
+        .unwrap_file_key(&entry.wrapped_key, &entry.file)
+        .unwrap();
+    let mut out = [0; 13];
+    let mut file = EncryptedFile::open(object, &key, &entry.file).unwrap();
+    file.read_at(0, &mut out).unwrap();
+    assert_eq!(out.as_slice(), content(13));
+    let name = vault
+        .metadata_key
+        .open(&entry.file, &entry.sealed_metadata)
+        .unwrap();
+    assert_eq!(name.as_slice(), "ảnh giả.jpg".as_bytes());
 }

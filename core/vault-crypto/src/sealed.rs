@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 
 use crate::codec::{Reader, Writer};
 use crate::keys::MAX_SEALED_METADATA_LEN;
+use crate::manifest::MAX_MANIFEST_LEN;
 use crate::{Error, Scope, random};
 
 const MAGIC: [u8; 4] = *b"DVSB";
@@ -37,14 +38,23 @@ pub(crate) enum Purpose {
     VaultKeyByRecovery = 5,
     VaultKeyByDevice = 6,
     DeviceIdentity = 7,
+    TransferPackage = 8,
+    IncomingTransfer = 9,
+    Backup = 10,
 }
 
 impl Purpose {
     /// Trần bản rõ, kiểm trước mọi phép mật mã để hộp do server đưa không bắt
     /// máy khách làm việc vô ích.
+    pub(crate) const fn max_sealed(self) -> usize {
+        self.max_plaintext() + OVERHEAD
+    }
+
     const fn max_plaintext(self) -> usize {
         match self {
             Self::Metadata => MAX_SEALED_METADATA_LEN - OVERHEAD,
+            // Danh mục cộng khóa công khai và vài khóa đã bọc.
+            Self::TransferPackage | Self::Backup => MAX_MANIFEST_LEN + 4096,
             _ => 4096,
         }
     }

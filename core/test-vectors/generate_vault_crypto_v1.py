@@ -260,17 +260,72 @@ def labeled_expand(prk, label, info, length):
     return expand(prk, u16(length) + b"HPKE-v1" + HPKE_SUITE + label + info, length)
 
 
-def hpke_seal(public, info, plaintext, randomness):
+def hpke_context(public, info, randomness):
     shared, encapsulated = xwing_encapsulate(public, randomness)
     context = (
         b"\0"
         + labeled_extract(b"", b"psk_id_hash", b"")
         + labeled_extract(b"", b"info_hash", info)
     )
-    secret = labeled_extract(shared, b"secret", b"")
+    return encapsulated, labeled_extract(shared, b"secret", b""), context
+
+
+def hpke_export(public, info, randomness):
+    """SendExport với exporter_context rỗng, 32 byte."""
+    encapsulated, secret, context = hpke_context(public, info, randomness)
+    exporter = labeled_expand(secret, b"exp", context, 32)
+    return encapsulated, labeled_expand(exporter, b"sec", b"", 32)
+
+
+def hpke_seal(public, info, plaintext, randomness):
+    encapsulated, secret, context = hpke_context(public, info, randomness)
     key = labeled_expand(secret, b"key", context, 32)
     nonce = labeled_expand(secret, b"base_nonce", context, 12)
     return encapsulated, ChaCha20Poly1305(key).encrypt(nonce, plaintext, b"")
+
+
+# --- Noise_NNpsk0_25519_ChaChaPoly_SHA256 (Noise rev 34) ------------------
+
+
+class Noise:
+    """Hai bên dùng chung một trạng thái: sau tin 1 và tin 2 chúng bằng nhau."""
+
+    def __init__(self, prologue, psk):
+        self.h = self.ck = sha256(b"Noise_NNpsk0_25519_ChaChaPoly_SHA256")
+        self.mix_hash(prologue)
+        self.ck, temp, self.k = self.hkdf(psk, 3)
+        self.mix_hash(temp)
+        self.n = 0
+
+    def hkdf(self, ikm, count):
+        okm = expand(extract(self.ck, ikm), b"", 32 * count)
+        return [okm[i : i + 32] for i in range(0, len(okm), 32)]
+
+    def mix_hash(self, data):
+        self.h = sha256(self.h, data)
+
+    def mix_key(self, ikm):
+        self.ck, self.k = self.hkdf(ikm, 2)
+        self.n = 0
+
+    def message(self, ephemeral_public, shared=None, payload=b""):
+        """Token e (chế độ psk trộn cả vào khóa), tùy chọn ee, rồi nội dung."""
+        self.mix_hash(ephemeral_public)
+        self.mix_key(ephemeral_public)
+        if shared is not None:
+            self.mix_key(shared)
+        sealed = noise_encrypt(self.k, self.n, payload, self.h)
+        self.mix_hash(sealed)
+        self.n += 1
+        return ephemeral_public + sealed
+
+    def split(self):
+        return self.hkdf(b"", 2)
+
+
+def noise_encrypt(key, counter, plaintext, aad):
+    nonce = bytes(4) + counter.to_bytes(8, "little")
+    return ChaCha20Poly1305(key).encrypt(nonce, plaintext, aad)
 
 
 # --- Định dạng DuetVault --------------------------------------------------
@@ -360,6 +415,87 @@ def manifest(signer, where, sequence, policy, membership, created_at, previous, 
     return head + signature + body, sha256(b"duetvault/manifest/v1/head\0", head)
 
 
+def move_vault(source, destination, vault, vault_key, wrapped_metadata, signed, head_hash, total):
+    """Python đóng vai máy cũ; Rust đóng vai máy mới với khóa tạm cố định."""
+    p = b"duetvault/pairing/v1/"
+    transfer_id, expires_at = b"\x05" * 16, 1_800_000_900
+    qr_secret, kem_seed = pattern(0x12, 32), pattern(0x13, 32)
+    kem_public = derive_kem_public(kem_seed)
+    code_nonce = pattern(0x1C, 32)
+    offer = begin(b"DVPO", 1) + transfer_id + u64(expires_at) + sha256(p + b"commit\0", code_nonce)
+    offer += destination.public + kem_public
+    offer += destination.signing.sign(p + b"offer\0" + offer)
+    offer_hash = sha256(p + b"offer-hash\0", offer)
+    qr = begin(b"DVQR", 1) + transfer_id + offer_hash + qr_secret
+
+    encapsulated, shared = hpke_export(kem_public, p + b"kem\0" + offer_hash, pattern(0x14, 64))
+    psk = expand(extract(qr_secret, shared), p + b"psk\0" + offer_hash + encapsulated, 32)
+    noise = Noise(p + b"prologue\0" + offer_hash + encapsulated, psk)
+    ephemeral, reply_ephemeral = pattern(0x15, 32), pattern(0x16, 32)
+    first = begin(b"DVP1", 1) + encapsulated + noise.message(x25519_public(ephemeral))
+    reply_public = x25519_public(reply_ephemeral)
+    reply = begin(b"DVP2", 1) + noise.message(
+        reply_public, x25519(ephemeral, reply_public), code_nonce
+    )
+    number = int.from_bytes(sha256(p + b"code\0", offer_hash + first + code_nonce)[:8], "big")
+    number %= 100_000_000
+    code = f"{number // 10_000:04} {number % 10_000:04}"
+
+    anchor = begin(b"DVAN", 1) + vault + u64(1) + u64(1) + u64(1) + head_hash
+    terms = begin(b"DVTT", 1) + transfer_id + noise.h + destination.fingerprint + anchor
+    terms += u32(1) + u64(total)
+    transfer_key = pattern(0x17, 32)
+    body = transfer_key + terms + source.public
+    body += source.signing.sign(p + b"source\0" + noise.h + body)
+    final = begin(b"DVP3", 1) + noise_encrypt(noise.split()[0], 0, body, b"")
+    package = seal(
+        transfer_key,
+        8,
+        vault,
+        transfer_id,
+        1,
+        terms,
+        vault_key + wrapped_metadata + source.public + signed,
+        pattern(0x18, 32),
+        pattern(0x19, 24),
+    )
+    receipt = begin(b"DVRC", 1) + sha256(b"duetvault/transfer/v1/terms\0", terms)
+    receipt += destination.signing.sign(b"duetvault/transfer/v1/receipt\0" + receipt)
+    return {
+        "transfer_id": transfer_id.hex(),
+        "expires_at": expires_at,
+        "qr_secret": qr_secret.hex(),
+        "code_nonce": code_nonce.hex(),
+        "offer_kem_seed": kem_seed.hex(),
+        "reply_ephemeral": reply_ephemeral.hex(),
+        "offer": offer.hex(),
+        "qr": qr.hex(),
+        "first": first.hex(),
+        "reply": reply.hex(),
+        "code": code,
+        "final": final.hex(),
+        "terms": terms.hex(),
+        "package": package.hex(),
+        "receipt": receipt.hex(),
+    }
+
+
+def backup(vault, vault_key, version, created_at, password, recovery, content_bytes):
+    header = begin(b"DVBK", 1) + vault + u64(version) + u64(created_at)
+    header += u64(password[0]) + u64(recovery[0]) + password[1] + recovery[1]
+    return header + seal(
+        vault_key,
+        10,
+        vault,
+        vault[1:17],
+        version,
+        header,
+        content_bytes,
+        pattern(0x1A, 32),
+        pattern(0x1B, 24),
+    )
+
+
 def generate():
     vault = scope(VAULT, b"\x09" * 16, 1)
     space = scope(SPACE, b"\x07" * 16, 3)
@@ -422,7 +558,7 @@ def generate():
     name = "ảnh giả.jpg".encode()
     padded = (u32(len(name)) + name).ljust(256, b"\0")
     metadata = box("metadata", metadata_key, 3, space, file_id, 2, b"\x01", padded)
-    box("recovery_slot", recovery_key, 5, vault, vault_id, 4, b"", vault_key)
+    recovery_slot = box("recovery_slot", recovery_key, 5, vault, vault_id, 4, b"", vault_key)
     box("device_slot", wrap_key, 6, vault, owner.id, 1, b"", vault_key)
     identity = owner.signing_seed + owner.kem_seed + owner.kem_public
     box("device_identity", wrap_key, 7, scope(VAULT, owner.id, 1), owner.id, 1, b"", identity)
@@ -441,6 +577,42 @@ def generate():
     first, first_hash = manifest(owner, space, 1, 5, 6, 1_800_000_000, bytes(32), [entry])
     second, second_hash = manifest(owner, space, 2, 5, 7, 1_800_000_060, first_hash, [])
     anchor = begin(b"DVAN", 1) + space + u64(2) + u64(5) + u64(7) + second_hash
+
+    vault_file = file_context(vault, b"\x12" * 16, 1, 1)
+    vault_object = encrypt_file(
+        2, 16, vault_file, file_key, pattern(3, 32), pattern(4, 19), content(13)
+    )
+    wrapped_file = seal(
+        vault_key, 1, vault, b"\x12" * 16, 1, b"\x01", file_key, pattern(5, 32), pattern(6, 24)
+    )
+    wrapped_metadata = seal(
+        vault_key, 2, vault, vault_id, 1, b"", metadata_key, pattern(7, 32), pattern(8, 24)
+    )
+    metadata = seal(
+        metadata_key, 3, vault, b"\x12" * 16, 1, b"\x01", padded, pattern(9, 32), pattern(10, 24)
+    )
+    entry = vault_file + u64(len(vault_object)) + sha256(vault_object) + wrapped_file
+    entry += u32(len(metadata)) + metadata
+    signed, signed_hash = manifest(owner, vault, 1, 1, 1, 1_800_000_000, bytes(32), [entry])
+    move = move_vault(
+        owner,
+        member,
+        vault,
+        vault_key,
+        wrapped_metadata,
+        signed,
+        signed_hash,
+        len(vault_object),
+    )
+    saved = backup(
+        vault,
+        vault_key,
+        9,
+        1_800_000_120,
+        (6, password_slot),
+        (4, recovery_slot),
+        wrapped_metadata + owner.public + signed,
+    )
 
     return {
         "format_version": VERSION,
@@ -478,6 +650,9 @@ def generate():
             {"manifest": second.hex(), "head_hash": second_hash.hex()},
         ],
         "anchor": anchor.hex(),
+        "vault_object": vault_object.hex(),
+        "transfer": move,
+        "backup": {"version": 9, "created_at": 1_800_000_120, "head": saved.hex()},
     }
 
 
