@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+from uuid import uuid4
 
 
 def require(condition):
@@ -58,27 +59,36 @@ def main():
     # The caller is the test-only Rust fixture; the emulator name and serial
     # are verified before every call. Refuse an existing file instead of
     # replacing it. The instrumented test reads and deletes the private file.
-    wrote = False
+    # Stage under a unique private directory. A hardlink publishes the complete
+    # file without overwriting an existing fixture. Retain the staged inode so
+    # cleanup can distinguish our file from someone else's even when the ADB
+    # response is lost. No capability or plaintext is present in argv.
+    stage = f"cache/duovault-peer-stage-{uuid4().hex}"
+    quarantine = stage + "-cleanup"
+    config = "cache/duovault-peer-fixture.json"
+    prefix = "run-as com.duovault.app sh -c '"
     try:
-        # Pass one quoted remote shell command (adb joins remote arguments).
-        # -T avoids a PTY echoing the synthetic input. A partial write is
-        # removed by the remote command itself when cat reports failure.
-        call(adb, serial, "shell", "-T",
-             "run-as com.duovault.app sh -c 'umask 077; mkdir -p cache; "
-             "test ! -e cache/duovault-peer-fixture.json || exit 1; "
-             "if ! cat > cache/duovault-peer-fixture.json; then rm -f cache/duovault-peer-fixture.json; exit 1; fi'",
+        call(adb, serial, "shell", "-T", prefix +
+             f"umask 077; mkdir -p cache; test ! -e {config} || exit 1; mkdir {stage}'")
+        call(adb, serial, "shell", "-T", prefix +
+             f"umask 077; cat > {stage}/payload && ln {stage}/payload {config}'",
              input_text=payload)
-        wrote = True
         result = call(adb, serial, "shell", "am", "instrument", "-w", "-e", "class",
                       "com.duovault.app.feature.devpeer.PeerMetadataHttpRoundTripTest",
                       "com.duovault.app.test/androidx.test.runner.AndroidJUnitRunner", timeout=35)
         require(result.count("OK (1 test)") == 1 and "FAILURES" not in result and "INSTRUMENTATION_FAILED" not in result)
         print("Android instrumentation: one real peer metadata fixture test passed")
     finally:
-        if wrote:
-            # Never operate on a different emulator that reused the serial.
-            verify_emulator(adb, serial, avd)
-            call(adb, serial, "shell", "run-as", "com.duovault.app", "rm", "-f", "cache/duovault-peer-fixture.json")
+        # Always attempt cleanup, including a timed-out/failed ADB write.
+        # Rename first: a delayed writer cannot subsequently hardlink its
+        # old path. If instrumentation already deleted config, just remove
+        # staging. Never touch a preexisting or replaced config inode.
+        verify_emulator(adb, serial, avd)
+        call(adb, serial, "shell", "-T", prefix +
+             f"if test -d {stage}; then mv {stage} {quarantine} || exit 1; "
+             f"if test {quarantine}/payload -ef {config}; then rm -f {config} || exit 1; fi; "
+             f"rm -f {quarantine}/payload && rmdir {quarantine}; fi'")
+
 
 
 if __name__ == "__main__":

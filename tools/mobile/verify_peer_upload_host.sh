@@ -7,7 +7,12 @@ work="$(mktemp -d /tmp/duetvault-peer-upload.XXXXXX)"
 trap 'rm -rf -- "$work"' EXIT
 cd "$root"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
-core_target="${DUETVAULT_PEER_CORE_TARGET_DIR:-$CARGO_TARGET_DIR}"
+# Never put the opt-in fixture FFI dylib in any caller/shared target. The
+# workspace DB test cache remains separately configurable; EXIT removes every
+# fixture-bearing compiler artifact regardless of failure or timeout.
+core_target="$work/core-target"
+mkdir -p "$core_target"
+core_target="$(cd -- "$core_target" && pwd -P)"
 CARGO_TARGET_DIR="$core_target" cargo build --locked --offline -p duovault-vault-dev --features peer-upload-fixture -p uniffi-bindgen
 lib="$core_target/debug/libduovault_vault_dev.dylib"
 "$core_target/debug/uniffi-bindgen" generate --library "$lib" --language swift --out-dir "$work" --no-format

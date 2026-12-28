@@ -194,3 +194,37 @@ hay emulator. Không nâng AC/G2/gate. Hai key holder cùng host process; grant
 opaque truyền trong RAM, không có durable app-facing grant API. Cần runtime
 Android/iOS thật, UI, production PoP/provision/manifest sync theo các phần kế
 hoạch trước khi claim hai app trao đổi ảnh.
+
+
+## Bổ sung kiểm soát host sau review Ember
+
+Các marker dev peer và tên entry trong APK/IPA phải bị từ chối ngay cả khi R8
+đổi tên class; regression dùng DEX tổng hợp R8 thực, không claim chạy Android.
+Launcher Android ghi file riêng staging, hardlink không ghi đè, luôn thử dọn
+(staging và đúng inode của config) trong finally kể cả ADB timeout. Emulator
+vẫn được kiểm danh tính trước cleanup; mất kết nối hoàn toàn thì không thể
+khẳng định đã dọn trên máy. Dylib feature-only Swift/JVM chỉ dựng trong thư
+mục tạm riêng, kể cả khi caller dùng cache Cargo chung cho test DB. Capture
+body kiểm mọi đoạn marker liên tiếp từ 8 byte và header BMP giả ở mọi offset;
+không phải bộ phân loại plaintext tổng quát.
+
+Test host có hai Space/tài khoản tách biệt: thu hồi member giữ ân hạn H1 cho
+vé đọc đã cấp, không mint từ lease cũ, charge đúng phạm vi đọc; thu hồi device
+cắt ngay cả khi membership còn nguyên. Trường hợp device dùng session OTP
+riêng và enrollment do primary xác nhận theo fixture domain thật, giữ khoảng
+chờ OTP 60 giây và lấy giờ DB mới sau các transaction. Thử lease chưa từng
+mint và vé đã có challenge trước revoke, kỳ vọng không mint, không challenge
+mới, proxy từ chối 0 byte, session revoked và không charge/egress mới. Không
+nới luật H1, không đưa fake proof vào executable thường. Bằng chứng runtime
+hai app và production key distribution vẫn chưa có.
+
+Biên nhận local correction trên PG17 ledger 52: Swift host 1/1 (hai hành
+trình, 64.33s) và Kotlin/JNA host 1/1 (hai hành trình, 65.39s), cả hai 0
+failed/ignored; khoảng 61s là chờ OTP theo giờ DB thật. Cả hai kiểm charge H1
+bằng ciphertext size, device cut 0 byte/charge, đúng một vé revoke và ba lease
+revoke, session revoke đúng lý do; mỗi hành trình dùng actor/Space riêng.
+Python mobile 23/23, synthetic R8 regression và timeout/partial write/
+replacement cleanup; capture unit red trước/green sau bằng rustc test nhỏ;
+hai script fixture target failure red trước/green sau. Strict app clippy với
+cfg test PG17 đạt; dylib chỉ ở thư mục tạm, xác minh cả hai đã được dọn. Không
+có emulator/simulator hoặc production runtime evidence mới.

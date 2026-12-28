@@ -128,8 +128,28 @@ fun main() {
                     val altered = downloaded.copyOf(); altered[altered.lastIndex] = (altered.last().toInt() xor 1).toByte()
                     require(!recipient.authenticateDownload(grant,altered))
                     proxy.request("/v1/dev/read/$readTicket",request,404,ciphertext=true)
-                    app.request("/v1/dev/upload/peer-depart",ByteArray(0),204)
+                    val staleLease = checkedJson(read.request("/v1/dev/read/lease",leaseRequest,200),"lease","view_session","expires","renew_after","absolute_deadline")
+                    val staleIssue = json("space" to space.toString(),"lease" to uuid(staleLease,"lease").toString(),"object" to objectId.toString(),"start" to 0,"len" to cipher.size,"prefetch" to false)
+                    val staleTicket = uuid(checkedJson(read.request("/v1/dev/read/ticket",staleIssue,200),"ticket","expires","start","len"),"ticket")
+                    val leaseOnly = checkedJson(read.request("/v1/dev/read/lease",leaseRequest,200),"lease","view_session","expires","renew_after","absolute_deadline")
+                    require(uuid(leaseOnly,"lease") != uuid(staleLease,"lease"))
+                    val deniedIssue = json("space" to space.toString(),"lease" to uuid(leaseOnly,"lease").toString(),"object" to objectId.toString(),"start" to 0,"len" to cipher.size,"prefetch" to false)
+                    val staleChallengeRequest = json("ticket" to staleTicket.toString())
+                    val staleChallenge = checkedJson(read.request("/v1/dev/read/challenge",staleChallengeRequest,200),"challenge","proof","expires")
+                    val staleRead = json("challenge" to uuid(staleChallenge,"challenge").toString(),"proof" to proof(staleChallenge),"start" to 0,"len" to cipher.size)
+                    require(env("DUETVAULT_PEER_DEVICE_REVOKE") in setOf("0", "1"))
+                    val hard = env("DUETVAULT_PEER_DEVICE_REVOKE") == "1"
+                    app.request(if (hard) "/v1/dev/upload/peer-revoke" else "/v1/dev/upload/peer-depart",ByteArray(0),204)
                     read.request("/v1/dev/read/lease",leaseRequest,404)
+                    read.request("/v1/dev/read/ticket",deniedIssue,404)
+                    if (hard) {
+                        read.request("/v1/dev/read/challenge",staleChallengeRequest,404)
+                        proxy.request("/v1/dev/read/$staleTicket",staleRead,404,ciphertext=true)
+                    } else {
+                        // H1 permits previously issued reads after membership departure.
+                        val late = proxy.request("/v1/dev/read/$staleTicket",staleRead,200,cipher.size,ciphertext=true)
+                        require(late.contentEquals(cipher) && recipient.authenticateDownload(grant,late))
+                    }
                 }
             }
         }

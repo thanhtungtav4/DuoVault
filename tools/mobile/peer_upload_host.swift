@@ -22,7 +22,7 @@ private struct UploadTransport {
         self.app = app; self.broker = broker; self.proof = proof
     }
     enum Operation {
-        case reserve, issue, part(UUID), complete(UUID), commit, depart
+        case reserve, issue, part(UUID), complete(UUID), commit, depart, revoke
         var path: String {
             switch self {
             case .reserve: "/v1/dev/upload/reserve"
@@ -31,6 +31,7 @@ private struct UploadTransport {
             case .complete(let id): "/v1/dev/upload/complete/\(id.uuidString.lowercased())"
             case .commit: "/v1/dev/upload/commit"
             case .depart: "/v1/dev/upload/peer-depart"
+            case .revoke: "/v1/dev/upload/peer-revoke"
             }
         }
         var broker: Bool { switch self { case .part, .complete: true; default: false } }
@@ -166,8 +167,30 @@ private struct PeerContext {
         var badBytes = bytes; badBytes[badBytes.index(before:badBytes.endIndex)] ^= 1
         guard !recipient.authenticateDownload(grant:grant,ciphertext:badBytes) else { throw FixtureError.unavailable }
         _ = try await reader.request(.read(ticket.ticket),input,expected:404)
-        try await uploader.request(.depart,Data())
+        // A valid but unused ticket cannot survive departure, nor can a
+        // previous lease be used to mint another ticket afterwards.
+        let staleLease = try JSONDecoder().decode(LeaseReply.self,from: try await reader.request(.lease,LeaseInput(space:space)))
+        let staleIssue = TicketInput(space:space,lease:staleLease.lease,object:object,len:expected.count)
+        let staleTicket = try JSONDecoder().decode(TicketReply.self,from: try await reader.request(.ticket,staleIssue))
+        let leaseOnly = try JSONDecoder().decode(LeaseReply.self,from: try await reader.request(.lease,LeaseInput(space:space)))
+        guard leaseOnly.lease != staleLease.lease else { throw FixtureError.unavailable }
+        let deniedIssue = TicketInput(space:space,lease:leaseOnly.lease,object:object,len:expected.count)
+        let staleChallengeRequest = ChallengeInput(ticket:staleTicket.ticket)
+        let staleChallenge = try JSONDecoder().decode(ChallengeReply.self,from: try await reader.request(.challenge,staleChallengeRequest))
+        guard staleChallenge.proof.count == 32 else { throw FixtureError.unavailable }
+        let staleRead = ReadInput(challenge:staleChallenge.challenge,proof:staleChallenge.proof,len:expected.count)
+        guard let mode = ProcessInfo.processInfo.environment["DUETVAULT_PEER_DEVICE_REVOKE"], ["0","1"].contains(mode) else { throw FixtureError.unavailable }
+        let hard = mode == "1"
+        try await uploader.request(hard ? .revoke : .depart,Data())
         _ = try await reader.request(.lease,LeaseInput(space:space),expected:404)
+        _ = try await reader.request(.ticket,deniedIssue,expected:404)
+        if hard {
+            _ = try await reader.request(.challenge,staleChallengeRequest,expected:404)
+            _ = try await reader.request(.read(staleTicket.ticket),staleRead,expected:404)
+        } else {
+            let late = try await reader.request(.read(staleTicket.ticket),staleRead,limit:expected.count)
+            guard late == expected, recipient.authenticateDownload(grant:grant,ciphertext:late) else { throw FixtureError.unavailable }
+        }
         print("Swift host independent recipient grant + exact ciphertext read + revoked lease denial passed")
     }
 }

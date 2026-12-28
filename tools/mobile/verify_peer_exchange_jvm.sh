@@ -33,7 +33,10 @@ gson="$(jar com.google.code.gson gson 2.10.1)"
 compiler_cp="$compiler:$stdlib:$script:$reflect:$daemon:$trove:$coroutines:$annotations"
 runtime_cp="$stdlib:$jna:$gson:$coroutines:$annotations"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
-core_target="${DUETVAULT_PEER_CORE_TARGET_DIR:-$CARGO_TARGET_DIR}"
+# Never put the opt-in fixture FFI dylib in any caller/shared target. The
+# workspace DB test cache remains separately configurable; EXIT removes every
+# fixture-bearing compiler artifact regardless of failure or timeout.
+core_target="$work/core-target"
 mkdir -p "$core_target"
 core_target="$(cd -- "$core_target" && pwd -P)"
 CARGO_TARGET_DIR="$core_target" cargo build --locked --offline -p duovault-vault-dev --features peer-upload-fixture -p uniffi-bindgen

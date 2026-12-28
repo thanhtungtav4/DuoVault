@@ -138,13 +138,13 @@ impl SpacePort for Port {
                     Ok(v) => Json(serde_json::json!({"outcome":outcome(v)})).into_response(), Err(_) => denied(),
                 },
                 Action::Depart(input,revoke) => {
-                    let at = UnixSeconds::new(i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()).unwrap());
+                    let at = fixture_db_now().await;
                     let until = UnixSeconds::new(at.get()+60);
                     let reauth=revoke.then(||VerifiedReauthentication::from_server_verification_with_binding_and_session(actor.expected.account_id,Some(actor.device_id),SensitiveOperationId::from_uuid(input.membership_operation.as_uuid()).unwrap(),SensitiveAction::RevokeMember{space:input.space,member:input.member},ReauthenticationMethod::VaultPassword,at,until,fixture_departure_binding(actor,input,true),GrantSessionBinding::from_server_session(actor.session_id).unwrap()));
                     match pg.depart_fake_space_member(actor,input,reauth).await {Ok(())=>StatusCode::NO_CONTENT.into_response(),Err(_)=>denied()}
                 },
                 Action::Confirm(input) => {
-                    let at = UnixSeconds::new(i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()).unwrap());
+                    let at = fixture_db_now().await;
                     let until = UnixSeconds::new(at.get()+60);
                     let provision=VerifiedMemberKeyProvisionAssertion::from_server_verification(input.space,actor.expected.account_id,actor.device_id,input.candidate,input.invite,input.attempt,input.epoch,input.policy_version,input.membership_operation,at,until);
                     let reauth=VerifiedReauthentication::from_server_verification_with_binding_and_session(actor.expected.account_id,Some(actor.device_id),SensitiveOperationId::from_uuid(input.membership_operation.as_uuid()).unwrap(),SensitiveAction::ConfirmMember{space:input.space,member:input.candidate},ReauthenticationMethod::VaultPassword,at,until,fixture_confirm_member_binding(actor,input),GrantSessionBinding::from_server_session(actor.session_id).unwrap());
@@ -347,6 +347,16 @@ fn random_tag() -> [u8; 32] {
     b[16..].copy_from_slice(Uuid::new_v4().as_bytes());
     b
 }
+// Read the actual PostgreSQL clock after preceding mutations, never reuse a
+// timestamp taken before a different transaction when building assertions.
+pub(crate) async fn fixture_db_now() -> UnixSeconds {
+    UnixSeconds::new(
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap(),
+    )
+}
 async fn actual_fixture_otp_session(pg: &PgStore, email: &str, account: AccountId) -> Uuid {
     // Real OTP issue/verify service and persisted session, but fake mail code
     // is captured in the test process. This does NOT claim native OTP HTTP,
@@ -398,10 +408,23 @@ pub(crate) async fn seed_actor_with_otp(
     pg: &PgStore,
     actual_otp: bool,
 ) -> (FixtureVerifiedDevice, CloudConnectionId) {
+    let (actor, cloud, _) = seed_actor_with_otp_details(pg, actual_otp).await;
+    (actor, cloud)
+}
+async fn seed_actor_with_otp_details(
+    pg: &PgStore,
+    actual_otp: bool,
+) -> (FixtureVerifiedDevice, CloudConnectionId, String) {
     let fake_email = format!("space-http-{}@example.test", Uuid::new_v4());
     let account = seed(pg, &keys(), &fake_email).await;
     let mut admin = admin().await;
-    let (identity,at):(Uuid,i64)=sqlx::query_as("SELECT e.current_identity_id,extract(epoch FROM a.created_at)::bigint FROM app.account_email_changes e JOIN app.accounts a USING(account_id) WHERE e.account_id=$1").bind(account.as_uuid()).fetch_one(&mut admin).await.unwrap();
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut admin)
+    .await
+    .unwrap();
     let email = EmailIdentityId::from_uuid(identity).unwrap();
     let primary: Uuid = sqlx::query_scalar(
         "SELECT primary_device_id FROM app.account_device_registries WHERE account_id=$1",
@@ -419,6 +442,10 @@ pub(crate) async fn seed_actor_with_otp(
         .execute(&mut *tx)
         .await
         .unwrap();
+    let at: i64 = sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO app.account_quota_ledgers(account_id,phase,max_tracked_entries,terminal_retention_seconds,generation,entries_created,entries_purged,entries_transferred_in,entries_transferred_out,markers_purged,reserve_writes,convert_writes,release_writes,hold_writes,migration_release_writes,space_release_writes,transfer_writes,purge_writes,close_writes,delete_writes,created_at,last_operation_at) VALUES($1,'open',1000,31536000,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,to_timestamp($2),to_timestamp($2))").bind(account.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO app.account_cloud_connections(cloud_connection_id,owner_account_id,storage_connection_id,provider,provider_account_ref_id,oauth_scope_binding_id,state_kind,created_at,last_event_at,generation,last_operation_id,last_operation_kind,last_operation_outcome,last_operation_recorded_at,last_operation_device_id,last_operation_base_generation,last_operation_resulting_generation,last_operation_resulting_state_kind) VALUES($1,$2,$3,'google_drive',$4,$5,'connected',to_timestamp($6),to_timestamp($6),1,$7,'create','applied',to_timestamp($6),$8,0,1,'connected')").bind(cloud.as_uuid()).bind(account.as_uuid()).bind(storage).bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(at).bind(op).bind(primary.as_uuid()).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,2,$3,'cloud_connection','create','applied',1,to_timestamp($4))").bind(account.as_uuid()).bind(op).bind(random_tag().as_slice()).bind(at).execute(&mut *tx).await.unwrap();
@@ -427,7 +454,7 @@ pub(crate) async fn seed_actor_with_otp(
     let session_id = if actual_otp {
         actual_fixture_otp_session(pg, &fake_email, account).await
     } else {
-        let t = UnixSeconds::new(at);
+        let t = fixture_db_now().await;
         let mut otp = AccountOtpDefence::genesis(account, t);
         let challenge = OtpChallengeId::new();
         let attempt = OtpVerificationAttemptId::new();
@@ -455,7 +482,124 @@ pub(crate) async fn seed_actor_with_otp(
         session_id,
         device_id: primary,
     };
-    (actor, cloud)
+    (actor, cloud, fake_email)
+}
+
+/// Separate real OTP sessions, followed by explicit trusted fixture approval.
+/// The test-only authority is never inferred from OTP itself.
+pub(crate) async fn seed_peer_with_secondary(
+    pg: &PgStore,
+) -> (FixtureVerifiedDevice, FixtureVerifiedDevice) {
+    use duovault_domain::device_registry::{
+        PendingDeviceBinding, VerifiedPendingDeviceRequestAssertion,
+        VerifiedPrimaryDeviceApprovalAssertion,
+    };
+    use duovault_postgres::{FixtureDeviceMutation, FixturePendingResult};
+    let (mut primary, _, email) = seed_actor_with_otp_details(pg, true).await;
+    pg.bind_fake_verified_device(primary).await.unwrap();
+    let account = primary.expected.account_id;
+    // Actual OTP has a fixed 60-second same-purpose resend window. Wait on
+    // real PostgreSQL time instead of bypassing or backdating that policy.
+    let next = fixture_db_now().await.get() + 61;
+    sqlx::query(
+        "SELECT pg_sleep(greatest(0,extract(epoch FROM to_timestamp($1)-clock_timestamp())))",
+    )
+    .bind(next)
+    .execute(&mut admin().await)
+    .await
+    .unwrap();
+    let session = actual_fixture_otp_session(pg, &email, account).await;
+    let candidate = DeviceId::new();
+    let pending = PendingDeviceEnrollmentId::new();
+    let binding = PendingDeviceBinding {
+        fingerprint_digest: random_tag(),
+        platform_digest: random_tag(),
+        digest_version: 1,
+    };
+    let at = fixture_db_now().await;
+    let begin = VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
+        account,
+        pending,
+        candidate,
+        binding,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        GrantSessionBinding::from_server_session(session).unwrap(),
+    );
+    assert_eq!(
+        pg.begin_fake_device_pending(primary.expected, session, begin)
+            .await
+            .unwrap(),
+        FixturePendingResult::Created
+    );
+    primary.expected.generation += 1;
+    let op = DeviceOperationId::new();
+    let at = fixture_db_now().await;
+    let assertion = VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
+        account,
+        op,
+        primary.device_id,
+        candidate,
+        pending,
+        binding,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        GrantSessionBinding::from_server_session(primary.session_id).unwrap(),
+    );
+    let grant = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        account,
+        Some(primary.device_id),
+        SensitiveOperationId::from_uuid(op.as_uuid()).unwrap(),
+        SensitiveAction::AddDevice {
+            new_device: candidate,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        duovault_postgres::fixture_device_grant_binding(primary, op, candidate, true),
+        GrantSessionBinding::from_server_session(primary.session_id).unwrap(),
+    );
+    assert_eq!(
+        pg.approve_fake_device(primary, session, candidate, op, assertion, grant)
+            .await
+            .unwrap(),
+        FixtureDeviceMutation::Applied
+    );
+    primary.expected.generation += 1;
+    let secondary = FixtureVerifiedDevice {
+        expected: primary.expected,
+        device_id: candidate,
+        session_id: session,
+    };
+    (primary, secondary)
+}
+
+pub(crate) async fn revoke_peer_secondary(
+    pg: &PgStore,
+    primary: FixtureVerifiedDevice,
+    secondary: FixtureVerifiedDevice,
+) {
+    let op = DeviceOperationId::new();
+    let at = fixture_db_now().await;
+    let grant = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        primary.expected.account_id,
+        Some(primary.device_id),
+        SensitiveOperationId::from_uuid(op.as_uuid()).unwrap(),
+        SensitiveAction::RevokeDevice {
+            target_device: secondary.device_id,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        duovault_postgres::fixture_device_grant_binding(primary, op, secondary.device_id, false),
+        GrantSessionBinding::from_server_session(primary.session_id).unwrap(),
+    );
+    assert_eq!(
+        pg.revoke_fake_device(primary, secondary.device_id, op, grant)
+            .await
+            .unwrap(),
+        duovault_postgres::FixtureDeviceMutation::Applied
+    );
 }
 pub(crate) fn create_input(cloud: CloudConnectionId) -> FixtureSpaceCreate {
     let config = SpaceConfig::new(

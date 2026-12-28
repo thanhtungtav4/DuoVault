@@ -386,7 +386,7 @@ pub(crate) async fn setup_member(
         epoch: Epoch::from_raw(1).unwrap(),
         policy_version: PolicyVersion::new(1),
     };
-    let at = now();
+    let at = crate::dev_space_http::fixture::fixture_db_now().await;
     let until = UnixSeconds::new(at.get() + 60);
     let provision = VerifiedMemberKeyProvisionAssertion::from_server_verification(
         space,
@@ -434,7 +434,7 @@ pub(crate) async fn depart(
         epoch: Epoch::from_raw(1).unwrap(),
         policy_version: PolicyVersion::new(2),
     };
-    let at = now();
+    let at = crate::dev_space_http::fixture::fixture_db_now().await;
     let grant = VerifiedReauthentication::from_server_verification_with_binding_and_session(
         owner.expected.account_id,
         Some(owner.device_id),
@@ -564,9 +564,7 @@ fn observe_peer(router: Router, observations: Arc<PeerObservations>, lane: usize
                 let bytes = to_bytes(body, if provider { 131_072 } else { 4096 })
                     .await
                     .unwrap();
-                let marker = b"DUETVAULT-SYNTHETIC-IMAGE-NOT-USER-DATA";
-                assert!(!bytes.windows(marker.len()).any(|x| x == marker));
-                assert!(!bytes.starts_with(b"BM"));
+                assert!(crate::dev_peer_capture::plaintext_free(&bytes));
                 if provider && parts.method == axum::http::Method::PUT {
                     assert!(bytes.len() > 822 && bytes.starts_with(b"DVFC"));
                     observed.provider_writes.fetch_add(1, Ordering::Relaxed);
