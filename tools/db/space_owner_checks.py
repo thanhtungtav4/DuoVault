@@ -102,7 +102,7 @@ def transfer(s):
         generation=4,updated_at={NOW} WHERE space_id='{SPACE}';""")
 
 
-def check(session, genesis, device):
+def check(session, genesis, device, *, require_verified_owner_composite=False):
     with contextlib.closing(session()) as s:
         joined(s, genesis, device)
         before = facts(s)
@@ -133,11 +133,22 @@ def check(session, genesis, device):
             last_operation_base_epoch=1,last_operation_base_policy_version=2,
             last_operation_expected_epoch=2,last_operation_expected_policy_version=3
             WHERE space_id='{SPACE}';""")
-        checked(s, "COMMIT;")
-        require(facts(s) == [
-            f"{NEW}|3|2|3|3|{NEW}|4|3||system_departure|system_ownership_transfer_committed"],
-            "0035 full owner transfer did not commit exact membership/slot/fence")
-        print("0035 complete transfer: COMMIT accepted", flush=True)
+        if require_verified_owner_composite:
+            # 0054 adds exact typed verified lifecycle/storage publication.
+            # The historical 0035 fixture intentionally constructs only the
+            # membership/slot subset; it must no longer authorize owner change.
+            s.send("COMMIT;")
+            require(any("55000" in err for err in s.errors)
+                    and not any("42501" in err for err in s.errors),
+                    "0054 legacy owner subset committed or wrong SQLSTATE")
+            require(facts(s) == before, "0054 incomplete owner composite changed rows")
+            print("0054 legacy owner subset: COMMIT 55000, exact state unchanged", flush=True)
+        else:
+            checked(s, "COMMIT;")
+            require(facts(s) == [
+                f"{NEW}|3|2|3|3|{NEW}|4|3||system_departure|system_ownership_transfer_committed"],
+                "0035 full owner transfer did not commit exact membership/slot/fence")
+            print("0035 complete transfer: COMMIT accepted", flush=True)
 
         # Sentinel deliberately omits membership only in this transaction.
         # If the new validator fires on unchanged owner it MUST reject this

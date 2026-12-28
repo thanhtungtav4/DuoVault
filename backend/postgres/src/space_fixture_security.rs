@@ -211,18 +211,15 @@ async fn record_fallback_fence(
     device_op: DeviceOperationId,
     reason: &str,
     now: UnixSeconds,
-    advance: bool,
 ) -> Result<(), StoreError> {
     let raw = space.as_uuid();
-    if advance {
-        // Existing 0017 external policy-fence synchronisation, preserving
-        // actual lifecycle phase and every last-operation field. No false
-        // SecurityLockSet audit, membership departure or DEK rotation.
-        let a=sqlx::query("UPDATE app.spaces SET generation=generation+1,policy_version=policy_version+1,updated_at=to_timestamp($2) WHERE space_id=$1").bind(raw).bind(now.get()).execute(&mut *conn).await?.rows_affected();
-        let b=sqlx::query("UPDATE app.space_lifecycles SET policy_version=policy_version+1,generation=generation+1 WHERE space_id=$1").bind(raw).execute(&mut *conn).await?.rows_affected();
-        if a != 1 || b != 1 {
-            return Err(INVALID);
-        }
+    // Existing 0017 external policy-fence synchronisation, preserving
+    // actual lifecycle phase and every last-operation field. No false
+    // SecurityLockSet audit, membership departure or DEK rotation.
+    let a=sqlx::query("UPDATE app.spaces SET generation=generation+1,policy_version=policy_version+1,updated_at=to_timestamp($2) WHERE space_id=$1").bind(raw).bind(now.get()).execute(&mut *conn).await?.rows_affected();
+    let b=sqlx::query("UPDATE app.space_lifecycles SET policy_version=policy_version+1,generation=generation+1 WHERE space_id=$1").bind(raw).execute(&mut *conn).await?.rows_affected();
+    if a != 1 || b != 1 {
+        return Err(INVALID);
     }
     let policy: i64 = sqlx::query_scalar("SELECT policy_version FROM app.spaces WHERE space_id=$1")
         .bind(raw)
@@ -276,8 +273,7 @@ pub(crate) async fn lock_spaces_for_device_revocation(
             } else {
                 "lifecycle_phase"
             };
-            record_fallback_fence(conn, space, account, target, device_op, reason, now, true)
-                .await?;
+            record_fallback_fence(conn, space, account, target, device_op, reason, now).await?;
         }
         // A live unused invitation is cancelled, or materialized expired.
         // Consumed pending attempts cannot confirm in Locked; they retain

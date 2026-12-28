@@ -121,7 +121,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        'fec6f5457fd2d454a6fb2c6b56c2643079a39ee8b5d1077e41b1aafd52e2ad33' THEN
+        '624bd7fcb5aee53b41b8e3e289c4c2bd7a890839ba81f4c9bd04e7ff6296be0d' THEN
         RAISE EXCEPTION 'duetvault lifecycle fixture preflight failed';
     END IF;
 END;
@@ -131,7 +131,7 @@ CREATE TABLE app.space_fixture_lifecycle_refs (
     space_id uuid NOT NULL,
     operation_id uuid NOT NULL,
     actor_account_id uuid REFERENCES app.accounts(account_id),
-    kind text NOT NULL CHECK(kind IN('request_delete','recover','observe_time','confirm_provider_deletion','observe_space_expiry')),
+    kind text NOT NULL CHECK(kind IN('request_delete','recover','observe_time','confirm_provider_deletion','observe_space_expiry','set_cloud_lock','clear_cloud_lock')),
     PRIMARY KEY(space_id,operation_id),
     FOREIGN KEY(space_id,operation_id) REFERENCES app.space_operation_ledger_entries(space_id,operation_id),
     CHECK((actor_account_id IS NOT NULL)=(kind IN('request_delete','recover')))
@@ -208,6 +208,7 @@ BEGIN
         WHERE e.space_id=NEW.space_id AND e.operation_id=NEW.operation_id AND e.family='lifecycle'
           AND e.kind=NEW.kind AND e.outcome='applied' AND e.resulting_generation=l.generation
           AND (NEW.actor_account_id IS NULL OR (l.last_operation_id=NEW.operation_id AND l.last_operation_actor_account_id=NEW.actor_account_id))
+          AND (NEW.kind NOT IN('set_cloud_lock','clear_cloud_lock') OR (l.last_operation_id=NEW.operation_id AND l.last_operation_kind=NEW.kind AND l.last_operation_actor_account_id IS NULL AND e.recorded_at=l.last_event_at AND l.last_param_cloud_policy_state=CASE NEW.kind WHEN 'set_cloud_lock' THEN 'locked' ELSE 'restored' END AND l.cloud_quota_policy_lock=(NEW.kind='set_cloud_lock')))
     ) THEN PERFORM app.guard_fail(); END IF;
     RETURN NEW;
 END;
@@ -350,6 +351,47 @@ CREATE TRIGGER trg_space_fixture_deletion_jobs BEFORE INSERT OR UPDATE OR DELETE
 -- A newly issued read must pin exact present item's generation. Restoring
 -- a deleted item does not resurrect or upgrade old signed read authority.
 ALTER TABLE app.space_fixture_read_bindings ADD COLUMN item_generation bigint CHECK(item_generation BETWEEN 0 AND 1000000000), ADD COLUMN recovery_generation bigint CHECK(recovery_generation BETWEEN 0 AND 1000000000);
+-- Add in 0053 after lifecycle refs/ledger and read sidecar columns.
+-- An actual applied domain cut is permanent for old read authority. Do not
+-- confuse harmless manifest churn, voluntary transfer or member departure
+-- (H1 grace) with an immediate cut. Expiry-cease only cuts non-owner read;
+-- expiry deletion can only reopen through Recover (global cut). Extend is
+-- not supported by this fixture and is not included.
+ALTER TABLE app.space_fixture_read_bindings ADD COLUMN lifecycle_read_cut_generation bigint CHECK(lifecycle_read_cut_generation BETWEEN 0 AND 1000000000);
+CREATE FUNCTION app.space_fixture_lifecycle_read_cut_generation(p_space uuid,p_account uuid) RETURNS bigint LANGUAGE sql VOLATILE SET search_path='' AS $$
+ SELECT COALESCE(max(e.resulting_generation),0)::bigint FROM app.space_operation_ledger_entries e
+ JOIN app.spaces s ON s.space_id=e.space_id
+ WHERE e.space_id=p_space AND e.family='lifecycle' AND e.outcome='applied'
+ AND (e.kind IN ('request_delete','recover','set_cloud_lock','set_security_lock','commit_transfer')
+      OR (e.kind='observe_space_expiry' AND p_account<>s.owner_account_id))
+$$;
+REVOKE ALL ON FUNCTION app.space_fixture_lifecycle_read_cut_generation(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.space_fixture_lifecycle_read_cut_generation(uuid,uuid) TO duetvault_app;
+CREATE FUNCTION app.guard_space_fixture_lifecycle_read_cut() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE b record; t record;
+BEGIN
+ IF TG_TABLE_NAME='space_fixture_read_bindings' THEN b:=NEW;
+ ELSIF TG_TABLE_NAME='account_access_ticket_entries' THEN
+   SELECT * INTO b FROM app.space_fixture_read_bindings WHERE account_id=NEW.account_id AND sequence=NEW.sequence AND ticket_id=NEW.ticket_id;
+   IF NOT FOUND THEN RETURN NEW; END IF;
+ ELSE
+   SELECT * INTO b FROM app.space_fixture_read_bindings WHERE ticket_id=NEW.ticket_id;
+   IF NOT FOUND THEN PERFORM app.guard_fail(); END IF;
+ END IF;
+ SELECT * INTO t FROM app.account_access_ticket_entries WHERE account_id=b.account_id AND sequence=b.sequence AND ticket_id=b.ticket_id;
+ IF NOT FOUND THEN PERFORM app.guard_fail(); END IF;
+ PERFORM 1 FROM app.spaces WHERE space_id=t.space_id FOR SHARE;
+ IF NOT FOUND OR b.lifecycle_read_cut_generation IS NULL OR b.lifecycle_read_cut_generation<>app.space_fixture_lifecycle_read_cut_generation(t.space_id,t.account_id) THEN PERFORM app.guard_fail(); END IF;
+ RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION app.guard_space_fixture_lifecycle_read_cut() FROM PUBLIC;
+CREATE TRIGGER trg_space_fixture_read_binding_lifecycle_cut BEFORE INSERT ON app.space_fixture_read_bindings FOR EACH ROW EXECUTE FUNCTION app.guard_space_fixture_lifecycle_read_cut();
+CREATE TRIGGER trg_space_fixture_read_challenge_lifecycle_cut BEFORE INSERT ON app.space_fixture_read_challenges FOR EACH ROW EXECUTE FUNCTION app.guard_space_fixture_lifecycle_read_cut();
+CREATE TRIGGER trg_space_fixture_read_progress_lifecycle_cut BEFORE INSERT OR UPDATE ON app.space_fixture_read_progress FOR EACH ROW EXECUTE FUNCTION app.guard_space_fixture_lifecycle_read_cut();
+CREATE TRIGGER trg_space_fixture_read_permit_lifecycle_cut BEFORE INSERT OR UPDATE ON app.space_fixture_read_permits FOR EACH ROW EXECUTE FUNCTION app.guard_space_fixture_lifecycle_read_cut();
+CREATE TRIGGER trg_account_access_ticket_fixture_lifecycle_cut BEFORE UPDATE ON app.account_access_ticket_entries FOR EACH ROW WHEN(OLD.state_kind='issued' AND NEW.state_kind='in_flight' AND NEW.operation_kind='read') EXECUTE FUNCTION app.guard_space_fixture_lifecycle_read_cut();
+
 CREATE FUNCTION app.guard_space_fixture_read_item_generation() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
 BEGIN
     IF NEW.item_generation IS NULL OR NEW.recovery_generation IS NULL OR NOT EXISTS(
@@ -407,6 +449,7 @@ BEGIN
                 OR (d.subkind='space_recovered' AND d.notify_target='member' AND EXISTS(SELECT 1 FROM app.space_fixture_lifecycle_refs f WHERE f.space_id=s.space_id AND f.operation_id=d.source_operation_id AND f.kind='recover' AND f.actor_account_id=s.owner_account_id))
                 OR (d.subkind='member_departed' AND d.notify_target='owner' AND EXISTS(SELECT 1 FROM app.space_fixture_system_departure_refs f WHERE f.space_id=s.space_id AND f.lifecycle_operation_id=d.source_operation_id AND f.cause='space_deleted'))
                 OR (d.subkind IN ('provider_deletion_started','provider_deletion_progress','provider_deletion_failed','space_deleted') AND EXISTS(SELECT 1 FROM app.space_fixture_lifecycle_refs f WHERE f.space_id=s.space_id AND f.operation_id=d.source_operation_id AND f.kind IN ('observe_time','confirm_provider_deletion')))
+                OR (d.subkind IN ('cloud_lock_set','cloud_lock_cleared') AND d.notify_target IN ('owner','member') AND EXISTS(SELECT 1 FROM app.space_fixture_lifecycle_refs f WHERE f.space_id=s.space_id AND f.operation_id=d.source_operation_id AND f.kind=CASE d.subkind WHEN 'cloud_lock_set' THEN 'set_cloud_lock' ELSE 'clear_cloud_lock' END AND f.actor_account_id IS NULL))
                 OR (d.subkind='space_expired_access_ceased' AND EXISTS(SELECT 1 FROM app.space_fixture_lifecycle_refs f WHERE f.space_id=s.space_id AND f.operation_id=d.source_operation_id AND f.kind='observe_space_expiry'))
                 OR (d.subkind IN ('transfer_requested','transfer_cancelled') AND d.notify_target='member' AND EXISTS(SELECT 1 FROM app.space_fixture_transfer_refs f WHERE f.space_id=s.space_id AND f.operation_id=d.source_operation_id AND f.recipient_account_id=d.recipient_account_id AND f.actor_account_id=s.owner_account_id AND f.kind=CASE d.subkind WHEN 'transfer_requested' THEN 'request_transfer' ELSE 'cancel_transfer' END))
             ))
@@ -420,7 +463,7 @@ BEGIN
             ))
           )
           AND (
-            (d.source_kind='lifecycle' AND d.subkind IN('delete_requested','space_recovered','provider_deletion_started','provider_deletion_progress','provider_deletion_failed','member_departed','transfer_requested','transfer_cancelled','space_expired_access_ceased')
+            (d.source_kind='lifecycle' AND d.subkind IN('delete_requested','space_recovered','provider_deletion_started','provider_deletion_progress','provider_deletion_failed','member_departed','transfer_requested','transfer_cancelled','space_expired_access_ceased','cloud_lock_set','cloud_lock_cleared')
                 AND EXISTS(SELECT 1 FROM app.space_audit_log_entries a WHERE a.space_id=s.space_id AND a.source_kind='lifecycle' AND a.source_operation_id=d.source_operation_id AND a.kind=d.subkind AND a.occurred_at=d.occurred_at))
             OR (d.source_kind='item_deletion' AND d.subkind IN('deletion_requested','restored','provider_deletion_failed')
                 AND EXISTS(SELECT 1 FROM app.space_audit_log_entries a WHERE a.space_id=s.space_id AND a.source_kind='item' AND a.source_operation_id=d.source_operation_id AND a.kind='item_'||d.subkind AND a.occurred_at=d.occurred_at))

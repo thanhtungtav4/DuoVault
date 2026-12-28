@@ -121,6 +121,7 @@ struct ReadScope {
     ticket: TicketId,
     account_lock_epoch: i64,
     account_closure_generation: i64,
+    lifecycle_read_cut_generation: i64,
     account: AccountId,
     device: DeviceId,
     owner: AccountId,
@@ -135,11 +136,12 @@ struct ReadScope {
     deadline: i64,
 }
 async fn scope(conn: &mut PgConnection, ticket: TicketId) -> Result<ReadScope, StoreError> {
-    let r=sqlx::query("SELECT t.account_id,t.device_id,t.space_id,s.owner_account_id,v.auth_session_id,b.object_id,o.cloud_connection_id,c.owner_account_id AS connection_owner,b.key_version,b.account_lock_epoch,b.account_closure_generation,t.range_start::bigint AS start,t.range_len::bigint AS len,extract(epoch FROM t.expires_at)::bigint AS deadline FROM app.space_fixture_read_bindings b JOIN app.account_access_ticket_entries t ON t.account_id=b.account_id AND t.sequence=b.sequence JOIN app.space_fixture_view_sessions v ON v.view_session_id=b.view_session_id JOIN app.space_upload_object_registry o ON o.object_id=b.object_id JOIN app.spaces s ON s.space_id=t.space_id JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id WHERE b.ticket_id=$1 AND t.ticket_id=$1 AND o.space_id=t.space_id AND t.operation_kind='read' AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE x.source_object=o.object_id AND r.phase IN ('published','complete'))").bind(ticket.as_uuid()).fetch_optional(conn).await?.ok_or(INVALID)?;
+    let r=sqlx::query("SELECT t.account_id,t.device_id,t.space_id,s.owner_account_id,v.auth_session_id,b.object_id,o.cloud_connection_id,c.owner_account_id AS connection_owner,b.key_version,b.account_lock_epoch,b.account_closure_generation,b.lifecycle_read_cut_generation,t.range_start::bigint AS start,t.range_len::bigint AS len,extract(epoch FROM t.expires_at)::bigint AS deadline FROM app.space_fixture_read_bindings b JOIN app.account_access_ticket_entries t ON t.account_id=b.account_id AND t.sequence=b.sequence JOIN app.space_fixture_view_sessions v ON v.view_session_id=b.view_session_id JOIN app.space_upload_object_registry o ON o.object_id=b.object_id JOIN app.spaces s ON s.space_id=t.space_id JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id WHERE b.ticket_id=$1 AND t.ticket_id=$1 AND o.space_id=t.space_id AND t.operation_kind='read' AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE x.source_object=o.object_id AND r.phase IN ('published','complete'))").bind(ticket.as_uuid()).fetch_optional(conn).await?.ok_or(INVALID)?;
     Ok(ReadScope {
         ticket,
         account_lock_epoch: r.try_get("account_lock_epoch")?,
         account_closure_generation: r.try_get("account_closure_generation")?,
+        lifecycle_read_cut_generation: r.try_get("lifecycle_read_cut_generation")?,
         account: AccountId::from_uuid(r.try_get("account_id")?).ok_or(INVALID)?,
         device: DeviceId::from_uuid(r.try_get("device_id")?).ok_or(INVALID)?,
         owner: AccountId::from_uuid(r.try_get("owner_account_id")?).ok_or(INVALID)?,
@@ -190,6 +192,7 @@ async fn lock_scope(conn: &mut PgConnection, ticket: TicketId) -> Result<ReadSco
         || s.connection_owner != s.owner
         || s.account_lock_epoch != pre.account_lock_epoch
         || s.account_closure_generation != pre.account_closure_generation
+        || s.lifecycle_read_cut_generation != pre.lifecycle_read_cut_generation
     {
         return Err(INVALID);
     }
@@ -219,6 +222,15 @@ async fn fresh_authority(
     }
     crate::space_fixture_read_revocation_debt::require_no_read_revocation_debt(conn, s.ticket)
         .await?;
+    let lifecycle_cut: i64 =
+        sqlx::query_scalar("SELECT app.space_fixture_lifecycle_read_cut_generation($1,$2)")
+            .bind(s.space.as_uuid())
+            .bind(s.account.as_uuid())
+            .fetch_one(&mut *conn)
+            .await?;
+    if lifecycle_cut != s.lifecycle_read_cut_generation {
+        return Err(INVALID);
+    }
     let (_, deadline) = crate::space_fixture_read_lease::derive_access(conn, s.space).await?;
     if deadline.is_some_and(|d| now >= d) {
         return Err(INVALID);
@@ -286,8 +298,8 @@ impl PgStore {
             let rec=ledger.to_record();let e=rec.entries.last().ok_or(INVALID)?;
             head(conn,&ledger,Mutation{kind:"issue",op:Some(op),ticket:Some(b.ticket_id),sequence:Some(e.sequence)},before).await?;
             issue_row(conn,e).await?;
-            let inserted=sqlx::query("INSERT INTO app.space_fixture_read_bindings(ticket_id,account_id,sequence,view_session_id,object_id,key_version,created_at,account_lock_epoch,account_closure_generation,item_generation,recovery_generation) SELECT $1,$2,$3,$4,$5,$6,to_timestamp($7),l.lock_epoch,c.generation,$8,$9 FROM app.account_locks l JOIN app.account_closures c USING(account_id) WHERE l.account_id=$2 AND l.state_kind='unlocked' AND c.state_kind='active'")
-                .bind(b.ticket_id.as_uuid()).bind(b.account_id.as_uuid()).bind(i(e.sequence)?).bind(lease.session_id().as_uuid()).bind(object).bind(key).bind(e.issued_at.get()).bind(r.try_get::<i64,_>("item_generation")?).bind(r.try_get::<i64,_>("recovery_generation")?).execute(conn).await?.rows_affected();
+            let inserted=sqlx::query("INSERT INTO app.space_fixture_read_bindings(ticket_id,account_id,sequence,view_session_id,object_id,key_version,created_at,account_lock_epoch,account_closure_generation,item_generation,recovery_generation,lifecycle_read_cut_generation) SELECT $1,$2,$3,$4,$5,$6,to_timestamp($7),l.lock_epoch,c.generation,$8,$9,app.space_fixture_lifecycle_read_cut_generation($10,$2) FROM app.account_locks l JOIN app.account_closures c USING(account_id) WHERE l.account_id=$2 AND l.state_kind='unlocked' AND c.state_kind='active'")
+                .bind(b.ticket_id.as_uuid()).bind(b.account_id.as_uuid()).bind(i(e.sequence)?).bind(lease.session_id().as_uuid()).bind(object).bind(key).bind(e.issued_at.get()).bind(r.try_get::<i64,_>("item_generation")?).bind(r.try_get::<i64,_>("recovery_generation")?).bind(space.as_uuid()).execute(conn).await?.rows_affected();
             if inserted!=1{return Err(INVALID)}
             Ok(FixtureReadTicket{ticket_id:b.ticket_id,expires_at:e.expires_at.get(),start,len})
         }).await?;

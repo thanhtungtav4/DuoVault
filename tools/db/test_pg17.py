@@ -440,7 +440,7 @@ def run(cid, expected_pending, final=True):
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
         require(stats == ["104|104|102"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["169"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["171"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -450,7 +450,7 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["258|224"], "index or user-trigger inventory mismatch")
+            == ["258|229"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
         require(s.send("""SELECT relname,relowner='duetvault_owner'::regrole,
             has_table_privilege('duetvault_app',oid,'SELECT'),
@@ -530,7 +530,7 @@ def run(cid, expected_pending, final=True):
             "space_upload_fence_witnesses|t|t|t|t|t|f|f|f",
         ], "Work8 exact audit receipt and ephemeral fence ACL")
         projection_checks.check_catalog(DB, s, version=LAST_MIGRATION)
-        print("catalog: 104 app tables; 169 functions; 258 indexes; 224 user triggers; exact ACL/catalog; state schema private",
+        print("catalog: 104 app tables; 171 functions; 258 indexes; 229 user triggers; exact ACL/catalog; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -5171,8 +5171,26 @@ def main():
         executor_checks.check_seeded(cid, DATABASE)
         # Real COMMIT cases leave fake rows by design. Run after the older
         # fixture's exact row-count assertions and before disposable teardown.
-        space_owner_checks.check(role_session, _0031_genesis_statements, _PRIMARY_0031)
+        space_owner_checks.check(role_session, _0031_genesis_statements, _PRIMARY_0031,
+                                 require_verified_owner_composite=True)
         space_owner_checks.check_fingerprint(role_session)
+    # The original 0035 membership/slot-only owner composite was valid
+    # before the new 0054 verified lifecycle/storage publication guard.
+    # Exercise its unchanged historical positive at exact prefix52 in an
+    # independent disposable cluster, and the final negative above. The
+    # actual Work8 native transfer tests provide the final verified positive.
+    with fixture() as cid:
+        cmd = psql(cid, "postgres")
+        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
+        run(cid, range(1, 53), final=False)
+        def historical_owner_session():
+            return Session(cid, on_error_stop=False, user="postgres")
+        with contextlib.closing(Session(cid)) as historical_catalog:
+            historical_catalog.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+            projection_checks.check_catalog(DB, historical_catalog, version=52)
+        space_owner_checks.check(historical_owner_session, _0031_genesis_statements, _PRIMARY_0031)
+        # The app-role runtime fingerprint still runs against final54 above;
+        # its compiled pin must never be compared to a historical prefix.
     # Old raw notification claim fixtures exercise the historical 0034/0037
     # semantics at 0038, immediately before 0039 enforces projection. The
     # exact same assertions run, then actual migration proves no backfill.

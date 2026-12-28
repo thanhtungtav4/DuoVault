@@ -152,6 +152,11 @@ pub use space_fixture_item_deletion::{
     FixtureItemMutation, FixtureItemOperation, FixtureItemRestoreProof, fixture_item_binding,
 };
 #[cfg(pg17_tests)]
+mod space_fixture_cloud_policy;
+#[cfg(pg17_tests)]
+pub use space_fixture_cloud_policy::{FixtureCloudPolicyCapacityProof, FixtureCloudPolicyScope};
+
+#[cfg(pg17_tests)]
 mod space_fixture_lifecycle;
 #[cfg(pg17_tests)]
 mod space_fixture_lifecycle_notice;

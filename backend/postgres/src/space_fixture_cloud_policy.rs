@@ -21,11 +21,17 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 const INVALID: StoreError = StoreError::InvalidStoredState;
+// Exact synthetic provider/transport maximum, not a production quota.
+const MAX_FIXTURE_CAPACITY: u64 = 128 * 1024 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FixtureCloudPolicyScope {
     pub space: SpaceId,
     pub owner: AccountId,
     pub cloud: Uuid,
+    storage: Uuid,
+    connection_generation: i64,
+    storage_generation: i64,
+    space_state_version: i64,
 }
 #[derive(Clone, Copy)]
 pub struct FixtureCloudPolicyCapacityProof {
@@ -59,11 +65,15 @@ async fn current_scope(
     conn: &mut PgConnection,
     space: SpaceId,
 ) -> Result<FixtureCloudPolicyScope, StoreError> {
-    let r=sqlx::query("SELECT s.owner_account_id,c.cloud_connection_id FROM app.spaces s JOIN app.space_cloud_storages t USING(space_id) JOIN app.account_cloud_connections c ON c.cloud_connection_id=t.destination_cloud_connection_id AND c.storage_connection_id=t.destination_storage_connection_id WHERE s.space_id=$1 AND t.owner_account_id=s.owner_account_id AND t.phase='idle' AND c.owner_account_id=s.owner_account_id AND c.state_kind='connected'").bind(space.as_uuid()).fetch_optional(conn).await?.ok_or(INVALID)?;
+    let r=sqlx::query("SELECT s.owner_account_id,c.cloud_connection_id,c.storage_connection_id,c.generation AS connection_generation,t.generation AS storage_generation,s.upload_state_version FROM app.spaces s JOIN app.space_cloud_storages t USING(space_id) JOIN app.account_cloud_connections c ON c.cloud_connection_id=t.destination_cloud_connection_id AND c.storage_connection_id=t.destination_storage_connection_id WHERE s.space_id=$1 AND t.owner_account_id=s.owner_account_id AND t.phase='idle' AND c.owner_account_id=s.owner_account_id AND c.state_kind='connected' FOR SHARE OF t,c").bind(space.as_uuid()).fetch_optional(conn).await?.ok_or(INVALID)?;
     Ok(FixtureCloudPolicyScope {
         space,
         owner: AccountId::from_uuid(r.try_get("owner_account_id")?).ok_or(INVALID)?,
         cloud: r.try_get("cloud_connection_id")?,
+        storage: r.try_get("storage_connection_id")?,
+        connection_generation: r.try_get("connection_generation")?,
+        storage_generation: r.try_get("storage_generation")?,
+        space_state_version: r.try_get("upload_state_version")?,
     })
 }
 impl PgStore {
@@ -96,6 +106,9 @@ impl PgStore {
         let mut tx = self.begin().await?;
         let result = tx
             .run(async |conn| {
+                if proof.available > MAX_FIXTURE_CAPACITY {
+                    return Err(INVALID);
+                }
                 let row = lock_lifecycle_participants(conn, proof.scope.space).await?;
                 if row.owner != proof.scope.owner
                     || current_scope(conn, proof.scope.space).await? != proof.scope
@@ -139,6 +152,7 @@ impl PgStore {
                 h.update(proof.scope.space.as_uuid().as_bytes());
                 h.update(row.owner.as_uuid().as_bytes());
                 h.update(proof.scope.cloud.as_bytes());
+                h.update(proof.scope.storage.as_bytes());
                 h.update(proof.operation.as_uuid().as_bytes());
                 h.update([u8::from(proof.available == 0)]);
                 let fp = OperationIntentFingerprint::from_bytes(h.finalize().into());

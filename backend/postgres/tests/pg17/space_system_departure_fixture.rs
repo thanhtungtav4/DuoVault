@@ -312,71 +312,63 @@ async fn member_terminal_delete_system_departure_and_exact_quota_release() {
 }
 
 #[tokio::test]
-async fn member_requested_hold_recover_before_deadline_vs_expiry_before_recover() {
+async fn member_requested_hold_recover_before_real_deadline_and_tamper_denied() {
     let pg = store().await;
-    for expiry_first in [false, true] {
-        let (owner, member, space) = joined(&pg, DeleteMode::Recovery24h).await;
-        let upload = publish(&pg, owner, space).await;
-        let op = operation(space).await;
-        pg.request_fake_space_delete(member, op, delete_proof(member, op))
-            .await
-            .unwrap();
-        let r = operation(space).await;
-        if expiry_first {
-            // Disposable fixture historical time plant: only hold's 24h
-            // anchor is aged, all triggers restored in this transaction;
-            // subsequent worker uses real DB current time and normal guards.
-            let mut conn = admin().await;
-            let mut tx = conn.begin().await.unwrap();
-            sqlx::query(
-                "ALTER TABLE app.space_lifecycles DISABLE TRIGGER trg_space_lifecycles_guard",
-            )
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-            sqlx::query("UPDATE app.space_lifecycles SET recovery_requested_at=date_trunc('second',clock_timestamp())-interval '86401 seconds',recovery_deadline=date_trunc('second',clock_timestamp())-interval '1 second' WHERE space_id=$1").bind(space.as_uuid()).execute(&mut *tx).await.unwrap();
-            sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            sqlx::query(
-                "ALTER TABLE app.space_lifecycles ENABLE TRIGGER trg_space_lifecycles_guard",
-            )
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-            tx.commit().await.unwrap();
-            let worker = Uuid::new_v4();
-            let claim = pg.claim_fake_deletion(worker).await.unwrap().unwrap();
-            assert_eq!(claim.object, upload.objects[0].object_id);
-            assert!(
-                pg.recover_fake_space(owner, r, recover_proof(owner, r))
-                    .await
-                    .is_err()
-            );
-            pg.complete_fake_deletion(worker, claim.claim, claim.fence, claim.object)
-                .await
-                .unwrap();
-            assert_eq!(exact_system_state(space).await.0, "deleted");
-        } else {
-            pg.recover_fake_space(owner, r, recover_proof(owner, r))
-                .await
-                .unwrap();
-            assert!(
-                pg.claim_fake_deletion(Uuid::new_v4())
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-            assert_eq!(exact_system_state(space).await.0, "open");
-            let jobs: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM app.space_fixture_deletion_jobs WHERE space_id=$1",
-            )
-            .bind(space.as_uuid())
-            .fetch_one(&mut admin().await)
-            .await
-            .unwrap();
-            assert_eq!(jobs, 0);
-        }
+    let (owner, member, space) = joined(&pg, DeleteMode::Recovery24h).await;
+    let _upload = publish(&pg, owner, space).await;
+    let op = operation(space).await;
+    pg.request_fake_space_delete(member, op, delete_proof(member, op))
+        .await
+        .unwrap();
+    let mut db = admin().await;
+    let original:(String,i64,i64,i64)=sqlx::query_as("SELECT phase_kind,extract(epoch FROM recovery_requested_at)::bigint,extract(epoch FROM recovery_deadline)::bigint,generation FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut db).await.unwrap();
+    assert_eq!(original.0, "recovery_hold");
+    assert_eq!(original.2 - original.1, 86400);
+
+    // Direct app-role attempt to manufacture an expired hold is denied.
+    // No trigger is disabled, no clock or legitimate stored row mutated.
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let attempted=sqlx::query("UPDATE app.space_lifecycles SET recovery_requested_at=date_trunc('second',clock_timestamp())-interval '86401 seconds',recovery_deadline=date_trunc('second',clock_timestamp())-interval '1 second' WHERE space_id=$1").bind(space.as_uuid()).execute(&mut *tx).await;
+    if attempted.is_ok() {
+        assert!(tx.commit().await.is_err());
+    } else {
+        tx.rollback().await.unwrap();
     }
+    let unchanged:(String,i64,i64,i64)=sqlx::query_as("SELECT phase_kind,extract(epoch FROM recovery_requested_at)::bigint,extract(epoch FROM recovery_deadline)::bigint,generation FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut db).await.unwrap();
+    assert_eq!(unchanged, original);
+    // Real PG before the 24h deadline: deletion worker cannot claim; the
+    // owner recovers, and still no provider deletion job exists.
+    assert!(
+        pg.claim_fake_deletion(Uuid::new_v4())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let r = operation(space).await;
+    pg.recover_fake_space(owner, r, recover_proof(owner, r))
+        .await
+        .unwrap();
+    assert!(
+        pg.claim_fake_deletion(Uuid::new_v4())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(exact_system_state(space).await.0, "open");
+    let jobs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.space_fixture_deletion_jobs WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(jobs, 0);
+    // The domain tests recovery_hold_deadline_boundary_and_second_request_rejected
+    // and recover_at_deadline_minus_one_ok_at_deadline_rejected cover the
+    // exact half-open 24h boundary with supplied domain time. A real PG
+    // 24h wait/expiry-first integration remains unrun, not simulated here.
 }

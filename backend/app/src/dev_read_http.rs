@@ -1034,11 +1034,11 @@ async fn fixture_read_tcp_real_proxy_kill_restart_and_slot_deadline() {
     assert!(body.is_empty());
 }
 
-/// During voluntary copying, the actual current owner and member can read
-/// the existing source through the guarded TCP proxy; destination is not
-/// an application read object, even if a copy worker has already verified it.
+/// Actual current owner/member read the existing source through the guarded
+/// TCP proxy; the excluded object must not be an app read object (verified
+/// transfer destination, or unrelated provider filler in cloud-lock tests).
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn assert_transfer_source_read_during_copy(
+pub(super) async fn assert_current_source_read_tcp(
     pg: &PgStore,
     owner: FixtureVerifiedDevice,
     member: FixtureVerifiedDevice,

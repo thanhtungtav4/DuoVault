@@ -164,36 +164,14 @@ async fn plant_unsupported_history(space: SpaceId) {
     sqlx::query("UPDATE app.space_operation_ledgers SET generation=generation+1,entry_count=entry_count+1,next_sequence=next_sequence+1,updated_at=date_trunc('second',clock_timestamp()) WHERE space_id=$1").bind(space.as_uuid()).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
 }
-async fn plant_full_ledger(space: SpaceId) {
-    let mut conn = admin().await;
-    let mut tx = conn.begin().await.unwrap();
-    // Test-only capacity plant. Existing rows remain exact. Current domain
-    // policy permits historical positive cap == entry_count and denies new
-    // record before mutation; no runtime guard is weakened.
-    sqlx::query(
-        "ALTER TABLE app.space_operation_ledgers DISABLE TRIGGER trg_space_operation_ledgers_guard",
-    )
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE app.space_operation_ledgers SET max_tracked_entries=entry_count WHERE space_id=$1",
+async fn ledger_count(space: SpaceId) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT entry_count,max_tracked_entries FROM app.space_operation_ledgers WHERE space_id=$1",
     )
     .bind(space.as_uuid())
-    .execute(&mut *tx)
+    .fetch_one(&mut admin().await)
     .await
-    .unwrap();
-    sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query(
-        "ALTER TABLE app.space_operation_ledgers ENABLE TRIGGER trg_space_operation_ledgers_guard",
-    )
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
+    .unwrap()
 }
 fn fresh_upload(space: SpaceId) -> FixtureReserveUpload {
     FixtureReserveUpload {
@@ -286,10 +264,88 @@ async fn device_revoke_other_lifecycle_phases_never_block_security_or_cleanup() 
 #[tokio::test]
 async fn full_space_ledger_still_revokes_device_and_fences_old_and_new_content() {
     let pg = store().await;
-    let (mut owner, member, secondary, space) =
-        joined_with_secondary(&pg, DeleteMode::Recovery24h).await;
+    use super::space_transfer_fixture::{intent, proof};
+    use duovault_domain::ids::ItemOperationId;
+    use duovault_postgres::{
+        FixtureItemMutation, FixtureItemOperation, FixtureTransferOperation, fixture_item_binding,
+    };
+    let (mut owner, cloud) = seed_actor(&pg).await;
+    pg.bind_fake_verified_device(owner).await.unwrap();
+    let mut create = create_input(cloud);
+    create.delete_mode = DeleteMode::Recovery24h;
+    pg.create_fake_space_minimum_ledger_capacity_fixture(owner, create)
+        .await
+        .unwrap();
+    let space = create.space_id;
+    let member = bound_candidate(&pg).await;
+    let invite = issue(&pg, owner, space).await;
+    pg.consume_fake_invite(member, invite).await.unwrap();
+    confirm(&pg, owner, confirm_input(invite, member))
+        .await
+        .unwrap();
+    let secondary = add_secondary(&pg, &mut owner).await;
     let upload = publish(&pg, owner, space).await;
+    let sacrificial = publish(&pg, owner, space).await;
+
+    // Fill the normal lane with actual operations while preserving the
+    // legal minimum server-owned cap of 20. Reserve one additional unused
+    // upload if needed for parity, then perform exact request/cancel pairs.
+    let (mut used, cap) = ledger_count(space).await;
+    assert_eq!(cap, 20);
+    assert!(used < 18);
+    if used % 2 != 0 {
+        reserve_and_fake_verify(&pg, owner, space).await;
+        assert_eq!(ledger_count(space).await, (used + 1, cap));
+        used += 1;
+    }
+    while used < 18 {
+        let request = intent(space, member).await;
+        pg.request_fake_space_transfer(owner, request, proof(owner, request))
+            .await
+            .unwrap();
+        let cancel = FixtureTransferOperation {
+            operation: LifecycleOperationId::new(),
+            ..request
+        };
+        pg.cancel_fake_space_transfer(owner, cancel).await.unwrap();
+        used += 2;
+        assert_eq!(ledger_count(space).await, (used, cap));
+    }
     let pending = reserve_and_fake_verify(&pg, owner, space).await;
+    assert_eq!(ledger_count(space).await, (19, 20));
+    // The final legal emergency entry is an actual deletion of a different
+    // committed item. Its manifest bump cannot revoke the surviving item.
+    let (e,p,g):(i64,i64,i64)=sqlx::query_as("SELECT s.epoch,s.policy_version,d.generation FROM app.spaces s JOIN app.space_item_deletions d USING(space_id) WHERE s.space_id=$1 AND d.item_id=$2").bind(space.as_uuid()).bind(sacrificial.item_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    let item = FixtureItemOperation {
+        space_id: space,
+        item_id: sacrificial.item_id,
+        operation_id: ItemOperationId::new(),
+        item_generation: u64::try_from(g).unwrap(),
+        epoch: Epoch::from_raw(u32::try_from(e).unwrap()).unwrap(),
+        policy_version: PolicyVersion::new(u64::try_from(p).unwrap()),
+    };
+    let at = UnixSeconds::new(now());
+    let delete = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        owner.expected.account_id,
+        Some(owner.device_id),
+        SensitiveOperationId::from_uuid(item.operation_id.as_uuid()).unwrap(),
+        SensitiveAction::DeleteItem {
+            space,
+            item: item.item_id,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        fixture_item_binding(owner, item, false),
+        GrantSessionBinding::from_server_session(owner.session_id).unwrap(),
+    );
+    assert_eq!(
+        pg.request_fake_item_delete(owner, item, delete)
+            .await
+            .unwrap(),
+        FixtureItemMutation::Applied
+    );
+    assert_eq!(ledger_count(space).await, (20, 20));
     let lease = pg.issue_fake_read_lease(member, space).await.unwrap();
     let t = pg
         .issue_fake_read_ticket(
@@ -303,7 +359,36 @@ async fn full_space_ledger_still_revokes_device_and_fences_old_and_new_content()
         )
         .await
         .unwrap();
-    plant_full_ledger(space).await;
+    let flying = pg
+        .issue_fake_read_ticket(
+            member,
+            space,
+            lease.lease_id,
+            upload.objects[0].object_id,
+            0,
+            100,
+            false,
+        )
+        .await
+        .unwrap();
+    let challenge = pg
+        .issue_fake_read_challenge(member, flying.ticket_id)
+        .await
+        .unwrap();
+    pg.consume_fake_read_ticket(duovault_postgres::FixtureReadPresentation {
+        ticket: flying.ticket_id,
+        challenge: challenge.challenge_id,
+        proof: challenge.proof,
+        start: 0,
+        len: 100,
+    })
+    .await
+    .unwrap();
+    let permit = pg
+        .permit_fake_read_chunk(flying.ticket_id, 100)
+        .await
+        .unwrap();
+    pg.serve_fake_read_permit(permit.permit).await.unwrap();
     let old = security_state(space).await;
     let event = revoke(&pg, &mut owner, secondary).await;
     assert_eq!(
@@ -318,6 +403,24 @@ async fn full_space_ledger_still_revokes_device_and_fences_old_and_new_content()
             .await
             .is_err()
     );
+    assert!(
+        pg.permit_fake_read_chunk(flying.ticket_id, 1)
+            .await
+            .is_err()
+    );
+    assert!(
+        pg.egress_fake_read_permit(permit.permit, 100)
+            .await
+            .is_err()
+    );
+    let bytes: i64 = sqlx::query_scalar(
+        "SELECT egress_bytes FROM app.space_fixture_read_progress WHERE ticket_id=$1",
+    )
+    .bind(flying.ticket_id.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(bytes, 0);
     assert!(pg.issue_fake_read_lease(member, space).await.is_err());
     assert!(pg.issue_fake_read_lease(owner, space).await.is_err());
     assert!(
@@ -563,4 +666,158 @@ async fn mixed_unsupported_and_normal_spaces_revoke_all_actual_content_authority
     let independent:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_fixture_security_fences WHERE space_id=$1 AND device_operation_id=$2)").bind(first.as_uuid()).bind(event.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert!(independent);
     assert!(security_state(second).await.1);
+}
+
+#[tokio::test]
+async fn device_revoke_after_actual_observed_expiry_preserves_expired_state_and_cuts_content() {
+    use duovault_domain::{
+        lease::AccessMode,
+        lifecycle::ExpiryBehavior,
+        permission::MemberPermissions,
+        space_config::{ExpiryStart, SpaceConfig, SpaceExpiry, UnknownDevicePolicy},
+    };
+    let pg = store().await;
+    let (mut owner, cloud) = seed_actor(&pg).await;
+    pg.bind_fake_verified_device(owner).await.unwrap();
+    let secondary = add_secondary(&pg, &mut owner).await;
+    let mut input = create_input(cloud);
+    input.config = SpaceConfig::new(
+        MemberPermissions {
+            can_view: true,
+            can_add: false,
+            can_delete_own_items: false,
+            can_delete_space: false,
+        },
+        AccessMode::TimeLimited,
+        Some(
+            SpaceExpiry::new(110, ExpiryStart::FromCreation, ExpiryBehavior::CeaseAccess).unwrap(),
+        ),
+        true,
+        false,
+        UnknownDevicePolicy::Block,
+    )
+    .unwrap();
+    pg.create_fake_space(owner, input).await.unwrap();
+    let space = input.space_id;
+    let member = bound_candidate(&pg).await;
+    let invite = issue(&pg, owner, space).await;
+    pg.consume_fake_invite(member, invite).await.unwrap();
+    confirm(&pg, owner, confirm_input(invite, member))
+        .await
+        .unwrap();
+    let upload = publish(&pg, owner, space).await;
+    let pending = reserve_and_fake_verify(&pg, owner, space).await;
+    let lease = pg.issue_fake_read_lease(member, space).await.unwrap();
+    // A real 110s Space allows a full fixed 90s read ticket. Its
+    // own deadline is no later than the lease/Space deadline, so by
+    // observed Space expiry it has naturally expired. No live old
+    // ticket is manufactured and no TTL is weakened.
+    let ticket = pg
+        .issue_fake_read_ticket(
+            member,
+            space,
+            lease.lease_id,
+            upload.objects[0].object_id,
+            0,
+            100,
+            false,
+        )
+        .await
+        .unwrap();
+    let mut db = admin().await;
+    let deadline:i64=sqlx::query_scalar("SELECT extract(epoch FROM created_at)::bigint+expiry_duration_secs FROM app.space_configurations WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut db).await.unwrap();
+    assert!(ticket.expires_at <= deadline);
+    // Wait the actual PG clock, not a fake clock or altered timestamp.
+    loop {
+        let at: i64 = sqlx::query_scalar(
+            "SELECT floor(extract(epoch FROM pg_catalog.clock_timestamp()))::bigint",
+        )
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+        if at >= deadline {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(
+            u64::try_from(deadline - at).unwrap(),
+        ))
+        .await;
+    }
+    assert!(pg.observe_due_fake_space_expiry().await.unwrap());
+    let before:(bool,i64,i64,bool)=sqlx::query_as("SELECT l.expired_awaiting_extension,s.policy_version,s.upload_state_version,l.security_lock FROM app.space_lifecycles l JOIN app.spaces s USING(space_id) WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut db).await.unwrap();
+    assert!(before.0);
+    assert!(!before.3);
+    revoke(&pg, &mut owner, secondary).await;
+    let after:(bool,i64,i64,bool)=sqlx::query_as("SELECT l.expired_awaiting_extension,s.policy_version,s.upload_state_version,l.security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id) FROM app.space_lifecycles l JOIN app.spaces s USING(space_id) WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut db).await.unwrap();
+    assert_eq!(after, (true, before.1 + 1, before.2 + 1, true));
+    let inactive: bool = sqlx::query_scalar(
+        "SELECT state<>'active' FROM app.leases WHERE space_id=$1 AND lease_id=$2",
+    )
+    .bind(space.as_uuid())
+    .bind(lease.lease_id.as_uuid())
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert!(inactive);
+    assert!(
+        pg.issue_fake_read_challenge(member, ticket.ticket_id)
+            .await
+            .is_err()
+    );
+    assert!(
+        pg.issue_fake_read_ticket(
+            member,
+            space,
+            lease.lease_id,
+            upload.objects[0].object_id,
+            0,
+            100,
+            false
+        )
+        .await
+        .is_err()
+    );
+    assert!(pg.issue_fake_read_lease(secondary, space).await.is_err());
+    assert!(pg.issue_fake_read_lease(member, space).await.is_err());
+    let manifest: u64 = u64::try_from(
+        sqlx::query_scalar::<_, i64>("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        pg.commit_fake_space_upload(
+            owner,
+            FixtureCommitUpload {
+                space_id: space,
+                upload_id: pending.upload_id,
+                operation_id: UploadOperationId::new()
+            },
+            manifest
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        pg.issue_fake_write_ticket(
+            owner,
+            FixtureWriteTicket {
+                ticket_id: Uuid::new_v4(),
+                object_id: pending.objects[0].object_id,
+                part_index: 0,
+                byte_offset: 0,
+                byte_count: 100,
+                body_digest: pending.objects[0].digest
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        pg.reserve_fake_space_upload(owner, fresh_upload(space))
+            .await
+            .is_err()
+    );
 }

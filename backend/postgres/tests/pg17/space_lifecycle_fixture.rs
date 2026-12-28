@@ -115,6 +115,24 @@ async fn lifecycle_owner_hold_recover_exact_deadline_and_fence() {
             .is_err()
     );
     assert!(!pg.escalate_due_fake_space_deletion().await.unwrap());
+    // Raw app cannot forge an early receipt or future-date observation to
+    // satisfy the exact elapsed 30-day threshold. No clock plant.
+    use sqlx::Connection;
+    let mut app = sqlx::PgConnection::connect(super::url(super::APP_URL_VAR).as_str())
+        .await
+        .unwrap();
+    let insert = "INSERT INTO app.space_fixture_deletion_escalations(space_id,episode_operation_id,episode_started_at,observed_at,phase_kind) SELECT space_id,episode_operation_id,episode_started_at,CASE WHEN $2 THEN episode_started_at+interval '2592000 seconds' ELSE pg_catalog.date_trunc('second',pg_catalog.clock_timestamp()) END,'recovery_hold' FROM app.space_fixture_deletion_episodes WHERE space_id=$1";
+    for future in [false, true] {
+        assert!(
+            sqlx::query(insert)
+                .bind(space.as_uuid())
+                .bind(future)
+                .execute(&mut app)
+                .await
+                .is_err()
+        );
+    }
+
     let held_version: i64 =
         sqlx::query_scalar("SELECT upload_state_version FROM app.spaces WHERE space_id=$1")
             .bind(space.as_uuid())

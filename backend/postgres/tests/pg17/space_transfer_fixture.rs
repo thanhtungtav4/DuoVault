@@ -20,7 +20,9 @@ use duovault_postgres::{
 };
 use sqlx::Connection;
 
-async fn joined(pg: &PgStore) -> (FixtureVerifiedDevice, FixtureVerifiedDevice, SpaceId) {
+pub(super) async fn joined(
+    pg: &PgStore,
+) -> (FixtureVerifiedDevice, FixtureVerifiedDevice, SpaceId) {
     let (owner, space) = new_space(pg).await;
     let member = bound_candidate(pg).await;
     let invite = issue(pg, owner, space).await;
@@ -31,7 +33,10 @@ async fn joined(pg: &PgStore) -> (FixtureVerifiedDevice, FixtureVerifiedDevice, 
     (owner, member, space)
 }
 
-async fn intent(space: SpaceId, member: FixtureVerifiedDevice) -> FixtureTransferOperation {
+pub(super) async fn intent(
+    space: SpaceId,
+    member: FixtureVerifiedDevice,
+) -> FixtureTransferOperation {
     let (epoch, policy): (i64, i64) =
         sqlx::query_as("SELECT epoch,policy_version FROM app.spaces WHERE space_id=$1")
             .bind(space.as_uuid())
@@ -48,7 +53,7 @@ async fn intent(space: SpaceId, member: FixtureVerifiedDevice) -> FixtureTransfe
     }
 }
 
-fn proof(
+pub(super) fn proof(
     actor: FixtureVerifiedDevice,
     input: FixtureTransferOperation,
 ) -> VerifiedReauthentication {
@@ -543,6 +548,7 @@ async fn verified_copy_commit_and_source_cleanup(
     revoke_first: bool,
     revoke_overlimit: bool,
     leave_first: bool,
+    revoke_source_pending: bool,
 ) {
     use duovault_postgres::{
         FixtureTransferCapacityProof, FixtureTransferPurgeKind, fixture_transfer_begin_binding,
@@ -793,6 +799,22 @@ async fn verified_copy_commit_and_source_cleanup(
         .commit_fake_space_transfer(member, commit, make_commit_proof())
         .await
         .unwrap();
+    // Publication-first also wins against a stale departure: the former
+    // member now owns the Space, and cannot leave as the old member.
+    let late_leave = duovault_postgres::FixtureMemberDeparture {
+        space,
+        owner: owner.expected.account_id,
+        member: member.expected.account_id,
+        membership_operation: duovault_domain::ids::MembershipOperationId::new(),
+        lifecycle_operation: LifecycleOperationId::new(),
+        epoch: commit.epoch,
+        policy_version: commit.policy_version,
+    };
+    assert!(
+        pg.depart_fake_space_member(member, late_leave, None)
+            .await
+            .is_err()
+    );
     let states: Vec<String> = sqlx::query_scalar(
         "SELECT state FROM app.leases WHERE space_id=$1 AND lease_id=ANY($2) ORDER BY lease_id",
     )
@@ -814,17 +836,20 @@ async fn verified_copy_commit_and_source_cleanup(
             .await
             .is_err()
     );
-    // Commit wins before loss of the former owner's device. The recipient
-    // is not in the old owner's new security authority set.
-    let revoke = duovault_domain::ids::DeviceOperationId::new();
-    pg.revoke_fake_device(
-        owner,
-        secondary.device_id,
-        revoke,
-        super::space_fixture::device_reauth(owner, revoke, secondary.device_id, false),
-    )
-    .await
-    .unwrap();
+    // Two actual commit orders for retired-owner notice authority:
+    // normally revoke before source cleanup; the pending-recipient scenario
+    // defers former-owner revocation until after that cleanup event.
+    if !revoke_source_pending {
+        let revoke = duovault_domain::ids::DeviceOperationId::new();
+        pg.revoke_fake_device(
+            owner,
+            secondary.device_id,
+            revoke,
+            super::space_fixture::device_reauth(owner, revoke, secondary.device_id, false),
+        )
+        .await
+        .unwrap();
+    }
     let security:bool=sqlx::query_scalar("SELECT l.security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id) FROM app.space_lifecycles l WHERE l.space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert!(!security);
 
@@ -854,6 +879,34 @@ async fn verified_copy_commit_and_source_cleanup(
         ..intent(space, member).await
     };
     assert!(pg.cancel_fake_space_transfer(owner, cancel).await.is_err());
+    if revoke_source_pending {
+        let mut recipient = member;
+        let target = super::space_fixture::add_secondary(&pg, &mut recipient).await;
+        let before:(i64,i64,Uuid)=sqlx::query_as("SELECT s.policy_version,s.upload_state_version,l.pending_source_transfer_id FROM app.spaces s JOIN app.space_lifecycles l USING(space_id) WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        let event = duovault_domain::ids::DeviceOperationId::new();
+        pg.revoke_fake_device(
+            recipient,
+            target.device_id,
+            event,
+            super::space_fixture::device_reauth(recipient, event, target.device_id, false),
+        )
+        .await
+        .unwrap();
+        let after:(i64,i64,Uuid,bool)=sqlx::query_as("SELECT s.policy_version,s.upload_state_version,l.pending_source_transfer_id,l.security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id) FROM app.spaces s JOIN app.space_lifecycles l USING(space_id) WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(after, (before.0 + 1, before.1 + 1, before.2, true));
+        assert_eq!(before.2, request.transfer.as_uuid());
+        assert!(pg.issue_fake_read_lease(target, space).await.is_err());
+        assert!(
+            pg.permit_fake_read_chunk(old_ticket.ticket_id, 100)
+                .await
+                .is_err()
+        );
+        assert!(
+            pg.egress_fake_read_permit(old_permit.permit, 100)
+                .await
+                .is_err()
+        );
+    }
     for j in 0..started.object_count {
         let p = pg.claim_fake_transfer_purge(worker).await.unwrap().unwrap();
         assert_eq!(p.kind, FixtureTransferPurgeKind::RetiredSource);
@@ -881,12 +934,37 @@ async fn verified_copy_commit_and_source_cleanup(
     .await
     .unwrap();
     assert_eq!(state, "complete");
-    let retry = pg
-        .commit_fake_space_transfer(member, commit, make_commit_proof())
+    // Old-owner contacts are chosen from the registry in whichever
+    // committed order wins. No message is sent by this fixture.
+    let contacts:(i64,i64)=sqlx::query_as("SELECT count(*) FILTER(WHERE d.recipient_account_id=$2 AND d.notify_target='former_owner' AND d.recipient_device_id=$3),count(*) FILTER(WHERE d.recipient_account_id=$2 AND d.notify_target='former_owner' AND d.recipient_device_id=$4) FROM app.notification_deliveries d JOIN app.space_fixture_transfer_runs r ON r.source_cleanup_operation=d.source_operation_id WHERE r.transfer_id=$1 AND d.subkind='source_deletion_confirmed'").bind(request.transfer.as_uuid()).bind(owner.expected.account_id.as_uuid()).bind(secondary.device_id.as_uuid()).bind(owner.device_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(contacts, (i64::from(revoke_source_pending), 1));
+    if revoke_source_pending {
+        let stale:Uuid=sqlx::query_scalar("SELECT d.delivery_id FROM app.notification_deliveries d JOIN app.space_fixture_transfer_runs r ON r.source_cleanup_operation=d.source_operation_id WHERE r.transfer_id=$1 AND d.subkind='source_deletion_confirmed' AND d.notify_target='former_owner' AND d.recipient_device_id=$2").bind(request.transfer.as_uuid()).bind(secondary.device_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        let revoke = duovault_domain::ids::DeviceOperationId::new();
+        pg.revoke_fake_device(
+            owner,
+            secondary.device_id,
+            revoke,
+            super::space_fixture::device_reauth(owner, revoke, secondary.device_id, false),
+        )
         .await
         .unwrap();
-    assert_eq!(retry.over_limit, existing_space);
-    assert!(!retry.source_cleanup_pending);
+        assert!(!pg.dispatch_space_fixture_notice(stale).await.unwrap());
+    }
+    if !revoke_source_pending {
+        let retry = pg
+            .commit_fake_space_transfer(member, commit, make_commit_proof())
+            .await
+            .unwrap();
+        assert_eq!(retry.over_limit, existing_space);
+        assert!(!retry.source_cleanup_pending);
+    } else {
+        let cut:bool=sqlx::query_scalar("SELECT l.pending_source_transfer_id IS NULL AND l.last_source_deletion_confirmed_transfer_id=$2 AND (l.security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id)) FROM app.space_lifecycles l WHERE space_id=$1").bind(space.as_uuid()).bind(request.transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert!(
+            cut,
+            "verified retired-source cleanup must not reopen security authority"
+        );
+    }
     assert!(
         pg.claim_fake_transfer_purge(worker)
             .await
@@ -913,16 +991,16 @@ async fn verified_copy_commit_and_source_cleanup(
 }
 #[tokio::test]
 async fn nonempty_transfer_commit_and_source_cleanup_actual_db() {
-    verified_copy_commit_and_source_cleanup(false, false, false, false).await
+    verified_copy_commit_and_source_cleanup(false, false, false, false, false).await
 }
 #[tokio::test]
 async fn nonempty_transfer_above_owned_limit_locks_and_retains_destination() {
-    verified_copy_commit_and_source_cleanup(true, false, false, false).await
+    verified_copy_commit_and_source_cleanup(true, false, false, false, false).await
 }
 
 #[tokio::test]
 async fn revoke_first_cuts_fully_verified_transfer_without_source_delete() {
-    verified_copy_commit_and_source_cleanup(false, true, false, false).await
+    verified_copy_commit_and_source_cleanup(false, true, false, false, false).await
 }
 
 #[path = "space_transfer_security_fixture.rs"]
@@ -930,7 +1008,7 @@ mod security_revoke;
 
 #[tokio::test]
 async fn member_leave_before_verified_transfer_commit_cancels_destination_only() {
-    verified_copy_commit_and_source_cleanup(false, false, false, true).await
+    verified_copy_commit_and_source_cleanup(false, false, false, true, false).await
 }
 
 #[tokio::test]
@@ -1066,4 +1144,9 @@ async fn request_and_cancel_in_one_transaction_require_two_distinct_head_advance
         .await
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn recipient_device_revoke_with_pending_source_preserves_exact_cleanup_and_cuts_content() {
+    verified_copy_commit_and_source_cleanup(false, false, false, false, true).await;
 }

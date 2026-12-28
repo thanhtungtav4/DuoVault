@@ -39,8 +39,9 @@ use duovault_domain::{
     pg17_space_fixture::{
         rehydrate_connected_genesis,
         transfer_commit::{
-            fixture_storage_genesis_operation, observe_fixture_storage_transfer,
-            record_fixture_source_cleanup, record_fixture_transfer_commit,
+            FixtureSourceCleanupRecord, fixture_storage_genesis_operation,
+            observe_fixture_storage_transfer, record_fixture_source_cleanup,
+            record_fixture_transfer_commit,
         },
     },
     quota::ByteCount,
@@ -242,6 +243,18 @@ async fn publish_notices(
                 NotifyTarget::FormerOwner => ("former_owner", old),
                 _ => return Err(INVALID),
             };
+            // The exact former owner remains the domain target, but a
+            // closed account no longer has a deliverable contact. The
+            // historical registry is locked by commit/purge; don't retarget
+            // or let absent eligibility undo verified source cleanup.
+            if role == "former_owner"
+                && *kind == duovault_domain::lifecycle::LifecycleEventKind::SourceDeletionConfirmed
+            {
+                let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.account_closures c JOIN app.account_email_changes e USING(account_id) WHERE c.account_id=$1 AND c.state_kind='active' AND e.current_identity_id IS NOT NULL)").bind(recipient.as_uuid()).fetch_one(&mut *conn).await?;
+                if !active {
+                    continue;
+                }
+            }
             enqueue_space_fixture_notice(
                 conn,
                 space,
@@ -379,16 +392,18 @@ pub(crate) async fn finish_verified_transfer_source_in_tx(
         &rows.lifecycle,
         &mut ledger,
         &mut rows.audit,
-        transfer,
-        op,
-        system_fp(
-            b"dev-transfer-source-cleanup-v1\0",
-            space,
+        FixtureSourceCleanupRecord {
             transfer,
-            op.as_uuid(),
-        ),
-        &transition,
-        now,
+            operation: op,
+            fp: system_fp(
+                b"dev-transfer-source-cleanup-v1\0",
+                space,
+                transfer,
+                op.as_uuid(),
+            ),
+            transition: &transition,
+            now,
+        },
     )
     .map_err(|_| INVALID)?;
     let l = &rows.lifecycle;

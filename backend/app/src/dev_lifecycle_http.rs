@@ -75,13 +75,25 @@ async fn internal(
     let body = to_bytes(req.into_body(), 4096).await.map_err(|_| DENY)?;
     let call: LifecycleCall = serde_json::from_slice(&body).map_err(|_| DENY)?;
     let value = match call {
-        LifecycleCall::Claim { worker } => serde_json::to_value(
-            a.pg.claim_fake_deletion(worker)
-                .await
-                .map_err(|_| DENY)?
-                .map(claim),
-        )
-        .map_err(|_| DENY)?,
+        LifecycleCall::Claim { worker } => {
+            if worker.is_nil() {
+                return Err(DENY);
+            }
+            // One bounded, independent operational-audit attempt per genuine
+            // internal worker Claim. Failure is retried on a later pass and
+            // must not block unrelated verified provider deletion. No source,
+            // account, object or receipt identifiers enter the log.
+            if a.pg.escalate_due_fake_space_deletion().await.is_err() {
+                tracing::warn!("fixture deletion escalation deferred");
+            }
+            serde_json::to_value(
+                a.pg.claim_fake_deletion(worker)
+                    .await
+                    .map_err(|_| DENY)?
+                    .map(claim),
+            )
+            .map_err(|_| DENY)?
+        }
         LifecycleCall::Resolve {
             worker,
             claim: cid,
@@ -307,6 +319,20 @@ async fn fixture_lifecycle_tcp_real_worker_kill_restart_verified_absence() {
     );
     let out = api(app, "/v1/dev/lifecycle/delete", &client, op).await;
     assert_eq!(out["phase"], "delete_pending_provider");
+    let (malformed, _) = http(
+        app,
+        "POST",
+        "/internal/dev/lifecycle-worker",
+        &internal_token,
+        &encoded(&LifecycleCall::Claim {
+            worker: Uuid::nil(),
+        }),
+        4096,
+    )
+    .await;
+    assert_eq!(malformed, Some(404));
+    let audit_before:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.space_fixture_deletion_episodes WHERE space_id=$1),(SELECT count(*) FROM app.space_fixture_deletion_escalations WHERE space_id=$1)").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(audit_before, (1, 0));
     let mut child = ChildGuard(worker_child(
         app,
         provider,
@@ -339,6 +365,14 @@ async fn fixture_lifecycle_tcp_real_worker_kill_restart_verified_absence() {
             .await
             .unwrap();
     assert_eq!(phase, "delete_pending_provider");
+    let audit_early: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.space_fixture_deletion_escalations WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(audit_early, 0);
     tokio::time::sleep(Duration::from_secs(
         u64::try_from((deadline - now().get()).max(0) + 1).unwrap(),
     ))
@@ -360,6 +394,8 @@ async fn fixture_lifecycle_tcp_real_worker_kill_restart_verified_absence() {
         (phase.as_str(), job.as_str(), final_fence, attempts, markers),
         ("deleted", "verified", fence + 2, 2, 1)
     );
+    let audit_after:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.space_fixture_deletion_episodes WHERE space_id=$1),(SELECT count(*) FROM app.space_fixture_deletion_escalations WHERE space_id=$1)").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(audit_after, (1, 0));
     let verify = format!(
         "/internal/fake/v1/objects/{}/{}/verification",
         cloud.as_uuid(),

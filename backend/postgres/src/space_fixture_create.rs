@@ -414,6 +414,34 @@ impl PgStore {
         actor: FixtureVerifiedDevice,
         input: FixtureSpaceCreate,
     ) -> Result<FixtureSpaceCreateOutcome, StoreError> {
+        self.create_fake_space_with_server_ledger_policy(
+            actor,
+            input,
+            SPACE_OPERATION_LEDGER_MAX_ENTRIES,
+        )
+        .await
+    }
+
+    /// Native PG17 regression only: exact production genesis planner and
+    /// immutable minimum legal ledger capacity (one genuine emergency slot).
+    /// No HTTP control, arbitrary cap parameter or post-genesis mutation.
+    /// # Errors
+    /// Same as create_fake_space.
+    pub async fn create_fake_space_minimum_ledger_capacity_fixture(
+        &self,
+        actor: FixtureVerifiedDevice,
+        input: FixtureSpaceCreate,
+    ) -> Result<FixtureSpaceCreateOutcome, StoreError> {
+        self.create_fake_space_with_server_ledger_policy(actor, input, 20)
+            .await
+    }
+
+    async fn create_fake_space_with_server_ledger_policy(
+        &self,
+        actor: FixtureVerifiedDevice,
+        input: FixtureSpaceCreate,
+        ledger_cap: u64,
+    ) -> Result<FixtureSpaceCreateOutcome, StoreError> {
         let mut tx = self.begin().await?;
         let retry = tx
             .run(async |conn| {
@@ -444,7 +472,7 @@ impl PgStore {
             let a=actor.expected.account_id.as_uuid();let phase:String=sqlx::query_scalar("SELECT phase FROM app.account_quota_ledgers WHERE account_id=$1 FOR UPDATE").bind(a).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;if phase!="open"{return Err(INVALID)}
             let owned:i64=sqlx::query_scalar("SELECT count(*) FROM app.spaces s LEFT JOIN app.space_lifecycles l USING(space_id) WHERE (s.owner_account_id=$1 AND l.phase_kind IS DISTINCT FROM 'deleted') OR (l.transfer_to_member_account_id=$1 AND l.phase_kind IN ('transfer_waiting','transfer_copying','transfer_pending_closure'))").bind(a).fetch_one(&mut *conn).await?;
             let (_,now)=current_bound_session(conn,&auth.registry,actor,auth.email.current_email_identity().as_uuid()).await?;
-            let request=SpaceCreationRequest{operation_id:input.operation_id,space_id:input.space_id,owner:actor.expected.account_id,device_id:actor.device_id,config:input.config,delete_mode:input.delete_mode,owned_spaces:u32::try_from(owned).map_err(|_|INVALID)?,max_owned_spaces:FREE_OWNED_SPACES,audit_policy:SpaceAuditLogPolicy{max_tracked_entries:SPACE_AUDIT_MAX_ENTRIES},storage_operation_id:input.storage_operation_id,config_operation_id:input.config_operation_id,space_operation_ledger_policy:SpaceOperationLedgerPolicy{max_tracked_entries:SPACE_OPERATION_LEDGER_MAX_ENTRIES},config_genesis_fingerprint:f.config,storage_genesis_fingerprint:f.storage,now};
+            let request=SpaceCreationRequest{operation_id:input.operation_id,space_id:input.space_id,owner:actor.expected.account_id,device_id:actor.device_id,config:input.config,delete_mode:input.delete_mode,owned_spaces:u32::try_from(owned).map_err(|_|INVALID)?,max_owned_spaces:FREE_OWNED_SPACES,audit_policy:SpaceAuditLogPolicy{max_tracked_entries:SPACE_AUDIT_MAX_ENTRIES},storage_operation_id:input.storage_operation_id,config_operation_id:input.config_operation_id,space_operation_ledger_policy:SpaceOperationLedgerPolicy{max_tracked_entries:ledger_cap},config_genesis_fingerprint:f.config,storage_genesis_fingerprint:f.storage,now};
             let bundle=match plan_production_space_creation(request,SpaceCreationAuthority{device_registry:&auth.registry,account_closure:&auth.closure,email_change:&auth.email,cloud_connection:&auth.cloud}){Ok(b)=>b,Err(SpaceCreationError::OwnedSpaceLimitReached)=>return Ok(FixtureSpaceCreateOutcome::OwnedLimitReached),Err(_)=>return Err(INVALID)};
             persist_genesis(conn,actor,input,&f,bundle,now).await?;Ok(FixtureSpaceCreateOutcome::Created)
         }).await?;

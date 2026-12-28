@@ -5,8 +5,8 @@
 use crate::{
     dev_login_issue::tests::{admin, store},
     dev_read_http::{
-        api, assert_transfer_read_fail_closed, assert_transfer_source_read_during_copy, bearer,
-        encoded, fixture_bytes, http, listen, no_store, now, publish, setup_member, token,
+        api, assert_current_source_read_tcp, assert_transfer_read_fail_closed, bearer, encoded,
+        fixture_bytes, http, listen, no_store, now, publish, setup_member, token,
     },
     dev_space_http::fixture::{create_input, seed_actor},
 };
@@ -973,7 +973,7 @@ async fn fixture_transfer_tcp_atomic_commit_key_read_denied_then_verified_source
     h.assert_source().await;
     assert!(finish(h.child("copy", 0)).await);
     assert_eq!(h.state(transfer).await.1, "verified");
-    assert_transfer_source_read_during_copy(
+    assert_current_source_read_tcp(
         &h.pg,
         h.owner,
         h.member,
@@ -1226,6 +1226,398 @@ async fn fixture_transfer_tcp_atomic_commit_key_read_denied_then_verified_source
         h.object,
         destination,
         h.bytes.len(),
+    )
+    .await;
+}
+
+/// Real same-provider capacity evidence through a dedicated broker; app
+/// selects current Space/cloud scope before requesting capacity, not caller.
+async fn observe_cloud_policy(
+    pg: &PgStore,
+    space: SpaceId,
+    broker: SocketAddr,
+    broker_token: &str,
+    expected: u64,
+) {
+    use duovault_postgres::FixtureCloudPolicyCapacityProof;
+    let scope = pg.fake_cloud_policy_scope(space).await.unwrap();
+    let got = observe_transfer_capacity(broker, broker_token, scope.cloud)
+        .await
+        .unwrap();
+    assert_eq!(got.connection, scope.cloud);
+    assert_eq!(got.available_bytes, expected);
+    let observed = now();
+    pg.apply_fake_cloud_policy_capacity(FixtureCloudPolicyCapacityProof::from_server_verification(
+        scope,
+        LifecycleOperationId::new(),
+        got.available_bytes,
+        observed,
+        UnixSeconds::new(observed.get().checked_add(8).unwrap()),
+    ))
+    .await
+    .unwrap();
+}
+
+/// Stage one real reserved upload and its write ticket. Complete the
+/// fixture's provider verification optionally, but never publish the item.
+#[allow(clippy::too_many_arguments)]
+async fn stage_cloud_test_upload(
+    pg: &PgStore,
+    actor: FixtureVerifiedDevice,
+    space: SpaceId,
+    cloud: CloudConnectionId,
+    provider: SocketAddr,
+    write: &str,
+    data: &[u8],
+    verify: bool,
+) -> (
+    duovault_domain::ids::UploadId,
+    Uuid,
+    duovault_postgres::FixtureWriteTicket,
+) {
+    use duovault_domain::{
+        ids::{ItemId, UploadId, UploadOperationId},
+        upload::UploadObjectKind,
+    };
+    use duovault_postgres::{FixtureReserveUpload, FixtureUploadObject, FixtureWriteTicket};
+    use sha2::{Digest, Sha256};
+    let upload_id = UploadId::new();
+    let object = Uuid::new_v4();
+    let size = u64::try_from(data.len()).unwrap();
+    let hash: [u8; 32] = Sha256::digest(data).into();
+    pg.reserve_fake_space_upload(
+        actor,
+        FixtureReserveUpload {
+            space_id: space,
+            upload_id,
+            item_id: ItemId::new(),
+            reserve_operation: UploadOperationId::new(),
+            objects: vec![FixtureUploadObject {
+                object_id: object,
+                kind: UploadObjectKind::Original,
+                bytes: size,
+                digest: hash,
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    let ticket = FixtureWriteTicket {
+        ticket_id: Uuid::new_v4(),
+        object_id: object,
+        part_index: 0,
+        byte_offset: 0,
+        byte_count: size,
+        body_digest: hash,
+    };
+    pg.issue_fake_write_ticket(actor, ticket).await.unwrap();
+    pg.consume_fake_write_ticket(ticket.ticket_id, hash, size)
+        .await
+        .unwrap();
+    if verify {
+        let path = format!("/internal/fake/v1/objects/{}/{object}", cloud.as_uuid());
+        let (status, receipt) = http(
+            provider,
+            "PUT",
+            &format!("{path}/parts/0"),
+            write,
+            data,
+            4096,
+        )
+        .await;
+        let hex = format!("{:x}", Sha256::digest(data));
+        assert_eq!(status, Some(201));
+        let receipt: Value = serde_json::from_slice(&receipt).unwrap();
+        assert_eq!(receipt["size"], size);
+        assert_eq!(receipt["sha256"], hex);
+        pg.finish_fake_write_ticket(ticket.ticket_id, hash, size)
+            .await
+            .unwrap();
+        let permit = pg
+            .prepare_fake_object_complete(actor, object)
+            .await
+            .unwrap();
+        assert_eq!(permit.cloud_connection_id, cloud.as_uuid());
+        assert_eq!(
+            http(
+                provider,
+                "POST",
+                &format!("{path}/complete"),
+                write,
+                &encoded(&json!({"parts":1,"size":size,"sha256":hex})),
+                4096
+            )
+            .await
+            .0,
+            Some(200)
+        );
+        let (status, body) = http(provider, "GET", &path, write, &[], 4096).await;
+        assert_eq!(status, Some(200));
+        let meta: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(meta["size"], size);
+        assert_eq!(meta["sha256"], hex);
+        pg.mark_fake_object_uploaded(actor, object, size, hash)
+            .await
+            .unwrap();
+    }
+    (upload_id, object, ticket)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fixture_cloud_policy_tcp_lock_clear_old_read_and_upload_never_revive() {
+    use duovault_domain::ids::UploadOperationId;
+    use duovault_postgres::FixtureCommitUpload;
+    let pg = store().await;
+    let (owner, cloud) = seed_actor(&pg).await;
+    let (member, _) = seed_actor(&pg).await;
+    pg.bind_fake_verified_device(owner).await.unwrap();
+    pg.bind_fake_verified_device(member).await.unwrap();
+    let create = create_input(cloud);
+    let space = create.space_id;
+    pg.create_fake_space(owner, create).await.unwrap();
+    setup_member(&pg, owner, member, space).await;
+    let write = token();
+    let read = token();
+    let delete = token();
+    let cap_token = token();
+    let cap = 1024_usize;
+    let (provider, _provider_task) =
+        listen(transfer_capable_router_with_capacity(&write, &delete, &read, cap).unwrap()).await;
+    let (broker, _broker_task) = listen(
+        capacity_verifier_routes(CapacityVerifierConfig {
+            provider,
+            provider_write: write.clone(),
+            app_token: cap_token.clone(),
+        })
+        .unwrap(),
+    )
+    .await;
+    let existing = fixture_bytes(100);
+    let object = publish(&pg, owner, space, cloud, provider, &write, &existing).await;
+    let (old_upload, old_object, _) = stage_cloud_test_upload(
+        &pg,
+        owner,
+        space,
+        cloud,
+        provider,
+        &write,
+        &fixture_bytes(50),
+        true,
+    )
+    .await;
+    let (_, _, inflight_write) = stage_cloud_test_upload(
+        &pg,
+        owner,
+        space,
+        cloud,
+        provider,
+        &write,
+        &fixture_bytes(20),
+        false,
+    )
+    .await;
+    let lease = pg.issue_fake_read_lease(owner, space).await.unwrap();
+    let old_read = pg
+        .issue_fake_read_ticket(owner, space, lease.lease_id, object, 0, 100, false)
+        .await
+        .unwrap();
+    let challenge = pg
+        .issue_fake_read_challenge(owner, old_read.ticket_id)
+        .await
+        .unwrap();
+    pg.consume_fake_read_ticket(FixtureReadPresentation {
+        ticket: old_read.ticket_id,
+        challenge: challenge.challenge_id,
+        proof: challenge.proof,
+        start: 0,
+        len: 100,
+    })
+    .await
+    .unwrap();
+    let permit = pg
+        .permit_fake_read_chunk(old_read.ticket_id, 100)
+        .await
+        .unwrap();
+    let served = pg.serve_fake_read_permit(permit.permit).await.unwrap();
+    assert_eq!(served.object, object);
+    let issued = pg
+        .issue_fake_read_ticket(owner, space, lease.lease_id, object, 0, 100, false)
+        .await
+        .unwrap();
+    let challenge = pg
+        .issue_fake_read_challenge(owner, issued.ticket_id)
+        .await
+        .unwrap();
+    let old_presentation = FixtureReadPresentation {
+        ticket: issued.ticket_id,
+        challenge: challenge.challenge_id,
+        proof: challenge.proof,
+        start: 0,
+        len: 100,
+    };
+    // External filler simulates unrelated user's drive data, not a Space
+    // item or registry bypass. Exact IDs/tokens belong to this isolated fake.
+    let filler = Uuid::new_v4();
+    let filler_path = format!("/internal/fake/v1/objects/{}/{filler}", cloud.as_uuid());
+    let remaining = cap - existing.len() - 50;
+    assert_eq!(
+        http(
+            provider,
+            "PUT",
+            &filler_path,
+            &write,
+            &fixture_bytes(remaining),
+            4096
+        )
+        .await
+        .0,
+        Some(201)
+    );
+    observe_cloud_policy(&pg, space, broker, &cap_token, 0).await;
+    let locked: bool = sqlx::query_scalar(
+        "SELECT cloud_quota_policy_lock FROM app.space_lifecycles WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert!(locked);
+    let old_states = async || {
+        let rows: (String,String) = sqlx::query_as("SELECT (SELECT state_kind FROM app.account_access_ticket_entries WHERE ticket_id=$1),(SELECT state_kind FROM app.account_access_ticket_entries WHERE ticket_id=$2)")
+            .bind(old_read.ticket_id.as_uuid()).bind(issued.ticket_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(rows, ("in_flight".into(), "issued".into()));
+    };
+    old_states().await;
+    assert!(
+        pg.egress_fake_read_permit(permit.permit, 100)
+            .await
+            .is_err()
+    );
+    assert!(pg.issue_fake_read_lease(owner, space).await.is_err());
+    assert!(
+        pg.finish_fake_write_ticket(
+            inflight_write.ticket_id,
+            inflight_write.body_digest,
+            inflight_write.byte_count
+        )
+        .await
+        .is_err()
+    );
+    // Actual delete and independently fetched exact tombstone on same fake
+    // instance; a bare DELETE status is never the restoration evidence.
+    let path = format!("{filler_path}/verification");
+    let (status, present) = http(provider, "GET", &path, &delete, &[], 4096).await;
+    assert_eq!(status, Some(200));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&present).unwrap()["state"],
+        "present"
+    );
+    assert_eq!(
+        http(provider, "DELETE", &filler_path, &delete, &[], 4096)
+            .await
+            .0,
+        Some(204)
+    );
+    let (status, absent) = http(provider, "GET", &path, &delete, &[], 4096).await;
+    assert_eq!(status, Some(200));
+    let absent: Value = serde_json::from_slice(&absent).unwrap();
+    assert_eq!(absent["state"], "absent");
+    assert_eq!(absent["connection"], cloud.as_uuid().to_string());
+    assert_eq!(absent["object"], filler.to_string());
+    observe_cloud_policy(
+        &pg,
+        space,
+        broker,
+        &cap_token,
+        u64::try_from(remaining).unwrap(),
+    )
+    .await;
+    let locked: bool = sqlx::query_scalar(
+        "SELECT cloud_quota_policy_lock FROM app.space_lifecycles WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert!(!locked);
+    old_states().await;
+    let cut:(i64,i64)=sqlx::query_as("SELECT b.lifecycle_read_cut_generation,app.space_fixture_lifecycle_read_cut_generation(t.space_id,t.account_id) FROM app.space_fixture_read_bindings b JOIN app.account_access_ticket_entries t USING(ticket_id) WHERE t.ticket_id=$1")
+        .bind(old_read.ticket_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert!(cut.0 < cut.1);
+    // Raw app-role egress mutation is individually denied, not rescued by
+    // the Rust caller or eventual deferred accounting consistency check.
+    use sqlx::Connection;
+    let mut conn = admin().await;
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(sqlx::query("UPDATE app.space_fixture_read_progress SET generation=generation+1,egress_bytes=100,updated_at=date_trunc('second',clock_timestamp()) WHERE ticket_id=$1")
+        .bind(old_read.ticket_id.as_uuid()).execute(&mut *tx).await.is_err());
+    tx.rollback().await.unwrap();
+    assert!(pg.consume_fake_read_ticket(old_presentation).await.is_err());
+    assert!(
+        pg.permit_fake_read_chunk(old_read.ticket_id, 1)
+            .await
+            .is_err()
+    );
+    assert!(
+        pg.egress_fake_read_permit(permit.permit, 100)
+            .await
+            .is_err()
+    );
+    let egress: i64 = sqlx::query_scalar(
+        "SELECT egress_bytes FROM app.space_fixture_read_progress WHERE ticket_id=$1",
+    )
+    .bind(old_read.ticket_id.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(egress, 0);
+    assert!(
+        pg.finish_fake_write_ticket(
+            inflight_write.ticket_id,
+            inflight_write.body_digest,
+            inflight_write.byte_count
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        pg.fake_upload_manifest_version(owner, old_object)
+            .await
+            .is_err()
+    );
+    let manifest: i64 =
+        sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert!(
+        pg.commit_fake_space_upload(
+            owner,
+            FixtureCommitUpload {
+                space_id: space,
+                upload_id: old_upload,
+                operation_id: UploadOperationId::new()
+            },
+            u64::try_from(manifest).unwrap()
+        )
+        .await
+        .is_err()
+    );
+    let fresh = fixture_bytes(30);
+    let fresh_object = publish(&pg, owner, space, cloud, provider, &write, &fresh).await;
+    assert_eq!(
+        read_bytes(provider, cloud.as_uuid(), fresh_object, &read, fresh.len()).await,
+        fresh
+    );
+    // New lawful session reads original source over the actual guarded TCP
+    // proxy; old read generation cannot be used even after fresh manifest.
+    assert_current_source_read_tcp(
+        &pg, owner, member, space, object, filler, provider, &read, &existing,
     )
     .await;
 }

@@ -578,7 +578,7 @@ async fn verify_exact_deletion(
     let store = s.store.lock().await;
     let state = match store.objects.get(&key) {
         Some(Object::Purged) => "absent",
-        Some(Object::Complete(_) | Object::Multipart { .. }) => "present",
+        Some(Object::Complete { .. } | Object::Multipart { .. }) => "present",
         None => "unknown",
     };
     no_store(
@@ -643,7 +643,9 @@ async fn copy_status(
     let (state, size, sha256, parts) = match store.objects.get(&(connection, object)) {
         None => ("unknown", None, None, None),
         Some(Object::Purged) => ("purged", None, None, None),
-        Some(Object::Complete(bytes)) => ("complete", Some(bytes.len()), Some(digest(bytes)), None),
+        Some(Object::Complete { data: bytes, .. }) => {
+            ("complete", Some(bytes.len()), Some(digest(bytes)), None)
+        }
         Some(Object::Multipart { parts, bytes }) => {
             ("multipart", Some(*bytes), None, Some(parts.len()))
         }
@@ -671,7 +673,7 @@ async fn copy_part_status(
             None => ("missing", None, None),
         },
         Some(Object::Purged) => ("purged", None, None),
-        Some(Object::Complete(_)) => ("complete", None, None),
+        Some(Object::Complete { .. }) => ("complete", None, None),
     };
     copy_no_store(Json(serde_json::json!({"connection":connection,"object":object,"part":part,"state":state,"size":size,"sha256":sha256})).into_response())
 }

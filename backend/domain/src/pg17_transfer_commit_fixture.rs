@@ -276,6 +276,15 @@ pub fn record_fixture_transfer_commit(
     }
     Ok(())
 }
+/// Exact fixture source-cleanup record scope, kept distinct from ownership
+/// publication and unrelated lifecycle operations.
+pub struct FixtureSourceCleanupRecord<'a> {
+    pub transfer: TransferId,
+    pub operation: LifecycleOperationId,
+    pub fp: OperationIntentFingerprint,
+    pub transition: &'a TransitionOutcome,
+    pub now: UnixSeconds,
+}
 /// Record actual successful source cleanup after independently verified purge.
 /// # Errors
 /// Invalid transition or journal/audit refusal.
@@ -283,12 +292,15 @@ pub fn record_fixture_source_cleanup(
     lifecycle: &SpaceLifecycle,
     ledger: &mut SpaceOperationLedger,
     audit: &mut SpaceAuditLog,
-    transfer: TransferId,
-    operation: LifecycleOperationId,
-    fp: OperationIntentFingerprint,
-    transition: &TransitionOutcome,
-    now: UnixSeconds,
+    receipt: FixtureSourceCleanupRecord<'_>,
 ) -> Result<(), SpaceOperationLedgerError> {
+    let FixtureSourceCleanupRecord {
+        transfer,
+        operation,
+        fp,
+        transition,
+        now,
+    } = receipt;
     let invalid = SpaceOperationLedgerError::InvalidRecord;
     let TransitionOutcome::Applied { effects } = transition else {
         return Err(invalid);

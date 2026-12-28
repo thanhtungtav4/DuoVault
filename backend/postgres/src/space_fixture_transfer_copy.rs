@@ -311,6 +311,50 @@ async fn scope_space(conn: &mut PgConnection, claim: Uuid) -> Result<SpaceId, St
     let s:Uuid=sqlx::query_scalar("SELECT r.space_id FROM app.space_fixture_transfer_objects o JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE o.claim_id=$1").bind(claim).fetch_optional(conn).await?.ok_or(INVALID)?;
     SpaceId::from_uuid(s).ok_or(INVALID)
 }
+async fn scope_transfer(conn: &mut PgConnection, claim: Uuid) -> Result<TransferId, StoreError> {
+    let transfer: Uuid = sqlx::query_scalar(
+        "SELECT transfer_id FROM app.space_fixture_transfer_objects WHERE claim_id=$1",
+    )
+    .bind(claim)
+    .fetch_optional(conn)
+    .await?
+    .ok_or(INVALID)?;
+    TransferId::from_uuid(transfer).ok_or(INVALID)
+}
+
+/// A published or cancelled run can outlive present membership. Purge and
+/// its final notice must serialize with both historical participants, not
+/// only the new owner. Discover the exact union, lock in canonical order,
+/// and refuse a stale topology rather than taking an out-of-order lock.
+async fn lock_purge_participants(
+    conn: &mut PgConnection,
+    transfer: TransferId,
+) -> Result<(), StoreError> {
+    async fn participants(
+        conn: &mut PgConnection,
+        transfer: TransferId,
+    ) -> Result<(Uuid, Uuid, Vec<Uuid>), StoreError> {
+        sqlx::query_as("SELECT r.space_id,s.owner_account_id,ARRAY(SELECT DISTINCT x FROM unnest(ARRAY[r.from_owner,r.to_owner,s.owner_account_id,m.current_account_id,i.consumed_by_account_id]) AS x WHERE x IS NOT NULL ORDER BY x) FROM app.space_fixture_transfer_runs r JOIN app.spaces s USING(space_id) JOIN app.space_memberships m USING(space_id) LEFT JOIN app.space_invites i ON i.space_id=s.space_id AND i.state='consumed' AND i.join_outcome='pending' WHERE r.transfer_id=$1 AND r.phase IN ('cancelled','published')").bind(transfer.as_uuid()).fetch_optional(conn).await?.ok_or(INVALID)
+    }
+    let initial = participants(conn, transfer).await?;
+    let locked:Vec<Uuid>=sqlx::query_scalar("SELECT account_id FROM app.account_device_registries WHERE account_id=ANY($1) ORDER BY account_id FOR UPDATE").bind(&initial.2).fetch_all(&mut *conn).await?;
+    if initial.2 != locked || participants(conn, transfer).await? != initial {
+        return Err(INVALID);
+    }
+    // Existing receipt dispatcher uses registry -> closure -> identity ->
+    // Space. Hold the same contact heads before any Space row is locked.
+    // Missing historical contact does not itself block provider purge.
+    sqlx::query("SELECT account_id FROM app.account_closures WHERE account_id=ANY($1) ORDER BY account_id FOR SHARE").bind(&initial.2).execute(&mut *conn).await?;
+    sqlx::query("SELECT account_id FROM app.account_email_changes WHERE account_id=ANY($1) ORDER BY account_id FOR SHARE").bind(&initial.2).execute(&mut *conn).await?;
+    let owner = AccountId::from_uuid(initial.1).ok_or(INVALID)?;
+    let space = SpaceId::from_uuid(initial.0).ok_or(INVALID)?;
+    crate::space_fixture_invite::lock_quota(conn, owner).await?;
+    let row = crate::space_fixture_invite::lock_space(conn, space).await?;
+    if row.owner != owner {
+        return Err(INVALID);
+    }
+    Ok(())
+}
 async fn copy_facts(
     conn: &mut PgConnection,
     worker: Uuid,
@@ -472,8 +516,8 @@ impl PgStore {
             let now=db_now(conn).await?;
             let c=sqlx::query("SELECT r.space_id,r.phase,o.transfer_id,o.source_object FROM app.space_fixture_transfer_objects o JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE (r.phase='cancelled' AND (o.state='destination_purge_pending' OR (o.state='destination_purge_claimed' AND o.lease_until<=to_timestamp($1)))) OR (r.phase='published' AND (o.state='published' OR (o.state='source_purge_claimed' AND o.lease_until<=to_timestamp($1)))) ORDER BY r.space_id,o.source_object LIMIT 1").bind(now.get()).fetch_optional(&mut *conn).await?;
             let Some(c)=c else{return Ok(None)};
-            let space=SpaceId::from_uuid(c.try_get("space_id")?).ok_or(INVALID)?;
-            lock_lifecycle_participants(conn,space).await?;
+            let transfer=TransferId::from_uuid(c.try_get("transfer_id")?).ok_or(INVALID)?;
+            lock_purge_participants(conn,transfer).await?;
             let now=db_now(conn).await?;let claim=Uuid::new_v4();
             let generation:Option<i64>=sqlx::query_scalar("UPDATE app.space_fixture_transfer_objects SET state=$7,generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND ((state='destination_purge_pending' AND $7='destination_purge_claimed') OR (state='published' AND $7='source_purge_claimed') OR (state=$7 AND lease_until<=to_timestamp($6))) RETURNING generation")
                 .bind(c.try_get::<Uuid,_>("transfer_id")?).bind(c.try_get::<Uuid,_>("source_object")?).bind(worker).bind(claim).bind(now.get().checked_add(TTL).ok_or(INVALID)?).bind(now.get()).bind(if c.try_get::<String,_>("phase")?=="cancelled"{"destination_purge_claimed"}else{"source_purge_claimed"}).fetch_optional(&mut *conn).await?;
@@ -495,8 +539,8 @@ impl PgStore {
         let mut tx = self.begin().await?;
         let result = tx
             .run(async |conn| {
-                let space = scope_space(conn, claim).await?;
-                lock_lifecycle_participants(conn, space).await?;
+                let transfer = scope_transfer(conn, claim).await?;
+                lock_purge_participants(conn, transfer).await?;
                 let now = db_now(conn).await?;
                 purge_facts(conn, worker, claim, fence, now).await
             })
@@ -517,7 +561,7 @@ impl PgStore {
     ) -> Result<(), StoreError> {
         let mut tx = self.begin().await?;
         tx.run(async|conn|{
-            let space=scope_space(conn,claim).await?;lock_lifecycle_participants(conn,space).await?;let now=db_now(conn).await?;
+            let transfer=scope_transfer(conn,claim).await?;lock_purge_participants(conn,transfer).await?;let now=db_now(conn).await?;
             let f=purge_facts(conn,worker,claim,fence,now).await?;if f.endpoint.object!=object{return Err(INVALID)}
             let n=sqlx::query("UPDATE app.space_fixture_transfer_objects SET state=$3,generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,purged_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1").bind(claim).bind(now.get()).bind(match f.kind{FixtureTransferPurgeKind::CancelledDestination=>"destination_purged",FixtureTransferPurgeKind::RetiredSource=>"source_purged"}).execute(&mut *conn).await?.rows_affected();
             if n!=1{return Err(INVALID)}
