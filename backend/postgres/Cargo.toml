@@ -11,6 +11,7 @@ dev-seed = []
 
 [dependencies]
 duovault-domain.workspace = true
+duovault-relay = { path = "../relay" }
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
