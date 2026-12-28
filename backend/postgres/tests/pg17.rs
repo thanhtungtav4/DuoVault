@@ -42,6 +42,10 @@ mod otp_write;
 #[path = "pg17/relay_admission.rs"]
 mod relay_admission;
 
+#[cfg(pg17_tests)]
+#[path = "pg17/device_registry.rs"]
+mod device_registry;
+
 const ADMIN_URL_VAR: &str = "DUETVAULT_TEST_PG17_ADMIN_URL";
 const APP_URL_VAR: &str = "DUETVAULT_TEST_PG17_APP_URL";
 

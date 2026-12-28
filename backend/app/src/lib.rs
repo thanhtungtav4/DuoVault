@@ -207,6 +207,7 @@ pub mod atomic_grant;
 pub mod auth_scope;
 pub mod caller_guard;
 pub mod config;
+pub mod dev_device_registry_http;
 pub mod dev_login_http;
 pub mod dev_login_issue;
 pub mod dev_login_verify;
