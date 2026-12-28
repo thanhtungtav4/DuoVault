@@ -50,6 +50,9 @@ mod device_registry;
 #[path = "pg17/space_fixture.rs"]
 mod space_fixture;
 #[cfg(pg17_tests)]
+#[path = "pg17/space_read_fixture.rs"]
+mod space_read_fixture;
+#[cfg(pg17_tests)]
 #[path = "pg17/space_upload_fixture.rs"]
 mod space_upload_fixture;
 

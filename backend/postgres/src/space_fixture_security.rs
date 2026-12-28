@@ -18,6 +18,82 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 const INVALID: StoreError = StoreError::InvalidStoredState;
 
+/// Internal result is deliberately distinct from a generic stored-state
+/// refusal. Only topology discovery drift may cause a transaction retry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParticipantLock {
+    Stable,
+    TopologyChanged,
+}
+
+/// Test-only PG fixture seam; emits no IDs, no policy override, and is never
+/// available from the normal app executable. Pause after initial discovery
+/// or stable lock acquisition to deterministically exercise both orders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixtureTopologyEvent {
+    Discovered(u8),
+    Locked(u8),
+}
+pub struct FixtureTopologyProbe {
+    observed: tokio::sync::mpsc::Sender<FixtureTopologyEvent>,
+    resume: tokio::sync::mpsc::Receiver<()>,
+}
+impl FixtureTopologyProbe {
+    #[must_use]
+    pub fn new(
+        observed: tokio::sync::mpsc::Sender<FixtureTopologyEvent>,
+        resume: tokio::sync::mpsc::Receiver<()>,
+    ) -> Self {
+        Self { observed, resume }
+    }
+    async fn pause(&mut self, event: FixtureTopologyEvent) -> Result<(), StoreError> {
+        self.observed.send(event).await.map_err(|_| INVALID)?;
+        self.resume.recv().await.ok_or(INVALID)?;
+        Ok(())
+    }
+}
+/// Discover and lock every current or already-pending affected registry in sorted
+/// order BEFORE the actor-specific device operation. Recheck the participant
+/// set after locks; concurrent membership changes with a new participant
+/// force a retry rather than taking an out-of-order registry lock.
+pub(crate) async fn lock_revocation_participants(
+    conn: &mut PgConnection,
+    account: AccountId,
+    mut probe: Option<&mut FixtureTopologyProbe>,
+    attempt: u8,
+) -> Result<ParticipantLock, StoreError> {
+    async fn participants(
+        conn: &mut PgConnection,
+        account: AccountId,
+    ) -> Result<Vec<Uuid>, StoreError> {
+        let mut ids:Vec<Uuid>=sqlx::query_scalar("WITH relevant AS (SELECT s.owner_account_id AS owner,m.current_account_id AS member,i.consumed_by_account_id AS pending FROM app.spaces s JOIN app.space_memberships m USING(space_id) JOIN app.space_lifecycles l USING(space_id) LEFT JOIN app.space_invites i ON i.space_id=s.space_id AND i.state='consumed' AND i.join_outcome='pending' WHERE l.phase_kind<>'deleted' AND (s.owner_account_id=$1 OR m.current_account_id=$1 OR i.consumed_by_account_id=$1)) SELECT DISTINCT a FROM (SELECT owner AS a FROM relevant UNION SELECT member AS a FROM relevant UNION SELECT pending AS a FROM relevant) q WHERE a IS NOT NULL ORDER BY a").bind(account.as_uuid()).fetch_all(conn).await?;
+
+        ids.push(account.as_uuid());
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+    let ids = participants(conn, account).await?;
+    if let Some(p) = probe.as_deref_mut() {
+        p.pause(FixtureTopologyEvent::Discovered(attempt)).await?;
+    }
+    let locked:Vec<Uuid>=sqlx::query_scalar("SELECT account_id FROM app.account_device_registries WHERE account_id=ANY($1) ORDER BY account_id FOR UPDATE").bind(&ids).fetch_all(&mut *conn).await?;
+    if locked != ids {
+        return Err(INVALID);
+    }
+    if participants(conn, account)
+        .await?
+        .iter()
+        .any(|id| !locked.contains(id))
+    {
+        return Ok(ParticipantLock::TopologyChanged);
+    }
+    if let Some(p) = probe {
+        p.pause(FixtureTopologyEvent::Locked(attempt)).await?;
+    }
+    Ok(ParticipantLock::Stable)
+}
+
 /// Advance the existing policy fence and state generation, preserve every
 /// membership and epoch, mark affected Space locked, append a journal
 /// sequence and revoke leases in the device revocation's transaction.
@@ -119,6 +195,32 @@ pub(crate) async fn lock_spaces_for_device_revocation(
         }
         sqlx::query("UPDATE app.leases SET state='revoked',generation=generation+1,end_reason_code='authorization_withdrawn',updated_at=to_timestamp($2) WHERE space_id=$1 AND state='active'")
             .bind(raw).bind(now.get()).execute(&mut *conn).await?;
+        let fence = crate::space_fixture_read_ledger::live_fence(conn, space).await?;
+        let mut affected = vec![row.owner];
+        if let Some(member) = row.member {
+            affected.push(member)
+        }
+        affected.sort_by_key(|a| a.as_uuid());
+        affected.dedup();
+        for participant in affected {
+            crate::space_fixture_read_revocation_debt::mark_revoked_or_debt(
+                conn,
+                participant,
+                duovault_domain::access_ticket::RevocationScope::SpaceLocked {
+                    space_id: space,
+                    cause: duovault_domain::access_ticket::SpaceLockCause::SecurityLock,
+                },
+                fence,
+                crate::space_fixture_read_revocation_debt::RevocationSource::Device {
+                    account,
+                    device: target,
+                    operation: device_op,
+                    lifecycle: op,
+                },
+                now,
+            )
+            .await?;
+        }
     }
     // Defensive cleanup also covers a still-active lease not reachable
     // through current membership (already-departed records).

@@ -246,7 +246,7 @@ async fn space_upload_write_parts_single_use_and_complete_only_full_bundle() {
     assert_eq!(state, "uploaded");
 }
 
-async fn reserve_and_fake_verify(
+pub(super) async fn reserve_and_fake_verify(
     pg: &duovault_postgres::PgStore,
     actor: duovault_postgres::FixtureVerifiedDevice,
     space: SpaceId,
@@ -684,6 +684,11 @@ async fn write_ticket_four_per_device_twenty_per_account_atomic() {
                 .execute(&mut *tx)
                 .await
                 .unwrap();
+            let at: i64 =
+                sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
             sqlx::query("UPDATE app.account_access_tickets SET generation=generation+1,next_sequence=next_sequence+1,last_event_at=to_timestamp($2),last_mutation_kind='issue',last_mutation_operation_id=$3,last_mutation_sequence=$4,last_mutation_ticket_id=$5 WHERE account_id=$1").bind(account).bind(at).bind(op).bind(seq).bind(ticket).execute(&mut *tx).await.unwrap();
             sqlx::query("INSERT INTO app.account_access_ticket_entries(account_id,sequence,ticket_id,device_id,lease_id,space_id,item_id,object_kind,object_version,ciphertext_digest,object_ciphertext_size,operation_kind,purpose_kind,range_start,range_len,audience_digest,fence_epoch,fence_policy_version,fence_membership_version,fence_manifest_version,fence_state_version,issued_at,expires_at,state_kind,issue_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,'original',1,$8,1024,'read','interactive',0,100,$8,$9,$10,$11,$12,$13,to_timestamp($14),to_timestamp($14+90),'issued',$15)").bind(account).bind(seq).bind(ticket).bind(device).bind(lease).bind(space.as_uuid()).bind(Uuid::new_v4()).bind([42_u8;32].as_slice()).bind(live.0).bind(live.1).bind(live.2).bind(live.3).bind(live.4).bind(at).bind(op).execute(&mut *tx).await.unwrap();
             sqlx::query(

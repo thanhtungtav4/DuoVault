@@ -98,6 +98,24 @@ def build_binary(cargo_args, target, env, cwd):
     return executables[0]
 
 
+def build_read_child(env, cwd):
+    command = ["cargo", "build", "-p", "duovault-proxy", "--bin", "duovault-dev-read-fixture",
+               "--features", "dev-read", "--locked", "--offline", "--message-format=json"]
+    result = subprocess.run(command, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, check=False)
+    executables = []
+    for line in result.stdout.splitlines():
+        data = json.loads(line)
+        if data.get("reason") == "compiler-message":
+            rendered = data.get("message", {}).get("rendered")
+            if rendered:
+                print(rendered, end="", flush=True)
+        if (data.get("reason") == "compiler-artifact" and data.get("target", {}).get("name") == "duovault-dev-read-fixture"
+                and data.get("executable")):
+            executables.append(Path(data["executable"]).resolve())
+    require(result.returncode == 0 and len(executables) == 1 and executables[0].is_file(), "missing exact dev-read child executable")
+    return executables[0]
+
+
 def list_tests(binary, options, env, cwd):
     result = subprocess.run([str(binary), *options, "--list", "--color", "never"], cwd=cwd, env=env,
                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -118,7 +136,7 @@ def checked_run(binary, options, expected, total, env, cwd, label):
 def expected_app_cases(app_names, ignored_app):
     require(ignored_app <= app_names, "unknown ignored app test")
     http_prefixes = ("dev_device_registry_http::fixture::", "dev_relay_http::fixture::",
-                     "dev_space_http::fixture::", "dev_upload_http::")
+                     "dev_space_http::fixture::", "dev_upload_http::", "dev_read_http::")
     return frozenset(n for n in app_names if n.startswith(http_prefixes)
                      or (n in ignored_app and n.startswith("dev_login_")))
 
@@ -130,7 +148,8 @@ def run_full(make_env, cwd):
         # native test module. No test credential is printed or placed on argv.
         native = build_binary(["-p", "duovault-postgres", "--test", "pg17"], "pg17", build_env, cwd)
         app_build_env = {k: v for k, v in build_env.items()
-                         if k != "DUETVAULT_TEST_PG17_WORKER_URL" and not k.startswith("DOT_FIXTURE_UPLOAD_")}
+                         if k != "DUETVAULT_TEST_PG17_WORKER_URL" and not k.startswith(("DOT_FIXTURE_UPLOAD_", "DOT_FIXTURE_READ_"))}
+        read_child = build_read_child(app_build_env, cwd)
         app = build_binary(["-p", "duovault-app", "--lib"], "duovault_app", app_build_env, cwd)
         seed = build_binary(["-p", "duovault-app", "--features", "dev-seed", "--test", "dev_seed_pg17"],
                             "dev_seed_pg17", app_build_env, cwd)
@@ -143,8 +162,9 @@ def run_full(make_env, cwd):
         # accounts; run it in a separate cluster parallel to the remaining
         # OTP checks. Do not shorten any time bounds. Role/ACL drift remains
         # cluster-isolated, not merely in another database.
-        prefixes = ("otp_effects::", "relay_admission::", "device_registry::", "space_fixture::", "space_upload_fixture::")
+        prefixes = ("otp_effects::", "relay_admission::", "device_registry::", "space_fixture::", "space_upload_fixture::", "space_read_fixture::")
         expiry = "otp_effects::otp_second_issue_after_real_challenge_expiry"
+        read_retention = "space_read_fixture::purge::real_over_three_hundred_issues_keep_bounded_ticket_and_sidecar_rows"
         native_groups = {
             "core": (sum((["--skip", p] for p in prefixes), []),
                      frozenset(n for n in native_names if not n.startswith(prefixes))),
@@ -154,6 +174,8 @@ def run_full(make_env, cwd):
             "device": ([prefixes[2]], frozenset(n for n in native_names if n.startswith(prefixes[2]))),
             "space": ([prefixes[3]], frozenset(n for n in native_names if n.startswith(prefixes[3]))),
             "upload": ([prefixes[4]], frozenset(n for n in native_names if n.startswith(prefixes[4]))),
+            "read-retention": ([read_retention, "--exact"], frozenset({read_retention})),
+            "read": ([prefixes[5], "--skip", read_retention], frozenset(n for n in native_names if n.startswith(prefixes[5]) and n != read_retention)),
         }
         verify_partition(native_names, [expected for _, expected in native_groups.values()], "native listed groups")
         for label, (options, expected) in native_groups.items():
@@ -163,6 +185,7 @@ def run_full(make_env, cwd):
             "relay-http": ["dev_relay_http::fixture::"],
             "space-http": ["dev_space_http::fixture::"],
             "upload-http": ["dev_upload_http::"],
+            "read-http": ["dev_read_http::"],
             "login": ["dev_login_", "--ignored"],
         }
         app_expected = {label: list_tests(app, opts, app_build_env, cwd) for label, opts in app_groups.items()}
@@ -182,7 +205,9 @@ def run_full(make_env, cwd):
             # Native worker secret and optional external Compose fixture
             # variables never enter full CI app/seed tests.
             clean = {k: v for k, v in env.items()
-                     if k != "DUETVAULT_TEST_PG17_WORKER_URL" and not k.startswith("DOT_FIXTURE_UPLOAD_")}
+                     if k != "DUETVAULT_TEST_PG17_WORKER_URL" and not k.startswith(("DOT_FIXTURE_UPLOAD_", "DOT_FIXTURE_READ_"))}
+            if label == "read-http":
+                clean["DOT_FIXTURE_READ_CHILD_BIN"] = str(read_child)
             return checked_run(app, app_groups[label], app_expected[label], len(app_names), clean, cwd, label)
 
         def isolated(label, app_label=None):
@@ -205,11 +230,17 @@ def run_full(make_env, cwd):
         # its own separate disposable cluster.
         with ThreadPoolExecutor(max_workers=3) as pool:
             expiry_future = pool.submit(isolated, "otp-expiry")
+            # Real 301-issue retention waits actual 60s windows. Do not
+            # shorten policy or let a long shard delay the other read cases.
+            retention_future = pool.submit(isolated, "read-retention")
+            # Start the real deadline/retention lanes first (mostly waiting
+            # on their own PG clocks); keep the same exact isolated partition.
+            read_future = pool.submit(isolated, "read", "read-http")
             otp_future = pool.submit(isolated, "otp")
+            upload_future = pool.submit(isolated, "upload", "upload-http")
             relay_future = pool.submit(isolated, "relay", "relay-http")
             device_future = pool.submit(isolated, "device", "device-http")
             space_future = pool.submit(isolated, "space", "space-http")
-            upload_future = pool.submit(isolated, "upload", "upload-http")
             login_future = pool.submit(login_seed)
             core_done = native_lane("core", build_env)
             expiry_done, _ = expiry_future.result()
@@ -218,9 +249,11 @@ def run_full(make_env, cwd):
             device_done, device_http_done = device_future.result()
             space_done, space_http_done = space_future.result()
             upload_done, upload_http_done = upload_future.result()
+            read_done, read_http_done = read_future.result()
+            retention_done, _ = retention_future.result()
             login_done, seed_done = login_future.result()
-        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done, upload_done], "executed native")
-        verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, upload_http_done, login_done], "executed app")
+        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done, upload_done, read_done, retention_done], "executed native")
+        verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, upload_http_done, read_http_done, login_done], "executed app")
         verify_partition(seed_names, [seed_done], "executed seed")
         print(f"PG17 NATIVE CHECKED: {len(native_names)} PostgreSQL + {len(expected_app)} app + {len(seed_names)} seed; exact listed names once, zero failed/ignored", flush=True)
     return 0

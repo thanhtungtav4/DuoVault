@@ -544,7 +544,59 @@ impl PgStore {
         op: DeviceOperationId,
         reauth: VerifiedReauthentication,
     ) -> Result<FixtureDeviceMutation, StoreError> {
-        let mut tx = self.begin().await?;
+        self.revoke_fake_device_impl(actor, target, op, reauth, None)
+            .await
+    }
+    /// Disposable PG fixture seam only, no authority or routes added.
+    /// # Errors
+    /// Same as `revoke_fake_device`; a disconnected fixture probe also fails.
+    pub async fn revoke_fake_device_with_topology_probe(
+        &self,
+        actor: FixtureVerifiedDevice,
+        target: DeviceId,
+        op: DeviceOperationId,
+        reauth: VerifiedReauthentication,
+        probe: crate::space_fixture_security::FixtureTopologyProbe,
+    ) -> Result<FixtureDeviceMutation, StoreError> {
+        self.revoke_fake_device_impl(actor, target, op, reauth, Some(probe))
+            .await
+    }
+    async fn revoke_fake_device_impl(
+        &self,
+        actor: FixtureVerifiedDevice,
+        target: DeviceId,
+        op: DeviceOperationId,
+        reauth: VerifiedReauthentication,
+        mut probe: Option<crate::space_fixture_security::FixtureTopologyProbe>,
+    ) -> Result<FixtureDeviceMutation, StoreError> {
+        use crate::space_fixture_security::ParticipantLock;
+        // Retry only discovery drift, before consuming the non-clone
+        // reauthentication proof. Never retry ambiguous commit or DB error.
+        let mut attempt = 0;
+        let mut tx = loop {
+            attempt += 1;
+            let mut tx = self.begin().await?;
+            let outcome = tx
+                .run(async |conn| {
+                    crate::space_fixture_security::lock_revocation_participants(
+                        conn,
+                        actor.expected.account_id,
+                        probe.as_mut(),
+                        attempt,
+                    )
+                    .await
+                })
+                .await?;
+            match outcome {
+                ParticipantLock::Stable => break tx,
+                ParticipantLock::TopologyChanged => {
+                    tx.rollback().await?;
+                    if attempt >= 3 {
+                        return Err(INVALID);
+                    }
+                }
+            }
+        };
         let result=tx.run(async |conn|{
             let now=db_now(conn).await?;let mut registry=crate::device_registry_read::load_locked(conn,&actor.expected,now).await?;
             lock_operation_heads(conn,actor.expected.account_id).await?;

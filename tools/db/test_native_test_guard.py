@@ -66,12 +66,12 @@ class NativeGuardTest(unittest.TestCase):
 
     def test_app_targets_are_independent_of_shard_filter_results(self):
         names = frozenset({"dev_device_registry_http::fixture::device", "dev_relay_http::fixture::relay",
-                           "dev_space_http::fixture::space", "dev_upload_http::journey", "dev_login_service::native",
+                           "dev_space_http::fixture::space", "dev_upload_http::journey", "dev_read_http::journey", "dev_login_service::native",
                            "dev_login_service::unit", "regular::unit"})
         ignored = frozenset({"dev_login_service::native"})
         expected = expected_app_cases(names, ignored)
         self.assertEqual(expected, names - {"dev_login_service::unit", "regular::unit"})
-        for omitted in ("dev_space_http::fixture::space", "dev_upload_http::journey"):
+        for omitted in ("dev_space_http::fixture::space", "dev_upload_http::journey", "dev_read_http::journey"):
             with self.assertRaises(RuntimeError):
                 verify_partition(expected, [expected - {omitted}], "app")
 
