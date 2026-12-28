@@ -255,9 +255,11 @@ internal class DevVaultViewModel(
     @MainThread fun remove(photo: Photo): Job? {
         if (page != DevVaultPage.Photos || _state.value.readOnly) return null
         return start {
-            run { vault, session -> vault.remove(session, photo.id) } ?: return@start
+            val removed = run { vault, session -> vault.remove(session, photo.id) } ?: return@start
+            val started = generation
             _state.update { it.copy(viewed = null, thumbnails = it.thumbnails - photo.id) }
             showPhotos()
+            if (started == generation && !removed.settled) notify(R.string.devvault_error_unsettled)
         }
     }
 

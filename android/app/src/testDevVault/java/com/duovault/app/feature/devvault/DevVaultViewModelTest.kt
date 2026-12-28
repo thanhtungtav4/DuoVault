@@ -168,6 +168,7 @@ class DevVaultViewModelTest {
         assertFalse(gone.id in model.state.value.thumbnails)
         assertFalse(gone in model.state.value.photos)
         assertEquals(1, model.state.value.photos.size)
+        assertNull(model.state.value.notice)
     }
 
     @Test fun unsavedAnchorWarnsAgainstDeletingTheOriginal() = runBlocking {
@@ -175,6 +176,19 @@ class DevVaultViewModelTest {
         platform.refused = SecretItem.ANCHOR
         model.addSample()!!.join()
         assertEquals(1, model.state.value.photos.size)
+        assertEquals(R.string.devvault_error_unsettled, model.state.value.notice)
+    }
+
+    @Test fun removingWithAnUnsavedAnchorWarnsAndReflectsTheCommittedCatalog() = runBlocking {
+        val (model, _) = modelWithVault()
+        model.addSample()!!.join()
+        val photo = model.state.value.photos.single()
+        model.view(photo)!!.join()
+        platform.refused = SecretItem.ANCHOR
+        model.remove(photo)!!.join()
+        assertTrue(model.state.value.photos.isEmpty())
+        assertNull(model.state.value.viewed)
+        assertFalse(photo.id in model.state.value.thumbnails)
         assertEquals(R.string.devvault_error_unsettled, model.state.value.notice)
     }
 
