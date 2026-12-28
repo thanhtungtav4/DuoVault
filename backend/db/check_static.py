@@ -35954,10 +35954,10 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 69
-_RECFIELD_TRIGGERS = 132
-_RECFIELD_FUNCTIONS = 97
-_RECFIELD_MULTI_TABLE = 22
+_RECFIELD_TABLES = 72
+_RECFIELD_TRIGGERS = 141
+_RECFIELD_FUNCTIONS = 103
+_RECFIELD_MULTI_TABLE = 24
 
 
 def _recfield_chain_text() -> str:
@@ -36606,6 +36606,65 @@ def mutation_fixtures_0041(sql):
         ("0041 comment only",sql+"\n-- reviewed\n",False),
     ]
 
+
+# 0042 exact part/attempt journal, no policy numbers or route.
+MIGRATION_0042 = MIGRATIONS_DIR / "0042_relay_upload_attempts.sql"
+_EXPECTED_0042_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "709544f7dff46140d1aaa468765d47429cb2dad6c4676fdc8a5bf11db042e104",
+    "317cd9cf09570977ac8526dfdc7e8421d6b1ac6400262ba06831df98b187ec8c",
+    "f90478e6fa056eb4ef9205cee9914b224c5026872e4b11d026160dec8ddf9c21",
+    "e6a27bcc1457b20a50cbc06abe7924a123fde020db9b2c6fd735fe7658e95ffc",
+    "92bf1907927dac4676e86ba029a67dbdd89cb6abd342ea32010f47e91d51a8c1",
+    "720e24934b6b13dd2b7cef513ffeb0d53f382423262d28333fdddf4c3f06021b",
+    "348abbda11060190d8c3c9872e26e32dfe155e1d5e6ee28f6c27a1ead72cdc95",
+    "3409be7384eed20db7996d36b2b0c0b1dfe829388b596ba0341b0ef3fbb0ea4d",
+    "737c177846532768a4ef58b06852dc06843e96b7aa85fe751bf3ce80c3b04193",
+    "658db1383955b569bb35f912fdad76abad1b502d071fedbb70368d2f73d2d8ca",
+    "612dfbbec6e37cb8e494d20bb81c4b894bf45e9c9932394b2ad26af2d7d01953",
+    "1b68120e299ef728390bce0116f865ae0f4d9a05a061d63b929d995e2edaf716",
+    "57ba0ffb9971c95cb685701a41820edb53d24031ecd8ce4d30113747689fb8f4",
+    "31f5b39c26fd1610dd6fc1d7a4864577b4bd2e52a0d591519b2c5e9f6012b808",
+    "09ee639ffca698b115fad72255a1b8298d589df01aed0fc34faa5549e6a36323",
+    "a627a6b695ed1d6f32ef6321947376489a987cc07f0b742a4a53b4862fd7e6a5",
+    "92292888001f82c0b0045e919441df297eb09e3184a26374d2178cdfd7629817",
+    "282ddc75a0230a3f57dc9f112484ff186fc1ea74513c9d1e72adf14eb11d27f6",
+    "0190089c9e08965095d7cc4f12eabe7be5aed61c5e11cc66abf84e2072c4f2f0",
+    "13ca52c4ad5b0f06591856d5ad2024367b53efc1845c2a40a7b554b0ca10aaae",
+    "e38d651be001f52dd081e734d7158d3d6ab69e05f67cb5e7c82f4bc8a5fc6995",
+    "5177f841426ab7d38179e1d7d84a0addbaead5efeabc3d75fd0ed751220541f7",
+    "55ff2767fcb5147dae8d3bdd41f02edd4a02126cb82be83c31576f30ce487d2f",
+    "8c6f58c33f8a7f66afd1c79646b22f87b68f1727eff407665fd53081f6dd78e6",
+    "bb57c3505bf701b3b605d21a5074f9aed22e32ab98b74a1e36c21448655433e9",
+    "2848b5a7d8da0c8c8295e883cea96b597aa47241fa7fcedd8c1011b5ea9a1ed9",
+    "4c91e1e5eb2b5492bcbde5be3f2be8cac9f6b42b618a98cc705dc8a95ab6b822",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+
+def validate_0042(sql: str):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0042_STATEMENTS,"0042 exact immutable attempt history, meter/prefix sums, writer and release guards and ACL")
+    checker.check("docs/design-notes/postgres-schema-relay-upload-attempts.md" in sql,"0042 names design note")
+    return checker.checks,checker.failures
+
+
+def mutation_fixtures_0042(sql):
+    return [
+        ("0042 old catalog pin",sql.replace("8da46738275d66ada4b58ae38a1e4d842f1f1284f53b82f6ae8dcae082dd9f38","0"*64),True),
+        ("0042 offset weaker",sql.replace("NEW.offset_bytes IS DISTINCT FROM prefix_bytes","false"),True),
+        ("0042 duplicate writer allowed",sql.replace("CREATE UNIQUE INDEX uq_relay_upload_reserved_attempt","CREATE INDEX uq_relay_upload_reserved_attempt"),True),
+        ("0042 retry class dropped",sql.replace("NEW.attempt_kind IS DISTINCT FROM (CASE WHEN previous_part_attempt THEN 'retry' ELSE 'initial' END)","false"),True),
+        ("0042 meter sum dropped",sql.replace("current_used IS DISTINCT FROM actual_used","false"),True),
+        ("0042 meter generation dropped",sql.replace("current_generation IS DISTINCT FROM actual_attempts+1","false"),True),
+        ("0042 progress sum dropped",sql.replace("actual_prefix IS DISTINCT FROM progress_row.committed_bytes::numeric","false"),True),
+        ("0042 release writer allowed",sql.replace("NEW.state='released' AND EXISTS","false AND EXISTS"),True),
+        ("0042 attempt bytes mutable",sql.replace("NEW.reserved_bytes IS DISTINCT FROM OLD.reserved_bytes","false"),True),
+        ("0042 worker gets journal",sql.replace("COMMIT;","GRANT SELECT ON app.relay_upload_attempts TO duetvault_worker;\nCOMMIT;"),True),
+        ("0042 comment only",sql+"\n-- reviewed\n",False),
+    ]
+
 # Cross-file role/trigger/lock check. Derive effective top-level grants and
 # latest function/trigger definitions. This is a deliberately conservative
 # check for the project's SQL grammar, not a PostgreSQL parser. Existing
@@ -36832,6 +36891,7 @@ def main() -> int:
         ("0039_notification_claim_projection_fence", MIGRATION_0039, validate_0039, mutation_fixtures_0039),
         ("0040_relay_storage_capacity", MIGRATION_0040, validate_0040, mutation_fixtures_0040),
         ("0041_relay_upload_layout", MIGRATION_0041, validate_0041, mutation_fixtures_0041),
+        ("0042_relay_upload_attempts", MIGRATION_0042, validate_0042, mutation_fixtures_0042),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "
