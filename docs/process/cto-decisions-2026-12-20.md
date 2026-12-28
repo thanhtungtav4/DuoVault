@@ -512,9 +512,12 @@ Quyết định bổ sung của CTO sau báo cáo giả lập S10 (`docs/spikes/
 | Khối | Tối đa **1 MiB** (1.048.576 byte) mỗi body/reservation; khối cuối mỗi object có thể ngắn hơn. |
 | Ngân sách byte tải lên | `trần gói + max(16 MiB, floor(trần gói × 10 / 100))`: cùng tỷ lệ 10% với relay realtime, thêm sàn 16 MiB cho két nhỏ. Lớn nhất **6.219.313.971** byte. Phần gửi lại chỉ là byte trên dây, **không** làm tăng trần gói hay chỗ đĩa cho ciphertext; metadata các lượt thử vẫn phải được dành chỗ trước. Tính cả khối, không hoàn, không reset khi restart. Thay đề xuất 1%. |
 | Ngân sách byte tải xuống | `2 × tổng byte gói đã lưu + 16 MiB`: đủ hai lượt tải đầy và 16 khối gửi lại. Lớn nhất **11.324.620.800** byte. Không hoàn, không reset. |
+| Số khối | Trong các công thức dưới, số khối là `part_count` đã chốt của gói (đếm cả khối cuối ngắn của từng object). |
+| Số lượt gửi khối khi tải lên | Tối đa `2 × số khối + 16` mỗi gói, tính cả lượt đầu. Không suy từ byte retry chia 1 MiB, vì khối cuối của object có thể rất nhỏ. |
 | Số yêu cầu tải xuống | Tối đa `2 × số khối + 16` mỗi gói; mỗi yêu cầu đúng một khối; một reader mỗi gói tại một thời điểm. |
 | Hạn thuê reader | Tối đa **60 giây** một khối (khoảng 0,14 Mbit/s), không vượt hạn giữ gói. Hết hạn thuê **không** chứng minh reader cũ đã dừng: chỉ thu hồi khi giữ exclusive owner. |
-| Khi hết ngân sách | Dừng phiên, báo lý do; không tự nới. Máy nguồn vẫn là máy chính và giữ nguyên két. |
+| Khi hết ngân sách tải lên | Dừng phiên, báo lý do, xóa phần đã tải; vẫn tính lượt. Máy nguồn vẫn là máy chính và giữ nguyên két. |
+| Khi hết ngân sách tải xuống | Từ chối lượt đọc mới, báo lý do; không tự nới và không gia hạn gói. Gói vẫn bị xóa khi hủy hoặc hết 7 ngày. Muốn thử lại phải hủy và tạo phiên mới, tính một lượt. |
 | Trần đĩa toàn máy, chỗ dành cho PostgreSQL | **Chưa chốt số**: đo trên VPS thật rồi mới đặt. Thiếu cấu hình thì từ chối nhận phiên. |
 
-**Việc code còn phải làm:** domain hiện dùng `pairing_deadline` cho lưu tạm và ngân sách tải lên bằng đúng trần gói; guard SQL 0024 cũng vậy. Phải sửa bằng migration mới, không sửa file đã gộp. `max_attempts` của layout phải đủ cho số khối cộng số lượt gửi lại ở ngân sách trên.
+**Việc code còn phải làm:** domain hiện dùng `pairing_deadline` cho lưu tạm và ngân sách tải lên bằng đúng trần gói; guard SQL 0024 cũng vậy. Phải sửa bằng migration mới, không sửa file đã gộp. Metadata cho các lượt gửi và lượt đọc phải được dành chỗ trước khi nhận phiên. Reserve/commit khối sau hạn tải lên phải bị chặn ngay trong giao dịch, kể cả khi bộ hẹn giờ chưa chạy. Công thức chỉ có một nguồn ở domain; SQL kiểm lại đúng công thức đó, gồm cả hạn thuê 60 giây.
