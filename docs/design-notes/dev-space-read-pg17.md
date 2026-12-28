@@ -24,3 +24,12 @@ PG17 17.12 disposable isolated clusters, actual app-role connections:
 
 - Existing presence domain needs actual session/presence authority and ADR CoOnlineExit behavior; unsupported modes deny (no fabricated presence). From-join after ambiguous departure/rejoin likewise denies until durable immutable anchor is available. Additional design required for production account closure/lock mark scheduling (fresh account/session checks already deny), device departure history and old ticket purge/production retention. Fixture challenge/binding rows retain permanent evidence; no delete grant widened. Ticket lifetime remains fixed at 90 seconds; if lease has less than 90 seconds remaining, issue is denied and client must renew where appropriate. No dynamic shortening of the signed ticket contract.
 - Fake epoch version is not real DEK rotation; H1 conservative accounting is bytes authorized/handoff and client-observed bound, not a proof of socket-byte recall. Actual process-kill slot deadline and short transport deadline are measured; no claimed deployed proxy latency/cutoff. No external provider or real user data/service contacted.
+
+## Exact final local suite
+
+Code checkpoint `df74b48a5fade97b2e1dbae76a3a88ed47fcdc87`, Work6 ancestor `954737cb6d732794f764c81c93fb103b5a92f7a4`. No remote push. The final rerun after fixing participant prelock completed:
+
+- PG17 guard: **89 native + 16 app + 4 seed = 109/109** exact listed names once, zero failed/ignored; includes full inherited Space 12/12, native read 6/6 and app read TCP 2/2 (104.32 s).
+- Ordinary Rust workspace 4,134 passed, zero failed, 62 explicit PG opt-in ignores; locked metadata, fmt, workspace clippy and PG17/feature clippy all pass.
+- SQL static 6,689 checks + 2,879 mutation fixtures pass; actual Docker PG17 52 migrations fresh, reconnect 0 pending, populated 0045–0052 upgrade exact including historical rows with no inferred read/device binding. Schema fingerprint `45c1f9f621a7a6ea115cb19ff80eda014df7ab902e82d2ef478fa08c9a667492`; ACL/catalog, migration executor and 11 role drift controls pass.
+- Docs 58/58, exact native guard regressions 9/9, AC matrix unchanged. Staged secret scan and normal pre-commit/commit-msg hooks passed. No production/gate claims.
