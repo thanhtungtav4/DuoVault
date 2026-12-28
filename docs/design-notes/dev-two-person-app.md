@@ -162,3 +162,35 @@ Work6 native upload 13/13 và app TCP upload 1/1. Android JVM 63/63, compile
 instrumentation opt-in, Release APK thực scan đạt; iOS generic physical SDK
 Release build/scan đạt, binding default không có symbol owner/recipient/grant
 fixture. Không chạy runtime iOS/Android.
+
+## Checkpoint Kotlin/JNA JVM host độc lập
+
+`tools/mobile/verify_peer_exchange_jvm.sh` dựng binding Kotlin UniFFI từ đúng
+Rust feature opt-in `peer-upload-fixture`, dùng compiler Kotlin 2.1.0 và JNA
+5.19.1 đã có trong Gradle cache local; Gson chỉ thuộc chương trình host test,
+không thêm dependency app. Thiếu cache/JDK17 thì dừng, không tải dependency
+hoặc runtime. Compiler chạy `-Werror`; host kiểm JNA nạp đúng dylib được dựng
+cho candidate, không dùng library giả hoặc stale. Không có source này trong
+target Android; fixture binary wrapper nhận fake capability qua env sạch từ
+Rust test, không có proof trên argv/log. Không redirect, không proxy ngoài,
+loopback cứng, request/reply có giới hạn và no-store.
+
+Cùng PG17 ledger 52 fixture với Swift: hai tài khoản/session/device thật từ
+OTP service + bind fixture riêng, hai key holder Rust qua Kotlin/JNA. Owner
+upload ảnh giả ciphertext qua Work6, recipient accept grant HPKE/chữ ký + file
+key wrapped, lấy lease/ticket/challenge qua Work7 actual proxy/broker/provider,
+kiểm bytes nhận đúng ciphertext và Rust recipient giải mã/xác thực BMP giả.
+Không plaintext/secret qua JNA, chỉ ciphertext/digest/public identity/grant &
+wrapped key. Bad proof burn, challenge mới, replay denied, revoke member và
+fresh lease denied; cùng capture ingress, committed bytes/digest và đúng một
+provider PUT. Final Kotlin/JNA native host **1/1**, 0 failed/ignored (2.19s
+test body), độc lập với Swift host. Default generated Kotlin binding không có
+các symbol DevPeerFixture. Inherited Work7 trên 9d14397: native read 6/6
+(100.85s) và actual TCP read + real proxy SIGKILL/restart 2/2 (102.92s), 0
+failed/ignored. Full vault-dev feature suite 23/23, strict clippy đạt.
+
+Đây là JVM macOS host, **không** phải Android VM, Android Keystore, thiết bị
+hay emulator. Không nâng AC/G2/gate. Hai key holder cùng host process; grant
+opaque truyền trong RAM, không có durable app-facing grant API. Cần runtime
+Android/iOS thật, UI, production PoP/provision/manifest sync theo các phần kế
+hoạch trước khi claim hai app trao đổi ảnh.
