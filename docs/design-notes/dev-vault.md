@@ -26,13 +26,13 @@ Android có các lớp tương ứng: mã nằm ở `src/devVault` và chỉ đ�
 
 ### Khóa luôn thắng
 
-Dẫn xuất khóa từ mật khẩu mất hàng chục mili giây trở lên, nhập ảnh có thể mất vài giây. App vào nền giữa lúc đó thì két phải khóa và không được tự mở lại. `lock()` tăng một số đếm rồi bỏ két; mỗi lệnh mang theo số lấy trên luồng giao diện **trước khi** rời nó, nên lệnh tới lõi sau khi đã khóa bị từ chối kể cả khi két đã được mở lại. Việc đang chạy so lại số đó trước khi cài khóa, giữa các khúc và lúc đưa ảnh vào danh mục. Lệch thì trả `Locked`. Bước ngắn đang giữ két (đưa ảnh vào danh mục, liệt kê, xóa) thì `lock()` đợi và bước đó vẫn thành công; khi `lock()` trả về, két chắc chắn đã đóng. Màn hình cũng có số đếm riêng để kết quả đến muộn không hiện lên.
+Dẫn xuất khóa từ mật khẩu mất hàng chục mili giây trở lên, nhập ảnh có thể mất vài giây. App vào nền giữa lúc đó thì két phải khóa và không được tự mở lại. `lock()` tăng một số đếm rồi bỏ két; mỗi lệnh mang theo số lấy trên luồng giao diện **trước khi** rời nó, nên lệnh tới lõi sau khi đã khóa bị từ chối kể cả khi két đã được mở lại. Việc đang chạy so lại số đó trước khi cài khóa, giữa các khúc và lúc đưa ảnh vào danh mục. Lệch thì trả `Locked`. `lock()` **không đợi ai**, vì nó chạy trên luồng giao diện lúc app phải che ảnh ngay: bước ngắn đang ghi danh mục (đưa ảnh vào, xóa) chạy nốt, vẫn thành công, rồi chính nó bỏ két; mở lại két phải đợi bước đó. Màn hình cũng có số đếm riêng để kết quả đến muộn không hiện lên.
 
-`lock()` không đợi việc mã hóa, chỉ đợi thao tác ngắn đang giữ két: đọc danh mục, hoặc ghi danh mục khi đưa ảnh vào.
+Vì vậy khóa két còn trong bộ nhớ tới khi bước ngắn đó xong. Hệ điều hành treo app đúng lúc ấy thì khóa nằm lại tới khi app chạy tiếp hoặc bị tắt; bản thật nên xin thêm thời gian chạy nền.
 
 ### Keychain
 
-Ba mục, chỉ ở máy này, chỉ đọc được khi máy mở khóa, không đồng bộ iCloud: khóa bọc của thiết bị, khóa ký đã bọc, mốc chống quay lui. Khóa thiết bị được ghi rồi **đọc lại** trước khi tạo két, vì két ký bằng khóa chưa lưu được thì lần sau không mở được nữa. Đã có két thì `create` không đụng tới các mục này. Khóa tệp của thư mục được giữ từ lúc kiểm "chưa có két" tới lúc tạo xong, nên hai bên cùng tạo không ghi đè khóa của nhau.
+Ba mục, chỉ ở máy này, chỉ đọc được khi máy mở khóa, không đồng bộ iCloud: khóa bọc của thiết bị, khóa ký đã bọc, mốc chống quay lui. Khóa thiết bị được ghi rồi **đọc lại** trước khi tạo két, vì két ký bằng khóa chưa lưu được thì lần sau không mở được nữa. Đã có két, hoặc mất cả hai tệp khóa mà còn ảnh, thì `create` không đụng tới các mục này. Khóa tệp của thư mục được giữ từ lúc kiểm "chưa có két" tới lúc tạo xong, nên hai bên cùng tạo không ghi đè khóa của nhau.
 
 "Không đọc được lúc này" và "chưa từng có" là hai câu trả lời khác nhau. Nhầm cái đầu thành cái sau sẽ khiến két báo mất mốc.
 
@@ -73,7 +73,7 @@ bản gốc:      1 | lúc thêm u64 | số byte u64 | tên UTF-8, tối đa 255
 
 ## Kiểm thử
 
-`core/vault-dev/tests/dev_vault.rs` chạy luồng thật trên hệ tệp thật, gồm khóa giữa lúc nhập, khóa giữa lúc kiểm mật khẩu, chép lại thư mục cũ và Keychain từ chối ghi. `ios/DuoVaultTests/DevVaultTests.swift` gọi lõi thật từ Swift. Bài UI trong `DemoUISmokeTests.swift` dùng Keychain thật của simulator và tắt hẳn app giữa chừng.
+`core/vault-dev/tests/dev_vault.rs` chạy luồng thật trên hệ tệp thật, gồm khóa giữa lúc nhập, khóa giữa lúc kiểm mật khẩu, chép lại thư mục cũ và Keychain từ chối ghi. `ios/DuoVaultTests/DevVaultTests.swift` gọi lõi thật từ Swift. Bài UI trong `DemoUISmokeTests.swift` dùng Keychain thật của simulator và tắt hẳn app giữa chừng. CI chỉ đăng các ảnh màn hình mà bài kiểm tự đặt tên; ảnh XCTest tự chụp khi hỏng có thể dính khóa khôi phục nên không được đăng.
 
 Android: `DevVaultViewModelTest` chạy lõi thật qua JNA ngay trên máy tính, chỉ Keystore và ảnh là giả. `DevVaultDeviceTest` và `DevVaultUiSmokeTest` dùng Keystore, bộ giải mã ảnh và thư viện x86_64 thật trên emulator API 29, qua `android-runtime.yml`. Bài UI dựng lại Activity và ViewModel chứ chưa tắt hẳn tiến trình, và chưa bấm qua bộ chọn ảnh thật.
 

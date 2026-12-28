@@ -542,3 +542,69 @@ fn bad_input_is_refused_before_anything_is_written() {
     );
     assert_eq!(phone.vault.photos(phone.vault.session()), Ok(vec![]));
 }
+
+/// Lưu trữ có thể chậm; khóa không được đợi nó, nếu không app vào nền với ảnh còn
+/// trên màn hình.
+#[test]
+fn locking_never_waits_for_a_step_that_holds_the_vault() {
+    let (phone, _) = Phone::with_vault();
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let hold = gate.clone();
+    *phone.keychain.on_free.lock().unwrap() = Some(Box::new(move || {
+        let (state, signal) = &*hold;
+        let mut state = state.lock().unwrap();
+        state.0 = true;
+        signal.notify_all();
+        drop(signal.wait_while(state, |state| !state.1).unwrap());
+    }));
+    let old = phone.vault.session();
+    let importing = {
+        let vault = phone.vault.clone();
+        thread::spawn(move || vault.add_photo(old, photo("a", 10)))
+    };
+    let (state, signal) = &*gate;
+    drop(
+        signal
+            .wait_while(state.lock().unwrap(), |state| !state.0)
+            .unwrap(),
+    );
+    // Bước kia đang giữ két và chỉ được chạy tiếp sau khi `lock` đã trả về.
+    phone.vault.lock();
+    assert_ne!(phone.vault.session(), old);
+    state.lock().unwrap().1 = true;
+    signal.notify_all();
+    assert_eq!(importing.join().unwrap(), Err(Error::Locked));
+    *phone.keychain.on_free.lock().unwrap() = None;
+    // Người giữ két đã tự dọn: đối tượng khác mở được mà không ai hỏi tới cái cũ.
+    let other = DevVault::new(phone.root.to_str().unwrap().into(), phone.keychain.clone());
+    other.unlock(other.session(), PASSWORD.into()).unwrap();
+}
+
+/// Còn ảnh mà mất cả hai tệp khóa: khóa thiết bị cũ vẫn cần để cứu két.
+#[test]
+fn creating_over_a_vault_without_its_key_files_changes_nothing() {
+    let (phone, _) = Phone::with_vault();
+    phone
+        .vault
+        .add_photo(phone.vault.session(), photo("a", 10))
+        .unwrap();
+    phone.vault.lock();
+    let names = ["keys", "keys.copy"];
+    let saved = names.map(|name| fs::read(phone.root.join(name)).unwrap());
+    for name in names {
+        fs::remove_file(phone.root.join(name)).unwrap();
+    }
+    let before = phone.keychain.items.lock().unwrap().clone();
+    assert_eq!(phone.vault.exists(), Ok(true));
+    assert_eq!(phone.unlock(), Err(Error::Damaged));
+    assert_eq!(
+        phone.vault.create(phone.vault.session(), PASSWORD.into()),
+        Err(Error::Damaged)
+    );
+    assert_eq!(*phone.keychain.items.lock().unwrap(), before);
+    for (name, bytes) in names.iter().zip(saved) {
+        fs::write(phone.root.join(name), bytes).unwrap();
+    }
+    phone.unlock().unwrap();
+    assert_eq!(phone.vault.photos(phone.vault.session()).unwrap().len(), 1);
+}

@@ -3,7 +3,7 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -156,13 +156,17 @@ impl StdDisk {
             available: Box::new(available),
             lease: Lease::locked(lock),
         }));
+        // Chưa có thư mục con là lần mở đầu chưa xong: có thể chính app vừa tạo cả
+        // chuỗi thư mục cha, nên cả chuỗi phải bền trước khi có gì bên trong.
+        if !disk.dir(Dir::Incoming).exists() {
+            for dir in above(&disk.0.root)? {
+                sync_path(&dir)?;
+            }
+        }
         for dir in [Dir::Objects, Dir::Incoming] {
             create_dir(&disk.dir(dir))?;
         }
         disk.sync_dir(Dir::Root)?;
-        if let Some(parent) = disk.0.root.parent().filter(|p| !p.as_os_str().is_empty()) {
-            sync_path(parent)?;
-        }
         Ok(disk)
     }
 
@@ -203,6 +207,26 @@ fn regular(path: PathBuf) -> io::Result<PathBuf> {
     } else {
         Err(io::ErrorKind::InvalidData.into())
     }
+}
+
+/// Các thư mục chứa đường dẫn tới `root`, gần nhất trước. Dừng ở ranh giới của hộp
+/// cát hoặc của ổ đĩa: từ đó trở lên không do app tạo.
+fn above(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let root = root.canonicalize()?;
+    let device = fs::metadata(&root)?.dev();
+    let mut found = Vec::new();
+    for dir in root.ancestors().skip(1) {
+        match File::open(dir).and_then(|dir| dir.metadata()) {
+            Ok(meta) if meta.dev() == device => found.push(dir.to_owned()),
+            Ok(_) => break,
+            // Thư mục cha trực tiếp thì bắt buộc: két nằm trong đó.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied && !found.is_empty() => {
+                break;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(found)
 }
 
 fn sync_path(path: &Path) -> io::Result<()> {
@@ -286,5 +310,24 @@ impl ReadAt for StoredFile {
         out: &mut [u8],
     ) -> Result<(), duovault_vault_crypto::Error> {
         FileExt::read_exact_at(&self.0, out, offset).map_err(|_| duovault_vault_crypto::Error::Io)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_new_parent_folder_is_made_durable() {
+        let base = std::env::temp_dir().join(format!("duovault-above-{}", std::process::id()));
+        let root = base.join("a/b/vault");
+        drop(StdDisk::open(&root, || None).unwrap());
+        let base = base.canonicalize().unwrap();
+        let found = above(&root).unwrap();
+        for dir in [&base.join("a/b"), &base.join("a"), &base] {
+            assert!(found.contains(dir), "{}", dir.display());
+        }
+        assert!(found.contains(&base.parent().unwrap().to_owned()));
+        fs::remove_dir_all(base).unwrap();
     }
 }

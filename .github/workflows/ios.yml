@@ -165,7 +165,10 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/ios-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           [[ -d "$out/smoke.xcresult" ]] || exit 0
-          xcrun xcresulttool export attachments --path "$out/smoke.xcresult" --output-path "$RUNNER_TEMP/screens"
+          xcrun xcresulttool export attachments --path "$out/smoke.xcresult" --output-path "$out/attachments"
+          # XCTest also captures the screen on failure, which can show the fake
+          # recovery key. Publish only what a test attached by name.
+          python3 tools/mobile/select_smoke_screens.py "$out/attachments" "$RUNNER_TEMP/screens"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always() && inputs.run_ui_smoke == true
         with:
