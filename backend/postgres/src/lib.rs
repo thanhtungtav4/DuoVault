@@ -31,6 +31,10 @@ mod otp_read;
 mod otp_write;
 mod pool;
 mod relay_admission_read;
+#[cfg(all(unix, pg17_tests))]
+mod relay_reader_recovery;
+#[cfg(all(unix, pg17_tests))]
+pub use relay_reader_recovery::FixtureRecoveryOwner;
 mod role;
 mod schema;
 mod worker;

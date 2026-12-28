@@ -199,3 +199,343 @@ async fn relay_preview_fails_closed_before_committed_watermark() {
     );
     assert_eq!(snapshot(account).await, before);
 }
+
+#[cfg(all(unix, pg17_tests))]
+const READER_FIXTURE_SHA: [u8; 32] = [
+    252, 89, 205, 15, 171, 233, 147, 101, 240, 20, 81, 55, 62, 60, 15, 49, 175, 2, 10, 172, 233,
+    84, 50, 132, 239, 99, 20, 248, 224, 83, 136, 116,
+];
+
+// Deliberate child entrypoint: real disk read with the same exclusive owner,
+// no DB credentials. The parent kills it rather than simulating Drop.
+#[cfg(all(unix, pg17_tests))]
+fn relay_reader_fixture_child() -> ! {
+    use duovault_relay::disk_store::{DiskPartStore, OpaquePartStore, PartKey, PartMetadata};
+    use std::{fs, path::PathBuf};
+    assert_eq!(
+        std::env::var("DOT_READER_FIXTURE_CHILD").as_deref(),
+        Ok("read")
+    );
+    let root = PathBuf::from(std::env::var("DOT_READER_FIXTURE_ROOT").unwrap());
+    assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
+    assert!(
+        root.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("relay-reader-fixture-"))
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+    );
+    let account = AccountId::from_uuid(
+        Uuid::parse_str(&std::env::var("DOT_READER_FIXTURE_ACCOUNT").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let transfer = VaultTransferId::from_uuid(
+        Uuid::parse_str(&std::env::var("DOT_READER_FIXTURE_TRANSFER").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let part = Uuid::parse_str(&std::env::var("DOT_READER_FIXTURE_PART").unwrap()).unwrap();
+    let mut disk = DiskPartStore::open(&root).unwrap();
+    let mut bytes = [0u8; 1000];
+    disk.read_range(
+        PartKey::from_ids(account, transfer, part).unwrap(),
+        PartMetadata {
+            len: 1000,
+            sha256: READER_FIXTURE_SHA,
+        },
+        0,
+        &mut bytes,
+    )
+    .unwrap();
+    assert_eq!(bytes, [6u8; 1000]);
+    fs::write(root.join("child-ready"), b"ready").unwrap();
+    loop {
+        std::thread::park_timeout(Duration::from_secs(1));
+    }
+}
+
+#[cfg(all(unix, pg17_tests))]
+#[tokio::test]
+async fn relay_reader_recovery_needs_real_owner_and_exact_expired_fence() {
+    // The same harness test is the child entrypoint; the runner removes
+    // these synthetic env values for its main process. No ignored/vacuous
+    // test, and the parent still requires a real child read+SIGKILL.
+    if std::env::var_os("DOT_READER_FIXTURE_CHILD").is_some() {
+        relay_reader_fixture_child();
+    }
+    use duovault_postgres::FixtureRecoveryOwner;
+    use duovault_relay::disk_store::{
+        DiskError, DiskPartStore, OpaquePartStore, PartKey, PartMetadata,
+    };
+    use std::{
+        fs,
+        path::PathBuf,
+        process::{Child, Command, Stdio},
+        time::Instant,
+    };
+    struct FakeRoot(PathBuf);
+    impl Drop for FakeRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    struct Kill(Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let root =
+        FakeRoot(std::env::temp_dir().join(format!("relay-reader-fixture-{}", Uuid::new_v4())));
+    let at = now();
+    let pg = store().await;
+    let (a, t) = paired_transfer(&pg, at).await;
+    seed_admission(a, t, at).await;
+    let (obj, part, attempt, fence, request) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    // Explicit fake owner provision on disposable PG only; no migration seed.
+    let mut owner = admin().await;
+    sqlx::query("SET ROLE duetvault_owner")
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO app.relay_storage_budget VALUES(true,10000,100,0,1)")
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO app.relay_upload_layout_limits VALUES(true,1000,1,1,1,1,1,1)")
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(url(APP_URL_VAR).as_str())
+        .await
+        .unwrap();
+    // Real operation references, no disabled validators or fabricated database state.
+    async fn phase(
+        conn: &mut PgConnection,
+        a: AccountId,
+        t: VaultTransferId,
+        at: i64,
+        kind: &str,
+        generation: i64,
+        sequence: i64,
+    ) {
+        let mut tx = conn.begin().await.unwrap();
+        let op = Uuid::new_v4();
+        let (phase, sent, stored, retention) = match kind {
+            "begin_transfer" => ("transferring", 0, false, false),
+            "report_progress" => ("transferring", 1000, false, false),
+            "mark_stored" => ("stored_on_relay", 1000, true, true),
+            _ => unreachable!(),
+        };
+        sqlx::query("UPDATE app.account_vault_transfers SET phase=$3,generation=$4,last_event_at=to_timestamp($5),last_operation_id=$6,last_operation_kind=$7,last_operation_actor_device_id=source_device_id,sent_bytes=$8::bigint,stored_at=CASE WHEN $9 THEN to_timestamp($5) ELSE NULL END,retention_deadline=CASE WHEN $10 THEN to_timestamp($5)+interval '604800 seconds' ELSE NULL END WHERE account_id=$1 AND transfer_id=$2")
+            .bind(a.as_uuid()).bind(t.as_uuid()).bind(phase).bind(generation).bind(at).bind(op).bind(kind).bind(sent).bind(stored).bind(retention).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO app.account_vault_transfer_operations VALUES($1,$2,$3,$4,$5,to_timestamp($6))").bind(a.as_uuid()).bind(op).bind(t.as_uuid()).bind(kind).bind(generation).bind(at).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,$3,$4,'vault_transfer',$5,'applied',$6,to_timestamp($7))")
+            .bind(a.as_uuid()).bind(op).bind(sequence).bind([6u8;32].as_slice()).bind(kind).bind(generation).bind(at).execute(&mut *tx).await.unwrap();
+        sqlx::query("UPDATE app.account_operation_ledgers SET generation=$2,entry_count=$3,next_sequence=$2,updated_at=to_timestamp($4) WHERE account_id=$1").bind(a.as_uuid()).bind(sequence+1).bind(sequence).bind(at).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("INSERT INTO app.relay_storage_reservations VALUES($1,$2,2100,'reserved',1)")
+        .bind(a.as_uuid())
+        .bind(t.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE app.relay_storage_budget SET reserved_bytes=2100,generation=2 WHERE singleton",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO app.relay_upload_packages VALUES($1,$2,1000,1,1,1000,1,3,40)")
+        .bind(a.as_uuid())
+        .bind(t.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO app.relay_upload_objects VALUES($1,$2,$3,'key_package',1000,$4,1)")
+        .bind(a.as_uuid())
+        .bind(t.as_uuid())
+        .bind(obj)
+        .bind(READER_FIXTURE_SHA.as_slice())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    phase(&mut conn, a, t, at, "begin_transfer", 2, 4).await;
+    sqlx::query("INSERT INTO app.relay_upload_progress VALUES($1,$2,$3,0,1,NULL)")
+        .bind(a.as_uuid())
+        .bind(t.as_uuid())
+        .bind(obj)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("INSERT INTO app.relay_upload_parts VALUES($1,$2,$3,$4,0,1000,$5,'pending',1)")
+        .bind(a.as_uuid())
+        .bind(t.as_uuid())
+        .bind(part)
+        .bind(obj)
+        .bind(READER_FIXTURE_SHA.as_slice())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO app.relay_upload_attempts VALUES($1,$2,$3,$4,$5,1000,'initial','reserved',1)",
+    )
+    .bind(a.as_uuid())
+    .bind(t.as_uuid())
+    .bind(part)
+    .bind(attempt)
+    .bind(fence)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE app.account_relay_admission_meters SET used_bytes=1000,generation=2 WHERE account_id=$1 AND transfer_id=$2").bind(a.as_uuid()).bind(t.as_uuid()).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let mut disk = DiskPartStore::open(&root.0).unwrap();
+    disk.publish(
+        PartKey::from_ids(a, t, part).unwrap(),
+        PartMetadata {
+            len: 1000,
+            sha256: READER_FIXTURE_SHA,
+        },
+        &[6u8; 1000],
+    )
+    .unwrap();
+    drop(disk);
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("UPDATE app.relay_upload_attempts SET state='committed',generation=2 WHERE account_id=$1 AND transfer_id=$2 AND attempt_id=$3").bind(a.as_uuid()).bind(t.as_uuid()).bind(attempt).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE app.relay_upload_parts SET state='committed',generation=2 WHERE account_id=$1 AND transfer_id=$2 AND part_id=$3").bind(a.as_uuid()).bind(t.as_uuid()).bind(part).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE app.relay_upload_progress SET committed_bytes=1000,generation=2,last_part_id=$4 WHERE account_id=$1 AND transfer_id=$2 AND object_id=$3").bind(a.as_uuid()).bind(t.as_uuid()).bind(obj).bind(part).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    phase(&mut conn, a, t, at, "report_progress", 3, 5).await;
+    phase(&mut conn, a, t, at, "mark_stored", 4, 6).await;
+    sqlx::query("INSERT INTO app.relay_egress_allowances VALUES($1,$2,2000,5,2,4)")
+        .bind(a.as_uuid())
+        .bind(t.as_uuid())
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO app.relay_egress_meters VALUES($1,$2,0,1)")
+        .bind(a.as_uuid())
+        .bind(t.as_uuid())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    async fn reserve(
+        conn: &mut PgConnection,
+        binding: (AccountId, VaultTransferId),
+        obj: Uuid,
+        r: Uuid,
+        f: Uuid,
+        used: i64,
+        generation: i64,
+    ) {
+        let (a, t) = binding;
+        let mut tx = conn.begin().await.unwrap();
+        sqlx::query("INSERT INTO app.relay_egress_readers(account_id,transfer_id,request_id,object_id,owner_fence,offset_bytes,range_bytes,lease_until,state,generation) VALUES($1,$2,$3,$4,$5,0,1000,date_trunc('second',clock_timestamp())+interval '5 seconds','reserved',1)").bind(a.as_uuid()).bind(t.as_uuid()).bind(r).bind(obj).bind(f).execute(&mut *tx).await.unwrap();
+        sqlx::query("UPDATE app.relay_egress_meters SET used_bytes=$3,generation=$4 WHERE account_id=$1 AND transfer_id=$2").bind(a.as_uuid()).bind(t.as_uuid()).bind(used).bind(generation).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    async fn snapshot(
+        conn: &mut PgConnection,
+        a: AccountId,
+        t: VaultTransferId,
+    ) -> (i64, i64, i64) {
+        sqlx::query_as("SELECT used_bytes,generation,(SELECT count(*) FROM app.relay_egress_readers WHERE account_id=$1 AND transfer_id=$2 AND state='reserved') FROM app.relay_egress_meters WHERE account_id=$1 AND transfer_id=$2").bind(a.as_uuid()).bind(t.as_uuid()).fetch_one(conn).await.unwrap()
+    }
+    reserve(&mut conn, (a, t), obj, request, fence, 1000, 2).await;
+    let mut unexpired = FixtureRecoveryOwner::acquire(&root.0).unwrap();
+    assert!(
+        !unexpired
+            .reclaim_expired(&pg, a, t, request, fence)
+            .await
+            .unwrap()
+    );
+    drop(unexpired);
+    let mut child = Kill(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "relay_admission::relay_reader_recovery_needs_real_owner_and_exact_expired_fence",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("TMPDIR", std::env::temp_dir())
+            .env("DOT_READER_FIXTURE_CHILD", "read")
+            .env("DOT_READER_FIXTURE_ROOT", &root.0)
+            .env("DOT_READER_FIXTURE_ACCOUNT", a.as_uuid().to_string())
+            .env("DOT_READER_FIXTURE_TRANSFER", t.as_uuid().to_string())
+            .env("DOT_READER_FIXTURE_PART", part.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !root.0.join("child-ready").is_file() {
+        assert!(child.0.try_wait().unwrap().is_none());
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    loop {
+        let expired:bool=sqlx::query_scalar("SELECT lease_until<=clock_timestamp() FROM app.relay_egress_readers WHERE request_id=$1").bind(request).fetch_one(&mut conn).await.unwrap();
+        if expired {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        FixtureRecoveryOwner::acquire(&root.0).unwrap_err(),
+        DiskError::Unavailable
+    );
+    assert_eq!(snapshot(&mut conn, a, t).await, (1000, 2, 1));
+    assert!(child.0.try_wait().unwrap().is_none());
+    child.0.kill().unwrap();
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(child.0.wait().unwrap().signal(), Some(9));
+    fs::remove_file(root.0.join("child-ready")).unwrap();
+    let mut recovered = FixtureRecoveryOwner::acquire(&root.0).unwrap();
+    assert!(
+        !recovered
+            .reclaim_expired(&pg, a, t, request, Uuid::new_v4())
+            .await
+            .unwrap()
+    );
+    assert!(
+        recovered
+            .reclaim_expired(&pg, a, t, request, fence)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !recovered
+            .reclaim_expired(&pg, a, t, request, fence)
+            .await
+            .unwrap()
+    );
+    let mut reopened = PgConnection::connect(url(APP_URL_VAR).as_str())
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&mut reopened, a, t).await, (1000, 2, 0));
+    reserve(
+        &mut reopened,
+        (a, t),
+        obj,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        2000,
+        3,
+    )
+    .await;
+    assert_eq!(snapshot(&mut reopened, a, t).await, (2000, 3, 1));
+    drop(recovered);
+}
