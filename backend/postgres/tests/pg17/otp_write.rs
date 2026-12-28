@@ -332,3 +332,48 @@ async fn otp_audit_preflight_denies_full_or_insufficient_headroom_without_admiss
         tx.commit().await.unwrap();
     }
 }
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn expired_decoy_cleanup_is_bounded_and_keeps_live_requests() {
+    let store = store().await;
+    let live = random_tag();
+    let mut tx = store.begin().await.unwrap();
+    tx.insert_decoy_otp_request(OtpRequestTags::new(&live, &random_tag(), 1))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let keys: Vec<Vec<u8>> = (0..51).map(|_| random_tag().to_vec()).collect();
+    let mut conn = admin().await;
+    sqlx::query("WITH t AS MATERIALIZED(SELECT date_trunc('second',clock_timestamp())-interval '2 days' AS stamp) INSERT INTO app.otp_login_requests(request_tag,code_tag,tag_key_version,created_at,expires_at) SELECT key,key,1,stamp,stamp+interval '600 seconds' FROM t,unnest($1::bytea[]) AS key")
+        .bind(&keys).execute(&mut conn).await.unwrap();
+    let mut guard = conn.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(33,1)")
+        .execute(&mut *guard)
+        .await
+        .unwrap();
+    assert_eq!(store.cleanup_expired_otp_login_requests().await.unwrap(), 0);
+    guard.rollback().await.unwrap();
+    let removed = store.cleanup_expired_otp_login_requests().await.unwrap();
+    assert!((50..=100).contains(&removed));
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.otp_login_requests WHERE request_tag=ANY($1::bytea[])",
+    )
+    .bind(&keys)
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 1);
+    assert!(store.cleanup_expired_otp_login_requests().await.unwrap() <= 100);
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.otp_login_requests WHERE request_tag=ANY($1::bytea[])",
+    )
+    .bind(&keys)
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 0);
+    let mut tx = store.begin().await.unwrap();
+    assert!(tx.read_otp_login_request(&live).await.unwrap().is_some());
+    tx.commit().await.unwrap();
+}
