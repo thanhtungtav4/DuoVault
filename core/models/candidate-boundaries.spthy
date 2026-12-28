@@ -1,0 +1,238 @@
+theory DuetVault_Candidate_Boundaries
+begin
+
+// UNRUN review draft. These are symbolic ideal-channel/authority abstractions,
+// not a model of numeric SAS collision probability or the X-Wing/Noise code.
+builtins: signing, symmetric-encryption, asymmetric-encryption, hashing
+
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+// PAIRING: public offer, one-shot ideal KEM message and encrypted response.
+// Trusted QR transfer and the independently verified device identities are
+// explicit assumptions. aenc/senc/hash abstract KEM/Noise/HKDF/commitment.
+rule Pair_Setup:
+  let offer = <'offer',~sid,~src,~dst,pk(~kem_sk),h(~nonce)>
+      oh = h(offer)
+  in
+  [ Fr(~sid), Fr(~src), Fr(~dst), Fr(~qr), Fr(~nonce),
+    Fr(~source_signing), Fr(~dest_signing), Fr(~kem_sk) ]
+  --[ PairPrepared(~sid,~src,~dst,oh) ]->
+  [ PairQR(~sid,~src,~dst,~qr,oh,pk(~dest_signing),~source_signing),
+    PairDestination(~sid,~src,~dst,~qr,oh,~nonce,~kem_sk,pk(~source_signing)),
+    PairLive(~sid), !QrSecret(~sid,~qr),
+    Out(<offer,sign(offer,~dest_signing)>) ]
+
+// Model the QR being copied. This alone must not replace the independently
+// verified source identity or the ideal symbolic user comparison.
+// Time is abstract: an expiry event races with the last acceptance, not
+// a numeric clock. The real 30-minute bound requires separate clock evidence.
+rule Pair_Expire:
+  [ PairLive(sid) ]
+  --[ PairExpired(sid) ]-> [ ]
+
+rule Pair_Copy_QR:
+  [ !QrSecret(sid,qr) ]
+  --[ QrCopied(sid) ]->
+  [ Out(qr) ]
+
+rule Pair_Scan:
+  let offer = <'offer',sid,src,dst,kem_pk,commit>
+      enc = aenc(~mix,kem_pk)
+      k = h(<'psk',qr,~mix,oh,enc>)
+      first = senc(<'first',sid,oh>,k)
+  in
+  [ PairQR(sid,src,dst,qr,oh,dpk,ssk), In(<offer,sig>), Fr(~mix) ]
+  --[ Eq(h(offer),oh), Eq(verify(sig,offer,dpk),true),
+      PairFirst(sid,src,dst,oh,enc) ]->
+  [ PairAwaitReply(sid,src,dst,k,ssk,oh,enc,first,commit),
+    Out(<enc,first>) ]
+
+rule Pair_Respond:
+  let enc = aenc(mix,pk(kem_sk))
+      k = h(<'psk',qr,mix,oh,enc>)
+      first = senc(<'first',sid,oh>,k)
+      t = h(<oh,enc,first,nonce>)
+      code = h(<'code',oh,enc,first,nonce>)
+      reply = senc(<'reply',sid,t,nonce>,k)
+  in
+  [ PairDestination(sid,src,dst,qr,oh,nonce,kem_sk,spk),
+    In(<enc,first>) ]
+  --[ PairReplied(sid,src,dst,t,code) ]->
+  [ PairDestinationReady(sid,src,dst,k,spk,t,code), Out(reply) ]
+
+rule Pair_CheckReply:
+  let t = h(<oh,enc,first,nonce>)
+      code = h(<'code',oh,enc,first,nonce>)
+  in
+  [ PairAwaitReply(sid,src,dst,k,ssk,oh,enc,first,commit),
+    In(senc(<'reply',sid,t,nonce>,k)) ]
+  --[ Eq(h(nonce),commit), PairReplyChecked(sid,src,dst,t,code) ]->
+  [ PairSourceReady(sid,src,dst,k,ssk,t,code) ]
+
+// Equality of symbolic codes stands in for a user actually comparing both
+// displays. This does NOT model finite 8-digit collisions or repeated guesses.
+rule Pair_Compare:
+  [ PairSourceReady(sid,src,dst,k,sk,t,code),
+    PairDestinationReady(sid,src,dst,k,pk(sk),t,code) ]
+  --[ UserCompared(sid,src,dst,t) ]->
+  [ PairMaySend(sid,src,dst,k,sk,t),
+    PairMayReceive(sid,src,dst,k,pk(sk),t) ]
+
+rule Pair_Send:
+  let terms = <'pair',sid,src,dst,t,'vault-only',~package_key>
+  in
+  [ PairMaySend(sid,src,dst,k,sk,t), Fr(~package_key) ]
+  --[ PairSent(sid,src,dst,t,~package_key), TermsSigned(sid,terms) ]->
+  [ Out(senc(<terms,sign(terms,sk)>,k)) ]
+
+rule Pair_Receive:
+  let terms = <'pair',sid,src,dst,t,scope,key>
+  in
+  [ PairMayReceive(sid,src,dst,k,spk,t), PairLive(sid),
+    In(senc(<terms,sig>,k)) ]
+  --[ Eq(verify(sig,terms,spk),true),
+      PairAccepted(sid,src,dst,t,key), TermsAccepted(sid,terms) ]->
+  [ ] // MUT_PAIR_ONESHOT
+
+lemma pairing_late_qr_copy_reachable: exists-trace
+  "Ex sid src dst t k #i #j.
+     PairAccepted(sid,src,dst,t,k) @ i & QrCopied(sid) @ j & #i < #j"
+
+lemma pairing_reachable: exists-trace
+  "Ex sid src dst t k #i. PairAccepted(sid,src,dst,t,k) @ i"
+
+lemma pairing_accept_requires_comparison_and_matching_sender:
+  "All sid src dst t k #i.
+     PairAccepted(sid,src,dst,t,k) @ i
+     ==> (Ex #j #c. PairSent(sid,src,dst,t,k) @ j
+                       & UserCompared(sid,src,dst,t) @ c & #c < #j & #j < #i)"
+
+lemma pairing_accept_once:
+  "All sid src dst t k k2 #i #j.
+     PairAccepted(sid,src,dst,t,k) @ i
+     & PairAccepted(sid,src,dst,t,k2) @ j ==> #i = #j"
+
+lemma pairing_deadline_event:
+  "All sid src dst t k #i #j.
+     PairExpired(sid) @ i & PairAccepted(sid,src,dst,t,k) @ j
+     ==> not (#i < #j)"
+
+lemma pairing_exact_terms:
+  "All sid terms #i. TermsAccepted(sid,terms) @ i
+     ==> (Ex #j. TermsSigned(sid,terms) @ j & #j < #i)"
+
+lemma pairing_package_key_secrecy:
+  "All sid src dst t k #i. PairSent(sid,src,dst,t,k) @ i
+    ==> not (Ex #j. K(k) @ j)"
+
+// SPACE KEY: authenticated out-of-band issuer key and membership snapshot are
+// trusted client facts. Public server traffic can be arbitrarily replayed or
+// modified. Ideal aenc abstracts HPKE recipient encryption (not X-Wing).
+// Reuse the same device identities in more than one space. Otherwise a
+// cross-space replay test could succeed vacuously due to fresh device keys.
+rule Space_Devices:
+  [ Fr(~owner_sk), Fr(~member_sk), Fr(~former_sk) ]
+  -->
+  [ !SpaceDevices(~owner_sk,~member_sk,~former_sk),
+    Out(<pk(~owner_sk),pk(~member_sk),~former_sk>) ]
+
+rule Space_Setup:
+  [ Fr(~space), !SpaceDevices(owner_sk,member_sk,former_sk),
+    Fr(~key), Fr(~dek) ]
+  --[ InitialEpoch(~space,'epoch1','membership1',~key,~dek),
+      FormerMember(~space,pk(former_sk)) ]->
+  [ SpaceCurrent(~space,'epoch1','membership1',~key,~dek,
+                 owner_sk,pk(member_sk),pk(former_sk)),
+    MemberCurrent(~space,'epoch1','membership1',pk(owner_sk),member_sk),
+    FormerEligible(~space,pk(former_sk)),
+    // The revoked endpoint represents a former trusted device/member. It
+    // retains its own private key, old space key and old DEK.
+    Out(<~key,~dek>) ]
+
+rule Issue_Grant:
+  let payload = <'grant',space,epoch,membership,recipient,key>
+      ciphertext = aenc(payload,recipient)
+      signed = <'grant',space,epoch,membership,recipient,ciphertext>
+  in
+  [ SpaceCurrent(space,epoch,membership,key,dek,owner_sk,recipient,former) ]
+  --[ GrantIssued(space,epoch,membership,recipient,key) ]->
+  [ SpaceCurrent(space,epoch,membership,key,dek,owner_sk,recipient,former),
+    Out(<signed,sign(signed,owner_sk)>) ]
+
+rule Issue_Former_Grant:
+  let payload = <'grant',space,epoch,membership,former,key>
+      ciphertext = aenc(payload,former)
+      signed = <'grant',space,epoch,membership,former,ciphertext>
+  in
+  [ SpaceCurrent(space,epoch,membership,key,dek,owner_sk,recipient,former),
+    FormerEligible(space,former) ]
+  --[ GrantIssued(space,epoch,membership,former,key) ]->
+  [ SpaceCurrent(space,epoch,membership,key,dek,owner_sk,recipient,former),
+    FormerEligible(space,former), Out(<signed,sign(signed,owner_sk)>) ]
+
+rule Accept_Grant:
+  let recipient = pk(member_sk)
+      payload = <'grant',wire_space,wire_epoch,wire_membership,recipient,key>
+      ciphertext = aenc(payload,recipient)
+      signed = <'grant',wire_space,wire_epoch,wire_membership,recipient,ciphertext>
+  in
+  [ MemberCurrent(space,epoch,membership,owner_pk,member_sk),
+    In(<signed,sig>) ]
+  --[ Eq(verify(sig,signed,owner_pk),true),
+      Eq(space,wire_space), Eq(epoch,wire_epoch), Eq(membership,wire_membership),
+      GrantAccepted(wire_space,wire_epoch,wire_membership,recipient,key),
+      GrantContext(space,wire_space,epoch,wire_epoch,membership,wire_membership) ]->
+  [ MemberCurrent(space,epoch,membership,owner_pk,member_sk) ]
+
+// Rotation models trusted re-encryption with a NEW DEK, not mere rewrapping.
+// The remaining member's minimum versions advance atomically in the model.
+// How a real client obtains this authoritative snapshot is open G2 work.
+rule Rotate_After_Revoke:
+  [ SpaceCurrent(space,old_epoch,old_membership,old_key,old_dek,owner_sk,pk(member_sk),former),
+    MemberCurrent(space,old_epoch,old_membership,pk(owner_sk),member_sk),
+    FormerEligible(space,former),
+    Fr(~epoch), Fr(~membership), Fr(~key), Fr(~dek), Fr(~content) ]
+  --[ Rotated(space,old_epoch,~epoch,~membership,~key,~dek),
+      Revoked(space,~epoch,former),
+      FreshData(space,~epoch,~content) ]->
+  [ SpaceCurrent(space,~epoch,~membership,~key,~dek,owner_sk,pk(member_sk),former),
+    MemberCurrent(space,~epoch,~membership,pk(owner_sk),member_sk),
+    Out(<space,~epoch,~membership,senc(~dek,~key),senc(~content,~dek)>) ] // MUT_REVOKED
+
+lemma epoch_reachable: exists-trace
+  "Ex s old e m k d #i #j.
+     Rotated(s,old,e,m,k,d) @ i
+     & (Ex r. GrantAccepted(s,e,m,r,k) @ j) & #i < #j"
+
+lemma former_old_grant_reachable: exists-trace
+  "Ex s e m k d r #i #j.
+     InitialEpoch(s,e,m,k,d) @ i & FormerMember(s,r) @ i
+     & GrantIssued(s,e,m,r,k) @ j & #i < #j"
+
+lemma grant_never_issued_to_revoked_endpoint:
+  "All s e r m k #i #j. Revoked(s,e,r) @ i
+     & GrantIssued(s,e,m,r,k) @ j ==> not (#i < #j)"
+
+lemma grant_context_matches_trusted_snapshot:
+  "All s w_s e w_e m w_m #i.
+     GrantContext(s,w_s,e,w_e,m,w_m) @ i
+     ==> s = w_s & e = w_e & m = w_m"
+
+lemma grant_authenticity:
+  "All s e m r k #i. GrantAccepted(s,e,m,r,k) @ i
+    ==> (Ex #j. GrantIssued(s,e,m,r,k) @ j & #j < #i)"
+
+lemma reject_prior_epoch_after_rotation:
+  "All s old e m k d old_m r old_k #i #j.
+     Rotated(s,old,e,m,k,d) @ i
+     & GrantAccepted(s,old,old_m,r,old_k) @ j ==> not (#i < #j)"
+
+lemma fresh_epoch_key_and_dek_secrecy:
+  "All s old e m k d #i.
+     Rotated(s,old,e,m,k,d) @ i
+     ==> not (Ex #j. K(k) @ j) & not (Ex #j. K(d) @ j)"
+
+lemma fresh_epoch_data_secrecy:
+  "All s e c #i. FreshData(s,e,c) @ i ==> not (Ex #j. K(c) @ j)"
+end

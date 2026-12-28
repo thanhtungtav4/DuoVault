@@ -558,6 +558,9 @@ fn from_hex(text: &str) -> Result<FileId, VaultError> {
 }
 
 #[cfg(test)]
+use crate::parser_cases;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
@@ -574,6 +577,20 @@ mod tests {
         fn free_bytes(&self) -> Option<u64> {
             None
         }
+    }
+
+    #[test]
+    fn seeded_photo_id_reader_roundtrips() {
+        let id = FileId::new([8; 16]).unwrap();
+        let seed = to_hex(&id);
+        assert_eq!(from_hex(&seed), Ok(id));
+        parser_cases::exercise(seed.as_bytes(), |bytes| {
+            if let Ok(text) = std::str::from_utf8(bytes)
+                && let Ok(parsed) = from_hex(text)
+            {
+                assert_eq!(to_hex(&parsed), text);
+            }
+        });
     }
 
     #[test]

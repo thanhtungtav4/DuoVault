@@ -32,3 +32,7 @@ pub use platform::{Platform, PlatformError, SecretItem};
 pub use vault::{AddedPhoto, DevVault, NewPhoto, OpenedVault, Photo};
 
 uniffi::setup_scaffolding!();
+
+#[cfg(test)]
+#[path = "../../test-vectors/parser_cases.rs"]
+mod parser_cases;

@@ -57,7 +57,8 @@ impl DevicePublicKeys {
     }
 
     /// # Errors
-    /// [`Error::Malformed`] khi sai độ dài, sai điểm trên đường cong hoặc điểm yếu.
+    /// [`Error::Malformed`] khi sai độ dài hoặc điểm ký Ed25519 sai/yếu.
+    /// KEM ở ứng viên này mới kiểm độ dài; kiểm đầy đủ public KEM là nợ F6.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         let mut input = Reader::new(bytes);
         if input.begin(PUBLIC_MAGIC)? != SUITE {
@@ -188,14 +189,15 @@ impl DeviceIdentity {
     /// người nhận và kiểm quyền cấp.
     ///
     /// # Errors
-    /// [`Error::ContextMismatch`] khi khóa không phải khóa space.
+    /// [`Error::ContextMismatch`] khi khóa không phải khóa space hoặc phiên
+    /// bản membership bằng 0.
     pub fn grant(
         &self,
         space: &ContainerKey,
         recipient: &DevicePublicKeys,
         membership_version: u64,
     ) -> Result<Vec<u8>, Error> {
-        if space.scope().kind() != ContainerKind::Space {
+        if space.scope().kind() != ContainerKind::Space || membership_version == 0 {
             return Err(Error::ContextMismatch);
         }
         let mut out = GrantHeader {
@@ -225,14 +227,20 @@ impl DeviceIdentity {
     }
 
     /// Nhận khóa space. `granter` là khóa công khai đã đối chiếu của người cấp.
+    /// `expected_scope` là đúng space/epoch đang tin, và
+    /// `minimum_membership_version` là mốc dương từ snapshot đáng tin độc lập.
+    /// Không dùng chính gói nhận được để tạo hai tham số này. Lớp gọi phải
+    /// xác minh nguồn snapshot và quyền cấp trước khi gọi.
     ///
     /// # Errors
     /// [`Error::ContextMismatch`] khi gói không dành cho máy, space hay người
-    /// cấp này; [`Error::Authentication`] khi chữ ký hoặc bản mã sai.
+    /// cấp này, epoch lệch, hoặc membership thấp hơn mốc dương đã cho;
+    /// [`Error::Authentication`] khi chữ ký hoặc bản mã sai.
     pub fn accept_grant(
         &self,
         grant: &[u8],
-        space: ContainerId,
+        expected_scope: Scope,
+        minimum_membership_version: u64,
         granter: &DevicePublicKeys,
     ) -> Result<AcceptedGrant, Error> {
         let signed_len = grant
@@ -245,7 +253,9 @@ impl DeviceIdentity {
         let encapsulated = input.take(ENCAPSULATED_LEN)?;
         let sealed = input.take(SEALED_KEY_LEN)?;
         input.end()?;
-        if header.scope.id() != space
+        if header.scope != expected_scope
+            || minimum_membership_version == 0
+            || header.membership_version < minimum_membership_version
             || header.granter != granter.device
             || header.recipient != self.public.device
             || header.recipient_fingerprint != self.public.fingerprint()
@@ -279,8 +289,8 @@ impl DeviceIdentity {
     }
 }
 
-/// Khóa nhận được. Lớp gọi phải từ chối epoch hoặc `membership_version` cũ hơn
-/// mốc đã biết: gói cũ vẫn có chữ ký hợp lệ.
+/// Khóa đã kiểm đúng scope và không thấp hơn mốc membership được cung cấp.
+/// Lớp gọi vẫn chịu trách nhiệm nguồn mốc, quyền hiện hành và lưu mốc bền.
 #[derive(Debug)]
 pub struct AcceptedGrant {
     pub key: ContainerKey,
@@ -360,4 +370,27 @@ fn identity_label(device: DeviceId) -> Result<Label<'static>, Error> {
         version: 1,
         bound: &[],
     })
+}
+
+#[cfg(test)]
+#[test]
+fn seeded_unsigned_grant_header_roundtrips() {
+    use crate::parser_cases;
+    let scope = Scope::new(ContainerKind::Space, ContainerId::new([9; 16]).unwrap(), 1).unwrap();
+    let header = GrantHeader {
+        scope,
+        membership_version: 1,
+        granter: DeviceId::new([1; 16]).unwrap(),
+        recipient: DeviceId::new([2; 16]).unwrap(),
+        recipient_fingerprint: [3; 32],
+    };
+    let encoded = header.encode().finish();
+    parser_cases::exercise(&encoded, |candidate| {
+        let mut reader = Reader::new(candidate);
+        if let Ok(parsed) = GrantHeader::decode(&mut reader)
+            && reader.end().is_ok()
+        {
+            assert_eq!(parsed.encode().finish(), candidate);
+        }
+    });
 }

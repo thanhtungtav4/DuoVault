@@ -1,0 +1,174 @@
+theory DuetVault_Candidate_Manifest
+begin
+
+// UNRUN review draft. A symbolic, one-container linked-head model.
+// The network may replay or replace every message. The owner is trusted
+// (except the explicitly modeled case of two genuinely signed fork heads).
+// A formerly authorized endpoint retains its signing key. The current-
+// membership snapshot and external anchor path are trusted assumptions.
+// successor() denotes one step, not a numeric sequence implementation.
+builtins: signing, hashing
+functions: successor/1
+
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+restriction Inequality:
+  "All x y #i. Neq(x,y) @ i ==> not (x = y)"
+
+rule Space_Start:
+  let root = h(<'root',~space>)
+  in
+  [ Fr(~space), Fr(~epoch), Fr(~membership), Fr(~owner),
+    Fr(~former), Fr(~new_client) ]
+  --[ SpaceStarted(~space,~epoch,~membership,pk(~former)) ]->
+  [ Authority(~space,~epoch,~membership,~owner,pk(~former)),
+    Latest(~space,'zero',root),
+    Anchor(~space,'zero',root),
+    FormerMaySign(~space,pk(~former)),
+    NewClient(~space,~new_client),
+    Out(<~space,~epoch,~membership,pk(~owner),~former>) ]
+
+rule Rotate:
+  [ Authority(s,old_epoch,old_membership,owner,former),
+    FormerMaySign(s,former), Fr(~epoch), Fr(~membership) ]
+  --[ FormerRevoked(s,~epoch,former) ]->
+  [ Authority(s,~epoch,~membership,owner,former),
+    Out(<s,~epoch,~membership>) ] // MUT_PRESERVE_FORMER
+
+rule Issue_Head:
+  let seq = successor(previous_seq)
+      body = <'entry',~entry>
+      head = <s,e,m,seq,prev,h(body)>
+      digest = h(head)
+  in
+  [ Authority(s,e,m,owner,former), Latest(s,previous_seq,prev), Fr(~entry) ]
+  --[ OwnerSignedHead(s,e,m,seq,prev,digest,body) ]->
+  [ Authority(s,e,m,owner,former), Latest(s,seq,digest),
+    !TrustedWitness(s,seq,digest),
+    Out(<head,sign(head,owner),body>) ]
+
+// Model two valid signatures at one sequence, not a fabricated report or
+// network-only signature forgery. The attacker decides which head to deliver.
+rule Issue_Fork:
+  let seq = successor(previous_seq)
+      a = <'entry',~entry_a>
+      b = <'entry',~entry_b>
+      head_a = <s,e,m,seq,prev,h(a)>
+      head_b = <s,e,m,seq,prev,h(b)>
+  in
+  [ Authority(s,e,m,owner,former), Latest(s,previous_seq,prev),
+    Fr(~entry_a), Fr(~entry_b) ]
+  --[ OwnerSignedHead(s,e,m,seq,prev,h(head_a),a),
+      OwnerSignedHead(s,e,m,seq,prev,h(head_b),b) ]->
+  [ Authority(s,e,m,owner,former), Latest(s,seq,h(head_a)),
+    !TrustedWitness(s,seq,h(head_a)), !TrustedWitness(s,seq,h(head_b)),
+    Out(<head_a,sign(head_a,owner),a>),
+    Out(<head_b,sign(head_b,owner),b>) ]
+
+rule Accept_Owner:
+  let head = <s,wire_epoch,wire_membership,seq,wire_prev,bh>
+      digest = h(head)
+  in
+  [ Authority(s,e,m,owner,former), Anchor(s,previous_seq,prev),
+    In(<head,sig,body>) ]
+  --[ Eq(verify(sig,head,pk(owner)),true), Eq(bh,h(body)),
+      Eq(seq,successor(previous_seq)), Eq(wire_prev,prev),
+      Eq(wire_epoch,e), Eq(wire_membership,m),
+      OwnerAcceptedHead(s,wire_epoch,wire_membership,seq,wire_prev,digest,body),
+      ObservedHead(s,wire_epoch,seq,digest,pk(owner)) ]->
+  [ Authority(s,e,m,owner,former), Anchor(s,seq,digest) ]
+
+// A current but malicious member has a signing key. Such a head can still be
+// individually authentic; content integrity is not a claim that the member
+// is honest. After revocation FormerMaySign must no longer exist.
+rule Accept_Former:
+  let head = <s,wire_epoch,wire_membership,seq,wire_prev,bh>
+      digest = h(head)
+  in
+  [ Authority(s,e,m,owner,former), Anchor(s,previous_seq,prev),
+    FormerMaySign(s,former), In(<head,sig,body>) ]
+  --[ Eq(verify(sig,head,former),true), Eq(bh,h(body)),
+      Eq(seq,successor(previous_seq)), Eq(wire_prev,prev),
+      Eq(wire_epoch,e), Eq(wire_membership,m),
+      ObservedHead(s,wire_epoch,seq,digest,former) ]->
+  [ Authority(s,e,m,owner,former), Anchor(s,seq,digest),
+    FormerMaySign(s,former) ]
+
+// The client has received a conflicting *verified* head at the exact
+// anchored sequence. The linear anchor is consumed: it cannot continue
+// ordinary writes. Attacker may hide the second head; no fairness assumed.
+rule Freeze_Fork:
+  let head = <s,e,m,seq,wire_prev,bh>
+      digest = h(head)
+  in
+  [ Authority(s,e,m,owner,former), Anchor(s,seq,first),
+    In(<head,sig,body>) ]
+  --[ Eq(verify(sig,head,pk(owner)),true), Eq(bh,h(body)),
+      Neq(first,digest), ForkObserved(s,seq,first,digest), Frozen(s) ]->
+  [ Authority(s,e,m,owner,former), FrozenAnchor(s,seq,first,digest) ]
+
+rule First_Seen:
+  let head = <s,e,m,seq,prev,bh>
+      digest = h(head)
+  in
+  [ Authority(s,e,m,owner,former), NewClient(s,client),
+    In(<head,sig,body>) ]
+  --[ Eq(verify(sig,head,pk(owner)),true), Eq(bh,h(body)),
+      FirstSeen(s,client,seq,digest) ]->
+  [ Authority(s,e,m,owner,former), FirstSeenOnly(s,client,seq,digest) ]
+
+// Witness is an ideal independent authenticated channel. How the user
+// verifies this witness, and persistence/rollback of the secure device
+// anchor itself, are outside this model.
+rule Confirm_Independent_Anchor:
+  [ FirstSeenOnly(s,client,seq,digest), !TrustedWitness(s,seq,digest) ]
+  --[ IndependentAnchor(s,client,seq,digest) ]->
+  [ NewAnchored(s,client,seq,digest) ]
+
+rule Destructive_New_Client:
+  [ NewAnchored(s,client,seq,digest) ]
+  --[ Destructive(s,client,seq,digest) ]->
+  [ NewAnchored(s,client,seq,digest) ]
+
+lemma owner_head_reachable: exists-trace
+  "Ex s e seq d signer #i. ObservedHead(s,e,seq,d,signer) @ i"
+
+lemma former_before_revoke_reachable: exists-trace
+  "Ex s e m former seq d #i #j.
+     SpaceStarted(s,e,m,former) @ i & ObservedHead(s,e,seq,d,former) @ j & #i < #j"
+
+lemma fork_reachable: exists-trace
+  "Ex s seq a b #i. ForkObserved(s,seq,a,b) @ i"
+
+lemma destructive_reachable: exists-trace
+  "Ex s c seq d #i. Destructive(s,c,seq,d) @ i"
+
+lemma owner_head_content_authenticated:
+  "All s e m seq prev d body #i.
+     OwnerAcceptedHead(s,e,m,seq,prev,d,body) @ i
+     ==> (Ex #j. OwnerSignedHead(s,e,m,seq,prev,d,body) @ j & #j < #i)"
+
+lemma no_old_epoch_after_revoke:
+  "All s old m former new seq d signer #i #j #k.
+     SpaceStarted(s,old,m,former) @ i & FormerRevoked(s,new,former) @ j
+     & ObservedHead(s,old,seq,d,signer) @ k ==> not (#j < #k)"
+
+lemma no_former_signer_after_revoke:
+  "All s new former seq d #i #j.
+     FormerRevoked(s,new,former) @ i & ObservedHead(s,new,seq,d,former) @ j
+     ==> not (#i < #j)"
+
+lemma no_silent_fork:
+  "All s e1 e2 seq a b p1 p2 #i #j.
+     ObservedHead(s,e1,seq,a,p1) @ i & ObservedHead(s,e2,seq,b,p2) @ j
+     ==> a = b"
+
+lemma freeze_stops_anchored_observations:
+  "All s e seq d signer #i #j. Frozen(s) @ i & ObservedHead(s,e,seq,d,signer) @ j
+     ==> not (#i < #j)"
+
+lemma destructive_requires_independent_anchor:
+  "All s c seq d #i. Destructive(s,c,seq,d) @ i
+     ==> (Ex #j. IndependentAnchor(s,c,seq,d) @ j & #j < #i)"
+end

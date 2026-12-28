@@ -12,14 +12,10 @@ use duovault_vault_crypto::manifest::{
     Anchor, Change, Entry, HEAD_LEN, MAX_MANIFEST_LEN, Manifest, SignedHead, Trust,
 };
 use duovault_vault_crypto::slots::DeviceWrapKey;
-use duovault_vault_crypto::{ContainerId, ContainerKind, Error, FileId, Scope};
+use duovault_vault_crypto::{ContainerKind, Error, FileId, Scope};
 
 fn identity(id: u8) -> DeviceIdentity {
     DeviceIdentity::generate(device(id)).unwrap()
-}
-
-fn space_id() -> ContainerId {
-    space(1).id()
 }
 
 #[test]
@@ -28,7 +24,7 @@ fn a_member_receives_exactly_the_granted_key() {
     let key = ContainerKey::generate(space(6)).unwrap();
     let grant = owner.grant(&key, member.public(), 9).unwrap();
     let accepted = member
-        .accept_grant(&grant, space_id(), owner.public())
+        .accept_grant(&grant, space(6), 9, owner.public())
         .unwrap();
     assert_eq!(accepted.key.scope(), space(6));
     assert_eq!(accepted.membership_version, 9);
@@ -37,12 +33,32 @@ fn a_member_receives_exactly_the_granted_key() {
 }
 
 #[test]
+fn signed_grants_require_the_trusted_epoch_and_membership_floor() {
+    let (owner, member) = (identity(1), identity(2));
+    let old = ContainerKey::generate(space(2)).unwrap();
+    let grant = owner.grant(&old, member.public(), 6).unwrap();
+    let accept = |expected, minimum| member.accept_grant(&grant, expected, minimum, owner.public());
+    assert!(accept(space(2), 6).is_ok());
+    assert!(accept(space(2), 5).is_ok());
+    for (expected, minimum) in [(space(1), 6), (space(3), 6), (space(2), 7), (space(2), 0)] {
+        assert_eq!(
+            accept(expected, minimum).err(),
+            Some(Error::ContextMismatch)
+        );
+    }
+    assert_eq!(
+        owner.grant(&old, member.public(), 0).err(),
+        Some(Error::ContextMismatch)
+    );
+}
+
+#[test]
 fn grants_reject_impostors_wrong_recipients_and_tampering() {
     let (owner, member, other) = (identity(1), identity(2), identity(3));
     let key = ContainerKey::generate(space(1)).unwrap();
     let grant = owner.grant(&key, member.public(), 1).unwrap();
     let accept = |who: &DeviceIdentity, grant: &[u8], from: &DevicePublicKeys| {
-        who.accept_grant(grant, space_id(), from).err()
+        who.accept_grant(grant, space(1), 1, from).err()
     };
 
     // Server tự tạo khóa space và mạo danh chủ: đúng ID, sai khóa ký.
@@ -73,7 +89,7 @@ fn grants_reject_impostors_wrong_recipients_and_tampering() {
     );
     assert_eq!(
         member
-            .accept_grant(&grant, vault().id(), owner.public())
+            .accept_grant(&grant, vault(), 1, owner.public())
             .err(),
         Some(Error::ContextMismatch)
     );
@@ -114,7 +130,7 @@ fn device_identity_survives_storage_on_its_own_device_only() {
         )
         .unwrap();
     reloaded
-        .accept_grant(&grant, space_id(), owner.public())
+        .accept_grant(&grant, space(1), 1, owner.public())
         .unwrap();
 
     let foreign = DeviceWrapKey::generate(device(3)).unwrap();
@@ -204,6 +220,15 @@ fn change(scope: Scope, version: u64) -> Change {
         membership_version: version,
         created_at: 1_800_000_000,
     }
+}
+
+#[test]
+fn first_seen_manifest_cannot_go_below_the_passed_epoch_floor() {
+    let album = Album::new();
+    let bytes = album.sign(None, &[1]);
+    let open = |floor| Manifest::open(&bytes, &floor, None, &[], |_| Some(album.owner.public()));
+    assert_eq!(open(space(1)).unwrap().2, Trust::FirstSeen);
+    assert_eq!(open(space(2)).err(), Some(Error::RolledBack));
 }
 
 #[test]

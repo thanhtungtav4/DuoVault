@@ -167,7 +167,7 @@ Hộp dùng khóa két, bản rõ = `khóa siêu dữ liệu đã bọc | DVPK m
 ### Nợ từ review PR 91 (Ember, 27/12)
 
 - **F3:** trần Argon2id khi đọc (1 GiB, 16 lượt) quá cao cho máy yếu; khe bị tráo có thể làm app bị hệ điều hành tắt. Chốt trần theo số đo G3.
-- **F4:** chống phát lại gói cấp khóa, danh mục và khe đang dựa vào lớp gọi. Trước khi nối app, đưa epoch và phiên bản tối thiểu vào chữ ký hàm.
+- **F4:** ứng viên việc 11 yêu cầu Scope/epoch đúng và mốc membership dương tối thiểu cho `accept_grant`, đồng thời manifest không được thấp hơn epoch floor do caller cung cấp, kể cả FirstSeen. Nguồn snapshot/neo đáng tin, đối chiếu membership hiện hành, replay của khe và wiring app vẫn là nợ; không coi đã có authority thực. Không đổi wire. Xem [kiểm chứng việc 11](g2-candidate-verification.md).
 - **F6:** `DVPK` chưa kiểm hệ số ML-KEM và điểm X25519 bậc nhỏ khi đọc; khóa hỏng chỉ lộ ra lúc cấp.
 - **F7:** mỗi ID tệp chỉ có một mục, nên bản gốc, bản tối ưu và ảnh thu nhỏ phải mang ID riêng, hoặc đổi khóa sắp xếp.
 - **F8:** CI chưa chạy lại `generate_vault_crypto_v1.py --check`; mới chạy trên máy tác giả.
@@ -195,7 +195,7 @@ Hộp dùng khóa két, bản rõ = `khóa siêu dữ liệu đã bọc | DVPK m
 
 - `core/test-vectors/generate_vault_crypto_v1.py` là bản cài đặt thứ hai, không gọi mã Rust, tự viết cả ML-KEM-768, X-Wing, HPKE và Noise. Hai bên phải ra cùng chuỗi byte; gói cấp khóa, gói chuyển két và bản sao lưu do Python tạo phải mở được bằng Rust. Cùng một tác giả viết cả hai, nên nó bắt lỗi cài đặt chứ **không thay** thẩm định độc lập.
 - Workflow `core-crypto-mobile` chạy cùng bộ vector và mọi test trên iOS simulator (arm64) và Android emulator (API 29, x86_64). Chưa chạy trên điện thoại thật.
-- `tests/parsers.rs` đưa byte ngẫu nhiên và mẫu bị sửa vào mọi trình đọc. Fuzz dài có dẫn hướng độ phủ (`cargo-fuzz`) **chưa có**.
+- `tests/parsers.rs` đưa byte ngẫu nhiên và mẫu bị sửa vào trình đọc. Việc 11 mở rộng ca seed cố định và parser nội bộ, đồng thời chuẩn bị mô hình UNRUN: xem [kiểm chứng ứng viên G2](g2-candidate-verification.md). Fuzz dài có dẫn hướng độ phủ (`cargo-fuzz`) **chưa có**.
 
 Không AC nào được nâng trạng thái nhờ phần này: app chưa gọi nó.
 
