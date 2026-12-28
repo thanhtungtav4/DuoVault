@@ -239,7 +239,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 46
+LAST_MIGRATION = 47
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -438,9 +438,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["75|75|73"], "table inventory or app grants mismatch")
+        require(stats == ["77|77|75"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["112"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["115"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -450,10 +450,10 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["197|149"], "index or user-trigger inventory mismatch")
+            == ["202|152"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
         projection_checks.check_catalog(DB, s, version=LAST_MIGRATION)
-        print("catalog: 75 app tables; 112 functions; 197 indexes; 149 user triggers; exact ACL/catalog; state schema private",
+        print("catalog: 77 app tables; 115 functions; 202 indexes; 152 user triggers; exact ACL/catalog; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -4763,7 +4763,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 46,
+    require(files[-1].version == LAST_MIGRATION == 47,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5070,6 +5070,8 @@ def main():
         check_preflight_plants(cid,45,[("0045 allowance ACL drift", "GRANT INSERT ON app.relay_egress_allowances TO duetvault_worker;")])
         run(cid, [45], final=False)
         check_preflight_plants(cid,46,[("0046 old directive constraint drift", "ALTER TABLE app.account_device_directive_entries DROP CONSTRAINT ck_account_device_directive_entries_axes_matrix;")])
+        run(cid, [46], final=False)
+        check_preflight_plants(cid,47,[("0047 session ACL drift", "GRANT UPDATE ON app.account_auth_sessions TO duetvault_worker;")])
         run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
@@ -5136,59 +5138,67 @@ def db_roles_only():
         db_roles_checks.check_migrated(cid, DATABASE, psql)
 
 
-def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False, claim_fence_only=False, relay_admission_only=False, relay_http_only=False):
-    # Fake per-run credentials are never echoed. Native integration test
-    # uses the exact same PgStore + HTTP router as the normal test harness.
+@contextlib.contextmanager
+def checked_native_fixture(*, drift, worker):
+    """Independent PG17 cluster and random credentials for one native lane."""
     admin_password = secrets.token_hex(16)
     app_password = secrets.token_hex(16)
-    worker_password = secrets.token_hex(16) if all_tests or worker_only or worker_expiry_only or projection_only or claim_fence_only else None
+    worker_password = secrets.token_hex(16) if worker else None
     with fixture(loopback_password=admin_password) as cid:
-        cmd = psql(cid, "postgres")
-        version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
+        version = subprocess.check_output([*psql(cid, "postgres"), "-c", "SHOW server_version_num;"], text=True)
         require(170000 <= int(version) < 180000, "PG major must be 17")
-        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
+        subprocess.run([*psql(cid, "postgres"), "-f", "-"],
+                       input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
         run(cid, range(1, LAST_MIGRATION + 1), final=False)
+        setup = (f"ALTER ROLE duetvault_app PASSWORD '{app_password}';\n"
+                 + (f"ALTER ROLE duetvault_worker PASSWORD '{worker_password}';\n" if worker else ""))
+        if drift:
+            setup += (f"CREATE DATABASE {DATABASE}_drift TEMPLATE {DATABASE};\n"
+                      f"REVOKE ALL ON DATABASE {DATABASE}_drift FROM PUBLIC;\n"
+                      f"GRANT CONNECT ON DATABASE {DATABASE}_drift TO duetvault_app, duetvault_worker, duetvault_migrator;\n"
+                      f"GRANT CREATE ON DATABASE {DATABASE}_drift TO duetvault_owner;\n")
         subprocess.run([*psql(cid, "postgres"), "-f", "-"], text=True, check=True,
-                       input=f"CREATE DATABASE {DATABASE}_drift TEMPLATE {DATABASE};\n"
-                             f"REVOKE ALL ON DATABASE {DATABASE}_drift FROM PUBLIC;\n"
-                             f"GRANT CONNECT ON DATABASE {DATABASE}_drift TO duetvault_app, duetvault_worker, duetvault_migrator;\n"
-                             f"GRANT CREATE ON DATABASE {DATABASE}_drift TO duetvault_owner;\n"
-                             f"ALTER ROLE duetvault_app PASSWORD '{app_password}';\n"
-                             + (f"ALTER ROLE duetvault_worker PASSWORD '{worker_password}';\n"
-                                if worker_password is not None else ""),
-                       stdout=subprocess.DEVNULL)
+                       input=setup, stdout=subprocess.DEVNULL)
         address = docker("port", cid, "5432/tcp", capture_output=True, text=True).stdout.strip()
         require(re.fullmatch(r"127\.0\.0\.1:[0-9]+", address) is not None, "unsafe test listener")
         port = int(address.rsplit(":", 1)[1])
         require(port != 5432 and 0 < port < 65536, "unsafe test port")
         env = {k: v for k, v in os.environ.items() if not k.startswith("PG")
-               and not k.startswith("DOT_READER_FIXTURE_") and not k.startswith("DOT_FIXTURE_RELAY_") and not k.startswith("DOT_RELAY_HTTP_CRASH_")
+               and not k.startswith("DOT_READER_FIXTURE_") and not k.startswith("DOT_FIXTURE_RELAY_")
+               and not k.startswith("DOT_RELAY_HTTP_CRASH_")
                and k not in ("WORKER_DATABASE_URL", "DUETVAULT_TEST_PG17_WORKER_URL")}
-        env.update({
-            "RUST_TEST_THREADS": "1",
-            "DUETVAULT_TEST_PG17_ADMIN_URL": f"postgres://postgres:{admin_password}@{address}/{DATABASE}?sslmode=disable",
-            "DUETVAULT_TEST_PG17_APP_URL": f"postgres://duetvault_app:{app_password}@{address}/{DATABASE}?sslmode=disable",
-        })
-        args = ["cargo", "test", "-p", "duovault-postgres",
-                "--test", "pg17", "--locked", "--offline"]
-        if not all_tests:
-            args.append("relay_admission::" if relay_admission_only else "claim_fence::" if claim_fence_only else "otp_effects::projection_" if projection_only else "worker_expiry::" if worker_expiry_only else "worker_store::" if worker_only else
-                        "rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift")
+        env.update({"RUST_TEST_THREADS": "1", "CARGO_TERM_COLOR": "never",
+                    "DUETVAULT_TEST_PG17_ADMIN_URL": f"postgres://postgres:{admin_password}@{address}/{DATABASE}?sslmode=disable",
+                    "DUETVAULT_TEST_PG17_APP_URL": f"postgres://duetvault_app:{app_password}@{address}/{DATABASE}?sslmode=disable"})
+        if worker:
+            env["DUETVAULT_TEST_PG17_WORKER_URL"] = f"postgres://duetvault_worker:{worker_password}@{address}/{DATABASE}?sslmode=disable"
+        yield env
+
+
+def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False, claim_fence_only=False, relay_admission_only=False, relay_http_only=False, device_registry_only=False):
+    if all_tests:
+        import native_test_guard
+        return native_test_guard.run_full(checked_native_fixture, DB.parents[1])
+    # Targeted developer invocations retain their existing filters; the full
+    # CI path always uses the independently checked runner above.
+    worker = worker_only or worker_expiry_only or projection_only or claim_fence_only
+    with checked_native_fixture(drift=True, worker=worker) as native_env:
+        env = {k: v for k, v in native_env.items() if k != "DUETVAULT_TEST_PG17_WORKER_URL"}
+        args = ["cargo", "test", "-p", "duovault-postgres", "--test", "pg17", "--locked", "--offline",
+                "device_registry::" if device_registry_only else "relay_admission::" if relay_admission_only else "claim_fence::" if claim_fence_only else "otp_effects::projection_" if projection_only else "worker_expiry::" if worker_expiry_only else "worker_store::" if worker_only else
+                "rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift"]
         if not login_service_only and not seed_only and not relay_http_only:
-            # Only the backend native integration suite receives its own
-            # disposable worker secret; do not pass it to app/seed tests.
-            native_env = dict(env)
-            if worker_password is not None:
-                native_env["DUETVAULT_TEST_PG17_WORKER_URL"] = f"postgres://duetvault_worker:{worker_password}@{address}/{DATABASE}?sslmode=disable"
             result = subprocess.run(args, cwd=DB.parents[1], env=native_env).returncode
-            if result or (not all_tests and not session_rate_only):
+            if result or (not session_rate_only and not device_registry_only):
                 return result
-        if relay_http_only or all_tests:
+        if device_registry_only:
+            device_args = ["cargo", "test", "-p", "duovault-app", "--lib", "--locked",
+                           "--offline", "dev_device_registry_http::fixture::", "--", "--nocapture"]
+            return subprocess.run(device_args, cwd=DB.parents[1], env=env).returncode
+        if relay_http_only:
             relay_args = ["cargo", "test", "-p", "duovault-app", "--lib", "--locked",
                           "--offline", "dev_relay_http::fixture::", "--", "--nocapture"]
-            result = subprocess.run(relay_args, cwd=DB.parents[1], env=env).returncode
-            if result or relay_http_only:
-                return result
+            return subprocess.run(relay_args, cwd=DB.parents[1], env=env).returncode
         # Explicit ignored test, run only in this disposable PG17 fixture.
         login_args = ["cargo", "test", "-p", "duovault-app", "--lib", "--locked",
                       "--offline", "dev_login_", "--", "--ignored", "--nocapture"]
@@ -5969,11 +5979,33 @@ def relay_egress_tests():
         with contextlib.closing(Session(cid)) as migrated:
             migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
             completed=plan(migrated)
-            require(len(completed.applied)==46 and not completed.pending,"0046 populated reconnect pending")
+            require(len(completed.applied)==46 and [m.version for m in completed.pending]==[47],"0046 populated reconnect pending")
             projection_checks.check_catalog(DB,migrated,version=46)
         with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
             require(exact_snapshot(existing)==before_45,"0045/0046 modified relay history/counters")
-        print("0045/0046 populated upgrade: exact existing relay rows/counters, refs and directives; reconnect no pending",flush=True)
+        # A real pre-0047 OTP session must remain exactly unchanged and
+        # must not acquire a device binding from its provisional UUID.
+        login_db=login_checks.Db(lambda user: psql(cid,user))
+        account,email,_=login_checks.seed_account(login_db)
+        old_session=str(uuid.uuid4())
+        (fixed_now,)=login_db.ok(f"SELECT {login_checks.NOW};")
+        login_db.ok(login_checks.session(account,email,session_id=f"'{old_session}'").replace(login_checks.NOW,f"'{fixed_now}'::timestamptz"))
+        old_session_sql=f"SELECT to_jsonb(s)::text FROM app.account_auth_sessions s WHERE session_id='{old_session}';"
+        old_session_snapshot=login_db.ok(old_session_sql)
+        require(len(old_session_snapshot)==1,"0047 upgrade OTP session fixture missing")
+        with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
+            before_47=exact_snapshot(existing)
+        run(cid,[47],final=False)
+        require(login_db.ok(old_session_sql)==old_session_snapshot,"0047 changed historical OTP session")
+        with contextlib.closing(Session(cid)) as migrated:
+            migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+            completed=plan(migrated)
+            require(len(completed.applied)==47 and not completed.pending,"0047 populated reconnect pending")
+            projection_checks.check_catalog(DB,migrated,version=47)
+        with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
+            require(exact_snapshot(existing)==before_47,"0047 modified relay history/counters")
+            require(existing.send("SELECT (SELECT count(*) FROM app.account_auth_session_device_bindings),(SELECT count(*) FROM app.account_pending_device_session_bindings);")==["0|0"],"0047 inferred historical binding")
+        print("0045/0046/0047 populated upgrade: exact existing relay rows/counters, refs and directives; historical OTP session unchanged, no historical device binding; reconnect no pending",flush=True)
 
 def relay_allowance_tests():
     """0045 real app grant; every rejected bundle rolls back without spend."""
@@ -6079,6 +6111,8 @@ if __name__ == "__main__":
         sys.exit(ready_drift_only(claim_fence_only=True))
     if sys.argv[1:] == ["--relay-http-tests"]:
         sys.exit(ready_drift_only(relay_http_only=True))
+    if sys.argv[1:] == ["--device-registry-tests"]:
+        sys.exit(ready_drift_only(device_registry_only=True))
     if sys.argv[1:] == ["--relay-admission-tests"]:
         sys.exit(ready_drift_only(relay_admission_only=True))
     if sys.argv[1:] == ["--postgres-tests"]:

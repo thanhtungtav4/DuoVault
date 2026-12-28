@@ -24,6 +24,17 @@ mod auth_session;
 mod config;
 #[cfg(feature = "dev-seed")]
 mod dev_seed;
+#[cfg(all(unix, pg17_tests))]
+mod device_registry_fixture;
+#[cfg(all(unix, pg17_tests))]
+mod device_registry_read;
+#[cfg(all(unix, pg17_tests))]
+mod device_registry_write;
+#[cfg(all(unix, pg17_tests))]
+pub use device_registry_fixture::{
+    FixtureCandidateStatus, FixtureDeviceMutation, FixturePendingResult, FixtureVerifiedDevice,
+    fixture_device_grant_binding,
+};
 mod error;
 mod otp_cleanup;
 mod otp_effects;

@@ -1,7 +1,8 @@
 """Keep the real PostgreSQL native test step on every real apply path."""
 from pathlib import Path
-import re
 import subprocess
+import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,17 +34,27 @@ class PostgresNativeCI(unittest.TestCase):
             with self.subTest(pattern=pattern):
                 self.assertIn(f"- '{pattern}'", paths)
 
-    def test_native_summary_guard_rejects_zero_or_skipped_tests(self):
-        pattern = re.search(r"grep -Ec '([^']+)'", self.native).group(1)
-        good = ['test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;',
-                'test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;']
-        bad = ['test result: ok. 0 passed; 0 failed; 10 ignored; 0 measured; 0 filtered out;',
-               'test result: ok. 9 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out;',
-               'test result: ok. 10 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out;',
-               'test result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out;',
-               'test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;']
-        for line in good + bad:
-            with self.subTest(line=line):
-                result = subprocess.run(['grep', '-Ec', pattern], text=True, input=line+'\n', capture_output=True)
-                self.assertEqual(result.returncode, 0 if line in good else 1)
-                self.assertEqual(result.stdout.strip(), '1' if line in good else '0')
+    def test_native_receipt_guard_rejects_bypassed_or_invalid_runs(self):
+        # CI must run the guard's identity/partition unit tests, the actual
+        # native runner, and the independent final receipt check, in order.
+        unit = "tools/db -p test_native_test_guard.py"
+        run = 'tools/db/test_pg17.py --postgres-tests 2>&1 | tee "$log"'
+        receipt = 'tools/db/native_test_guard.py --receipt "$log"'
+        self.assertIn(unit, self.native)
+        self.assertIn(receipt, self.native)
+        self.assertLess(self.native.index(unit), self.native.index(run))
+        self.assertLess(self.native.index(run), self.native.index(receipt))
+        self.assertNotIn("grep -Ec", self.native)
+        valid = "PG17 NATIVE CHECKED: 58 PostgreSQL + 12 app + 4 seed; exact listed names once, zero failed/ignored"
+        bad = ["", "test result: ok. 55 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out;",
+               valid.replace("58 PostgreSQL", "0 PostgreSQL"),
+               valid.replace("12 app", "0 app"),
+               valid.replace("zero failed", "one failed"), valid + "\n" + valid]
+        with tempfile.TemporaryDirectory() as work:
+            log = Path(work) / "native.log"
+            for contents in [valid, *bad]:
+                with self.subTest(contents=contents):
+                    log.write_text(contents + "\n", encoding="utf-8")
+                    result = subprocess.run([sys.executable, "-B", str(ROOT / "tools/db/native_test_guard.py"),
+                                             "--receipt", str(log)], capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, contents == valid)

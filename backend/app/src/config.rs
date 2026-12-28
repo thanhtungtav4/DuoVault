@@ -19,6 +19,8 @@ pub const APP_ENV_VAR: &str = "APP_ENV";
 pub const LOGIN_ENABLED_VAR: &str = "LOGIN_ENABLED";
 /// Store-and-forward HTTP is opt-in in local development only.
 pub const RELAY_ENABLED_VAR: &str = "RELAY_ENABLED";
+/// Device registry HTTP is opt-in in local development only.
+pub const DEVICE_REGISTRY_ENABLED_VAR: &str = "DEVICE_REGISTRY_ENABLED";
 /// Optional assertion of the fixed development SMTP address, never a selector.
 pub const DEV_MAILPIT_ADDRESS_VAR: &str = "DEV_MAILPIT_ADDRESS";
 pub(crate) const MAILPIT_ADDRESS: &str = "mailpit:1025";
@@ -64,6 +66,10 @@ pub enum AppConfigError {
     InvalidRelayFlag,
     #[error("RELAY_ENABLED must not be true when APP_ENV is {0}")]
     RelayNotAllowed(AppEnv),
+    #[error("DEVICE_REGISTRY_ENABLED must be true or false")]
+    InvalidDeviceRegistryFlag,
+    #[error("DEVICE_REGISTRY_ENABLED must not be true when APP_ENV is {0}")]
+    DeviceRegistryNotAllowed(AppEnv),
     #[error("LOGIN_ENABLED must not be true when APP_ENV is {0}")]
     LoginNotAllowed(AppEnv),
     #[error("DEV_MAILPIT_ADDRESS must be the fixed dev Mailpit destination")]
@@ -95,6 +101,7 @@ pub struct AppConfig {
     /// `None` khi đăng nhập tắt.
     login: Option<LoginKeys>,
     relay_enabled: bool,
+    device_registry_enabled: bool,
 }
 
 impl AppConfig {
@@ -113,12 +120,18 @@ impl AppConfig {
         self.relay_enabled
     }
 
+    #[must_use]
+    pub const fn device_registry_enabled(&self) -> bool {
+        self.device_registry_enabled
+    }
+
     #[cfg(test)]
     pub(crate) const fn for_test(env: AppEnv, login: Option<LoginKeys>) -> Self {
         Self {
             env,
             login,
             relay_enabled: false,
+            device_registry_enabled: false,
         }
     }
 
@@ -149,6 +162,15 @@ impl AppConfig {
         if relay_enabled && env != AppEnv::Dev {
             return Err(AppConfigError::RelayNotAllowed(env));
         }
+        let device_registry_enabled = match lookup(DEVICE_REGISTRY_ENABLED_VAR) {
+            None => false,
+            Some(value) if value == "false" => false,
+            Some(value) if value == "true" => true,
+            Some(_) => return Err(AppConfigError::InvalidDeviceRegistryFlag),
+        };
+        if device_registry_enabled && env != AppEnv::Dev {
+            return Err(AppConfigError::DeviceRegistryNotAllowed(env));
+        }
         let login_enabled = match lookup(LOGIN_ENABLED_VAR) {
             None => false,
             Some(value) if value == "false" => false,
@@ -172,6 +194,7 @@ impl AppConfig {
             env,
             login,
             relay_enabled,
+            device_registry_enabled,
         })
     }
 }
@@ -334,6 +357,34 @@ mod tests {
             for invalid in ["1", "TRUE", "", "true "] {
                 vars.insert(RELAY_ENABLED_VAR, invalid.to_owned());
                 assert_eq!(load(&vars).unwrap_err(), AppConfigError::InvalidRelayFlag);
+            }
+        }
+    }
+
+    #[test]
+    fn device_registry_is_off_by_default_and_refuses_nondevelopment() {
+        for (value, env) in [
+            ("dev", AppEnv::Dev),
+            ("staging", AppEnv::Staging),
+            ("production", AppEnv::Production),
+        ] {
+            let mut vars = Vars::from([(APP_ENV_VAR, value.to_owned())]);
+            assert!(!load(&vars).unwrap().device_registry_enabled());
+            vars.insert(DEVICE_REGISTRY_ENABLED_VAR, "true".to_owned());
+            if env == AppEnv::Dev {
+                assert!(load(&vars).unwrap().device_registry_enabled());
+            } else {
+                assert_eq!(
+                    load(&vars).unwrap_err(),
+                    AppConfigError::DeviceRegistryNotAllowed(env)
+                );
+            }
+            for invalid in ["1", "TRUE", "", "true "] {
+                vars.insert(DEVICE_REGISTRY_ENABLED_VAR, invalid.to_owned());
+                assert_eq!(
+                    load(&vars).unwrap_err(),
+                    AppConfigError::InvalidDeviceRegistryFlag
+                );
             }
         }
     }

@@ -35954,9 +35954,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 75
-_RECFIELD_TRIGGERS = 149
-_RECFIELD_FUNCTIONS = 110
+_RECFIELD_TABLES = 77
+_RECFIELD_TRIGGERS = 152
+_RECFIELD_FUNCTIONS = 113
 _RECFIELD_MULTI_TABLE = 25
 
 
@@ -36826,6 +36826,52 @@ def mutation_fixtures_0046(sql):
     ]
 
 
+MIGRATION_0047 = MIGRATIONS_DIR / "0047_device_session_bindings.sql"
+_EXPECTED_0047_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "179fb489a1ca1cb72940765fb00e87c7c99567dfca9d76a85efe49000e338c96",
+    "4c114ac4b1415e0682880123fb565920c6a8ef43d3569ebf8df3fa03aa57e287",
+    "82aac46c7bd9c8a6184e6cef8a9a47b6c4f6df2ed89a2707961268c06d80d325",
+    "f75503fce20a9d4047359043aed8a2e68d7fd05adc6e0711f34338cd61476f6d",
+    "932815114e86899b1b6276f4cc072076bf0b2d5f800e47f45a805c5649afa521",
+    "47b7ef8bebf37929d150f8a43530614de951dbb122132bce39ef0c66cf21b1f8",
+    "88eaf093d14aba85f159a00bd79a54d90669eda18615170105108148e7af4be4",
+    "02b556ca3caaf1d21ddb98c245c64b8a80fc151275235e40d4120d136d6f351d",
+    "d43547d297ed74ced9ab6d5f29ceed9b5bc7a4ae46500f0d1dbc6a82e4280cd6",
+    "ad9979f957fcb84ca2412709d6c870818c6f696ba180ef54bc621a531d3e5dae",
+    "b147c9ac8d8cfe16b2845584c752e7e7699d2484c94a44a53e808edb7873c7ee",
+    "2b928f0c0ce4f086f74358477bfd29ccf88bd775c29ac11702ae74c0100e9c46",
+    "9265f479a8c1a69bfaec564a1d0316651518cfe04b659b889506564a15b3c94f",
+    "5687c22117cff0a65524d9982400ee64b8fc85a1124c2e7e06c4d5c469332f32",
+    "1bb295d2a44d26125fe675874d75a1ffc92f84ae79c11dd5f646267ee587407f",
+    "8c6e45389c7246cb539bc6f79ad1a50910af179fd169b24d047669908d2a03fe",
+    "658b4390fbee42c5def2d3ce8f50ea605b4a88fcd0dd4adaee68562442c4ec3d",
+    "edd3d029a85c8efa5030f665d476f18774c31a7b645b3981b5ec551bbbf88bdd",
+    "3f89079babf5125c7c6121a4b6095d68efaf78b9666121d430dd812b91f05747",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+def validate_0047(sql):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0047_STATEMENTS, "0047 exact reviewed invariants and grants")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0047(sql):
+    return [
+        ("0047 account session FK", sql.replace("FOREIGN KEY (account_id,session_id)", "FOREIGN KEY (session_id)", 1), True),
+        ("0047 active device", sql.replace("device_status IS DISTINCT FROM 'active'", "false", 1), True),
+        ("0047 current session", sql.replace("session_row.revoked_at IS NOT NULL", "false", 1), True),
+        ("0047 approved transaction", sql.replace("head.head_xmin IS DISTINCT FROM pg_catalog.pg_current_xact_id()::pg_catalog.xid", "false", 1), True),
+        ("0047 pending same transaction", sql.replace("ref_row.ref_xmin IS DISTINCT FROM this_xid", "false", 1), True),
+        ("0047 approved session binding", sql.replace("AND b.session_id=NEW.session_id", "AND true", 1), True),
+        ("0047 immutable", sql.replace("IF TG_OP='UPDATE' THEN PERFORM app.guard_fail()", "IF TG_OP='UPDATE' THEN RETURN NEW", 1), True),
+        ("0047 deferred revoke", sql.replace("AND s.revoked_at IS NULL", "AND false", 1), True),
+        ("0047 write ACL", sql.replace("GRANT SELECT,INSERT ON app.account_auth_session_device_bindings", "GRANT SELECT,INSERT,UPDATE ON app.account_auth_session_device_bindings", 1), True),
+        ("0047 comment only", sql+"\n-- reviewed\n", False),
+    ]
+
+
 def mutation_fixtures_0043(sql):
     return [
         ("0043 old catalog pin",sql.replace("b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de","0"*64),True),
@@ -37081,6 +37127,7 @@ def main() -> int:
         ("0044_relay_cto02", MIGRATION_0044, validate_0044, mutation_fixtures_0044),
         ("0045_relay_admission_egress_allowance", MIGRATION_0045, validate_0045, mutation_fixtures_0045),
         ("0046_relay_received_wipe_fence", MIGRATION_0046, validate_0046, mutation_fixtures_0046),
+        ("0047_device_session_bindings", MIGRATION_0047, validate_0047, mutation_fixtures_0047),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "
