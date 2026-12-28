@@ -162,11 +162,14 @@ BEGIN
         IF NEW.reserved_bytes<>0 OR NEW.generation<>1 THEN
             PERFORM app.guard_fail();
         END IF;
-    ELSIF NEW.singleton IS DISTINCT FROM OLD.singleton
-        OR NEW.limit_bytes IS DISTINCT FROM OLD.limit_bytes
-        OR NEW.pg_margin_bytes IS DISTINCT FROM OLD.pg_margin_bytes
-        OR NEW.generation<>OLD.generation+1
-        OR NEW.reserved_bytes=OLD.reserved_bytes THEN
+    ELSIF NEW.singleton IS DISTINCT FROM OLD.singleton OR NEW.generation<>OLD.generation+1 THEN
+        PERFORM app.guard_fail();
+    ELSIF NEW.limit_bytes IS DISTINCT FROM OLD.limit_bytes OR NEW.pg_margin_bytes IS DISTINCT FROM OLD.pg_margin_bytes THEN
+        -- Owner-only configuration change, serialized on the singleton. No
+        -- simultaneous reservation counter changes or underfunded limit.
+        IF current_user<>'duetvault_owner' OR NEW.reserved_bytes IS DISTINCT FROM OLD.reserved_bytes
+            OR NEW.limit_bytes<OLD.reserved_bytes THEN PERFORM app.guard_fail(); END IF;
+    ELSIF NEW.reserved_bytes=OLD.reserved_bytes THEN
         PERFORM app.guard_fail();
     END IF;
     RETURN NEW;
@@ -269,7 +272,7 @@ CREATE CONSTRAINT TRIGGER trg_relay_storage_reservations_valid AFTER INSERT OR U
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.validate_relay_storage_capacity();
 
 -- Meter's existing ingress cap remains the business rule. Journaled physical
--- allocations are an additional (never weaker) operational limit. A release
+-- allocations cover physical bytes, not retry wire traffic. A release
 -- gets the same meter lock, so no successful meter spend can race past release.
 -- Historical 0024 meters without a reservation are unchanged; new real route
 -- MUST require reservation before any disk write. No fake backfill.
@@ -277,15 +280,14 @@ CREATE FUNCTION app.guard_relay_storage_meter() RETURNS trigger
     LANGUAGE plpgsql SET search_path = ''
 AS $$
 DECLARE
-    allocation bigint;
     storage_state text;
 BEGIN
     IF pg_catalog.current_setting('transaction_isolation')<>'read committed' THEN
         PERFORM app.guard_fail();
     END IF;
-    SELECT allocation_bytes,state INTO allocation,storage_state FROM app.relay_storage_reservations
+    SELECT state INTO storage_state FROM app.relay_storage_reservations
         WHERE account_id=NEW.account_id AND transfer_id=NEW.transfer_id;
-    IF FOUND AND (storage_state<>'reserved' OR NEW.used_bytes>allocation) THEN
+    IF FOUND AND storage_state<>'reserved' THEN
         PERFORM app.guard_fail();
     END IF;
     RETURN NEW;
