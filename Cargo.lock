@@ -511,10 +511,15 @@ dependencies = [
 name = "duovault-token-broker"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "duovault-domain",
  "duovault-runtime",
  "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@ use crate::StoreError;
 use duovault_domain::{
     cloud_connection::CloudConnectionRecordedOutcome,
     device_registry::DeviceRecordedOutcome,
-    ids::{AccountId, CloudConnectionId, DeviceId, SpaceId, StorageConnectionId},
+    ids::{AccountId, CloudConnectionId, DeviceId, ItemId, SpaceId, StorageConnectionId, UploadId},
     invite::UnixSeconds,
     membership::MembershipRecordedOutcome,
     operation_ledger::{
@@ -24,6 +24,7 @@ use duovault_domain::{
         SpaceConfigurationRecordedOutcome, SpaceOperationFamily, SpaceOperationKind,
         SpaceOperationLedger, SpaceOperationLedgerEntryRecord, SpaceOperationLedgerPolicy,
         SpaceOperationLedgerRecord, SpaceOperationRecordedOutcome, SpaceOperationTarget,
+        UploadSpaceOperationKind, UploadSpaceRecordedOutcome,
     },
 };
 use sqlx::{PgConnection, Row};
@@ -218,7 +219,7 @@ pub(crate) async fn space_ledger(
     let policy = SpaceOperationLedgerPolicy {
         max_tracked_entries: u(cap)?,
     };
-    let rows=sqlx::query("SELECT e.operation_id,e.sequence,e.fingerprint,e.family,e.kind,e.outcome,e.resulting_generation,extract(epoch FROM e.recorded_at)::bigint AS recorded,r.member_account_id,st.destination_cloud_connection_id,st.destination_storage_connection_id FROM app.space_operation_ledger_entries e LEFT JOIN app.space_membership_operation_refs r ON r.space_id=e.space_id AND r.lifecycle_operation_id=e.operation_id LEFT JOIN app.space_cloud_storages st ON st.space_id=e.space_id AND st.generation=1 AND st.last_operation_id=e.operation_id WHERE e.space_id=$1 ORDER BY e.sequence").bind(s).fetch_all(&mut *conn).await?;
+    let rows=sqlx::query("SELECT e.operation_id,e.sequence,e.fingerprint,e.family,e.kind,e.outcome,e.resulting_generation,extract(epoch FROM e.recorded_at)::bigint AS recorded,r.member_account_id,st.destination_cloud_connection_id,st.destination_storage_connection_id,ur.upload_id,ur.item_id,ur.actor_account_id AS upload_actor FROM app.space_operation_ledger_entries e LEFT JOIN app.space_membership_operation_refs r ON r.space_id=e.space_id AND r.lifecycle_operation_id=e.operation_id LEFT JOIN app.space_cloud_storages st ON st.space_id=e.space_id AND st.generation=1 AND st.last_operation_id=e.operation_id LEFT JOIN app.space_upload_operation_refs ur ON ur.space_id=e.space_id AND ur.operation_id=e.operation_id WHERE e.space_id=$1 ORDER BY e.sequence").bind(s).fetch_all(&mut *conn).await?;
     if u(count)? != rows.len() as u64 {
         return Err(INVALID);
     }
@@ -264,6 +265,32 @@ pub(crate) async fn space_ledger(
                         ),
                     )
                 }
+                ("upload", kind, "applied") => (
+                    SpaceOperationFamily::Upload,
+                    SpaceOperationKind::Upload(match kind {
+                        "reserve" => UploadSpaceOperationKind::Reserve,
+                        "commit" => UploadSpaceOperationKind::Commit,
+                        "cancel_by_actor" => UploadSpaceOperationKind::CancelByActor,
+                        "abort_by_system" => UploadSpaceOperationKind::AbortBySystem,
+                        "observe_time" => UploadSpaceOperationKind::ObserveTime,
+                        "confirm_cleanup" => UploadSpaceOperationKind::ConfirmCleanup,
+                        _ => return Err(INVALID),
+                    }),
+                    SpaceOperationTarget::Upload {
+                        upload_id: id(
+                            r.try_get::<Option<Uuid>, _>("upload_id")?.ok_or(INVALID)?,
+                            UploadId::from_uuid,
+                        )?,
+                        item_id: id(
+                            r.try_get::<Option<Uuid>, _>("item_id")?.ok_or(INVALID)?,
+                            ItemId::from_uuid,
+                        )?,
+                    },
+                    r.try_get::<Option<Uuid>, _>("upload_actor")?
+                        .map(|v| id(v, AccountId::from_uuid))
+                        .transpose()?,
+                    SpaceOperationRecordedOutcome::Upload(UploadSpaceRecordedOutcome::Applied),
+                ),
                 ("lifecycle", "set_security_lock", result) => (
                     SpaceOperationFamily::Lifecycle,
                     SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::SetSecurityLock),

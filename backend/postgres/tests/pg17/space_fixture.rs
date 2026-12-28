@@ -153,7 +153,7 @@ async fn space_genesis_real_bundle_exact_retry_and_owned_limit() {
     assert_eq!(docs, 1);
 }
 
-async fn new_space(pg: &duovault_postgres::PgStore) -> (FixtureVerifiedDevice, SpaceId) {
+pub(super) async fn new_space(pg: &duovault_postgres::PgStore) -> (FixtureVerifiedDevice, SpaceId) {
     let (owner, cloud) = seed_actor(pg).await;
     pg.bind_fake_verified_device(owner).await.unwrap();
     let input = create_input(cloud);
@@ -163,7 +163,7 @@ async fn new_space(pg: &duovault_postgres::PgStore) -> (FixtureVerifiedDevice, S
     );
     (owner, input.space_id)
 }
-async fn bound_candidate(pg: &duovault_postgres::PgStore) -> FixtureVerifiedDevice {
+pub(super) async fn bound_candidate(pg: &duovault_postgres::PgStore) -> FixtureVerifiedDevice {
     let (actor, _) = seed_actor(pg).await;
     pg.bind_fake_verified_device(actor).await.unwrap();
     actor

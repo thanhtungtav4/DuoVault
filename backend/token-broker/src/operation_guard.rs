@@ -23,14 +23,15 @@
 //! - Chế độ `DeleteOnly` (vật liệu chỉ-xóa là allowlist thao
 //!   tác ở broker, không phải scope provider): chỉ
 //!   `DeleteObject` + mục đích `BackgroundDeletion` + đối
-//!   tượng đã đăng ký đúng space/kết nối mới được phép, kể cả
+//!   tượng đã đăng ký đúng space/kết nối (committed hoặc orphan
+//!   đã đánh dấu xóa) mới được phép, kể cả
 //!   khi `LockedCloud`; mọi cặp khác từ chối.
 //! - `ReadRange`: chỉ vé `Read`, đối tượng đã đăng ký đúng
 //!   space + kết nối. Vé đọc không thành quyền ghi/xóa.
 //! - `WriteObject`: chỉ vé `Write`/`Overwrite` tới đối tượng
-//!   mới chưa đăng ký (ghi đè là đối tượng mới + CAS manifest
-//!   tầng gọi, H3); ghi vào đối tượng đã đăng ký có sẵn bị
-//!   từ chối (cấm ghi đè tại chỗ).
+//!   mới đã đặt chỗ trong sổ durable, khớp space/kết nối
+//!   (ADR-0016 đề xuất; ghi đè là đối tượng mới + CAS manifest, H3).
+//!   Không byte nào cho ID chưa có hàng, đã commit hoặc đang dọn.
 //! - `DeleteObject`: vé `Delete` + đối tượng đã đăng ký đúng
 //!   space/kết nối (kiểm online/CAS phá hủy do domain tiêu
 //!   thụ + tầng gọi; broker không mint khẳng định thay), hoặc
@@ -201,8 +202,8 @@ pub enum MaterialState {
 redacted_debug!(MaterialState);
 
 /// Đăng ký đối tượng đích trong CSDL phía server, đóng:
-/// đã đăng ký gắn space/kết nối, mới chưa đăng ký (đối tượng
-/// tạm của lần ghi), không tra cứu được, hoặc không áp dụng
+/// đã commit gắn space/kết nối, mới đã reserve durable, orphan
+/// đã claim xóa, chưa đăng ký, không tra cứu được, hoặc không áp dụng
 /// (chỉ cho liệt kê đối soát — thao tác không gắn một đối
 /// tượng cụ thể).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -211,6 +212,18 @@ pub enum ObjectRegistration {
         space_id: SpaceId,
         connection_id: CloudConnectionId,
     },
+    /// Durable app-side reservation and single-use write authorization.
+    /// Must be derived from current server facts, not caller labels.
+    ReservedNew {
+        space_id: SpaceId,
+        connection_id: CloudConnectionId,
+    },
+    /// Durable app-side orphan purge claim; read/write still denied.
+    OrphanPendingDelete {
+        space_id: SpaceId,
+        connection_id: CloudConnectionId,
+    },
+    /// No row means no operation including write.
     UnregisteredNew,
     Unknown,
     /// Chỉ hợp lệ cho `ListForReconciliation`; mọi thao tác
@@ -491,6 +504,15 @@ fn registered_exact(request: &BrokerRequest) -> bool {
     )
 }
 
+fn reserved_exact(request: &BrokerRequest) -> bool {
+    matches!(request.object, ObjectRegistration::ReservedNew { space_id, connection_id }
+        if space_id == request.space_id && connection_id == request.connection_id)
+}
+fn orphan_exact(request: &BrokerRequest) -> bool {
+    matches!(request.object, ObjectRegistration::OrphanPendingDelete { space_id, connection_id }
+        if space_id == request.space_id && connection_id == request.connection_id)
+}
+
 fn permit(request: &BrokerRequest) -> BrokerDecision {
     BrokerDecision::Permit(BrokerPermit {
         connection_id: request.connection_id,
@@ -560,7 +582,7 @@ pub fn authorize(request: &BrokerRequest, latch: &TokenMaterialLatch) -> BrokerD
     if request.mode == BrokerMode::DeleteOnly {
         let allowed = request.operation == BrokerOperation::DeleteObject
             && request.purpose == BrokerPurpose::BackgroundDeletion
-            && registered_exact(request);
+            && (registered_exact(request) || orphan_exact(request));
         return if allowed {
             permit(request)
         } else if request.operation == BrokerOperation::DeleteObject
@@ -589,7 +611,7 @@ pub fn authorize(request: &BrokerRequest, latch: &TokenMaterialLatch) -> BrokerD
             BrokerOperation::WriteObject,
             BrokerPurpose::Ticket(TicketOperation::Write | TicketOperation::Overwrite),
         ) => {
-            if request.object == ObjectRegistration::UnregisteredNew {
+            if reserved_exact(request) {
                 permit(request)
             } else {
                 BrokerDecision::Deny(DenyReason::ObjectMismatch)
@@ -655,10 +677,13 @@ mod tests {
         // Hình dạng canonical thuận lợi nhất cho từng thao
         // tác: đích chỉ cho Copy (kết nối khác đang phục vụ
         // được), đối tượng NotApplicable chỉ cho List,
-        // UnregisteredNew chỉ cho Write, còn lại Registered
+        // ReservedNew chỉ cho Write, còn lại Registered
         // đúng space/kết nối.
         let object = match operation {
-            BrokerOperation::WriteObject => ObjectRegistration::UnregisteredNew,
+            BrokerOperation::WriteObject => ObjectRegistration::ReservedNew {
+                space_id: fixture.space_id,
+                connection_id: fixture.connection_id,
+            },
             BrokerOperation::ListForReconciliation => ObjectRegistration::NotApplicable,
             _ => ObjectRegistration::Registered {
                 space_id: fixture.space_id,
@@ -1412,6 +1437,30 @@ mod tests {
                 space_id: fixture.space_id,
                 connection_id: other_connection,
             },
+            ObjectRegistration::ReservedNew {
+                space_id: fixture.space_id,
+                connection_id: fixture.connection_id,
+            },
+            ObjectRegistration::ReservedNew {
+                space_id: other_space,
+                connection_id: fixture.connection_id,
+            },
+            ObjectRegistration::ReservedNew {
+                space_id: fixture.space_id,
+                connection_id: other_connection,
+            },
+            ObjectRegistration::OrphanPendingDelete {
+                space_id: fixture.space_id,
+                connection_id: fixture.connection_id,
+            },
+            ObjectRegistration::OrphanPendingDelete {
+                space_id: other_space,
+                connection_id: fixture.connection_id,
+            },
+            ObjectRegistration::OrphanPendingDelete {
+                space_id: fixture.space_id,
+                connection_id: other_connection,
+            },
             ObjectRegistration::UnregisteredNew,
             ObjectRegistration::Unknown,
             ObjectRegistration::NotApplicable,
@@ -1506,7 +1555,7 @@ mod tests {
                                             BrokerMode::DeleteOnly => {
                                                 operation == BrokerOperation::DeleteObject
                                                     && purpose == BrokerPurpose::BackgroundDeletion
-                                                    && exact
+                                                    && (exact || object == ObjectRegistration::OrphanPendingDelete { space_id: fixture.space_id, connection_id: fixture.connection_id })
                                             }
                                             BrokerMode::Normal => {
                                                 serving_state != CloudServingState::LockedCloud
@@ -1530,7 +1579,7 @@ mod tests {
                                                                 | TicketOperation::Overwrite,
                                                             ),
                                                         ) => object
-                                                            == ObjectRegistration::UnregisteredNew,
+                                                            == ObjectRegistration::ReservedNew { space_id: fixture.space_id, connection_id: fixture.connection_id },
                                                         (
                                                             BrokerOperation::CopyObject,
                                                             BrokerPurpose::OwnershipTransferCopy
@@ -1584,7 +1633,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(total, 2 * 3 * 5 * 8 * 6 * 6 * 2 * 4);
+        assert_eq!(total, 2 * 3 * 5 * 8 * 12 * 6 * 2 * 4);
         assert!(permits > 0);
     }
 

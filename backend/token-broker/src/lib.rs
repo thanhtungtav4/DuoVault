@@ -10,3 +10,9 @@
 #![forbid(unsafe_code)]
 
 pub mod operation_guard;
+
+#[cfg(feature = "dev-upload")]
+pub mod fake_provider;
+
+#[cfg(feature = "dev-upload")]
+mod fake_provider_client;
