@@ -7,12 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use duovault_vault_crypto::file::{ChunkSize, ContentKind, ContentSuite};
 use duovault_vault_crypto::grant::DeviceIdentity;
 use duovault_vault_crypto::keys::ContainerKey;
-use duovault_vault_crypto::slots::{PasswordCost, RecoveryKey};
+use duovault_vault_crypto::slots::{PasswordCost, RecoveryKey, validate_password_input};
 use duovault_vault_crypto::{ContainerId, Error as CryptoError, FileId};
 use duovault_vault_store::disk::StdDisk;
 use duovault_vault_store::{
-    Error as StoreError, Import, LockedVault, NewFile, SealedImport, Secrets, Signing, Store,
-    ensure_vacant,
+    CommitStatus, Error as StoreError, Import, LockedVault, NewFile, SealedImport, Secrets,
+    Signing, Store, ensure_vacant,
 };
 use zeroize::Zeroizing;
 
@@ -33,7 +33,7 @@ pub struct NewPhoto {
     pub thumbnail: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AddedPhoto {
     pub id: String,
     /// `false`: ảnh đã an toàn trên đĩa nhưng Keychain chưa ghi được mốc. App chỉ
@@ -41,13 +41,31 @@ pub struct AddedPhoto {
     pub settled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Photo {
     pub id: String,
     pub name: String,
     /// Giây Unix.
     pub added_at: u64,
     pub byte_count: u64,
+}
+
+impl std::fmt::Debug for Photo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Photo { .. }")
+    }
+}
+impl std::fmt::Debug for AddedPhoto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AddedPhoto")
+            .field("settled", &self.settled)
+            .finish_non_exhaustive()
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RemovedPhoto {
+    /// Danh mục đã cam kết; `false` nếu mốc chống quay lui chưa lưu được.
+    pub settled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -74,6 +92,8 @@ pub struct DevVault {
     epoch: AtomicU64,
     /// Lần nhập đang chạy giữ quyền làm chủ thư mục, nên mở lại phải đợi nó hủy xong.
     importing: Mutex<()>,
+    #[cfg(test)]
+    after_unlock_install: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 // `UniFFI` chỉ nhận chuỗi từ app theo giá trị.
@@ -90,6 +110,8 @@ impl DevVault {
             open: Mutex::new(None),
             epoch: AtomicU64::new(0),
             importing: Mutex::new(()),
+            #[cfg(test)]
+            after_unlock_install: Mutex::new(None),
         }
     }
 
@@ -135,6 +157,8 @@ impl DevVault {
             Ok(_) => return Err(VaultError::AlreadyExists),
             Err(error) => return Err(error.into()),
         }
+        // A rejected input must not write or replace the device identity.
+        validate_password_input(&password)?;
         let identity = create_identity(&*self.platform)?;
         let recovery = RecoveryKey::generate()?;
         let secrets = Secrets {
@@ -298,13 +322,16 @@ impl DevVault {
     ///
     /// # Errors
     /// [`VaultError::NotFound`] khi có ID lạ.
-    pub fn remove(&self, session: u64, id: String) -> Result<(), VaultError> {
+    pub fn remove(&self, session: u64, id: String) -> Result<RemovedPhoto, VaultError> {
         let id = from_hex(&id)?;
         self.with(session, |open| {
             let mut gone = vec![id];
             gone.extend(thumbnails(open)?.get(&id));
             let signing = signing(&open.identity);
-            Ok(open.store.remove(&gone, signing)?)
+            let status = open.store.remove(&gone, signing)?;
+            Ok(RemovedPhoto {
+                settled: status == CommitStatus::Settled,
+            })
         })
     }
 }
@@ -420,6 +447,22 @@ impl DevVault {
             store,
             identity,
         })?;
+        // Test a deterministic lock that wins after installation but before
+        // the unlock result returns (not a timing/sleep-based race).
+        #[cfg(test)]
+        {
+            let hook = self
+                .after_unlock_install
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        // A lock can win immediately after install (or whilst the mutex is
+        // held). Never return a successful opening for that stale session.
+        self.still(session)?;
         Ok(opened)
     }
 
@@ -576,6 +619,41 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct Memory(Mutex<HashMap<SecretItem, Vec<u8>>>);
+    impl Platform for Memory {
+        fn load(&self, item: SecretItem) -> Result<Option<Vec<u8>>, PlatformError> {
+            Ok(self.0.lock().unwrap().get(&item).cloned())
+        }
+        fn save(&self, item: SecretItem, value: Vec<u8>) -> Result<(), PlatformError> {
+            self.0.lock().unwrap().insert(item, value);
+            Ok(())
+        }
+        fn free_bytes(&self) -> Option<u64> {
+            None
+        }
+    }
+    #[test]
+    fn unlock_does_not_report_success_after_lock_wins() {
+        let root = std::env::temp_dir().join(format!(
+            "duovault-unlock-fixture-{:x?}",
+            random_id().unwrap()
+        ));
+        let vault = Arc::new(DevVault::new(
+            root.to_str().unwrap().into(),
+            Arc::new(Memory::default()),
+        ));
+        let password = "synthetic password";
+        vault.create(vault.session(), password.into()).unwrap();
+        vault.lock();
+        let weak = Arc::downgrade(&vault);
+        *vault.after_unlock_install.lock().unwrap() =
+            Some(Box::new(move || weak.upgrade().unwrap().lock()));
+        let result = vault.unlock(vault.session(), password.into());
+        assert!(!vault.is_unlocked());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(result, Err(VaultError::Locked));
+    }
     #[test]
     fn locking_during_any_chunk_even_the_last_returns_nothing() {
         let mut content = vec![0; 2 * CHUNK.bytes() + 1];

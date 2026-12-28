@@ -8,7 +8,7 @@ use duovault_vault_crypto::file::EncryptedFile;
 use duovault_vault_crypto::slots::{DeviceWrapKey, PasswordCost, RecoveryKey};
 use duovault_vault_crypto::{DeviceId, Error as CryptoError, FileId};
 use duovault_vault_store::disk::Dir;
-use duovault_vault_store::{Error, LockedVault, Report, Store};
+use duovault_vault_store::{CommitStatus, Error, LockedVault, Report, Store};
 use support::{
     Fault, ModelAnchors, ModelDisk, PASSWORD, Phone, Survives, content, contents, hex, import,
     new_file, seal,
@@ -135,7 +135,10 @@ fn removal_deletes_the_object_and_unknown_ids_change_nothing() {
         Err(Error::NotFound)
     );
     assert_eq!(store.files().len(), 2);
-    store.remove(&[ids[0], ids[0]], phone.signing()).unwrap();
+    assert_eq!(
+        store.remove(&[ids[0], ids[0]], phone.signing()).unwrap(),
+        CommitStatus::Settled
+    );
     assert_eq!(disk.names(Dir::Objects), [hex(&ids[1])]);
     assert_eq!(store.open(&ids[0]).err(), Some(Error::NotFound));
     assert_eq!(store.metadata(&ids[0]).err(), Some(Error::NotFound));
@@ -233,7 +236,10 @@ fn without_an_anchor_the_vault_is_read_only() {
         let refused = Err(Error::Unanchored);
         assert_eq!(store.remove(&ids, phone.signing()), refused);
         assert_eq!(store.set_metadata(&ids[0], b"x", phone.signing()), refused);
-        assert_eq!(store.set_password("mới", PasswordCost::MINIMUM), refused);
+        assert_eq!(
+            store.set_password("mới", PasswordCost::MINIMUM),
+            Err(Error::Unanchored)
+        );
         assert_eq!(store.adopt(phone.signing()), refused);
         assert_eq!(
             store.start_import(&new_file(1, b"x")).err(),
@@ -336,13 +342,58 @@ fn the_anchor_catches_up_before_the_next_change() {
     assert_eq!(store.files().len(), 4);
 }
 
+// A caller must be told a committed change is not yet settled; an Ok(())
+// hides precisely the status that the app needs before considering it final.
+#[test]
+fn removal_reports_unsettled_when_anchor_save_fails() {
+    let (phone, _, anchors, mut store, ids) = vault();
+    anchors.refuse.store(true, Ordering::SeqCst);
+    let status = store.remove(&ids[..1], phone.signing()).unwrap();
+    assert_eq!(status, CommitStatus::Unsettled);
+    assert_eq!(store.files().len(), 1);
+    assert!(!store.is_settled());
+    anchors.refuse.store(false, Ordering::SeqCst);
+    store.retry_pending().unwrap();
+    assert!(store.is_settled());
+}
+#[test]
+fn metadata_reports_unsettled_when_anchor_save_fails() {
+    let (phone, _, anchors, mut store, ids) = vault();
+    anchors.refuse.store(true, Ordering::SeqCst);
+    let status = store
+        .set_metadata(&ids[0], b"synthetic metadata", phone.signing())
+        .unwrap();
+    assert_eq!(status, CommitStatus::Unsettled);
+    assert_eq!(
+        store.metadata(&ids[0]).unwrap().as_slice(),
+        b"synthetic metadata"
+    );
+    assert!(!store.is_settled());
+    anchors.refuse.store(false, Ordering::SeqCst);
+    store.retry_pending().unwrap();
+    assert!(store.is_settled());
+}
+#[test]
+fn adoption_reports_unsettled_when_anchor_save_fails() {
+    let (phone, _, anchors, mut store, _) = vault();
+    let before = *store.anchor();
+    anchors.refuse.store(true, Ordering::SeqCst);
+    let status = store.adopt(phone.signing()).unwrap();
+    assert_eq!(status, CommitStatus::Unsettled);
+    assert_ne!(*store.anchor(), before);
+    assert!(!store.is_settled());
+    anchors.refuse.store(false, Ordering::SeqCst);
+    store.retry_pending().unwrap();
+    assert!(store.is_settled());
+}
+
 /// Lần ghi hỏng ở giữa phải đưa bản sao về như bản chính, nếu không thay đổi đã
 /// báo hỏng sẽ sống lại khi bản chính hỏng. Đĩa hỏng hẳn thì chưa làm được ngay,
 /// nên việc kế tiếp phải làm.
 #[test]
 fn a_failed_change_leaves_no_trace_in_the_copies() {
     type Work = fn(&Phone, &mut Vault) -> Result<(), Error>;
-    let adopt: Work = |phone, store| store.adopt(phone.signing());
+    let adopt: Work = |phone, store| store.adopt(phone.signing()).map(|_| ());
     let password: Work = |_, store| store.set_password("mới", PasswordCost::MINIMUM);
     for (name, copy, fails, then) in [
         ("catalog", "catalog.copy", adopt, password),
@@ -694,4 +745,22 @@ fn a_creation_that_reports_failure_leaves_no_vault() {
             }
         }
     }
+}
+
+#[test]
+fn file_identifier_debug_is_opaque() {
+    let id = FileId::new([42; 16]).unwrap();
+    assert_eq!(format!("{id:?}"), "FileId { .. }");
+}
+#[test]
+fn new_file_debug_does_not_expose_metadata() {
+    assert_eq!(
+        format!("{:?}", new_file(123, b"synthetic metadata")),
+        "NewFile { .. }"
+    );
+}
+#[test]
+fn catalog_entry_debug_does_not_expose_metadata_or_ids() {
+    let (_, _, _, store, _) = vault();
+    assert_eq!(format!("{:?}", store.files()[0]), "Entry { .. }");
 }
