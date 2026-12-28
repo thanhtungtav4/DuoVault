@@ -81,7 +81,10 @@ lẫn dựng lại:
 - `wipe_vault` (không space/item): nguồn `device_registry`,
   nguyên nhân `primary_revoked` hoặc `former_primary_demoted`;
   nguồn `vault_transfer`, nguyên nhân
-  `received_vault_destination_revoked`.
+  `received_vault_destination_revoked`, `received_vault_transfer_cancelled`,
+  `received_vault_transfer_expired` (migration 0046). New transfer wipes
+  require the exact destination, verified receipt and same transaction as
+  terminal transition; registry pointer must not be the destination.
 - `clear_space_cache` (một space): nguồn `space_config`,
   nguyên nhân `cache_disabled`; nguồn `lifecycle`, đúng 12 mã
   `lifecycle_*` của các kind vòng đời thật sự phát hiệu ứng xóa

@@ -69,7 +69,7 @@ impl StoreTransaction {
         transfer: VaultTransferId,
     ) -> Result<RelayAdmissionRead, StoreError> {
         self.run(async |conn| {
-            let state = load(conn, account, transfer).await?;
+            let state = load(conn, account, transfer, false).await?;
             validate_admission_read(
                 state.record,
                 &state.expected,
@@ -96,7 +96,7 @@ impl StoreTransaction {
         presented: &PresentedRelaySession,
     ) -> Result<StoreForwardAdmissionPlan, StoreError> {
         self.run(async |conn| {
-            let state = load(conn, account, transfer).await?;
+            let state = load(conn, account, transfer, false).await?;
             plan_store_forward_admission(
                 state.record,
                 &state.expected,
@@ -118,12 +118,15 @@ struct Snapshot {
     session: ExpectedRelaySessionBinding,
     admitted: bool,
     now: UnixSeconds,
+    #[cfg(all(unix, pg17_tests))]
+    head_generation: Option<i64>,
 }
 
 async fn load(
     conn: &mut PgConnection,
     account: AccountId,
     transfer: VaultTransferId,
+    exclusive_head: bool,
 ) -> Result<Snapshot, StoreError> {
     let read_committed: bool = sqlx::query_scalar(
         "SELECT pg_catalog.current_setting('transaction_isolation') = 'read committed'",
@@ -147,13 +150,15 @@ async fn load(
         return Err(INVALID);
     }
     // Same order as 0024: transfer row first, then admission head.
-    let head: Option<(Option<i64>, Option<Uuid>)> = sqlx::query_as(
-        "SELECT extract(epoch FROM last_observed_at)::bigint,active_store_forward_transfer_id
-         FROM app.account_relay_admission_ledgers WHERE account_id=$1 FOR SHARE",
-    )
-    .bind(account.as_uuid())
-    .fetch_optional(&mut *conn)
-    .await?;
+    let head_sql = if exclusive_head {
+        "SELECT extract(epoch FROM last_observed_at)::bigint,active_store_forward_transfer_id,generation FROM app.account_relay_admission_ledgers WHERE account_id=$1 FOR UPDATE"
+    } else {
+        "SELECT extract(epoch FROM last_observed_at)::bigint,active_store_forward_transfer_id,generation FROM app.account_relay_admission_ledgers WHERE account_id=$1 FOR SHARE"
+    };
+    let head: Option<(Option<i64>, Option<Uuid>, i64)> = sqlx::query_as(head_sql)
+        .bind(account.as_uuid())
+        .fetch_optional(&mut *conn)
+        .await?;
     let now = UnixSeconds::new(
         sqlx::query_scalar(
             "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint",
@@ -161,7 +166,7 @@ async fn load(
         .fetch_one(&mut *conn)
         .await?,
     );
-    let (last_observed, holder) = head.unwrap_or((None, None));
+    let (last_observed, holder, _) = head.unwrap_or((None, None, 0));
     let cutoff = now
         .get()
         .checked_sub(RELAY_STORE_FORWARD_WINDOW_SECS)
@@ -248,5 +253,12 @@ async fn load(
         session,
         admitted,
         now,
+        #[cfg(all(unix, pg17_tests))]
+        head_generation: head.map(|h| h.2),
     })
 }
+
+#[cfg(all(unix, pg17_tests))]
+mod fixture_admission;
+#[cfg(all(unix, pg17_tests))]
+pub use fixture_admission::{FixtureAdmissionOutcome, FixtureObjectDeclaration};

@@ -35955,8 +35955,8 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
 _RECFIELD_TABLES = 75
-_RECFIELD_TRIGGERS = 147
-_RECFIELD_FUNCTIONS = 108
+_RECFIELD_TRIGGERS = 149
+_RECFIELD_FUNCTIONS = 110
 _RECFIELD_MULTI_TABLE = 25
 
 
@@ -36764,6 +36764,68 @@ def mutation_fixtures_0044(sql):
         ("0044 comment only", sql+"\n-- reviewed\n", False),
     ]
 
+# App grant and wipe fence: append-only exact normalized statements, with
+# targeted policy mutations rejected; the SQL itself is also exercised on PG17.
+MIGRATION_0045 = MIGRATIONS_DIR / "0045_relay_admission_egress_allowance.sql"
+_EXPECTED_0045_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "ac63f5ccfd3f8e82438c990b6945cd1e81521062b63c57ceb155dcd2614135cd",
+    "aff09c5a6ba9b1da2f0ec783d118500b8b15b9c0a6a79794eafa31bff17905da",
+    "a0e2c12e26c3f9379949486ba82b47833f4ef12d9a407c2a84d42bbd37e1e70d",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+def validate_0045(sql: str):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0045_STATEMENTS, "0045 exact reviewed invariants and grants")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0045(sql):
+    return [
+        ('0045 same transaction', sql.replace('package_xmin IS DISTINCT FROM this_xid', 'false', 1), True),
+        ('0045 reservation', sql.replace("reservation_state IS DISTINCT FROM 'reserved'", 'false', 1), True),
+        ('0045 formula', sql.replace('2*package_bytes::numeric+16777216', '3*package_bytes::numeric+16777216', 1), True),
+        ('0045 metadata unit', sql.replace('NEW.request_metadata_bytes IS DISTINCT FROM metadata_unit', 'false', 1), True),
+        ('0045 grant', sql.replace('GRANT INSERT ON app.relay_egress_allowances TO duetvault_app', 'GRANT INSERT,UPDATE ON app.relay_egress_allowances TO duetvault_app', 1), True),
+        ('0045 other role', sql.replace('TO duetvault_app;', 'TO duetvault_worker;', 1), True),
+        ("0045 comment only", sql+"\n-- reviewed\n", False),
+    ]
+
+MIGRATION_0046 = MIGRATIONS_DIR / "0046_relay_received_wipe_fence.sql"
+_EXPECTED_0046_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "8ba4c7b55a30486f6297bc5773243e1d73f72b78f98e5d9d243e10d5c4c111fd",
+    "6a8f2c3b763182a10324b5d041defa40b1a7ecdcea1fbcd9bc3a7bebba04f587",
+    "c83f3709250bf169644ac69a46fc20d00ec7560d898d8dd18c6c9291455fde5c",
+    "657e15bcc2d5b1bd71a44f6198f6a69e10736cb14c896f33ca80814242007f29",
+    "aabcb212076317cc050c3232d4cfe45622a88b7b16587b2ac4dee643918f36c7",
+    "92413802a607cd45fc682930dd358f1e0edf6b87d53105c326ee98e5f144cb72",
+    "60e0db324ec3aff4206ac60b09ba5644e9ff379b72d1e161e32306f4be30956f",
+    "d03a09c249cf37dc15e7db4082c5ca544daf5f8783b5f06b9b6e47ef2dfad23c",
+    "812921b835261edf8618a1261315d36467e6eefeca32ccee1fe44f72d14f9e8f",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+def validate_0046(sql: str):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0046_STATEMENTS, "0046 exact reviewed invariants and grants")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0046(sql):
+    return [
+        ('0046 primary', sql.replace('primary_id=NEW.device_id', 'false', 1), True),
+        ('0046 received', sql.replace('transfer_row.received_verified_at IS NULL', 'false', 1), True),
+        ('0046 actual destination', sql.replace('NEW.device_id IS DISTINCT FROM transfer_row.destination_device_id', 'false', 1), True),
+        ('0046 same transaction', sql.replace('transfer_row.transition_xmin IS DISTINCT FROM this_xid', 'false', 1), True),
+        ('0046 cause', sql.replace('NEW.cause_code IS DISTINCT FROM expected_cause', 'false', 1), True),
+        ('0046 deferred requirement', sql.replace('matching<>1', 'false', 1), True),
+        ('0046 final primary', sql.replace('primary_id=NEW.destination_device_id', 'false', 1), True),
+        ("0046 comment only", sql+"\n-- reviewed\n", False),
+    ]
+
+
 def mutation_fixtures_0043(sql):
     return [
         ("0043 old catalog pin",sql.replace("b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de","0"*64),True),
@@ -36854,9 +36916,12 @@ def row_lock_findings(chain: str):
                                     r"(?: of (\w+(?:,\w+)*))?", segment):
                 # FROM/JOIN sources preceding the locking clause. If OF is
                 # present, only its actual aliases are locked (0024).
+                # PostgreSQL accepts both AS aliases and bare aliases. Do
+                # not mistake a following SQL clause for an alias; any OF
+                # name not resolved still fails closed.
                 refs = re.findall(r"\b(?:from|join) app\s*\.\s*(\w+)"
-                                  r"(?: as (\w+))?", segment[:lock.start()])
-                aliases = {alias or table: table for table, alias in refs}
+                                  r"(?: as (\w+)| (?!where\b|join\b|inner\b|left\b|right\b|full\b|cross\b|natural\b|on\b|using\b|for\b|group\b|order\b|having\b|limit\b|offset\b|fetch\b|union\b|intersect\b|except\b|window\b|returning\b|into\b|set\b|loop\b|end\b|then\b|else\b)(\w+))?", segment[:lock.start()])
+                aliases = {explicit or bare_alias or table: table for table, explicit, bare_alias in refs}
                 if lock[2]:
                     names = lock[2].split(",")
                     if not all(alias in aliases for alias in names):
@@ -36905,10 +36970,17 @@ def mutation_fixtures_row_lock_chain(chain):
     findings, _ = row_lock_findings(worker)
     assert ("duetvault_worker", "guard_notification_deliveries",
             "notification_delivery_undeleted_refs", "share") in findings
+    # New 0046 locks the mutable transfer alias, not immutable operation
+    # refs. A malicious/accidental OF on the bare reference alias must fail.
+    alias_mutation = chain.replace("FOR SHARE OF t;\n    this_xid:=", "FOR SHARE OF o;\n    this_xid:=", 1)
+    assert alias_mutation != chain
+    alias_findings, alias_errors = row_lock_findings(alias_mutation)
+    assert not alias_errors and ("duetvault_app", "guard_vault_transfer_wipe_destination", "account_vault_transfer_operations", "share") in alias_findings
     return [
         ("row-lock original 0033 rejected", old, True),
         ("row-lock new FOR KEY SHARE rejected", mutate, True),
         ("row-lock worker missing UPDATE rejected", worker, True),
+        ("row-lock bare OF alias missing UPDATE rejected", alias_mutation, True),
         ("row-lock comment-only change accepted", chain + "\n-- FOR SHARE\n", False),
     ]
 
@@ -37007,6 +37079,8 @@ def main() -> int:
         ("0042_relay_upload_attempts", MIGRATION_0042, validate_0042, mutation_fixtures_0042),
         ("0043_relay_egress", MIGRATION_0043, validate_0043, mutation_fixtures_0043),
         ("0044_relay_cto02", MIGRATION_0044, validate_0044, mutation_fixtures_0044),
+        ("0045_relay_admission_egress_allowance", MIGRATION_0045, validate_0045, mutation_fixtures_0045),
+        ("0046_relay_received_wipe_fence", MIGRATION_0046, validate_0046, mutation_fixtures_0046),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "
