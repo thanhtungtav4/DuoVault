@@ -22,6 +22,8 @@ mkdir -p "$out/java" "$out/host" "$out/jniLibs"
 cargo build --locked -p duovault-vault-dev -p uniffi-bindgen
 "$lib_dir/debug/uniffi-bindgen" generate --library "$lib_dir/debug/$host_library" \
   --language kotlin --out-dir "$out/java" --no-format
+python3 "$root/tools/mobile/redact_dev_vault_kotlin.py" \
+  "$out/java/uniffi/duovault_vault_dev/duovault_vault_dev.kt"
 cp "$lib_dir/debug/$host_library" "$out/host/"
 for abi in "$@"; do
   case "$abi" in

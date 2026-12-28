@@ -19,7 +19,7 @@
     <string name="devvault_error_other">Chưa làm được lúc này. Thử lại sau.</string>
     <string name="devvault_error_short">Mật khẩu cần ít nhất 8 ký tự.</string>
     <string name="devvault_error_unreadable">Không đọc được ảnh này.</string>
-    <string name="devvault_error_unsettled">Ảnh đã nằm trong két, nhưng mốc chống quay lui chưa ghi xong. Đừng xóa ảnh gốc.</string>
+    <string name="devvault_error_unsettled">Thay đổi đã ghi vào danh mục, nhưng mốc chống quay lui chưa lưu xong. Hãy giữ ảnh gốc, khóa két rồi mở lại để kiểm tra.</string>
     <string name="devvault_password">Mật khẩu két</string>
     <string name="devvault_photo_name">Ảnh %1$d</string>
     <string name="devvault_readonly">Két chỉ xem được: mốc chống quay lui trên máy này đã mất.</string>
@@ -37,6 +37,7 @@
     <string name="devvault_unlock_recovery">Dùng khóa khôi phục</string>
     <string name="devvault_unlock_title">Két đang khóa</string>
     <string name="devvault_viewer_detail">%1$s · %2$s</string>
+    <string name="devvault_retry">Thử lại</string>
     <string name="devvault_working">Đang xử lý</string>
     <plurals name="devvault_pending">
         <item quantity="other">Đã chọn %1$d ảnh. Két tự khóa khi bộ chọn ảnh mở ra; mở lại để mã hóa và thêm ảnh.</item>

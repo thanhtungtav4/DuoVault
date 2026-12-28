@@ -29,6 +29,6 @@ mod vault;
 
 pub use error::VaultError;
 pub use platform::{Platform, PlatformError, SecretItem};
-pub use vault::{AddedPhoto, DevVault, NewPhoto, OpenedVault, Photo};
+pub use vault::{AddedPhoto, DevVault, NewPhoto, OpenedVault, Photo, RemovedPhoto};
 
 uniffi::setup_scaffolding!();

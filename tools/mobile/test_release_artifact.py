@@ -47,6 +47,30 @@ class ReleaseArtifactTest(unittest.TestCase):
                     with self.assertRaisesRegex(SystemExit, "unexpectedly contains demo marker"):
                         check_android(path)
 
+    def test_entry_names_and_dev_vault_marker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fake.apk"
+            for name, data in (("lib/arm64-v8a/libduovault_vault_dev.so", b"stripped"),
+                               ("assets/dev-vault/", b""),
+                               ("assets/config.bin", b"dev-vault")):
+                with self.subTest(name=name):
+                    with ZipFile(path, "w") as apk:
+                        apk.writestr("classes.dex", b"fake-dex")
+                        apk.writestr("AndroidManifest.xml", b"fake-manifest")
+                        apk.writestr("resources.arsc", b"release_locked_title")
+                        apk.writestr(name, data)
+                    with self.assertRaisesRegex(SystemExit, "demo marker"):
+                        check_android(path)
+            app = Path(directory) / "DuoVault.app"
+            app.mkdir()
+            (app / "DuoVault").write_bytes(b"fake-binary")
+            (app / "Info.plist").write_bytes(b"fake-plist")
+            (app / "Release.strings").write_bytes(b"release.locked.title")
+            nested = app / "Frameworks" / "dev-vault"
+            nested.mkdir(parents=True)
+            with self.assertRaisesRegex(SystemExit, "demo marker"):
+                check_ios(app)
+
     def test_ios_rejects_prototype_crypto(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "DuoVault.app"

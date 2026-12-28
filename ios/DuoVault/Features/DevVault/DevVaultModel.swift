@@ -5,20 +5,33 @@ import SwiftUI
 /// đổi trạng thái khóa của nó.
 @MainActor
 final class DevVaultModel: ObservableObject {
-    enum Screen: Equatable {
+    enum Screen: Equatable, CustomDebugStringConvertible {
         case closed
         case opening
+        case unavailable
         case create
         /// Hiện đúng một lần, ngay sau khi tạo két.
         case recoveryKey(String)
         case unlock
         case photos
+        var debugDescription: String {
+            switch self {
+            case .closed: "closed"
+            case .opening: "opening"
+            case .unavailable: "unavailable"
+            case .create: "create"
+            case .recoveryKey: "recoveryKey(<redacted>)"
+            case .unlock: "unlock"
+            case .photos: "photos"
+            }
+        }
     }
 
-    struct Viewed: Equatable {
+    struct Viewed: Equatable, CustomDebugStringConvertible {
         let photo: Photo
         /// `nil` khi còn đang giải mã.
         var image: UIImage?
+        var debugDescription: String { "Viewed(<redacted>)" }
     }
 
     static let minimumPasswordLength = 8
@@ -46,18 +59,27 @@ final class DevVaultModel: ObservableObject {
     }
 
     func open() async {
-        guard screen == .closed else { return }
+        guard screen == .closed || screen == .unavailable else { return }
+        let started = session
         screen = .opening
+        notice = nil
         do {
             let vault = try vault ?? makeVault()
             self.vault = vault
             vaultSession = vault.session()
         } catch {
             notice = Self.explain(error)
+            screen = .unavailable
             return
         }
-        if let exists = await run({ vault, _ in try vault.exists() }) {
+        let exists = await run({ vault, _ in try vault.exists() })
+        guard started == session, screen == .opening else { return }
+        if let exists {
             screen = exists ? .unlock : .create
+        } else {
+            vault?.lock()
+            vault = nil
+            screen = .unavailable
         }
     }
 
@@ -164,10 +186,14 @@ final class DevVaultModel: ObservableObject {
     }
 
     func remove(_ photo: Photo) async {
-        guard await run({ try $0.remove(session: $1, id: photo.id) }) != nil else { return }
+        guard screen == .photos, !isReadOnly else { return }
+        let started = session
+        guard let removed = await run({ try $0.remove(session: $1, id: photo.id) }) else { return }
         viewed = nil
         thumbnails[photo.id] = nil
         await showPhotos()
+        guard started == session else { return }
+        if !removed.settled { notice = "devvault.error.unsettled" }
     }
 
     private func showPhotos() async {
