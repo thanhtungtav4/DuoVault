@@ -17,3 +17,15 @@ async fn actual_two_host_metadata_sessions() {
     );
     crate::dev_space_http::fixture::run_peer_native_metadata_journey(Some(&path)).await;
 }
+
+#[tokio::test]
+#[ignore = "requires explicitly compiled local Swift host with synthetic core and disposable PG17"]
+async fn actual_host_encrypted_image_upload() {
+    let binary =
+        std::path::PathBuf::from(std::env::var_os("DUETVAULT_PEER_UPLOAD_HOST_BIN").unwrap());
+    let path = binary.canonicalize().unwrap();
+    assert!(path.is_file());
+    assert_eq!(path.file_name().unwrap(), "dev-peer-upload-host");
+    assert!(path.starts_with("/private/tmp") || path.starts_with("/tmp"));
+    crate::dev_upload_http::peer_host_upload(&path).await;
+}

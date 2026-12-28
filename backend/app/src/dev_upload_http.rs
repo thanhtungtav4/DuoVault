@@ -610,3 +610,132 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
     }
     b.abort();
 }
+
+/// Opt-in host evidence. Capture the bounded requests at loopback ingress, never
+/// on the normal server. The fixed fake plaintext sentinel must not cross HTTP.
+pub(crate) async fn peer_host_upload(binary: &std::path::Path) {
+    use axum::{
+        body::Body,
+        middleware::{Next, from_fn},
+    };
+    use std::sync::Mutex;
+    let pg = store().await;
+    let (actor, cloud) = crate::dev_space_http::fixture::seed_actor_with_otp(&pg, true).await;
+    pg.bind_fake_verified_device(actor).await.unwrap();
+    let input = create_input(cloud);
+    pg.create_fake_space(actor, input).await.unwrap();
+    let space = input.space_id.as_uuid();
+    let upload = Uuid::new_v4();
+    let object = Uuid::new_v4();
+    let client_token = token();
+    let internal_token = token();
+    let cleanup_token = token();
+    let provider_write = token();
+    let provider_delete = token();
+    let observed = Arc::new(Mutex::new(Vec::<(bool, usize, [u8; 32])>::new()));
+    let capture = {
+        let observed = observed.clone();
+        move |request: Request, next: Next| {
+            let observed = observed.clone();
+            async move {
+                let (parts, body) = request.into_parts();
+                let bytes = to_bytes(body, 131_072).await.unwrap();
+                let sentinel = b"DUETVAULT-SYNTHETIC-IMAGE-NOT-USER-DATA";
+                assert!(!bytes.windows(sentinel.len()).any(|x| x == sentinel));
+                assert!(!bytes.starts_with(b"BM"));
+                if parts.uri.path().starts_with("/v1/dev/upload/") {
+                    let is_part = parts.method == axum::http::Method::PUT;
+                    if is_part {
+                        assert!(bytes.len() > 822 && bytes.starts_with(b"DVFC"));
+                    } else {
+                        assert!(bytes.len() <= 4096);
+                    }
+                    observed
+                        .lock()
+                        .unwrap()
+                        .push((is_part, bytes.len(), digest(&bytes)));
+                }
+                next.run(Request::from_parts(parts, Body::from(bytes)))
+                    .await
+            }
+        }
+    };
+    let routes = Router::new()
+        .route("/internal/dev/upload", post(internal))
+        .route("/v1/dev/upload/reserve", post(reserve))
+        .route("/v1/dev/upload/issue", post(issue))
+        .route("/v1/dev/upload/commit", post(commit))
+        .layer(axum::middleware::map_response(no_store))
+        .layer(from_fn(capture.clone()))
+        .with_state(Arc::new(Fixture {
+            pg: pg.clone(),
+            actor,
+            internal_token: internal_token.clone(),
+            client_token: client_token.clone(),
+        }));
+    let (app, a) = listen(routes).await;
+    let (provider, p) = listen(
+        duovault_token_broker::fake_provider::router(&provider_write, &provider_delete).unwrap(),
+    )
+    .await;
+    let (broker, _) = duovault_token_broker::fake_upload_broker::loopback_routes(LoopbackConfig {
+        app,
+        provider,
+        internal_token,
+        client_token: client_token.clone(),
+        cleanup_token,
+        provider_write,
+        provider_delete,
+    })
+    .unwrap();
+    let (broker, b) = listen(broker.layer(from_fn(capture))).await;
+    let binary = binary.to_path_buf();
+    let status = tokio::task::spawn_blocking(move || {
+        let mut child = std::process::Command::new(binary)
+            .env_clear()
+            .env("DUETVAULT_PEER_UPLOAD_APP_PORT", app.port().to_string())
+            .env(
+                "DUETVAULT_PEER_UPLOAD_BROKER_PORT",
+                broker.port().to_string(),
+            )
+            .env("DUETVAULT_PEER_UPLOAD_PROOF", client_token)
+            .env("DUETVAULT_PEER_SPACE", space.to_string())
+            .env("DUETVAULT_PEER_UPLOAD_ID", upload.to_string())
+            .env("DUETVAULT_PEER_OBJECT_ID", object.to_string())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                let _ = child.wait();
+                panic!("native upload host fixture timed out");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    })
+    .await
+    .unwrap();
+    assert!(status.success(), "native upload host failed");
+    let mut conn = admin().await;
+    let (u,o,q,size,hash):(String,String,String,i64,Vec<u8>)=sqlx::query_as("SELECT u.state,o.state,q.state,o.ciphertext_size,o.ciphertext_digest FROM app.space_item_uploads u JOIN app.space_upload_object_registry o USING(upload_id) JOIN app.account_quota_ledger_entries q ON q.upload_id=u.upload_id WHERE u.upload_id=$1 AND o.object_id=$2").bind(upload).bind(object).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(
+        (u.as_str(), o.as_str(), q.as_str()),
+        ("committed", "committed", "used")
+    );
+    let captured = observed.lock().unwrap();
+    assert_eq!(captured.len(), 9);
+    let parts: Vec<_> = captured.iter().filter(|x| x.0).collect();
+    assert_eq!(parts.len(), 2, "one ciphertext part plus a denied replay");
+    for (_, len, d) in parts {
+        assert_eq!(i64::try_from(*len).unwrap(), size);
+        assert_eq!(d.as_slice(), hash.as_slice());
+    }
+    drop(captured);
+    a.abort();
+    b.abort();
+    p.abort();
+}

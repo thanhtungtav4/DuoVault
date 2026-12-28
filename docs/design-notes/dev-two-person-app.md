@@ -86,3 +86,33 @@ vắng mặt trong APK test mặc định; 3 launcher guard unit đạt. **UNRUN
 Mac chưa có emulator, không suy ra app Android đã nối mạng. Việc trao đổi ảnh
 còn phụ thuộc việc 6/7; chưa chứng minh ảnh, key provisioning hay plaintext
 capture đầy đủ.
+
+
+## Checkpoint upload ảnh giả trên host (nền việc 6 `954737c`)
+
+`tools/mobile/verify_peer_upload_host.sh` dựng thư viện UniFFI riêng với feature
+`peer-upload-fixture` (mặc định tắt). Core tạo bitmap giả cố định 16×16 trong
+RAM, dùng `FileEncryptor` thật và khóa file ngẫu nhiên, xác thực Space/epoch/object;
+Swift chỉ nhận ciphertext và SHA-256 ciphertext. Core kiểm giải mã đúng bitmap,
+tag xác thực file lỗi và sai context đều bị từ chối; không xuất khóa/bản rõ.
+Host Swift chỉ có transport loopback cứng, nằm ngoài tất cả target app; không
+có proof fixture hoặc transport này trong executable thường. PG17 dựng lại OTP
+service thật với fake mail trong test process, bind device bằng fixture riêng;
+OTP không cấp quyền. Host chạy reserve, issue, một PUT ciphertext, complete và
+commit qua TCP app/broker/provider giả; proof sai, commit sớm, replay PUT đều
+bị từ chối, retry commit đúng được chấp nhận. Test chặn BMP/sentinel bản rõ ở
+mọi body loopback app/broker, ghi digest/kích thước ciphertext và đối chiếu
+object, quota, upload đã commit trên PG17. Không log ID, khóa hoặc nội dung.
+
+Kiểm cục bộ: metadata TCP host 1/1 và upload TCP host 1/1 (ledger 51,
+0 failed/ignored trong từng runner opt-in), native receipt guard 10/10,
+core fixture unit + clippy và app test-cfg clippy đạt, Cargo.lock không đổi.
+Android JVM 63/63, compile instrumentation opt-in, Release APK thực build và
+scan không có marker dev; Python mobile 15/15.
+
+Đây là **host candidate evidence**, một actor upload; không phải cặp app chạy
+trên simulator/emulator, không claim production device PoP, provisioning khóa
+giữa hai người, manifest mã hóa hoặc giải mã phía người nhận. Work7 cần cung
+cấp download/lease trước khi nối luồng nhận ảnh. Feature này không thay core
+release hay định dạng; release scanner tiếp tục cấm marker DevPeer. Không nâng
+G2/AC hoặc tick release gate.
