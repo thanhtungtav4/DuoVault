@@ -826,6 +826,10 @@ pub(super) async fn add_secondary(
         FixturePendingResult::Created
     );
     actor.expected.generation += 1;
+    // Begin stamped the registry with DB time; approval evidence observed
+    // before that event is correctly refused, so observe it afresh.
+    let at = UnixSeconds::new(now());
+    let until = UnixSeconds::new(at.get() + 60);
     let op = DeviceOperationId::new();
     let assertion = VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
         account,
