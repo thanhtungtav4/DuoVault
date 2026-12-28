@@ -301,6 +301,12 @@ def check_constraints(db):
               + ";ROLLBACK;")
         cases.append(("23514", "ck_auth_rate_limits_axis_cap",
                       limit(axis=f"'otp_{axis}'", hits=hits(cap + 1))))
+    for axis, cap in (("space_create_account", 10), ("space_invite_issue_account", 10),
+                      ("space_invite_generation_account", 60), ("space_invite_present_device", 10),
+                      ("space_invite_present_ip", 30)):
+        db.ok("BEGIN;" + limit(axis=f"'{axis}'", hits=hits(cap)) + ";ROLLBACK;")
+        cases.append(("23514", "ck_auth_rate_limits_axis_cap",
+                      limit(axis=f"'{axis}'", hits=hits(cap + 1))))
     # Every column that must be present.
     for build, names in (
             (identity, "identity_id lookup_tag tag_key_version created_at"),

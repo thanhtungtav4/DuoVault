@@ -239,7 +239,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 47
+LAST_MIGRATION = 50
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -438,9 +438,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["77|77|75"], "table inventory or app grants mismatch")
+        require(stats == ["79|79|77"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["115"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["118"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -450,10 +450,10 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["202|152"], "index or user-trigger inventory mismatch")
+            == ["207|155"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
         projection_checks.check_catalog(DB, s, version=LAST_MIGRATION)
-        print("catalog: 77 app tables; 115 functions; 202 indexes; 152 user triggers; exact ACL/catalog; state schema private",
+        print("catalog: 79 app tables; 118 functions; 207 indexes; 155 user triggers; exact ACL/catalog; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -4763,7 +4763,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 47,
+    require(files[-1].version == LAST_MIGRATION == 50,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5072,6 +5072,12 @@ def main():
         check_preflight_plants(cid,46,[("0046 old directive constraint drift", "ALTER TABLE app.account_device_directive_entries DROP CONSTRAINT ck_account_device_directive_entries_axes_matrix;")])
         run(cid, [46], final=False)
         check_preflight_plants(cid,47,[("0047 session ACL drift", "GRANT UPDATE ON app.account_auth_sessions TO duetvault_worker;")])
+        run(cid, [47], final=False)
+        check_preflight_plants(cid,48,[("0048 old rate-limit ACL drift", "GRANT INSERT ON app.auth_rate_limits TO duetvault_worker;")])
+        run(cid, [48], final=False)
+        check_preflight_plants(cid,49,[("0049 old invite ACL drift", "GRANT UPDATE ON app.space_invites TO duetvault_worker;")])
+        run(cid, [49], final=False)
+        check_preflight_plants(cid,50,[("0050 old membership ACL drift", "GRANT UPDATE ON app.space_memberships TO duetvault_worker;")])
         run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
@@ -5175,7 +5181,7 @@ def checked_native_fixture(*, drift, worker):
         yield env
 
 
-def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False, claim_fence_only=False, relay_admission_only=False, relay_http_only=False, device_registry_only=False):
+def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False, claim_fence_only=False, relay_admission_only=False, relay_http_only=False, device_registry_only=False, space_only=False):
     if all_tests:
         import native_test_guard
         return native_test_guard.run_full(checked_native_fixture, DB.parents[1])
@@ -5185,12 +5191,16 @@ def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False,
     with checked_native_fixture(drift=True, worker=worker) as native_env:
         env = {k: v for k, v in native_env.items() if k != "DUETVAULT_TEST_PG17_WORKER_URL"}
         args = ["cargo", "test", "-p", "duovault-postgres", "--test", "pg17", "--locked", "--offline",
-                "device_registry::" if device_registry_only else "relay_admission::" if relay_admission_only else "claim_fence::" if claim_fence_only else "otp_effects::projection_" if projection_only else "worker_expiry::" if worker_expiry_only else "worker_store::" if worker_only else
+                "space_fixture::" if space_only else "device_registry::" if device_registry_only else "relay_admission::" if relay_admission_only else "claim_fence::" if claim_fence_only else "otp_effects::projection_" if projection_only else "worker_expiry::" if worker_expiry_only else "worker_store::" if worker_only else
                 "rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift"]
         if not login_service_only and not seed_only and not relay_http_only:
             result = subprocess.run(args, cwd=DB.parents[1], env=native_env).returncode
-            if result or (not session_rate_only and not device_registry_only):
+            if result or (not session_rate_only and not device_registry_only and not space_only):
                 return result
+        if space_only:
+            space_args = ["cargo", "test", "-p", "duovault-app", "--lib", "--locked",
+                          "--offline", "dev_space_http::fixture::", "--", "--nocapture"]
+            return subprocess.run(space_args, cwd=DB.parents[1], env=env).returncode
         if device_registry_only:
             device_args = ["cargo", "test", "-p", "duovault-app", "--lib", "--locked",
                            "--offline", "dev_device_registry_http::fixture::", "--", "--nocapture"]
@@ -5979,7 +5989,7 @@ def relay_egress_tests():
         with contextlib.closing(Session(cid)) as migrated:
             migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
             completed=plan(migrated)
-            require(len(completed.applied)==46 and [m.version for m in completed.pending]==[47],"0046 populated reconnect pending")
+            require(len(completed.applied)==46 and [m.version for m in completed.pending]==list(range(47,LAST_MIGRATION+1)),"0046 populated reconnect pending")
             projection_checks.check_catalog(DB,migrated,version=46)
         with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
             require(exact_snapshot(existing)==before_45,"0045/0046 modified relay history/counters")
@@ -6000,12 +6010,41 @@ def relay_egress_tests():
         with contextlib.closing(Session(cid)) as migrated:
             migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
             completed=plan(migrated)
-            require(len(completed.applied)==47 and not completed.pending,"0047 populated reconnect pending")
+            require(len(completed.applied)==47 and [m.version for m in completed.pending]==list(range(48,LAST_MIGRATION+1)),"0047 populated reconnect pending")
             projection_checks.check_catalog(DB,migrated,version=47)
         with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
             require(exact_snapshot(existing)==before_47,"0047 modified relay history/counters")
             require(existing.send("SELECT (SELECT count(*) FROM app.account_auth_session_device_bindings),(SELECT count(*) FROM app.account_pending_device_session_bindings);")==["0|0"],"0047 inferred historical binding")
-        print("0045/0046/0047 populated upgrade: exact existing relay rows/counters, refs and directives; historical OTP session unchanged, no historical device binding; reconnect no pending",flush=True)
+        (fixed_rate_now,)=login_db.ok(f"SELECT {login_checks.NOW};")
+        login_db.ok(login_checks.limit().replace(login_checks.NOW,f"'{fixed_rate_now}'::timestamptz"))
+        old_rate_sql="SELECT to_jsonb(r)::text FROM app.auth_rate_limits r ORDER BY 1;"
+        old_rates=login_db.ok(old_rate_sql)
+        require(bool(old_rates),"0048 populated rate limit fixture missing")
+        run(cid,[48],final=False)
+        require(login_db.ok(old_rate_sql)==old_rates,"0048 modified historical rate limits")
+        require(login_db.ok(old_session_sql)==old_session_snapshot,"0048 changed historical OTP session")
+        with contextlib.closing(Session(cid)) as migrated:
+            migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+            completed=plan(migrated)
+            require(len(completed.applied)==48 and [m.version for m in completed.pending]==list(range(49,LAST_MIGRATION+1)),"0048 populated reconnect pending")
+            projection_checks.check_catalog(DB,migrated,version=48)
+        run(cid,[49],final=False)
+        require(login_db.ok(old_rate_sql)==old_rates and login_db.ok(old_session_sql)==old_session_snapshot,"0049 modified historical authentication rows")
+        with contextlib.closing(Session(cid)) as migrated:
+            migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+            completed=plan(migrated)
+            require(len(completed.applied)==49 and [m.version for m in completed.pending]==list(range(50,LAST_MIGRATION+1)),"0049 populated reconnect pending")
+            projection_checks.check_catalog(DB,migrated,version=49)
+        run(cid,[50],final=False)
+        require(login_db.ok(old_rate_sql)==old_rates and login_db.ok(old_session_sql)==old_session_snapshot,"0050 modified historical authentication rows")
+        with contextlib.closing(Session(cid)) as migrated:
+            migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+            completed=plan(migrated)
+            require(len(completed.applied)==50 and not completed.pending,"0050 populated reconnect pending")
+            projection_checks.check_catalog(DB,migrated,version=50)
+        with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
+            require(existing.send("SELECT count(*) FROM app.space_membership_operation_refs;")==["0"],"0050 inferred historical operation targets")
+        print("0045–0050 populated upgrade: exact existing relay rows/counters, refs and directives; historical OTP session/rate limits unchanged, no historical device binding; reconnect no pending",flush=True)
 
 def relay_allowance_tests():
     """0045 real app grant; every rejected bundle rolls back without spend."""
@@ -6111,6 +6150,8 @@ if __name__ == "__main__":
         sys.exit(ready_drift_only(claim_fence_only=True))
     if sys.argv[1:] == ["--relay-http-tests"]:
         sys.exit(ready_drift_only(relay_http_only=True))
+    if sys.argv[1:] == ["--space-tests"]:
+        sys.exit(ready_drift_only(space_only=True))
     if sys.argv[1:] == ["--device-registry-tests"]:
         sys.exit(ready_drift_only(device_registry_only=True))
     if sys.argv[1:] == ["--relay-admission-tests"]:

@@ -1,0 +1,601 @@
+//! Test-only transport proof; the verifier holds typed server facts, not
+//! identity, reauth or key assertions parsed from the caller.
+#![allow(clippy::unwrap_used)]
+use super::*;
+use crate::dev_login_issue::tests::{admin, keys, seed, store};
+use axum::body::{Body, to_bytes};
+use duovault_domain::{
+    device_registry::ExpectedDeviceBinding,
+    ids::*,
+    invite::{JoinOutcome, UnixSeconds},
+    lease::{AccessMode, PolicyVersion},
+    lifecycle::DeleteMode,
+    membership::VerifiedMemberKeyProvisionAssertion,
+    otp_passkey_defence::{
+        AccountOtpDefence, OtpPurpose, OtpRecordOutcome, OtpVerificationOutcome,
+    },
+    permission::MemberPermissions,
+    sensitive_action::{
+        GrantSessionBinding, ReauthenticationMethod, SensitiveAction, VerifiedReauthentication,
+    },
+    space::{Epoch, Role},
+    space_config::{SpaceConfig, UnknownDevicePolicy},
+};
+use duovault_postgres::{
+    FixtureConfirmMember, FixtureInviteIssue, FixtureInviteOutcome, FixtureInviteProof,
+    FixtureMemberDeparture, FixturePendingAction, FixtureSpaceCreate, FixtureSpaceCreateOutcome,
+    FixtureVerifiedDevice, PgStore, fixture_confirm_member_binding, fixture_departure_binding,
+};
+use sqlx::Connection;
+use std::{net::SocketAddr, sync::Mutex, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+};
+use uuid::Uuid;
+
+#[derive(Clone, Copy)]
+enum Action {
+    Create(FixtureSpaceCreate),
+    List,
+    Generation(SpaceId),
+    Issue(FixtureInviteIssue),
+    Consume(FixtureInviteProof),
+    Cancel(SpaceId, InviteId),
+    End(FixtureInviteProof, AccountId, FixturePendingAction),
+    Confirm(FixtureConfirmMember),
+    Depart(FixtureMemberDeparture, bool),
+}
+impl Action {
+    fn op(self) -> Operation {
+        match self {
+            Self::Create(_) => Operation::Create,
+            Self::List => Operation::List,
+            Self::Generation(_) => Operation::InviteGeneration,
+            Self::Issue(_) => Operation::InviteIssue,
+            Self::Consume(_) => Operation::InviteConsume,
+            Self::Cancel(..) => Operation::InviteCancel,
+            Self::End(_, _, FixturePendingAction::OwnerReject) => Operation::PendingReject,
+            Self::End(_, _, FixturePendingAction::CandidateWithdraw) => Operation::PendingWithdraw,
+            Self::End(_, _, FixturePendingAction::ObserveExpiry) => Operation::PendingExpiry,
+            Self::Confirm(_) => Operation::Confirm,
+            Self::Depart(_, true) => Operation::Revoke,
+            Self::Depart(_, false) => Operation::Leave,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) struct VerifiedAction {
+    actor: FixtureVerifiedDevice,
+    action: Action,
+}
+// Only test orchestration can install typed facts; the TCP client cannot
+// send identity/action/reauth/key provision in a request body.
+struct Verifier(Arc<Mutex<Option<VerifiedAction>>>);
+impl SpaceVerifier for Verifier {
+    fn verify(&self, headers: &HeaderMap, op: Operation) -> Option<Verified> {
+        let mut proofs = headers.get_all("x-test-space-proof").iter();
+        if proofs.next()?.to_str().ok()? != "disposable-space-proof" || proofs.next().is_some() {
+            return None;
+        }
+        let action = *self.0.lock().ok()?;
+        action.filter(|a| a.action.op() == op)
+    }
+}
+struct Port(PgStore);
+fn outcome(value: FixtureInviteOutcome) -> &'static str {
+    match value {
+        FixtureInviteOutcome::Pending | FixtureInviteOutcome::Retry(JoinOutcome::Pending) => {
+            "pending"
+        }
+        FixtureInviteOutcome::Retry(JoinOutcome::Accepted) => "accepted",
+        FixtureInviteOutcome::Rejected | FixtureInviteOutcome::Retry(JoinOutcome::Rejected) => {
+            "rejected"
+        }
+        FixtureInviteOutcome::Withdrawn | FixtureInviteOutcome::Retry(JoinOutcome::Withdrawn) => {
+            "withdrawn"
+        }
+        FixtureInviteOutcome::Expired | FixtureInviteOutcome::Retry(JoinOutcome::Expired) => {
+            "expired"
+        }
+        FixtureInviteOutcome::JoinLimitReached => "join_limit",
+        FixtureInviteOutcome::Cancelled => "cancelled",
+        FixtureInviteOutcome::Retry(JoinOutcome::VerificationFailed) => "verification_failed",
+    }
+}
+impl SpacePort for Port {
+    fn execute(&self, action: Verified, request: Request) -> ReplyFuture<'_> {
+        Box::pin(async move {
+            if !matches!(to_bytes(request.into_body(), 0).await, Ok(b) if b.is_empty()) {
+                return denied();
+            }
+            let VerifiedAction { actor, action } = action;
+            let pg = &self.0;
+            match action {
+                Action::Create(input) => match pg.create_fake_space(actor,input).await {
+                    Ok(FixtureSpaceCreateOutcome::Created) => (StatusCode::CREATED,Json(serde_json::json!({"space_id":input.space_id.as_uuid().to_string()}))).into_response(),
+                    Ok(FixtureSpaceCreateOutcome::AlreadyCreated) => Json(serde_json::json!({"space_id":input.space_id.as_uuid().to_string()})).into_response(),
+                    _ => denied(),
+                },
+                Action::List => match pg.list_fake_spaces(actor).await {
+                    Ok(rows) => Json(serde_json::json!({"spaces":rows.iter().map(|s| serde_json::json!({"space_id":s.space.as_uuid().to_string(),"role":if s.role==Role::Owner {"owner"} else {"member"},"locked":s.locked})).collect::<Vec<_>>()})).into_response(),
+                    Err(_) => denied(),
+                },
+                Action::Generation(s) => match pg.fake_invite_generation(actor,s).await {
+                    Ok(g) => Json(serde_json::json!({"generation":g})).into_response(), Err(_) => denied(),
+                },
+                Action::Issue(i) => match pg.issue_fake_invite(actor,i).await {
+                    Ok(v) => (StatusCode::CREATED,Json(serde_json::json!({"invite_id":v.invite_id.as_uuid().to_string(),"generation":v.generation,"expires_at":v.expires_at.get()}))).into_response(), Err(_) => denied(),
+                },
+                Action::Consume(i) => match pg.consume_fake_invite(actor,i).await {
+                    Ok(v) => Json(serde_json::json!({"outcome":outcome(v)})).into_response(), Err(_) => denied(),
+                },
+                Action::Cancel(s,i) => match pg.cancel_fake_invite(actor,s,i).await {
+                    Ok(v) => Json(serde_json::json!({"outcome":outcome(v)})).into_response(), Err(_) => denied(),
+                },
+                Action::End(proof,candidate,how) => match pg.end_fake_pending(actor,proof,candidate,how).await {
+                    Ok(v) => Json(serde_json::json!({"outcome":outcome(v)})).into_response(), Err(_) => denied(),
+                },
+                Action::Depart(input,revoke) => {
+                    let at = UnixSeconds::new(i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()).unwrap());
+                    let until = UnixSeconds::new(at.get()+60);
+                    let reauth=revoke.then(||VerifiedReauthentication::from_server_verification_with_binding_and_session(actor.expected.account_id,Some(actor.device_id),SensitiveOperationId::from_uuid(input.membership_operation.as_uuid()).unwrap(),SensitiveAction::RevokeMember{space:input.space,member:input.member},ReauthenticationMethod::VaultPassword,at,until,fixture_departure_binding(actor,input,true),GrantSessionBinding::from_server_session(actor.session_id).unwrap()));
+                    match pg.depart_fake_space_member(actor,input,reauth).await {Ok(())=>StatusCode::NO_CONTENT.into_response(),Err(_)=>denied()}
+                },
+                Action::Confirm(input) => {
+                    let at = UnixSeconds::new(i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()).unwrap());
+                    let until = UnixSeconds::new(at.get()+60);
+                    let provision=VerifiedMemberKeyProvisionAssertion::from_server_verification(input.space,actor.expected.account_id,actor.device_id,input.candidate,input.invite,input.attempt,input.epoch,input.policy_version,input.membership_operation,at,until);
+                    let reauth=VerifiedReauthentication::from_server_verification_with_binding_and_session(actor.expected.account_id,Some(actor.device_id),SensitiveOperationId::from_uuid(input.membership_operation.as_uuid()).unwrap(),SensitiveAction::ConfirmMember{space:input.space,member:input.candidate},ReauthenticationMethod::VaultPassword,at,until,fixture_confirm_member_binding(actor,input),GrantSessionBinding::from_server_session(actor.session_id).unwrap());
+                    match pg.confirm_fake_space_member(actor,input,provision,reauth).await {Ok(())=>StatusCode::NO_CONTENT.into_response(),Err(_)=>denied()}
+                },
+            }
+        })
+    }
+}
+struct TcpFixture {
+    addr: SocketAddr,
+    action: Arc<Mutex<Option<VerifiedAction>>>,
+    server: JoinHandle<()>,
+}
+impl TcpFixture {
+    async fn start(pg: &PgStore) -> Self {
+        let action = Arc::new(Mutex::new(None));
+        let routes = router(SpaceHttp {
+            verifier: Box::new(Verifier(action.clone())),
+            port: Box::new(Port(pg.clone())),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        Self {
+            addr,
+            action,
+            server,
+        }
+    }
+}
+impl Drop for TcpFixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+async fn call(
+    fixture: &TcpFixture,
+    actor: FixtureVerifiedDevice,
+    action: Action,
+    path: &str,
+    proof: bool,
+) -> Response {
+    *fixture.action.lock().unwrap() = Some(VerifiedAction { actor, action });
+    let mut socket = TcpStream::connect(fixture.addr).await.unwrap();
+    let header = if proof {
+        "X-Test-Space-Proof: disposable-space-proof\r\n"
+    } else {
+        ""
+    };
+    let request = format!(
+        "POST /v1/dev/spaces/{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n{header}\r\n"
+    );
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), socket.read_to_end(&mut raw))
+        .await
+        .unwrap()
+        .unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = std::str::from_utf8(&raw[..split]).unwrap();
+    assert!(head.starts_with("HTTP/1.1 "));
+    assert!(
+        head.lines()
+            .any(|line| line.eq_ignore_ascii_case("cache-control: no-store")),
+        "{head}"
+    );
+    assert!(
+        !head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+    );
+    let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    Response::builder()
+        .status(status)
+        .body(Body::from(raw[split + 4..].to_vec()))
+        .unwrap()
+}
+async fn json(r: Response) -> serde_json::Value {
+    assert!(r.status().is_success());
+    serde_json::from_slice(&to_bytes(r.into_body(), 4096).await.unwrap()).unwrap()
+}
+fn random_tag() -> [u8; 32] {
+    let mut b = [0; 32];
+    b[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    b[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    b
+}
+async fn seed_actor(pg: &duovault_postgres::PgStore) -> (FixtureVerifiedDevice, CloudConnectionId) {
+    let fake_email = format!("space-http-{}@example.test", Uuid::new_v4());
+    let account = seed(pg, &keys(), &fake_email).await;
+    let mut admin = admin().await;
+    let (identity,at):(Uuid,i64)=sqlx::query_as("SELECT e.current_identity_id,extract(epoch FROM a.created_at)::bigint FROM app.account_email_changes e JOIN app.accounts a USING(account_id) WHERE e.account_id=$1").bind(account.as_uuid()).fetch_one(&mut admin).await.unwrap();
+    let email = EmailIdentityId::from_uuid(identity).unwrap();
+    let primary: Uuid = sqlx::query_scalar(
+        "SELECT primary_device_id FROM app.account_device_registries WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut admin)
+    .await
+    .unwrap();
+    let primary = DeviceId::from_uuid(primary).unwrap();
+    let cloud = CloudConnectionId::new();
+    let storage = Uuid::new_v4();
+    let op = Uuid::new_v4();
+    let mut tx = admin.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO app.account_quota_ledgers(account_id,phase,max_tracked_entries,terminal_retention_seconds,generation,entries_created,entries_purged,entries_transferred_in,entries_transferred_out,markers_purged,reserve_writes,convert_writes,release_writes,hold_writes,migration_release_writes,space_release_writes,transfer_writes,purge_writes,close_writes,delete_writes,created_at,last_operation_at) VALUES($1,'open',1000,31536000,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,to_timestamp($2),to_timestamp($2))").bind(account.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO app.account_cloud_connections(cloud_connection_id,owner_account_id,storage_connection_id,provider,provider_account_ref_id,oauth_scope_binding_id,state_kind,created_at,last_event_at,generation,last_operation_id,last_operation_kind,last_operation_outcome,last_operation_recorded_at,last_operation_device_id,last_operation_base_generation,last_operation_resulting_generation,last_operation_resulting_state_kind) VALUES($1,$2,$3,'google_drive',$4,$5,'connected',to_timestamp($6),to_timestamp($6),1,$7,'create','applied',to_timestamp($6),$8,0,1,'connected')").bind(cloud.as_uuid()).bind(account.as_uuid()).bind(storage).bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(at).bind(op).bind(primary.as_uuid()).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,2,$3,'cloud_connection','create','applied',1,to_timestamp($4))").bind(account.as_uuid()).bind(op).bind(random_tag().as_slice()).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE app.account_operation_ledgers SET generation=3,entry_count=2,next_sequence=3,updated_at=to_timestamp($2) WHERE account_id=$1").bind(account.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let t = UnixSeconds::new(at);
+    let mut otp = AccountOtpDefence::genesis(account, t);
+    let challenge = OtpChallengeId::new();
+    let attempt = OtpVerificationAttemptId::new();
+    let _ = otp.issue(challenge, OtpPurpose::SignIn, email, t);
+    let _ = otp.begin_verification(challenge, attempt, OtpPurpose::SignIn, email, t);
+    let OtpRecordOutcome::Verified { assertion, .. } =
+        otp.record_outcome(challenge, attempt, OtpVerificationOutcome::CodeMatched, t)
+    else {
+        panic!("fixture OTP")
+    };
+    let mut tx = pg.begin().await.unwrap();
+    let session = tx
+        .create_otp_session(assertion, random_tag(), 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let actor = FixtureVerifiedDevice {
+        expected: ExpectedDeviceBinding {
+            account_id: account,
+            generation: 1,
+            primary_device_id: primary,
+        },
+        session_id: session.session_id(),
+        device_id: primary,
+    };
+    (actor, cloud)
+}
+fn create_input(cloud: CloudConnectionId) -> FixtureSpaceCreate {
+    let config = SpaceConfig::new(
+        MemberPermissions {
+            can_view: true,
+            can_add: false,
+            can_delete_own_items: false,
+            can_delete_space: false,
+        },
+        AccessMode::Free,
+        None,
+        true,
+        false,
+        UnknownDevicePolicy::Block,
+    )
+    .unwrap();
+    FixtureSpaceCreate {
+        space_id: SpaceId::new(),
+        operation_id: SpaceCreationOperationId::new(),
+        config_operation_id: SpaceConfigOperationId::new(),
+        storage_operation_id: SpaceCloudMigrationOperationId::new(),
+        cloud_connection_id: cloud,
+        config,
+        delete_mode: DeleteMode::Recovery24h,
+    }
+}
+
+#[tokio::test]
+async fn fixture_space_tcp_create_invite_confirm_depart_and_scoped_list() {
+    let pg = store().await;
+    let tcp = TcpFixture::start(&pg).await;
+    let (owner, cloud) = seed_actor(&pg).await;
+    let (candidate, _) = seed_actor(&pg).await;
+    let (stranger, _) = seed_actor(&pg).await;
+    let create = create_input(cloud);
+    assert!(
+        !call(&tcp, owner, Action::Create(create), "create", true)
+            .await
+            .status()
+            .is_success()
+    );
+    for actor in [owner, candidate, stranger] {
+        pg.bind_fake_verified_device(actor).await.unwrap();
+    }
+    assert!(
+        !call(&tcp, owner, Action::Create(create), "create", false)
+            .await
+            .status()
+            .is_success()
+    );
+    let s = create.space_id;
+    assert_eq!(
+        call(&tcp, owner, Action::Create(create), "create", true)
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        json(call(&tcp, owner, Action::List, "list", true).await).await["spaces"][0]["role"],
+        "owner"
+    );
+    assert_eq!(
+        json(call(&tcp, stranger, Action::List, "list", true).await).await["spaces"],
+        serde_json::json!([])
+    );
+    let g = json(
+        call(
+            &tcp,
+            owner,
+            Action::Generation(s),
+            "invite-generation",
+            true,
+        )
+        .await,
+    )
+    .await["generation"]
+        .as_i64()
+        .unwrap();
+    let i = FixtureInviteIssue {
+        space: s,
+        invite: InviteId::new(),
+        expected_generation: g,
+        digest: random_tag(),
+    };
+    assert_eq!(
+        call(&tcp, owner, Action::Issue(i), "invite-issue", true)
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    let p = FixtureInviteProof {
+        space: s,
+        owner: owner.expected.account_id,
+        invite: i.invite,
+        attempt: JoinAttemptId::new(),
+        digest: i.digest,
+        ip_tag: random_tag(),
+    };
+    assert_eq!(
+        json(call(&tcp, candidate, Action::Consume(p), "invite-consume", true).await).await["outcome"],
+        "pending"
+    );
+    assert_eq!(
+        json(call(&tcp, candidate, Action::List, "list", true).await).await["spaces"],
+        serde_json::json!([])
+    );
+    let input = FixtureConfirmMember {
+        space: s,
+        candidate: candidate.expected.account_id,
+        invite: i.invite,
+        attempt: p.attempt,
+        alias: WatermarkAliasId::new(),
+        membership_operation: MembershipOperationId::new(),
+        lifecycle_operation: LifecycleOperationId::new(),
+        epoch: Epoch::from_raw(1).unwrap(),
+        policy_version: PolicyVersion::new(1),
+    };
+    assert!(
+        !call(&tcp, stranger, Action::Confirm(input), "confirm", true)
+            .await
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        call(&tcp, owner, Action::Confirm(input), "confirm", true)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        json(call(&tcp, candidate, Action::List, "list", true).await).await["spaces"][0]["role"],
+        "member"
+    );
+    assert_eq!(
+        json(call(&tcp, stranger, Action::List, "list", true).await).await["spaces"],
+        serde_json::json!([])
+    );
+    assert!(
+        !call(
+            &tcp,
+            owner,
+            Action::Cancel(s, i.invite),
+            "invite-cancel",
+            true
+        )
+        .await
+        .status()
+        .is_success()
+    );
+    assert!(
+        !call(
+            &tcp,
+            candidate,
+            Action::End(
+                p,
+                candidate.expected.account_id,
+                FixturePendingAction::CandidateWithdraw
+            ),
+            "pending-withdraw",
+            true
+        )
+        .await
+        .status()
+        .is_success()
+    );
+    assert_eq!(
+        call(
+            &tcp,
+            owner,
+            Action::Confirm(FixtureConfirmMember {
+                policy_version: PolicyVersion::new(2),
+                ..input
+            }),
+            "confirm",
+            true
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let leave = FixtureMemberDeparture {
+        space: s,
+        owner: owner.expected.account_id,
+        member: candidate.expected.account_id,
+        membership_operation: MembershipOperationId::new(),
+        lifecycle_operation: LifecycleOperationId::new(),
+        epoch: Epoch::from_raw(1).unwrap(),
+        policy_version: PolicyVersion::new(2),
+    };
+    assert!(
+        !call(&tcp, stranger, Action::Depart(leave, false), "leave", true)
+            .await
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        call(&tcp, candidate, Action::Depart(leave, false), "leave", true)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        json(call(&tcp, candidate, Action::List, "list", true).await).await["spaces"],
+        serde_json::json!([])
+    );
+    let after = FixtureMemberDeparture {
+        epoch: Epoch::from_raw(2).unwrap(),
+        policy_version: PolicyVersion::new(3),
+        ..leave
+    };
+    assert_eq!(
+        call(&tcp, candidate, Action::Depart(after, false), "leave", true)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let g = json(
+        call(
+            &tcp,
+            owner,
+            Action::Generation(s),
+            "invite-generation",
+            true,
+        )
+        .await,
+    )
+    .await["generation"]
+        .as_i64()
+        .unwrap();
+    let i2 = FixtureInviteIssue {
+        space: s,
+        invite: InviteId::new(),
+        expected_generation: g,
+        digest: random_tag(),
+    };
+    assert_eq!(
+        call(&tcp, owner, Action::Issue(i2), "invite-issue", true)
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    let p2 = FixtureInviteProof {
+        invite: i2.invite,
+        attempt: JoinAttemptId::new(),
+        digest: i2.digest,
+        ip_tag: random_tag(),
+        ..p
+    };
+    assert_eq!(
+        json(call(&tcp, candidate, Action::Consume(p2), "invite-consume", true).await).await["outcome"],
+        "pending"
+    );
+    let join2 = FixtureConfirmMember {
+        invite: i2.invite,
+        attempt: p2.attempt,
+        alias: WatermarkAliasId::new(),
+        membership_operation: MembershipOperationId::new(),
+        lifecycle_operation: LifecycleOperationId::new(),
+        epoch: Epoch::from_raw(2).unwrap(),
+        policy_version: PolicyVersion::new(3),
+        ..input
+    };
+    assert_eq!(
+        call(&tcp, owner, Action::Confirm(join2), "confirm", true)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let revoke = FixtureMemberDeparture {
+        membership_operation: MembershipOperationId::new(),
+        lifecycle_operation: LifecycleOperationId::new(),
+        epoch: Epoch::from_raw(2).unwrap(),
+        policy_version: PolicyVersion::new(4),
+        ..leave
+    };
+    assert!(
+        !call(
+            &tcp,
+            candidate,
+            Action::Depart(revoke, true),
+            "revoke",
+            true
+        )
+        .await
+        .status()
+        .is_success()
+    );
+    assert_eq!(
+        call(&tcp, owner, Action::Depart(revoke, true), "revoke", true)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        json(call(&tcp, candidate, Action::List, "list", true).await).await["spaces"],
+        serde_json::json!([])
+    );
+    let retry = FixtureMemberDeparture {
+        epoch: Epoch::from_raw(3).unwrap(),
+        policy_version: PolicyVersion::new(5),
+        ..revoke
+    };
+    assert_eq!(
+        call(&tcp, owner, Action::Depart(retry, true), "revoke", true)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let state:(i64,i64,i64,i64)=sqlx::query_as("SELECT s.epoch,s.policy_version,s.membership_version,a.last_sequence FROM app.spaces s JOIN app.space_audit_logs a USING(space_id) WHERE s.space_id=$1").bind(s.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(state, (3, 5, 5, 5));
+}
