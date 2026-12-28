@@ -1906,13 +1906,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The photo is in the vault, but the Keychain has not finished saving. Do not delete the original."
+            "value": "The change is in the vault catalog, but the rollback marker has not been saved. Keep the original, lock the vault and reopen it to check."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ảnh đã nằm trong két, nhưng Keychain chưa ghi xong. Đừng xóa ảnh gốc."
+            "value": "Thay đổi đã ghi vào danh mục, nhưng mốc chống quay lui chưa lưu xong. Hãy giữ ảnh gốc, khóa két rồi mở lại để kiểm tra."
           }
         }
       }
