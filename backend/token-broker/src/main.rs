@@ -19,7 +19,37 @@ async fn main() -> ExitCode {
     if healthcheck_requested(std::env::args().skip(1)) {
         return healthcheck_exit_code();
     }
-    match run(INFO, Router::new()).await {
+    // Feature-independent guard: accidentally enabling the fake provider
+    // in the regular/release binary refuses startup, not a silent fallback.
+    let enabled = match std::env::var("DEV_FAKE_PROVIDER_ENABLED") {
+        Ok(v) if v == "true" => true,
+        Ok(v) if v == "false" => false,
+        Err(std::env::VarError::NotPresent) => false,
+        _ => return ExitCode::FAILURE,
+    };
+    let routes = if enabled {
+        if std::env::var("APP_ENV").ok().as_deref() != Some("dev") {
+            return ExitCode::FAILURE;
+        }
+        #[cfg(not(feature = "dev-upload"))]
+        return ExitCode::FAILURE;
+        #[cfg(feature = "dev-upload")]
+        {
+            let Ok(write) = std::env::var("DEV_FAKE_PROVIDER_WRITE_TOKEN") else {
+                return ExitCode::FAILURE;
+            };
+            let Ok(delete) = std::env::var("DEV_FAKE_PROVIDER_DELETE_TOKEN") else {
+                return ExitCode::FAILURE;
+            };
+            match duovault_token_broker::fake_provider::router(&write, &delete) {
+                Some(routes) => routes,
+                None => return ExitCode::FAILURE,
+            }
+        }
+    } else {
+        Router::new()
+    };
+    match run(INFO, routes).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("token-broker: {error}");

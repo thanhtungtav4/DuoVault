@@ -474,3 +474,265 @@ pub fn observe_fixture_device_lock(
     }
     Ok(changed)
 }
+
+/// Exact server-derived provisional upload axes; client can choose a fresh
+/// intent ID and item but never the storage destination or authority.
+pub struct FixtureUploadIntent {
+    pub upload_id: crate::ids::UploadId,
+    pub item_id: crate::ids::ItemId,
+    pub reserve_operation_id: crate::ids::UploadOperationId,
+    pub destination: crate::ids::StorageConnectionId,
+    pub bundle: crate::upload::UploadBundle,
+}
+
+/// Use the real upload domain reserve. This narrow fixture does not pretend
+/// to know provider free capacity, so only the exact application quota
+/// reservation effect is returned to the adapter to persist.
+/// # Errors
+/// Invalid actor/lifecycle, quota, clock, bundle or unexpected effect.
+pub fn reserve_fixture_upload(
+    lifecycle: &crate::lifecycle::SpaceLifecycle,
+    snapshot: &crate::lifecycle::LifecycleSnapshot,
+    input: FixtureUploadIntent,
+    quota: &crate::upload::UploadQuotaSnapshot,
+    now: UnixSeconds,
+) -> Result<crate::upload::SpaceItemUpload, crate::upload::UploadError> {
+    use crate::upload::{SpaceItemUpload, UploadEffect, UploadError, UploadOutcome, UploadPolicy};
+    let (upload, outcome) = SpaceItemUpload::reserve(
+        lifecycle,
+        snapshot,
+        input.reserve_operation_id,
+        input.upload_id,
+        input.item_id,
+        input.destination,
+        input.bundle,
+        UploadPolicy::cto(),
+        quota,
+        now,
+    )?;
+    let expected = [UploadEffect::ReserveQuota {
+        owner: upload.owner(),
+        item_id: upload.item_id(),
+        bytes: upload.quota_bytes(),
+    }];
+    if !matches!(outcome,UploadOutcome::Applied{effects} if effects.as_slice()==expected) {
+        return Err(UploadError::SnapshotMismatch);
+    }
+    Ok(upload)
+}
+
+/// Rehydrate the actual upload row after the PG adapter has independently
+/// matched every immutable field to its durable quota entry. A missing
+/// history or mismatched binding must not be repaired.
+/// # Errors
+/// Invalid stored upload state, fingerprint, or expected binding.
+pub fn rehydrate_fixture_upload(
+    binding: &crate::upload::ExpectedUploadBinding,
+    state: crate::upload::UploadState,
+    generation: u64,
+    last_event: UnixSeconds,
+    last_operation: Option<crate::upload::UploadLastOperation>,
+    now: UnixSeconds,
+) -> Result<crate::upload::SpaceItemUpload, crate::upload::UploadError> {
+    use crate::upload::{SpaceItemUpload, SpaceItemUploadRecord};
+    SpaceItemUpload::rehydrate(
+        SpaceItemUploadRecord::from_storage(
+            binding.space_id,
+            binding.upload_id,
+            binding.item_id,
+            binding.actor,
+            binding.device_id,
+            binding.owner_at_reserve,
+            binding.destination,
+            binding.epoch,
+            binding.policy_version,
+            binding.bundle,
+            binding.total,
+            binding.provider_reserved,
+            binding.reserved_at,
+            binding.deadline,
+            state,
+            generation,
+            last_event,
+            binding.reserve_operation_id,
+            last_operation,
+            binding.max_evidence_window_secs,
+        ),
+        binding,
+        now,
+    )
+}
+
+/// Record an actual fixture upload transition with its exact typed target.
+/// Reserve uses the persisted reserve ID; commit/cancel/system abort use the
+/// recorded last operation, while time observation/cleanup carry a fresh
+/// server op ID and the actual resulting state/generation.
+/// # Errors
+/// Receipt not matching current domain state or ledger refusal.
+pub fn record_fixture_upload_operation(
+    upload: &crate::upload::SpaceItemUpload,
+    ledger: &mut crate::space_operation_ledger::SpaceOperationLedger,
+    kind: crate::space_operation_ledger::UploadSpaceOperationKind,
+    operation: crate::ids::UploadOperationId,
+    fingerprint: crate::operation_ledger::OperationIntentFingerprint,
+    now: UnixSeconds,
+) -> Result<(), crate::space_operation_ledger::SpaceOperationLedgerError> {
+    use crate::space_operation_ledger::{
+        SpaceOperationFamily, SpaceOperationKind, SpaceOperationLedgerError,
+        SpaceOperationLedgerOutcome, SpaceOperationRecordedOutcome, SpaceOperationTarget,
+        UploadSpaceOperationKind as Kind, UploadSpaceRecordedOutcome,
+        VerifiedSpaceOperationRecordAssertion,
+    };
+    use crate::upload::{UploadOperationKind, UploadState};
+    let invalid = SpaceOperationLedgerError::InvalidRecord;
+    let actor = match kind {
+        Kind::Reserve
+            if upload.reserve_operation_id() == operation
+                && upload.generation() == 0
+                && matches!(upload.state(), UploadState::Reserved) =>
+        {
+            Some(upload.actor())
+        }
+        Kind::Commit | Kind::CancelByActor | Kind::AbortBySystem => {
+            let last = upload.to_record().last_operation().ok_or(invalid)?;
+            let expected = match kind {
+                Kind::Commit => UploadOperationKind::Commit,
+                Kind::CancelByActor => UploadOperationKind::CancelByActor,
+                Kind::AbortBySystem => UploadOperationKind::AbortBySystem,
+                _ => return Err(invalid),
+            };
+            if last.id != operation || last.kind != expected {
+                return Err(invalid);
+            }
+            last.actor
+        }
+        Kind::ObserveTime
+            if upload.generation() == 1
+                && matches!(upload.state(), UploadState::CleanupPending { .. }) =>
+        {
+            None
+        }
+        Kind::ConfirmCleanup
+            if upload.generation() == 2 && matches!(upload.state(), UploadState::Closed { .. }) =>
+        {
+            None
+        }
+        _ => return Err(invalid),
+    };
+    let assertion = VerifiedSpaceOperationRecordAssertion::from_server_verification(
+        upload.space_id(),
+        operation.as_uuid(),
+        SpaceOperationFamily::Upload,
+        SpaceOperationKind::Upload(kind),
+        SpaceOperationTarget::Upload {
+            upload_id: upload.upload_id(),
+            item_id: upload.item_id(),
+        },
+        actor,
+        None,
+        fingerprint,
+        SpaceOperationRecordedOutcome::Upload(UploadSpaceRecordedOutcome::Applied),
+        upload.generation(),
+    );
+    if !matches!(
+        ledger.record(assertion, now)?,
+        SpaceOperationLedgerOutcome::Applied { .. }
+    ) {
+        return Err(invalid);
+    }
+    Ok(())
+}
+
+/// Compose the actual upload commit with its exact audit and receipt ledger.
+/// The PG fixture persists the effects and item genesis in the same commit.
+/// # Errors
+/// Stale fence/authority/provider verification, capacity or bad effect.
+pub struct FixtureUploadCommit<'a> {
+    pub lifecycle: &'a crate::lifecycle::SpaceLifecycle,
+    pub snapshot: &'a crate::lifecycle::LifecycleSnapshot,
+    pub verification: &'a crate::upload::UploadVerificationEvidence,
+    pub operation: crate::ids::UploadOperationId,
+    pub fingerprint: crate::operation_ledger::OperationIntentFingerprint,
+    pub now: UnixSeconds,
+}
+
+/// Apply one exact fixture upload publication with the related journals.
+/// # Errors
+/// Invalid current actor, provider verification, fence or effect shape.
+pub fn commit_fixture_upload(
+    upload: &mut crate::upload::SpaceItemUpload,
+    input: FixtureUploadCommit<'_>,
+    audit: &mut crate::space_audit_log::SpaceAuditLog,
+    ledger: &mut crate::space_operation_ledger::SpaceOperationLedger,
+) -> Result<crate::item_deletion::ItemDeletion, crate::upload::UploadError> {
+    let FixtureUploadCommit {
+        lifecycle,
+        snapshot,
+        verification,
+        operation,
+        fingerprint,
+        now,
+    } = input;
+    use crate::space_audit_log::{
+        SpaceAuditActor, SpaceAuditKind, SpaceAuditSource, VerifiedSpaceAuditAppendAssertion,
+    };
+    use crate::space_operation_ledger::UploadSpaceOperationKind;
+    use crate::upload::{UploadAuditKind, UploadEffect, UploadError, UploadOutcome};
+    let (outcome, item) = upload.commit(lifecycle, snapshot, operation, verification, now)?;
+    let UploadOutcome::Applied { effects } = outcome else {
+        return Err(UploadError::InvalidState);
+    };
+    let item = item.ok_or(UploadError::InvalidState)?;
+    // The fixture uses no provider-capacity reservation. Exactly the
+    // app-quota conversion, item publication and audit must be present.
+    if effects.len() < 3
+        || !matches!(effects[0],UploadEffect::ConvertQuotaReservationToUsed{owner,item_id,bytes} if owner==upload.owner()&&item_id==upload.item_id()&&bytes==upload.quota_bytes())
+        || !matches!(effects[1],UploadEffect::PublishItem{item_id,added_by,quota_bytes,epoch} if item_id==upload.item_id()&&added_by==upload.actor()&&quota_bytes==upload.quota_bytes()&&epoch==upload.epoch())
+        || !matches!(effects[2],UploadEffect::Audit(ev) if ev.kind==UploadAuditKind::ItemAdded&&ev.space_id==upload.space_id()&&ev.item_id==upload.item_id()&&ev.actor==upload.actor()&&ev.occurred_at==now)
+        || effects.len() > 4
+        || effects.get(3).is_some_and(|ev| {
+            !matches!(
+                ev,
+                UploadEffect::Notify {
+                    kind: UploadAuditKind::ItemAdded,
+                    ..
+                }
+            )
+        })
+    {
+        return Err(UploadError::SnapshotMismatch);
+    }
+    let UploadEffect::Audit(event) = effects[2] else {
+        return Err(UploadError::InvalidState);
+    };
+    let planned = audit
+        .plan_append(
+            VerifiedSpaceAuditAppendAssertion::from_server_verification(
+                upload.space_id(),
+                SpaceAuditSource::Upload(operation),
+                SpaceAuditKind::Upload(UploadAuditKind::ItemAdded),
+                SpaceAuditActor::Account(upload.actor()),
+                Some(upload.item_id()),
+                None,
+                now,
+                None,
+                Some(event),
+            ),
+            now,
+        )
+        .map_err(|_| UploadError::InvalidState)?;
+    if planned.sequence().is_none() {
+        return Err(UploadError::InvalidState);
+    }
+    audit.commit_append(planned);
+    record_fixture_upload_operation(
+        upload,
+        ledger,
+        UploadSpaceOperationKind::Commit,
+        operation,
+        fingerprint,
+        now,
+    )
+    .map_err(|_| UploadError::InvalidState)?;
+    Ok(item)
+}

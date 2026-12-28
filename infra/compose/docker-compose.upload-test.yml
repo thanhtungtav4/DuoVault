@@ -1,0 +1,28 @@
+# Standalone disposable companion for tools/db/run_upload_provider_compose.py.
+# Never combine with product Compose. Only a random host-loopback listener;
+# the provider has neither database connectivity nor a real token.
+services:
+  fake-provider:
+    image: duetvault-dot-work6-fake:local
+    build:
+      context: ../..
+      dockerfile: infra/docker/dev-upload.Dockerfile
+    environment:
+      APP_ENV: dev
+      DEV_FAKE_PROVIDER_ENABLED: "true"
+      DEV_FAKE_PROVIDER_WRITE_TOKEN: "${DEV_FAKE_PROVIDER_WRITE_TOKEN:?ephemeral fake write token required}"
+      DEV_FAKE_PROVIDER_DELETE_TOKEN: "${DEV_FAKE_PROVIDER_DELETE_TOKEN:?ephemeral fake delete token required}"
+    ports:
+      - "127.0.0.1::8080"
+    networks: [fake-storage]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/service", "--healthcheck"]
+      interval: 1s
+      timeout: 3s
+      retries: 15
+    restart: "no"
+networks:
+  fake-storage:
+    # A standalone bridge is required for Docker Desktop's loopback port
+    # publish. The product upload overlay retains an internal-only network.
+    internal: false

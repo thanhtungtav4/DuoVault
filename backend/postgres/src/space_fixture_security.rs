@@ -84,7 +84,7 @@ pub(crate) async fn lock_spaces_for_device_revocation(
             let audit = rows.audit.to_record();
             let seq = i64::try_from(audit.entries().last().ok_or(INVALID)?.sequence)
                 .map_err(|_| INVALID)?;
-            sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind='security_lock_set',last_operation_actor_kind='system',last_operation_actor_account_id=NULL,last_operation_sequence=$2 WHERE space_id=$1")
+            sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind='security_lock_set',last_operation_item_id=NULL,last_operation_actor_kind='system',last_operation_actor_account_id=NULL,last_operation_sequence=$2 WHERE space_id=$1")
                 .bind(raw).bind(seq).bind(now.get()).bind(op.as_uuid()).execute(&mut *conn).await?;
             sqlx::query("INSERT INTO app.space_audit_log_entries(space_id,sequence,source_kind,source_operation_id,kind,actor_kind,occurred_at) VALUES($1,$2,'lifecycle',$3,'security_lock_set','system',to_timestamp($4))")
                 .bind(raw).bind(seq).bind(op.as_uuid()).bind(now.get()).execute(&mut *conn).await?;

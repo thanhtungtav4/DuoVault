@@ -49,6 +49,9 @@ mod device_registry;
 #[cfg(pg17_tests)]
 #[path = "pg17/space_fixture.rs"]
 mod space_fixture;
+#[cfg(pg17_tests)]
+#[path = "pg17/space_upload_fixture.rs"]
+mod space_upload_fixture;
 
 const ADMIN_URL_VAR: &str = "DUETVAULT_TEST_PG17_ADMIN_URL";
 const APP_URL_VAR: &str = "DUETVAULT_TEST_PG17_APP_URL";

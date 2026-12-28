@@ -333,3 +333,6 @@ pub const SERVICE_INFO: ServiceInfo = ServiceInfo {
 pub fn build_router() -> Router {
     Router::new()
 }
+
+#[cfg(all(test, unix, pg17_tests))]
+mod dev_upload_http;

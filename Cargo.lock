@@ -732,9 +732,12 @@ dependencies = [
  "duovault-relay",
  "duovault-runtime",
  "duovault-server-digest",
+ "duovault-token-broker",
  "futures-util",
  "http-body-util",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "thiserror",
  "tokio",
@@ -859,10 +862,15 @@ dependencies = [
 name = "duovault-token-broker"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "duovault-domain",
  "duovault-runtime",
  "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -3606,6 +3614,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

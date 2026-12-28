@@ -35954,10 +35954,10 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 79
-_RECFIELD_TRIGGERS = 155
-_RECFIELD_FUNCTIONS = 116
-_RECFIELD_MULTI_TABLE = 25
+_RECFIELD_TABLES = 83
+_RECFIELD_TRIGGERS = 162
+_RECFIELD_FUNCTIONS = 122
+_RECFIELD_MULTI_TABLE = 26
 
 
 def _recfield_chain_text() -> str:
@@ -36970,6 +36970,35 @@ def mutation_fixtures_0050(sql):
     ]
 
 
+MIGRATION_0051 = MIGRATIONS_DIR / "0051_space_upload_object_registry.sql"
+_EXPECTED_0051_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '6bdb2132353846a1e38141bbd6761fdc9ff73dac98a62736fca547a8112410ac', 'c76f8671089705c6a5b42a0c2dd1c7d812d8b40cb57fed5a505e36ba9719804e', '8001c8323e28575cdb1818eca2b86ad1ac035782994fd7682b2e9d84e1f1278d', 'fa0352f63116ef1f5a8839daebcb665d933a0b3b79cd1280f286a79a020abb2b', '3346477648e9910b630a56f2a59f0e9d2885ad729bd319fb7f20f46a9bef14cf', 'b8a07d30c6dda77caac1280e47aedfa2492a48baea4b9ee1b838a408b13f364b', '990b622d95918d5c30a0d30a313bf5db558f4845bb46c09fb62e7e16b43679de', '70a6140308ace04934cfd4f46d4b6ff6dab1fc19e700046ebc5857c15d6b7176', '20bd3847288dcc01f7da246f46a3710fd88d0c66643b61286baa4dfb3267d2bc', '7dfafedaf39a363822e0001f926e9a1a44a81da2e83f42be495acf102d3fc990', '80b7e7dde1dd5e9aa02857ea27891f3eaa8624812f9562548405c38abe3aa090', '7aca3fd17c4b98b4c878b2a6e3ae7180a71ca06ee69dae0cfbdfb3de0c958486', '797532a0ae902db45d5f09562989958b9d6b7bd6d5944260d1fe5615b7cf119f', '395e948bee7662f845c17f3a2ea03b541d8f453cf7538a7150a9b43bd8023f4f', 'd0ca5090ac6a912d52501e56b4b6054276b5f4489d0f4ce148b3b1a8d9fc7b48', 'c43829cd237808ad38c0f32a5a62a22b11738a99fc8fe97af8d3943dc054d89a', 'b3dbde32f8d1e0079eaae214ace6d796f7ca9a006ae479dcd9c1609608d9603c', '2c457c41b10db8ecf3b2bc507d5876bc11d02519f047894bff5b8cf83313686c', 'f0415aa4b8cc7782186d6f875c9e9c03a0c8388f79ca014dd11d0c3e9095d5f7', '39dbf0c82ac4257e8d10a5ce114a20cba1bf6c3840672321e0cd699d0547eb73', 'ec94c70b35cfa25a767c99b2d6dd8d3c39eba3e420d3a4d9f4f97ab780bbdd5b', '46bc78fefcd74178af7c1f63b5ecdc6b43c95d8de33fe78e9e385fb618479dac', '196b4c9f1b58b0700274b1d6f82c45222bb8d3907668d33f52200ffd7250d424', 'a5390839a2e677a35fae8d3dee59530f8366d6c2f6a73a8370220c7ce0b45fb6', '3abb7691d24a61e773b8c8214c108e422969965901f116e175048d5bd51dd792', 'e8071fc0c4151491d2d2c4586470c29226098baf26101179c17b9d7e4a21096a', '2a056797108aa682eb08eb4dd22058764a633fb908ae99517eb6e85528de1289', '98fcf180d7e4dc5d43963710beb9917fe1789f0e4c45d5087685836476881ee2', '6f65bcde52ab30735bd807b55a4ba1c296311da41bd72c71fa7d049216f19e20', '94accac9a19fb714703e92b1f91f937b67cdfd84cad233be6172959a57ffcab1', 'adc61a0d535b1ece6cec4a4753878d335d2f81f907730d010fca8f31ca9b2911', '082c13f93a86581ac44968667c6b2d68b3d4b7ae8c7dac304f66f39d182aa1fb', '5052749eac316c5d1d2b1feb3b1c88bccb2ab0d7c3a6609a9b85ba7163839fef', 'c48d2c3681e7d5082a629db7a29f1abffa2594ba2471d945acc2a3c7e6650ea2', '197e0fae541d3e796310830fb9d7a939b234496713b71ac5ca460b7321340dfa', '08ba2674f520e8c549998514edabd318da5843869ebc33bd78d2b8c7378b06cb', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
+
+def validate_0051(sql):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0051_STATEMENTS, "0051 exact object registry, upload refs, ticket/fence/ACL")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0051(sql):
+    return [
+        ("0051 catalog pin", sql.replace("70d01bd6e10321dfb833866a1fce38ec1932f1156b1d080f33759294c2846d3c", "0"*64), True),
+        ("0051 incomplete manifest", sql.replace("t.total<>t.finished", "false"), True),
+        ("0051 stale state fence", sql.replace("NEW.upload_state_version:=OLD.upload_state_version+1", "NEW.upload_state_version:=OLD.upload_state_version"), True),
+        ("0051 ticket slot widened", sql.replace("device_count>=4", "device_count>=5"), True),
+        ("0051 overlapping part", sql.replace("AND NEW.byte_offset<t.byte_offset+t.byte_count", "AND false"), True),
+        ("0051 worker credential", sql.replace("TO duetvault_app;\nCOMMIT;", "TO duetvault_app,duetvault_worker;\nCOMMIT;"), True),
+        ("0051 clock chosen by caller", sql.replace("NEW.updated_at:=observed;", "NULL;"), True),
+        ("0051 registry future time", sql.replace("NEW.updated_at>observed", "false"), True),
+        ("0051 commit past deadline", sql.replace("observed>=NEW.retain_until OR NEW.committed_at", "false OR NEW.committed_at"), True),
+        ("0051 manifest CAS receipt",sql.replace("NEW.committed_manifest_version IS DISTINCT FROM s.manifest_version","false"),True),
+        ("0051 part history exact digest",sql.replace("t.body_digest) IS DISTINCT FROM (NEW.byte_offset,NEW.byte_count,NEW.body_digest)","NEW.body_digest) IS DISTINCT FROM (NEW.byte_offset,NEW.byte_count,NEW.body_digest)"),True),
+        ("0051 bounded scan",sql.replace("AND issued_at>observed-interval '90 seconds'",""),True),
+        ("0051 immutable backoff",sql.replace("OLD.retry_after>observed","false"),True),
+        ("0051 pending writer lock",sql.replace("WHERE space_id=NEW.space_id FOR UPDATE;","WHERE space_id=NEW.space_id FOR SHARE;"),True),
+        ("0051 insert writer lock",sql.replace("WHERE space_id = NEW.space_id FOR UPDATE;","WHERE space_id = NEW.space_id FOR SHARE;"),True),
+        ("0051 comment only", sql+"\n-- reviewed\n",False),
+    ]
+
 def mutation_fixtures_0043(sql):
     return [
         ("0043 old catalog pin",sql.replace("b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de","0"*64),True),
@@ -37229,6 +37258,7 @@ def main() -> int:
         ("0048_space_rate_limits", MIGRATION_0048, validate_0048, mutation_fixtures_0048),
         ("0049_space_invite_pending_clock", MIGRATION_0049, validate_0049, mutation_fixtures_0049),
         ("0050_space_membership_operation_refs", MIGRATION_0050, validate_0050, mutation_fixtures_0050),
+        ("0051_space_upload_object_registry", MIGRATION_0051, validate_0051, mutation_fixtures_0051),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "

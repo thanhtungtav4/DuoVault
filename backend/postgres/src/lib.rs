@@ -111,3 +111,18 @@ pub use space_fixture_membership::{
     FixtureConfirmMember, FixtureMemberDeparture, fixture_confirm_member_binding,
     fixture_departure_binding,
 };
+
+#[cfg(pg17_tests)]
+mod space_fixture_upload;
+#[cfg(pg17_tests)]
+pub use space_fixture_upload::{
+    FixtureCommitUpload, FixtureCommitUploadOutcome, FixtureOrphanClaim, FixtureReserveUpload,
+    FixtureReserveUploadOutcome, FixtureUploadObject,
+};
+
+#[cfg(pg17_tests)]
+mod space_fixture_write_ticket;
+#[cfg(pg17_tests)]
+pub use space_fixture_write_ticket::{
+    FixtureCompletePermit, FixtureWritePermit, FixtureWriteTicket,
+};

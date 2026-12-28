@@ -233,7 +233,9 @@ fn random_tag() -> [u8; 32] {
     b[16..].copy_from_slice(Uuid::new_v4().as_bytes());
     b
 }
-async fn seed_actor(pg: &duovault_postgres::PgStore) -> (FixtureVerifiedDevice, CloudConnectionId) {
+pub(crate) async fn seed_actor(
+    pg: &duovault_postgres::PgStore,
+) -> (FixtureVerifiedDevice, CloudConnectionId) {
     let fake_email = format!("space-http-{}@example.test", Uuid::new_v4());
     let account = seed(pg, &keys(), &fake_email).await;
     let mut admin = admin().await;
@@ -288,7 +290,7 @@ async fn seed_actor(pg: &duovault_postgres::PgStore) -> (FixtureVerifiedDevice, 
     };
     (actor, cloud)
 }
-fn create_input(cloud: CloudConnectionId) -> FixtureSpaceCreate {
+pub(crate) fn create_input(cloud: CloudConnectionId) -> FixtureSpaceCreate {
     let config = SpaceConfig::new(
         MemberPermissions {
             can_view: true,

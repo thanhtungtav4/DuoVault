@@ -118,7 +118,7 @@ def checked_run(binary, options, expected, total, env, cwd, label):
 def expected_app_cases(app_names, ignored_app):
     require(ignored_app <= app_names, "unknown ignored app test")
     http_prefixes = ("dev_device_registry_http::fixture::", "dev_relay_http::fixture::",
-                     "dev_space_http::fixture::")
+                     "dev_space_http::fixture::", "dev_upload_http::")
     return frozenset(n for n in app_names if n.startswith(http_prefixes)
                      or (n in ignored_app and n.startswith("dev_login_")))
 
@@ -129,7 +129,8 @@ def run_full(make_env, cwd):
         # build.rs uses existence of the isolated fixture env to enable the
         # native test module. No test credential is printed or placed on argv.
         native = build_binary(["-p", "duovault-postgres", "--test", "pg17"], "pg17", build_env, cwd)
-        app_build_env = {k: v for k, v in build_env.items() if k != "DUETVAULT_TEST_PG17_WORKER_URL"}
+        app_build_env = {k: v for k, v in build_env.items()
+                         if k != "DUETVAULT_TEST_PG17_WORKER_URL" and not k.startswith("DOT_FIXTURE_UPLOAD_")}
         app = build_binary(["-p", "duovault-app", "--lib"], "duovault_app", app_build_env, cwd)
         seed = build_binary(["-p", "duovault-app", "--features", "dev-seed", "--test", "dev_seed_pg17"],
                             "dev_seed_pg17", app_build_env, cwd)
@@ -142,7 +143,7 @@ def run_full(make_env, cwd):
         # accounts; run it in a separate cluster parallel to the remaining
         # OTP checks. Do not shorten any time bounds. Role/ACL drift remains
         # cluster-isolated, not merely in another database.
-        prefixes = ("otp_effects::", "relay_admission::", "device_registry::", "space_fixture::")
+        prefixes = ("otp_effects::", "relay_admission::", "device_registry::", "space_fixture::", "space_upload_fixture::")
         expiry = "otp_effects::otp_second_issue_after_real_challenge_expiry"
         native_groups = {
             "core": (sum((["--skip", p] for p in prefixes), []),
@@ -152,6 +153,7 @@ def run_full(make_env, cwd):
             "relay": ([prefixes[1]], frozenset(n for n in native_names if n.startswith(prefixes[1]))),
             "device": ([prefixes[2]], frozenset(n for n in native_names if n.startswith(prefixes[2]))),
             "space": ([prefixes[3]], frozenset(n for n in native_names if n.startswith(prefixes[3]))),
+            "upload": ([prefixes[4]], frozenset(n for n in native_names if n.startswith(prefixes[4]))),
         }
         verify_partition(native_names, [expected for _, expected in native_groups.values()], "native listed groups")
         for label, (options, expected) in native_groups.items():
@@ -160,12 +162,13 @@ def run_full(make_env, cwd):
             "device-http": ["dev_device_registry_http::fixture::"],
             "relay-http": ["dev_relay_http::fixture::"],
             "space-http": ["dev_space_http::fixture::"],
+            "upload-http": ["dev_upload_http::"],
             "login": ["dev_login_", "--ignored"],
         }
         app_expected = {label: list_tests(app, opts, app_build_env, cwd) for label, opts in app_groups.items()}
         require(all(names <= app_names for names in app_expected.values()), "unknown app listed names")
         # Derive the target set independently of the executable filters.
-        # Dev login native tests are opt-in ignored tests; the three HTTP
+        # Dev login native tests are opt-in ignored tests; the four HTTP
         # fixture modules must account for every listed identity.
         ignored_app = list_tests(app, ["--ignored"], app_build_env, cwd)
         expected_app = expected_app_cases(app_names, ignored_app)
@@ -176,8 +179,10 @@ def run_full(make_env, cwd):
             return checked_run(native, options, expected, len(native_names), env, cwd, label)
 
         def app_lane(label, env):
-            # Native worker secret is intentionally never available to app or seed tests.
-            clean = {k: v for k, v in env.items() if k != "DUETVAULT_TEST_PG17_WORKER_URL"}
+            # Native worker secret and optional external Compose fixture
+            # variables never enter full CI app/seed tests.
+            clean = {k: v for k, v in env.items()
+                     if k != "DUETVAULT_TEST_PG17_WORKER_URL" and not k.startswith("DOT_FIXTURE_UPLOAD_")}
             return checked_run(app, app_groups[label], app_expected[label], len(app_names), clean, cwd, label)
 
         def isolated(label, app_label=None):
@@ -196,13 +201,15 @@ def run_full(make_env, cwd):
         # random loopback port and credentials. Only the core uses the drift
         # clone. Device native + HTTP share their dedicated pristine lineage;
         # relay runs preserve the original native -> HTTP ordering. Space
-        # touches relay setup during device revocation, so isolate it too.
+        # and upload touch relay setup during device revocation; each has
+        # its own separate disposable cluster.
         with ThreadPoolExecutor(max_workers=3) as pool:
             expiry_future = pool.submit(isolated, "otp-expiry")
             otp_future = pool.submit(isolated, "otp")
             relay_future = pool.submit(isolated, "relay", "relay-http")
             device_future = pool.submit(isolated, "device", "device-http")
             space_future = pool.submit(isolated, "space", "space-http")
+            upload_future = pool.submit(isolated, "upload", "upload-http")
             login_future = pool.submit(login_seed)
             core_done = native_lane("core", build_env)
             expiry_done, _ = expiry_future.result()
@@ -210,9 +217,10 @@ def run_full(make_env, cwd):
             relay_done, relay_http_done = relay_future.result()
             device_done, device_http_done = device_future.result()
             space_done, space_http_done = space_future.result()
+            upload_done, upload_http_done = upload_future.result()
             login_done, seed_done = login_future.result()
-        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done], "executed native")
-        verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, login_done], "executed app")
+        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done, upload_done], "executed native")
+        verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, upload_http_done, login_done], "executed app")
         verify_partition(seed_names, [seed_done], "executed seed")
         print(f"PG17 NATIVE CHECKED: {len(native_names)} PostgreSQL + {len(expected_app)} app + {len(seed_names)} seed; exact listed names once, zero failed/ignored", flush=True)
     return 0

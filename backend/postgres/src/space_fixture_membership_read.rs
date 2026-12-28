@@ -3,8 +3,9 @@
 use crate::StoreError;
 use duovault_domain::{
     ids::{
-        AccountId, DeviceId, InviteId, JoinAttemptId, LifecycleOperationId, MembershipOperationId,
-        SpaceConfigOperationId, SpaceId, WatermarkAliasId,
+        AccountId, DeviceId, InviteId, ItemId, JoinAttemptId, LifecycleOperationId,
+        MembershipOperationId, SpaceConfigOperationId, SpaceId, UploadOperationId,
+        WatermarkAliasId,
     },
     invite::UnixSeconds,
     lease::PolicyVersion,
@@ -27,6 +28,7 @@ use duovault_domain::{
         SpaceAuditLog, SpaceAuditLogPolicy, SpaceAuditOperationFingerprint, SpaceAuditSource,
     },
     space_config::SpaceConfigAuditKind,
+    upload::UploadAuditKind,
 };
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
@@ -341,6 +343,10 @@ async fn load_audit(
                 SpaceAuditSource::Lifecycle(id(op, LifecycleOperationId::from_uuid)?),
                 SpaceAuditKind::Lifecycle(LifecycleEventKind::SecurityLockSet),
             ),
+            ("upload", "item_added") => (
+                SpaceAuditSource::Upload(id(op, UploadOperationId::from_uuid)?),
+                SpaceAuditKind::Upload(UploadAuditKind::ItemAdded),
+            ),
             _ => return Err(INVALID),
         };
         let actor = match r.try_get::<String, _>("actor_kind")?.as_str() {
@@ -350,7 +356,11 @@ async fn load_audit(
             "system" => SpaceAuditActor::System,
             _ => return Err(INVALID),
         };
-        if r.try_get::<Option<Uuid>, _>("item_id")?.is_some() {
+        let item_id = r
+            .try_get::<Option<Uuid>, _>("item_id")?
+            .map(|v| id(v, ItemId::from_uuid))
+            .transpose()?;
+        if item_id.is_some() != matches!(source, SpaceAuditSource::Upload(_)) {
             return Err(INVALID);
         }
         entries.push(SpaceAuditEntry {
@@ -358,7 +368,7 @@ async fn load_audit(
             source,
             kind,
             actor,
-            item_id: None,
+            item_id,
             recovery_deadline: None,
             occurred_at: UnixSeconds::new(r.try_get("occurred")?),
         });
@@ -384,6 +394,9 @@ async fn load_audit(
             SpaceAuditSource::Lifecycle(id),
             SpaceAuditKind::Lifecycle(LifecycleEventKind::SecurityLockSet),
         ) => ("lifecycle", "security_lock_set", id.as_uuid()),
+        (SpaceAuditSource::Upload(id), SpaceAuditKind::Upload(UploadAuditKind::ItemAdded)) => {
+            ("upload", "item_added", id.as_uuid())
+        }
         _ => return Err(INVALID),
     };
     let (actor_kind, actor_id) = match last.actor {
@@ -395,6 +408,8 @@ async fn load_audit(
         || h.try_get::<String, _>("last_operation_entry_kind")? != kind
         || h.try_get::<String, _>("last_operation_actor_kind")? != actor_kind
         || h.try_get::<Option<Uuid>, _>("last_operation_actor_account_id")? != actor_id
+        || h.try_get::<Option<Uuid>, _>("last_operation_item_id")?
+            != last.item_id.map(ItemId::as_uuid)
         || u(h.try_get("last_operation_sequence")?)? != last.sequence
         || recorded != last.occurred_at
     {
@@ -404,7 +419,7 @@ async fn load_audit(
         source: last.source,
         kind: last.kind,
         actor: last.actor,
-        item_id: None,
+        item_id: last.item_id,
         recovery_deadline: None,
         occurred_at: recorded,
         sequence: last.sequence,
