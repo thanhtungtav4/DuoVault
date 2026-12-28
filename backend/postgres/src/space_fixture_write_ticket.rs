@@ -175,6 +175,7 @@ impl PgStore {
 
     /// Record the independently verified receipt from the fake provider.
     /// Late or stale finish cannot turn the in-flight row into success.
+    /// An exact already-finished receipt is acknowledged without another write.
     /// # Errors
     /// Receipt mismatch, state/clock/authority race or DB refusal.
     pub async fn finish_fake_write_ticket(
@@ -189,7 +190,14 @@ impl PgStore {
             let scope=object_scope(conn,object).await?;
             lock_scope(conn,&scope).await?;
             lock_ticket_session(conn,scope.actor,session).await?;
-            let _:Uuid=sqlx::query_scalar("SELECT ticket_id FROM app.space_fixture_write_tickets WHERE ticket_id=$1 FOR UPDATE").bind(ticket).fetch_one(&mut *conn).await?;
+            let row=sqlx::query("SELECT state,body_digest,byte_count FROM app.space_fixture_write_tickets WHERE ticket_id=$1 FOR UPDATE").bind(ticket).fetch_one(&mut *conn).await?;
+            let stored:Vec<u8>=row.try_get("body_digest")?;
+            if stored.as_slice()!=body_digest||row.try_get::<i64,_>("byte_count")?!=signed(byte_count)?{return Err(INVALID)}
+            match row.try_get::<&str,_>("state")? {
+                "finished"=>return Ok(()),
+                "in_flight"=>{},
+                _=>return Err(INVALID),
+            }
             let now=db_now(conn).await?;
             let n=sqlx::query("UPDATE app.space_fixture_write_tickets SET state='finished',generation=generation+1,updated_at=to_timestamp($2) WHERE ticket_id=$1 AND state='in_flight' AND deadline_at>to_timestamp($2) AND body_digest=$3 AND byte_count=$4")
                 .bind(ticket).bind(now.get()).bind(body_digest.as_slice()).bind(signed(byte_count)?).execute(&mut *conn).await?.rows_affected();

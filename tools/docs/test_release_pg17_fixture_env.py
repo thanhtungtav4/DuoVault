@@ -69,5 +69,56 @@ class ReleasePg17FixtureEnvironment(unittest.TestCase):
                             self.assertIn("release", result.stderr)
 
 
+    def test_cargo_custom_release_profile_rejects_fixture_environment(self):
+        cargo = shutil.which("cargo")
+        self.assertIsNotNone(cargo, "an already installed cargo is required")
+        base = os.environ.copy()
+        base.pop(FIXTURE_ENV, None)
+        # Let Cargo set PROFILE itself, including for the custom profile.
+        base.pop("PROFILE", None)
+        base["RUST_BACKTRACE"] = "0"
+        base["CARGO_INCREMENTAL"] = "0"
+        with tempfile.TemporaryDirectory(prefix="duovault-release-profile-") as temp:
+            root = Path(temp)
+            base["CARGO_TARGET_DIR"] = str(root / "target")
+            for crate in ("app", "domain", "postgres"):
+                package = root / crate
+                (package / "src").mkdir(parents=True)
+                shutil.copyfile(ROOT / "backend" / crate / "build.rs", package / "build.rs")
+                (package / "Cargo.toml").write_text(
+                    "[package]\n"
+                    f'name = "fixture-guard-{crate}"\n'
+                    'version = "0.0.0"\n'
+                    'edition = "2024"\n'
+                    "publish = false\n"
+                    "[profile.custom-release]\n"
+                    'inherits = "release"\n',
+                    encoding="utf-8",
+                )
+                (package / "src" / "lib.rs").write_text(
+                    '#[cfg(pg17_tests)]\ncompile_error!("unexpected fixture cfg");\n',
+                    encoding="utf-8",
+                )
+                # No dependency, upstream source, network, database or shared
+                # build target. Reuse Cargo's cache to exercise env-change reruns.
+                for value in (None, MARKER, "", None):
+                    with self.subTest(crate=crate, present=value is not None, empty=value == ""):
+                        env = base.copy()
+                        if value is not None:
+                            env[FIXTURE_ENV] = value
+                        result = subprocess.run(
+                            [cargo, "check", "--profile", "custom-release", "--offline", "--quiet", "--color", "never"],
+                            cwd=package, env=env, capture_output=True, text=True, timeout=30,
+                        )
+                        output = result.stdout + result.stderr
+                        self.assertNotIn(MARKER, output)
+                        self.assertEqual(result.returncode == 0, value is None, output)
+                        if value is not None:
+                            # This must be the actual build-script guard, not a
+                            # compiler or fixture failure for unrelated reasons.
+                            self.assertIn(f"{FIXTURE_ENV} is forbidden in release builds", result.stderr)
+                            self.assertNotIn("unexpected fixture cfg", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

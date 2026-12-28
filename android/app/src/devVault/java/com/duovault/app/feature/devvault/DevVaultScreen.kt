@@ -80,6 +80,10 @@ internal fun DevVaultScreen(model: DevVaultViewModel) {
         Header(state.busy, onLock = model::close)
         when (val page = state.page) {
             DevVaultPage.Closed, DevVaultPage.Opening -> Notice(state, Modifier.padding(24.dp))
+            DevVaultPage.OpenFailed -> Column(Modifier.padding(24.dp)) {
+                Notice(state)
+                Action(R.string.devvault_retry, !state.busy) { model.open() }
+            }
             DevVaultPage.Create -> CreateForm(model, state)
             is DevVaultPage.RecoveryKey -> RecoveryKey(model, state, page.key)
             DevVaultPage.Unlock -> UnlockForm(model, state)

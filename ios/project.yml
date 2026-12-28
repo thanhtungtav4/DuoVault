@@ -55,7 +55,7 @@ targets:
           "EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]": duovault_vault_dev.swift
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""
-          EXCLUDED_SOURCE_FILE_NAMES: "DemoData.swift DemoStateChips.swift ShellView.swift ShellViewModel.swift LockGateView.swift VaultView.swift SpacesView.swift SpaceDetailView.swift SpaceMemberLabel.swift SettingsView.swift QuotaView.swift PrivacyCoverView.swift DevOtpClient.swift DevOtpViewModel.swift DevOtpView.swift duovault_vault_dev.swift DevVaultPlatform.swift DevVaultPhoto.swift DevVaultModel.swift DevVaultView.swift Localizable.xcstrings"
+          EXCLUDED_SOURCE_FILE_NAMES: "DemoData.swift DemoStateChips.swift ShellView.swift ShellViewModel.swift LockGateView.swift VaultView.swift SpacesView.swift SpaceDetailView.swift SpaceMemberLabel.swift SettingsView.swift QuotaView.swift PrivacyCoverView.swift DevOtpClient.swift DevOtpViewModel.swift DevOtpView.swift duovault_vault_dev.swift DevVaultPlatform.swift DevVaultPhoto.swift DevVaultInput.swift DevVaultRedaction.swift DevVaultModel.swift DevVaultView.swift Localizable.xcstrings"
   DuoVaultTests:
     type: bundle.unit-test
     platform: iOS

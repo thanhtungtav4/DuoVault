@@ -38,7 +38,7 @@ class DevVaultDeviceTest {
         assertNull("The wrapping key must not be exportable", platform.existingKey()!!.encoded)
     }
 
-    /** "Không đọc được" không bao giờ được thành "chưa từng có". */
+    /** Marker corruption is an invalid marker, not absence; other storage errors fail closed. */
     @Test fun damagedSwappedOrOrphanedItemsAreUnavailable() {
         platform.save(SecretItem.DEVICE_KEY, byteArrayOf(1))
         platform.save(SecretItem.ANCHOR, byteArrayOf(2))
@@ -50,10 +50,14 @@ class DevVaultDeviceTest {
             File(folder, "device-key").readBytes(),
         )) {
             anchor.writeBytes(bad)
-            assertThrows(PlatformException.Unavailable::class.java) { platform.load(SecretItem.ANCHOR) }
+            assertArrayEquals(byteArrayOf(), platform.load(SecretItem.ANCHOR))
         }
         anchor.writeBytes(good)
         assertArrayEquals(byteArrayOf(2), platform.load(SecretItem.ANCHOR))
+        // Never allow corruption of identity material to use the marker path.
+        val device = File(folder, "device-key")
+        device.writeBytes(good)
+        assertThrows(PlatformException.Unavailable::class.java) { platform.load(SecretItem.DEVICE_KEY) }
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
         assertThrows(PlatformException.Unavailable::class.java) { platform.load(SecretItem.ANCHOR) }
     }
