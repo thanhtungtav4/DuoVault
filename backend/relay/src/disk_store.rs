@@ -37,7 +37,7 @@ impl fmt::Debug for PartKey {
 
 /// Hard operational safety bound for this adapter. A future route may impose
 /// a smaller approved chunk, never a larger one. Not an admission/egress cap.
-pub const MAX_PART_BYTES: u64 = 1024 * 1024;
+pub const MAX_PART_BYTES: u64 = duovault_domain::cto_policy::RELAY_STORE_FORWARD_CHUNK_BYTES;
 
 /// Metadata bound by the caller's pending journal, not a manifest proof.
 #[derive(Clone, Copy)]

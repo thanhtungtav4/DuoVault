@@ -81,7 +81,7 @@ async fn relay_read_existing_bundle_preserves_meter_and_rejects_wrong_account() 
             .unwrap();
         assert!(result.admitted && result.holds_slot);
         assert_eq!(result.used_bytes, Some(321));
-        assert_eq!(result.budget_bytes, Some(1000 + 50 + 16 * 1024 * 1024));
+        assert_eq!(result.budget_bytes, Some(1000 + 50 + 32 * 1024 * 1024));
         tx.commit().await.unwrap();
     }
     let mut tx = reopened.begin().await.unwrap();
@@ -307,7 +307,7 @@ async fn relay_reader_recovery_needs_real_owner_and_exact_expired_fence() {
         .execute(&mut owner)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO app.relay_upload_layout_limits VALUES(true,1000,1,1,1,1,1,1)")
+    sqlx::query("INSERT INTO app.relay_upload_layout_limits VALUES(true,1000,1,1,18,1,1,1,4)")
         .execute(&mut owner)
         .await
         .unwrap();
@@ -353,7 +353,7 @@ async fn relay_reader_recovery_needs_real_owner_and_exact_expired_fence() {
     .execute(&mut *tx)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO app.relay_upload_packages VALUES($1,$2,1000,1,1,1000,1,3,40)")
+    sqlx::query("INSERT INTO app.relay_upload_packages VALUES($1,$2,1000,1,1,1000,18,3,72)")
         .bind(a.as_uuid())
         .bind(t.as_uuid())
         .execute(&mut *tx)
@@ -417,7 +417,7 @@ async fn relay_reader_recovery_needs_real_owner_and_exact_expired_fence() {
     tx.commit().await.unwrap();
     phase(&mut conn, a, t, at, "report_progress", 3, 5).await;
     phase(&mut conn, a, t, at, "mark_stored", 4, 6).await;
-    sqlx::query("INSERT INTO app.relay_egress_allowances VALUES($1,$2,2000,5,2,4)")
+    sqlx::query("INSERT INTO app.relay_egress_allowances VALUES($1,$2,16779216,60,18,4)")
         .bind(a.as_uuid())
         .bind(t.as_uuid())
         .execute(&mut owner)
