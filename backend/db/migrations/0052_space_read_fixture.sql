@@ -239,7 +239,7 @@ BEGIN
           IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.generation)
        OR l.last_operation_id IS DISTINCT FROM NEW.lifecycle_operation_id
        OR NEW.recorded_at IS DISTINCT FROM l.last_event_at
-       OR NEW.recorded_at>observed OR NEW.recorded_at<observed-interval '2 seconds'
+       OR NEW.recorded_at>observed
        OR EXISTS(SELECT 1 FROM app.leases x WHERE x.space_id=NEW.space_id AND x.account_id=NEW.affected_account_id AND x.state='active')
        OR EXISTS(SELECT 1 FROM app.account_access_ticket_revocation_marks x WHERE x.account_id=NEW.affected_account_id AND x.scope_space_id=NEW.space_id AND x.recorded_at=NEW.recorded_at AND x.scope_kind=CASE NEW.source_kind WHEN 'device' THEN 'space_locked' ELSE 'member' END AND (x.fence_epoch,x.fence_policy_version,x.fence_membership_version,x.fence_manifest_version,x.fence_state_version)=(NEW.cut_epoch,NEW.cut_policy_version,NEW.cut_membership_version,NEW.cut_manifest_version,NEW.cut_state_version))
        OR (NEW.source_kind='device' AND (l.security_lock AND l.last_operation_kind='set_security_lock' AND NEW.source_account_id IN(s.owner_account_id,m.current_account_id) AND NEW.affected_account_id IN(s.owner_account_id,m.current_account_id)) IS NOT TRUE)

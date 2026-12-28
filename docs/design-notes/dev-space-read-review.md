@@ -120,3 +120,59 @@ ticket and denied old replay/zero bytes. Ordinary workspace 4160 passed,
 metadata, workspace/all-targets/PG-fixture/feature warning-denied Clippy,
 Docs 60/60 and native guard 9/9 passed; AC matrix unchanged. Disposable PG
 and fake transport evidence only; no real PoP, provider or G2 claim.
+
+## Final reviewer timing correction
+
+The transaction's exact authoritative event clock is captured once. Real
+participant/Space and ticket-journal lock waits can legitimately outlast a
+short receipt wall-clock window, without changing that event, its source
+operation or the recorded security cut. The provisional 0052 receipt guard
+now retains the upper wall-clock bound and all existing exact same-transaction
+head, lifecycle event, source ledger, device/audit/membership and deferred
+validation checks, but no redundant lower two-second wall-clock bound. No
+mid-transaction clock refresh or changed lock/statement timeout.
+
+Actual PG17.12 review baseline `ec3076b` with test-only additions: device
+revocation and member leave each refused with SQLSTATE 55000 after observed
+real row lock waits of 1.1 + 2.2 seconds (old RED, 3.92s and 3.87s); each
+individual wait is below the existing three-second lock timeout. The first
+case holds both UUID-sorted Space rows in separate blocker transactions; the
+second holds the later audit and signed-ticket heads, after the event clock
+was sampled. Each wait is observed via the actual blocking backend PID. No
+clock manipulation, no limit relaxation. Same scenarios after the narrow
+correction both passed (3.94s each): durable debt receipt at original event
+time at least three seconds before release, both Spaces cut, old delivered
+byte count remains zero, departed membership removed. These are local fake
+fixture observations. New actual catalog52
+`624bd7fcb5aee53b41b8e3e289c4c2bd7a890839ba81f4c9bd04e7ff6296be0d`,
+91 tables, 143 functions, 232 indexes and 187 user triggers unchanged; the
+0051 preflight pin is unchanged. The review baseline receipt above describes
+the earlier exact source tree before this one-line provisional migration fix.
+
+Residuals for later production design review (not acceptance claims):
+
+- `observe_fake_read_ticket_time` does not independently check affected-row
+  count on entry UPDATE. The existing accepted fixture transaction remains
+  unchanged in this review patch.
+- The signed-ticket revocation marks and charge/served accounting rows are
+  intentionally retained; a sufficiently long history above the 4,096-row
+  fixture bound can deny new reads. A conservation-preserving compaction and
+  migration plan is needed before production, not unguarded deletion.
+- `space_fixture_view_sessions` are permanent fixture witnesses referencing
+  auth sessions; an explicit scoped terminal-retention plan is needed before
+  auth-session history deletion can remove those references.
+- Reviewed the other short wall-clock guards: ticket issue, challenge,
+  progress, permit/key epoch and upload object mutation use their independent
+  short freshness windows; none is a later receipt on the device/member
+  revocation path. Existing wider source/audit clock checks and all admission,
+  lock, source and capability checks stay unchanged.
+
+Final corrected exact local suite: PG17 native guard 129/129 (109 PostgreSQL,
+16 app, 4 seed, each listed test once, zero failed/ignored). Read native
+16/16, actual TCP read 2/2 (101.04s, real proxy kill/restart), actual 301-ticket
+retention 1/1 (329.76s), all other groups green. PG fixture warning-denied
+Clippy, locked metadata, fmt, Docs60/60 and exact native guard9/9 passed.
+Static 6719/2901 (three added negative receipt-provenance/future controls),
+migration runner103/103, actual Docker PG17 fresh/reconnect, populated history
+and 11 role drift controls green; AC matrix unchanged. Ordinary workspace
+normal pre-push checks are required on the exact final commit.

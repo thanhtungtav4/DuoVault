@@ -355,3 +355,207 @@ async fn topology_three_fresh_transactions_then_generic_denial_no_device_change(
     let unchanged:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.account_devices WHERE account_id=$1 AND device_id=$2 AND status='active') AND NOT EXISTS(SELECT 1 FROM app.account_operation_ledger_entries WHERE account_id=$1 AND operation_id=$3)").bind(candidate.expected.account_id.as_uuid()).bind(target.device_id.as_uuid()).bind(op.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert!(unchanged);
 }
+
+// Observe an actual blocked app query in PG, not a sleep in the revocation
+// implementation. The blocker already owns the row lock before we spawn.
+async fn wait_for_real_app_row_lock(query_fragment: &str, blocker_pid: i32) {
+    let mut observer = admin().await;
+    let pattern = format!("%{query_fragment}%");
+    tokio::time::timeout(std::time::Duration::from_secs(3),async {
+        loop {
+            let blocked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_stat_activity WHERE usename='duetvault_app' AND state='active' AND wait_event_type='Lock' AND query LIKE $1 AND $2 = ANY(pg_catalog.pg_blocking_pids(pid)))").bind(&pattern).bind(blocker_pid).fetch_one(&mut observer).await.unwrap();
+            if blocked {break;}
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.expect("actual app transaction must be waiting on the row lock");
+}
+async fn backend_pid(conn: &mut sqlx::PgConnection) -> i32 {
+    sqlx::query_scalar("SELECT pg_catalog.pg_backend_pid()")
+        .fetch_one(conn)
+        .await
+        .unwrap()
+}
+async fn db_second(conn: &mut sqlx::PgConnection) -> i64 {
+    sqlx::query_scalar("SELECT floor(extract(epoch FROM pg_catalog.clock_timestamp()))::bigint")
+        .fetch_one(conn)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn revocation_debt_after_second_space_real_lock_wait_commits_and_cuts_both() {
+    let pg = store().await;
+    let (account, target, owner_b, first, second) = joined_pair(&pg).await;
+    let mut old_tickets = Vec::new();
+    let mut source = None;
+    for (space, owner) in [(first, account), (second, owner_b)] {
+        let object = published(&pg, owner, space).await;
+        let lease = pg.issue_fake_read_lease(account, space).await.unwrap();
+        let issued = pg
+            .issue_fake_read_ticket(account, space, lease.lease_id, object, 0, 100, false)
+            .await
+            .unwrap();
+        if space == first {
+            source = Some(issued.ticket_id);
+        }
+        let flying = ticket_and_consume(&pg, account, space, lease.lease_id, object).await;
+        let permit = pg.permit_fake_read_chunk(flying, 100).await.unwrap();
+        pg.serve_fake_read_permit(permit.permit).await.unwrap();
+        old_tickets.push((space, issued.ticket_id, flying, permit.permit));
+    }
+    seed_legal_nonread_history(account, source.unwrap()).await;
+    // Exact lock_spaces_for_device_revocation ordering is space_id UUID.
+    // Two separately held rows give a real >3s cut-to-release delay,
+    // while no individual lock wait exceeds the production 3s timeout.
+    let mut sorted = [first, second];
+    sorted.sort_by_key(|space| space.as_uuid());
+    let mut first_blocker = admin().await;
+    let mut first_held = first_blocker.begin().await.unwrap();
+    let first_pid = backend_pid(&mut first_held).await;
+    let mut blocker = admin().await;
+    let mut held = blocker.begin().await.unwrap();
+    let second_pid = backend_pid(&mut held).await;
+    sqlx::query("SELECT space_id FROM app.spaces WHERE space_id=$1 FOR UPDATE")
+        .bind(sorted[0].as_uuid())
+        .execute(&mut *first_held)
+        .await
+        .unwrap();
+    sqlx::query("SELECT space_id FROM app.spaces WHERE space_id=$1 FOR UPDATE")
+        .bind(sorted[1].as_uuid())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let op = DeviceOperationId::new();
+    let worker = pg.clone();
+    let revoke = tokio::spawn(async move {
+        worker
+            .revoke_fake_device(
+                account,
+                target.device_id,
+                op,
+                device_reauth(account, op, target.device_id, false),
+            )
+            .await
+    });
+    let query = "SELECT owner_account_id FROM app.spaces WHERE space_id=$1 FOR UPDATE";
+    wait_for_real_app_row_lock(query, first_pid).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    first_held.commit().await.unwrap();
+    wait_for_real_app_row_lock(query, second_pid).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    let release_at = db_second(&mut held).await;
+    held.commit().await.unwrap();
+    assert_eq!(
+        revoke.await.unwrap().unwrap(),
+        FixtureDeviceMutation::Applied
+    );
+    let mut db = admin().await;
+    let (count,oldest,newest):(i64,i64,i64)=sqlx::query_as("SELECT count(*),extract(epoch FROM min(recorded_at))::bigint,extract(epoch FROM max(recorded_at))::bigint FROM app.space_fixture_read_revocation_debts WHERE affected_account_id=$1 AND source_kind='device' AND source_operation_id=$2").bind(account.expected.account_id.as_uuid()).bind(op.as_uuid()).fetch_one(&mut db).await.unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(oldest, newest);
+    assert!(
+        release_at - newest >= 3,
+        "same authoritative cut time must precede observed release by >=3 seconds"
+    );
+    for (space, issued, flying, permit) in old_tickets {
+        assert!(pg.issue_fake_read_challenge(account, issued).await.is_err());
+        assert!(pg.permit_fake_read_chunk(flying, 1).await.is_err());
+        assert!(pg.egress_fake_read_permit(permit, 100).await.is_err());
+        let cut:(bool,i64)=sqlx::query_as("SELECT l.security_lock,(SELECT egress_bytes FROM app.space_fixture_read_progress WHERE ticket_id=$2) FROM app.space_lifecycles l WHERE space_id=$1").bind(space.as_uuid()).bind(flying.as_uuid()).fetch_one(&mut db).await.unwrap();
+        assert_eq!(cut, (true, 0));
+    }
+}
+
+#[tokio::test]
+async fn membership_debt_after_real_ticket_head_lock_wait_commits_and_cuts_bytes() {
+    let pg = store().await;
+    let (account, _target, owner_b, first, second) = joined_pair(&pg).await;
+    let object = published(&pg, account, first).await;
+    let lease = pg.issue_fake_read_lease(account, first).await.unwrap();
+    let source = pg
+        .issue_fake_read_ticket(account, first, lease.lease_id, object, 0, 100, false)
+        .await
+        .unwrap();
+    let object = published(&pg, owner_b, second).await;
+    let lease = pg.issue_fake_read_lease(account, second).await.unwrap();
+    let issued = pg
+        .issue_fake_read_ticket(account, second, lease.lease_id, object, 0, 100, false)
+        .await
+        .unwrap();
+    let flying = ticket_and_consume(&pg, account, second, lease.lease_id, object).await;
+    let permit = pg.permit_fake_read_chunk(flying, 100).await.unwrap();
+    pg.serve_fake_read_permit(permit.permit).await.unwrap();
+    seed_legal_nonread_history(account, source.ticket_id).await;
+    let cut: (i64, i64) =
+        sqlx::query_as("SELECT epoch,policy_version FROM app.spaces WHERE space_id=$1")
+            .bind(second.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    let dep = FixtureMemberDeparture {
+        space: second,
+        owner: owner_b.expected.account_id,
+        member: account.expected.account_id,
+        membership_operation: MembershipOperationId::new(),
+        lifecycle_operation: LifecycleOperationId::new(),
+        epoch: Epoch::from_raw(cut.0 as u32).unwrap(),
+        policy_version: PolicyVersion::new(cut.1 as u64),
+    };
+    // Leave samples its final DB event time AFTER lock_space. Hold
+    // two later heads in independently committed transactions: first
+    // audit, then signed-ticket history. Each wait stays below 3s.
+    let mut audit_blocker = admin().await;
+    let mut audit_held = audit_blocker.begin().await.unwrap();
+    let audit_pid = backend_pid(&mut audit_held).await;
+    sqlx::query("SELECT space_id FROM app.space_audit_logs WHERE space_id=$1 FOR UPDATE")
+        .bind(second.as_uuid())
+        .execute(&mut *audit_held)
+        .await
+        .unwrap();
+    let mut blocker = admin().await;
+    let mut held = blocker.begin().await.unwrap();
+    let ticket_pid = backend_pid(&mut held).await;
+    sqlx::query("SELECT account_id FROM app.account_access_tickets WHERE account_id=$1 FOR UPDATE")
+        .bind(account.expected.account_id.as_uuid())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let worker = pg.clone();
+    let leave =
+        tokio::spawn(async move { worker.depart_fake_space_member(account, dep, None).await });
+    wait_for_real_app_row_lock("FROM app.space_audit_logs WHERE space_id=$1", audit_pid).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    audit_held.commit().await.unwrap();
+    wait_for_real_app_row_lock(
+        "SELECT account_id FROM app.account_access_tickets WHERE account_id=$1 FOR UPDATE",
+        ticket_pid,
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    let release_at = db_second(&mut held).await;
+    held.commit().await.unwrap();
+    leave.await.unwrap().unwrap();
+    let mut db = admin().await;
+    let (recorded,empty):(i64,bool)=sqlx::query_as("SELECT extract(epoch FROM d.recorded_at)::bigint,m.current_account_id IS NULL FROM app.space_fixture_read_revocation_debts d JOIN app.space_memberships m USING(space_id) WHERE d.affected_account_id=$1 AND d.space_id=$2 AND d.source_kind='membership' AND d.source_operation_id=$3 AND d.lifecycle_operation_id=$4").bind(account.expected.account_id.as_uuid()).bind(second.as_uuid()).bind(dep.membership_operation.as_uuid()).bind(dep.lifecycle_operation.as_uuid()).fetch_one(&mut db).await.unwrap();
+    assert!(empty);
+    assert!(release_at - recorded >= 3);
+    assert!(
+        pg.issue_fake_read_challenge(account, issued.ticket_id)
+            .await
+            .is_err()
+    );
+    assert!(pg.permit_fake_read_chunk(flying, 1).await.is_err());
+    assert!(
+        pg.egress_fake_read_permit(permit.permit, 100)
+            .await
+            .is_err()
+    );
+    let egress: i64 = sqlx::query_scalar(
+        "SELECT egress_bytes FROM app.space_fixture_read_progress WHERE ticket_id=$1",
+    )
+    .bind(flying.as_uuid())
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(egress, 0);
+}
