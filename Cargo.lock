@@ -454,6 +454,7 @@ version = "0.1.0"
 dependencies = [
  "duovault-domain",
  "duovault-runtime",
+ "rustix",
  "serde",
  "sha2",
  "tokio",
