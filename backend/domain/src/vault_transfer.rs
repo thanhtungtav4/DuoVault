@@ -105,12 +105,10 @@
 //! `Paired` mọi kênh theo `pairing_deadline` (`begin_transfer`
 //! chỉ khi `now < pairing_deadline`, kể cả relay — không bắt đầu
 //! sau hạn ghép cặp); `Transferring` kênh `RealtimeRelay` theo
-//! `relay_deadline`, kênh `Local`/`StoreAndForward` theo
-//! `pairing_deadline` (local/lưu tạm **không** hưởng 24 giờ relay;
-//! truyền local quá 15 phút chết theo hạn ghép cặp — residual ở
-//! cuối module); `StoredOnRelay`/`Receiving` theo
-//! `retention_deadline`, với `mark_stored` bắt buộc trước
-//! `pairing_deadline`; `ReceivedVerified` theo
+//! `relay_deadline`, kênh `Local` theo `pairing_deadline`,
+//! kênh `StoreAndForward` theo hạn upload riêng `created_at + 86400`
+//! (CTO-RELAY-02, checked, không trượt). `StoredOnRelay`/`Receiving`
+//! theo `retention_deadline`, `mark_stored` bắt buộc trước hạn upload; `ReceivedVerified` theo
 //! `received_deadline = received_verified_at +
 //! received_verified_ttl_secs` đã áp (CTO 7 ngày, hằng riêng
 //! `VAULT_TRANSFER_RECEIVED_VERIFIED_TTL_SECS`), và
@@ -819,6 +817,81 @@ fn percent_uplift(base: u64, percent: u32) -> Option<u64> {
     (base / 100)
         .checked_mul(percent)?
         .checked_add(base % 100 * percent / 100)
+}
+
+/// CTO-RELAY-02: fixed, checked deadline, derived independently of mutable
+/// progress. No extra persisted time or policy snapshot can extend it.
+#[must_use]
+pub const fn store_forward_upload_deadline(created_at: UnixSeconds) -> Option<UnixSeconds> {
+    match created_at
+        .get()
+        .checked_add(crate::cto_policy::RELAY_STORE_FORWARD_UPLOAD_SECS)
+    {
+        Some(secs) => Some(UnixSeconds::new(secs)),
+        None => None,
+    }
+}
+
+/// Wire-byte budget from the already validated package cap. Local never
+/// uses relay; the realtime allowance is unchanged.
+#[must_use]
+pub fn relay_wire_budget_from_cap(channel: VaultTransferChannel, cap: u64) -> Option<u64> {
+    use crate::cto_policy::{
+        RELAY_REALTIME_RETRY_PERCENT, RELAY_STORE_FORWARD_RETRY_MIN_BYTES,
+        RELAY_STORE_FORWARD_RETRY_PERCENT,
+    };
+    if cap == 0 || cap > relay_package_cap_bytes(crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES)?
+    {
+        return None;
+    }
+    let retry = match channel {
+        VaultTransferChannel::Local => return None,
+        VaultTransferChannel::RealtimeRelay => percent_uplift(cap, RELAY_REALTIME_RETRY_PERCENT)?,
+        VaultTransferChannel::StoreAndForward => {
+            percent_uplift(cap, RELAY_STORE_FORWARD_RETRY_PERCENT)?
+                .max(RELAY_STORE_FORWARD_RETRY_MIN_BYTES)
+        }
+    };
+    cap.checked_add(retry)
+}
+
+/// Separate download allowance, using actual immutable package bytes.
+#[must_use]
+pub fn store_forward_egress_budget(total_bytes: u64) -> Option<u64> {
+    if total_bytes == 0
+        || total_bytes > relay_package_cap_bytes(crate::cto_policy::RELAY_DECLARED_VAULT_MAX_BYTES)?
+    {
+        return None;
+    }
+    total_bytes
+        .checked_mul(2)?
+        .checked_add(crate::cto_policy::RELAY_STORE_FORWARD_EGRESS_EXTRA_BYTES)
+}
+
+/// Maximum half-open lease for one stored chunk, bounded by retention.
+#[must_use]
+pub fn store_forward_reader_lease(now: UnixSeconds, retention: UnixSeconds) -> Option<UnixSeconds> {
+    if now >= retention {
+        return None;
+    }
+    let end = now
+        .get()
+        .checked_add(crate::cto_policy::RELAY_STORE_FORWARD_READER_LEASE_SECS)
+        .map_or(retention, UnixSeconds::new);
+    Some(end.min(retention))
+}
+
+/// Both upload attempts and download requests count the actual number of
+/// parts, including very short object tails. Operational limits may reject
+/// a package before admission; they must never mint extra attempts.
+#[must_use]
+pub fn store_forward_request_budget(part_count: u64) -> Option<u64> {
+    if part_count == 0 {
+        return None;
+    }
+    part_count
+        .checked_mul(2)?
+        .checked_add(crate::cto_policy::RELAY_STORE_FORWARD_EXTRA_ATTEMPTS)
 }
 
 macro_rules! redacted_debug {
@@ -2230,6 +2303,7 @@ pub struct VaultTransfer {
     created_at: UnixSeconds,
     pairing_deadline: UnixSeconds,
     relay_deadline: Option<UnixSeconds>,
+    legacy_upload_expiry: bool,
     stored_at: Option<UnixSeconds>,
     retention_deadline: Option<UnixSeconds>,
     received_verified_at: Option<UnixSeconds>,
@@ -2288,6 +2362,7 @@ pub struct ExpectedVaultTransferBinding {
     pub manifest_digest: [u8; 32],
     pub pairing_deadline: UnixSeconds,
     pub relay_deadline: Option<UnixSeconds>,
+    pub legacy_upload_expiry: bool,
     pub retention_deadline: Option<UnixSeconds>,
     /// Hạn `ReceivedVerified` hiện tại của hàng (`None` khi chưa
     /// xác minh nhận đủ): chống kéo dài TTL promote qua sửa bản
@@ -2454,6 +2529,21 @@ impl VaultTransfer {
         self.relay_deadline
     }
 
+    /// Immutable CTO-RELAY-02 upload deadline for store-and-forward only.
+    #[must_use]
+    pub const fn upload_deadline(&self) -> Option<UnixSeconds> {
+        match self.channel {
+            VaultTransferChannel::StoreAndForward => store_forward_upload_deadline(self.created_at),
+            _ => None,
+        }
+    }
+
+    /// True only for persisted pre-0044 history. Never grants a live action.
+    #[must_use]
+    pub const fn legacy_upload_expiry(&self) -> bool {
+        self.legacy_upload_expiry
+    }
+
     #[must_use]
     pub const fn stored_at(&self) -> Option<UnixSeconds> {
         self.stored_at
@@ -2563,7 +2653,7 @@ impl VaultTransfer {
     /// Hạn governing của pha/kênh hiện tại cho cổng hết hạn phiên
     /// (không gồm retention, lỗi riêng): `Paired` mọi kênh hạn
     /// ghép cặp; `Transferring` relay realtime hạn relay, local/
-    /// lưu tạm hạn ghép cặp; pha còn lại không cổng hạn phiên ở
+    /// lưu tạm hạn upload 24 giờ từ created_at; pha còn lại không cổng hạn phiên ở
     /// đây (`StoredOnRelay`/`Receiving` theo retention,
     /// `ReceivedVerified` hết hạn theo `received_deadline`).
     const fn governing_session_deadline(&self) -> Option<UnixSeconds> {
@@ -2571,8 +2661,9 @@ impl VaultTransfer {
             VaultTransferPhase::Paired => Some(self.pairing_deadline),
             VaultTransferPhase::Transferring => match self.channel {
                 VaultTransferChannel::RealtimeRelay => self.relay_deadline,
-                VaultTransferChannel::Local | VaultTransferChannel::StoreAndForward => {
-                    Some(self.pairing_deadline)
+                VaultTransferChannel::Local => Some(self.pairing_deadline),
+                VaultTransferChannel::StoreAndForward => {
+                    store_forward_upload_deadline(self.created_at)
                 }
             },
             VaultTransferPhase::StoredOnRelay
@@ -3114,6 +3205,11 @@ impl VaultTransfer {
         } else {
             None
         };
+        if pairing.channel == VaultTransferChannel::StoreAndForward
+            && store_forward_upload_deadline(now).is_none()
+        {
+            return Err(VaultTransferError::Overflow);
+        }
         let kind = VaultTransferFingerprintKind::Create {
             channel: pairing.channel,
             source_device_id: source,
@@ -3157,6 +3253,7 @@ impl VaultTransfer {
             created_at: now,
             pairing_deadline,
             relay_deadline,
+            legacy_upload_expiry: false,
             stored_at: None,
             retention_deadline: None,
             received_verified_at: None,
@@ -3398,7 +3495,7 @@ impl VaultTransfer {
         match self.phase {
             VaultTransferPhase::Transferring => {
                 // Governing theo kênh: relay realtime hạn relay,
-                // local/lưu tạm hạn ghép cặp.
+                // local hạn ghép cặp, lưu tạm hạn upload 24 giờ.
                 if self
                     .governing_session_deadline()
                     .is_some_and(|deadline| now >= deadline)
@@ -3494,9 +3591,9 @@ impl VaultTransfer {
         {
             return Err(VaultTransferError::InvalidPhase);
         }
-        // Lưu tạm phải xong trước hạn ghép cặp; sau đó retention
-        // governing, không hưởng hạn relay realtime.
-        if now >= self.pairing_deadline {
+        // Upload uses its own immutable deadline; retention starts only
+        // after successful storage, with no extension on retries.
+        if store_forward_upload_deadline(self.created_at).is_none_or(|deadline| now >= deadline) {
             return Err(VaultTransferError::SessionExpired);
         }
         if self.sent_bytes != self.total_bytes {
@@ -4332,7 +4429,7 @@ impl VaultTransfer {
 
     /// Quan sát đồng hồ: `Paired` tại/sau hạn ghép cặp,
     /// `Transferring` tại/sau hạn governing của kênh (relay
-    /// realtime hạn relay, local/lưu tạm hạn ghép cặp) và
+    /// realtime hạn relay, local hạn ghép cặp, lưu tạm hạn upload 24 giờ) và
     /// `StoredOnRelay`/`Receiving` tại/sau hạn retention thì
     /// `Expired` (đúng mốc hạn là đã hết). `ReceivedVerified` tại/
     /// sau `received_deadline` thì `Expired` kèm xóa bản đích;
@@ -4506,6 +4603,7 @@ pub struct VaultTransferRecord {
     created_at: UnixSeconds,
     pairing_deadline: UnixSeconds,
     relay_deadline: Option<UnixSeconds>,
+    legacy_upload_expiry: bool,
     stored_at: Option<UnixSeconds>,
     retention_deadline: Option<UnixSeconds>,
     received_verified_at: Option<UnixSeconds>,
@@ -4548,6 +4646,7 @@ impl VaultTransferRecord {
         created_at: UnixSeconds,
         pairing_deadline: UnixSeconds,
         relay_deadline: Option<UnixSeconds>,
+        legacy_upload_expiry: bool,
         stored_at: Option<UnixSeconds>,
         retention_deadline: Option<UnixSeconds>,
         received_verified_at: Option<UnixSeconds>,
@@ -4584,6 +4683,7 @@ impl VaultTransferRecord {
             created_at,
             pairing_deadline,
             relay_deadline,
+            legacy_upload_expiry,
             stored_at,
             retention_deadline,
             received_verified_at,
@@ -4953,6 +5053,7 @@ impl VaultTransfer {
             created_at: self.created_at,
             pairing_deadline: self.pairing_deadline,
             relay_deadline: self.relay_deadline,
+            legacy_upload_expiry: self.legacy_upload_expiry,
             stored_at: self.stored_at,
             retention_deadline: self.retention_deadline,
             received_verified_at: self.received_verified_at,
@@ -4998,6 +5099,7 @@ impl VaultTransfer {
             || record.manifest_digest != expected.manifest_digest
             || record.pairing_deadline != expected.pairing_deadline
             || record.relay_deadline != expected.relay_deadline
+            || record.legacy_upload_expiry != expected.legacy_upload_expiry
             || record.retention_deadline != expected.retention_deadline
             || record.received_deadline != expected.received_deadline
             || record.promote_effective_at != expected.promote_effective_at
@@ -5077,7 +5179,12 @@ impl VaultTransfer {
                 record.relay_deadline.is_none()
             }
         };
-        if !pairing_deadline_ok || !relay_deadline_ok {
+        let upload_deadline = store_forward_upload_deadline(record.created_at);
+        if !pairing_deadline_ok
+            || !relay_deadline_ok
+            || (record.channel == VaultTransferChannel::StoreAndForward
+                && upload_deadline.is_none())
+        {
             return Err(invalid);
         }
         // Lưu tạm: stored/retention chỉ ở kênh lưu tạm, đi cặp và
@@ -5087,7 +5194,7 @@ impl VaultTransfer {
             (VaultTransferChannel::StoreAndForward, Some(stored_at), Some(deadline)) => {
                 if stored_at < record.created_at
                     || stored_at > record.last_event_at
-                    || stored_at >= record.pairing_deadline
+                    || upload_deadline.is_none_or(|deadline| stored_at >= deadline)
                     || stored_at
                         .get()
                         .checked_add(record.store_forward_retention_secs)
@@ -5270,15 +5377,16 @@ impl VaultTransfer {
         // cuối của chúng trước hay sau hạn đều là lịch sử thật.
         let clock_ok = match record.phase {
             // `Paired` mọi kênh trước hạn ghép cặp; `Transferring`
-            // relay realtime trước hạn relay, local/lưu tạm trước
-            // hạn ghép cặp.
+            // realtime trước hạn relay, local trước pairing, lưu tạm
+            // trước hạn upload 24 giờ.
             VaultTransferPhase::Paired => record.last_event_at < record.pairing_deadline,
             VaultTransferPhase::Transferring => match record.channel {
                 VaultTransferChannel::RealtimeRelay => record
                     .relay_deadline
                     .is_some_and(|deadline| record.last_event_at < deadline),
-                VaultTransferChannel::Local | VaultTransferChannel::StoreAndForward => {
-                    record.last_event_at < record.pairing_deadline
+                VaultTransferChannel::Local => record.last_event_at < record.pairing_deadline,
+                VaultTransferChannel::StoreAndForward => {
+                    upload_deadline.is_some_and(|deadline| record.last_event_at < deadline)
                 }
             },
             VaultTransferPhase::StoredOnRelay | VaultTransferPhase::Receiving => record
@@ -5347,7 +5455,15 @@ impl VaultTransfer {
                     record
                         .relay_deadline
                         .is_some_and(|deadline| record.last_event_at >= deadline)
+                } else if record.channel == VaultTransferChannel::StoreAndForward
+                    && !record.legacy_upload_expiry
+                    && (record.sent_bytes > 0 || record.generation >= 3)
+                {
+                    upload_deadline.is_some_and(|deadline| record.last_event_at >= deadline)
                 } else {
+                    // 0043 terminal history stays terminal under its old rule.
+                    // The marker is immutable, independently bound and only
+                    // allows reading terminal state, never a new transition.
                     record.last_event_at >= record.pairing_deadline
                 }
             }
@@ -5634,6 +5750,7 @@ impl VaultTransfer {
             created_at: record.created_at,
             pairing_deadline: record.pairing_deadline,
             relay_deadline: record.relay_deadline,
+            legacy_upload_expiry: record.legacy_upload_expiry,
             stored_at: record.stored_at,
             retention_deadline: record.retention_deadline,
             received_verified_at: record.received_verified_at,
@@ -7246,6 +7363,7 @@ mod tests {
             created_at: record.created_at,
             pairing_deadline: record.pairing_deadline,
             relay_deadline: record.relay_deadline,
+            legacy_upload_expiry: record.legacy_upload_expiry,
             stored_at: record.stored_at,
             retention_deadline: record.retention_deadline,
             received_verified_at: record.received_verified_at,
@@ -7272,6 +7390,7 @@ mod tests {
             manifest_digest: record.manifest_digest,
             pairing_deadline: record.pairing_deadline,
             relay_deadline: record.relay_deadline,
+            legacy_upload_expiry: record.legacy_upload_expiry,
             retention_deadline: record.retention_deadline,
             received_deadline: record.received_deadline,
             promote_effective_at: record.promote_effective_at,
@@ -7284,6 +7403,133 @@ mod tests {
     ) -> Result<VaultTransfer, VaultTransferError> {
         let expected = binding_of(&record);
         VaultTransfer::rehydrate(record, &expected, policy(), at(now))
+    }
+
+    #[test]
+    fn cto_relay02_legacy_expired_history_is_bound_and_cannot_resume() {
+        let (f, mut t) = advance(
+            VaultTransferChannel::StoreAndForward,
+            VaultTransferPhase::Transferring,
+        );
+        let upload = t.upload_deadline().unwrap();
+        let pairing = t.pairing_deadline();
+        assert_eq!(
+            t.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                pairing
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        assert_eq!(
+            t.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(upload.get() - 1)
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        t.observe_time(
+            VaultTransferOperationId::new(),
+            &snap_system(&f),
+            policy(),
+            upload,
+        )
+        .unwrap();
+        assert_eq!(t.phase(), VaultTransferPhase::Expired);
+        let mut old = t.to_record();
+        let bound = binding_of(&old);
+        old.last_event_at = pairing;
+        old.last_operation.as_mut().unwrap().recorded_at = pairing;
+        // New provenance cannot accept an impossible early expiry.
+        assert_eq!(
+            rehydrate_record(clone_record(&old), upload.get()).err(),
+            Some(VaultTransferError::InvalidRecord)
+        );
+        old.legacy_upload_expiry = true;
+        assert_eq!(
+            VaultTransfer::rehydrate(clone_record(&old), &bound, policy(), upload).err(),
+            Some(VaultTransferError::SnapshotMismatch)
+        );
+        // Independent legacy storage provenance permits old terminal history,
+        // never the resurrection of a session or claimed sent bytes.
+        let mut restored = rehydrate_record(old, upload.get()).unwrap();
+        assert_eq!(restored.phase(), VaultTransferPhase::Expired);
+        assert!(
+            restored
+                .report_progress(
+                    VaultTransferOperationId::new(),
+                    &snap_source(&f),
+                    TOTAL,
+                    policy(),
+                    upload
+                )
+                .is_err()
+        );
+        assert_eq!(
+            restored.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                policy(),
+                at(upload.get() + 1)
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
+        assert_eq!(restored.phase(), VaultTransferPhase::Expired);
+    }
+
+    #[test]
+    fn cto_relay02_checked_limits_floor_and_maximum() {
+        use crate::cto_policy::{
+            RELAY_DECLARED_VAULT_MAX_BYTES, RELAY_STORE_FORWARD_CHUNK_BYTES,
+            RELAY_STORE_FORWARD_READER_LEASE_SECS,
+        };
+        let mib = 1_048_576;
+        let stored = VaultTransferChannel::StoreAndForward;
+        let realtime = VaultTransferChannel::RealtimeRelay;
+        assert_eq!(RELAY_STORE_FORWARD_CHUNK_BYTES, mib);
+        assert_eq!(RELAY_STORE_FORWARD_READER_LEASE_SECS, 60);
+        let threshold = 160 * mib;
+        for cap in [threshold - 1, threshold, threshold + 1, threshold + 9] {
+            assert_eq!(
+                relay_wire_budget_from_cap(stored, cap),
+                Some(cap + 16 * mib)
+            );
+        }
+        assert_eq!(
+            relay_wire_budget_from_cap(stored, threshold + 10),
+            Some(threshold + 10 + 16 * mib + 1)
+        );
+        assert_eq!(
+            relay_wire_budget_from_cap(realtime, threshold - 1),
+            Some(threshold - 1 + (threshold - 1) / 10)
+        );
+        let max_cap = relay_package_cap_bytes(RELAY_DECLARED_VAULT_MAX_BYTES).unwrap();
+        assert_eq!(max_cap, 5_653_921_792);
+        assert_eq!(
+            relay_wire_budget_from_cap(stored, max_cap),
+            Some(6_219_313_971)
+        );
+        assert_eq!(store_forward_egress_budget(max_cap), Some(11_324_620_800));
+        assert_eq!(store_forward_egress_budget(max_cap + 1), None);
+        assert_eq!(store_forward_egress_budget(0), None);
+        assert_eq!(store_forward_reader_lease(at(100), at(300)), Some(at(160)));
+        assert_eq!(store_forward_reader_lease(at(100), at(159)), Some(at(159)));
+        assert_eq!(store_forward_reader_lease(at(159), at(159)), None);
+        assert_eq!(
+            store_forward_reader_lease(at(i64::MAX - 1), at(i64::MAX)),
+            Some(at(i64::MAX))
+        );
+        assert_eq!(store_forward_request_budget(5), Some(26));
+        assert_eq!(store_forward_request_budget(0), None);
+        assert_eq!(store_forward_request_budget(u64::MAX), None);
+        assert_eq!(
+            store_forward_upload_deadline(at(i64::MAX - 86_400)),
+            Some(at(i64::MAX))
+        );
+        assert_eq!(store_forward_upload_deadline(at(i64::MAX - 86_399)), None);
     }
 
     #[test]
@@ -7767,13 +8013,23 @@ mod tests {
                 at(110),
             )
             .unwrap();
+        assert_eq!(sf_transferring.upload_deadline(), Some(at(86_500)));
+        assert_eq!(
+            sf_transferring.observe_time(
+                VaultTransferOperationId::new(),
+                &snap_system(&f),
+                cto,
+                at(1_000)
+            ),
+            Ok(VaultTransferOutcome::NoChange)
+        );
         sf_transferring
             .report_progress(
                 VaultTransferOperationId::new(),
                 &snap_source(&f),
                 TOTAL / 2,
                 cto,
-                at(999),
+                at(86_499),
             )
             .unwrap();
         assert_eq!(
@@ -7782,16 +8038,36 @@ mod tests {
                 &snap_source(&f),
                 TOTAL,
                 cto,
-                at(1_000),
+                at(86_500),
             ),
             Err(VaultTransferError::SessionExpired)
+        );
+        assert_eq!(
+            sf_transferring.report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(86_501)
+            ),
+            Err(VaultTransferError::SessionExpired)
+        );
+        assert_eq!(
+            sf_transferring.report_progress(
+                VaultTransferOperationId::new(),
+                &snap_source(&f),
+                TOTAL,
+                cto,
+                at(86_498)
+            ),
+            Err(VaultTransferError::ClockRollback)
         );
         sf_transferring
             .observe_time(
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
                 cto,
-                at(1_000),
+                at(86_500),
             )
             .unwrap();
         assert_eq!(sf_transferring.phase(), VaultTransferPhase::Expired);
@@ -7799,7 +8075,7 @@ mod tests {
             sf_transferring.relay_cleanup_state(),
             RelayCleanupState::Pending
         );
-        // mark_stored tại pairing-1 được, retention neo mốc lưu.
+        // mark_stored tại upload-1 được, retention neo mốc lưu.
         let (mut sf_stored_late, _) = qa_create(
             &f,
             VaultTransferChannel::StoreAndForward,
@@ -7831,14 +8107,17 @@ mod tests {
         sf_stored_late
             .mark_stored(
                 stored_op,
-                stored_assertion(&f, stored_op, 999),
+                stored_assertion(&f, stored_op, 86_499),
                 &snap_source(&f),
                 source_session_binding(),
                 cto,
-                at(999),
+                at(86_499),
             )
             .unwrap();
-        assert_eq!(sf_stored_late.retention_deadline(), Some(at(999 + 604_800)));
+        assert_eq!(
+            sf_stored_late.retention_deadline(),
+            Some(at(86_499 + 604_800))
+        );
 
         // StoredOnRelay/Receiving theo retention (lưu tại 130,
         // hạn 604_930): begin_receipt/confirm tại hạn-1 được, tại
@@ -8603,7 +8882,7 @@ mod tests {
             .unwrap();
         assert_eq!(local.phase(), VaultTransferPhase::Expired);
 
-        // StoreAndForward: mark_stored tại/sau pairing bị chối;
+        // StoreAndForward: mark_stored tại/sau hạn upload bị chối;
         // lưu trước pairing thì retention governing qua cả mốc
         // relay (nhận + confirm sau 86_500 vẫn được).
         let (mut sf_late, _) = qa_create(
@@ -8638,11 +8917,11 @@ mod tests {
             sf_late
                 .mark_stored(
                     stored_op,
-                    stored_assertion(&f, stored_op, 1_000),
+                    stored_assertion(&f, stored_op, 86_500),
                     &snap_source(&f),
                     source_session_binding(),
                     cto,
-                    at(1_000),
+                    at(86_500),
                 )
                 .map(|_| ()),
             Err(VaultTransferError::SessionExpired)
@@ -11123,8 +11402,8 @@ mod tests {
             operation,
             f.vault_snapshot,
             TOTAL,
-            at(100 + TTL),
-            at(100 + TTL + 300),
+            at(100 + crate::cto_policy::RELAY_STORE_FORWARD_UPLOAD_SECS),
+            at(100 + crate::cto_policy::RELAY_STORE_FORWARD_UPLOAD_SECS + 300),
             source_session_binding(),
         );
         assert_eq!(
@@ -11134,7 +11413,7 @@ mod tests {
                 &snap_source(&f),
                 source_session_binding(),
                 policy(),
-                at(100 + TTL),
+                at(100 + crate::cto_policy::RELAY_STORE_FORWARD_UPLOAD_SECS),
             ),
             Err(VaultTransferError::SessionExpired)
         );
@@ -14144,9 +14423,15 @@ mod tests {
             ),
         ] {
             let (f, mut t) = advance(channel, phase);
-            let deadline = t
-                .retention_deadline()
-                .unwrap_or_else(|| t.pairing_deadline());
+            let deadline = t.retention_deadline().unwrap_or_else(|| {
+                if phase == VaultTransferPhase::Transferring {
+                    t.upload_deadline()
+                        .or(t.relay_deadline())
+                        .unwrap_or_else(|| t.pairing_deadline())
+                } else {
+                    t.pairing_deadline()
+                }
+            });
             t.observe_time(
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
@@ -14459,9 +14744,15 @@ mod tests {
             ),
         ] {
             let (f, mut t) = advance(channel, phase);
-            let deadline = t
-                .retention_deadline()
-                .unwrap_or_else(|| t.pairing_deadline());
+            let deadline = t.retention_deadline().unwrap_or_else(|| {
+                if phase == VaultTransferPhase::Transferring {
+                    t.upload_deadline()
+                        .or(t.relay_deadline())
+                        .unwrap_or_else(|| t.pairing_deadline())
+                } else {
+                    t.pairing_deadline()
+                }
+            });
             t.observe_time(
                 VaultTransferOperationId::new(),
                 &snap_system(&f),
@@ -15489,7 +15780,7 @@ mod tests {
         // Retention tràn i64 khi mark_stored: Overflow nguyên tử,
         // hủy vẫn là đường thoát (cleanup Pending vì đã gửi đủ).
         let f = fx();
-        let now = i64::MAX - 20;
+        let now = i64::MAX - 86_420;
         let operation = VaultTransferOperationId::new();
         let grant = mint_grant(
             f.account,
@@ -15500,7 +15791,7 @@ mod tests {
             ReauthenticationMethod::VaultPassword,
             Some(f.source),
             at(now),
-            at(i64::MAX - 1),
+            at(now + 19),
             at(now),
         );
         let pairing = VerifiedVaultPairingAssertion::from_server_verification_with_session(
@@ -15517,7 +15808,7 @@ mod tests {
             true,
             false,
             at(now),
-            at(i64::MAX - 1),
+            at(now + 19),
             source_session_binding(),
         );
         let extreme = VaultTransferPolicy {
@@ -15549,7 +15840,7 @@ mod tests {
         )
         .unwrap()
         .transfer;
-        assert_eq!(t.pairing_deadline(), at(i64::MAX - 10));
+        assert_eq!(t.pairing_deadline(), at(now + 10));
         assert_eq!(
             t.begin_transfer(
                 VaultTransferOperationId::new(),
@@ -15578,7 +15869,7 @@ mod tests {
             f.vault_snapshot,
             TOTAL,
             at(now + 3),
-            at(i64::MAX - 1),
+            at(now + 19),
             source_session_binding(),
         );
         assert_eq!(
@@ -18905,11 +19196,19 @@ mod tests {
         record.pairing_deadline = at(record.pairing_deadline.get() - 1);
         qa_expect_invalid(record, 200, "session-deadline-minus-one");
         let mut record = clone_record(&base);
-        record.stored_at = Some(record.pairing_deadline);
-        record.retention_deadline = Some(at(record.pairing_deadline.get() + RETENTION));
-        record.last_event_at = record.pairing_deadline;
-        record.last_operation.as_mut().unwrap().recorded_at = record.pairing_deadline;
-        qa_expect_invalid(record, 100 + TTL, "stored-at-session-deadline");
+        record.stored_at = Some(store_forward_upload_deadline(record.created_at).unwrap());
+        record.retention_deadline = Some(at(store_forward_upload_deadline(record.created_at)
+            .unwrap()
+            .get()
+            + RETENTION));
+        record.last_event_at = store_forward_upload_deadline(record.created_at).unwrap();
+        record.last_operation.as_mut().unwrap().recorded_at =
+            store_forward_upload_deadline(record.created_at).unwrap();
+        qa_expect_invalid(
+            record,
+            100 + crate::cto_policy::RELAY_STORE_FORWARD_UPLOAD_SECS,
+            "stored-at-session-deadline",
+        );
         let mut record = clone_record(&base);
         record.stored_at = Some(at(record.last_event_at.get() + 1));
         record.retention_deadline = Some(at(record.last_event_at.get() + 1 + RETENTION));
@@ -19310,6 +19609,7 @@ mod tests {
             base.created_at,
             base.pairing_deadline,
             base.relay_deadline,
+            base.legacy_upload_expiry,
             base.stored_at,
             base.retention_deadline,
             base.received_verified_at,
@@ -22070,28 +22370,37 @@ mod tests {
             assert_eq!(t.retention_deadline(), None);
         }
 
-        // Tại hạn ghép cặp: khẳng định tươi không bind là
+        // Tại hạn upload: khẳng định tươi không bind là
         // `AssertionMismatch` trước `SessionExpired`; bind đúng
         // mới lộ lỗi hạn.
         assert_eq!(
             t.mark_stored(
                 operation,
-                stored_assertion_in_session(&f, operation, 100 + TTL, None),
+                stored_assertion_in_session(
+                    &f,
+                    operation,
+                    100 + crate::cto_policy::RELAY_STORE_FORWARD_UPLOAD_SECS,
+                    None
+                ),
                 &snap_source(&f),
                 source_session_binding(),
                 policy(),
-                at(100 + TTL),
+                at(100 + crate::cto_policy::RELAY_STORE_FORWARD_UPLOAD_SECS),
             ),
             Err(VaultTransferError::AssertionMismatch)
         );
         assert_eq!(
             t.mark_stored(
                 operation,
-                stored_assertion(&f, operation, 100 + TTL),
+                stored_assertion(
+                    &f,
+                    operation,
+                    100 + crate::cto_policy::RELAY_STORE_FORWARD_UPLOAD_SECS
+                ),
                 &snap_source(&f),
                 source_session_binding(),
                 policy(),
-                at(100 + TTL),
+                at(100 + crate::cto_policy::RELAY_STORE_FORWARD_UPLOAD_SECS),
             ),
             Err(VaultTransferError::SessionExpired)
         );

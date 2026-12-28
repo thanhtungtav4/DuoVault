@@ -36710,6 +36710,60 @@ def validate_0043(sql: str):
     checker.check("docs/design-notes/postgres-schema-relay-egress.md" in sql, "0043 names design note")
     return checker.checks, checker.failures
 
+
+# New policy slice only; preceding migration pins remain immutable.
+MIGRATION_0044 = MIGRATIONS_DIR / "0044_relay_cto02.sql"
+_EXPECTED_0044_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "d3b2c4fa34e34623a876664c9ed560603c195cda90ee680d662aabbd20d7ac60",
+    "14c235260df768b09787293286306a7889e94e24722f8c1247c6551ebb49669e",
+    "c616d128d5a74b13b7b69dc3d0bd016fb66716f304c5e597ad29689173581fb2",
+    "d23f0975c1d5509f057c7aa6cca38e1fe278d3250c7fabe7d1641fb7c2079994",
+    "fb497203527201bf9467ceca3b3694a3c8c0107700eaa90dfc8434e67d5af6a2",
+    "9b89dc169fdd55c0cb8ada5dc28add7a52dba0e775cac6d6da16721e81c84fe5",
+    "ae8b9b535002282fd81bb6597f1c6a3867f397753541671961846f3834bb5fc3",
+    "91a472f617eefac0ddd7dcf39a8d28df902b49ff8b5fc127ab620993df243f3c",
+    "e9cc1d1fb85b24d2cbebc955449b2eb379490889abce5e9a810795289161b39f",
+    "e13cf931dedc4fc44009ed8748cc10c112fd4560720aa4881723207e8eb51292",
+    "7868756c44b8aa79a9e4c1b5a11e31df1c3367fd2d659d6070fc648ce7bb01c6",
+    "d8058e0b92887704416887ac1c768b2f8a4d39f79b7968f5e83d6183c93f0cfe",
+    "19841b02107f2023abe3c08fe6e86db0cd66d65e2321a13f362a86ec6b44df48",
+    "e89935c11ac70c0fa8651fb77a9f3b73f838d192901dcae15deba9cee1e51c96",
+    "130e43e339605033b1951d8f1dff5375713a946507ef1add2ce419e0ca5c62d5",
+    "f3f202a67e562e045b03c591cfe5277e31c0d9a46026d8275d6bfc98a72414a1",
+    "29bb9fe0b08cc48a92f29b00ce92702450d613a92c40f0b7bc9557b4a99bc318",
+    "54d685d0e21f1c1075121e5a8144fbbd34820cc86afc90bdccf5cbf146581841",
+    "a1a6d0501423251c54b29fb00c4b9418eb045ec942b37fadbbfd13fb20928a8c",
+    "a341333636f21af3eb8989253dff045277bff7c82e0452aa3641e9774ef7d9ce",
+    "2b04568d0be7bb9e57d72d377d49a93a8eb6c49688792d8476f95e47b4290813",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+def validate_0044(sql: str):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0044_STATEMENTS, "0044 exact CTO-RELAY-02 guard changes, legacy history and metadata policy")
+    checker.check("docs/design-notes/postgres-schema-relay-cto02.md" in sql, "0044 names design note")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0044(sql):
+    return [
+        ("0044 prior catalog pin", sql.replace("a360a0669239adb64da06f62bff15225fbbd993b51f747a2e0bdf105735a1fa9", "0"*64), True),
+        ("0044 legacy marker forgery", sql.replace("OR NEW.legacy_upload_expiry", "OR false", 1), True),
+        ("0044 upload deadline", sql.replace("NEW.created_at + interval '86400 seconds'", "NEW.pairing_deadline"), True),
+        ("0044 wire retry floor", sql.replace("greatest(16777216, floor(cap_bytes * 10 / 100))", "0"), True),
+        ("0044 attempt count", sql.replace("2*NEW.part_count::numeric+16", "NEW.part_count::numeric"), True),
+        ("0044 metadata floor", sql.replace("OR configured.egress_request_metadata_bytes IS NULL", "OR false"), True),
+        ("0044 upload after deadline", sql.replace("pg_catalog.clock_timestamp()>=upload_until", "false"), True),
+        ("0044 late admission", sql.replace("observed_now >= transfer_pairing_deadline", "false"), True),
+        ("0044 late begin", sql.replace("clock_timestamp() < NEW.pairing_deadline", "true"), True),
+        ("0044 late capacity", sql.replace("observed_now>=transfer_until", "false"), True),
+        ("0044 clock rollback", sql.replace("pg_catalog.clock_timestamp()<last_transfer_event", "false"), True),
+        ("0044 egress byte cap", sql.replace("2*package_bytes::numeric+16777216", "3*package_bytes::numeric+16777216"), True),
+        ("0044 reader lease cap", sql.replace("NEW.max_reader_lease_secs<>60", "false"), True),
+        ("0044 comment only", sql+"\n-- reviewed\n", False),
+    ]
+
 def mutation_fixtures_0043(sql):
     return [
         ("0043 old catalog pin",sql.replace("b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de","0"*64),True),
@@ -36952,6 +37006,7 @@ def main() -> int:
         ("0041_relay_upload_layout", MIGRATION_0041, validate_0041, mutation_fixtures_0041),
         ("0042_relay_upload_attempts", MIGRATION_0042, validate_0042, mutation_fixtures_0042),
         ("0043_relay_egress", MIGRATION_0043, validate_0043, mutation_fixtures_0043),
+        ("0044_relay_cto02", MIGRATION_0044, validate_0044, mutation_fixtures_0044),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "
