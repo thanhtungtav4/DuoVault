@@ -40,18 +40,40 @@ on local Work 5. ADR-0016 is Ember's proposal, unratified by Smith.
 
 ## Local checkpoint evidence, not completion
 
-- PG17.12 disposable fresh 51 migrations, exact pin currently
+- PostgreSQL 17.12 disposable 51 migrations, exact pin currently
   c0f1cc4c8eacc062365d2116c099c065b2c7492e14ab2a0020205ed67f9c4130.
-  Three focused native cases pass: exact reserve and altered digest refusal,
-  competing nearly-full quota, single-use write ticket, wrong proof does not
-  consume, overlapping part refused, complete only after every part, wrong
-  receipt refused. Native receipt is synthetic until broker path is connected.
-- Fake provider actual TCP unit journey passes: wrong-token write/delete,
-  single-write, multipart incomplete/digest failure, verified purge, no ID
-  reuse. Broker 19 unit + 6 doctests with feature pass.
-- Missing: real app↔broker internal TCP path and verified provider receipt;
-  commit orchestration (domain helper drafted, but SQL quota convert + manifest
-  CAS + upload audit + item publish not yet wired); orphan claim/verified release
-  worker, stale/revoke race and both commit orders, full 4/20/60 test matrix,
-  actual HTTP+PG17 end-to-end, Compose build/runtime evidence, full lint/static
-  test. No push until these are complete and Work5 branch is updated.
+  Native focused tests include real quota/manifest CAS with actual lock
+  wait in both orders, member and device revoke/commit both orders,
+  logout denial, partial purge holds quota and exact purge release once,
+  permanent ID nonreuse; expiry clock is deliberately planted only in
+  the test with all normal triggers enabled again before application use.
+  4/device+Space and 20/account were reached using independently guarded
+  existing signed read rows plus fixture writes, and 60 finished writes
+  still count within the rolling minute. The 21st combined issue is
+  refused by the fixture write path. Reverse shared-ticket enforcement
+  is reserved for Work7; no production signed write path is enabled.
+- Actual three-listener loopback TCP journey against migrated PG17:
+  client → test app reserve/issue → broker consume over app-internal HTTP
+  → fake provider exact multipart PUT and finalize+metadata → app finish,
+  commit full CAS and durable audit/operation receipt. Two reserved uploads;
+  winning publication remains committed and used, stale one cannot commit
+  and is claimed, provider delete+independent absence observed, closed
+  with quota released. Wrong body, replay, unauthorized request/cleanup,
+  committed deletion attempt and exact cleanup retry are checked. Distinct
+  synthetic client, app/broker internal, cleanup, provider write/delete
+  tokens; broker has no database credential or SQLx link.
+- The broker uses the exact ReservedNew/OrphanPendingDelete allowlist and
+  consumes one key-use permit into a fake in-memory counter before each
+  provider operation (7 in the TCP journey). This is not durable production
+  material audit. The provider unit TCP also verifies no overwrite or
+  reused ID including after purge for its bounded process lifetime.
+- Residual: real PoP/nonce/audience, one shared ledger in Work7, OAuth,
+  actual provider credentials/streaming and late-write bounds, provider
+  durable recovery/reconciliation, ownership-transfer cleanup, actual
+  notification outbox emission, production key-use audit. The fixture
+  supports connected cloud only, not degraded/migration/real provider.
+  Compose overlay is opt-in fake provider configuration, not proof of
+  a deployed app/broker journey. The TCP verifier exists only in tests;
+  ordinary executable has no such proof parser or route.
+- Full guard/CI, final workspace/static tests and updated Work5 ancestry
+  are checked separately before any PR. No AC or gate is advanced.

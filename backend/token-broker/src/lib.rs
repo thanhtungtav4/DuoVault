@@ -16,3 +16,6 @@ pub mod fake_provider;
 
 #[cfg(feature = "dev-upload")]
 mod fake_provider_client;
+
+#[cfg(feature = "dev-upload")]
+pub mod fake_upload_broker;

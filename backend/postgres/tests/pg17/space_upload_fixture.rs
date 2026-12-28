@@ -445,3 +445,464 @@ async fn space_upload_revoke_member_vs_commit_both_commit_orders() {
         assert!(pg.list_fake_spaces(member).await.unwrap().is_empty());
     }
 }
+
+#[tokio::test]
+async fn stale_orphan_claim_holds_quota_until_every_exact_provider_absence() {
+    use duovault_postgres::FixtureCommitUpload;
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let winner = reserve_and_fake_verify(&pg, owner, space).await;
+    let mut stale = upload(space, 100);
+    stale.objects.push(FixtureUploadObject {
+        object_id: Uuid::new_v4(),
+        kind: UploadObjectKind::Preview,
+        bytes: 20,
+        digest: [25; 32],
+    });
+    pg.reserve_fake_space_upload(owner, stale.clone())
+        .await
+        .unwrap();
+    let claim = FixtureCommitUpload {
+        space_id: space,
+        upload_id: stale.upload_id,
+        operation_id: UploadOperationId::new(),
+    };
+    assert!(
+        pg.claim_fake_upload_cleanup(claim)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let committed = FixtureCommitUpload {
+        space_id: space,
+        upload_id: winner.upload_id,
+        operation_id: UploadOperationId::new(),
+    };
+    pg.commit_fake_space_upload(owner, committed).await.unwrap();
+    assert!(
+        pg.claim_fake_upload_cleanup(committed)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let claims = pg.claim_fake_upload_cleanup(claim).await.unwrap();
+    assert_eq!(claims.len(), 2);
+    let same = pg.claim_fake_upload_cleanup(claim).await.unwrap();
+    assert!(claims == same);
+    let mut conn = admin().await;
+    async fn states(conn: &mut sqlx::PgConnection, uid: UploadId) -> (String, String, i64) {
+        sqlx::query_as("SELECT u.state,q.state,count(*) FILTER(WHERE o.state='purged') FROM app.space_item_uploads u JOIN app.account_quota_ledger_entries q ON q.upload_id=u.upload_id JOIN app.space_upload_object_registry o ON o.upload_id=u.upload_id WHERE u.upload_id=$1 GROUP BY u.state,q.state")
+            .bind(uid.as_uuid()).fetch_one(conn).await.unwrap()
+    }
+    assert_eq!(
+        states(&mut conn, stale.upload_id).await,
+        ("cleanup_pending".into(), "reserved".into(), 0)
+    );
+    let close = FixtureCommitUpload {
+        operation_id: UploadOperationId::new(),
+        ..claim
+    };
+    assert!(pg.close_fake_upload_cleanup(close).await.is_err());
+    let mut wrong = claims[0];
+    wrong.claim_id = Uuid::new_v4();
+    assert!(pg.mark_fake_orphan_purged(claim, wrong).await.is_err());
+    // Native facade tests inject absence at its trusted internal boundary;
+    // actual provider delete+HEAD must be exercised separately over TCP.
+    pg.mark_fake_orphan_purged(claim, claims[0]).await.unwrap();
+    pg.mark_fake_orphan_purged(claim, claims[0]).await.unwrap();
+    assert!(pg.close_fake_upload_cleanup(close).await.is_err());
+    assert_eq!(
+        states(&mut conn, stale.upload_id).await,
+        ("cleanup_pending".into(), "reserved".into(), 1)
+    );
+    pg.mark_fake_orphan_purged(claim, claims[1]).await.unwrap();
+    pg.close_fake_upload_cleanup(close).await.unwrap();
+    pg.close_fake_upload_cleanup(close).await.unwrap();
+    assert_eq!(
+        states(&mut conn, stale.upload_id).await,
+        ("closed".into(), "released".into(), 2)
+    );
+    assert_eq!(
+        states(&mut conn, winner.upload_id).await,
+        ("committed".into(), "used".into(), 0)
+    );
+    let (released,refs):(i64,i64)=sqlx::query_as("SELECT release_writes,(SELECT count(*) FROM app.space_upload_operation_refs WHERE upload_id=$2) FROM app.account_quota_ledgers WHERE account_id=$1").bind(owner.expected.account_id.as_uuid()).bind(stale.upload_id.as_uuid()).fetch_one(&mut conn).await.unwrap();
+    assert_eq!((released, refs), (1, 3));
+    let mut reused = upload(space, 100);
+    reused.objects[0].object_id = claims[0].object_id;
+    assert!(pg.reserve_fake_space_upload(owner, reused).await.is_err());
+}
+
+fn single_byte_ticket(object: Uuid, index: u32) -> duovault_postgres::FixtureWriteTicket {
+    duovault_postgres::FixtureWriteTicket {
+        ticket_id: Uuid::new_v4(),
+        object_id: object,
+        part_index: index,
+        byte_offset: u64::from(index),
+        byte_count: 1,
+        body_digest: [42; 32],
+    }
+}
+
+#[tokio::test]
+async fn write_ticket_four_per_device_twenty_per_account_atomic() {
+    use super::space_fixture::{
+        add_secondary, confirm, confirm_input, create_input, issue, seed_actor,
+    };
+    use duovault_domain::{
+        lease::AccessMode,
+        permission::MemberPermissions,
+        space_config::{SpaceConfig, UnknownDevicePolicy},
+    };
+    use sqlx::Connection;
+    let pg = store().await;
+    let (mut owner, space) = new_space(&pg).await;
+    let secondary = add_secondary(&pg, &mut owner).await;
+    let mut spaces = vec![space];
+    for _ in 0..3 {
+        let (other, cloud) = seed_actor(&pg).await;
+        pg.bind_fake_verified_device(other).await.unwrap();
+        let mut created = create_input(cloud);
+        created.config = SpaceConfig::new(
+            MemberPermissions {
+                can_view: true,
+                can_add: true,
+                can_delete_own_items: false,
+                can_delete_space: false,
+            },
+            AccessMode::Free,
+            None,
+            true,
+            false,
+            UnknownDevicePolicy::Block,
+        )
+        .unwrap();
+        pg.create_fake_space(other, created).await.unwrap();
+        let invite = issue(&pg, other, created.space_id).await;
+        pg.consume_fake_invite(owner, invite).await.unwrap();
+        confirm(&pg, other, confirm_input(invite, owner))
+            .await
+            .unwrap();
+        spaces.push(created.space_id);
+    }
+    // Secondary device cannot add bytes. Existing signed READ ledger rows
+    // are independently consumed by its read workflow; plant valid rows
+    // under normal app-role triggers, not by disabling any guard.
+    let mut admin = admin().await;
+    let at = super::now();
+    let account = owner.expected.account_id.as_uuid();
+    let device = secondary.device_id.as_uuid();
+    let mut tx = admin.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO app.account_access_tickets(account_id,generation,next_sequence,created_at,last_event_at,policy_ttl_secs,policy_max_range_bytes,policy_max_outstanding_per_device_space,policy_max_outstanding_per_account,policy_max_issued_per_minute,policy_post_revocation_max_bytes_per_device_space,policy_post_revocation_max_bytes_per_account) VALUES($1,1,1,to_timestamp($2),to_timestamp($2),90,67108864,4,20,60,268435456,1342177280)").bind(account).bind(at).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let mut seq = 1_i64;
+    for (space, count) in [(spaces[0], 4), (spaces[1], 1)] {
+        let lease = Uuid::new_v4();
+        let session = Uuid::new_v4();
+        let live:(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT epoch,policy_version,membership_version,manifest_version,generation FROM app.spaces WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin).await.unwrap();
+        let mut tx = admin.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO app.leases(lease_id,session_id,space_id,account_id,device_id,generation,state,access_mode,issued_at,expires_at,renew_after,absolute_deadline,epoch,policy_version,created_at,updated_at) VALUES($1,$2,$3,$4,$5,1,'active','free',to_timestamp($6),to_timestamp($6+300),to_timestamp($6+150),to_timestamp($6+300),$7,$8,to_timestamp($6),to_timestamp($6))").bind(lease).bind(session).bind(space.as_uuid()).bind(account).bind(device).bind(at).bind(live.0).bind(live.1).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO app.lease_lineage(session_id,lease_id,lineage_position,created_at) VALUES($1,$2,1,to_timestamp($3))").bind(session).bind(lease).bind(at).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        for _ in 0..count {
+            let ticket = Uuid::new_v4();
+            let op = Uuid::new_v4();
+            let mut tx = admin.begin().await.unwrap();
+            sqlx::query("SET LOCAL ROLE duetvault_app")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE app.account_access_tickets SET generation=generation+1,next_sequence=next_sequence+1,last_event_at=to_timestamp($2),last_mutation_kind='issue',last_mutation_operation_id=$3,last_mutation_sequence=$4,last_mutation_ticket_id=$5 WHERE account_id=$1").bind(account).bind(at).bind(op).bind(seq).bind(ticket).execute(&mut *tx).await.unwrap();
+            sqlx::query("INSERT INTO app.account_access_ticket_entries(account_id,sequence,ticket_id,device_id,lease_id,space_id,item_id,object_kind,object_version,ciphertext_digest,object_ciphertext_size,operation_kind,purpose_kind,range_start,range_len,audience_digest,fence_epoch,fence_policy_version,fence_membership_version,fence_manifest_version,fence_state_version,issued_at,expires_at,state_kind,issue_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,'original',1,$8,1024,'read','interactive',0,100,$8,$9,$10,$11,$12,$13,to_timestamp($14),to_timestamp($14+90),'issued',$15)").bind(account).bind(seq).bind(ticket).bind(device).bind(lease).bind(space.as_uuid()).bind(Uuid::new_v4()).bind([42_u8;32].as_slice()).bind(live.0).bind(live.1).bind(live.2).bind(live.3).bind(live.4).bind(at).bind(op).execute(&mut *tx).await.unwrap();
+            sqlx::query(
+                "INSERT INTO app.account_access_ticket_refs(account_id,ticket_id) VALUES($1,$2)",
+            )
+            .bind(account)
+            .bind(ticket)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO app.account_access_ticket_refs(account_id,operation_id) VALUES($1,$2)",
+            )
+            .bind(account)
+            .bind(op)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            seq += 1;
+        }
+    }
+    let mut extra = None;
+    for (index, space) in spaces.into_iter().enumerate() {
+        let r = upload(space, 5);
+        let object = r.objects[0].object_id;
+        pg.reserve_fake_space_upload(owner, r).await.unwrap();
+        let count = if index == 3 { 3 } else { 4 };
+        for part in 0..count {
+            pg.issue_fake_write_ticket(owner, single_byte_ticket(object, part))
+                .await
+                .unwrap();
+        }
+        if count == 4 {
+            assert!(
+                pg.issue_fake_write_ticket(owner, single_byte_ticket(object, 4))
+                    .await
+                    .is_err()
+            );
+        } else {
+            extra = Some(single_byte_ticket(object, 3));
+        }
+    }
+    // 15 fixture writes + 5 issued signed reads. The 21st outstanding
+    // account ticket is denied even though its own device+Space has only 3.
+    assert!(
+        pg.issue_fake_write_ticket(owner, extra.unwrap())
+            .await
+            .is_err()
+    );
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM app.space_fixture_write_tickets WHERE account_id=$1 AND state='issued'").bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin).await.unwrap();
+    assert_eq!(count, 15);
+}
+
+#[tokio::test]
+async fn write_ticket_sixty_issuances_per_window_counts_finished() {
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let r = upload(space, 61);
+    let object = r.objects[0].object_id;
+    pg.reserve_fake_space_upload(owner, r).await.unwrap();
+    for index in 0..60 {
+        let t = single_byte_ticket(object, index);
+        pg.issue_fake_write_ticket(owner, t).await.unwrap();
+        pg.consume_fake_write_ticket(t.ticket_id, t.body_digest, 1)
+            .await
+            .unwrap();
+        pg.finish_fake_write_ticket(t.ticket_id, t.body_digest, 1)
+            .await
+            .unwrap();
+    }
+    assert!(
+        pg.issue_fake_write_ticket(owner, single_byte_ticket(object, 60))
+            .await
+            .is_err()
+    );
+    let (count,finished):(i64,i64)=sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE state='finished') FROM app.space_fixture_write_tickets WHERE account_id=$1").bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!((count, finished), (60, 60));
+}
+
+#[tokio::test]
+async fn upload_commit_device_revoke_both_orders_and_late_finish_denied() {
+    use super::space_fixture::{add_secondary, device_reauth, wait_registry_queue};
+    use duovault_domain::ids::DeviceOperationId;
+    use duovault_postgres::{
+        FixtureCommitUpload, FixtureCommitUploadOutcome as C, FixtureDeviceMutation,
+    };
+    use sqlx::Connection;
+    let pg = store().await;
+    for revoke_first in [true, false] {
+        let (mut owner, space) = new_space(&pg).await;
+        let secondary = add_secondary(&pg, &mut owner).await;
+        let ready = reserve_and_fake_verify(&pg, owner, space).await;
+        let partial = upload(space, 10);
+        let object = partial.objects[0].object_id;
+        pg.reserve_fake_space_upload(owner, partial).await.unwrap();
+        let ticket = single_byte_ticket(object, 0);
+        pg.issue_fake_write_ticket(owner, ticket).await.unwrap();
+        pg.consume_fake_write_ticket(ticket.ticket_id, ticket.body_digest, 1)
+            .await
+            .unwrap();
+        let commit = FixtureCommitUpload {
+            space_id: space,
+            upload_id: ready.upload_id,
+            operation_id: UploadOperationId::new(),
+        };
+        let op = DeviceOperationId::new();
+        let mut conn = admin().await;
+        let mut blocker = conn.begin().await.unwrap();
+        sqlx::query(
+            "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+        )
+        .bind(owner.expected.account_id.as_uuid())
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+        let launch_revoke = || {
+            let pg = pg.clone();
+            tokio::spawn(async move {
+                pg.revoke_fake_device(
+                    owner,
+                    secondary.device_id,
+                    op,
+                    device_reauth(owner, op, secondary.device_id, false),
+                )
+                .await
+            })
+        };
+        let launch_commit = || {
+            let pg = pg.clone();
+            tokio::spawn(async move { pg.commit_fake_space_upload(owner, commit).await })
+        };
+        let (revoke, publication) = if revoke_first {
+            let r = launch_revoke();
+            wait_registry_queue(1).await;
+            let c = launch_commit();
+            wait_registry_queue(2).await;
+            (r, c)
+        } else {
+            let c = launch_commit();
+            wait_registry_queue(1).await;
+            let r = launch_revoke();
+            wait_registry_queue(2).await;
+            (r, c)
+        };
+        blocker.commit().await.unwrap();
+        assert_eq!(
+            revoke.await.unwrap().unwrap(),
+            FixtureDeviceMutation::Applied
+        );
+        let result = publication.await.unwrap();
+        if revoke_first {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap(), C::Committed);
+        }
+        assert!(
+            pg.finish_fake_write_ticket(ticket.ticket_id, ticket.body_digest, 1)
+                .await
+                .is_err()
+        );
+        let state:(bool,String,String)=sqlx::query_as("SELECT l.security_lock,u.state,o.state FROM app.space_item_uploads u JOIN app.space_upload_object_registry o USING(upload_id) JOIN app.space_lifecycles l ON l.space_id=u.space_id WHERE u.upload_id=$1").bind(ready.upload_id.as_uuid()).fetch_one(&mut conn).await.unwrap();
+        assert_eq!(
+            state,
+            if revoke_first {
+                (true, "reserved".into(), "uploaded".into())
+            } else {
+                (true, "committed".into(), "committed".into())
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn logout_rejects_consume_finish_and_publication_without_refund() {
+    use duovault_postgres::FixtureCommitUpload;
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let ready = reserve_and_fake_verify(&pg, owner, space).await;
+    let partial = upload(space, 10);
+    let object = partial.objects[0].object_id;
+    pg.reserve_fake_space_upload(owner, partial).await.unwrap();
+    let in_flight = single_byte_ticket(object, 0);
+    let issued = single_byte_ticket(object, 1);
+    pg.issue_fake_write_ticket(owner, in_flight).await.unwrap();
+    pg.issue_fake_write_ticket(owner, issued).await.unwrap();
+    pg.consume_fake_write_ticket(in_flight.ticket_id, in_flight.body_digest, 1)
+        .await
+        .unwrap();
+    let tag: Vec<u8> =
+        sqlx::query_scalar("SELECT token_tag FROM app.account_auth_sessions WHERE session_id=$1")
+            .bind(owner.session_id)
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    pg.logout_otp_session(tag.try_into().unwrap(), 1)
+        .await
+        .unwrap();
+    assert!(
+        pg.consume_fake_write_ticket(issued.ticket_id, issued.body_digest, 1)
+            .await
+            .is_err()
+    );
+    assert!(
+        pg.finish_fake_write_ticket(in_flight.ticket_id, in_flight.body_digest, 1)
+            .await
+            .is_err()
+    );
+    assert!(
+        pg.commit_fake_space_upload(
+            owner,
+            FixtureCommitUpload {
+                space_id: space,
+                upload_id: ready.upload_id,
+                operation_id: UploadOperationId::new()
+            }
+        )
+        .await
+        .is_err()
+    );
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.space_fixture_write_tickets WHERE object_id=$1 AND state='issued'),(SELECT count(*) FROM app.space_fixture_write_tickets WHERE object_id=$1 AND state='in_flight'),(SELECT count(*) FROM app.account_quota_ledger_entries WHERE account_id=$2 AND state='reserved')").bind(object).bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(counts, (1, 1, 2));
+}
+
+#[tokio::test]
+async fn expired_reserved_upload_claims_empty_provider_objects_and_releases_only_after_purge() {
+    use duovault_postgres::FixtureCommitUpload;
+    use sqlx::Connection;
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let input = upload(space, 15);
+    let uid = input.upload_id.as_uuid();
+    pg.reserve_fake_space_upload(owner, input.clone())
+        .await
+        .unwrap();
+    let mut conn = admin().await;
+    // Test-only historical clock plant: cannot wait real 24h here. Keep the
+    // immutable upload, quota and registry timestamps matched exactly.
+    let mut tx = conn.begin().await.unwrap();
+    for table in [
+        "space_item_uploads",
+        "account_quota_ledger_entries",
+        "account_quota_ledgers",
+        "space_upload_object_registry",
+    ] {
+        sqlx::query(&format!("ALTER TABLE app.{table} DISABLE TRIGGER USER"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    let at = super::now() - 1;
+    sqlx::query("UPDATE app.space_item_uploads SET reserved_at=to_timestamp($2-86400),deadline_at=to_timestamp($2),last_event_at=to_timestamp($2-86400) WHERE upload_id=$1").bind(uid).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE app.account_quota_ledger_entries SET reserved_at=to_timestamp($2-86400),deadline_at=to_timestamp($2) WHERE upload_id=$1").bind(uid).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE app.account_quota_ledgers SET created_at=to_timestamp($2-86400),last_operation_at=to_timestamp($2-86400),last_occurred_at=to_timestamp($2-86400),last_operation_occurred_at=to_timestamp($2-86400),last_operation_deadline_at=to_timestamp($2) WHERE account_id=$1").bind(owner.expected.account_id.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE app.space_upload_object_registry SET reserved_at=to_timestamp($2-86400),retain_until=to_timestamp($2),updated_at=to_timestamp($2-86400) WHERE upload_id=$1").bind(uid).bind(at).execute(&mut *tx).await.unwrap();
+    for table in [
+        "space_item_uploads",
+        "account_quota_ledger_entries",
+        "account_quota_ledgers",
+        "space_upload_object_registry",
+    ] {
+        sqlx::query(&format!("ALTER TABLE app.{table} ENABLE TRIGGER USER"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let claim = FixtureCommitUpload {
+        space_id: space,
+        upload_id: input.upload_id,
+        operation_id: UploadOperationId::new(),
+    };
+    let claims = pg.claim_fake_upload_cleanup(claim).await.unwrap();
+    assert_eq!(claims.len(), 1);
+    let cause:(String,Option<Uuid>,String)=sqlx::query_as("SELECT u.cleanup_cause,u.last_operation_id,q.state FROM app.space_item_uploads u JOIN app.account_quota_ledger_entries q USING(upload_id) WHERE u.upload_id=$1").bind(uid).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(cause, ("expired".into(), None, "reserved".into()));
+    let close = FixtureCommitUpload {
+        operation_id: UploadOperationId::new(),
+        ..claim
+    };
+    assert!(pg.close_fake_upload_cleanup(close).await.is_err());
+    pg.mark_fake_orphan_purged(claim, claims[0]).await.unwrap();
+    pg.close_fake_upload_cleanup(close).await.unwrap();
+    let final_state:(String,String)=sqlx::query_as("SELECT u.state,q.state FROM app.space_item_uploads u JOIN app.account_quota_ledger_entries q USING(upload_id) WHERE u.upload_id=$1").bind(uid).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(final_state, ("closed".into(), "released".into()));
+}

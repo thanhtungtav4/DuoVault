@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 default = []
-dev-upload = ["dep:axum", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:uuid", "tokio/io-util"]
+dev-upload = ["dep:axum", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:uuid", "uuid/serde", "tokio/io-util"]
 
 [dependencies]
 duovault-domain.workspace = true

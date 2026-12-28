@@ -246,7 +246,7 @@ async fn load_upload(
     };
     // Actual upload row is independently matched against quota-entry
     // immutable fields, not reconstructed from a client or the same row.
-    let r=sqlx::query("SELECT q.*,q.bytes::bigint AS total,q.bundle_original_bytes::bigint AS original,q.bundle_optimized_bytes::bigint AS optimized,q.bundle_preview_bytes::bigint AS preview,extract(epoch FROM q.reserved_at)::bigint AS reserved,extract(epoch FROM q.deadline_at)::bigint AS deadline,u.state AS upload_state,u.generation AS upload_generation,extract(epoch FROM u.last_event_at)::bigint AS last_at,extract(epoch FROM u.committed_at)::bigint AS committed,u.last_operation_id,u.last_operation_kind,u.last_operation_actor_account_id FROM app.space_item_uploads u JOIN app.account_quota_ledger_entries q ON q.account_id=u.owner_at_reserve_account_id AND q.upload_id=u.upload_id AND q.entry_id=u.item_id AND q.space_id=u.space_id AND q.reserve_operation_id=u.reserve_operation_id AND q.actor_account_id=u.actor_account_id AND q.device_id=u.device_id AND q.owner_at_reserve_account_id=u.owner_at_reserve_account_id AND q.destination_connection_id=u.destination_connection_id AND q.epoch=u.epoch AND q.policy_version=u.policy_version AND q.bytes=u.quota_bytes AND q.bundle_original_bytes IS NOT DISTINCT FROM u.bundle_original_bytes AND q.bundle_optimized_bytes IS NOT DISTINCT FROM u.bundle_optimized_bytes AND q.bundle_preview_bytes IS NOT DISTINCT FROM u.bundle_preview_bytes AND q.provider_reserved=u.provider_reserved AND q.reserved_at=u.reserved_at AND q.deadline_at=u.deadline_at AND q.max_evidence_window_secs=u.max_evidence_window_secs WHERE u.upload_id=$1 AND u.space_id=$2 AND q.account_id=$3 AND q.entry_kind='item' FOR UPDATE OF u,q")
+    let r=sqlx::query("SELECT q.*,q.bytes::bigint AS total,q.bundle_original_bytes::bigint AS original,q.bundle_optimized_bytes::bigint AS optimized,q.bundle_preview_bytes::bigint AS preview,extract(epoch FROM q.reserved_at)::bigint AS reserved,extract(epoch FROM q.deadline_at)::bigint AS deadline,u.state AS upload_state,u.generation AS upload_generation,extract(epoch FROM u.last_event_at)::bigint AS last_at,extract(epoch FROM u.committed_at)::bigint AS committed,u.last_operation_id,u.last_operation_kind,u.last_operation_actor_account_id,u.last_operation_abort_cause,u.cleanup_cause,extract(epoch FROM u.cleanup_since_at)::bigint AS cleanup_since,extract(epoch FROM u.closed_at)::bigint AS closed FROM app.space_item_uploads u JOIN app.account_quota_ledger_entries q ON q.account_id=u.owner_at_reserve_account_id AND q.upload_id=u.upload_id AND q.entry_id=u.item_id AND q.space_id=u.space_id AND q.reserve_operation_id=u.reserve_operation_id AND q.actor_account_id=u.actor_account_id AND q.device_id=u.device_id AND q.owner_at_reserve_account_id=u.owner_at_reserve_account_id AND q.destination_connection_id=u.destination_connection_id AND q.epoch=u.epoch AND q.policy_version=u.policy_version AND q.bytes=u.quota_bytes AND q.bundle_original_bytes IS NOT DISTINCT FROM u.bundle_original_bytes AND q.bundle_optimized_bytes IS NOT DISTINCT FROM u.bundle_optimized_bytes AND q.bundle_preview_bytes IS NOT DISTINCT FROM u.bundle_preview_bytes AND q.provider_reserved=u.provider_reserved AND q.reserved_at=u.reserved_at AND q.deadline_at=u.deadline_at AND q.max_evidence_window_secs=u.max_evidence_window_secs WHERE u.upload_id=$1 AND u.space_id=$2 AND q.account_id=$3 AND q.entry_kind='item' FOR UPDATE OF u,q")
         .bind(input.upload_id.as_uuid()).bind(input.space_id.as_uuid()).bind(owner.as_uuid()).fetch_optional(conn).await?.ok_or(INVALID)?;
     let bundle = UploadBundle {
         original: read_size(r.try_get("original")?)?,
@@ -307,6 +307,59 @@ async fn load_upload(
                 }),
             )
         }
+        state @ ("cleanup_pending" | "closed") => {
+            use duovault_domain::upload::{UploadAbortCause, UploadCleanupCause};
+            let cause = match r.try_get::<String, _>("cleanup_cause")?.as_str() {
+                "cancelled_by_actor" => UploadCleanupCause::CancelledByActor,
+                "fence_changed" => UploadCleanupCause::FenceChanged,
+                "provider_definitive_failure" => UploadCleanupCause::ProviderDefinitiveFailure,
+                "expired" => UploadCleanupCause::Expired,
+                _ => return Err(INVALID),
+            };
+            let since = UnixSeconds::new(r.try_get("cleanup_since")?);
+            let last = match cause {
+                UploadCleanupCause::Expired => {
+                    if r.try_get::<Option<Uuid>, _>("last_operation_id")?.is_some() {
+                        return Err(INVALID);
+                    }
+                    None
+                }
+                UploadCleanupCause::CancelledByActor => Some(UploadLastOperation {
+                    id: UploadOperationId::from_uuid(r.try_get("last_operation_id")?)
+                        .ok_or(INVALID)?,
+                    kind: UploadOperationKind::CancelByActor,
+                    actor: Some(
+                        AccountId::from_uuid(r.try_get("last_operation_actor_account_id")?)
+                            .ok_or(INVALID)?,
+                    ),
+                    parameters: UploadOperationParameters::CancelByActor,
+                }),
+                UploadCleanupCause::FenceChanged
+                | UploadCleanupCause::ProviderDefinitiveFailure => Some(UploadLastOperation {
+                    id: UploadOperationId::from_uuid(r.try_get("last_operation_id")?)
+                        .ok_or(INVALID)?,
+                    kind: UploadOperationKind::AbortBySystem,
+                    actor: None,
+                    parameters: UploadOperationParameters::AbortBySystem {
+                        cause: if cause == UploadCleanupCause::FenceChanged {
+                            UploadAbortCause::FenceChanged
+                        } else {
+                            UploadAbortCause::ProviderDefinitiveFailure
+                        },
+                    },
+                }),
+            };
+            let state = match (state, r.try_get::<String, _>("state")?.as_str()) {
+                ("cleanup_pending", "reserved") => UploadState::CleanupPending { cause, since },
+                ("closed", "released") => UploadState::Closed {
+                    cause,
+                    cleanup_since: since,
+                    closed_at: UnixSeconds::new(r.try_get("closed")?),
+                },
+                _ => return Err(INVALID),
+            };
+            (state, last)
+        }
         _ => return Err(INVALID),
     };
     rehydrate_fixture_upload(
@@ -333,7 +386,7 @@ impl PgStore {
     ) -> Result<FixtureCommitUploadOutcome, StoreError> {
         use duovault_domain::{
             permission::Action,
-            pg17_space_fixture::commit_fixture_upload,
+            pg17_space_fixture::{FixtureUploadCommit, commit_fixture_upload},
             upload::{UploadState, UploadVerificationEvidence},
         };
         let mut tx = self.begin().await?;
@@ -391,9 +444,9 @@ impl PgStore {
             }
             if all!=upload.bundle(){return Err(INVALID)}
             let verification=UploadVerificationEvidence{space_id:input.space_id,upload_id:input.upload_id,item_id:upload.item_id(),destination:upload.destination(),original:verified(all.original),optimized:verified(all.optimized),preview:verified(all.preview),observed_at:UnixSeconds::new(seen),valid_until:UnixSeconds::new(seen.checked_add(upload.max_evidence_window_secs()).ok_or(INVALID)?)};
-            let item=commit_fixture_upload(&mut upload,&rows.lifecycle,&snapshot,&verification,input.operation_id,fp,&mut rows.audit,&mut ledger,now).map_err(|_|INVALID)?;
+            let item=commit_fixture_upload(&mut upload,FixtureUploadCommit{lifecycle:&rows.lifecycle,snapshot:&snapshot,verification:&verification,operation:input.operation_id,fingerprint:fp,now},&mut rows.audit,&mut ledger).map_err(|_|INVALID)?;
             let t=now.get();let quota_op=Uuid::new_v4();let size=signed(upload.quota_bytes().get())?;
-            sqlx::query("UPDATE app.account_quota_ledgers SET generation=generation+1,convert_writes=convert_writes+1,last_occurred_at=to_timestamp($2),last_operation_at=to_timestamp($2),last_operation_kind='convert',last_operation_id=$3,last_operation_occurred_at=to_timestamp($2),last_operation_space_id=$4,last_operation_item_id=$5,last_operation_owner_account_id=$1,last_operation_bytes=$6,last_operation_upload_id=NULL,last_operation_reserve_operation_id=NULL,last_operation_actor_account_id=NULL,last_operation_device_id=NULL,last_operation_owner_at_reserve_account_id=NULL,last_operation_destination_connection_id=NULL,last_operation_epoch=NULL,last_operation_policy_version=NULL,last_operation_bundle_original_bytes=NULL,last_operation_bundle_optimized_bytes=NULL,last_operation_bundle_preview_bytes=NULL,last_operation_provider_reserved=NULL,last_operation_deadline_at=NULL,last_operation_max_evidence_window_secs=NULL,last_operation_limit_bytes=NULL,last_operation_provider_available_bytes=NULL WHERE account_id=$1")
+            sqlx::query("UPDATE app.account_quota_ledgers SET generation=generation+1,convert_writes=convert_writes+1,last_occurred_at=to_timestamp($2),last_operation_at=to_timestamp($2),last_operation_kind='convert',last_operation_id=$3,last_operation_occurred_at=to_timestamp($2),last_operation_space_id=$4,last_operation_item_id=$5,last_operation_owner_account_id=$1,last_operation_bytes=$6,last_operation_migration_id=NULL,last_operation_added_by_account_id=NULL,last_operation_release_cause=NULL,last_operation_entry_count=NULL,last_operation_purged_count=NULL,last_operation_entries_purged=NULL,last_operation_markers_purged=NULL,last_operation_from_owner_account_id=NULL,last_operation_to_owner_account_id=NULL,last_operation_transfer_id=NULL,last_operation_from_connection_id=NULL,last_operation_to_connection_id=NULL,last_operation_upload_id=NULL,last_operation_reserve_operation_id=NULL,last_operation_actor_account_id=NULL,last_operation_device_id=NULL,last_operation_owner_at_reserve_account_id=NULL,last_operation_destination_connection_id=NULL,last_operation_epoch=NULL,last_operation_policy_version=NULL,last_operation_bundle_original_bytes=NULL,last_operation_bundle_optimized_bytes=NULL,last_operation_bundle_preview_bytes=NULL,last_operation_provider_reserved=NULL,last_operation_deadline_at=NULL,last_operation_max_evidence_window_secs=NULL,last_operation_limit_bytes=NULL,last_operation_provider_available_bytes=NULL WHERE account_id=$1")
                 .bind(owner.as_uuid()).bind(t).bind(quota_op).bind(s).bind(item_id).bind(size).execute(&mut *conn).await?;
             let q=sqlx::query("UPDATE app.account_quota_ledger_entries SET state='used',converted_at=to_timestamp($3) WHERE account_id=$1 AND entry_id=$2 AND state='reserved'").bind(owner.as_uuid()).bind(item_id).bind(t).execute(&mut *conn).await?.rows_affected();if q!=1{return Err(INVALID)}
             let cas=sqlx::query("UPDATE app.spaces SET generation=generation+1,manifest_version=manifest_version+1,updated_at=to_timestamp($7) WHERE space_id=$1 AND epoch=$2 AND policy_version=$3 AND membership_version=$4 AND manifest_version=$5 AND generation=$6").bind(s).bind(live.0).bind(live.1).bind(live.2).bind(live.3).bind(live.4).bind(t).execute(&mut *conn).await?.rows_affected();if cas!=1{return Err(INVALID)}
@@ -411,5 +464,212 @@ impl PgStore {
         }).await?;
         tx.commit().await?;
         Ok(result)
+    }
+}
+
+/// A durable noncommitted object claim returned only to an internal fixture
+/// broker. Its destination is read from the registry, not a request path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FixtureOrphanClaim {
+    pub object_id: Uuid,
+    pub claim_id: Uuid,
+    pub space_id: SpaceId,
+    pub destination: StorageConnectionId,
+    pub cloud_connection_id: Uuid,
+    pub space_owner: Uuid,
+    pub connection_owner: Uuid,
+}
+
+fn cleanup_fingerprint(input: FixtureCommitUpload, phase: &[u8]) -> OperationIntentFingerprint {
+    let mut hash = Sha256::new();
+    hash.update(b"dev-space-upload-cleanup-v1\0");
+    hash.update(phase);
+    for id in [
+        input.space_id.as_uuid(),
+        input.upload_id.as_uuid(),
+        input.operation_id.as_uuid(),
+    ] {
+        hash.update(id.as_bytes());
+    }
+    OperationIntentFingerprint::from_bytes(hash.finalize().into())
+}
+
+async fn cleanup_anchor(
+    conn: &mut PgConnection,
+    input: FixtureCommitUpload,
+) -> Result<AccountId, StoreError> {
+    let owner = current_owner(conn, input.space_id).await?;
+    let (stored_owner, actor): (Uuid, Uuid) = sqlx::query_as("SELECT owner_at_reserve_account_id,actor_account_id FROM app.space_item_uploads WHERE space_id=$1 AND upload_id=$2")
+        .bind(input.space_id.as_uuid()).bind(input.upload_id.as_uuid()).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
+    // Owner transfer is not part of this fixture adapter. Fail closed rather
+    // than reinterpret a reservation belonging to a former owner.
+    if stored_owner != owner.as_uuid() {
+        return Err(INVALID);
+    }
+    lock_registry_pair(conn, owner, AccountId::from_uuid(actor).ok_or(INVALID)?).await?;
+    lock_quota(conn, owner).await?;
+    if lock_space(conn, input.space_id).await?.owner != owner {
+        return Err(INVALID);
+    }
+    Ok(owner)
+}
+
+async fn persist_cleanup_receipt(
+    conn: &mut PgConnection,
+    upload: &duovault_domain::upload::SpaceItemUpload,
+    ledger: &mut duovault_domain::space_operation_ledger::SpaceOperationLedger,
+    input: FixtureCommitUpload,
+    kind: UploadSpaceOperationKind,
+    fp: OperationIntentFingerprint,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    let db_kind = match kind {
+        UploadSpaceOperationKind::ObserveTime => "observe_time",
+        UploadSpaceOperationKind::AbortBySystem => "abort_by_system",
+        UploadSpaceOperationKind::ConfirmCleanup => "confirm_cleanup",
+        _ => return Err(INVALID),
+    };
+    record_fixture_upload_operation(upload, ledger, kind, input.operation_id, fp, now)
+        .map_err(|_| INVALID)?;
+    let rec = ledger.to_record();
+    let last = rec.entries.last().ok_or(INVALID)?;
+    let s = input.space_id.as_uuid();
+    let op = input.operation_id.as_uuid();
+    sqlx::query("INSERT INTO app.space_operation_ledger_entries(space_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,$3,$4,'upload',$5,'applied',$6,to_timestamp($7))")
+        .bind(s).bind(op).bind(signed(last.sequence)?).bind(last.fingerprint.as_bytes().as_slice()).bind(db_kind).bind(signed(upload.generation())?).bind(now.get()).execute(&mut *conn).await?;
+    sqlx::query("UPDATE app.space_operation_ledgers SET generation=generation+1,entry_count=entry_count+1,next_sequence=next_sequence+1,updated_at=to_timestamp($2) WHERE space_id=$1").bind(s).bind(now.get()).execute(&mut *conn).await?;
+    sqlx::query("INSERT INTO app.space_upload_operation_refs(space_id,operation_id,upload_id,item_id,actor_account_id,kind) VALUES($1,$2,$3,$4,NULL,$5)")
+        .bind(s).bind(op).bind(input.upload_id.as_uuid()).bind(upload.item_id().as_uuid()).bind(db_kind).execute(&mut *conn).await?;
+    Ok(())
+}
+
+impl PgStore {
+    /// Claim only expired or fence-stale temporary objects, retaining quota.
+    /// Existing claims can safely be retried after broker/provider crashes.
+    /// # Errors
+    /// Invalid durable binding, ledger/fence or database failure.
+    pub async fn claim_fake_upload_cleanup(
+        &self,
+        input: FixtureCommitUpload,
+    ) -> Result<Vec<FixtureOrphanClaim>, StoreError> {
+        use duovault_domain::upload::{
+            UploadAbortCause, UploadAbortEvidence, UploadEffect, UploadOutcome, UploadState,
+        };
+        let mut tx = self.begin().await?;
+        let result=tx.run(async |conn|{
+            let owner=cleanup_anchor(conn,input).await?;
+            let mut ledger=space_ledger(conn,input.space_id,owner).await?;
+            let now=db_now(conn).await?;
+            let mut upload=load_upload(conn,input,owner,now).await?;
+            let uid=input.upload_id.as_uuid();
+            let s=input.space_id.as_uuid();
+            let objects=sqlx::query("SELECT * FROM app.space_upload_object_registry WHERE upload_id=$1 ORDER BY object_id FOR UPDATE").bind(uid).fetch_all(&mut *conn).await?;
+            if objects.is_empty(){return Err(INVALID)}
+            if matches!(upload.state(),UploadState::Committed{..}|UploadState::Closed{..}){return Ok(Vec::new())}
+            if matches!(upload.state(),UploadState::Reserved){
+                let live:(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT epoch,policy_version,membership_version,manifest_version,generation FROM app.spaces WHERE space_id=$1").bind(s).fetch_one(&mut *conn).await?;
+                let mut stale=false;
+                for o in &objects {
+                    stale |= (o.try_get::<i64,_>("epoch")?,o.try_get::<i64,_>("policy_version")?,o.try_get::<i64,_>("membership_version")?,o.try_get::<i64,_>("manifest_version")?,o.try_get::<i64,_>("state_version")?)!=live;
+                }
+                let expired=now>=upload.deadline();
+                if !expired&&!stale{return Ok(Vec::new())}
+                let (outcome,kind,cause)=if expired{
+                    (upload.observe_time(now).map_err(|_|INVALID)?,UploadSpaceOperationKind::ObserveTime,"expired")
+                }else{
+                    let evidence=UploadAbortEvidence{space_id:input.space_id,upload_id:input.upload_id,item_id:upload.item_id(),cause:UploadAbortCause::FenceChanged,observed_at:now,valid_until:UnixSeconds::new(now.get().checked_add(1).ok_or(INVALID)?)};
+                    (upload.abort_by_system(&evidence,input.operation_id,now).map_err(|_|INVALID)?,UploadSpaceOperationKind::AbortBySystem,"fence_changed")
+                };
+                if !matches!(outcome,UploadOutcome::Applied{effects} if effects==vec![UploadEffect::DeleteTemporaryObjects{upload_id:input.upload_id,item_id:upload.item_id(),destination:upload.destination(),bundle:upload.bundle()}]){return Err(INVALID)}
+                let op=if expired{None}else{Some(input.operation_id.as_uuid())};
+                let op_kind=if expired{None}else{Some("abort_by_system")};
+                let op_cause=if expired{None}else{Some("fence_changed")};
+                let n=sqlx::query("UPDATE app.space_item_uploads SET state='cleanup_pending',generation=generation+1,cleanup_cause=$2,cleanup_since_at=to_timestamp($3),last_event_at=to_timestamp($3),last_operation_id=$4,last_operation_kind=$5,last_operation_abort_cause=$6 WHERE upload_id=$1 AND state='reserved'")
+                    .bind(uid).bind(cause).bind(now.get()).bind(op).bind(op_kind).bind(op_cause).execute(&mut *conn).await?.rows_affected();if n!=1{return Err(INVALID)}
+                for o in &objects {
+                    let object:Uuid=o.try_get("object_id")?;
+                    sqlx::query("UPDATE app.space_fixture_write_tickets SET state='aborted',generation=generation+1,updated_at=to_timestamp($2) WHERE object_id=$1 AND state IN ('issued','in_flight')").bind(object).bind(now.get()).execute(&mut *conn).await?;
+                    let n=sqlx::query("UPDATE app.space_upload_object_registry SET state='delete_claimed',generation=generation+1,purge_claim_id=$2,updated_at=to_timestamp($3) WHERE object_id=$1 AND state IN ('pending','uploaded')").bind(object).bind(Uuid::new_v4()).bind(now.get()).execute(&mut *conn).await?.rows_affected();if n!=1{return Err(INVALID)}
+                }
+                persist_cleanup_receipt(conn,&upload,&mut ledger,input,kind,cleanup_fingerprint(input,b"claim"),now).await?;
+            }
+            let claims=sqlx::query("SELECT o.object_id,o.purge_claim_id,o.storage_connection_id,o.cloud_connection_id,c.owner_account_id AS connection_owner FROM app.space_upload_object_registry o JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id WHERE upload_id=$1 AND o.state='delete_claimed' ORDER BY o.object_id").bind(uid).fetch_all(&mut *conn).await?;
+            claims.iter().map(|o|Ok(FixtureOrphanClaim{object_id:o.try_get("object_id")?,claim_id:o.try_get("purge_claim_id")?,space_id:input.space_id,destination:StorageConnectionId::from_uuid(o.try_get("storage_connection_id")?).ok_or(INVALID)?,cloud_connection_id:o.try_get("cloud_connection_id")?,space_owner:owner.as_uuid(),connection_owner:o.try_get("connection_owner")?})).collect::<Result<Vec<_>,StoreError>>()
+        }).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    /// Internal provider-verifier boundary: must be called only after deleting
+    /// the exact claimed ID and independently observing its permanent absence.
+    /// This does not release quota until the last object has been verified.
+    /// # Errors
+    /// Mismatched/unknown claim, committed object or DB failure.
+    pub async fn mark_fake_orphan_purged(
+        &self,
+        input: FixtureCommitUpload,
+        claim: FixtureOrphanClaim,
+    ) -> Result<(), StoreError> {
+        if claim.space_id != input.space_id {
+            return Err(INVALID);
+        }
+        let mut tx = self.begin().await?;
+        tx.run(async|conn|{
+            let owner=cleanup_anchor(conn,input).await?;
+            let now=db_now(conn).await?;
+            let row=sqlx::query("SELECT o.state,o.purge_claim_id,o.storage_connection_id,o.cloud_connection_id,c.owner_account_id AS connection_owner FROM app.space_upload_object_registry o JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id WHERE space_id=$1 AND upload_id=$2 AND object_id=$3 FOR UPDATE OF o").bind(input.space_id.as_uuid()).bind(input.upload_id.as_uuid()).bind(claim.object_id).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
+            if row.try_get::<Option<Uuid>,_>("purge_claim_id")?!=Some(claim.claim_id)||row.try_get::<Uuid,_>("storage_connection_id")?!=claim.destination.as_uuid()||row.try_get::<Uuid,_>("cloud_connection_id")?!=claim.cloud_connection_id||row.try_get::<Uuid,_>("connection_owner")?!=claim.connection_owner||owner.as_uuid()!=claim.space_owner||claim.space_owner!=claim.connection_owner{return Err(INVALID)}
+            match row.try_get::<String,_>("state")?.as_str(){
+                "purged"=>Ok(()),
+                "delete_claimed"=>{
+                    let n=sqlx::query("UPDATE app.space_upload_object_registry SET state='purged',generation=generation+1,purged_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE object_id=$1 AND state='delete_claimed'").bind(claim.object_id).bind(now.get()).execute(conn).await?.rows_affected();
+                    if n==1{Ok(())}else{Err(INVALID)}
+                }
+                _=>Err(INVALID),
+            }
+        }).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Confirm actual complete purge and release reserved quota exactly once.
+    /// # Errors
+    /// Missing verified objects, wrong journal or domain/DB refusal.
+    pub async fn close_fake_upload_cleanup(
+        &self,
+        input: FixtureCommitUpload,
+    ) -> Result<(), StoreError> {
+        use duovault_domain::upload::{
+            UploadCleanupEvidence, UploadCleanupKinds, UploadCleanupOutcome, UploadEffect,
+            UploadOutcome, UploadState,
+        };
+        let mut tx = self.begin().await?;
+        tx.run(async|conn|{
+            let owner=cleanup_anchor(conn,input).await?;
+            let mut ledger=space_ledger(conn,input.space_id,owner).await?;
+            let now=db_now(conn).await?;
+            let mut upload=load_upload(conn,input,owner,now).await?;
+            let uid=input.upload_id.as_uuid();
+            let objects=sqlx::query("SELECT kind,state FROM app.space_upload_object_registry WHERE upload_id=$1 ORDER BY object_id FOR UPDATE").bind(uid).fetch_all(&mut *conn).await?;
+            if objects.is_empty(){return Err(INVALID)}
+            let mut kinds=UploadCleanupKinds{original:false,optimized:false,preview:false};
+            for object in &objects{
+                if object.try_get::<String,_>("state")?!="purged"{return Err(INVALID)}
+                match object.try_get::<String,_>("kind")?.as_str(){"original"=>kinds.original=true,"optimized"=>kinds.optimized=true,"preview"=>kinds.preview=true,_=>return Err(INVALID)}
+            }
+            let evidence=UploadCleanupEvidence{space_id:input.space_id,upload_id:input.upload_id,item_id:upload.item_id(),destination:upload.destination(),outcome:UploadCleanupOutcome::Complete,cleaned_kinds:kinds,deleted_bytes_observed:ByteCount::new(0)};
+            let outcome=upload.confirm_cleanup(&evidence,now).map_err(|_|INVALID)?;
+            if matches!(outcome,UploadOutcome::NoChange)&&matches!(upload.state(),UploadState::Closed{..}){return Ok(())}
+            if !matches!(outcome,UploadOutcome::Applied{effects} if effects==vec![UploadEffect::ReleaseQuotaReservation{owner,item_id:upload.item_id(),bytes:upload.quota_bytes()}]){return Err(INVALID)}
+            let item=upload.item_id().as_uuid();
+            let size=signed(upload.quota_bytes().get())?;
+            sqlx::query("UPDATE app.account_quota_ledgers SET generation=generation+1,release_writes=release_writes+1,last_occurred_at=to_timestamp($2),last_operation_at=to_timestamp($2),last_operation_kind='release_item',last_operation_id=$3,last_operation_occurred_at=to_timestamp($2),last_operation_space_id=NULL,last_operation_item_id=$4,last_operation_owner_account_id=$1,last_operation_bytes=$5,last_operation_release_cause='upload_closed',last_operation_migration_id=NULL,last_operation_added_by_account_id=NULL,last_operation_entry_count=NULL,last_operation_purged_count=NULL,last_operation_entries_purged=NULL,last_operation_markers_purged=NULL,last_operation_from_owner_account_id=NULL,last_operation_to_owner_account_id=NULL,last_operation_transfer_id=NULL,last_operation_from_connection_id=NULL,last_operation_to_connection_id=NULL,last_operation_upload_id=NULL,last_operation_reserve_operation_id=NULL,last_operation_actor_account_id=NULL,last_operation_device_id=NULL,last_operation_owner_at_reserve_account_id=NULL,last_operation_destination_connection_id=NULL,last_operation_epoch=NULL,last_operation_policy_version=NULL,last_operation_bundle_original_bytes=NULL,last_operation_bundle_optimized_bytes=NULL,last_operation_bundle_preview_bytes=NULL,last_operation_provider_reserved=NULL,last_operation_deadline_at=NULL,last_operation_max_evidence_window_secs=NULL,last_operation_limit_bytes=NULL,last_operation_provider_available_bytes=NULL WHERE account_id=$1").bind(owner.as_uuid()).bind(now.get()).bind(Uuid::new_v4()).bind(item).bind(size).execute(&mut *conn).await?;
+            let q=sqlx::query("UPDATE app.account_quota_ledger_entries SET state='released',released_at=to_timestamp($3),release_cause='upload_closed' WHERE account_id=$1 AND entry_id=$2 AND state='reserved'").bind(owner.as_uuid()).bind(item).bind(now.get()).execute(&mut *conn).await?.rows_affected();if q!=1{return Err(INVALID)}
+            let u=sqlx::query("UPDATE app.space_item_uploads SET state='closed',generation=generation+1,closed_at=to_timestamp($2),last_event_at=to_timestamp($2) WHERE upload_id=$1 AND state='cleanup_pending'").bind(uid).bind(now.get()).execute(&mut *conn).await?.rows_affected();if u!=1{return Err(INVALID)}
+            persist_cleanup_receipt(conn,&upload,&mut ledger,input,UploadSpaceOperationKind::ConfirmCleanup,cleanup_fingerprint(input,b"close"),now).await?;
+            Ok(())
+        }).await?;
+        tx.commit().await?;
+        Ok(())
     }
 }

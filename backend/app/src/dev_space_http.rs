@@ -165,4 +165,4 @@ mod tests {
     }
 }
 #[cfg(all(test, unix, pg17_tests))]
-mod fixture;
+pub(crate) mod fixture;

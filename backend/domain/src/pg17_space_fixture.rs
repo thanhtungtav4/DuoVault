@@ -647,17 +647,32 @@ pub fn record_fixture_upload_operation(
 /// The PG fixture persists the effects and item genesis in the same commit.
 /// # Errors
 /// Stale fence/authority/provider verification, capacity or bad effect.
+pub struct FixtureUploadCommit<'a> {
+    pub lifecycle: &'a crate::lifecycle::SpaceLifecycle,
+    pub snapshot: &'a crate::lifecycle::LifecycleSnapshot,
+    pub verification: &'a crate::upload::UploadVerificationEvidence,
+    pub operation: crate::ids::UploadOperationId,
+    pub fingerprint: crate::operation_ledger::OperationIntentFingerprint,
+    pub now: UnixSeconds,
+}
+
+/// Apply one exact fixture upload publication with the related journals.
+/// # Errors
+/// Invalid current actor, provider verification, fence or effect shape.
 pub fn commit_fixture_upload(
     upload: &mut crate::upload::SpaceItemUpload,
-    lifecycle: &crate::lifecycle::SpaceLifecycle,
-    snapshot: &crate::lifecycle::LifecycleSnapshot,
-    verification: &crate::upload::UploadVerificationEvidence,
-    operation: crate::ids::UploadOperationId,
-    fingerprint: crate::operation_ledger::OperationIntentFingerprint,
+    input: FixtureUploadCommit<'_>,
     audit: &mut crate::space_audit_log::SpaceAuditLog,
     ledger: &mut crate::space_operation_ledger::SpaceOperationLedger,
-    now: UnixSeconds,
 ) -> Result<crate::item_deletion::ItemDeletion, crate::upload::UploadError> {
+    let FixtureUploadCommit {
+        lifecycle,
+        snapshot,
+        verification,
+        operation,
+        fingerprint,
+        now,
+    } = input;
     use crate::space_audit_log::{
         SpaceAuditActor, SpaceAuditKind, SpaceAuditSource, VerifiedSpaceAuditAppendAssertion,
     };

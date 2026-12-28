@@ -28,6 +28,7 @@ pub struct FixtureWritePermit {
     pub object_id: Uuid,
     pub space_id: Uuid,
     pub owner: Uuid,
+    pub connection_owner: Uuid,
     pub cloud_connection_id: Uuid,
     pub part_index: u32,
     pub byte_count: u64,
@@ -40,6 +41,7 @@ pub struct FixtureCompletePermit {
     pub cloud_connection_id: Uuid,
     pub space_id: Uuid,
     pub owner: Uuid,
+    pub connection_owner: Uuid,
     pub part_count: u32,
     pub ciphertext_size: u64,
     pub ciphertext_digest: [u8; 32],
@@ -50,9 +52,10 @@ struct BoundObject {
     space: SpaceId,
     device: Uuid,
     storage: Uuid,
+    connection_owner: Uuid,
 }
 async fn object_scope(conn: &mut PgConnection, object: Uuid) -> Result<BoundObject, StoreError> {
-    let row=sqlx::query("SELECT o.space_id,o.cloud_connection_id,u.actor_account_id,u.device_id,u.owner_at_reserve_account_id FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) WHERE o.object_id=$1")
+    let row=sqlx::query("SELECT o.space_id,o.cloud_connection_id,u.actor_account_id,u.device_id,u.owner_at_reserve_account_id,c.owner_account_id AS connection_owner FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id WHERE o.object_id=$1")
         .bind(object).fetch_optional(conn).await?.ok_or(INVALID)?;
     Ok(BoundObject {
         owner: AccountId::from_uuid(row.try_get("owner_at_reserve_account_id")?).ok_or(INVALID)?,
@@ -60,6 +63,7 @@ async fn object_scope(conn: &mut PgConnection, object: Uuid) -> Result<BoundObje
         space: SpaceId::from_uuid(row.try_get("space_id")?).ok_or(INVALID)?,
         device: row.try_get("device_id")?,
         storage: row.try_get("cloud_connection_id")?,
+        connection_owner: row.try_get("connection_owner")?,
     })
 }
 async fn lock_scope(conn: &mut PgConnection, scope: &BoundObject) -> Result<(), StoreError> {
@@ -67,6 +71,11 @@ async fn lock_scope(conn: &mut PgConnection, scope: &BoundObject) -> Result<(), 
     owner_eligible(conn, scope.owner).await?;
     let row = lock_space(conn, scope.space).await?;
     if row.owner != scope.owner || !(scope.actor == scope.owner || row.member == Some(scope.actor))
+    {
+        return Err(INVALID);
+    }
+    let cloud_owner:Option<Uuid>=sqlx::query_scalar("SELECT owner_account_id FROM app.account_cloud_connections WHERE cloud_connection_id=$1 AND state_kind='connected' FOR SHARE").bind(scope.storage).fetch_optional(conn).await?;
+    if cloud_owner != Some(scope.owner.as_uuid()) || scope.connection_owner != scope.owner.as_uuid()
     {
         return Err(INVALID);
     }
@@ -151,7 +160,7 @@ impl PgStore {
             let n=sqlx::query("UPDATE app.space_fixture_write_tickets SET state='in_flight',generation=generation+1,updated_at=to_timestamp($2) WHERE ticket_id=$1 AND state='issued' AND deadline_at>to_timestamp($2)")
                 .bind(ticket).bind(now.get()).execute(&mut *conn).await?.rows_affected();
             if n!=1{return Err(INVALID)}
-            Ok(FixtureWritePermit{ticket_id:ticket,object_id:object,space_id:scope.space.as_uuid(),owner:scope.owner.as_uuid(),cloud_connection_id:scope.storage,part_index:u32::try_from(row.try_get::<i32,_>("part_index")?).map_err(|_|INVALID)?,byte_count,body_digest,deadline:row.try_get("deadline")?})
+            Ok(FixtureWritePermit{ticket_id:ticket,object_id:object,space_id:scope.space.as_uuid(),owner:scope.owner.as_uuid(),connection_owner:scope.connection_owner,cloud_connection_id:scope.storage,part_index:u32::try_from(row.try_get::<i32,_>("part_index")?).map_err(|_|INVALID)?,byte_count,body_digest,deadline:row.try_get("deadline")?})
         }).await?;
         tx.commit().await?;
         Ok(permit)
@@ -206,7 +215,7 @@ impl PgStore {
             let size:i64=row.try_get("ciphertext_size")?;
             let (total,finished,sum,start,stop,max_part):(i64,i64,Option<i64>,Option<i64>,Option<i64>,Option<i32>)=sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE state='finished'),sum(byte_count)::bigint,min(byte_offset),max(byte_offset+byte_count),max(part_index) FROM app.space_fixture_write_tickets WHERE object_id=$1").bind(object).fetch_one(&mut *conn).await?;
             if total==0||total!=finished||sum!=Some(size)||start!=Some(0)||stop!=Some(size)||max_part.map(i64::from)!=Some(total-1){return Err(INVALID)}
-            Ok(FixtureCompletePermit{object_id:object,cloud_connection_id:scope.storage,space_id:scope.space.as_uuid(),owner:scope.owner.as_uuid(),part_count:u32::try_from(total).map_err(|_|INVALID)?,ciphertext_size:u64::try_from(size).map_err(|_|INVALID)?,ciphertext_digest:row.try_get::<Vec<u8>,_>("ciphertext_digest")?.try_into().map_err(|_|INVALID)?})
+            Ok(FixtureCompletePermit{object_id:object,cloud_connection_id:scope.storage,space_id:scope.space.as_uuid(),owner:scope.owner.as_uuid(),connection_owner:scope.connection_owner,part_count:u32::try_from(total).map_err(|_|INVALID)?,ciphertext_size:u64::try_from(size).map_err(|_|INVALID)?,ciphertext_digest:row.try_get::<Vec<u8>,_>("ciphertext_digest")?.try_into().map_err(|_|INVALID)?})
         }).await?;
         tx.commit().await?;
         Ok(permit)

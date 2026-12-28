@@ -3,7 +3,6 @@
 //! typed UUIDs alone construct an object path. No URL redirects or provider
 //! credentials in logs or outputs.
 use serde::Deserialize;
-#[cfg(test)]
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::{
@@ -18,7 +17,6 @@ pub(crate) struct ProviderError;
 #[derive(Clone)]
 enum Address {
     Compose,
-    #[cfg(test)]
     Loopback(SocketAddr),
 }
 pub(crate) struct Client {
@@ -45,7 +43,6 @@ async fn connect(address: &Address) -> Result<TcpStream, ProviderError> {
         Address::Compose => TcpStream::connect("fake-provider:8080")
             .await
             .map_err(|_| ProviderError),
-        #[cfg(test)]
         Address::Loopback(addr) => TcpStream::connect(addr).await.map_err(|_| ProviderError),
     }
 }
@@ -63,8 +60,7 @@ impl Client {
             delete,
         })
     }
-    #[cfg(test)]
-    fn loopback(addr: SocketAddr, write: String, delete: String) -> Option<Self> {
+    pub(crate) fn loopback(addr: SocketAddr, write: String, delete: String) -> Option<Self> {
         if !addr.ip().is_loopback() {
             return None;
         }
@@ -152,6 +148,7 @@ impl Client {
         .await
         .map_err(|_| ProviderError)?
     }
+    #[cfg(test)]
     pub(crate) async fn write(
         &self,
         c: Uuid,
