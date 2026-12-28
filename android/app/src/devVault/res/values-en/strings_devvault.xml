@@ -19,7 +19,7 @@
     <string name="devvault_error_other">That did not work right now. Try again later.</string>
     <string name="devvault_error_short">The password needs at least 8 characters.</string>
     <string name="devvault_error_unreadable">This photo could not be read.</string>
-    <string name="devvault_error_unsettled">The photo is in the vault, but its rollback marker has not been saved. Do not delete the original.</string>
+    <string name="devvault_error_unsettled">The change is in the vault catalog, but the rollback marker has not been saved. Keep the original, lock the vault and reopen it to check.</string>
     <string name="devvault_password">Vault password</string>
     <string name="devvault_photo_name">Photo %1$d</string>
     <string name="devvault_readonly">This vault is read-only: its rollback marker is missing from this device.</string>
@@ -37,6 +37,7 @@
     <string name="devvault_unlock_recovery">Use the recovery key</string>
     <string name="devvault_unlock_title">The vault is locked</string>
     <string name="devvault_viewer_detail">%1$s · %2$s</string>
+    <string name="devvault_retry">Try again</string>
     <string name="devvault_working">Working</string>
     <plurals name="devvault_pending">
         <item quantity="one">%1$d photo picked. The vault locked itself while the picker was open; unlock it to encrypt and add the photo.</item>

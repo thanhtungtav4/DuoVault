@@ -1,4 +1,5 @@
 #if DEBUG && targetEnvironment(simulator)
+import CoreTransferable
 import ImageIO
 import UIKit
 import UniformTypeIdentifiers
@@ -10,7 +11,8 @@ enum DevVaultPhoto {
 
     /// `nil` khi không phải ảnh đọc được.
     static func prepare(_ content: Data, name: String) -> NewPhoto? {
-        guard let small = downsample(content, maxPixels: thumbnailPixels),
+        guard !content.isEmpty, content.count <= DevVaultInput.maxPhotoBytes,
+              let small = downsample(content, maxPixels: thumbnailPixels),
               let thumbnail = small.jpegData(compressionQuality: 0.8) else { return nil }
         return NewPhoto(name: name, content: content, thumbnail: thumbnail)
     }
@@ -44,6 +46,15 @@ enum DevVaultPhoto {
             }
             UIColor.white.withAlphaComponent(0.85).setFill()
             context.cgContext.fillEllipse(in: CGRect(x: 760, y: 240, width: 220, height: 220))
+        }
+    }
+}
+/// FileRepresentation prevents loading the full image as unbounded Data.
+struct DevVaultPickedPhoto: Transferable {
+    let content: Data
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image, shouldAttemptToOpenInPlace: true) { received in
+            DevVaultPickedPhoto(content: try DevVaultInput.readBounded(received.file))
         }
     }
 }

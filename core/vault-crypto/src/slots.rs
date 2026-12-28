@@ -22,6 +22,20 @@ const PASSWORD_HEADER_LEN: usize = 8 + 12 + 16;
 pub(crate) const PASSWORD_SLOT_LEN: usize = PASSWORD_HEADER_LEN + WRAPPED_KEY_LEN;
 const MAX_PASSWORD_BYTES: usize = 1024;
 
+/// Kiểm hình dạng đầu vào giống hệt đường dẫn xuất, không dẫn xuất khóa và
+/// không thay đổi chính sách độ mạnh của mật khẩu phía app.
+/// # Errors
+/// [`Error::WeakParameters`] khi rỗng; [`Error::LimitExceeded`] khi quá trần byte.
+pub fn validate_password_input(password: &str) -> Result<(), Error> {
+    if password.is_empty() {
+        return Err(Error::WeakParameters);
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        return Err(Error::LimitExceeded);
+    }
+    Ok(())
+}
+
 /// Tham số Argon2id. Trần dưới theo OWASP; trần trên để một khe bị tráo không
 /// làm máy hết bộ nhớ. Giá trị dùng thật đo ở G3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,12 +76,7 @@ impl PasswordCost {
     }
 
     fn derive(self, password: &str, salt: &[u8; 16]) -> Result<Secret, Error> {
-        if password.is_empty() {
-            return Err(Error::WeakParameters);
-        }
-        if password.len() > MAX_PASSWORD_BYTES {
-            return Err(Error::LimitExceeded);
-        }
+        validate_password_input(password)?;
         // iOS và Android có thể gõ cùng chữ "ế" thành chuỗi byte khác nhau; NFC
         // đưa về một dạng. NFC dài tối đa gấp ba UTF-8 gốc nên không cấp phát lại.
         let mut normalized = Zeroizing::new(String::with_capacity(password.len() * 3));

@@ -22,7 +22,7 @@ pub(crate) const KEEP_FREE: u64 = 16 * 1024 * 1024;
 const RECHECK_EVERY: u64 = 8 * 1024 * 1024;
 
 /// Tệp sắp nhập. `content_len` phải đúng: thiếu hay thừa một byte là lỗi.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct NewFile<'a> {
     pub kind: ContentKind,
     pub suite: ContentSuite,
@@ -30,6 +30,12 @@ pub struct NewFile<'a> {
     pub content_len: u64,
     /// Tên, ngày chụp, liên kết tới bản gốc… do app quy định; được mã hóa.
     pub metadata: &'a [u8],
+}
+
+impl std::fmt::Debug for NewFile<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NewFile { .. }")
+    }
 }
 
 /// Chỗ đã hứa cho mọi lần nhập đang chạy mà chưa ghi tới.

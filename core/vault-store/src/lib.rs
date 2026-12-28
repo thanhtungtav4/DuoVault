@@ -40,4 +40,6 @@ mod vectors;
 pub use error::Error;
 pub use import::{Import, NewFile, SealedImport};
 pub use restore::{Checker, Progress, Restore, RestoringObject};
-pub use store::{AnchorStore, LockedVault, Report, Secrets, Signing, Store, ensure_vacant};
+pub use store::{
+    AnchorStore, CommitStatus, LockedVault, Report, Secrets, Signing, Store, ensure_vacant,
+};
