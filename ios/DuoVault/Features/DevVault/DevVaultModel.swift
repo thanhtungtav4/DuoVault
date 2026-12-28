@@ -135,7 +135,7 @@ final class DevVaultModel: ObservableObject {
     }
 
     func view(_ photo: Photo) async {
-        guard screen == .photos, viewed == nil else { return }
+        guard screen == .photos, viewed == nil, !isBusy else { return }
         viewed = Viewed(photo: photo, image: nil)
         let image = await run { vault -> UIImage? in
             DevVaultPhoto.downsample(try vault.photo(id: photo.id), maxPixels: DevVaultPhoto.viewerPixels)

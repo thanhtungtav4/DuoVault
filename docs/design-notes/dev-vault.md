@@ -56,7 +56,7 @@ bản gốc:      1 | lúc thêm u64 | số byte u64 | tên UTF-8, tối đa 255
 
 - Ảnh tối đa 64 MB và nằm trọn trong bộ nhớ. Video cần đường nhập và phát theo khúc.
 - Chưa có sinh trắc học, đổi mật khẩu, sao lưu, chuyển máy.
-- App bị tắt sau khi két đã tạo nhưng trước khi khóa khôi phục hiện ra thì khóa đó mất; mật khẩu vẫn mở được. Bản thật phải cho tạo lại khóa khôi phục.
+- App bị tắt hoặc vào nền khi khóa khôi phục chưa được chép lại thì khóa đó mất; mật khẩu vẫn mở được. Bản thật phải cho tạo lại khóa khôi phục.
 - Mất mốc thì két chỉ xem được, chưa có màn hình xác nhận để ghi tiếp.
 - Android chưa có: binding Kotlin cần thư viện JNA, tức là cần ADR.
 

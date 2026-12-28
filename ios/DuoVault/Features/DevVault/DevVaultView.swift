@@ -102,14 +102,22 @@ private struct DevVaultSecretField: View {
     @Binding var text: String
 
     var body: some View {
-        SecureField(titleKey, text: $text)
-            .textContentType(.none)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .foregroundStyle(Theme.text)
-            .padding(Theme.Spacing.medium)
-            .background(Theme.surface2, in: RoundedRectangle(cornerRadius: 12))
-            .accessibilityIdentifier(identifier)
+        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+            // Nhãn vẫn còn khi đã gõ, khác với chữ gợi ý trong ô.
+            Text(titleKey)
+                .font(.footnote)
+                .foregroundStyle(Theme.textSecondary)
+                .accessibilityHidden(true)
+            SecureField("", text: $text)
+                .textContentType(.none)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .foregroundStyle(Theme.text)
+                .padding(Theme.Spacing.medium)
+                .background(Theme.surface2, in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityLabel(Text(titleKey))
+                .accessibilityIdentifier(identifier)
+        }
     }
 }
 
@@ -254,6 +262,7 @@ private struct DevVaultViewer: View {
         VStack(spacing: Theme.Spacing.medium) {
             HStack {
                 Button("common.back", action: model.closeViewer)
+                    .foregroundStyle(Theme.accent)
                     .frame(minWidth: 44, minHeight: 44)
                     .accessibilityIdentifier("devvault.viewer.back")
                 Spacer()
