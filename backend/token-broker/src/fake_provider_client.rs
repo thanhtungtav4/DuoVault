@@ -295,4 +295,246 @@ mod tests {
         assert!(client.write_part(conn, orphan, 1, p1).await.is_err());
         server.abort();
     }
+
+    async fn local_provider(total: Option<usize>) -> (Client, tokio::task::JoinHandle<()>) {
+        let write = "04".repeat(32);
+        let delete = "05".repeat(32);
+        let routes = match total {
+            Some(cap) => crate::fake_provider::router_with_test_total(&write, &delete, cap),
+            None => crate::fake_provider::router(&write, &delete),
+        }
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        (Client::loopback(addr, write, delete).unwrap(), server)
+    }
+
+    #[tokio::test]
+    async fn fake_provider_real_tcp_part_replay_exact_at_capacity() {
+        let (client, server) = local_provider(Some(4)).await;
+        let conn = Uuid::new_v4();
+        let multi = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let first = client.write_part(conn, multi, 0, b"aa").await.unwrap();
+        assert_eq!(
+            first,
+            Receipt {
+                size: 2,
+                sha256: format!("{:x}", Sha256::digest(b"aa"))
+            }
+        );
+        client.write(conn, other, b"bb").await.unwrap();
+        let before = client.metadata(conn, multi).await.unwrap().unwrap();
+        assert_eq!((before.parts, before.size), (Some(1), 2));
+        // Same bytes at the identical index acknowledge exactly the original
+        // receipt even when no storage capacity remains for NEW bytes.
+        let replay = client
+            .request("PUT", conn, multi, "/parts/0", b"aa", false)
+            .await
+            .unwrap();
+        assert_eq!(replay.0, 201, "exact replay must not require free capacity");
+        assert_eq!(serde_json::from_slice::<Receipt>(&replay.1).unwrap(), first);
+        assert_eq!(
+            client
+                .request("PUT", conn, multi, "/parts/0", b"ab", false)
+                .await
+                .unwrap()
+                .0,
+            409
+        );
+        assert_eq!(
+            client
+                .request("PUT", conn, multi, "/parts/0", b"aaa", false)
+                .await
+                .unwrap()
+                .0,
+            409
+        );
+        assert_eq!(
+            client
+                .request("PUT", conn, multi, "/parts/1", b"bb", false)
+                .await
+                .unwrap()
+                .0,
+            503
+        );
+        assert_eq!(client.metadata(conn, multi).await.unwrap().unwrap(), before);
+        // Free two bytes; a second part must fit exactly. Any re-charge of the
+        // exact replay or failed mismatches would make this request fail.
+        client.purge_verified(conn, other).await.unwrap();
+        client.write_part(conn, multi, 1, b"bb").await.unwrap();
+        let hash = format!("{:x}", Sha256::digest(b"aabb"));
+        let completed = client.complete(conn, multi, 2, 4, &hash).await.unwrap();
+        assert_eq!(
+            completed,
+            Receipt {
+                size: 4,
+                sha256: hash.clone()
+            }
+        );
+        // Completion replay, too, must leave the full store's bytes unchanged.
+        assert_eq!(
+            client.complete(conn, multi, 2, 4, &hash).await.unwrap(),
+            completed
+        );
+        assert_eq!(
+            client
+                .request("PUT", conn, multi, "/parts/0", b"aa", false)
+                .await
+                .unwrap()
+                .0,
+            409
+        );
+        client.purge_verified(conn, multi).await.unwrap();
+        // Purge has to release exactly the accepted unique bytes, once.
+        client.write(conn, Uuid::new_v4(), b"cccc").await.unwrap();
+        assert_eq!(
+            client
+                .request("PUT", conn, multi, "/parts/0", b"aa", false)
+                .await
+                .unwrap()
+                .0,
+            409
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn fake_provider_real_tcp_part_replay_concurrent() {
+        let (client, server) = local_provider(Some(2)).await;
+        let conn = Uuid::new_v4();
+        let object = Uuid::new_v4();
+        let (first, replay) = tokio::join!(
+            client.write_part(conn, object, 0, b"aa"),
+            client.write_part(conn, object, 0, b"aa")
+        );
+        let receipt = first.unwrap();
+        assert_eq!(replay.unwrap(), receipt);
+        let meta = client.metadata(conn, object).await.unwrap().unwrap();
+        assert_eq!((meta.parts, meta.size), (Some(1), 2));
+        client.purge_verified(conn, object).await.unwrap();
+        let other = Uuid::new_v4();
+        let (left, right) = tokio::join!(
+            client.request("PUT", conn, other, "/parts/0", b"aa", false),
+            client.request("PUT", conn, other, "/parts/0", b"bb", false)
+        );
+        let left = left.unwrap();
+        let right = right.unwrap();
+        assert!(matches!((left.0, right.0), (201, 409) | (409, 201)));
+        let meta = client.metadata(conn, other).await.unwrap().unwrap();
+        assert_eq!((meta.parts, meta.size), (Some(1), 2));
+        let (data, hash) = if left.0 == 201 {
+            (b"aa".as_slice(), format!("{:x}", Sha256::digest(b"aa")))
+        } else {
+            (b"bb".as_slice(), format!("{:x}", Sha256::digest(b"bb")))
+        };
+        assert_eq!(
+            client.write_part(conn, other, 0, data).await.unwrap(),
+            Receipt {
+                size: 2,
+                sha256: hash
+            }
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn fake_provider_real_tcp_complete_replay_exact_receipt() {
+        let (client, server) = local_provider(None).await;
+        let conn = Uuid::new_v4();
+        let multi = Uuid::new_v4();
+        let plain = Uuid::new_v4();
+        let hash = format!("{:x}", Sha256::digest(b"aabb"));
+        client.write_part(conn, multi, 0, b"aa").await.unwrap();
+        client.write_part(conn, multi, 1, b"bb").await.unwrap();
+        let receipt = client.complete(conn, multi, 2, 4, &hash).await.unwrap();
+        let before = client.metadata(conn, multi).await.unwrap().unwrap();
+        assert_eq!(
+            receipt,
+            Receipt {
+                size: 4,
+                sha256: hash.clone()
+            }
+        );
+        // No provider response was used to mutate the test's caller state;
+        // repeat the exact completion just as after a lost response.
+        let request =
+            serde_json::to_vec(&serde_json::json!({"parts":2,"size":4,"sha256":hash})).unwrap();
+        let replay = client
+            .request("POST", conn, multi, "/complete", &request, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            replay.0, 200,
+            "exact multipart completion retry must return receipt"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Receipt>(&replay.1).unwrap(),
+            receipt
+        );
+        for (parts, size, digest) in [
+            (1, 4, hash.clone()),
+            (2, 3, hash.clone()),
+            (2, 4, "99".repeat(32)),
+        ] {
+            let wrong =
+                serde_json::to_vec(&serde_json::json!({"parts":parts,"size":size,"sha256":digest}))
+                    .unwrap();
+            assert_eq!(
+                client
+                    .request("POST", conn, multi, "/complete", &wrong, false)
+                    .await
+                    .unwrap()
+                    .0,
+                409
+            );
+        }
+        assert_eq!(client.metadata(conn, multi).await.unwrap().unwrap(), before);
+        assert_eq!(
+            client
+                .request("PUT", conn, multi, "/parts/0", b"aa", false)
+                .await
+                .unwrap()
+                .0,
+            409
+        );
+        // A one-shot write is still one-shot and is not a multipart completion.
+        client.write(conn, plain, b"aabb").await.unwrap();
+        assert_eq!(
+            client
+                .request("PUT", conn, plain, "", b"aabb", false)
+                .await
+                .unwrap()
+                .0,
+            409
+        );
+        assert_eq!(
+            client
+                .request("POST", conn, plain, "/complete", &request, false)
+                .await
+                .unwrap()
+                .0,
+            409
+        );
+        assert_eq!(
+            client
+                .request("POST", conn, Uuid::new_v4(), "/complete", &request, false)
+                .await
+                .unwrap()
+                .0,
+            409
+        );
+        client.purge_verified(conn, multi).await.unwrap();
+        assert_eq!(
+            client
+                .request("POST", conn, multi, "/complete", &request, false)
+                .await
+                .unwrap()
+                .0,
+            409
+        );
+        assert!(client.metadata(conn, multi).await.unwrap().is_none());
+        server.abort();
+    }
 }

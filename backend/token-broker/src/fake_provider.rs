@@ -32,7 +32,13 @@ struct Store {
     bytes: usize,
 }
 enum Object {
-    Complete(Vec<u8>),
+    Complete {
+        data: Vec<u8>,
+        sha256: String,
+        // Only a successful multipart completion establishes this receipt.
+        // A one-shot object remains write-once and cannot impersonate it.
+        multipart_parts: Option<u32>,
+    },
     Multipart {
         parts: BTreeMap<u32, Vec<u8>>,
         bytes: usize,
@@ -44,6 +50,7 @@ struct Provider {
     delete_token: Vec<u8>,
     store: Mutex<Store>,
     admission: Semaphore,
+    max_total: usize,
 }
 fn valid_token(s: &str) -> bool {
     s.len() == 64
@@ -80,11 +87,25 @@ fn conflict() -> Response {
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+fn receipt(size: usize, sha256: &str) -> Json<serde_json::Value> {
+    Json(serde_json::json!({"size":size,"sha256":sha256}))
+}
 
 /// Dev-only process uses a distinct fake write and delete token. No fallback
 /// credentials, no token is ever returned in a response or logged.
 #[must_use]
 pub fn router(write: &str, delete: &str) -> Option<Router> {
+    router_with_total(write, delete, MAX_TOTAL)
+}
+
+// A small capacity in tests permits a full-store TCP check without allocating
+// the real 128 MiB cap. The public dev router always uses MAX_TOTAL.
+#[cfg(test)]
+pub(crate) fn router_with_test_total(write: &str, delete: &str, total: usize) -> Option<Router> {
+    router_with_total(write, delete, total)
+}
+
+fn router_with_total(write: &str, delete: &str, max_total: usize) -> Option<Router> {
     if !valid_token(write)
         || !valid_token(delete)
         || bool::from(write.as_bytes().ct_eq(delete.as_bytes()))
@@ -96,6 +117,7 @@ pub fn router(write: &str, delete: &str) -> Option<Router> {
         delete_token: delete.as_bytes().to_vec(),
         store: Mutex::new(Store::default()),
         admission: Semaphore::new(4),
+        max_total,
     });
     Some(
         Router::new()
@@ -147,13 +169,21 @@ async fn write_object(
         || store
             .bytes
             .checked_add(bytes.len())
-            .is_none_or(|v| v > MAX_TOTAL)
+            .is_none_or(|v| v > s.max_total)
     {
         return retry();
     }
     store.bytes += bytes.len();
-    let reply = Json(serde_json::json!({"size":bytes.len(),"sha256":digest(&bytes)}));
-    store.objects.insert(key, Object::Complete(bytes.to_vec()));
+    let sha256 = digest(&bytes);
+    let reply = receipt(bytes.len(), &sha256);
+    store.objects.insert(
+        key,
+        Object::Complete {
+            data: bytes.to_vec(),
+            sha256,
+            multipart_parts: None,
+        },
+    );
     (StatusCode::CREATED, reply).into_response()
 }
 async fn write_part(
@@ -178,14 +208,40 @@ async fn write_part(
         return deny();
     }
     let mut store = s.store.lock().await;
+    // Classify replay and immutable object state under the same lock as
+    // admission/accounting. An exact accepted part needs no new capacity.
+    match store.objects.get(&key) {
+        Some(Object::Multipart {
+            parts,
+            bytes: total,
+        }) => {
+            if let Some(previous) = parts.get(&p) {
+                return if previous.as_slice() == bytes.as_ref() {
+                    (
+                        StatusCode::CREATED,
+                        receipt(previous.len(), &digest(previous)),
+                    )
+                        .into_response()
+                } else {
+                    conflict()
+                };
+            }
+            if total
+                .checked_add(bytes.len())
+                .is_none_or(|v| v > MAX_OBJECT)
+            {
+                return conflict();
+            }
+        }
+        Some(_) => return conflict(), // completed or tombstoned
+        None if store.objects.len() >= MAX_ROWS => return retry(),
+        None => {}
+    }
     if store
         .bytes
         .checked_add(bytes.len())
-        .is_none_or(|v| v > MAX_TOTAL)
+        .is_none_or(|v| v > s.max_total)
     {
-        return retry();
-    }
-    if !store.objects.contains_key(&key) && store.objects.len() >= MAX_ROWS {
         return retry();
     }
     let entry = store
@@ -202,21 +258,10 @@ async fn write_part(
     else {
         return conflict();
     };
-    if parts.contains_key(&p)
-        || total
-            .checked_add(bytes.len())
-            .is_none_or(|v| v > MAX_OBJECT)
-    {
-        return conflict();
-    }
     *total += bytes.len();
     parts.insert(p, bytes.to_vec());
     store.bytes += bytes.len();
-    (
-        StatusCode::CREATED,
-        Json(serde_json::json!({"size":bytes.len(),"sha256":digest(&bytes)})),
-    )
-        .into_response()
+    (StatusCode::CREATED, receipt(bytes.len(), &digest(&bytes))).into_response()
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -251,8 +296,18 @@ async fn complete(
         return deny();
     }
     let mut store = s.store.lock().await;
-    let Some(Object::Multipart { parts, bytes }) = store.objects.get(&key) else {
-        return conflict();
+    let (parts, bytes) = match store.objects.get(&key) {
+        // Lost response: only the exact completion of this multipart object
+        // is acknowledged. No mutation, replacement, or accounting occurs.
+        Some(Object::Complete {
+            data,
+            sha256,
+            multipart_parts: Some(parts),
+        }) if *parts == want.parts && data.len() == want.size && sha256 == &want.sha256 => {
+            return receipt(data.len(), sha256).into_response();
+        }
+        Some(Object::Multipart { parts, bytes }) => (parts, bytes),
+        _ => return conflict(),
     };
     if *bytes != want.size || parts.len() != usize::try_from(want.parts).unwrap_or(0) {
         return conflict();
@@ -274,8 +329,16 @@ async fn complete(
     for part in parts.values() {
         whole.extend_from_slice(part);
     }
-    store.objects.insert(key, Object::Complete(whole));
-    Json(serde_json::json!({"size":want.size,"sha256":got})).into_response()
+    let reply = receipt(want.size, &got);
+    store.objects.insert(
+        key,
+        Object::Complete {
+            data: whole,
+            sha256: got,
+            multipart_parts: Some(want.parts),
+        },
+    );
+    reply.into_response()
 }
 async fn metadata(
     State(s): State<Arc<Provider>>,
@@ -290,8 +353,8 @@ async fn metadata(
     };
     let store = s.store.lock().await;
     match store.objects.get(&key) {
-        Some(Object::Complete(bytes)) => {
-            Json(serde_json::json!({"state":"complete","size":bytes.len(),"sha256":digest(bytes)}))
+        Some(Object::Complete { data, sha256, .. }) => {
+            Json(serde_json::json!({"state":"complete","size":data.len(),"sha256":sha256}))
                 .into_response()
         }
         Some(Object::Multipart { parts, bytes }) => {
@@ -318,7 +381,7 @@ async fn purge(
     }
     let previous = store.objects.insert(key, Object::Purged);
     let freed = match previous {
-        Some(Object::Complete(data)) => data.len(),
+        Some(Object::Complete { data, .. }) => data.len(),
         Some(Object::Multipart { bytes, .. }) => bytes,
         _ => 0,
     };

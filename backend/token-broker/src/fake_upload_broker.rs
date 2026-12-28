@@ -13,7 +13,7 @@ use axum::{
     body::to_bytes,
     extract::{Path, Request, State},
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{post, put},
 };
 use duovault_domain::{
@@ -98,6 +98,11 @@ pub enum InternalCall {
         size: u64,
         digest: [u8; 32],
     },
+    Abort {
+        ticket: Uuid,
+        size: u64,
+        digest: [u8; 32],
+    },
     Prepare {
         object: Uuid,
     },
@@ -107,6 +112,9 @@ pub enum InternalCall {
         digest: [u8; 32],
     },
     Claim {
+        upload: UploadRef,
+    },
+    Backoff {
         upload: UploadRef,
     },
     Purged {
@@ -293,21 +301,37 @@ async fn part(
         return Err(DENY);
     }
     b.authorize(f.scope, false)?;
-    let receipt = b
-        .provider
-        .write_part(f.scope.connection, f.object, f.part, &bytes)
-        .await
-        .map_err(|_| DENY)?;
-    if receipt.size != size || receipt.sha256 != format!("{:x}", Sha256::digest(&bytes)) {
+    let result = async {
+        let receipt = b
+            .provider
+            .write_part(f.scope.connection, f.object, f.part, &bytes)
+            .await
+            .map_err(|_| DENY)?;
+        if receipt.size != size || receipt.sha256 != format!("{:x}", Sha256::digest(&bytes)) {
+            return Err(DENY);
+        }
+        let _: () = b
+            .call(InternalCall::Finish {
+                ticket,
+                size,
+                digest,
+            })
+            .await?;
+        Ok::<(), StatusCode>(())
+    }
+    .await;
+    if result.is_err() {
+        // A lost response may have already finished the exact row; the app
+        // only aborts live matching attempts, never finished evidence.
+        let _: Result<(), _> = b
+            .call(InternalCall::Abort {
+                ticket,
+                size,
+                digest,
+            })
+            .await;
         return Err(DENY);
     }
-    let _: () = b
-        .call(InternalCall::Finish {
-            ticket,
-            size,
-            digest,
-        })
-        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 fn hex_digest(digest: [u8; 32]) -> String {
@@ -388,14 +412,14 @@ async fn purge_one(b: &Broker, upload: UploadRef) -> Result<(), StatusCode> {
     let _: () = b.call(InternalCall::Close { upload }).await?;
     Ok(())
 }
-async fn sweep(State(b): State<Arc<Broker>>, headers: HeaderMap) -> Result<StatusCode, StatusCode> {
+async fn sweep(State(b): State<Arc<Broker>>, headers: HeaderMap) -> Result<Response, StatusCode> {
     sweep_round(&b, &headers, None).await
 }
 async fn scoped_sweep(
     State(b): State<Arc<Broker>>,
     Path(space): Path<Uuid>,
     headers: HeaderMap,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<Response, StatusCode> {
     if space.is_nil() {
         return Err(DENY);
     }
@@ -405,7 +429,7 @@ async fn sweep_round(
     b: &Broker,
     headers: &HeaderMap,
     space: Option<Uuid>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<Response, StatusCode> {
     if !auth(headers, &b.cleanup_token) {
         return Err(DENY);
     }
@@ -417,15 +441,32 @@ async fn sweep_round(
     // failed verify remains durable for the next round, never reported
     // purged. No provider list without a registry candidate.
     if candidates.is_empty() {
-        return Ok(StatusCode::NO_CONTENT);
+        return Ok(StatusCode::NO_CONTENT.into_response());
     }
+    let (mut done, mut failed, mut deferred) = (0, 0, 0);
     for upload in candidates {
         if space.is_some_and(|s| s != upload.space_id) {
             return Err(DENY);
         }
-        purge_one(b, upload).await?;
+        if purge_one(b, upload).await.is_ok() {
+            done += 1;
+        } else {
+            failed += 1;
+            if b.call::<()>(InternalCall::Backoff { upload }).await.is_ok() {
+                deferred += 1;
+            }
+        }
     }
-    Ok(StatusCode::ACCEPTED)
+    let status = if failed == 0 {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    Ok((
+        status,
+        axum::Json(serde_json::json!({"completed":done,"failed":failed,"deferred":deferred})),
+    )
+        .into_response())
 }
 async fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
@@ -473,4 +514,140 @@ pub fn loopback_routes(c: LoopbackConfig) -> Option<(Router, Arc<AtomicU64>)> {
         .layer(axum::middleware::map_response(no_store))
         .with_state(state);
     Some((router, audit))
+}
+
+#[cfg(test)]
+mod sweep_regression {
+    // Real loopback broker calls to a synthetic app and provider. The PG17
+    // adapter separately proves that the deferred candidates are durable.
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use axum::{Json, extract::State, routing::post};
+    use serde_json::{Value, json};
+    use std::collections::HashSet;
+    use tokio::{net::TcpListener, sync::Mutex};
+    type SweepState = (Vec<UploadRef>, HashSet<Uuid>, Vec<Uuid>, Vec<Uuid>);
+    #[derive(Clone)]
+    struct App {
+        state: Arc<Mutex<SweepState>>,
+        good: Uuid,
+    }
+    async fn dispatch(
+        State(app): State<App>,
+        Json(call): Json<Value>,
+    ) -> Result<Json<Value>, StatusCode> {
+        let mut st = app.state.lock().await;
+        let kind = call["kind"].as_str().ok_or(DENY)?;
+        if kind == "scan" {
+            return Ok(Json(json!(
+                st.0.iter()
+                    .filter(|u| !st.1.contains(&u.upload_id))
+                    .take(16)
+                    .collect::<Vec<_>>()
+            )));
+        }
+        let u: UploadRef = serde_json::from_value(call["upload"].clone()).map_err(|_| DENY)?;
+        if kind == "claim" {
+            st.2.push(u.upload_id);
+            if u.upload_id == app.good {
+                return Ok(Json(json!([])));
+            }
+            return Err(DENY);
+        }
+        if kind == "backoff" {
+            st.1.insert(u.upload_id);
+            return Ok(Json(Value::Null));
+        }
+        if kind == "close" && u.upload_id == app.good {
+            st.3.push(u.upload_id);
+            st.1.insert(u.upload_id);
+            return Ok(Json(Value::Null));
+        }
+        Err(DENY)
+    }
+    async fn listen(router: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a = l.local_addr().unwrap();
+        (
+            a,
+            tokio::spawn(async move { axum::serve(l, router).await.unwrap() }),
+        )
+    }
+    async fn request(addr: SocketAddr, token: &str) -> (u16, Vec<u8>) {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(format!("POST /v1/dev/upload/sweep HTTP/1.1\r\nHost: fixture\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut b = Vec::new();
+        s.read_to_end(&mut b).await.unwrap();
+        let h = b.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        (
+            std::str::from_utf8(&b[..h])
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap(),
+            b[h + 4..].to_vec(),
+        )
+    }
+    #[tokio::test]
+    async fn sixteen_bad_candidates_do_not_starve_the_next_valid_candidate() {
+        let uploads = (0..17)
+            .map(|_| UploadRef {
+                space_id: Uuid::new_v4(),
+                upload_id: Uuid::new_v4(),
+                operation_id: Uuid::new_v4(),
+            })
+            .collect::<Vec<_>>();
+        let good = uploads[16].upload_id;
+        let state = Arc::new(Mutex::new((
+            uploads,
+            HashSet::new(),
+            Vec::new(),
+            Vec::new(),
+        )));
+        let (app, a) = listen(
+            Router::new()
+                .route("/internal/dev/upload", post(dispatch))
+                .with_state(App {
+                    state: state.clone(),
+                    good,
+                }),
+        )
+        .await;
+        let tokens = (b'a'..=b'e')
+            .map(|c| String::from_utf8(vec![c; 64]).unwrap())
+            .collect::<Vec<_>>();
+        let (provider, p) =
+            listen(crate::fake_provider::router(&tokens[3], &tokens[4]).unwrap()).await;
+        let (routes, _) = loopback_routes(LoopbackConfig {
+            app,
+            provider,
+            internal_token: tokens[0].clone(),
+            client_token: tokens[1].clone(),
+            cleanup_token: tokens[2].clone(),
+            provider_write: tokens[3].clone(),
+            provider_delete: tokens[4].clone(),
+        })
+        .unwrap();
+        let (broker, b) = listen(routes).await;
+        let (status, _) = request(broker, &tokens[2]).await;
+        assert_eq!(
+            state.lock().await.2.len(),
+            16,
+            "one failure must not stop remainder of round"
+        );
+        assert_eq!(status, 503);
+        assert_eq!(
+            state.lock().await.1.len(),
+            16,
+            "failed candidates durably deferred"
+        );
+        assert_eq!(request(broker, &tokens[2]).await.0, 202);
+        assert_eq!(state.lock().await.3, vec![good]);
+        assert_eq!(request(broker, &tokens[2]).await.0, 204);
+        a.abort();
+        p.abort();
+        b.abort();
+    }
 }

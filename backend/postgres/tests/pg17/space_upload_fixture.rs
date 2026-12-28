@@ -26,6 +26,19 @@ fn upload(space: SpaceId, bytes: u64) -> FixtureReserveUpload {
         }],
     }
 }
+// A genuine app-role nonmanifest head transition (no trigger bypass).
+// Separate native revoke tests exercise the full domain security lock.
+async fn nonmanifest_head(space: SpaceId) {
+    use sqlx::Connection;
+    let mut c = admin().await;
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE app.spaces SET generation=generation+1,updated_at=date_trunc('second',clock_timestamp()) WHERE space_id=$1").bind(space.as_uuid()).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+}
 #[tokio::test]
 async fn space_upload_reserve_domain_quota_registry_exact_retry() {
     let pg = store().await;
@@ -273,7 +286,7 @@ async fn space_upload_manifest_cas_exact_retry_and_ledger_in_both_orders() {
         let launch = |n: usize| {
             let pg = pg.clone();
             let input = commits[n];
-            tokio::spawn(async move { pg.commit_fake_space_upload(owner, input).await })
+            tokio::spawn(async move { pg.commit_fake_space_upload(owner, input, 1).await })
         };
         let win = launch(first);
         super::space_fixture::wait_registry_queue(1).await;
@@ -283,7 +296,7 @@ async fn space_upload_manifest_cas_exact_retry_and_ledger_in_both_orders() {
         assert_eq!(win.await.unwrap().unwrap(), C::Committed);
         assert!(lose.await.unwrap().is_err());
         assert_eq!(
-            pg.commit_fake_space_upload(owner, commits[first])
+            pg.commit_fake_space_upload(owner, commits[first], 1)
                 .await
                 .unwrap(),
             C::AlreadyCommitted
@@ -292,6 +305,25 @@ async fn space_upload_manifest_cas_exact_retry_and_ledger_in_both_orders() {
         assert_eq!(state, (2, 1, 1, 1));
         let quota:(i64,i64)=sqlx::query_as("SELECT COALESCE(sum(bytes) FILTER(WHERE state='used'),0)::bigint,COALESCE(sum(bytes) FILTER(WHERE state='reserved'),0)::bigint FROM app.account_quota_ledger_entries WHERE account_id=$1").bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
         assert_eq!(quota, (100, 100));
+        // A manifest CAS loser still holds its own verified bytes, not an orphan.
+        assert!(
+            pg.scan_fake_upload_orphans(Some(space))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            pg.commit_fake_space_upload(
+                owner,
+                commits[1 - first],
+                pg.fake_upload_manifest_version(owner, inputs[1 - first].objects[0].object_id)
+                    .await
+                    .unwrap()
+            )
+            .await
+            .unwrap(),
+            C::Committed
+        );
         // Later unrelated reservation rehydrates the actual previous upload
         // refs/audit and binds to the new manifest fence.
         assert_eq!(
@@ -410,7 +442,7 @@ async fn space_upload_revoke_member_vs_commit_both_commit_orders() {
         };
         let launch_commit = || {
             let pg = pg.clone();
-            tokio::spawn(async move { pg.commit_fake_space_upload(member, commit).await })
+            tokio::spawn(async move { pg.commit_fake_space_upload(member, commit, 1).await })
         };
         let (a, b) = if revoke_first {
             let a = launch_revoke();
@@ -478,13 +510,22 @@ async fn stale_orphan_claim_holds_quota_until_every_exact_provider_absence() {
         upload_id: winner.upload_id,
         operation_id: UploadOperationId::new(),
     };
-    pg.commit_fake_space_upload(owner, committed).await.unwrap();
+    pg.commit_fake_space_upload(owner, committed, 1)
+        .await
+        .unwrap();
     assert!(
         pg.claim_fake_upload_cleanup(committed)
             .await
             .unwrap()
             .is_empty()
     );
+    assert!(
+        pg.claim_fake_upload_cleanup(claim)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    nonmanifest_head(space).await;
     let claims = pg.claim_fake_upload_cleanup(claim).await.unwrap();
     assert_eq!(claims.len(), 2);
     let same = pg.claim_fake_upload_cleanup(claim).await.unwrap();
@@ -750,7 +791,7 @@ async fn upload_commit_device_revoke_both_orders_and_late_finish_denied() {
         };
         let launch_commit = || {
             let pg = pg.clone();
-            tokio::spawn(async move { pg.commit_fake_space_upload(owner, commit).await })
+            tokio::spawn(async move { pg.commit_fake_space_upload(owner, commit, 1).await })
         };
         let (revoke, publication) = if revoke_first {
             let r = launch_revoke();
@@ -835,7 +876,8 @@ async fn logout_rejects_consume_finish_and_publication_without_refund() {
                 space_id: space,
                 upload_id: ready.upload_id,
                 operation_id: UploadOperationId::new()
-            }
+            },
+            1
         )
         .await
         .is_err()
@@ -973,10 +1015,41 @@ async fn orphan_scan_is_bounded_scoped_and_repeats_until_empty() {
             upload_id: winner.upload_id,
             operation_id: UploadOperationId::new(),
         },
+        1,
     )
     .await
     .unwrap();
-    for count in [16, 1] {
+    assert!(
+        pg.scan_fake_upload_orphans(Some(space))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    nonmanifest_head(space).await;
+    let bad = pg.scan_fake_upload_orphans(Some(space)).await.unwrap();
+    assert_eq!(bad.len(), 16);
+    for &candidate in &bad {
+        pg.backoff_fake_upload_cleanup(candidate).await.unwrap();
+    }
+    let next = pg.scan_fake_upload_orphans(Some(space)).await.unwrap();
+    assert_eq!(next.len(), 1);
+    assert!(!bad.iter().any(|u| u.upload_id == next[0].upload_id));
+    for c in next {
+        let claims = pg.claim_fake_upload_cleanup(c).await.unwrap();
+        assert_eq!(claims.len(), 1);
+        pg.mark_fake_orphan_purged(c, claims[0]).await.unwrap();
+        pg.close_fake_upload_cleanup(FixtureCommitUpload {
+            operation_id: UploadOperationId::new(),
+            ..c
+        })
+        .await
+        .unwrap();
+    }
+    let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.space_upload_cleanup_backoffs b JOIN app.space_item_uploads u USING(upload_id) WHERE u.space_id=$1 AND b.attempts=1),(SELECT count(*) FROM app.space_item_uploads WHERE space_id=$1 AND state='reserved')").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(counts, (16, 16));
+    // The durable failed candidates become due again at the actual DB bound.
+    tokio::time::sleep(std::time::Duration::from_secs(31)).await;
+    for count in [16] {
         let candidates = pg.scan_fake_upload_orphans(Some(space)).await.unwrap();
         assert_eq!(candidates.len(), count);
         for c in candidates {
@@ -1003,4 +1076,229 @@ async fn orphan_scan_is_bounded_scoped_and_repeats_until_empty() {
     );
     let committed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_upload_object_registry WHERE upload_id=$1 AND state='committed')").bind(winner.upload_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert!(committed);
+}
+
+#[tokio::test]
+async fn space_upload_exact_aborted_part_retry_keeps_quota() {
+    use sqlx::Connection;
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let input = upload(space, 1);
+    let object = input.objects[0];
+    pg.reserve_fake_space_upload(owner, input.clone())
+        .await
+        .unwrap();
+    let first = single_byte_ticket(object.object_id, 0);
+    pg.issue_fake_write_ticket(owner, first).await.unwrap();
+    pg.consume_fake_write_ticket(first.ticket_id, first.body_digest, 1)
+        .await
+        .unwrap();
+    // Existing guard's legitimate abort transition, not a bypass or time plant.
+    let mut c = admin().await;
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE app.space_fixture_write_tickets SET state='aborted',generation=generation+1 WHERE ticket_id=$1").bind(first.ticket_id).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let changed = duovault_postgres::FixtureWriteTicket {
+        ticket_id: Uuid::new_v4(),
+        body_digest: [43; 32],
+        ..first
+    };
+    assert!(pg.issue_fake_write_ticket(owner, changed).await.is_err());
+    let retry = duovault_postgres::FixtureWriteTicket {
+        ticket_id: Uuid::new_v4(),
+        ..first
+    };
+    pg.issue_fake_write_ticket(owner, retry).await.unwrap();
+    assert!(
+        pg.finish_fake_write_ticket(first.ticket_id, first.body_digest, 1)
+            .await
+            .is_err()
+    );
+    pg.consume_fake_write_ticket(retry.ticket_id, retry.body_digest, 1)
+        .await
+        .unwrap();
+    pg.finish_fake_write_ticket(retry.ticket_id, retry.body_digest, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        pg.prepare_fake_object_complete(owner, object.object_id)
+            .await
+            .unwrap()
+            .part_count,
+        1
+    );
+    pg.mark_fake_object_uploaded(owner, object.object_id, 1, object.digest)
+        .await
+        .unwrap();
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.space_fixture_write_tickets WHERE object_id=$1 AND state='aborted'),(SELECT count(*) FROM app.space_fixture_write_tickets WHERE object_id=$1 AND state='finished'),(SELECT sum(bytes)::bigint FROM app.account_quota_ledger_entries WHERE upload_id=$2 AND state='reserved')").bind(object.object_id).bind(input.upload_id.as_uuid()).fetch_one(&mut c).await.unwrap();
+    assert_eq!(counts, (1, 1, 1));
+}
+
+#[tokio::test]
+async fn member_upload_survives_owner_publication_between_parts() {
+    use super::space_fixture::{confirm, confirm_input, create_input, issue, seed_actor};
+    use duovault_domain::{
+        lease::AccessMode,
+        permission::MemberPermissions,
+        space_config::{SpaceConfig, UnknownDevicePolicy},
+    };
+    use duovault_postgres::{
+        FixtureCommitUpload, FixtureCommitUploadOutcome as C, FixtureInviteOutcome,
+    };
+    let pg = store().await;
+    let (owner, cloud) = seed_actor(&pg).await;
+    pg.bind_fake_verified_device(owner).await.unwrap();
+    let mut created = create_input(cloud);
+    created.config = SpaceConfig::new(
+        MemberPermissions {
+            can_view: true,
+            can_add: true,
+            can_delete_own_items: false,
+            can_delete_space: false,
+        },
+        AccessMode::Free,
+        None,
+        true,
+        false,
+        UnknownDevicePolicy::Block,
+    )
+    .unwrap();
+    pg.create_fake_space(owner, created).await.unwrap();
+    let space = created.space_id;
+    let member = bound_candidate(&pg).await;
+    let proof = issue(&pg, owner, space).await;
+    assert_eq!(
+        pg.consume_fake_invite(member, proof).await.unwrap(),
+        FixtureInviteOutcome::Pending
+    );
+    confirm(&pg, owner, confirm_input(proof, member))
+        .await
+        .unwrap();
+    let m = upload(space, 2);
+    let object = m.objects[0];
+    pg.reserve_fake_space_upload(member, m.clone())
+        .await
+        .unwrap();
+    let first = single_byte_ticket(object.object_id, 0);
+    pg.issue_fake_write_ticket(member, first).await.unwrap();
+    pg.consume_fake_write_ticket(first.ticket_id, first.body_digest, 1)
+        .await
+        .unwrap();
+    let o = reserve_and_fake_verify(&pg, owner, space).await;
+    assert_eq!(
+        pg.commit_fake_space_upload(
+            owner,
+            FixtureCommitUpload {
+                space_id: space,
+                upload_id: o.upload_id,
+                operation_id: UploadOperationId::new()
+            },
+            1
+        )
+        .await
+        .unwrap(),
+        C::Committed
+    );
+    assert!(
+        pg.scan_fake_upload_orphans(Some(space))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    pg.finish_fake_write_ticket(first.ticket_id, first.body_digest, 1)
+        .await
+        .unwrap();
+    let second = single_byte_ticket(object.object_id, 1);
+    pg.issue_fake_write_ticket(member, second).await.unwrap();
+    pg.consume_fake_write_ticket(second.ticket_id, second.body_digest, 1)
+        .await
+        .unwrap();
+    pg.finish_fake_write_ticket(second.ticket_id, second.body_digest, 1)
+        .await
+        .unwrap();
+    pg.prepare_fake_object_complete(member, object.object_id)
+        .await
+        .unwrap();
+    pg.mark_fake_object_uploaded(member, object.object_id, 2, object.digest)
+        .await
+        .unwrap();
+    let req = FixtureCommitUpload {
+        space_id: space,
+        upload_id: m.upload_id,
+        operation_id: UploadOperationId::new(),
+    };
+    assert!(pg.commit_fake_space_upload(member, req, 1).await.is_err());
+    assert_eq!(
+        pg.commit_fake_space_upload(
+            member,
+            req,
+            pg.fake_upload_manifest_version(member, object.object_id)
+                .await
+                .unwrap()
+        )
+        .await
+        .unwrap(),
+        C::Committed
+    );
+    assert_eq!(
+        pg.commit_fake_space_upload(member, req, 2).await.unwrap(),
+        C::AlreadyCommitted
+    );
+    assert!(pg.commit_fake_space_upload(member, req, 3).await.is_err());
+    let got:(i64,i64,i64)=sqlx::query_as("SELECT manifest_version,(SELECT count(*) FROM app.space_upload_object_registry WHERE space_id=$1 AND state='committed'),(SELECT sum(bytes)::bigint FROM app.account_quota_ledger_entries WHERE space_id=$1 AND state='used') FROM app.spaces WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(got, (3, 2, 102));
+}
+
+#[tokio::test]
+async fn expired_inflight_part_at_real_db_deadline_can_be_reissued_exactly() {
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let u = upload(space, 1);
+    let object = u.objects[0];
+    pg.reserve_fake_space_upload(owner, u).await.unwrap();
+    let first = single_byte_ticket(object.object_id, 0);
+    pg.issue_fake_write_ticket(owner, first).await.unwrap();
+    pg.consume_fake_write_ticket(first.ticket_id, first.body_digest, 1)
+        .await
+        .unwrap();
+    let retry = duovault_postgres::FixtureWriteTicket {
+        ticket_id: Uuid::new_v4(),
+        ..first
+    };
+    assert!(pg.issue_fake_write_ticket(owner, retry).await.is_err());
+    let deadline:i64=sqlx::query_scalar("SELECT extract(epoch FROM deadline_at)::bigint FROM app.space_fixture_write_tickets WHERE ticket_id=$1").bind(first.ticket_id).fetch_one(&mut admin().await).await.unwrap();
+    loop {
+        let now: i64 =
+            sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        if now >= deadline {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    pg.issue_fake_write_ticket(owner, retry).await.unwrap();
+    assert!(
+        pg.finish_fake_write_ticket(first.ticket_id, first.body_digest, 1)
+            .await
+            .is_err()
+    );
+    pg.consume_fake_write_ticket(retry.ticket_id, retry.body_digest, 1)
+        .await
+        .unwrap();
+    pg.finish_fake_write_ticket(retry.ticket_id, retry.body_digest, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        pg.prepare_fake_object_complete(owner, object.object_id)
+            .await
+            .unwrap()
+            .part_count,
+        1
+    );
 }

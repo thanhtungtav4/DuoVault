@@ -29,7 +29,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     net::SocketAddr,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -43,6 +46,8 @@ struct Fixture {
     actor: FixtureVerifiedDevice,
     internal_token: String,
     client_token: String,
+    fail_finish_once: Arc<AtomicBool>,
+    fail_uploaded_once: Arc<AtomicBool>,
 }
 fn auth(headers: &HeaderMap, token: &str) -> bool {
     let mut values = headers.get_all("authorization").iter();
@@ -123,7 +128,26 @@ async fn internal(
             size,
             digest,
         } => {
+            if f.fail_finish_once.swap(false, Ordering::SeqCst) {
+                return Err(DENY);
+            }
             f.pg.finish_fake_write_ticket(ticket, digest, size)
+                .await
+                .map_err(|_| DENY)?;
+            internal_response(())
+        }
+        InternalCall::Abort {
+            ticket,
+            size,
+            digest,
+        } => {
+            f.pg.abort_fake_write_ticket(ticket, digest, size)
+                .await
+                .map_err(|_| DENY)?;
+            internal_response(())
+        }
+        InternalCall::Backoff { upload } => {
+            f.pg.backoff_fake_upload_cleanup(reference(upload)?)
                 .await
                 .map_err(|_| DENY)?;
             internal_response(())
@@ -151,6 +175,9 @@ async fn internal(
             size,
             digest,
         } => {
+            if f.fail_uploaded_once.swap(false, Ordering::SeqCst) {
+                return Err(DENY);
+            }
             f.pg.mark_fake_object_uploaded(f.actor, object, size, digest)
                 .await
                 .map_err(|_| DENY)?;
@@ -301,11 +328,43 @@ async fn issue(State(f): State<Arc<Fixture>>, request: Request) -> Result<Status
     Ok(StatusCode::NO_CONTENT)
 }
 async fn commit(State(f): State<Arc<Fixture>>, request: Request) -> Result<StatusCode, StatusCode> {
-    let input: UploadRef = read(&f, request).await?;
-    f.pg.commit_fake_space_upload(f.actor, reference(input)?)
-        .await
-        .map_err(|_| DENY)?;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CommitBody {
+        space_id: Uuid,
+        upload_id: Uuid,
+        operation_id: Uuid,
+        expected_manifest_version: u64,
+    }
+    let input: CommitBody = read(&f, request).await?;
+    f.pg.commit_fake_space_upload(
+        f.actor,
+        reference(UploadRef {
+            space_id: input.space_id,
+            upload_id: input.upload_id,
+            operation_id: input.operation_id,
+        })?,
+        input.expected_manifest_version,
+    )
+    .await
+    .map_err(|_| DENY)?;
     Ok(StatusCode::NO_CONTENT)
+}
+async fn manifest(
+    State(f): State<Arc<Fixture>>,
+    request: Request,
+) -> Result<Json<Value>, StatusCode> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        object: Uuid,
+    }
+    let input: Input = read(&f, request).await?;
+    let version =
+        f.pg.fake_upload_manifest_version(f.actor, input.object)
+            .await
+            .map_err(|_| DENY)?;
+    Ok(Json(json!({"manifest_version":version})))
 }
 async fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
@@ -374,17 +433,22 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
     } else {
         token()
     };
+    let fail_finish_once = Arc::new(AtomicBool::new(true));
+    let fail_uploaded_once = Arc::new(AtomicBool::new(true));
     let app = Router::new()
         .route("/internal/dev/upload", post(internal))
         .route("/v1/dev/upload/reserve", post(reserve))
         .route("/v1/dev/upload/issue", post(issue))
         .route("/v1/dev/upload/commit", post(commit))
+        .route("/v1/dev/upload/manifest", post(manifest))
         .layer(axum::middleware::map_response(no_store))
         .with_state(Arc::new(Fixture {
             pg: pg.clone(),
             actor,
             internal_token: internal_token.clone(),
             client_token: client_token.clone(),
+            fail_finish_once: fail_finish_once.clone(),
+            fail_uploaded_once: fail_uploaded_once.clone(),
         }));
     let (app, a) = listen(app).await;
     let (provider, p) = if compose {
@@ -457,8 +521,51 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
                 http(broker, "PUT", &path, &client_token, b"wrong").await,
                 404
             );
+            let path = if upload == good_upload && index == 0 {
+                assert_eq!(http(broker, "PUT", &path, &client_token, part).await, 404);
+                let state: String = sqlx::query_scalar(
+                    "SELECT state FROM app.space_fixture_write_tickets WHERE ticket_id=$1",
+                )
+                .bind(ticket)
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+                assert_eq!(state, "aborted");
+                let ticket = Uuid::new_v4();
+                let issue = encoded(
+                    &json!({"ticket":ticket,"object":object,"part":index,"offset":offset,"size":part.len(),"digest":digest(part)}),
+                );
+                assert_eq!(
+                    http(app, "POST", "/v1/dev/upload/issue", &client_token, &issue).await,
+                    204
+                );
+                format!("/v1/dev/upload/parts/{ticket}")
+            } else {
+                path
+            };
             assert_eq!(http(broker, "PUT", &path, &client_token, part).await, 204);
             assert_eq!(http(broker, "PUT", &path, &client_token, part).await, 404);
+        }
+        if upload == good_upload {
+            assert_eq!(
+                http(
+                    broker,
+                    "POST",
+                    &format!("/v1/dev/upload/complete/{object}"),
+                    &client_token,
+                    &[]
+                )
+                .await,
+                404
+            );
+            let state: String = sqlx::query_scalar(
+                "SELECT state FROM app.space_upload_object_registry WHERE object_id=$1",
+            )
+            .bind(object)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+            assert_eq!(state, "pending");
         }
         assert_eq!(
             http(
@@ -499,7 +606,7 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
             "POST",
             "/v1/dev/upload/commit",
             &client_token,
-            &encoded(&good_ref)
+            &encoded(&json!({"space_id":good_ref.space_id,"upload_id":good_ref.upload_id,"operation_id":good_ref.operation_id,"expected_manifest_version":1}))
         )
         .await,
         204
@@ -510,7 +617,7 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
             "POST",
             "/v1/dev/upload/commit",
             &client_token,
-            &encoded(&good_ref)
+            &encoded(&json!({"space_id":good_ref.space_id,"upload_id":good_ref.upload_id,"operation_id":good_ref.operation_id,"expected_manifest_version":1}))
         )
         .await,
         204
@@ -521,11 +628,66 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
             "POST",
             "/v1/dev/upload/commit",
             &client_token,
-            &encoded(&stale_ref)
+            &encoded(&json!({"space_id":stale_ref.space_id,"upload_id":stale_ref.upload_id,"operation_id":stale_ref.operation_id,"expected_manifest_version":1}))
         )
         .await,
         404
     );
+    // Refresh through authenticated fixture API, not an admin read. Native
+    // both-order tests commit using the returned new version.
+    assert_eq!(
+        http(
+            app,
+            "POST",
+            "/v1/dev/upload/manifest",
+            &client_token,
+            &encoded(&json!({"object":stale_object}))
+        )
+        .await,
+        200
+    );
+    assert_eq!(
+        pg.fake_upload_manifest_version(actor, stale_object)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        http(
+            app,
+            "POST",
+            "/v1/dev/upload/manifest",
+            &token(),
+            &encoded(&json!({"object":stale_object}))
+        )
+        .await,
+        404
+    );
+    // A CAS loser is not stale simply because another object published.
+    assert_eq!(
+        http(
+            broker,
+            "POST",
+            &format!("/v1/dev/upload/sweep/{space}"),
+            &cleanup_token,
+            &[]
+        )
+        .await,
+        204
+    );
+    // Actual app-role nonmanifest head change, guarded by PG; separate native
+    // tests exercise real revoke and lifecycle denial.
+    {
+        use sqlx::Connection;
+        let mut c = admin().await;
+        let mut tx = c.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE app.spaces SET generation=generation+1,updated_at=date_trunc('second',clock_timestamp()) WHERE space_id=$1").bind(space).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    }
     assert_eq!(
         http(
             broker,
@@ -603,7 +765,7 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
             want
         );
     }
-    assert_eq!(audit.load(Ordering::SeqCst), 7);
+    assert_eq!(audit.load(Ordering::SeqCst), 9);
     a.abort();
     if let Some(p) = p {
         p.abort();
