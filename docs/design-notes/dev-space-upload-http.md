@@ -92,6 +92,46 @@ on local Work 5, pending cross-review and coordinated PR. ADR-0016 is Ember's pr
   were removed in finally. Same image refuses enabled fake provider mode
   in both staging and production. Normal Compose has no fake provider,
   neither provider nor broker has a DB network or credential.
-- After integrating Work5 and fixing the second-boundary race, final
-  guard, workspace, static and full migration evidence are recorded below
-  once the final runs finish. CI execution is separate. No AC or gate is advanced.
+- After integrating Work5 and fixing the second-boundary race, exact
+  local guard on final code passed **83 PostgreSQL + 14 app + 4 seed
+  = 101/101** identities once, zero failed/ignored (real OTP expiry
+  311.34s). Ordinary workspace 4,125 pass / 0 failure / 62 explicitly
+  ignored without PG17, full locked metadata, docs58, guard9, ordinary
+  and PG17/explicit-feature clippy, broker19 unit +6 doctests.
+- Repository default Docker PostgreSQL 17 migration/upgrade/reconnect
+  suite passed: 51 exact ledger, zero pending on reconnect, historical
+  0045–0051 rows unchanged, 82 tables, 122 functions, 215 indexes and
+  160 user triggers, exact app ACLs, executor tests and 11 role drift
+  checks/clean rotation. Static text 6,664 checks + 2,867 mutation
+  controls, migration runner 103/103; secret diff scan passed. CI
+  execution is separate. No AC or gate is advanced.
+
+## Ember draft race case coverage (not AC acceptance)
+
+- 6.1/6.3/6.4: real member revoke vs commit and same-fence CAS both
+  orders with observed PostgreSQL waiting locks; concurrent reserve does
+  not exceed free quota. Existing committed object survives orphan scan.
+- 6.2: stale fence rejects publication; actual epoch/DEK rotation,
+  ciphertext re-encryption and promotion are not implemented here.
+- 6.5: complete only exact contiguous parts/hash; partial multipart delete
+  and verified absence in provider TCP unit; no same-ID reopen. No native
+  process-kill/network interruption claim on this upload path.
+- 6.6: actual 60/minute DB issuance bound and no duplicate object/commit.
+  Injected provider 429/503 and measured retry/backoff are not proven;
+  fake provider failures fail closed. No real provider policy claimed.
+- 6.7: device revoke vs commit both orders; logout blocks consume, finish
+  and publication, quota remains reserved. Account lock/closure races and
+  actual byte cutoff belong to the subsequent account/stream work.
+- 6.8: Locked via device revoke is exercised in both commit orders;
+  scoped orphan sweep repeats to empty. Deleted/RecoveryHold lifecycle
+  and legal retention remain Work8/9.
+- 6.9/6.11: unrelated actor, exact immutable object binding, permanent
+  registry tombstone, server-derived provider destination, exact
+  manifest/quota retry. No provider path from request.
+- 6.10: client metadata/GPS stripping and real ciphertext handling are
+  outside this server fake-ciphertext fixture, and not claimed.
+- 6.12: 24h historical deadline plant, fresh valid upload is not a
+  purge candidate, committed ID excluded; claim/purge/close under
+  canonical locks, retained quota until exact verify, 16+1 bounded scan
+  rounds. No separate blocked worker-vs-commit deadline race in both
+  orders is claimed beyond the stale/commit/revoke ordered tests above.
