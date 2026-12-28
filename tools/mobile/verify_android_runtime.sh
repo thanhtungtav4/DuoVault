@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # Disposable hosted Linux emulator evidence. No real accounts or backend.
+# No argument: Android connected tests. --dev-otp-evidence: the same plus the
+# native OTP case. --dev-vault: the same plus the encrypted test vault, built from
+# core/vault-dev. --core-crypto: the Rust test binaries of core/vault-crypto,
+# including the shared vectors, run on the emulator instead.
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 if [[ $(uname -s) != Linux || ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted || -z ${RUNNER_TEMP:-} || -z ${ANDROID_HOME:-} || -z ${GITHUB_RUN_ID:-} || -z ${GITHUB_RUN_ATTEMPT:-} ]]; then
@@ -9,9 +13,15 @@ fi
 # Normal runtime always runs unchanged; only the fixed owned wrapper may request
 # extra native OTP evidence. The inherited flock must be valid in this process.
 native_otp=0
+core_crypto=0
+dev_vault=0
 if [[ $# == 1 && "$1" == --dev-otp-evidence ]]; then
   python3 -Bu "$root/infra/scripts/g0_stack_lock.py" --verify-inherited
   native_otp=1
+elif [[ $# == 1 && "$1" == --core-crypto ]]; then
+  core_crypto=1
+elif [[ $# == 1 && "$1" == --dev-vault ]]; then
+  dev_vault=1
 elif [[ $# != 0 ]]; then
   echo 'Unexpected runtime mode' >&2; exit 2
 fi
@@ -19,6 +29,8 @@ if [[ ! "$GITHUB_RUN_ID" =~ ^[0-9]+$ || ! "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]; 
   echo 'Invalid run identifier.' >&2
   exit 2
 fi
+# Before the emulator starts: a build failure should not cost its boot time.
+if [[ "$dev_vault" == 1 ]]; then bash "$root/tools/mobile/build_dev_vault_android.sh" x86_64; fi
 work="$RUNNER_TEMP/duetvault-api29-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 mkdir "$work"
 export ANDROID_AVD_HOME="$work/avd"
@@ -102,6 +114,11 @@ printf 'Runtime device: %s API %s ABI %s hardware %s\n' "$serial" "$api" "$abi" 
 "$adb" -s "$serial" shell settings put global transition_animation_scale 0
 "$adb" -s "$serial" shell settings put global animator_duration_scale 0
 export ANDROID_SERIAL="$serial"
+if [[ "$core_crypto" == 1 ]]; then
+  export DUETVAULT_ADB="$adb"
+  bash "$root/tools/mobile/verify_core_crypto.sh" x86_64-linux-android
+  exit 0
+fi
 results="$root/android/app/build/outputs/androidTest-results/connected/debug"
 [[ ! -e "$results" ]] || { echo 'Stale connected results directory; refuse to reuse evidence.' >&2; exit 1; }
 cd "$root/android"
@@ -110,6 +127,15 @@ result_args=()
 if [[ "$native_otp" == 1 ]]; then
   gradle_args+=(-PduetvaultMobileOtpEvidence=true)
   result_args+=(--native-otp)
+fi
+if [[ "$dev_vault" == 1 ]]; then
+  gradle_args+=(-PduetvaultDevVault=true)
+  result_args+=(--dev-vault)
+  # The same core through JNA on this host, plus lint of the opt-in sources.
+  # Release is built with the same switch on: it must still carry none of the vault.
+  ./gradlew "${gradle_args[@]}" testDebugUnitTest lintDebug assembleRelease
+  python3 "$root/tools/mobile/check_release_artifact.py" android \
+    app/build/outputs/apk/release/app-release-unsigned.apk
 fi
 rc=0
 ./gradlew "${gradle_args[@]}" connectedDebugAndroidTest || rc=$?
