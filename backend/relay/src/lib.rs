@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod admission;
+pub mod persistence;
 
 #[cfg(unix)]
 pub mod disk_store;

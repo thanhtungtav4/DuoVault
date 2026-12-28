@@ -153,7 +153,7 @@
 //! `RelayAdmissionLedger::rehydrate` (arity 3) và
 //! `SessionByteMeter::rehydrate` (arity 2) đã thu xuống
 //! `pub(crate)`: caller hợp lệ ngoài crate hiện không có
-//! (caller duy nhất là test `cfg(test)` trong crate này).
+//! (adapter đọc chỉ gọi nội bộ qua `persistence`, không trả capability).
 //! Binary `main.rs` là crate riêng nên cũng không gọi được
 //! `pub(crate)` — wiring ở binary phải qua re-widen
 //! protocol dưới đây, không claim `main` gọi được. Mỗi
@@ -633,7 +633,6 @@ impl RelayAdmissionLedger {
     ///
     /// [`RelayAdmissionError::InvalidRecord`] khi bất biến bản
     /// ghi vỡ; ra ngoài chỉ `public_code` generic.
-    #[allow(dead_code)] // caller duy nhất cfg(test); có caller hợp lệ trong crate thì gỡ allow, caller ngoài crate theo re-widen protocol ở tripwire doc module
     pub(crate) fn rehydrate(
         record: RelayAdmissionLedgerRecord,
         expected: &ExpectedRelayAdmissionLedgerBinding,
@@ -1007,7 +1006,6 @@ impl SessionByteMeter {
     ///
     /// [`RelayAdmissionError::InvalidRecord`] khi bất biến bản
     /// ghi vỡ; ra ngoài chỉ `public_code` generic.
-    #[allow(dead_code)] // caller duy nhất cfg(test); có caller hợp lệ trong crate thì gỡ allow, caller ngoài crate theo re-widen protocol ở tripwire doc module
     pub(crate) fn rehydrate(
         record: SessionByteMeterRecord,
         expected: &ExpectedRelaySessionBinding,
