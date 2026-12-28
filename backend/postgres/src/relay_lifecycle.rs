@@ -848,6 +848,46 @@ impl PgStore {
         tx.commit().await
     }
 }
+/// Work4 revocation composition: caller holds registry UPDATE, ledger and
+/// audit heads, and has persisted the domain-approved revoked device inside
+/// this same transaction. Do not erase bytes here: the terminal phase itself
+/// cuts all subsequent reads/writes; cleanup remains separately fenced.
+/// The function is wired only once the full device effects bundle is ready.
+pub(crate) async fn invalidate_destination_revoked_in_tx(
+    conn: &mut PgConnection,
+    account: AccountId,
+    target: DeviceId,
+) -> Result<(), StoreError> {
+    // Other channels are not part of this fixture adapter. Refuse rather
+    // than commit a revocation while leaving an active transfer in them.
+    let rows: Vec<(Uuid,String)>=sqlx::query_as("SELECT transfer_id,channel FROM app.account_vault_transfers WHERE account_id=$1 AND destination_device_id=$2 AND phase IN ('paired','transferring','stored_on_relay','receiving','received_verified','promote_pending') ORDER BY transfer_id FOR UPDATE").bind(account.as_uuid()).bind(target.as_uuid()).fetch_all(&mut *conn).await?;
+    for (id, channel) in rows {
+        if channel != "store_and_forward" {
+            return Err(INVALID);
+        }
+        let transfer = VaultTransferId::from_uuid(id).ok_or(INVALID)?;
+        let (snapshot, _, destination) =
+            crate::relay_authority::load_relay_snapshot(conn, account, transfer, None, true)
+                .await?;
+        if destination != target {
+            return Err(INVALID);
+        }
+        let now = db_now(conn).await?;
+        let mut v = load(conn, account, transfer, now).await?;
+        let result = v
+            .invalidate_destination_revoked(
+                VaultTransferOperationId::new(),
+                &snapshot,
+                VaultTransferPolicy::cto(),
+                now,
+            )
+            .map_err(|_| INVALID)?;
+        persist(conn, &v, result).await?;
+        release_terminal_slot(conn, &v).await?;
+    }
+    Ok(())
+}
+
 async fn release_terminal_slot(
     conn: &mut PgConnection,
     v: &VaultTransfer,

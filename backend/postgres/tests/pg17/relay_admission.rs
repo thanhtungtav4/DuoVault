@@ -4,7 +4,7 @@ use super::*;
 use duovault_domain::{ids::VaultTransferId, vault_transfer::VaultTransferChannel};
 use duovault_relay::persistence::{PresentedRelaySession, StoreForwardAdmissionPlan};
 
-async fn paired_transfer(store: &PgStore, at: i64) -> (AccountId, VaultTransferId) {
+pub(super) async fn paired_transfer(store: &PgStore, at: i64) -> (AccountId, VaultTransferId) {
     let (account, _) = seed_login_account_at(store, 100, at).await;
     let mut conn = PgConnection::connect(url(APP_URL_VAR).as_str())
         .await
