@@ -8,11 +8,12 @@ struct ShellView: View {
     @Environment(\.scenePhase) private var scenePhase
     #if DEBUG && targetEnvironment(simulator)
     @StateObject private var devLogin = DevOtpViewModel(client: DevOtpClient())
+    @StateObject private var devVault = DevVaultModel()
     #endif
 
     private var containsSensitiveContent: Bool {
         #if DEBUG && targetEnvironment(simulator)
-        return !model.state.isLocked || devLogin.isVisible || shield.hasPendingScreenshot
+        return !model.state.isLocked || devLogin.isVisible || devVault.isVisible || shield.hasPendingScreenshot
         #else
         return !model.state.isLocked
         #endif
@@ -44,6 +45,8 @@ struct ShellView: View {
             shield.refreshCaptureState()
             #if DEBUG && targetEnvironment(simulator)
             if phase != .active || shield.isCaptured { devLogin.close() }
+            // Như khung két: chỉ khóa khi vào nền, còn lại lớp che đã lo.
+            if phase == .background { devVault.close() }
             #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
@@ -69,8 +72,10 @@ struct ShellView: View {
                 #if DEBUG && targetEnvironment(simulator)
                 if devLogin.isVisible {
                     DevOtpView(model: devLogin)
+                } else if devVault.isVisible {
+                    DevVaultView(model: devVault)
                 } else {
-                    LockGateView(onUnlock: model.unlockDemo, onDevLogin: openDevLogin)
+                    LockGateView(onUnlock: model.unlockDemo, onDevLogin: openDevLogin, onDevVault: openDevVault)
                 }
                 #else
                 LockGateView(onUnlock: model.unlockDemo)
@@ -91,6 +96,11 @@ struct ShellView: View {
         // Read live capture state before opening even if its notification is late.
         guard model.state.isLocked, shield.cover(scenePhase: scenePhase, isUnlocked: true) == nil else { return }
         devLogin.open()
+    }
+
+    private func openDevVault() {
+        guard model.state.isLocked, shield.cover(scenePhase: scenePhase, isUnlocked: true) == nil else { return }
+        Task { await devVault.open() }
     }
     #endif
 

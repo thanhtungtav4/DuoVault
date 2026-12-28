@@ -38,6 +38,10 @@ import com.duovault.app.R
 import com.duovault.app.feature.devlogin.DevOtpPhase
 import com.duovault.app.feature.devlogin.DevOtpScreen
 import com.duovault.app.feature.devlogin.DevOtpViewModel
+import com.duovault.app.feature.devvault.DevVaultPicker
+import com.duovault.app.feature.devvault.DevVaultScreen
+import com.duovault.app.feature.devvault.DevVaultViewModel
+import com.duovault.app.feature.devvault.devVaultFactory
 import com.duovault.app.feature.settings.QuotaScreen
 import com.duovault.app.feature.settings.SettingsScreen
 import com.duovault.app.feature.shared.DemoData
@@ -52,10 +56,16 @@ import com.duovault.app.ui.theme.DuoVaultTheme
  * Điều hướng hoàn toàn bằng trạng thái của ShellViewModel.
  */
 @Composable
-internal fun ShellScreen(model: ShellViewModel = viewModel(), otpModel: DevOtpViewModel = viewModel()) {
+internal fun ShellScreen(
+    model: ShellViewModel = viewModel(),
+    otpModel: DevOtpViewModel = viewModel(),
+    devVaultModel: DevVaultViewModel = viewModel(factory = devVaultFactory),
+) {
     val state by model.state.collectAsState()
     val covered by model.privacyCovered.collectAsState()
     val otpState by otpModel.state.collectAsState()
+    val devVaultVisible by devVaultModel.isVisible.collectAsState()
+    DevVaultPicker(devVaultModel)
     // The covered branch never composes vault content or unlock controls.
     // FLAG_SECURE still protects platform screenshots and Recents snapshots.
     if (covered) {
@@ -71,8 +81,14 @@ internal fun ShellScreen(model: ShellViewModel = viewModel(), otpModel: DevOtpVi
     if (state.isLocked) {
         if (otpState.phase != DevOtpPhase.CLOSED) {
             DevOtpScreen(otpModel)
+        } else if (devVaultVisible) {
+            DevVaultScreen(devVaultModel)
         } else {
-            LockGateScreen(onUnlock = model::unlockDemo, onDevLogin = if (otpModel.canOpen()) otpModel::open else null)
+            LockGateScreen(
+                onUnlock = model::unlockDemo,
+                onDevLogin = if (otpModel.canOpen()) otpModel::open else null,
+                onDevVault = if (devVaultModel.canOpen()) { { devVaultModel.open() } } else null,
+            )
         }
         return
     }
