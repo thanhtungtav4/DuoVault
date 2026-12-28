@@ -339,3 +339,9 @@ mod dev_upload_http;
 
 #[cfg(all(test, unix, pg17_tests))]
 mod dev_read_http;
+
+#[cfg(all(test, unix, pg17_tests))]
+mod dev_lifecycle_http;
+
+#[cfg(all(test, unix, pg17_tests))]
+mod dev_transfer_http;

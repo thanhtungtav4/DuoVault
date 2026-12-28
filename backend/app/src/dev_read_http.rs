@@ -59,7 +59,7 @@ struct App {
     broker_internal: String,
     actors: Vec<(String, FixtureVerifiedDevice)>,
 }
-fn bearer(h: &HeaderMap) -> Option<&str> {
+pub(super) fn bearer(h: &HeaderMap) -> Option<&str> {
     let mut values = h.get_all("authorization").iter();
     let v = values.next()?.to_str().ok()?.strip_prefix("Bearer ")?;
     if values.next().is_some() {
@@ -222,29 +222,29 @@ async fn challenge(State(a): State<Arc<App>>, request: Request) -> Result<Json<V
             .map_err(|_| DENY)?;
     reply(json!({"challenge":c.challenge_id,"proof":c.proof,"expires":c.expires_at}))
 }
-async fn no_store(mut response: Response) -> Response {
+pub(super) async fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
         "cache-control",
         axum::http::HeaderValue::from_static("no-store"),
     );
     response
 }
-async fn listen(router: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+pub(super) async fn listen(router: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (addr, task)
 }
-fn token() -> String {
+pub(super) fn token() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 fn digest(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
-fn encoded<T: serde::Serialize>(v: &T) -> Vec<u8> {
+pub(super) fn encoded<T: serde::Serialize>(v: &T) -> Vec<u8> {
     serde_json::to_vec(v).unwrap()
 }
-fn now() -> UnixSeconds {
+pub(super) fn now() -> UnixSeconds {
     UnixSeconds::new(
         i64::try_from(
             std::time::SystemTime::now()
@@ -335,7 +335,7 @@ async fn finish_wire(mut w: Wire, max: usize) -> (Option<u16>, Vec<u8>) {
     }
     (w.status, w.bytes)
 }
-async fn http(
+pub(super) async fn http(
     addr: SocketAddr,
     method: &str,
     path: &str,
@@ -345,7 +345,7 @@ async fn http(
 ) -> (Option<u16>, Vec<u8>) {
     finish_wire(open(addr, method, path, token, data).await, max).await
 }
-async fn api(addr: SocketAddr, path: &str, token: &str, v: Value) -> Value {
+pub(super) async fn api(addr: SocketAddr, path: &str, token: &str, v: Value) -> Value {
     let (status, bytes) = http(addr, "POST", path, token, &encoded(&v), 4096).await;
     assert_eq!(status, Some(200), "{path}");
     serde_json::from_slice(&bytes).unwrap()
@@ -353,7 +353,7 @@ async fn api(addr: SocketAddr, path: &str, token: &str, v: Value) -> Value {
 fn uuid(v: &Value, key: &str) -> Uuid {
     Uuid::parse_str(v[key].as_str().unwrap()).unwrap()
 }
-async fn setup_member(
+pub(super) async fn setup_member(
     pg: &PgStore,
     owner: FixtureVerifiedDevice,
     member: FixtureVerifiedDevice,
@@ -453,7 +453,7 @@ async fn depart(
         .await
         .unwrap();
 }
-async fn publish(
+pub(super) async fn publish(
     pg: &PgStore,
     actor: FixtureVerifiedDevice,
     space: SpaceId,
@@ -722,7 +722,7 @@ impl Drop for ProxyChild {
         }
     }
 }
-fn fixture_bytes(size: usize) -> Vec<u8> {
+pub(super) fn fixture_bytes(size: usize) -> Vec<u8> {
     (0..size).map(|i| u8::try_from(i % 251).unwrap()).collect()
 }
 async fn read_start(h: &Harness, proxy: SocketAddr, id: Uuid, r: &ReadRequest) -> Wire {
@@ -1007,4 +1007,79 @@ async fn fixture_read_tcp_real_proxy_kill_restart_and_slot_deadline() {
     let (aborted,granted):(i64,i64)=sqlx::query_as("SELECT count(*) FILTER(WHERE t.state_kind='aborted' AND t.abort_cause='deadline'),COALESCE(sum(p.granted_bytes),0)::bigint FROM app.account_access_ticket_entries t LEFT JOIN app.space_fixture_read_progress p USING(ticket_id) WHERE t.account_id=$1").bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert_eq!(aborted, 4);
     assert!(granted >= i64::try_from(4 * MIB).unwrap());
+}
+
+/// No current-epoch key/manifest migration evidence exists in the transfer
+/// fixture. Verify old owner and old-epoch copied object remain denied by the
+/// actual app authority. Never mint a challenge or contact provider via app.
+pub(super) async fn assert_transfer_read_fail_closed(
+    pg: &PgStore,
+    old: FixtureVerifiedDevice,
+    new: FixtureVerifiedDevice,
+    space: SpaceId,
+    old_object: Uuid,
+    current_object: Uuid,
+    size: usize,
+) {
+    let old_token = token();
+    let new_token = token();
+    let (app, a) = listen(
+        Router::new()
+            .route("/v1/dev/read/lease", post(lease))
+            .route("/v1/dev/read/ticket", post(ticket_handler))
+            .layer(axum::middleware::map_response(no_store))
+            .with_state(Arc::new(App {
+                pg: pg.clone(),
+                proxy_internal: token(),
+                broker_internal: token(),
+                actors: vec![(old_token.clone(), old), (new_token.clone(), new)],
+            })),
+    )
+    .await;
+    assert_eq!(
+        http(
+            app,
+            "POST",
+            "/v1/dev/read/lease",
+            &old_token,
+            &encoded(&json!({"space":space.as_uuid()})),
+            4096
+        )
+        .await
+        .0,
+        Some(404)
+    );
+    let (status, body) = http(
+        app,
+        "POST",
+        "/v1/dev/read/lease",
+        &new_token,
+        &encoded(&json!({"space":space.as_uuid()})),
+        4096,
+    )
+    .await;
+    if status == Some(200) {
+        let response: Value = serde_json::from_slice(&body).unwrap();
+        let lease = uuid(&response, "lease");
+        for object in [old_object, current_object] {
+            let request = json!({"space":space.as_uuid(),"lease":lease,"object":object,"start":0,"len":size,"prefetch":false});
+            assert_eq!(
+                http(
+                    app,
+                    "POST",
+                    "/v1/dev/read/ticket",
+                    &new_token,
+                    &encoded(&request),
+                    4096
+                )
+                .await
+                .0,
+                Some(404),
+                "no current-epoch cryptographic authority"
+            );
+        }
+    } else {
+        assert_eq!(status, Some(404))
+    }
+    a.abort();
 }

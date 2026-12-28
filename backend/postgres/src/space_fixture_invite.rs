@@ -129,7 +129,7 @@ pub(crate) async fn lock_space(
             .await?
             .ok_or(INVALID)?;
     let owner = id(owner, AccountId::from_uuid)?;
-    let row=sqlx::query("SELECT l.owner_account_id,l.member_account_id,l.phase_kind,l.security_lock,l.cloud_quota_policy_lock,l.over_limit_since IS NOT NULL AS over_limit,l.expired_awaiting_extension,c.expiry_duration_secs,c.expiry_start,extract(epoch FROM c.created_at)::bigint AS created,i.generation,i.current_invite_id,m.current_account_id,m.space_id FROM app.space_lifecycles l JOIN app.space_configurations c USING(space_id) JOIN app.space_invite_slots i USING(space_id) JOIN app.space_memberships m USING(space_id) WHERE l.space_id=$1 AND c.owner_account_id=$2 AND i.owner_account_id=$2 FOR UPDATE OF l,c,i,m").bind(s).bind(owner.as_uuid()).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
+    let row=sqlx::query("SELECT l.owner_account_id,l.member_account_id,l.phase_kind,l.security_lock,EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id) AS fallback_locked,l.cloud_quota_policy_lock,l.over_limit_since IS NOT NULL AS over_limit,l.expired_awaiting_extension,c.expiry_duration_secs,c.expiry_start,extract(epoch FROM c.created_at)::bigint AS created,i.generation,i.current_invite_id,m.current_account_id,m.space_id FROM app.space_lifecycles l JOIN app.space_configurations c USING(space_id) JOIN app.space_invite_slots i USING(space_id) JOIN app.space_memberships m USING(space_id) WHERE l.space_id=$1 AND c.owner_account_id=$2 AND i.owner_account_id=$2 FOR UPDATE OF l,c,i,m").bind(s).bind(owner.as_uuid()).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
     let member: Option<Uuid> = row.try_get("current_account_id")?;
     if member != row.try_get::<Option<Uuid>, _>("member_account_id")?
         || owner.as_uuid() != row.try_get::<Uuid, _>("owner_account_id")?
@@ -140,6 +140,7 @@ pub(crate) async fn lock_space(
     let invitable = member.is_none()
         && row.try_get::<String, _>("phase_kind")? == "open"
         && !row.try_get::<bool, _>("security_lock")?
+        && !row.try_get::<bool, _>("fallback_locked")?
         && !row.try_get::<bool, _>("cloud_quota_policy_lock")?
         && !row.try_get::<bool, _>("over_limit")?
         && !row.try_get::<bool, _>("expired_awaiting_extension")?;
@@ -359,7 +360,7 @@ impl PgStore {
         let rows = tx.run(async |conn| {
             locked_actor(conn, actor, false).await?;
             let account = actor.expected.account_id.as_uuid();
-            let rows = sqlx::query("SELECT s.space_id,s.owner_account_id,(l.phase_kind<>'open' OR l.security_lock OR l.cloud_quota_policy_lock OR l.over_limit_since IS NOT NULL OR l.expired_awaiting_extension) AS locked FROM app.spaces s JOIN app.space_lifecycles l USING(space_id) JOIN app.space_memberships m USING(space_id) WHERE l.phase_kind<>'deleted' AND (s.owner_account_id=$1 OR m.current_account_id=$1) AND l.owner_account_id=s.owner_account_id AND l.member_account_id IS NOT DISTINCT FROM m.current_account_id ORDER BY s.space_id").bind(account).fetch_all(&mut *conn).await?;
+            let rows = sqlx::query("SELECT s.space_id,s.owner_account_id,(l.phase_kind NOT IN ('open','transfer_waiting') OR l.security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id) OR l.cloud_quota_policy_lock OR l.over_limit_since IS NOT NULL OR l.expired_awaiting_extension) AS locked FROM app.spaces s JOIN app.space_lifecycles l USING(space_id) JOIN app.space_memberships m USING(space_id) WHERE l.phase_kind<>'deleted' AND (s.owner_account_id=$1 OR m.current_account_id=$1) AND l.owner_account_id=s.owner_account_id AND l.member_account_id IS NOT DISTINCT FROM m.current_account_id ORDER BY s.space_id").bind(account).fetch_all(&mut *conn).await?;
             // Session and account authority is revalidated after the query as well.
             locked_actor(conn, actor, false).await?;
             rows.into_iter().map(|r| Ok(FixtureSpaceSummary {

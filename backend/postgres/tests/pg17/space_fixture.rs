@@ -826,6 +826,16 @@ pub(super) async fn add_secondary(
         FixturePendingResult::Created
     );
     actor.expected.generation += 1;
+    // The pending commit advances registry.last_event_at. On a real second
+    // boundary the earlier request time is stale for approval; sample the
+    // disposable database clock again after that commit, without tolerance.
+    let at = UnixSeconds::new(
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap(),
+    );
+    let until = UnixSeconds::new(at.get() + 60);
     let op = DeviceOperationId::new();
     let assertion = VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
         account,

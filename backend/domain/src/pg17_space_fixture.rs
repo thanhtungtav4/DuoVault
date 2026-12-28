@@ -195,6 +195,58 @@ pub fn rehydrate_open_lifecycle(
         now,
     )
 }
+/// Complete supported fixture lifecycle axes; unsupported transfer/token
+/// obligations are rejected by the adapter rather than populated here.
+pub struct FixtureLifecycleStored {
+    pub delete_mode: crate::lifecycle::DeleteMode,
+    pub phase: crate::lifecycle::LifecyclePhase,
+    pub security_lock: bool,
+    pub cloud_lock: bool,
+    pub over_limit: Option<crate::lifecycle::OverLimit>,
+    pub expired: bool,
+    pub generation: u64,
+    pub last: UnixSeconds,
+    pub operation: Option<crate::lifecycle::LastOperation>,
+    pub provider_failure: Option<crate::lifecycle::ProviderDeletionOutcome>,
+    pub pending_source: Option<crate::lifecycle::PendingSourceDeletion>,
+    pub last_confirmed_source: Option<crate::ids::TransferId>,
+}
+
+/// Rehydrate fixture lifecycle from actual persisted state and independent space anchor.
+/// # Errors
+/// Invalid stored lifecycle or independent binding.
+pub fn rehydrate_fixture_lifecycle(
+    expected: &crate::lifecycle::ExpectedLifecycleBinding,
+    stored: FixtureLifecycleStored,
+    now: UnixSeconds,
+) -> Result<crate::lifecycle::SpaceLifecycle, crate::lifecycle::LifecycleError> {
+    use crate::lifecycle::{SpaceLifecycle, SpaceLifecycleRecord};
+    SpaceLifecycle::rehydrate(
+        SpaceLifecycleRecord::from_storage(
+            expected.space_id,
+            expected.owner,
+            expected.member,
+            stored.delete_mode,
+            stored.phase,
+            stored.security_lock,
+            stored.cloud_lock,
+            stored.over_limit,
+            stored.expired,
+            expected.epoch,
+            expected.policy_version,
+            stored.generation,
+            stored.last,
+            stored.operation,
+            stored.pending_source,
+            stored.last_confirmed_source,
+            Vec::new(),
+            stored.provider_failure,
+        ),
+        expected,
+        now,
+    )
+}
+
 /// Exact persisted membership/operation row under the Space anchor fence.
 /// # Errors
 /// Invalid stored membership or cross-aggregate binding.
@@ -793,3 +845,131 @@ pub fn rehydrate_fixture_access_tickets(
 ) -> Result<crate::access_ticket::AccountAccessTickets, crate::access_ticket::AccessTicketError> {
     crate::access_ticket::AccountAccessTickets::rehydrate(record, expected, now)
 }
+
+#[path = "pg17_item_fixture.rs"]
+pub mod item;
+
+/// Persist the actual successful fixture lifecycle operation plus its audit
+/// effects; no assertion is minted for a denied/no-change transition.
+/// # Errors
+/// Invalid domain transition or audit/operation ledger refusal.
+#[allow(clippy::too_many_arguments)]
+pub fn record_fixture_lifecycle(
+    lifecycle: &crate::lifecycle::SpaceLifecycle,
+    ledger: &mut crate::space_operation_ledger::SpaceOperationLedger,
+    audit: &mut crate::space_audit_log::SpaceAuditLog,
+    operation: crate::ids::LifecycleOperationId,
+    kind: crate::space_operation_ledger::LifecycleSpaceOperationKind,
+    fingerprint: crate::operation_ledger::OperationIntentFingerprint,
+    transition: &crate::lifecycle::TransitionOutcome,
+    now: UnixSeconds,
+) -> Result<(), crate::space_operation_ledger::SpaceOperationLedgerError> {
+    use crate::lifecycle::{
+        LifecycleEffect, LifecycleEventKind, LifecycleOperationKind, RecordedOutcome,
+        TransitionOutcome,
+    };
+    use crate::space_audit_log::{
+        SpaceAuditActor, SpaceAuditKind, SpaceAuditSource, VerifiedSpaceAuditAppendAssertion,
+    };
+    use crate::space_operation_ledger::{
+        LifecycleSpaceOperationKind as Kind, LifecycleSpaceRecordedOutcome, SpaceOperationFamily,
+        SpaceOperationKind, SpaceOperationLedgerError, SpaceOperationLedgerOutcome,
+        SpaceOperationRecordedOutcome, SpaceOperationTarget, VerifiedSpaceOperationRecordAssertion,
+    };
+    let invalid = SpaceOperationLedgerError::InvalidRecord;
+    let TransitionOutcome::Applied { effects } = transition else {
+        return Err(invalid);
+    };
+    let actor = match kind {
+        Kind::RequestDelete | Kind::Recover => {
+            let last = lifecycle.to_record().last_operation().ok_or(invalid)?;
+            let expected = if kind == Kind::RequestDelete {
+                LifecycleOperationKind::RequestDelete
+            } else {
+                LifecycleOperationKind::Recover
+            };
+            if last.id != operation
+                || last.kind != expected
+                || last.outcome != RecordedOutcome::Applied
+                || last.resulting_policy_version != lifecycle.policy_version()
+            {
+                return Err(invalid);
+            }
+            Some(last.actor.ok_or(invalid)?)
+        }
+        Kind::ObserveSpaceExpiry => {
+            let last = lifecycle.to_record().last_operation().ok_or(invalid)?;
+            if last.id != operation
+                || last.kind != LifecycleOperationKind::ObserveSpaceExpiry
+                || last.actor.is_some()
+                || last.outcome != RecordedOutcome::Applied
+                || last.resulting_policy_version != lifecycle.policy_version()
+            {
+                return Err(invalid);
+            }
+            None
+        }
+        Kind::ObserveTime | Kind::ConfirmProviderDeletion => None,
+        _ => return Err(invalid),
+    };
+    if lifecycle.last_event_at() != now {
+        return Err(invalid);
+    }
+    let assertion = VerifiedSpaceOperationRecordAssertion::from_server_verification(
+        lifecycle.space_id(),
+        operation.as_uuid(),
+        SpaceOperationFamily::Lifecycle,
+        SpaceOperationKind::Lifecycle(kind),
+        SpaceOperationTarget::Space(lifecycle.space_id()),
+        actor,
+        (kind == Kind::RequestDelete).then_some(
+            crate::sensitive_action::SensitiveAction::DeleteSpace {
+                space: lifecycle.space_id(),
+            },
+        ),
+        fingerprint,
+        SpaceOperationRecordedOutcome::Lifecycle(LifecycleSpaceRecordedOutcome::Applied),
+        lifecycle.generation(),
+    );
+    if !matches!(
+        ledger.record(assertion, now)?,
+        SpaceOperationLedgerOutcome::Applied { .. }
+    ) {
+        return Err(invalid);
+    }
+    for effect in effects {
+        if let LifecycleEffect::Audit(event) = effect {
+            let assertion = VerifiedSpaceAuditAppendAssertion::from_server_verification(
+                lifecycle.space_id(),
+                SpaceAuditSource::Lifecycle(operation),
+                SpaceAuditKind::Lifecycle(*event),
+                actor.map_or(SpaceAuditActor::System, SpaceAuditActor::Account),
+                None,
+                None,
+                now,
+                None,
+                None,
+            );
+            if *event == LifecycleEventKind::SpaceDeleted {
+                if !effects.contains(&LifecycleEffect::DeleteAuditLog) {
+                    return Err(invalid);
+                }
+                audit
+                    .close_with_final_entry(assertion, now)
+                    .map_err(|_| invalid)?;
+            } else {
+                audit.append(assertion, now).map_err(|_| invalid)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[path = "pg17_system_departure_fixture.rs"]
+pub mod system_departure;
+
+#[path = "pg17_transfer_fixture.rs"]
+pub mod transfer;
+
+#[path = "pg17_transfer_commit_fixture.rs"]
+pub mod transfer_commit;

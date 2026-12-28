@@ -1,0 +1,860 @@
+use super::{
+    admin, now,
+    space_fixture::{bound_candidate, confirm, confirm_input, issue, new_space},
+    space_upload_fixture::reserve_and_fake_verify,
+    store,
+};
+use duovault_domain::{
+    ids::{LifecycleOperationId, SensitiveOperationId, SpaceId, TransferId, UploadOperationId},
+    invite::UnixSeconds,
+    lease::PolicyVersion,
+    sensitive_action::{
+        GrantSessionBinding, ReauthenticationMethod, SensitiveAction, VerifiedReauthentication,
+    },
+    space::Epoch,
+};
+use duovault_postgres::{
+    FixtureCommitUpload, FixtureReadPresentation, FixtureTransferMutation,
+    FixtureTransferOperation, FixtureTransferReadiness, FixtureVerifiedDevice, PgStore,
+    fixture_transfer_binding,
+};
+use sqlx::Connection;
+
+async fn joined(pg: &PgStore) -> (FixtureVerifiedDevice, FixtureVerifiedDevice, SpaceId) {
+    let (owner, space) = new_space(pg).await;
+    let member = bound_candidate(pg).await;
+    let invite = issue(pg, owner, space).await;
+    pg.consume_fake_invite(member, invite).await.unwrap();
+    confirm(pg, owner, confirm_input(invite, member))
+        .await
+        .unwrap();
+    (owner, member, space)
+}
+
+async fn intent(space: SpaceId, member: FixtureVerifiedDevice) -> FixtureTransferOperation {
+    let (epoch, policy): (i64, i64) =
+        sqlx::query_as("SELECT epoch,policy_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    FixtureTransferOperation {
+        space,
+        operation: LifecycleOperationId::new(),
+        transfer: TransferId::new(),
+        recipient: member.expected.account_id,
+        epoch: Epoch::from_raw(u32::try_from(epoch).unwrap()).unwrap(),
+        policy_version: PolicyVersion::new(u64::try_from(policy).unwrap()),
+    }
+}
+
+fn proof(
+    actor: FixtureVerifiedDevice,
+    input: FixtureTransferOperation,
+) -> VerifiedReauthentication {
+    let at = UnixSeconds::new(now());
+    VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        actor.expected.account_id,
+        Some(actor.device_id),
+        SensitiveOperationId::from_uuid(input.operation.as_uuid()).unwrap(),
+        SensitiveAction::TransferOwnership {
+            space: input.space,
+            recipient: input.recipient,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        fixture_transfer_binding(actor, input, false),
+        GrantSessionBinding::from_server_session(actor.session_id).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn waiting_preserves_read_fences_and_cancel_is_owner_only() {
+    let pg = store().await;
+    let (owner, member, space) = joined(&pg).await;
+    let upload = reserve_and_fake_verify(&pg, owner, space).await;
+    pg.commit_fake_space_upload(
+        owner,
+        FixtureCommitUpload {
+            space_id: space,
+            upload_id: upload.upload_id,
+            operation_id: UploadOperationId::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let object = upload.objects[0].object_id;
+    let input = intent(space, member).await;
+    assert!(
+        pg.request_fake_space_transfer(member, input, proof(member, input))
+            .await
+            .is_err()
+    );
+    let other = bound_candidate(&pg).await;
+    let wrong = FixtureTransferOperation {
+        recipient: other.expected.account_id,
+        ..input
+    };
+    assert!(
+        pg.request_fake_space_transfer(owner, wrong, proof(owner, wrong))
+            .await
+            .is_err()
+    );
+    let lease = pg.issue_fake_read_lease(member, space).await.unwrap();
+    let entered = pg
+        .request_fake_space_transfer(owner, input, proof(owner, input))
+        .await
+        .unwrap();
+    assert_eq!(entered, FixtureTransferMutation::Waiting);
+    assert_eq!(
+        pg.observe_fake_space_transfer_readiness(member, input)
+            .await
+            .unwrap(),
+        FixtureTransferReadiness::ConnectedCapacityUnknown
+    );
+    assert!(
+        pg.observe_fake_space_transfer_readiness(owner, input)
+            .await
+            .is_err()
+    );
+    assert!(
+        pg.observe_fake_space_transfer_readiness(other, input)
+            .await
+            .is_err()
+    );
+
+    assert_eq!(
+        pg.request_fake_space_transfer(owner, input, proof(owner, input))
+            .await
+            .unwrap(),
+        entered
+    );
+    let status:(String,i64,i64,bool)=sqlx::query_as("SELECT l.phase_kind,s.epoch,s.policy_version,s.owner_account_id=$2 FROM app.space_lifecycles l JOIN app.spaces s USING(space_id) WHERE l.space_id=$1")
+        .bind(space.as_uuid()).bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        status,
+        (
+            "transfer_waiting".into(),
+            i64::from(input.epoch.get()),
+            i64::try_from(input.policy_version.get()).unwrap(),
+            true
+        )
+    );
+    assert!(pg.issue_fake_read_lease(owner, space).await.is_ok());
+    let ticket = pg
+        .issue_fake_read_ticket(member, space, lease.lease_id, object, 0, 100, false)
+        .await
+        .unwrap();
+    let c = pg
+        .issue_fake_read_challenge(member, ticket.ticket_id)
+        .await
+        .unwrap();
+    pg.consume_fake_read_ticket(FixtureReadPresentation {
+        ticket: ticket.ticket_id,
+        challenge: c.challenge_id,
+        proof: c.proof,
+        start: 0,
+        len: 100,
+    })
+    .await
+    .unwrap();
+    let permit = pg
+        .permit_fake_read_chunk(ticket.ticket_id, 100)
+        .await
+        .unwrap();
+    let served = pg.serve_fake_read_permit(permit.permit).await.unwrap();
+    assert_eq!(served.object, object);
+    pg.egress_fake_read_permit(permit.permit, 100)
+        .await
+        .unwrap();
+    pg.finish_fake_read_ticket(ticket.ticket_id, true)
+        .await
+        .unwrap();
+
+    let cancel = FixtureTransferOperation {
+        operation: LifecycleOperationId::new(),
+        ..input
+    };
+    assert!(pg.cancel_fake_space_transfer(member, cancel).await.is_err());
+    assert!(
+        pg.cancel_fake_space_transfer(
+            owner,
+            FixtureTransferOperation {
+                transfer: TransferId::new(),
+                ..cancel
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        pg.cancel_fake_space_transfer(owner, cancel).await.unwrap(),
+        FixtureTransferMutation::Cancelled
+    );
+    assert_eq!(
+        pg.cancel_fake_space_transfer(owner, cancel).await.unwrap(),
+        FixtureTransferMutation::Cancelled
+    );
+    assert!(
+        pg.request_fake_space_transfer(owner, input, proof(owner, input))
+            .await
+            .is_err(),
+        "old request cannot replay or resurrect after cancellation"
+    );
+    let status:(String,i64,i64,bool,bool)=sqlx::query_as("SELECT l.phase_kind,s.epoch,s.policy_version,l.transfer_id IS NULL,s.owner_account_id=$2 FROM app.space_lifecycles l JOIN app.spaces s USING(space_id) WHERE s.space_id=$1")
+        .bind(space.as_uuid()).bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        status,
+        (
+            "open".into(),
+            i64::from(input.epoch.get()),
+            i64::try_from(input.policy_version.get()).unwrap(),
+            true,
+            true
+        )
+    );
+    assert!(
+        pg.observe_fake_space_transfer_readiness(member, input)
+            .await
+            .is_err()
+    );
+    let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.space_fixture_transfer_refs WHERE space_id=$1),(SELECT count(*) FROM app.space_audit_log_entries WHERE space_id=$1 AND kind IN ('transfer_requested','transfer_cancelled'))")
+        .bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(counts, (2, 2));
+    let mut conn = admin().await;
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_worker")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query("SELECT * FROM app.space_fixture_transfer_refs LIMIT 1")
+            .execute(&mut *tx)
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_waiting_request_and_cancellation_duplicate_are_atomic() {
+    let pg = store().await;
+    let (owner, member, space) = joined(&pg).await;
+    let left = intent(space, member).await;
+    let right = intent(space, member).await;
+    let (a, b) = tokio::join!(
+        pg.request_fake_space_transfer(owner, left, proof(owner, left)),
+        pg.request_fake_space_transfer(owner, right, proof(owner, right))
+    );
+    let winner = match (a, b) {
+        (Ok(FixtureTransferMutation::Waiting), Err(_)) => left,
+        (Err(_), Ok(FixtureTransferMutation::Waiting)) => right,
+        _ => panic!("only one transfer request can win"),
+    };
+    let cancel = FixtureTransferOperation {
+        operation: LifecycleOperationId::new(),
+        ..winner
+    };
+    let (a, b) = tokio::join!(
+        pg.cancel_fake_space_transfer(owner, cancel),
+        pg.cancel_fake_space_transfer(owner, cancel)
+    );
+    assert_eq!(a.unwrap(), FixtureTransferMutation::Cancelled);
+    assert_eq!(b.unwrap(), FixtureTransferMutation::Cancelled);
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.space_fixture_transfer_refs WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(n, 2);
+}
+
+#[tokio::test]
+async fn device_revocation_cuts_transfer_waiting_in_both_commit_orders() {
+    use super::space_fixture::{add_secondary, device_reauth};
+    use duovault_domain::ids::DeviceOperationId;
+    use duovault_postgres::FixtureDeviceMutation;
+    let pg = store().await;
+    for waiting_first in [true, false] {
+        let (mut owner, member, space) = joined(&pg).await;
+        let secondary = add_secondary(&pg, &mut owner).await;
+        let waiting = intent(space, member).await;
+        if waiting_first {
+            assert_eq!(
+                pg.request_fake_space_transfer(owner, waiting, proof(owner, waiting))
+                    .await
+                    .unwrap(),
+                FixtureTransferMutation::Waiting
+            );
+        }
+        let rev = DeviceOperationId::new();
+        assert_eq!(
+            pg.revoke_fake_device(
+                owner,
+                secondary.device_id,
+                rev,
+                device_reauth(owner, rev, secondary.device_id, false)
+            )
+            .await
+            .unwrap(),
+            FixtureDeviceMutation::Applied
+        );
+        owner.expected.generation += 1;
+        assert!(pg.list_fake_spaces(secondary).await.is_err());
+        assert!(pg.issue_fake_read_lease(member, space).await.is_err());
+        let next = intent(space, member).await;
+        assert!(
+            pg.request_fake_space_transfer(owner, next, proof(owner, next))
+                .await
+                .is_err()
+        );
+        let (phase,cut,revoked,unchanged):(String,bool,bool,bool)=sqlx::query_as("SELECT l.phase_kind,l.security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id),d.status='revoked',l.owner_account_id=$2 FROM app.space_lifecycles l JOIN app.account_devices d ON d.account_id=$2 AND d.device_id=$3 WHERE l.space_id=$1")
+            .bind(space.as_uuid()).bind(owner.expected.account_id.as_uuid()).bind(secondary.device_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(
+            phase,
+            if waiting_first {
+                "transfer_waiting"
+            } else {
+                "open"
+            }
+        );
+        assert!(cut && revoked && unchanged);
+    }
+}
+
+#[tokio::test]
+async fn nonempty_copy_registry_before_bytes_cancel_purges_destination_only() {
+    use duovault_postgres::{
+        FixtureTransferCapacityProof, FixtureTransferPurgeKind, fixture_transfer_begin_binding,
+        fixture_transfer_commit_binding,
+    };
+    use uuid::Uuid;
+    let pg = store().await;
+    let (owner, member, space) = joined(&pg).await;
+    let upload = reserve_and_fake_verify(&pg, owner, space).await;
+    pg.commit_fake_space_upload(
+        owner,
+        FixtureCommitUpload {
+            space_id: space,
+            upload_id: upload.upload_id,
+            operation_id: UploadOperationId::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let request = intent(space, member).await;
+    pg.request_fake_space_transfer(owner, request, proof(owner, request))
+        .await
+        .unwrap();
+    let begin = FixtureTransferOperation {
+        operation: LifecycleOperationId::new(),
+        ..request
+    };
+    let req = pg
+        .observe_fake_transfer_requirements(member, begin)
+        .await
+        .unwrap();
+    let at = UnixSeconds::new(now());
+    let capacity = FixtureTransferCapacityProof::from_server_verification(
+        member,
+        begin,
+        req.destination_cloud,
+        req.destination_storage,
+        req.required,
+        req.required,
+        at,
+        UnixSeconds::new(at.get() + 60),
+    );
+    let reauth = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        member.expected.account_id,
+        Some(member.device_id),
+        SensitiveOperationId::from_uuid(begin.operation.as_uuid()).unwrap(),
+        SensitiveAction::TransferOwnership {
+            space,
+            recipient: member.expected.account_id,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        fixture_transfer_begin_binding(member, begin, capacity),
+        GrantSessionBinding::from_server_session(member.session_id).unwrap(),
+    );
+    let started = pg
+        .begin_fake_space_transfer_copy(member, begin, reauth, capacity)
+        .await
+        .unwrap();
+    assert_eq!(started.object_count, upload.objects.len() as u64);
+    assert_eq!(started.required_bytes, req.required);
+    let worker = Uuid::new_v4();
+    let plan = pg.claim_fake_transfer_copy(worker).await.unwrap().unwrap();
+    assert_eq!(plan.fence, 1);
+    assert_eq!(plan.source.owner, owner.expected.account_id.as_uuid());
+    assert_eq!(plan.destination.owner, member.expected.account_id.as_uuid());
+    assert_ne!(plan.source.object, plan.destination.object);
+    let reserved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_fixture_object_ids WHERE object_id=$1 AND origin='transfer_destination')").bind(plan.destination.object).fetch_one(&mut admin().await).await.unwrap();
+    assert!(reserved);
+    let mut raw = sqlx::PgConnection::connect(super::url(super::APP_URL_VAR).as_str())
+        .await
+        .unwrap();
+    assert!(sqlx::query("INSERT INTO app.space_fixture_object_ids(object_id,origin) VALUES($1,'transfer_destination')").bind(Uuid::new_v4()).execute(&mut raw).await.is_err());
+    let mut worker_raw = admin().await;
+    let mut worker_role = worker_raw.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_worker")
+        .execute(&mut *worker_role)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query("SELECT object_id FROM app.space_fixture_object_ids")
+            .execute(&mut *worker_role)
+            .await
+            .is_err()
+    );
+    worker_role.rollback().await.unwrap();
+    let mut worker_role = worker_raw.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_worker")
+        .execute(&mut *worker_role)
+        .await
+        .unwrap();
+    assert!(sqlx::query("INSERT INTO app.space_fixture_object_ids(object_id,origin) VALUES($1,'transfer_destination')").bind(Uuid::new_v4()).execute(&mut *worker_role).await.is_err());
+    worker_role.rollback().await.unwrap();
+    assert!(
+        pg.resolve_fake_transfer_copy(Uuid::new_v4(), plan.claim, plan.fence)
+            .await
+            .is_err()
+    );
+    assert!(
+        pg.mark_fake_transfer_object_verified(worker, plan.claim, plan.fence, plan.size, [0; 32])
+            .await
+            .is_err()
+    );
+    assert!(
+        pg.claim_fake_transfer_purge(worker)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    pg.mark_fake_transfer_object_verified(worker, plan.claim, plan.fence, plan.size, plan.digest)
+        .await
+        .unwrap();
+    let cancel = FixtureTransferOperation {
+        transfer: request.transfer,
+        ..intent(space, member).await
+    };
+    for _ in 1..started.object_count {
+        let other = pg.claim_fake_transfer_copy(worker).await.unwrap().unwrap();
+        pg.mark_fake_transfer_object_verified(
+            worker,
+            other.claim,
+            other.fence,
+            other.size,
+            other.digest,
+        )
+        .await
+        .unwrap();
+    }
+    let commit = FixtureTransferOperation {
+        operation: LifecycleOperationId::new(),
+        ..cancel
+    };
+    let at = UnixSeconds::new(now());
+    let commit_proof = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        member.expected.account_id,
+        Some(member.device_id),
+        SensitiveOperationId::from_uuid(commit.operation.as_uuid()).unwrap(),
+        SensitiveAction::TransferOwnership {
+            space,
+            recipient: member.expected.account_id,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        fixture_transfer_commit_binding(member, commit),
+        GrantSessionBinding::from_server_session(member.session_id).unwrap(),
+    );
+    pg.cancel_fake_space_transfer(owner, cancel).await.unwrap();
+    assert!(
+        pg.commit_fake_space_transfer(member, commit, commit_proof)
+            .await
+            .is_err(),
+        "fully verified copy cannot publish after cancellation wins"
+    );
+    assert!(
+        pg.resolve_fake_transfer_copy(worker, plan.claim, plan.fence)
+            .await
+            .is_err()
+    );
+    for _ in 0..started.object_count {
+        let purge = pg.claim_fake_transfer_purge(worker).await.unwrap().unwrap();
+        assert_eq!(purge.kind, FixtureTransferPurgeKind::CancelledDestination);
+        assert_eq!(purge.endpoint.owner, member.expected.account_id.as_uuid());
+        assert!(
+            !upload
+                .objects
+                .iter()
+                .any(|o| o.object_id == purge.endpoint.object)
+        );
+        assert!(
+            pg.complete_fake_transfer_purge(worker, purge.claim, purge.fence, plan.source.object)
+                .await
+                .is_err()
+        );
+        pg.complete_fake_transfer_purge(worker, purge.claim, purge.fence, purge.endpoint.object)
+            .await
+            .unwrap();
+    }
+    assert!(
+        pg.claim_fake_transfer_purge(worker)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let source_count:i64=sqlx::query_scalar("SELECT count(*) FROM app.space_upload_object_registry WHERE space_id=$1 AND state='committed'").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(source_count, started.object_count as i64);
+}
+
+#[path = "space_transfer_quota_fixture.rs"]
+mod quota;
+
+async fn verified_copy_commit_and_source_cleanup(
+    existing_space: bool,
+    revoke_first: bool,
+    revoke_overlimit: bool,
+) {
+    use duovault_postgres::{
+        FixtureTransferCapacityProof, FixtureTransferPurgeKind, fixture_transfer_begin_binding,
+        fixture_transfer_commit_binding,
+    };
+    use uuid::Uuid;
+    let pg = store().await;
+    let (mut owner, space) = new_space(&pg).await;
+    let secondary = super::space_fixture::add_secondary(&pg, &mut owner).await;
+    let member = bound_candidate(&pg).await;
+    if existing_space {
+        let cloud:uuid::Uuid=sqlx::query_scalar("SELECT cloud_connection_id FROM app.account_cloud_connections WHERE owner_account_id=$1").bind(member.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        let create = super::space_fixture::create_input(
+            duovault_domain::ids::CloudConnectionId::from_uuid(cloud).unwrap(),
+        );
+        pg.create_fake_space(member, create).await.unwrap();
+    }
+    let invite = issue(&pg, owner, space).await;
+    pg.consume_fake_invite(member, invite).await.unwrap();
+    confirm(&pg, owner, confirm_input(invite, member))
+        .await
+        .unwrap();
+    let upload = reserve_and_fake_verify(&pg, owner, space).await;
+    pg.commit_fake_space_upload(
+        owner,
+        FixtureCommitUpload {
+            space_id: space,
+            upload_id: upload.upload_id,
+            operation_id: UploadOperationId::new(),
+        },
+    )
+    .await
+    .unwrap();
+    // Actual old source authority exists before transfer. Commit must
+    // revoke both lease rows, not just make their old epoch unusable.
+    let owner_lease = pg.issue_fake_read_lease(owner, space).await.unwrap();
+    let member_lease = pg.issue_fake_read_lease(member, space).await.unwrap();
+    let old_ticket = pg
+        .issue_fake_read_ticket(
+            member,
+            space,
+            member_lease.lease_id,
+            upload.objects[0].object_id,
+            0,
+            100,
+            false,
+        )
+        .await
+        .unwrap();
+    let challenge = pg
+        .issue_fake_read_challenge(member, old_ticket.ticket_id)
+        .await
+        .unwrap();
+    pg.consume_fake_read_ticket(FixtureReadPresentation {
+        ticket: old_ticket.ticket_id,
+        challenge: challenge.challenge_id,
+        proof: challenge.proof,
+        start: 0,
+        len: 100,
+    })
+    .await
+    .unwrap();
+    let old_permit = pg
+        .permit_fake_read_chunk(old_ticket.ticket_id, 100)
+        .await
+        .unwrap();
+    let request = intent(space, member).await;
+    pg.request_fake_space_transfer(owner, request, proof(owner, request))
+        .await
+        .unwrap();
+    let begin = FixtureTransferOperation {
+        operation: LifecycleOperationId::new(),
+        ..request
+    };
+    let req = pg
+        .observe_fake_transfer_requirements(member, begin)
+        .await
+        .unwrap();
+    let at = UnixSeconds::new(now());
+    let capacity = FixtureTransferCapacityProof::from_server_verification(
+        member,
+        begin,
+        req.destination_cloud,
+        req.destination_storage,
+        req.required,
+        req.required,
+        at,
+        UnixSeconds::new(at.get() + 60),
+    );
+    let reauth = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        member.expected.account_id,
+        Some(member.device_id),
+        SensitiveOperationId::from_uuid(begin.operation.as_uuid()).unwrap(),
+        SensitiveAction::TransferOwnership {
+            space,
+            recipient: member.expected.account_id,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        fixture_transfer_begin_binding(member, begin, capacity),
+        GrantSessionBinding::from_server_session(member.session_id).unwrap(),
+    );
+    let started = pg
+        .begin_fake_space_transfer_copy(member, begin, reauth, capacity)
+        .await
+        .unwrap();
+    assert_eq!(started.object_count, upload.objects.len() as u64);
+    assert_eq!(started.required_bytes, req.required);
+
+    let worker = Uuid::new_v4();
+    let commit = FixtureTransferOperation {
+        transfer: request.transfer,
+        ..intent(space, member).await
+    };
+    let make_commit_proof = || {
+        let at = UnixSeconds::new(now());
+        VerifiedReauthentication::from_server_verification_with_binding_and_session(
+            member.expected.account_id,
+            Some(member.device_id),
+            SensitiveOperationId::from_uuid(commit.operation.as_uuid()).unwrap(),
+            SensitiveAction::TransferOwnership {
+                space,
+                recipient: member.expected.account_id,
+            },
+            ReauthenticationMethod::VaultPassword,
+            at,
+            UnixSeconds::new(at.get() + 60),
+            fixture_transfer_commit_binding(member, commit),
+            GrantSessionBinding::from_server_session(member.session_id).unwrap(),
+        )
+    };
+    assert!(
+        pg.commit_fake_space_transfer(member, commit, make_commit_proof())
+            .await
+            .is_err(),
+        "incomplete copy cannot publish"
+    );
+    let mut plans = Vec::new();
+    for _ in 0..started.object_count {
+        let plan = pg.claim_fake_transfer_copy(worker).await.unwrap().unwrap();
+        pg.mark_fake_transfer_object_verified(
+            worker,
+            plan.claim,
+            plan.fence,
+            plan.size,
+            plan.digest,
+        )
+        .await
+        .unwrap();
+        plans.push(plan);
+    }
+    assert!(
+        pg.claim_fake_transfer_purge(worker)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    if revoke_first {
+        let revoke = duovault_domain::ids::DeviceOperationId::new();
+        pg.revoke_fake_device(
+            owner,
+            secondary.device_id,
+            revoke,
+            super::space_fixture::device_reauth(owner, revoke, secondary.device_id, false),
+        )
+        .await
+        .unwrap();
+        owner.expected.generation += 1;
+        assert!(
+            pg.commit_fake_space_transfer(member, commit, make_commit_proof())
+                .await
+                .is_err(),
+            "revocation-first cuts fully verified commit"
+        );
+        let state:(Uuid,bool)=sqlx::query_as("SELECT owner_account_id,security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id) FROM app.space_lifecycles l WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(state, (owner.expected.account_id.as_uuid(), true));
+        assert!(
+            pg.claim_fake_transfer_purge(worker)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let cancel = FixtureTransferOperation {
+            transfer: request.transfer,
+            ..intent(space, member).await
+        };
+        if pg.cancel_fake_space_transfer(owner, cancel).await.is_ok() {
+            for _ in 0..started.object_count {
+                let p = pg.claim_fake_transfer_purge(worker).await.unwrap().unwrap();
+                assert_eq!(p.kind, FixtureTransferPurgeKind::CancelledDestination);
+                pg.complete_fake_transfer_purge(worker, p.claim, p.fence, p.endpoint.object)
+                    .await
+                    .unwrap();
+            }
+        }
+        return;
+    }
+    let outcome = pg
+        .commit_fake_space_transfer(member, commit, make_commit_proof())
+        .await
+        .unwrap();
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM app.leases WHERE space_id=$1 AND lease_id=ANY($2) ORDER BY lease_id",
+    )
+    .bind(space.as_uuid())
+    .bind(vec![
+        owner_lease.lease_id.as_uuid(),
+        member_lease.lease_id.as_uuid(),
+    ])
+    .fetch_all(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(states, vec!["revoked".to_owned(), "revoked".to_owned()]);
+    assert!(
+        pg.serve_fake_read_permit(old_permit.permit).await.is_err(),
+        "pre-transfer consumed ticket cannot serve after publication"
+    );
+    assert!(
+        pg.permit_fake_read_chunk(old_ticket.ticket_id, 100)
+            .await
+            .is_err()
+    );
+    // Commit wins before loss of the former owner's device. The recipient
+    // is not in the old owner's new security authority set.
+    let revoke = duovault_domain::ids::DeviceOperationId::new();
+    pg.revoke_fake_device(
+        owner,
+        secondary.device_id,
+        revoke,
+        super::space_fixture::device_reauth(owner, revoke, secondary.device_id, false),
+    )
+    .await
+    .unwrap();
+    let security:bool=sqlx::query_scalar("SELECT l.security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id) FROM app.space_lifecycles l WHERE l.space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert!(!security);
+
+    assert_eq!(outcome.over_limit, existing_space);
+    assert!(outcome.source_cleanup_pending);
+    assert_eq!(
+        pg.commit_fake_space_transfer(member, commit, make_commit_proof())
+            .await
+            .unwrap(),
+        outcome
+    );
+    let db:(Uuid,Option<Uuid>,bool,Option<i64>)=sqlx::query_as("SELECT s.owner_account_id,m.current_account_id,l.pending_source_transfer_id IS NOT NULL,extract(epoch FROM l.over_limit_resolve_by-l.over_limit_since)::bigint FROM app.spaces s JOIN app.space_lifecycles l USING(space_id) JOIN app.space_memberships m USING(space_id) WHERE s.space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        db,
+        (
+            member.expected.account_id.as_uuid(),
+            None,
+            true,
+            existing_space.then_some(7 * 24 * 60 * 60)
+        )
+    );
+    let quota:(i64,i64)=sqlx::query_as("SELECT COALESCE(sum(bytes) FILTER(WHERE account_id=$2),0)::bigint,COALESCE(sum(bytes) FILTER(WHERE account_id=$3),0)::bigint FROM app.account_quota_ledger_entries WHERE space_id=$1 AND state='used'").bind(space.as_uuid()).bind(owner.expected.account_id.as_uuid()).bind(member.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(quota, (0, req.required as i64));
+    assert!(pg.issue_fake_read_lease(owner, space).await.is_err());
+    let cancel = FixtureTransferOperation {
+        transfer: request.transfer,
+        ..intent(space, member).await
+    };
+    assert!(pg.cancel_fake_space_transfer(owner, cancel).await.is_err());
+    for j in 0..started.object_count {
+        let p = pg.claim_fake_transfer_purge(worker).await.unwrap().unwrap();
+        assert_eq!(p.kind, FixtureTransferPurgeKind::RetiredSource);
+        assert_eq!(p.endpoint.owner, owner.expected.account_id.as_uuid());
+        let copied = plans
+            .iter()
+            .find(|x| x.source.object == p.endpoint.object)
+            .unwrap();
+        assert!(
+            pg.complete_fake_transfer_purge(worker, p.claim, p.fence, copied.destination.object)
+                .await
+                .is_err()
+        );
+        pg.complete_fake_transfer_purge(worker, p.claim, p.fence, p.endpoint.object)
+            .await
+            .unwrap();
+        let pending:bool=sqlx::query_scalar("SELECT pending_source_transfer_id IS NOT NULL FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(pending, j + 1 < started.object_count);
+    }
+    let state: String = sqlx::query_scalar(
+        "SELECT phase FROM app.space_fixture_transfer_runs WHERE transfer_id=$1",
+    )
+    .bind(request.transfer.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(state, "complete");
+    let retry = pg
+        .commit_fake_space_transfer(member, commit, make_commit_proof())
+        .await
+        .unwrap();
+    assert_eq!(retry.over_limit, existing_space);
+    assert!(!retry.source_cleanup_pending);
+    assert!(
+        pg.claim_fake_transfer_purge(worker)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let destination_count:i64=sqlx::query_scalar("SELECT count(*) FROM app.space_fixture_transfer_objects WHERE transfer_id=$1 AND state='source_purged' AND verified_at IS NOT NULL").bind(request.transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(destination_count, started.object_count as i64);
+    if revoke_overlimit {
+        assert!(
+            existing_space,
+            "test must establish actual over-limit via ownership transfer"
+        );
+        let destination = plans.first().unwrap().destination.object;
+        security_revoke::assert_recipient_revocation_after_overlimit(
+            &pg,
+            member,
+            space,
+            upload.objects[0].object_id,
+            destination,
+        )
+        .await;
+    }
+}
+#[tokio::test]
+async fn nonempty_transfer_commit_and_source_cleanup_actual_db() {
+    verified_copy_commit_and_source_cleanup(false, false, false).await
+}
+#[tokio::test]
+async fn nonempty_transfer_above_owned_limit_locks_and_retains_destination() {
+    verified_copy_commit_and_source_cleanup(true, false, false).await
+}
+
+#[tokio::test]
+async fn revoke_first_cuts_fully_verified_transfer_without_source_delete() {
+    verified_copy_commit_and_source_cleanup(false, true, false).await
+}
+
+#[path = "space_transfer_security_fixture.rs"]
+mod security_revoke;

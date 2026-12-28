@@ -1,7 +1,10 @@
 import unittest
 from unittest.mock import patch
 import subprocess
-from native_test_guard import names_from_list, verify_run, verify_partition, checked_run, list_tests, verify_receipt, expected_app_cases
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from native_test_guard import names_from_list, verify_run, verify_partition, checked_run, list_tests, verify_receipt, expected_app_cases, build_lifecycle_child, build_transfer_child, app_clean_env, lifecycle_clean_env, work8_native_groups, WORK8_NATIVE_PREFIXES
 
 
 class NativeGuardTest(unittest.TestCase):
@@ -66,15 +69,60 @@ class NativeGuardTest(unittest.TestCase):
 
     def test_app_targets_are_independent_of_shard_filter_results(self):
         names = frozenset({"dev_device_registry_http::fixture::device", "dev_relay_http::fixture::relay",
-                           "dev_space_http::fixture::space", "dev_upload_http::journey", "dev_read_http::journey", "dev_login_service::native",
+                           "dev_space_http::fixture::space", "dev_upload_http::journey", "dev_read_http::journey", "dev_lifecycle_http::journey", "dev_transfer_http::journey", "dev_login_service::native",
                            "dev_login_service::unit", "regular::unit"})
         ignored = frozenset({"dev_login_service::native"})
         expected = expected_app_cases(names, ignored)
         self.assertEqual(expected, names - {"dev_login_service::unit", "regular::unit"})
-        for omitted in ("dev_space_http::fixture::space", "dev_upload_http::journey", "dev_read_http::journey"):
+        for omitted in ("dev_space_http::fixture::space", "dev_upload_http::journey", "dev_read_http::journey", "dev_lifecycle_http::journey", "dev_transfer_http::journey"):
             with self.assertRaises(RuntimeError):
                 verify_partition(expected, [expected - {omitted}], "app")
 
+
+    def test_work8_exact_shards_disjoint_and_complete(self):
+        names = frozenset({prefix + "one" for prefix in WORK8_NATIVE_PREFIXES.values()} |
+                          {"ordinary::unit", "space_fixture::existing"})
+        groups = work8_native_groups(names)
+        expected = names - {"ordinary::unit", "space_fixture::existing"}
+        self.assertEqual(len(groups), 6)
+        verify_partition(expected, [cases for _, cases in groups.values()], "work8")
+        for label, (options, cases) in groups.items():
+            self.assertEqual(options, [WORK8_NATIVE_PREFIXES[label]])
+            self.assertEqual(cases, {WORK8_NATIVE_PREFIXES[label] + "one"})
+        with self.assertRaises(RuntimeError):
+            verify_partition(expected, [cases for label, (_, cases) in groups.items() if label != "notice"], "work8")
+
+    def test_lifecycle_child_exact_artifact_and_env_scrub(self):
+        dirty = {"DOT_FIXTURE_LIFECYCLE_CHILD_BIN": "bad", "DOT_FIXTURE_LIFECYCLE_DELETE_TOKEN": "bad", "DOT_FIXTURE_TRANSFER_CHILD_BIN": "bad", "DOT_FIXTURE_TRANSFER_SOURCE_READ": "bad",
+                 "DOT_FIXTURE_READ_CHILD_BIN": "bad", "DOT_FIXTURE_UPLOAD_TEST": "bad",
+                 "DUETVAULT_TEST_PG17_WORKER_URL": "bad", "KEEP": "yes"}
+        self.assertEqual(lifecycle_clean_env(dirty), {k: v for k, v in dirty.items() if not k.startswith(("DOT_FIXTURE_LIFECYCLE_", "DOT_FIXTURE_TRANSFER_"))})
+        self.assertEqual(app_clean_env(dirty), {"KEEP": "yes"})
+        with TemporaryDirectory() as tmp:
+            executable = Path(tmp) / "fixture"
+            executable.touch()
+            artifact = {"reason": "compiler-artifact", "target": {"name": "duovault-dev-lifecycle-worker", "kind": ["bin"]},
+                        "executable": str(executable)}
+            valid = json.dumps(artifact)
+            with patch("native_test_guard.subprocess.run", return_value=subprocess.CompletedProcess([], 0, valid)) as run:
+                self.assertEqual(build_lifecycle_child({}, None), executable.resolve())
+                self.assertIn("dev-lifecycle-worker", run.call_args.args[0])
+                self.assertIn("--locked", run.call_args.args[0])
+                self.assertIn("--offline", run.call_args.args[0])
+            transfer = json.dumps({**artifact, "target": {"name": "duovault-dev-transfer-worker", "kind": ["bin"]}})
+            with patch("native_test_guard.subprocess.run", return_value=subprocess.CompletedProcess([], 0, transfer)) as run:
+                self.assertEqual(build_transfer_child({}, None), executable.resolve())
+                self.assertIn("dev-transfer", run.call_args.args[0])
+            with patch("native_test_guard.subprocess.run", return_value=subprocess.CompletedProcess([], 0, valid)):
+                with self.assertRaises(RuntimeError):
+                    build_transfer_child({}, None)
+            invalid = [("", 0), (valid, 1), (valid + "\n" + valid, 0),
+                       (json.dumps({**artifact, "executable": "relative"}), 0),
+                       (json.dumps({**artifact, "executable": str(executable) + "missing"}), 0),
+                       (json.dumps({**artifact, "target": {"name": "duovault-dev-lifecycle-worker", "kind": ["lib"]}}), 0)]
+            for output, code in invalid:
+                with self.subTest(output=output, code=code), patch("native_test_guard.subprocess.run", return_value=subprocess.CompletedProcess([], code, output)), self.assertRaises(RuntimeError):
+                    build_lifecycle_child({}, None)
 
     def test_partition_catches_overlap_even_if_union_matches_and_missing(self):
         for runs in ((self.names, {"groups::one"}), ({"groups::one"}, {"groups::two"}), (self.names, {"unexpected"})):
