@@ -1,3 +1,10 @@
+#[path = "space_read_account_cut_fixture.rs"]
+mod account_cut;
+#[path = "space_read_purge_fixture.rs"]
+mod purge;
+#[path = "space_read_revocation_fixture.rs"]
+mod revocation;
+
 use super::{
     admin, space_fixture::new_space, space_upload_fixture::reserve_and_fake_verify, store,
 };
@@ -353,11 +360,18 @@ async fn read_combined_cap_counts_work6_write_tickets_and_no_wrong_actor() {
             .is_err()
     );
     let other = super::space_fixture::bound_candidate(&pg).await;
-    assert!(
-        pg.issue_fake_read_ticket(other, space, lease.lease_id, object, 0, 1, false)
-            .await
-            .is_err()
-    );
+    for prefetch in [false, true] {
+        assert!(
+            pg.issue_fake_read_ticket(owner, space, lease.lease_id, object, 0, 1, prefetch)
+                .await
+                .is_err()
+        );
+        assert!(
+            pg.issue_fake_read_ticket(other, space, lease.lease_id, object, 0, 1, prefetch)
+                .await
+                .is_err()
+        );
+    }
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM app.account_access_ticket_entries WHERE account_id=$1",
     )
@@ -392,12 +406,8 @@ async fn read_proxy_crash_slot_released_after_real_ticket_deadline() {
     for t in tickets {
         assert!(pg.permit_fake_read_chunk(t, 1).await.is_err());
     }
-    // Slot expires even before background terminalization.
-    assert!(
-        pg.issue_fake_read_ticket(owner, space, lease.lease_id, object, 0, 1, false)
-            .await
-            .is_ok()
-    );
+    // Observe separately to prove deadline terminalization retains the
+    // charged offsets before issue's eligible purge removes sidecars.
     pg.observe_fake_read_ticket_time(owner.expected.account_id)
         .await
         .unwrap();
@@ -406,6 +416,13 @@ async fn read_proxy_crash_slot_released_after_real_ticket_deadline() {
         .unwrap();
     let (aborted,granted):(i64,i64)=sqlx::query_as("SELECT count(*) FILTER(WHERE t.state_kind='aborted' AND t.abort_cause='deadline'),COALESCE(sum(p.granted_bytes),0)::bigint FROM app.account_access_ticket_entries t LEFT JOIN app.space_fixture_read_progress p USING(ticket_id) WHERE t.account_id=$1").bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert_eq!((aborted, granted), (4, 160));
+    assert!(
+        pg.issue_fake_read_ticket(owner, space, lease.lease_id, object, 0, 1, false)
+            .await
+            .is_ok()
+    );
+    let retained:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.account_access_ticket_entries WHERE account_id=$1),(SELECT count(*) FROM app.space_fixture_read_progress p JOIN app.space_fixture_read_bindings b USING(ticket_id) WHERE b.account_id=$1)").bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(retained, (1, 0));
 }
 
 #[tokio::test]

@@ -134,6 +134,8 @@ pub use space_fixture_read_lease::FixtureReadLease;
 
 #[cfg(pg17_tests)]
 mod space_fixture_read_ledger;
+#[cfg(pg17_tests)]
+mod space_fixture_read_purge;
 
 #[cfg(pg17_tests)]
 mod space_fixture_read;
@@ -142,3 +144,9 @@ pub use space_fixture_read::{
     FixtureReadChallenge, FixtureReadConsume, FixtureReadPermit, FixtureReadPresentation,
     FixtureReadServe, FixtureReadTicket,
 };
+
+#[cfg(pg17_tests)]
+mod space_fixture_read_revocation_debt;
+
+#[cfg(pg17_tests)]
+pub use space_fixture_security::{FixtureTopologyEvent, FixtureTopologyProbe};

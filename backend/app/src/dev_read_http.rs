@@ -618,7 +618,7 @@ impl Harness {
         }
     }
     async fn proxy(&mut self, delay: Duration) -> SocketAddr {
-        let r = duovault_proxy::dev_read_proxy::loopback_read_routes(ProxyConfig {
+        let server = duovault_proxy::dev_read_proxy::LoopbackReadServer::new(ProxyConfig {
             app: self.app,
             broker: self.broker,
             internal_token: self.proxy_internal.clone(),
@@ -627,7 +627,9 @@ impl Harness {
             chunk_delay: delay,
         })
         .unwrap();
-        let (addr, t) = listen(r).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = tokio::spawn(async move { server.serve(listener).await.unwrap() });
         self.tasks.push(t);
         addr
     }

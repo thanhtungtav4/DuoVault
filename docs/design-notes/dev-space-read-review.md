@@ -1,0 +1,105 @@
+# Dev Space read fixture: review follow-up
+
+Local integration of the exact reviewed Work7 history and Work6 final
+`4970b25` by a real merge, with immutable 0051 retained. 0052 is still
+provisional and not merged. No real PoP, provider or G2 claim.
+
+## Retention and cut invariants
+
+* Actual domain observe and terminal purge precede issue. A read binding,
+  challenge, progress and permit can be deleted only through the exact
+  eligible terminal signed-ticket parent deletion in that transaction;
+  independent deferred child constraints prove the parent is absent.
+  Preserve permanent refs, revocation marks, served/charge records and H1.
+  No DELETE grant to worker/public, no arbitrary sidecar delete/cascade.
+* Historical issue-rate validation groups same-second issues and maintains
+  a half-open moving window; outstanding validation examines only the
+  preceding unexpired window (at most 120 candidate rows for a valid
+  60/minute, <=90-second history). Terminal sequence is computed once;
+  same-second ordering and existing mark predicates are unchanged. Other
+  historical mark validations retain their existing semantics and are not
+  claimed universally linear. Read issue keeps ticket entries bounded by
+  actual terminal purge; all synchronous fixture ledger loads fail closed
+  over 4096 rows per historical entry/mark/served/charge family, a fixture
+  work bound, not a new domain allowance. Mark child queries are batched.
+  Permanent evidence is not compacted or refunded; production indexing,
+  history repair/compaction and load measurement remain separate review.
+* Device/member authority cut commits even if a known invalid/unrepresentable
+  read journal, exact CAS or scoped ticket guard refuses the mark. A nested
+  SQL savepoint isolates only the ticket journal; force its named deferred
+  validators before releasing it. Unknown DB/I/O/timeout and unrelated
+  integrity failures are not swallowed. Append-only reconciliation debt
+  binds exact same-transaction native source operation, Space fence and
+  affected account. No false mark, no invented grace; old affected tickets
+  fail closed before every challenge/consume/permit/serve/egress, also at
+  direct fixture sidecar mutation guards. New exact fence is not blocked
+  by debt alone; an unsupported ledger still denies new issuance.
+* Canonical participant discovery locks sorted accounts; only a newly
+  discovered participant triggers <=3 fresh transactions before consuming
+  the proof. No retry on stale proof, other errors or ambiguous commit.
+* Combined issue retains the same 4/20/60 limits and uses the 90-second
+  indexed candidate window in both signed/write branches; current 0051
+  preflight pin is unchanged. Client prefetch label adds no rights, range,
+  slot or budget. Co-online actual presence integration remains denied.
+
+## Independent account source cut
+
+Existing validated account lock and closure heads now append an exact
+source cut (`account`/`account_unlock`, operation, generation, lock epoch)
+with their own transaction. The source witness is not a fabricated
+signed-ticket journal mark; Work9's actual account API must apply the
+native Account/AccountUnlock effects with the same canonical transaction,
+including session/relay effects, and reconcile unsupported ledger without
+opening authority. Work7 contributes a DB-enforced monotonic cut independent
+of that future API: every issued read binding captures the account lock
+`lock_epoch` and closure `generation`, and all subsequent byte-authority
+operations require those exact snapshots and current unlocked/active state
+under locks. A state reversal cannot authorize an old snapshot.
+
+0020 requires a real 24h unlock wait; a lawful account lock-to-unlock inside
+90 seconds cannot be constructed. Do not shorten it, disable guards, or
+backdate account state. The signed-ticket domain's isolated simulated-time
+Account/AccountUnlock regression proves old terminal tickets never revive
+when unlock supersedes lock. Real PG tests exercise actual guarded lock/close
+while the issued and in-flight tickets are still nominally valid, verify
+durable source witness and zero new egress, and test mismatch on the exact
+monotonic comparator independently of time. Work9 owns real account unlock
+and closure orchestration; this is not a production account API or AC claim.
+
+Work8 item deletion must make current `present`/item generation mandatory
+for fresh read authority when deletion transitions become available; existing
+Work7 issue already checks `present`. Work9 preserves this contract and the
+account marker/fence. See the transport note for actual socket deadline and
+receiver-buffer limitation. No production attestation, gate promotion or
+real provider/credential usage.
+
+## Regressions (local synthetic)
+
+Detached old integration `05b5dfd` with test-only additions, unchanged old
+schema/adapter: actual PG17 terminal parent purge RED (23503 FK after real
+91.71s), unsupported signed Write history RED (member leave rolled back),
+and defensively locked member RED (fresh lease was still issued while
+account remained Active). Corrected targeted native 7/7 includes same
+history leave + device revoke committing, old read byte permits denied,
+actual two Spaces with issued/in-flight tickets and two native marks, both
+participant lock orders and three-retry limit, account lock/close source
+cut with still-live auth session, and all three co-online variants denied.
+Existing registry/lease access must not lose AccountRestriction's independent
+Locked axis. Exact source eligibility was retained; a SQLx rollback-to-savepoint
+without release left later outer source rows under a subxid. Fixed with
+explicit fixed-name rollback **and release** before durable debt and source
+writes; no relaxed transaction provenance or fabricated mark.
+Domain access-ticket suite 44/44, including 384-row old-pair oracle
+comparison and same-second/rate/expiry/terminal sequence boundaries.
+Actual proxy last-frame capped nonreader old RED / new GREEN; registry
+contract unchanged (52/52) with whole-item test probe gating, production
+zero-sized no-op. Full proxy fixture package 34/34, warning-denied Clippy.
+
+Final migration-only local checks: 0052 preflight exact 0051
+`a34e525202a83a5d98aaa366d2e4d57079106e4cc933d295c75337339b2251cf`,
+actual disposable PG17 catalog52
+`fec6f5457fd2d454a6fb2c6b56c2643079a39ee8b5d1077e41b1aafd52e2ad33`
+(91 tables, 143 functions, 232 indexes, 187 user triggers); fresh/reconnect,
+populated history, executor and 11 role drift controls green. Static 6719
+checks /2898 mutation cases; migration runner 103 cases. No migration0051
+changes. Full native/ordinary suite receipt follows after completion.
