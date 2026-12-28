@@ -9,11 +9,12 @@
 //! # Luồng
 //!
 //! Mọi hàm đều chặn: app gọi ngoài luồng giao diện. [`DevVault::lock`] thì gọi ở
-//! đâu cũng được. Khi nó trả về thì két đã đóng và không việc nào đang chạy mở lại
-//! được. Việc dài (dẫn xuất khóa, nhập, đọc) kết thúc bằng [`VaultError::Locked`];
-//! bước ngắn đang giữ két (đưa ảnh vào danh mục, liệt kê, xóa) thì `lock` đợi nó
-//! xong và nó vẫn thành công. Một lần đọc vừa xong đúng lúc khóa vẫn có thể trả
-//! ảnh, nên app phải bỏ kết quả đến sau khi đã khóa.
+//! đâu cũng được vì nó không đợi ai. Khi nó trả về thì không việc mới nào dùng được
+//! két và không việc đang chạy nào mở lại được. Việc dài (dẫn xuất khóa, nhập, đọc)
+//! kết thúc bằng [`VaultError::Locked`]. Bước ngắn đang ghi danh mục (đưa ảnh vào,
+//! xóa) thì chạy nốt, vẫn thành công, rồi mới xóa khóa khỏi bộ nhớ; mở lại két phải
+//! đợi nó. Một lần đọc vừa xong đúng lúc khóa vẫn có thể trả ảnh, nên app phải bỏ
+//! kết quả đến sau khi đã khóa.
 //!
 //! # Bản rõ
 //!

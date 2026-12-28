@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use duovault_vault_crypto::file::{ChunkSize, ContentKind, ContentSuite};
@@ -12,6 +12,7 @@ use duovault_vault_crypto::{ContainerId, Error as CryptoError, FileId};
 use duovault_vault_store::disk::StdDisk;
 use duovault_vault_store::{
     Error as StoreError, Import, LockedVault, NewFile, SealedImport, Secrets, Signing, Store,
+    ensure_vacant,
 };
 use zeroize::Zeroizing;
 
@@ -57,6 +58,8 @@ pub struct OpenedVault {
 }
 
 struct Open {
+    /// Phiên đã mở nó. Lệch với phiên hiện tại là đã bị khóa, chờ dọn.
+    session: u64,
     store: Store<StdDisk, Anchors>,
     identity: DeviceIdentity,
 }
@@ -99,7 +102,7 @@ impl DevVault {
             return Ok(true);
         }
         let _idle = quiet(&self.importing);
-        match self.locked_vault() {
+        match self.disk().and_then(|disk| locked_vault(&disk)) {
             // Hỏng vẫn là có: không được mời người dùng tạo két đè lên.
             Ok(_) | Err(StoreError::Damaged | StoreError::InUse) => Ok(true),
             Err(StoreError::NoVault) => Ok(false),
@@ -118,15 +121,16 @@ impl DevVault {
     /// Tạo két rỗng và mở nó. Trả khóa khôi phục để hiện **một lần**.
     ///
     /// # Errors
-    /// [`VaultError::AlreadyExists`]; khóa thiết bị của két đang có không bị đụng tới.
+    /// [`VaultError::AlreadyExists`], hoặc [`VaultError::Damaged`] khi mất tệp khóa
+    /// mà còn ảnh. Cả hai không đụng tới khóa thiết bị của két đang có.
     pub fn create(&self, session: u64, password: String) -> Result<String, VaultError> {
         let password = Zeroizing::new(password);
         let _idle = quiet(&self.importing);
-        self.still(session)?;
+        self.enter(|_| self.still(session))?;
         // Giữ đĩa, tức khóa tệp của thư mục, từ lúc thấy chưa có két tới lúc tạo
         // xong: người khác tạo xen vào thì khóa thiết bị của họ sẽ bị ghi đè.
         let disk = self.disk()?;
-        match LockedVault::open(disk.clone()) {
+        match locked_vault(&disk) {
             Err(StoreError::NoVault) => {}
             Ok(_) => return Err(VaultError::AlreadyExists),
             Err(error) => return Err(error.into()),
@@ -148,7 +152,11 @@ impl DevVault {
         )?;
         // Bị khóa giữa chừng thì két vẫn đã có; khóa khôi phục phải tới tay người
         // dùng dù két đóng lại ngay.
-        let _ = self.install(session, Open { store, identity });
+        let _ = self.install(Open {
+            session,
+            store,
+            identity,
+        });
         Ok(recovery.to_display().to_string())
     }
 
@@ -173,16 +181,18 @@ impl DevVault {
         self.unlock_with(session, |vault| vault.key_from_recovery(&recovery))
     }
 
-    /// Khóa ngay, xóa mọi khóa khỏi bộ nhớ. Gọi khi đã khóa cũng được.
+    /// Khóa ngay và không đợi ai, nên gọi được từ luồng giao diện. Gọi khi đã khóa
+    /// cũng được. Bước ngắn đang giữ két thì xóa khóa khỏi bộ nhớ khi nó xong; mở
+    /// lại két phải đợi bước đó.
     pub fn lock(&self) {
         // Tăng trước: việc đang chạy thấy số mới, hoặc đã xong trước khi ta bỏ két.
         self.epoch.fetch_add(1, Ordering::SeqCst);
-        *self.state() = None;
+        self.sweep();
     }
 
     #[must_use]
     pub fn is_unlocked(&self) -> bool {
-        self.state().is_some()
+        self.enter(|open| open.is_some())
     }
 
     /// Mã hóa, ghi bền, đọc lại rồi mới đưa ảnh cùng ảnh thu nhỏ vào két: có cả
@@ -230,7 +240,7 @@ impl DevVault {
     /// # Errors
     /// [`VaultError::Locked`].
     pub fn photos(&self, session: u64) -> Result<Vec<Photo>, VaultError> {
-        self.with(session, |open| {
+        let photos = self.with(session, |open| {
             let mut photos = Vec::new();
             for entry in open.store.files() {
                 if entry.file.kind != ContentKind::Original {
@@ -254,7 +264,9 @@ impl DevVault {
             }
             photos.sort_by(|a, b| b.added_at.cmp(&a.added_at).then_with(|| a.id.cmp(&b.id)));
             Ok(photos)
-        })
+        })?;
+        self.still(session)?;
+        Ok(photos)
     }
 
     /// Ảnh đầy đủ, đã xác thực từng khúc.
@@ -321,25 +333,60 @@ impl DevVault {
         session: u64,
         work: impl FnOnce(&mut Open) -> Result<T, VaultError>,
     ) -> Result<T, VaultError> {
-        let mut state = self.state();
-        self.still(session)?;
-        work(state.as_mut().ok_or(VaultError::Locked)?)
+        self.enter(|open| {
+            self.still(session)?;
+            work(open.as_mut().ok_or(VaultError::Locked)?)
+        })
     }
 
-    fn install(&self, session: u64, open: Open) -> Result<(), VaultError> {
-        let mut state = self.state();
-        self.still(session)?;
-        *state = Some(open);
-        Ok(())
+    fn install(&self, new: Open) -> Result<(), VaultError> {
+        self.enter(|open| {
+            self.still(new.session)?;
+            *open = Some(new);
+            Ok(())
+        })
+    }
+
+    /// Đường duy nhất vào két. Két của phiên đã khóa được bỏ cả trước lẫn sau `work`:
+    /// [`Self::lock`] không đợi, nên người đang giữ két phải dọn thay nó.
+    fn enter<T>(&self, work: impl FnOnce(&mut Option<Open>) -> T) -> T {
+        let mut open = self.state();
+        self.drop_stale(&mut open);
+        let result = work(&mut open);
+        drop(open);
+        self.sweep();
+        result
+    }
+
+    /// Bỏ két của phiên đã khóa nếu không ai đang giữ; có người giữ thì người đó
+    /// gọi lại hàm này sau khi nhả. Lặp vì một lần khóa có thể chen vào đúng lúc
+    /// chính ta đang giữ.
+    fn sweep(&self) {
+        loop {
+            let seen = self.session();
+            match self.open.try_lock() {
+                Ok(mut open) => self.drop_stale(&mut open),
+                Err(TryLockError::Poisoned(_)) => drop(self.state()),
+                Err(TryLockError::WouldBlock) => return,
+            }
+            if self.session() == seen {
+                return;
+            }
+        }
+    }
+
+    fn drop_stale(&self, open: &mut Option<Open>) {
+        if open
+            .as_ref()
+            .is_some_and(|open| open.session != self.session())
+        {
+            *open = None;
+        }
     }
 
     fn disk(&self) -> Result<StdDisk, StoreError> {
         let platform = self.platform.clone();
         StdDisk::open(self.root.clone(), move || platform.free_bytes())
-    }
-
-    fn locked_vault(&self) -> Result<LockedVault<StdDisk>, StoreError> {
-        LockedVault::open(self.disk()?)
     }
 
     fn unlock_with(
@@ -348,8 +395,8 @@ impl DevVault {
         key: impl FnOnce(&LockedVault<StdDisk>) -> Result<ContainerKey, StoreError>,
     ) -> Result<OpenedVault, VaultError> {
         let _idle = quiet(&self.importing);
-        self.still(session)?;
-        let vault = self.locked_vault()?;
+        self.enter(|_| self.still(session))?;
+        let vault = locked_vault(&self.disk()?)?;
         let key = key(&vault).map_err(|error| match error {
             StoreError::Crypto(CryptoError::Authentication) => VaultError::WrongPassword,
             other => other.into(),
@@ -361,7 +408,11 @@ impl DevVault {
             read_only: !store.is_anchored(),
             unreadable_files: (report.missing.len() + report.damaged.len()) as u64,
         };
-        self.install(session, Open { store, identity })?;
+        self.install(Open {
+            session,
+            store,
+            identity,
+        })?;
         Ok(opened)
     }
 
@@ -421,6 +472,18 @@ impl DevVault {
             }
         }
         self.still(session)
+    }
+}
+
+/// Mất cả hai tệp khóa mà còn ảnh là két hỏng, không phải máy chưa có két.
+fn locked_vault(disk: &StdDisk) -> Result<LockedVault<StdDisk>, StoreError> {
+    match LockedVault::open(disk.clone()) {
+        Err(StoreError::NoVault) => Err(match ensure_vacant(disk) {
+            Ok(()) => StoreError::NoVault,
+            Err(StoreError::AlreadyExists) => StoreError::Damaged,
+            Err(error) => error,
+        }),
+        other => other,
     }
 }
 

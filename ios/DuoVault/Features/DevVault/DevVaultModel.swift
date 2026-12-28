@@ -61,7 +61,7 @@ final class DevVaultModel: ObservableObject {
         }
     }
 
-    /// Khóa và quên mọi thứ đang hiện. Gọi khi app vào nền.
+    /// Khóa và quên mọi thứ đang hiện. Gọi khi app vào nền; không đợi đĩa.
     func close() {
         guard screen != .closed else { return }
         session += 1
@@ -146,10 +146,11 @@ final class DevVaultModel: ObservableObject {
     func view(_ photo: Photo) async {
         guard screen == .photos, viewed == nil, !isBusy else { return }
         viewed = Viewed(photo: photo, image: nil)
+        let started = session
         let image = await run { vault, session -> UIImage? in
             DevVaultPhoto.downsample(try vault.photo(session: session, id: photo.id), maxPixels: DevVaultPhoto.viewerPixels)
         }
-        guard viewed?.photo == photo else { return }
+        guard started == session, viewed?.photo == photo else { return }
         if let image = image ?? nil {
             viewed?.image = image
         } else {
