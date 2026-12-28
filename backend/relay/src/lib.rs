@@ -13,3 +13,18 @@ pub mod persistence;
 
 #[cfg(unix)]
 pub mod disk_store;
+
+#[cfg(unix)]
+pub mod package_layout;
+
+#[cfg(unix)]
+pub mod part_journal;
+
+#[cfg(unix)]
+pub mod object_integrity;
+
+#[cfg(unix)]
+pub mod download_range;
+
+#[cfg(unix)]
+pub mod egress_plan;

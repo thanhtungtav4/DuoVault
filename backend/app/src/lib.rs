@@ -211,6 +211,7 @@ pub mod dev_login_http;
 pub mod dev_login_issue;
 pub mod dev_login_verify;
 pub mod dev_mailpit;
+pub mod dev_relay_http;
 pub mod device_registry_bundle;
 pub mod device_registry_endpoint;
 pub mod in_memory_dev_store;

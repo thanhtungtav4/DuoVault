@@ -413,6 +413,64 @@ impl DiskPartStore {
         sync_dir(&dir)
     }
 }
+impl DiskPartStore {
+    fn erase_with_io(
+        &mut self,
+        account: AccountId,
+        transfer: VaultTransferId,
+        mut unlink: impl FnMut(&Path) -> io::Result<()>,
+    ) -> Result<(), DiskError> {
+        let dir = self.session(account, transfer);
+        match stat(&dir)? {
+            None => return sync_dir(&self.root),
+            Some(m) if private_dir(&m) => {}
+            Some(_) => return Err(DiskError::InvalidNamespace),
+        }
+        // Check the entire namespace before removing anything. No recursive
+        // removal and no silently skipping unexpected entries or symlinks.
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_str().ok_or(DiskError::InvalidNamespace)?;
+            let (id, suffix) = name.split_once('.').ok_or(DiskError::InvalidNamespace)?;
+            if id.len() != 32
+                || !matches!(suffix, "part" | "pending")
+                || Uuid::parse_str(id)
+                    .ok()
+                    .is_none_or(|u| u.is_nil() || u.simple().to_string() != id)
+            {
+                return Err(DiskError::InvalidNamespace);
+            }
+            let m = stat(&entry.path())?.ok_or(DiskError::InvalidNamespace)?;
+            if !private_file(&m) || !(1..=2).contains(&m.nlink()) {
+                return Err(DiskError::InvalidNamespace);
+            }
+            if m.nlink() == 2 {
+                let other = dir.join(format!(
+                    "{id}.{}",
+                    if suffix == "part" { "pending" } else { "part" }
+                ));
+                if !stat(&other)?
+                    .is_some_and(|other| private_file(&other) && same_inode(&m, &other))
+                {
+                    return Err(DiskError::InvalidNamespace);
+                }
+            }
+        }
+        // No reader or writer handle survives these synchronous methods.
+        for entry in fs::read_dir(&dir)? {
+            unlink(&entry?.path())?;
+        }
+        sync_dir(&dir)?;
+        fs::remove_dir(&dir)?;
+        sync_dir(&self.root)?;
+        if stat(&dir)?.is_some() {
+            return Err(DiskError::Unavailable);
+        }
+        Ok(())
+    }
+}
+
 impl OpaquePartStore for DiskPartStore {
     fn publish(
         &mut self,
@@ -481,54 +539,7 @@ impl OpaquePartStore for DiskPartStore {
         account: AccountId,
         transfer: VaultTransferId,
     ) -> Result<(), DiskError> {
-        let dir = self.session(account, transfer);
-        match stat(&dir)? {
-            None => return sync_dir(&self.root),
-            Some(m) if private_dir(&m) => {}
-            Some(_) => return Err(DiskError::InvalidNamespace),
-        }
-        // Check the entire namespace before removing anything. No recursive
-        // removal and no silently skipping unexpected entries or symlinks.
-        for entry in fs::read_dir(&dir)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_str().ok_or(DiskError::InvalidNamespace)?;
-            let (id, suffix) = name.split_once('.').ok_or(DiskError::InvalidNamespace)?;
-            if id.len() != 32
-                || !matches!(suffix, "part" | "pending")
-                || Uuid::parse_str(id)
-                    .ok()
-                    .is_none_or(|u| u.is_nil() || u.simple().to_string() != id)
-            {
-                return Err(DiskError::InvalidNamespace);
-            }
-            let m = stat(&entry.path())?.ok_or(DiskError::InvalidNamespace)?;
-            if !private_file(&m) || !(1..=2).contains(&m.nlink()) {
-                return Err(DiskError::InvalidNamespace);
-            }
-            if m.nlink() == 2 {
-                let other = dir.join(format!(
-                    "{id}.{}",
-                    if suffix == "part" { "pending" } else { "part" }
-                ));
-                if !stat(&other)?
-                    .is_some_and(|other| private_file(&other) && same_inode(&m, &other))
-                {
-                    return Err(DiskError::InvalidNamespace);
-                }
-            }
-        }
-        // No reader or writer handle survives these synchronous methods.
-        for entry in fs::read_dir(&dir)? {
-            fs::remove_file(entry?.path())?;
-        }
-        sync_dir(&dir)?;
-        fs::remove_dir(&dir)?;
-        sync_dir(&self.root)?;
-        if stat(&dir)?.is_some() {
-            return Err(DiskError::Unavailable);
-        }
-        Ok(())
+        self.erase_with_io(account, transfer, |p| fs::remove_file(p))
     }
 }
 
@@ -690,6 +701,51 @@ mod tests {
             assert_eq!(out, CHILD_BYTES);
             reopened.erase_session(key.account, key.transfer).unwrap();
         }
+    }
+
+    #[test]
+    fn failed_unlink_after_real_partial_erase_is_not_success_and_retry_confirms_absence() {
+        let root = FakeRoot::new();
+        let mut store = DiskPartStore::open(&root.0).unwrap();
+        let first = key();
+        let second = PartKey::from_ids(first.account, first.transfer, Uuid::new_v4()).unwrap();
+        store
+            .publish(first, meta(b"first synthetic"), b"first synthetic")
+            .unwrap();
+        store
+            .publish(second, meta(b"second synthetic"), b"second synthetic")
+            .unwrap();
+        let mut removed = 0;
+        let result = store.erase_with_io(first.account, first.transfer, |p| {
+            if removed == 0 {
+                fs::remove_file(p)?;
+                removed += 1;
+                Ok(())
+            } else {
+                Err(io::Error::other("injected unlink failure"))
+            }
+        });
+        assert_eq!(result, Err(DiskError::Unavailable));
+        assert_eq!(removed, 1);
+        assert_eq!(
+            fs::read_dir(store.session(first.account, first.transfer))
+                .unwrap()
+                .count(),
+            1
+        );
+        drop(store);
+        let mut reopened = DiskPartStore::open(&root.0).unwrap();
+        reopened
+            .erase_session(first.account, first.transfer)
+            .unwrap();
+        assert!(
+            stat(&reopened.session(first.account, first.transfer))
+                .unwrap()
+                .is_none()
+        );
+        reopened
+            .erase_session(first.account, first.transfer)
+            .unwrap();
     }
 
     #[test]

@@ -2374,6 +2374,59 @@ pub struct ExpectedVaultTransferBinding {
     pub promote_effective_at: Option<UnixSeconds>,
 }
 
+/// Role of one relay data-plane request, after device proof has been verified
+/// independently. This is not a pairing assertion or permission to mint.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StoreForwardIo {
+    Admit,
+    Upload,
+    Download,
+}
+
+/// Reuse the aggregate's authority rules for one data-plane request under
+/// the same locked snapshot. The database independently fences phase,
+/// upload/retention deadlines and journal state. No PoP or device identity is
+/// minted by this pure function.
+/// # Errors
+/// A mismatched account, actor, trust or restriction is refused.
+pub fn authorize_store_forward_io(
+    snapshot: &VaultTransferSnapshot,
+    account: AccountId,
+    source: DeviceId,
+    destination: DeviceId,
+    role: StoreForwardIo,
+) -> Result<(), VaultTransferError> {
+    if snapshot.account_id != account || source == destination {
+        return Err(VaultTransferError::SnapshotMismatch);
+    }
+    VaultTransfer::check_account_authority(
+        snapshot,
+        if role == StoreForwardIo::Admit {
+            AuthorityPath::ActiveNoRestriction
+        } else {
+            AuthorityPath::ActiveAllowPending
+        },
+    )?;
+    VaultTransfer::check_destination_secondary(snapshot)?;
+    match role {
+        StoreForwardIo::Admit | StoreForwardIo::Upload => {
+            if snapshot.primary_device_id != source || snapshot.actor_trust != snapshot.source_trust
+            {
+                return Err(VaultTransferError::SnapshotMismatch);
+            }
+            VaultTransfer::check_source_primary(snapshot)?;
+            VaultTransfer::check_actor(snapshot, source)
+        }
+        StoreForwardIo::Download => {
+            if snapshot.actor_trust != snapshot.destination_trust {
+                return Err(VaultTransferError::SnapshotMismatch);
+            }
+            VaultTransfer::check_source_primary_or_revoked(snapshot)?;
+            VaultTransfer::check_actor(snapshot, destination)
+        }
+    }
+}
+
 /// Đường thẩm quyền của một mutation: tài khoản/hạn chế được chấp
 /// nhận. Độ tin cậy/actor kiểm tại chỗ gọi theo pha/vai.
 #[derive(Clone, Copy, PartialEq, Eq)]
