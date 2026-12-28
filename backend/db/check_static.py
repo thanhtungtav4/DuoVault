@@ -35954,10 +35954,10 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 64
-_RECFIELD_TRIGGERS = 124
-_RECFIELD_FUNCTIONS = 90
-_RECFIELD_MULTI_TABLE = 21
+_RECFIELD_TABLES = 75
+_RECFIELD_TRIGGERS = 147
+_RECFIELD_FUNCTIONS = 108
+_RECFIELD_MULTI_TABLE = 25
 
 
 def _recfield_chain_text() -> str:
@@ -36504,11 +36504,231 @@ def mutation_fixtures_0039(sql):
     ]
 
 
+
+# 0040 exact capacity scope/guards/ACL, no preseeded limits.
+MIGRATION_0040 = MIGRATIONS_DIR / "0040_relay_storage_capacity.sql"
+_EXPECTED_0040_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "4998edc28c13f1e2e900460d40f5cda259e12b98a9f308595966da125ac49846",
+    "abf56ae6de438ea7c38d9f34c8396e26024736b10fd6ede0a1f9d6df055dae46",
+    "679acc85982a586fb283a82ba8294db4c657dc6a89e5c4f0f198cadb6aca107b",
+    "91cc1d6a57a75adbb127d13578bc7c6cef360a21aefeafa2548511f5869ed77d",
+    "57ef11e388d91fe0bc1bde75ecc18651a37e16deade1dfe6173b674011aa63a0",
+    "d53e9a2f4543911017a609053c9f4ac655b1cedaf39e4c57d28e0ce3d59e35c6",
+    "c8dd641e1ae7788f67af211c22a94f6813faa796072b8e532fe24ec1daa87def",
+    "c0953ed2f6305998e5e9df19c6e8f181002c4b7ed83f61b2c865745b794bc8ff",
+    "78398e785d72007654aaab13c3f73dcac5917b4254624ac5418ed0c4a4283e07",
+    "6c124cd714f66c898b7082dba149733d506f33be4e7ab5f99060c1ea25e16a15",
+    "f60116f37cd39b48138850607526b08597215a15255b52c78bef51cd8a050850",
+    "7255892fd81cd9fe607103ac9bea1acde10d46c7eb9582345c180d95684c2d16",
+    "16d36b9bd31c6ba4db892b4e59e2e7bcb500688ef5bf42aad40edcb91f5c8814",
+    "5c5060785c108daeac70c1ed443929714c477adcddb5f750a9b5a1f31fcbc349",
+    "b1e40bb32aa7cc127dd36cf17284ecd463d44150cdcd5d78ed7e4a8899353980",
+    "3bef1e722f35451e2c422e61eb1764d7438d01886680fb2036852fe3e7b8e0f9",
+    "38181c722429db92e7d5d2bffa7127116dd1671d2d044c261a103531b7bb50b7",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+
+def validate_0040(sql: str):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0040_STATEMENTS, "0040 exact global budget, reservation, meter fences and narrow ACL")
+    checker.check("docs/design-notes/postgres-schema-relay-storage-capacity.md" in sql, "0040 names design note")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0040(sql):
+    return [
+        ("0040 old catalog pin", sql.replace("926877fdabc20e4c0e0fe2003ac76127e0474e5bd2a11a5b833d59ce2e534abd", "0" * 64), True),
+        ("0040 global lock weakened", sql.replace("WHERE singleton FOR UPDATE", "WHERE singleton"), True),
+        ("0040 no capacity cap", sql.replace("NEW.allocation_bytes::numeric+current_reserved>current_limit", "false"), True),
+        ("0040 release without cleanup", sql.replace("cleanup_state='confirmed'", "true"), True),
+        ("0040 owner resize guard weakened", sql.replace("current_user<>'duetvault_owner'", "false"), True),
+        ("0040 owner underfunded limit", sql.replace("NEW.limit_bytes<OLD.reserved_bytes", "false"), True),
+        ("0040 wire meter tied to allocation", sql.replace("IF FOUND AND storage_state<>'reserved' THEN", "IF FOUND AND (storage_state<>'reserved' OR NEW.used_bytes>1) THEN"), True),
+        ("0040 meter after release", sql.replace("storage_state<>'reserved'", "false"), True),
+        ("0040 deferred sum weakened", sql.replace("actual_reserved IS DISTINCT FROM current_reserved::numeric", "false"), True),
+        ("0040 snapshot generation weakened", sql.replace("generation>=NEW.generation", "true"), True),
+        ("0040 expand budget update", sql.replace("UPDATE (reserved_bytes,generation)", "UPDATE"), True),
+        ("0040 worker select added", sql.replace("COMMIT;", "GRANT SELECT ON app.relay_storage_budget TO duetvault_worker;\nCOMMIT;"), True),
+        ("0040 preseed default", sql.replace("COMMIT;", "INSERT INTO app.relay_storage_budget VALUES(true,100,10,0,1);\nCOMMIT;"), True),
+        ("0040 comment only", sql + "\n-- reviewed\n", False),
+    ]
+
+
+# 0041 exact immutable declaration and limits; no seeded policy.
+MIGRATION_0041 = MIGRATIONS_DIR / "0041_relay_upload_layout.sql"
+_EXPECTED_0041_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "2e5746094965fd7c4150125723df80c30c3f1d59e655007ab0f1264229b738e1",
+    "61072991351a2f42e137e81834f08fe1f955dc7f2743747f3e3b0494e98bc601",
+    "144e9314a6fea585ba4d4b84f1d67ddcecfa3218c6456141de91f157436b94ba",
+    "9a36b1de3a8f5d61cd95f8dc3fb418641ed9101c30107018ed8978750cfb8ec8",
+    "d76cc46cba8fc50020e35b25a0b061260d4c8d56bead5f9f7341f9a9e4b5ad79",
+    "f721a26b150211c682de4eba7cf0984032669cda2d6e59061ca635d7a1e4c099",
+    "d04e705dab0f4bc07c2254ffc72d38aff1fe31f42a28500475fa5a899a2c88b6",
+    "d475009010a7179d2b05e1960504ed20f459e2f0a978b1190c394cc6b46a9fd1",
+    "d20d276f527edbc34a7a3780d2ca1a41350f54e969856ec0731eeee7108de979",
+    "086db3543a729d99dfe682bd75dee4560da901c47381793392ef9619c929781a",
+    "3532d80ce6c81eedebfab524f2aa8a6bee0afe69549ae887123656fb766c7971",
+    "2b4bbc6ce975543ecc7760465b91a00079b7fae0102cbb27ab025ccc6525157a",
+    "a8390bf0bfd31e2e903425c40b0f31365b051f858939d643daeb8245b61d57a3",
+    "e29f4e20b6805cb04fefa8a2fbaf521353d0fa7f4c6c41616df82be65598d47c",
+    "7ae0c71e0fca3ab56851436585d4815652e7c6dfab4c536c4b98c8e32103be54",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+
+def validate_0041(sql: str):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0041_STATEMENTS, "0041 exact package/object layout, bounded config, same-tx declaration and ACL")
+    checker.check("docs/design-notes/postgres-schema-relay-upload-layout.md" in sql, "0041 names design note")
+    return checker.checks, checker.failures
+
+
+def mutation_fixtures_0041(sql):
+    return [
+        ("0041 old catalog pin",sql.replace("7a1caaf3a5050de1c57778c7d2b5de335ed1b7dd4aa633c57d742773856df18a","0"*64),True),
+        ("0041 total authority weakened",sql.replace("expected_total IS DISTINCT FROM NEW.total_bytes::numeric","false"),True),
+        ("0041 zero meter fence dropped",sql.replace("meter_used IS DISTINCT FROM 0","false"),True),
+        ("0041 global lock weakened",sql.replace("WHERE singleton FOR UPDATE","WHERE singleton"),True),
+        ("0041 physical allocation weakened",sql.replace("required_allocation>allocation","false"),True),
+        ("0041 same transaction fence dropped",sql.replace("parent_xmin IS DISTINCT FROM pg_catalog.pg_current_xact_id()::pg_catalog.xid","false"),True),
+        ("0041 ordinal unique removed",sql.replace("UNIQUE(account_id,transfer_id,ordinal)","UNIQUE(account_id,transfer_id,object_id,ordinal)"),True),
+        ("0041 ordinal bound removed",sql.replace("NEW.ordinal>parent_count","false"),True),
+        ("0041 metadata floor removed",sql.replace("+ NEW.egress_metadata_reserved_bytes::numeric",""),True),
+        ("0041 exact part count dropped",sql.replace("actual_parts IS DISTINCT FROM parent_row.part_count::numeric","false"),True),
+        ("0041 key count dropped",sql.replace("actual_keys<>1","false"),True),
+        ("0041 app owns limits",sql.replace("GRANT SELECT ON app.relay_upload_layout_limits","GRANT SELECT,UPDATE ON app.relay_upload_layout_limits"),True),
+        ("0041 worker sees objects",sql.replace("COMMIT;","GRANT SELECT ON app.relay_upload_objects TO duetvault_worker;\nCOMMIT;"),True),
+        ("0041 comment only",sql+"\n-- reviewed\n",False),
+    ]
+
+
+# 0042 exact part/attempt journal, no policy numbers or route.
+MIGRATION_0042 = MIGRATIONS_DIR / "0042_relay_upload_attempts.sql"
+_EXPECTED_0042_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "709544f7dff46140d1aaa468765d47429cb2dad6c4676fdc8a5bf11db042e104",
+    "317cd9cf09570977ac8526dfdc7e8421d6b1ac6400262ba06831df98b187ec8c",
+    "f90478e6fa056eb4ef9205cee9914b224c5026872e4b11d026160dec8ddf9c21",
+    "e6a27bcc1457b20a50cbc06abe7924a123fde020db9b2c6fd735fe7658e95ffc",
+    "92bf1907927dac4676e86ba029a67dbdd89cb6abd342ea32010f47e91d51a8c1",
+    "720e24934b6b13dd2b7cef513ffeb0d53f382423262d28333fdddf4c3f06021b",
+    "348abbda11060190d8c3c9872e26e32dfe155e1d5e6ee28f6c27a1ead72cdc95",
+    "3409be7384eed20db7996d36b2b0c0b1dfe829388b596ba0341b0ef3fbb0ea4d",
+    "737c177846532768a4ef58b06852dc06843e96b7aa85fe751bf3ce80c3b04193",
+    "658db1383955b569bb35f912fdad76abad1b502d071fedbb70368d2f73d2d8ca",
+    "612dfbbec6e37cb8e494d20bb81c4b894bf45e9c9932394b2ad26af2d7d01953",
+    "1b68120e299ef728390bce0116f865ae0f4d9a05a061d63b929d995e2edaf716",
+    "57ba0ffb9971c95cb685701a41820edb53d24031ecd8ce4d30113747689fb8f4",
+    "31f5b39c26fd1610dd6fc1d7a4864577b4bd2e52a0d591519b2c5e9f6012b808",
+    "09ee639ffca698b115fad72255a1b8298d589df01aed0fc34faa5549e6a36323",
+    "a627a6b695ed1d6f32ef6321947376489a987cc07f0b742a4a53b4862fd7e6a5",
+    "92292888001f82c0b0045e919441df297eb09e3184a26374d2178cdfd7629817",
+    "282ddc75a0230a3f57dc9f112484ff186fc1ea74513c9d1e72adf14eb11d27f6",
+    "0190089c9e08965095d7cc4f12eabe7be5aed61c5e11cc66abf84e2072c4f2f0",
+    "13ca52c4ad5b0f06591856d5ad2024367b53efc1845c2a40a7b554b0ca10aaae",
+    "e38d651be001f52dd081e734d7158d3d6ab69e05f67cb5e7c82f4bc8a5fc6995",
+    "5177f841426ab7d38179e1d7d84a0addbaead5efeabc3d75fd0ed751220541f7",
+    "55ff2767fcb5147dae8d3bdd41f02edd4a02126cb82be83c31576f30ce487d2f",
+    "8c6f58c33f8a7f66afd1c79646b22f87b68f1727eff407665fd53081f6dd78e6",
+    "bb57c3505bf701b3b605d21a5074f9aed22e32ab98b74a1e36c21448655433e9",
+    "2848b5a7d8da0c8c8295e883cea96b597aa47241fa7fcedd8c1011b5ea9a1ed9",
+    "4c91e1e5eb2b5492bcbde5be3f2be8cac9f6b42b618a98cc705dc8a95ab6b822",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+
+def validate_0042(sql: str):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0042_STATEMENTS,"0042 exact immutable attempt history, meter/prefix sums, writer and release guards and ACL")
+    checker.check("docs/design-notes/postgres-schema-relay-upload-attempts.md" in sql,"0042 names design note")
+    return checker.checks,checker.failures
+
+
+def mutation_fixtures_0042(sql):
+    return [
+        ("0042 old catalog pin",sql.replace("8da46738275d66ada4b58ae38a1e4d842f1f1284f53b82f6ae8dcae082dd9f38","0"*64),True),
+        ("0042 offset weaker",sql.replace("NEW.offset_bytes IS DISTINCT FROM prefix_bytes","false"),True),
+        ("0042 duplicate writer allowed",sql.replace("CREATE UNIQUE INDEX uq_relay_upload_reserved_attempt","CREATE INDEX uq_relay_upload_reserved_attempt"),True),
+        ("0042 retry class dropped",sql.replace("NEW.attempt_kind IS DISTINCT FROM (CASE WHEN previous_part_attempt THEN 'retry' ELSE 'initial' END)","false"),True),
+        ("0042 meter sum dropped",sql.replace("current_used IS DISTINCT FROM actual_used","false"),True),
+        ("0042 meter generation dropped",sql.replace("current_generation IS DISTINCT FROM actual_attempts+1","false"),True),
+        ("0042 progress sum dropped",sql.replace("actual_prefix IS DISTINCT FROM progress_row.committed_bytes::numeric","false"),True),
+        ("0042 release writer allowed",sql.replace("NEW.state='released' AND EXISTS","false AND EXISTS"),True),
+        ("0042 attempt bytes mutable",sql.replace("NEW.reserved_bytes IS DISTINCT FROM OLD.reserved_bytes","false"),True),
+        ("0042 worker gets journal",sql.replace("COMMIT;","GRANT SELECT ON app.relay_upload_attempts TO duetvault_worker;\nCOMMIT;"),True),
+        ("0042 comment only",sql+"\n-- reviewed\n",False),
+    ]
+
 # Cross-file role/trigger/lock check. Derive effective top-level grants and
 # latest function/trigger definitions. This is a deliberately conservative
 # check for the project's SQL grammar, not a PostgreSQL parser. Existing
 # per-slice exact inventories guard unrecognized DDL and grant syntax.
 # No known debt remains: reject every missing caller UPDATE privilege.
+
+
+# 0043 structural separate egress; no policy seed or route.
+MIGRATION_0043 = MIGRATIONS_DIR / "0043_relay_egress.sql"
+_EXPECTED_0043_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "befb347bdcce594ea515e6f04eb9be5ff8abca53cdf65c801e0ac514ffc92a61",
+    "83b7084e2e726421e6e24e29bbc3e6136a4f6d1dc35e250de6496ca687931233",
+    "ac3c3bbdb9c2ee90d7d967f46dd712edd826601afc4b48335f613b81e164ea27",
+    "51dccdcdc9fb06fc79ac9662d49c68b1e47389aaff07fac5547e173b9137a493",
+    "886ca18dfce44a3ef3cb118fbb2a0ff308f434231361cc049856a14f2c527ee6",
+    "39d7d4de38d526e684250d4d96666d9866a3b6ae951f5816f9516d67331453e8",
+    "8c5db89ba03d61babcc51324d5c841d96d0badb4dd9713092848967870ff04df",
+    "4ebed1dcd081936fa162927f3b2bd6a844aa876a11400f6c519e4b4696a6a3ba",
+    "e7d9753551568448ee78bc00058cadb0195f560e3f40be0d4dcca3f8c61adfaa",
+    "4c05dd76f2c9c468a3412b69754c77f298a9a4742ace1fe67cf60e4109c2b0bc",
+    "fbc5621c65562182c432db03df1c3654672e23aebbeb9ba03b22d423ad32abf3",
+    "6569997a8cf39824edeb740b963e4ec25829f58a47d19e2c1866c9612c22f66d",
+    "6c531250995b841199f000eca14e79d7c938f1c07fe5e7536da8c2c399d63fad",
+    "c57bf8c139e145d643984f2796fa612a492e34e70fd2fb42e142c8e19adbd698",
+    "3fa22612ccdc17e32954b6c8f53a08be3e25c1490c9a32df3103a73975f9f051",
+    "121349d6b65c3345ef7de14b7cd9ce20924436176786fb326b62165c74f35548",
+    "baaddda5493f5c4f3783919cb531f1104fc53bc21feb5ff7ebe045e7bb55dd77",
+    "a72f39484a91ad2238931550b77225893acca674fb1d743052da90fa3173d4b4",
+    "be24bc72889bd10ed16d81a45a495098d98d4485161e9c796c2a54551bee6de9",
+    "f97000f36e9e60fe4d986d60d9011a81fce119fe72d18fb69ae00c4c169d94c6",
+    "3810164b8684529ce5482faace3d10630cfa989c0cecef48542ecb994e941715",
+    "ce5e5193f2bed9bce795b980d3bd1d93ef616bad94dd3bcb2b702d2f868adf18",
+    "29cce6e0900ff32c6338ab3a9c110b93c3180c6ab7d92fcdcce6cbdbaf763512",
+    "9a354daa02326fd7dd98bc6c1ce738dba3a431cf6d2d6e86beb0db7df1d51d43",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+def validate_0043(sql: str):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0043_STATEMENTS, "0043 exact owner allowance, reader/meter sums, lease/range/release guard and ACL")
+    checker.check("docs/design-notes/postgres-schema-relay-egress.md" in sql, "0043 names design note")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0043(sql):
+    return [
+        ("0043 old catalog pin",sql.replace("b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de","0"*64),True),
+        ("0043 allowance app mint",sql.replace("GRANT SELECT ON app.relay_egress_allowances","GRANT SELECT,INSERT ON app.relay_egress_allowances"),True),
+        ("0043 multiple readers",sql.replace("CREATE UNIQUE INDEX uq_relay_egress_reserved_reader","CREATE INDEX uq_relay_egress_reserved_reader"),True),
+        ("0043 range weakened",sql.replace("NEW.offset_bytes::numeric+NEW.range_bytes>object_bytes","false"),True),
+        ("0043 chunk-grid weakened",sql.replace("NEW.offset_bytes%chunk_size<>0", "false"),True),
+        ("0043 exact chunk weakened",sql.replace("NEW.range_bytes<>LEAST(chunk_size,object_bytes-NEW.offset_bytes)","false"),True),
+        ("0043 count cap weakened",sql.replace("meter_generation-1>=request_cap","false"),True),
+        ("0043 metadata reservation weakened",sql.replace("NEW.max_requests::numeric*NEW.request_metadata_bytes>metadata_reserved","false"),True),
+        ("0043 insufficient allowance",sql.replace("NEW.limit_bytes<package_bytes","false"),True),
+        ("0043 lease weakened",sql.replace("extract(epoch FROM NEW.lease_until-now_at)>lease_max","false"),True),
+        ("0043 limit weakened",sql.replace("NEW.used_bytes>allowed","false"),True),
+        ("0043 no-refund weakened",sql.replace("NEW.used_bytes<=OLD.used_bytes","false"),True),
+        ("0043 sum weakened",sql.replace("current_used IS DISTINCT FROM actual_used","false"),True),
+        ("0043 drain weakened",sql.replace("NEW.state='released' AND EXISTS","false AND EXISTS"),True),
+        ("0043 worker gets journal",sql.replace("COMMIT;","GRANT SELECT ON app.relay_egress_readers TO duetvault_worker;\nCOMMIT;"),True),
+        ("0043 comment only",sql+"\n-- reviewed\n",False),
+    ]
 
 
 def row_lock_findings(chain: str):
@@ -36728,6 +36948,10 @@ def main() -> int:
         ("0037_notification_claim_expiry", MIGRATION_0037, validate_0037, mutation_fixtures_0037),
         ("0038_notification_eligibility_projection", MIGRATION_0038, validate_0038, mutation_fixtures_0038),
         ("0039_notification_claim_projection_fence", MIGRATION_0039, validate_0039, mutation_fixtures_0039),
+        ("0040_relay_storage_capacity", MIGRATION_0040, validate_0040, mutation_fixtures_0040),
+        ("0041_relay_upload_layout", MIGRATION_0041, validate_0041, mutation_fixtures_0041),
+        ("0042_relay_upload_attempts", MIGRATION_0042, validate_0042, mutation_fixtures_0042),
+        ("0043_relay_egress", MIGRATION_0043, validate_0043, mutation_fixtures_0043),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run core/vault-crypto tests, including the shared vectors, on a mobile runtime.
+# Run core/vault-crypto tests and the core/vault-store unit tests, including the
+# shared vectors, on a mobile runtime.
 #   verify_core_crypto.sh aarch64-apple-ios-sim SIMULATOR_UDID
 #   verify_core_crypto.sh x86_64-linux-android      (called by verify_android_runtime.sh)
 set -euo pipefail
@@ -30,9 +31,11 @@ log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 rustup target add "$target"
 cargo test --locked --target "$target" -p duovault-vault-crypto --lib --tests 2>&1 | tee "$log"
+cargo test --locked --target "$target" -p duovault-vault-store --lib 2>&1 | tee -a "$log"
 # A green exit without these lines means the vectors never ran on the device.
 for name in files_match sealed_boxes_match key_tree_opens_the_boxes password_slot_opens \
-  devices_and_grant_match manifests_match pairing_and_transfer_match backup_opens; do
+  devices_and_grant_match manifests_match pairing_and_transfer_match backup_opens \
+  key_rings_match; do
   tr -d '\r' < "$log" | grep -qx "test vectors::$name ... ok" || {
     echo "Vector test did not pass on $target: $name" >&2
     exit 1

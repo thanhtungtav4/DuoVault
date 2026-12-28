@@ -775,6 +775,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "duovault-domain",
+ "duovault-relay",
  "duovault-runtime",
  "sqlx",
  "thiserror",
@@ -801,8 +802,11 @@ version = "0.1.0"
 dependencies = [
  "duovault-domain",
  "duovault-runtime",
+ "rustix",
  "serde",
+ "sha2 0.10.9",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -897,6 +901,7 @@ name = "duovault-vault-store"
 version = "0.1.0"
 dependencies = [
  "duovault-vault-crypto",
+ "serde_json",
  "sha2 0.11.3",
  "thiserror",
  "zeroize",
