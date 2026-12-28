@@ -132,7 +132,10 @@ if [[ "$dev_vault" == 1 ]]; then
   gradle_args+=(-PduetvaultDevVault=true)
   result_args+=(--dev-vault)
   # The same core through JNA on this host, plus lint of the opt-in sources.
-  ./gradlew "${gradle_args[@]}" testDebugUnitTest lintDebug
+  # Release is built with the same switch on: it must still carry none of the vault.
+  ./gradlew "${gradle_args[@]}" testDebugUnitTest lintDebug assembleRelease
+  python3 "$root/tools/mobile/check_release_artifact.py" android \
+    app/build/outputs/apk/release/app-release-unsigned.apk
 fi
 rc=0
 ./gradlew "${gradle_args[@]}" connectedDebugAndroidTest || rc=$?

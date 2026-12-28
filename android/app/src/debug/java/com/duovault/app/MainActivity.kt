@@ -32,13 +32,14 @@ class MainActivity : SecureWindowActivity() {
     override fun onPause() {
         shellModel.onActivityPaused()
         otpModel.close()
+        // Ngay khi mất tiêu điểm: app khác có thể che một phần mà không gọi onStop.
+        // Xoay máy không phải rời màn hình; khóa khôi phục chỉ hiện một lần nên phải giữ.
+        if (!isChangingConfigurations) devVaultModel.close()
         super.onPause()
     }
 
     override fun onStop() {
         shellModel.onActivityStopped(isChangingConfigurations)
-        // Xoay máy không phải rời màn hình; khóa khôi phục chỉ hiện một lần nên phải giữ.
-        if (!isChangingConfigurations) devVaultModel.close()
         super.onStop()
     }
 }

@@ -66,8 +66,8 @@ class DevVaultUiSmokeTest {
             waitFor("devvault.photo")
             view()
 
-            // Rời app thì khóa, và không còn gì của két trên màn hình.
-            scenario.moveToState(Lifecycle.State.CREATED)
+            // Mất tiêu điểm là khóa, chưa cần khuất hẳn, và không còn gì của két trên màn hình.
+            scenario.moveToState(Lifecycle.State.STARTED)
             scenario.moveToState(Lifecycle.State.RESUMED)
             waitForText(R.string.lock_heading)
             compose.onNodeWithTag("devvault.viewer.image").assertDoesNotExist()

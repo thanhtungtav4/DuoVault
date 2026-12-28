@@ -66,8 +66,15 @@ internal class DevVaultPlatform(
             it.fd.sync()
         }
         Os.rename(temporary.path, file(item).path)
-        // Chưa đồng bộ thư mục thì mất điện có thể làm tệp quay về bản cũ.
-        val directory = Os.open(folder.path, OsConstants.O_RDONLY, 0)
+        // Chưa đồng bộ thư mục thì mất điện có thể làm tệp quay về bản cũ. Thư mục cha
+        // cũng vậy: nó giữ tên của thư mục này, vừa tạo ở lần lưu đầu. Làm mỗi lần lưu
+        // vì lần trước có thể đã hỏng giữa chừng.
+        syncDirectory(folder)
+        syncDirectory(folder.parentFile ?: throw IOException("No parent folder"))
+    }
+
+    private fun syncDirectory(path: File) {
+        val directory = Os.open(path.path, OsConstants.O_RDONLY, 0)
         try {
             Os.fsync(directory)
         } finally {

@@ -22,7 +22,7 @@ Có bốn lớp, lớp nào cũng tự chặn được:
 3. `ios/project.yml` chỉ liên kết thư viện cho Debug trên simulator, và loại các tệp này khỏi Release.
 4. `check_release_artifact.py` tìm dấu vết của két thử, `vault-crypto` và `vault-store` trong bản Release đã dựng.
 
-Android có các lớp tương ứng: mã nằm ở `src/devVault` và chỉ được thêm vào **Debug** khi có `-PduetvaultDevVault=true`, không bật thì `src/devVaultOff` thế chỗ; nút chỉ hiện trên emulator; bước 4 kiểm cả APK, gồm dấu vết của JNA.
+Android có các lớp tương ứng: mã nằm ở `src/devVault` và chỉ được thêm vào **Debug** khi có `-PduetvaultDevVault=true`, không bật thì `src/devVaultOff` thế chỗ; nút chỉ hiện trên emulator; bước 4 kiểm cả APK, gồm dấu vết của JNA. `android-runtime.yml` dựng Release với chính cờ đó đang bật rồi kiểm APK.
 
 ### Khóa luôn thắng
 
@@ -38,13 +38,13 @@ Ba mục, chỉ ở máy này, chỉ đọc được khi máy mở khóa, không
 
 ### Android Keystore
 
-Keystore giữ khóa chứ không giữ dữ liệu. Mỗi mục ở trên là một tệp trong `noBackupFilesDir/dev-vault-keys`, mã hóa AES-256-GCM bằng khóa nằm trong Keystore và không lấy ra được; ưu tiên StrongBox, máy không có thì dùng TEE. Tên mục là dữ liệu kèm nên không tráo tệp cho nhau được. Tệp không tồn tại là "chưa từng có"; mọi lỗi khác, kể cả mất khóa Keystore, là "không đọc được".
+Keystore giữ khóa chứ không giữ dữ liệu. Mỗi mục ở trên là một tệp trong `noBackupFilesDir/dev-vault-keys`, mã hóa AES-256-GCM bằng khóa nằm trong Keystore và không lấy ra được; ưu tiên StrongBox, máy không có thì dùng TEE mà **không báo**; bản thật phải ghi lại mức bảo vệ thực có. Tên mục là dữ liệu kèm nên không tráo tệp cho nhau được. Tệp không tồn tại là "chưa từng có"; mọi lỗi khác, kể cả mất khóa Keystore, là "không đọc được".
 
 **Yếu hơn iOS ở một chỗ:** mốc chống quay lui nằm trong tệp, nên ai chép lại được **cả** thư mục riêng của app (máy đã root) thì đưa được két lẫn mốc về bản cũ mà app không thấy. Bản thật cần thêm mốc ở server hoặc ở thiết bị khác.
 
 ### Bộ chọn ảnh trên Android
 
-Bộ chọn của hệ thống là một Activity khác, nên mở nó là app rời màn hình và két khóa. Spec không nêu thời gian ân hạn nên không có ngoại lệ: app giữ địa chỉ các ảnh đã chọn, mở lại màn nhập mật khẩu, và chỉ đọc ảnh sau khi két mở. Rời app lần nữa thì bỏ lựa chọn. Bất tiện này là thật; đổi nó là quyết định sản phẩm.
+Két khóa ngay khi app mất tiêu điểm (`onPause`), kể cả khi vẫn còn thấy một phần; chỉ xoay máy là ngoại lệ. Bộ chọn của hệ thống là một Activity khác, nên app tự khóa két trước khi mở nó, và ảnh trả về lúc két đang mở thì bị bỏ. Spec không nêu thời gian ân hạn nên không có ngoại lệ: app giữ địa chỉ các ảnh đã chọn, mở lại màn nhập mật khẩu, và chỉ đọc ảnh sau khi két mở. Rời app lần nữa thì bỏ lựa chọn. Bất tiện này là thật; đổi nó là quyết định sản phẩm.
 
 ### Siêu dữ liệu
 
@@ -70,6 +70,7 @@ bản gốc:      1 | lúc thêm u64 | số byte u64 | tên UTF-8, tối đa 255
 - Chưa có sinh trắc học, đổi mật khẩu, sao lưu, chuyển máy.
 - App bị tắt hoặc vào nền khi khóa khôi phục chưa được chép lại thì khóa đó mất; mật khẩu vẫn mở được. Bản thật phải cho tạo lại khóa khôi phục.
 - Mất mốc thì két chỉ xem được, chưa có màn hình xác nhận để ghi tiếp.
+- Gradle tải JNA 5.19.1 theo số phiên bản, chưa khóa bằng mã băm. Phải khóa trước khi JNA vào bản phát hành.
 
 ## Kiểm thử
 

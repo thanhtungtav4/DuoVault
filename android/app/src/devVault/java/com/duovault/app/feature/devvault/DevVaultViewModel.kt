@@ -166,9 +166,11 @@ internal class DevVaultViewModel(
         }
     }
 
-    /** Nhờ [DevVaultPicker] mở bộ chọn ảnh của hệ thống. */
+    /** Khóa két rồi nhờ [DevVaultPicker] mở bộ chọn ảnh của hệ thống. */
     @MainThread fun pick() {
-        if (page == DevVaultPage.Photos && !_state.value.busy && !_state.value.readOnly) picks.trySend(Unit)
+        if (page != DevVaultPage.Photos || _state.value.busy || _state.value.readOnly) return
+        close()
+        picks.trySend(Unit)
     }
 
     @MainThread fun add(photos: DevVaultImport): Job? {
@@ -177,12 +179,11 @@ internal class DevVaultViewModel(
     }
 
     /**
-     * Ảnh từ bộ chọn của hệ thống. Bộ chọn che app nên két đã khóa; giữ lại các ảnh
+     * Ảnh từ bộ chọn của hệ thống. [pick] đã khóa két; giữ lại các ảnh
      * đã chọn (chỉ địa chỉ, chưa đọc) và đợi mở két. Không có thời gian ân hạn.
      */
     @MainThread fun picked(photos: DevVaultImport): Job? {
         if (photos.count == 0) return null
-        if (page == DevVaultPage.Photos) return add(photos)
         if (page != DevVaultPage.Closed || !available()) return null
         val opening = open()
         pending = photos

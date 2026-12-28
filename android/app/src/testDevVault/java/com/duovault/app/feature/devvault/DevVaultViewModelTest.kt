@@ -11,6 +11,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -208,9 +209,13 @@ class DevVaultViewModelTest {
     /** Bộ chọn ảnh che app nên két khóa; ảnh đã chọn chỉ được đọc sau khi mở lại. */
     @Test fun pickedPhotosWaitForTheVaultToBeUnlockedAgain() = runBlocking {
         val (model, _) = modelWithVault()
-        model.close()
         var reads = 0
         val picked = DevVaultImport(2) { reads += 1; "ảnh chọn $it".toByteArray() }
+        // Kết quả không ai xin, đến lúc két đang mở, thì không được vào két.
+        assertNull(model.picked(picked))
+        model.pick()
+        assertEquals(DevVaultUiState(), model.state.value)
+        model.pickRequests.first()
         model.picked(picked)!!.join()
         assertEquals(DevVaultPage.Unlock, model.state.value.page)
         assertEquals(2, model.state.value.pending)

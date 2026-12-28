@@ -168,7 +168,12 @@ private fun CreateForm(model: DevVaultViewModel, state: DevVaultUiState) {
         SecretField(R.string.devvault_password, "devvault.password", password, !state.busy) { password = it }
         SecretField(R.string.devvault_confirm, "devvault.confirm", confirmation, !state.busy) { confirmation = it }
         Notice(state)
-        Action(R.string.devvault_create_action, !state.busy) { model.create(password, confirmation) }
+        Action(R.string.devvault_create_action, !state.busy) {
+            if (model.create(password, confirmation) != null) {
+                password = ""
+                confirmation = ""
+            }
+        }
     }
 }
 
@@ -201,7 +206,9 @@ private fun UnlockForm(model: DevVaultViewModel, state: DevVaultUiState) {
             "devvault.password", secret, !state.busy,
         ) { secret = it }
         Notice(state)
-        Action(R.string.devvault_unlock_action, !state.busy) { model.unlock(secret, usesRecoveryKey) }
+        Action(R.string.devvault_unlock_action, !state.busy) {
+            if (model.unlock(secret, usesRecoveryKey) != null) secret = ""
+        }
         TextButton(
             onClick = { usesRecoveryKey = !usesRecoveryKey; secret = "" }, enabled = !state.busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
