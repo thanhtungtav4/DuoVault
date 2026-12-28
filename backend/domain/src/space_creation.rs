@@ -3352,7 +3352,11 @@ mod tests {
         // cùng giao dịch ở tầng gọi; ở đây thực thi đúng hai bước đó.
         parts
             .invite_slot
-            .record_current_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_current_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(20),
+            )
             .unwrap();
         assert_eq!(
             parts.invite_slot.current().unwrap().state_at(at(20)),
