@@ -396,6 +396,9 @@ impl DevVault {
                 return Err(VaultError::Damaged);
             }
         }
+        if self.epoch() != epoch {
+            return Err(VaultError::Locked);
+        }
         Ok(std::mem::take(&mut *content))
     }
 }

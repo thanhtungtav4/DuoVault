@@ -29,12 +29,14 @@ final class DevVaultPlatform: Platform {
 
     func save(item: SecretItem, value: Data) throws {
         let query = query(for: item)
-        var status = SecItemUpdate(query as CFDictionary, [kSecValueData: value] as CFDictionary)
+        // Ghi lại cả mức truy cập, để mục cũ có mức yếu hơn không giữ nguyên mức đó.
+        let content: [CFString: Any] = [
+            kSecValueData: value,
+            kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+        var status = SecItemUpdate(query as CFDictionary, content as CFDictionary)
         if status == errSecItemNotFound {
-            var new = query
-            new[kSecValueData] = value
-            new[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            status = SecItemAdd(new as CFDictionary, nil)
+            status = SecItemAdd(query.merging(content) { _, new in new } as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw PlatformError.Unavailable }
     }

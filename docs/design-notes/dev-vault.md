@@ -24,7 +24,7 @@ Có bốn lớp, lớp nào cũng tự chặn được:
 
 ### Khóa luôn thắng
 
-Dẫn xuất khóa từ mật khẩu mất hàng chục mili giây trở lên, nhập ảnh có thể mất vài giây. App vào nền giữa lúc đó thì két phải khóa và không được tự mở lại. `lock()` tăng một số đếm rồi bỏ két; việc đang chạy so lại số đó trước khi cài khóa, giữa các khúc và lúc đưa ảnh vào danh mục. Lệch thì trả `Locked`. Màn hình cũng có số đếm riêng để kết quả đến muộn không hiện lên.
+Dẫn xuất khóa từ mật khẩu mất hàng chục mili giây trở lên, nhập ảnh có thể mất vài giây. App vào nền giữa lúc đó thì két phải khóa và không được tự mở lại. `lock()` tăng một số đếm rồi bỏ két; việc đang chạy so lại số đó trước khi cài khóa, giữa các khúc và lúc đưa ảnh vào danh mục. Lệch thì trả `Locked`. Bước ngắn đang giữ két (đưa ảnh vào danh mục, liệt kê, xóa) thì `lock()` đợi và bước đó vẫn thành công; khi `lock()` trả về, két chắc chắn đã đóng. Màn hình cũng có số đếm riêng để kết quả đến muộn không hiện lên.
 
 `lock()` không đợi việc mã hóa, chỉ đợi thao tác ngắn đang giữ két: đọc danh mục, hoặc ghi danh mục khi đưa ảnh vào.
 

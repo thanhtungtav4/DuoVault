@@ -54,7 +54,7 @@ final class DemoUISmokeTests: XCTestCase {
         attachScreen(app, named: "duetvault-ios-devvault-create")
         tapButton("Create vault", in: app)
         XCTAssertTrue(app.staticTexts["devvault.recovery.key"].waitForExistence(timeout: 20))
-        attachScreen(app, named: "duetvault-ios-devvault-recovery")
+        // Không chụp màn hình này: ảnh lên artifact CI, và khóa khôi phục không được lên đó dù là giả.
         tapButton("I have written it down", in: app)
         for count in 1...4 {
             tapButton("Add a fake photo", in: app)
