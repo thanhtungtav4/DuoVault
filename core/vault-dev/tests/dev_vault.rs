@@ -2,9 +2,11 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::time::Duration;
 use std::{fs, thread};
 
 use duovault_vault_dev::{
@@ -607,4 +609,27 @@ fn creating_over_a_vault_without_its_key_files_changes_nothing() {
     }
     phone.unlock().unwrap();
     assert_eq!(phone.vault.photos(phone.vault.session()).unwrap().len(), 1);
+}
+
+/// Một bước sập khi đang giữ két: két đóng ngay, và khóa sau đó không tự kẹt.
+#[test]
+fn a_crash_while_holding_the_vault_closes_it_and_locking_still_works() {
+    let (phone, _) = Phone::with_vault();
+    *phone.keychain.on_free.lock().unwrap() = Some(Box::new(|| panic!("fake crash")));
+    let (done, finished) = mpsc::channel();
+    let vault = phone.vault.clone();
+    thread::spawn(move || {
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            vault.add_photo(vault.session(), photo("a", 10))
+        }));
+        let open = vault.is_unlocked();
+        vault.lock();
+        done.send((crashed.is_err(), open)).unwrap();
+    });
+    // Tự kẹt thì hết giờ thay vì treo cả bộ kiểm.
+    let result = finished.recv_timeout(Duration::from_secs(30));
+    assert_eq!(result, Ok((true, false)));
+    phone.keychain.on_free.clear_poison();
+    *phone.keychain.on_free.lock().unwrap() = None;
+    phone.unlock().unwrap();
 }
