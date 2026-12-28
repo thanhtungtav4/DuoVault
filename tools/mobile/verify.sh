@@ -9,6 +9,11 @@ case "${1:-}" in
     python3 -m unittest discover -s tools/mobile -p 'test_*.py'
     cd android
     ./gradlew --no-daemon --console=plain assembleDebug testDebugUnitTest lintDebug assembleRelease lintRelease "$@"
+    python3 "$root/tools/mobile/check_release_artifact.py" android \
+      app/build/outputs/apk/release/app-release-unsigned.apk
+    # Release must remain clean even when the opt-in Debug feature is enabled.
+    # This release-only build does not require the generated Debug bindings or NDK.
+    ./gradlew --no-daemon --console=plain assembleRelease lintRelease "$@" -PduetvaultDevVault=true
     exec python3 "$root/tools/mobile/check_release_artifact.py" android \
       app/build/outputs/apk/release/app-release-unsigned.apk
     ;;

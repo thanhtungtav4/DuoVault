@@ -11,6 +11,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.duovault.app.R
 import com.duovault.app.feature.devlogin.devOtpEmulatorAvailable
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +38,7 @@ import uniffi.duovault_vault_dev.VaultException
 internal sealed interface DevVaultPage {
     data object Closed : DevVaultPage
     data object Opening : DevVaultPage
+    data object OpenFailed : DevVaultPage
     data object Create : DevVaultPage
 
     /** Hiện đúng một lần, ngay sau khi tạo két. Không phải data class để `toString` không lộ khóa. */
@@ -46,7 +48,9 @@ internal sealed interface DevVaultPage {
 }
 
 /** [image] là `null` khi còn đang giải mã. */
-internal data class DevVaultViewed(val photo: Photo, val image: ImageBitmap? = null)
+internal data class DevVaultViewed(val photo: Photo, val image: ImageBitmap? = null) {
+    override fun toString() = "DevVaultViewed(<redacted>)"
+}
 
 internal data class DevVaultUiState(
     val page: DevVaultPage = DevVaultPage.Closed,
@@ -58,7 +62,9 @@ internal data class DevVaultUiState(
     @StringRes val notice: Int? = null,
     /** Số ảnh đã chọn, đợi mở két để thêm. */
     val pending: Int = 0,
-)
+) {
+    override fun toString() = "DevVaultUiState(<redacted>)"
+}
 
 /** Đọc từng ảnh một để không giữ cả loạt ảnh gốc trong bộ nhớ. */
 internal class DevVaultImport(val count: Int, val load: suspend (Int) -> ByteArray?)
@@ -99,18 +105,52 @@ internal class DevVaultViewModel(
     @MainThread fun canOpen() = available()
 
     @MainThread fun open(): Job? {
-        if (page != DevVaultPage.Closed || !available()) return null
-        _state.update { it.copy(page = DevVaultPage.Opening, busy = true) }
+        if ((page != DevVaultPage.Closed && page != DevVaultPage.OpenFailed) || !available()) return null
+        _state.update { it.copy(page = DevVaultPage.Opening, busy = true, notice = null) }
         val started = generation
         return start {
-            val made = vault?.let { Result.success(it) } ?: withContext(worker) { attempt(makeVault) }
-            if (started != generation) return@start
-            _state.update { it.copy(busy = false) }
-            val opened = made.getOrElse { return@start notify(explain(it)) }
-            vault = opened
-            vaultSession = opened.session()
-            val exists = run { vault, _ -> vault.exists() } ?: return@start
-            show(if (exists) DevVaultPage.Unlock else DevVaultPage.Create)
+            // A dispatcher handoff can be cancelled after the native object
+            // was created but before its result reached Main. Keep ownership
+            // in a separate slot until Main has actually adopted it.
+            val unclaimed = AtomicReference<DevVaultInterface?>()
+            try {
+                val made = vault?.let { Result.success(it) } ?: withContext(worker) {
+                    attempt { makeVault().also(unclaimed::set) }
+                }
+                if (started != generation) return@start
+                _state.update { it.copy(busy = false) }
+                val opened = made.getOrElse { return@start openingFailed(explain(it)) }
+                val session = attempt(opened::session).getOrElse {
+                    if (vault === opened) {
+                        vault = null
+                        unclaimed.set(opened)
+                    }
+                    return@start openingFailed(explain(it))
+                }
+                vault = opened
+                vaultSession = session
+                unclaimed.set(null)
+                val exists = run { vault, _ -> vault.exists() }
+                if (started != generation) return@start
+                if (exists == null) {
+                    openingFailed(_state.value.notice ?: R.string.devvault_error_other)
+                } else {
+                    show(if (exists) DevVaultPage.Unlock else DevVaultPage.Create)
+                }
+            } finally {
+                unclaimed.getAndSet(null)?.let { stale ->
+                    // A close (or coroutine cancellation) won: the returned
+                    // object must be locked before its handle is discarded.
+                    try {
+                        attempt(stale::lock)
+                    } finally {
+                        attempt { (stale as? AutoCloseable)?.close() }
+                    }
+                }
+                if (started == generation && page == DevVaultPage.Opening) {
+                    openingFailed(R.string.devvault_error_other)
+                }
+            }
         }
     }
 
@@ -213,7 +253,7 @@ internal class DevVaultViewModel(
     @MainThread fun closeViewer() = _state.update { it.copy(viewed = null) }
 
     @MainThread fun remove(photo: Photo): Job? {
-        if (page != DevVaultPage.Photos) return null
+        if (page != DevVaultPage.Photos || _state.value.readOnly) return null
         return start {
             run { vault, session -> vault.remove(session, photo.id) } ?: return@start
             _state.update { it.copy(viewed = null, thumbnails = it.thumbnails - photo.id) }
@@ -279,6 +319,10 @@ internal class DevVaultViewModel(
     private val page get() = _state.value.page
     private fun show(page: DevVaultPage) = _state.update { it.copy(page = page) }
     private fun notify(@StringRes notice: Int) = _state.update { it.copy(notice = notice) }
+    private fun openingFailed(@StringRes notice: Int) {
+        pending = null
+        _state.value = DevVaultUiState(page = DevVaultPage.OpenFailed, notice = notice)
+    }
 
     override fun onCleared() {
         close()
@@ -322,7 +366,7 @@ internal val devVaultFactory: ViewModelProvider.Factory = viewModelFactory {
     initializer {
         val app = checkNotNull(this[APPLICATION_KEY])
         DevVaultViewModel(
-            makeVault = { devVaultOnThisDevice(app) },
+            makeVault = { devVaultOnThisDevice { app } },
             images = AndroidDevVaultImages,
             photoName = { app.getString(R.string.devvault_photo_name, it) },
         )
