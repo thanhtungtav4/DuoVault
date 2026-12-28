@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- Mã UniFFI sinh ra tự tìm java.lang.ref.Cleaner lúc chạy và dùng bản của JNA khi
+         máy cũ không có. Lint không nhận ra cách kiểm đó. Chỉ bỏ qua thư mục sinh. -->
+    <issue id="NewApi">
+        <ignore regexp="generated/dev-vault/java/uniffi/" />
+    </issue>
+</lint>

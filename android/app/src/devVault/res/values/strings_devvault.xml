@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chữ của két thử, giữ khớp với các khóa devvault.* bên iOS. -->
+<resources>
+    <string name="devvault_add">Thêm ảnh</string>
+    <string name="devvault_confirm">Nhập lại mật khẩu</string>
+    <string name="devvault_create_action">Tạo két</string>
+    <string name="devvault_create_body">Ảnh được mã hóa trên máy này. Định dạng còn là bản thử và có thể đổi bất cứ lúc nào, nên chỉ dùng ảnh giả.</string>
+    <string name="devvault_create_title">Tạo két thử</string>
+    <string name="devvault_empty_body">Ảnh thêm vào sẽ được mã hóa trước khi ghi xuống máy. Ảnh gốc trong thư viện vẫn còn.</string>
+    <string name="devvault_empty_title">Chưa có ảnh nào</string>
+    <string name="devvault_error_damaged">Có dữ liệu trong két bị mất hoặc hỏng.</string>
+    <string name="devvault_error_device_keys_missing">Khóa của máy này không còn trong Keystore nên chưa mở được két.</string>
+    <string name="devvault_error_invalid_input">Không dùng được dữ liệu này: trống, quá dài hoặc quá lớn.</string>
+    <string name="devvault_error_reopen_required">Chưa rõ thay đổi vừa rồi đã lưu chưa. Khóa két rồi mở lại để kiểm tra.</string>
+    <string name="devvault_error_rolled_back">Két trên máy cũ hơn lần dùng gần nhất. Có thể ai đó đã chép lại bản cũ.</string>
+    <string name="devvault_error_storage_full">Máy không đủ chỗ. Két chưa thay đổi.</string>
+    <string name="devvault_error_wrong_password">Chưa đúng. Kiểm tra lại rồi thử lại.</string>
+    <string name="devvault_error_mismatch">Hai lần nhập chưa giống nhau.</string>
+    <string name="devvault_error_other">Chưa làm được lúc này. Thử lại sau.</string>
+    <string name="devvault_error_short">Mật khẩu cần ít nhất 8 ký tự.</string>
+    <string name="devvault_error_unreadable">Không đọc được ảnh này.</string>
+    <string name="devvault_error_unsettled">Ảnh đã nằm trong két, nhưng mốc chống quay lui chưa ghi xong. Đừng xóa ảnh gốc.</string>
+    <string name="devvault_password">Mật khẩu két</string>
+    <string name="devvault_photo_name">Ảnh %1$d</string>
+    <string name="devvault_readonly">Két chỉ xem được: mốc chống quay lui trên máy này đã mất.</string>
+    <string name="devvault_recovery_body">Mở được két khi quên mật khẩu. Khóa này chỉ hiện một lần.</string>
+    <string name="devvault_recovery_done">Mình đã chép lại</string>
+    <string name="devvault_recovery_field">Khóa khôi phục</string>
+    <string name="devvault_recovery_title">Khóa khôi phục</string>
+    <string name="devvault_remove">Xóa khỏi két</string>
+    <string name="devvault_remove_title">Xóa ảnh này khỏi két? Không hoàn tác được.</string>
+    <string name="devvault_sample">Thêm ảnh giả</string>
+    <string name="devvault_title">Két thử</string>
+    <string name="devvault_unlock_action">Mở két</string>
+    <string name="devvault_unlock_body">Nhập mật khẩu để giải mã ảnh trên máy này.</string>
+    <string name="devvault_unlock_password">Dùng mật khẩu</string>
+    <string name="devvault_unlock_recovery">Dùng khóa khôi phục</string>
+    <string name="devvault_unlock_title">Két đang khóa</string>
+    <string name="devvault_viewer_detail">%1$s · %2$s</string>
+    <string name="devvault_working">Đang xử lý</string>
+    <plurals name="devvault_pending">
+        <item quantity="other">Đã chọn %1$d ảnh. Két tự khóa khi bộ chọn ảnh mở ra; mở lại để mã hóa và thêm ảnh.</item>
+    </plurals>
+</resources>
