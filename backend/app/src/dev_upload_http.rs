@@ -7,10 +7,10 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    body::to_bytes,
+    body::{Body, Bytes, to_bytes},
     extract::{Request, State},
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::post,
 };
 use duovault_domain::{
@@ -30,8 +30,8 @@ use sha2::{Digest, Sha256};
 use std::{
     net::SocketAddr,
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -46,7 +46,9 @@ struct Fixture {
     actor: FixtureVerifiedDevice,
     internal_token: String,
     client_token: String,
-    fail_finish_once: Arc<AtomicBool>,
+    fail_finish_before: Arc<AtomicUsize>,
+    dropped_finish: Arc<Mutex<Option<(Uuid, String)>>>,
+    exact_finish_ack: Arc<AtomicBool>,
     fail_uploaded_once: Arc<AtomicBool>,
 }
 fn auth(headers: &HeaderMap, token: &str) -> bool {
@@ -65,13 +67,10 @@ fn reference(u: UploadRef) -> Result<FixtureCommitUpload, StatusCode> {
         operation_id: UploadOperationId::from_uuid(u.operation_id).ok_or(DENY)?,
     })
 }
-fn internal_response<T: serde::Serialize>(value: T) -> Result<Json<Value>, StatusCode> {
-    Ok(Json(serde_json::to_value(value).map_err(|_| DENY)?))
+fn internal_response<T: serde::Serialize>(value: T) -> Result<Response, StatusCode> {
+    Ok(Json(serde_json::to_value(value).map_err(|_| DENY)?).into_response())
 }
-async fn internal(
-    State(f): State<Arc<Fixture>>,
-    request: Request,
-) -> Result<Json<Value>, StatusCode> {
+async fn internal(State(f): State<Arc<Fixture>>, request: Request) -> Result<Response, StatusCode> {
     if !auth(request.headers(), &f.internal_token) {
         return Err(DENY);
     }
@@ -128,12 +127,42 @@ async fn internal(
             size,
             digest,
         } => {
-            if f.fail_finish_once.swap(false, Ordering::SeqCst) {
+            if f.fail_finish_before
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
                 return Err(DENY);
             }
             f.pg.finish_fake_write_ticket(ticket, digest, size)
                 .await
                 .map_err(|_| DENY)?;
+            // Actual PG transaction has returned successfully; independently
+            // observe the exact finished row before deliberately breaking the
+            // response body. Test-only state never selects authority.
+            let fingerprint:String=sqlx::query_scalar("SELECT md5(to_jsonb(t)::text) FROM app.space_fixture_write_tickets t WHERE ticket_id=$1 AND state='finished'").bind(ticket).fetch_one(&mut admin().await).await.unwrap();
+            let mut lost = f.dropped_finish.lock().unwrap();
+            match lost.as_ref() {
+                None => {
+                    *lost = Some((ticket, fingerprint));
+                    drop(lost);
+                    // Hyper aborts the HTTP body after the commit. The client
+                    // observes a failed/truncated response, not an app denial.
+                    let stream = futures_util::stream::once(async {
+                        Err::<Bytes, _>(std::io::Error::other("synthetic lost finish response"))
+                    });
+                    return Ok(Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-length", "4")
+                        .body(Body::from_stream(stream))
+                        .unwrap());
+                }
+                Some((old, fp)) if *old == ticket => {
+                    assert_eq!(&fingerprint, fp, "exact Finish ACK must not mutate row");
+                    f.exact_finish_ack.store(true, Ordering::SeqCst);
+                }
+                _ => {}
+            }
+            drop(lost);
             internal_response(())
         }
         InternalCall::Abort {
@@ -433,7 +462,9 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
     } else {
         token()
     };
-    let fail_finish_once = Arc::new(AtomicBool::new(true));
+    let fail_finish_before = Arc::new(AtomicUsize::new(2));
+    let dropped_finish = Arc::new(Mutex::new(None));
+    let exact_finish_ack = Arc::new(AtomicBool::new(false));
     let fail_uploaded_once = Arc::new(AtomicBool::new(true));
     let app = Router::new()
         .route("/internal/dev/upload", post(internal))
@@ -447,7 +478,9 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
             actor,
             internal_token: internal_token.clone(),
             client_token: client_token.clone(),
-            fail_finish_once: fail_finish_once.clone(),
+            fail_finish_before: fail_finish_before.clone(),
+            dropped_finish: dropped_finish.clone(),
+            exact_finish_ack: exact_finish_ack.clone(),
             fail_uploaded_once: fail_uploaded_once.clone(),
         }));
     let (app, a) = listen(app).await;
@@ -765,6 +798,8 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
             want
         );
     }
+    assert!(dropped_finish.lock().unwrap().is_some());
+    assert!(exact_finish_ack.load(Ordering::SeqCst));
     assert_eq!(audit.load(Ordering::SeqCst), 9);
     a.abort();
     if let Some(p) = p {

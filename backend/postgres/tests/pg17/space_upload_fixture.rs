@@ -171,11 +171,34 @@ async fn space_upload_write_parts_single_use_and_complete_only_full_bundle() {
     pg.finish_fake_write_ticket(first.ticket_id, first.body_digest, first.byte_count)
         .await
         .unwrap();
+    let before: String = sqlx::query_scalar(
+        "SELECT md5(to_jsonb(t)::text) FROM app.space_fixture_write_tickets t WHERE ticket_id=$1",
+    )
+    .bind(first.ticket_id)
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    pg.finish_fake_write_ticket(first.ticket_id, first.body_digest, first.byte_count)
+        .await
+        .unwrap();
     assert!(
-        pg.finish_fake_write_ticket(first.ticket_id, first.body_digest, first.byte_count)
+        pg.finish_fake_write_ticket(first.ticket_id, [99; 32], first.byte_count)
             .await
             .is_err()
     );
+    assert!(
+        pg.finish_fake_write_ticket(first.ticket_id, first.body_digest, first.byte_count + 1)
+            .await
+            .is_err()
+    );
+    let after: String = sqlx::query_scalar(
+        "SELECT md5(to_jsonb(t)::text) FROM app.space_fixture_write_tickets t WHERE ticket_id=$1",
+    )
+    .bind(first.ticket_id)
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(before, after);
     assert!(
         pg.prepare_fake_object_complete(owner, object)
             .await

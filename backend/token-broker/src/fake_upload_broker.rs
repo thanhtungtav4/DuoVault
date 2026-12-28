@@ -310,13 +310,18 @@ async fn part(
         if receipt.size != size || receipt.sha256 != format!("{:x}", Sha256::digest(&bytes)) {
             return Err(DENY);
         }
-        let _: () = b
-            .call(InternalCall::Finish {
+        // The app may have committed Finish even when its ACK is lost. Retry
+        // only this exact request once; never repeat provider I/O or consume.
+        let finish = || {
+            b.call::<()>(InternalCall::Finish {
                 ticket,
                 size,
                 digest,
             })
-            .await?;
+        };
+        if finish().await.is_err() {
+            finish().await?;
+        }
         Ok::<(), StatusCode>(())
     }
     .await;
@@ -649,5 +654,254 @@ mod sweep_regression {
         a.abort();
         p.abort();
         b.abort();
+    }
+}
+
+#[cfg(test)]
+mod finish_regression {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use axum::middleware::Next;
+    use serde_json::{Value, json};
+    use tokio::{net::TcpListener, sync::Mutex};
+
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Ack,
+        DropOnce,
+        DropTwice,
+        DenyOnce,
+        Deny,
+    }
+
+    #[derive(Default)]
+    struct Observed {
+        calls: Vec<Value>,
+        commits: usize,
+    }
+
+    async fn read_call(socket: &mut TcpStream) -> Value {
+        let mut wire = Vec::new();
+        let cut = loop {
+            wire.push(socket.read_u8().await.unwrap());
+            assert!(wire.len() <= 4096);
+            if wire.ends_with(b"\r\n\r\n") {
+                break wire.len() - 4;
+            }
+        };
+        let headers = std::str::from_utf8(&wire[..cut]).unwrap();
+        assert!(headers.starts_with("POST /internal/dev/upload HTTP/1.1\r\n"));
+        let length: usize = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(length <= 4096);
+        let mut body = vec![0; length];
+        socket.read_exact(&mut body).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    async fn respond(socket: &mut TcpStream, status: &str, body: &Value) {
+        let body = serde_json::to_vec(body).unwrap();
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        socket.write_all(&body).await.unwrap();
+    }
+
+    async fn exercise(reply: Reply, expected_status: StatusCode, expected_calls: &[&str]) {
+        let bytes = b"synthetic multipart bytes";
+        let size = u64::try_from(bytes.len()).unwrap();
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let ticket = Uuid::new_v4();
+        let object = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        let facts = WriteFacts {
+            ticket,
+            object,
+            scope: Scope {
+                space: Uuid::new_v4(),
+                owner,
+                connection: Uuid::new_v4(),
+                connection_owner: owner,
+            },
+            part: 0,
+            size,
+            digest,
+            deadline: i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            )
+            .unwrap()
+                + 60,
+        };
+        let observed = Arc::new(Mutex::new(Observed::default()));
+        let app_observed = observed.clone();
+        let app_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app = app_listener.local_addr().unwrap();
+        let app_task = tokio::spawn(async move {
+            let mut finishes = 0;
+            loop {
+                let (mut socket, _) = app_listener.accept().await.unwrap();
+                let call = read_call(&mut socket).await;
+                let mut st = app_observed.lock().await;
+                st.calls.push(call.clone());
+                match call["kind"].as_str().unwrap() {
+                    "consume" => respond(&mut socket, "200 OK", &json!(facts)).await,
+                    "finish" => {
+                        finishes += 1;
+                        if matches!(reply, Reply::Deny)
+                            || (matches!(reply, Reply::DenyOnce) && finishes == 1)
+                        {
+                            respond(&mut socket, "404 Not Found", &Value::Null).await;
+                            continue;
+                        }
+                        // Commit the synthetic record before dropping its ACK.
+                        // A repeated exact Finish is only an acknowledgement.
+                        if st.commits == 0 {
+                            st.commits = 1;
+                        }
+                        if (matches!(reply, Reply::DropOnce) && finishes == 1)
+                            || matches!(reply, Reply::DropTwice)
+                        {
+                            drop(socket);
+                            continue;
+                        }
+                        respond(&mut socket, "200 OK", &Value::Null).await;
+                    }
+                    "abort" => {
+                        let status = if st.commits == 0 {
+                            "200 OK"
+                        } else {
+                            "404 Not Found"
+                        };
+                        respond(&mut socket, status, &Value::Null).await;
+                    }
+                    _ => panic!("unexpected call"),
+                }
+            }
+        });
+        let tokens = (b'a'..=b'e')
+            .map(|c| String::from_utf8(vec![c; 64]).unwrap())
+            .collect::<Vec<_>>();
+        let put_count = Arc::new(AtomicU64::new(0));
+        let counter = put_count.clone();
+        let provider_routes = crate::fake_provider::router(&tokens[3], &tokens[4])
+            .unwrap()
+            .layer(axum::middleware::from_fn(
+                move |request: Request, next: Next| {
+                    let counter = counter.clone();
+                    async move {
+                        if request.method() == axum::http::Method::PUT {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                        }
+                        next.run(request).await
+                    }
+                },
+            ));
+        let provider_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = provider_listener.local_addr().unwrap();
+        let provider_task = tokio::spawn(async move {
+            axum::serve(provider_listener, provider_routes)
+                .await
+                .unwrap();
+        });
+        let (routes, audit) = loopback_routes(LoopbackConfig {
+            app,
+            provider,
+            internal_token: tokens[0].clone(),
+            client_token: tokens[1].clone(),
+            cleanup_token: tokens[2].clone(),
+            provider_write: tokens[3].clone(),
+            provider_delete: tokens[4].clone(),
+        })
+        .unwrap();
+        let broker_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let broker = broker_listener.local_addr().unwrap();
+        let broker_task = tokio::spawn(async move {
+            axum::serve(broker_listener, routes).await.unwrap();
+        });
+        let mut socket = TcpStream::connect(broker).await.unwrap();
+        socket.write_all(format!("PUT /v1/dev/upload/parts/{ticket} HTTP/1.1\r\nHost: fixture\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", tokens[1], bytes.len()).as_bytes()).await.unwrap();
+        socket.write_all(bytes).await.unwrap();
+        let mut wire = Vec::new();
+        tokio::time::timeout(Duration::from_secs(30), socket.read_to_end(&mut wire))
+            .await
+            .unwrap()
+            .unwrap();
+        let cut = wire.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let status: u16 = std::str::from_utf8(&wire[..cut])
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let st = observed.lock().await;
+        assert_eq!(status, expected_status.as_u16());
+        assert_eq!(st.calls.len(), expected_calls.len());
+        for (call, kind) in st.calls.iter().zip(expected_calls) {
+            assert_eq!(
+                call,
+                &json!({"kind":kind,"ticket":ticket,"size":size,"digest":digest})
+            );
+        }
+        assert_eq!(st.commits, usize::from(!matches!(reply, Reply::Deny)));
+        assert_eq!(put_count.load(Ordering::SeqCst), 1);
+        assert_eq!(audit.load(Ordering::SeqCst), 1);
+        app_task.abort();
+        provider_task.abort();
+        broker_task.abort();
+    }
+
+    #[tokio::test]
+    async fn finish_lost_after_commit_retries_exact_ack_without_another_put_or_abort() {
+        exercise(
+            Reply::DropOnce,
+            StatusCode::NO_CONTENT,
+            &["consume", "finish", "finish"],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn finish_two_lost_responses_are_bounded_and_abort_cannot_undo_commit() {
+        exercise(
+            Reply::DropTwice,
+            DENY,
+            &["consume", "finish", "finish", "abort"],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn finish_repeated_denial_aborts_after_exact_bounded_retry() {
+        exercise(Reply::Deny, DENY, &["consume", "finish", "finish", "abort"]).await;
+    }
+
+    #[tokio::test]
+    async fn finish_first_failure_before_commit_retries_exact_request() {
+        exercise(
+            Reply::DenyOnce,
+            StatusCode::NO_CONTENT,
+            &["consume", "finish", "finish"],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn finish_normal_ack_does_not_retry() {
+        exercise(Reply::Ack, StatusCode::NO_CONTENT, &["consume", "finish"]).await;
     }
 }

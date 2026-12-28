@@ -240,3 +240,37 @@ journey 1/1 (0.62s), disposable resources removed. Docs59, guard9, migration
 103 repeated; migration0051 and static/runner scripts are byte-identical
 to the full Docker/catalog/static proof above. No production authorization,
 AC/gate or real provider claim.
+
+Post-review Finish acknowledgement: an already-finished exact
+`ticket + ciphertext digest + byte count` returns ACK under the existing
+scope/session locks, without updating generation, timestamps or receipt.
+Different digest/size remains denied. The broker retries only Finish once
+before Abort; it does not re-consume the ticket or repeat provider writes.
+Native PG17 regression was RED against the prior adapter and GREEN after
+correction, including an independently hashed unchanged ticket row. The real
+loopback app/broker/provider journey intentionally interrupts the HTTP body
+*after* the actual PG Finish transaction commits; the retry ACKs the same row
+without mutation. Five independent TCP broker cases cover normal, before/after
+commit response failures and a twice-failed bounded attempt. The actual Cargo
+custom profile inheriting release also rejects the fixture environment
+variable even when empty (three build scripts, four scenarios each).
+Migration 0051 is unchanged byte-for-byte. The Work5 squash tree was verified
+identical before recording its ancestry, then `a2c0c16` was merged normally.
+Work8's DB-enforced lifecycle-to-upload generation fence is an explicit
+integration condition: all write-invalidating lifecycle transitions must
+advance the Space upload state in the same transaction, including
+request-transfer/cancel and lock/unlock; neither this PR nor this fixture
+claims the future Work8 transition implementation or AC/gate promotion.
+Final post-review full local verification: metadata locked, fmt and
+warning-denied workspace/fixture/dev-upload Clippy; ordinary 4,146 passed,
+0 failed, 62 explicit PG opt-ins; dev broker 28 unit + 6 doctests. Exact
+native PG17 inventory 92 +14 +4 = 110/110 names once, zero failed/ignored
+(OTP expiry 311.31s; upload 17/17 129.20s, TCP 1/1 0.46s). Docs60,
+runner guard9, migration tests103, static 6670/2873 all passed; Docker
+migration fresh/reconnect/historical/roles passed with exact schema51 and
+catalog pin unchanged (83 tables/124 functions/218 indexes/162 triggers).
+Rebuilt local-only fake provider image
+`sha256:2f9e09004da80fc88aed00a1f78ef65d24ac9047b406ea702c1cc13a3dbf7bd1`:
+actual Compose + disposable PG17 upload native17/17 131.10s and
+app/broker TCP1/1 0.67s including post-commit response loss; disposable
+container/network removed afterward.
