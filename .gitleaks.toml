@@ -1,0 +1,10 @@
+[extend]
+useDefault = true
+
+# Báo nhầm: trong Cargo.lock, tên gói "libcrux-secrets" đứng ngay trước "libcrux-sha3".
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^Cargo\.lock$''']
+regexes = ['''^libcrux-sha3$''']

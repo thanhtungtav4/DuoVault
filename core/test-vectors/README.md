@@ -2,7 +2,19 @@
 
 Vector cho mọi primitive và định dạng (spec §4.3, §14.1; security-rules §1.10). Cùng một bộ vector chạy trên Rust, iOS và Android.
 
-Chưa có vector định dạng: được thêm cùng đặc tả định dạng v1 ở Giai đoạn 2 (cổng G2).
+Vector của định dạng v1 chính thức được thêm ở Giai đoạn 2 (cổng G2).
+
+## Ứng viên v1, chạy trên Rust, iOS và Android
+
+`vault-crypto-v1.json` dùng cho `core/vault-crypto` ([đặc tả](../../docs/design-notes/vault-crypto-v1-candidate.md)). Tệp do `generate_vault_crypto_v1.py` sinh ra, một bản cài đặt Python không gọi mã Rust; không sửa tay. Khóa đều là mẫu đếm.
+
+```bash
+python3 core/test-vectors/generate_vault_crypto_v1.py --check
+```
+
+`vault-store-v1.json` là tệp `keys` (`DVKR`) của `core/vault-store` ([ghi chú](../../docs/design-notes/vault-store.md)), do `generate_vault_store_v1.py` ghép từ các khe của tệp trên. Hai ca: đủ ba khe, và đã gỡ khe thiết bị.
+
+Workflow `core-crypto-mobile` chạy bộ này trên iOS simulator và Android emulator.
 
 ## Chỉ server, chỉ chạy trên Rust
 

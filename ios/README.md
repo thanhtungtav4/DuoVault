@@ -3,10 +3,12 @@
 iOS 16+, Swift 6 (strict concurrency), MVVM (ADR-0008). Project Xcode sinh từ `project.yml` bằng [XcodeGen](https://github.com/yonaskolb/XcodeGen); `DuoVault.xcodeproj` không commit.
 
 ```bash
-brew install xcodegen          # một lần; cần cài Xcode đầy đủ từ App Store
+brew install xcodegen rustup   # một lần; cần cài Xcode đầy đủ từ App Store
 cd ios && xcodegen generate
 open DuoVault.xcodeproj
 ```
+
+`xcodegen generate` tự dựng `core/vault-dev` cho simulator vào `ios/Generated/` (không commit) trước khi sinh project. Sửa mã Rust thì chạy lại lệnh này.
 
 Chạy XCTest thật từ root repo. Cần runtime iOS Simulator đã cài trong Xcode;
 chọn đúng UUID của thiết bị test, không chốt cứng tên iPhone trong lệnh:
@@ -28,7 +30,8 @@ cho `xcodebuild test`. XCTest dùng app debug, không cần ký hay backend. Run
   - Màn OTP dev có trạng thái xin mã / nhập mã / phiên `otp_only`, thông báo 202 chung, chờ gửi lại 60 giây theo đồng hồ monotonic, hiển thị hạn và lần kiểm tra máy chủ, không tự gửi lại. UUID cài đặt chỉ giữ trong model local; không chứng minh thiết bị. Đóng màn hình, scene mất active, capture hoặc screenshot sẽ hủy thao tác và quên dữ liệu local; không tuyên bố đã đăng xuất máy chủ. Chỉ 204 xác nhận logout; 503 giữ phiên, 404 từ status/logout quên phiên và báo không khả dụng (không gọi là logout xác nhận). Kết quả async cũ không được khôi phục màn đã đóng. Cổng khóa và quyền vault độc lập.
   - Bằng chứng lát UI: 9/9 XCTest contract + state model chạy thật trên macOS với đúng thân source/test (chỉ bỏ guard simulator trong bản sao scratch), gồm 5 test model. Probe host state model với stack dev PG17/Mailpit disposable trước sửa riêng nhánh cancellation đã đạt request → Mailpit → verify → status `otp_only` → logout xác nhận → close, 160 giây, dọn sạch stack; happy path không đổi, cancellation regression đã chạy trên source cuối. Xcode generic simulator build-for-testing unit và smoke target, Release build và kiểm artifact đều đạt. Máy chưa có runtime/device iOS Simulator, nên chưa chạy UI smoke/ATS hoặc XCTest trên iOS thật; không tuyên bố gate/AC.
   - Follow-up đồng nhất Android: thêm 2 test host cho logout-denied quên phiên và từ chối timestamp ngoài khoảng hiển thị (UTC năm 9999); tổng host XCTest 11/11, không đổi happy path đã kiểm PG17/Mailpit.
-- Chưa gắn lõi Rust: đóng gói XCFramework và gọi qua UniFFI là phần của spike S8.
+- `Features/DevVault/` là két thử: ảnh **giả** được mã hóa thật bằng lõi Rust, khóa nằm trong Keychain. Chỉ biên dịch trong Debug iOS Simulator, vì định dạng chưa qua G2; bộ kiểm artifact chặn mọi dấu vết của nó trong Release. App vào nền là khóa và quên mọi thứ đang hiện. Giới hạn và phần chưa chứng minh: [`docs/design-notes/dev-vault.md`](../docs/design-notes/dev-vault.md).
+- Chưa gắn `duovault-core`: đóng gói XCFramework cho bản thật là phần của spike S8.
 - Bundle ID `com.duovault.app` là tạm, đổi theo tên miền thật trước khi tạo App ID trên Apple Developer.
 
 Chạy thêm smoke giao diện trong simulator iOS 17+ đã chọn (dữ liệu mẫu; tách khỏi scheme test đơn vị):
@@ -36,8 +39,10 @@ Chạy thêm smoke giao diện trong simulator iOS 17+ đã chọn (dữ liệu 
 ```bash
 cd ios && xcodegen generate
 xcodebuild test -project DuoVault.xcodeproj -scheme DuoVaultSmoke \
-  -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
+  -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -parallel-testing-enabled NO CODE_SIGN_IDENTITY=-
 ```
+
+App phải được ký tại chỗ (`-`), không cần tài khoản Apple: không ký thì simulator không cho dùng Keychain và bài thử két sẽ lỗi.
 
 Launcher demo dùng `DuoVault/Resources/Assets.xcassets/AppIcon.appiconset/DemoIcon.png`.
 Để sinh lại ảnh từ root, chạy `xcrun swift tools/mobile/render-demo-icon.swift ios/DuoVault/Resources/Assets.xcassets/AppIcon.appiconset/DemoIcon.png`.
