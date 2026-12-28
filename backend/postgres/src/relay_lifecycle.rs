@@ -854,7 +854,8 @@ async fn release_terminal_slot(
 ) -> Result<(), StoreError> {
     if matches!(
         v.phase(),
-        VaultTransferPhase::Cancelled
+        VaultTransferPhase::Completed
+            | VaultTransferPhase::Cancelled
             | VaultTransferPhase::Invalidated
             | VaultTransferPhase::Expired
             | VaultTransferPhase::Failed

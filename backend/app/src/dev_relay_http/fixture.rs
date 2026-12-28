@@ -443,6 +443,13 @@ async fn paired_transfer(
     store: &PgStore,
     _at: i64,
 ) -> (AccountId, VaultTransferId, DeviceId, DeviceId) {
+    paired_transfer_with_window(store, 60).await
+}
+
+async fn paired_transfer_with_window(
+    store: &PgStore,
+    promote_window: i64,
+) -> (AccountId, VaultTransferId, DeviceId, DeviceId) {
     let account = crate::dev_login_issue::tests::seed(
         store,
         &crate::dev_login_issue::tests::keys(),
@@ -490,8 +497,8 @@ async fn paired_transfer(
         .bind(account.as_uuid()).bind(operation).bind([1u8;32].as_slice()).bind(at).execute(&mut *tx).await.unwrap();
     sqlx::query("UPDATE app.account_operation_ledgers SET generation=3,entry_count=2,next_sequence=3,updated_at=to_timestamp($2) WHERE account_id=$1")
         .bind(account.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO app.account_vault_transfers(account_id,transfer_id,source_device_id,destination_device_id,channel,vault_snapshot_id,total_bytes,declared_vault_ciphertext_bytes,manifest_digest,relay_consent,cellular_allowed,method,pairing_ttl_secs,relay_session_ttl_secs,store_forward_retention_secs,received_verified_ttl_secs,promote_cancellation_window_secs,phase,relay_cleanup,sent_bytes,received_bytes,created_at,pairing_deadline,relay_deadline,generation,last_event_at,last_operation_id,last_operation_kind,last_operation_actor_device_id) VALUES($1,$2,$3,$4,'store_and_forward',$5,1000,1000,$6,true,false,'vault_password',900,3600,604800,3600,60,'paired','not_required',0,0,to_timestamp($7),to_timestamp($7)+interval '900 seconds',NULL,1,to_timestamp($7),$8,'create',$3)")
-        .bind(account.as_uuid()).bind(transfer.as_uuid()).bind(source).bind(destination).bind(Uuid::new_v4()).bind([1u8;32].as_slice()).bind(at).bind(transfer_operation).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO app.account_vault_transfers(account_id,transfer_id,source_device_id,destination_device_id,channel,vault_snapshot_id,total_bytes,declared_vault_ciphertext_bytes,manifest_digest,relay_consent,cellular_allowed,method,pairing_ttl_secs,relay_session_ttl_secs,store_forward_retention_secs,received_verified_ttl_secs,promote_cancellation_window_secs,phase,relay_cleanup,sent_bytes,received_bytes,created_at,pairing_deadline,relay_deadline,generation,last_event_at,last_operation_id,last_operation_kind,last_operation_actor_device_id) VALUES($1,$2,$3,$4,'store_and_forward',$5,1000,1000,$6,true,false,'vault_password',900,3600,604800,3600,$9,'paired','not_required',0,0,to_timestamp($7),to_timestamp($7)+interval '900 seconds',NULL,1,to_timestamp($7),$8,'create',$3)")
+        .bind(account.as_uuid()).bind(transfer.as_uuid()).bind(source).bind(destination).bind(Uuid::new_v4()).bind([1u8;32].as_slice()).bind(at).bind(transfer_operation).bind(promote_window).execute(&mut *tx).await.unwrap();
     // The 0023 deferred validator needs both immutable references, not only
     // the paired transfer row. Keep the fixture on the real app role.
     sqlx::query("INSERT INTO app.account_vault_transfer_operations(account_id,operation_id,transfer_id,kind,resulting_generation,recorded_at) VALUES($1,$2,$3,'create',1,to_timestamp($4))")
@@ -874,3 +881,6 @@ async fn loopback_relay_upload_exact_retry_and_proof_denial() {
 
 #[path = "crash_fixture.rs"]
 mod crash_fixture;
+
+#[path = "completed_fixture.rs"]
+mod completed_fixture;
