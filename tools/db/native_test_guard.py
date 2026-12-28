@@ -115,6 +115,14 @@ def checked_run(binary, options, expected, total, env, cwd, label):
     return verify_run(result.stdout, expected, total)
 
 
+def expected_app_cases(app_names, ignored_app):
+    require(ignored_app <= app_names, "unknown ignored app test")
+    http_prefixes = ("dev_device_registry_http::fixture::", "dev_relay_http::fixture::",
+                     "dev_space_http::fixture::")
+    return frozenset(n for n in app_names if n.startswith(http_prefixes)
+                     or (n in ignored_app and n.startswith("dev_login_")))
+
+
 def run_full(make_env, cwd):
     """Use separate clusters for shards, since role drift is cluster-global."""
     with make_env(drift=True, worker=True) as build_env:
@@ -134,7 +142,7 @@ def run_full(make_env, cwd):
         # accounts; run it in a separate cluster parallel to the remaining
         # OTP checks. Do not shorten any time bounds. Role/ACL drift remains
         # cluster-isolated, not merely in another database.
-        prefixes = ("otp_effects::", "relay_admission::", "device_registry::")
+        prefixes = ("otp_effects::", "relay_admission::", "device_registry::", "space_fixture::")
         expiry = "otp_effects::otp_second_issue_after_real_challenge_expiry"
         native_groups = {
             "core": (sum((["--skip", p] for p in prefixes), []),
@@ -143,6 +151,7 @@ def run_full(make_env, cwd):
             "otp": ([prefixes[0], "--skip", expiry], frozenset(n for n in native_names if n.startswith(prefixes[0]) and n != expiry)),
             "relay": ([prefixes[1]], frozenset(n for n in native_names if n.startswith(prefixes[1]))),
             "device": ([prefixes[2]], frozenset(n for n in native_names if n.startswith(prefixes[2]))),
+            "space": ([prefixes[3]], frozenset(n for n in native_names if n.startswith(prefixes[3]))),
         }
         verify_partition(native_names, [expected for _, expected in native_groups.values()], "native listed groups")
         for label, (options, expected) in native_groups.items():
@@ -150,11 +159,16 @@ def run_full(make_env, cwd):
         app_groups = {
             "device-http": ["dev_device_registry_http::fixture::"],
             "relay-http": ["dev_relay_http::fixture::"],
+            "space-http": ["dev_space_http::fixture::"],
             "login": ["dev_login_", "--ignored"],
         }
         app_expected = {label: list_tests(app, opts, app_build_env, cwd) for label, opts in app_groups.items()}
         require(all(names <= app_names for names in app_expected.values()), "unknown app listed names")
-        expected_app = frozenset.union(*app_expected.values())
+        # Derive the target set independently of the executable filters.
+        # Dev login native tests are opt-in ignored tests; the three HTTP
+        # fixture modules must account for every listed identity.
+        ignored_app = list_tests(app, ["--ignored"], app_build_env, cwd)
+        expected_app = expected_app_cases(app_names, ignored_app)
         verify_partition(expected_app, app_expected.values(), "app listed groups")
 
         def native_lane(label, env):
@@ -181,21 +195,24 @@ def run_full(make_env, cwd):
         # Each worker is a separate disposable PG17 cluster with its own
         # random loopback port and credentials. Only the core uses the drift
         # clone. Device native + HTTP share their dedicated pristine lineage;
-        # relay runs preserve the original native -> HTTP ordering.
+        # relay runs preserve the original native -> HTTP ordering. Space
+        # touches relay setup during device revocation, so isolate it too.
         with ThreadPoolExecutor(max_workers=3) as pool:
             expiry_future = pool.submit(isolated, "otp-expiry")
             otp_future = pool.submit(isolated, "otp")
             relay_future = pool.submit(isolated, "relay", "relay-http")
             device_future = pool.submit(isolated, "device", "device-http")
+            space_future = pool.submit(isolated, "space", "space-http")
             login_future = pool.submit(login_seed)
             core_done = native_lane("core", build_env)
             expiry_done, _ = expiry_future.result()
             otp_done, _ = otp_future.result()
             relay_done, relay_http_done = relay_future.result()
             device_done, device_http_done = device_future.result()
+            space_done, space_http_done = space_future.result()
             login_done, seed_done = login_future.result()
-        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done], "executed native")
-        verify_partition(expected_app, [device_http_done, relay_http_done, login_done], "executed app")
+        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done], "executed native")
+        verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, login_done], "executed app")
         verify_partition(seed_names, [seed_done], "executed seed")
         print(f"PG17 NATIVE CHECKED: {len(native_names)} PostgreSQL + {len(expected_app)} app + {len(seed_names)} seed; exact listed names once, zero failed/ignored", flush=True)
     return 0

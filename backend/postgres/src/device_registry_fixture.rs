@@ -24,7 +24,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 const INVALID: StoreError = StoreError::InvalidStoredState;
 
-async fn db_now(conn: &mut PgConnection) -> Result<UnixSeconds, StoreError> {
+pub(crate) async fn db_now(conn: &mut PgConnection) -> Result<UnixSeconds, StoreError> {
     Ok(UnixSeconds::new(
         sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
             .fetch_one(conn)
@@ -35,7 +35,7 @@ async fn db_now(conn: &mut PgConnection) -> Result<UnixSeconds, StoreError> {
 /// Registry already locked. Scope restrictions come from independent current
 /// account heads, not from caller. Primary/generation expectation originates
 /// from the private verified fixture context, not copying the registry record.
-async fn account_snapshot(
+pub(crate) async fn account_snapshot(
     conn: &mut PgConnection,
     expected: &ExpectedDeviceBinding,
 ) -> Result<(DeviceRegistrySnapshot, Uuid), StoreError> {
@@ -156,7 +156,10 @@ pub fn fixture_device_grant_binding(
     }
 }
 
-async fn lock_operation_heads(conn: &mut PgConnection, a: AccountId) -> Result<(), StoreError> {
+pub(crate) async fn lock_operation_heads(
+    conn: &mut PgConnection,
+    a: AccountId,
+) -> Result<(), StoreError> {
     for query in [
         "SELECT generation FROM app.account_operation_ledgers WHERE account_id=$1 FOR UPDATE",
         "SELECT generation FROM app.account_audit_logs WHERE account_id=$1 FOR UPDATE",
@@ -184,7 +187,7 @@ async fn current_session(
         now,
     ))
 }
-async fn current_bound_session(
+pub(crate) async fn current_bound_session(
     conn: &mut PgConnection,
     registry: &AccountDeviceRegistry,
     actor: FixtureVerifiedDevice,
@@ -337,17 +340,6 @@ pub enum FixtureCandidateStatus {
     Cancelled,
 }
 
-async fn no_space_or_lease_effects(
-    conn: &mut PgConnection,
-    a: AccountId,
-    target: DeviceId,
-) -> Result<(), StoreError> {
-    // Work5 is not yet wired: if a space/lease exists, fail closed rather
-    // than falsely claiming rotation/cache invalidation. Future space adapter
-    // must share the same registry lock order before creating membership/lease.
-    let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.spaces WHERE owner_account_id=$1) OR EXISTS(SELECT 1 FROM app.space_memberships WHERE current_account_id=$1) OR EXISTS(SELECT 1 FROM app.leases WHERE account_id=$1 AND device_id=$2 AND state='active')").bind(a.as_uuid()).bind(target.as_uuid()).fetch_one(conn).await?;
-    if busy { Err(INVALID) } else { Ok(()) }
-}
 async fn wipe_primary(
     conn: &mut PgConnection,
     a: AccountId,
@@ -562,15 +554,15 @@ impl PgStore {
             let outcome=registry.revoke_device(op,target,&snapshot,grant,binding,DeviceRegistryPolicy::cto(),now).map_err(|_|INVALID)?;
             if matches!(outcome,DeviceRegistryOutcome::AlreadyApplied){return Ok(FixtureDeviceMutation::AlreadyApplied);}
             let DeviceRegistryOutcome::Revoked{effects}=outcome else{return Err(INVALID);};
-            no_space_or_lease_effects(conn,actor.expected.account_id,target).await?;
+            crate::space_fixture_security::lock_spaces_for_device_revocation(conn,actor.expected.account_id,target,op,now).await?;
             crate::device_registry_write::persist_head_and_ledger(conn,&registry).await?;
             for effect in effects {match effect{
                 DeviceRegistryEffect::RecordAudit{..}=>crate::device_registry_write::persist_audit(conn,&registry).await?,
                 DeviceRegistryEffect::InvalidateDeviceSessions{device_id} if device_id==target=>{
                     sqlx::query("UPDATE app.account_auth_sessions s SET revoked_at=to_timestamp($3),revoke_reason='device_revoked' FROM app.account_auth_session_device_bindings b WHERE b.account_id=$1 AND b.device_id=$2 AND s.account_id=b.account_id AND s.session_id=b.session_id AND s.revoked_at IS NULL").bind(actor.expected.account_id.as_uuid()).bind(target.as_uuid()).bind(now.get()).execute(&mut *conn).await?;
                 }
-                DeviceRegistryEffect::InvalidateDeviceLeasesAndCache{device_id} if device_id==target=>{}, // no active fixture lease/cache, checked above
-                DeviceRegistryEffect::RotateEpochsOfMemberSpaces=>{}, // only zero-space fixture, checked above
+                DeviceRegistryEffect::InvalidateDeviceLeasesAndCache{device_id} if device_id==target=>{}, // leases revoked by lock bundle; fixture has no client cache
+                DeviceRegistryEffect::RotateEpochsOfMemberSpaces=>{}, // all current spaces locked/fenced; trusted client rotation still required
                 DeviceRegistryEffect::InvalidatePendingVaultTransfersToDevice{device_id} if device_id==target=>crate::relay_lifecycle::invalidate_destination_revoked_in_tx(conn,actor.expected.account_id,target).await?,
                 DeviceRegistryEffect::RequireVaultWipeOnNextConnect{device_id} if device_id==target=>wipe_primary(conn,actor.expected.account_id,device_id,op,now).await?,
                 DeviceRegistryEffect::NotifyDeviceRevoked{device_id} if device_id==target=>notification(conn,&registry,identity,op.as_uuid(),device_id,"revoked",now).await?,

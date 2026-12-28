@@ -211,9 +211,8 @@
 //!   không khóa/bí mật nào chạm domain/log. Đây là khẳng định của
 //!   tầng gọi, domain chỉ kiểm gắn kết + cửa sổ: mint sai là tham gia
 //!   giả, Security kiểm call-site khi nối thật. Domain không tự đặt
-//!   TTL chờ xác nhận sau tiêu hao lời mời (chưa chốt, chờ Smith):
-//!   độ tươi bị chặn bởi cửa sổ khẳng định + xác nhận chủ thiết bị
-//!   chính; tầng gọi không tự bịa hạn chờ trong domain này.
+//!   deadline chờ xác nhận 72 giờ từ tiêu hao lời mời (CTO-AUTH-01/CTO-SLOT-01);
+//!   quá hạn không xác nhận được dù khẳng định mới còn tươi.
 //! - Bí danh watermark do tầng gọi sinh bằng CSPRNG, duy nhất toàn
 //!   lịch sử space, không tái dùng sau khi thành viên rời bất kỳ
 //!   đường nào; domain chặn dùng lại bí danh/lời mời/lần thử của lần
@@ -274,8 +273,7 @@
 //!
 //! # Điểm chờ Smith, đóng fail-closed
 //!
-//! Thời lượng chờ xác nhận sau tiêu hao lời mời (không TTL tự đặt);
-//! thiết bị phụ
+//! Pending deadline 72 giờ từ tiêu hao đã chốt; thiết bị phụ
 //! thu hồi thành viên (hiện chỉ máy chính theo §4.4 đóng fail-closed
 //! ở [`crate::sensitive_action`]); thành viên rời/rút tệp trong các
 //! pha thừa hưởng bảng vòng đời nguyên trạng (rút tệp chỉ `Active` +
@@ -1603,9 +1601,7 @@ impl SpaceMembership {
     /// định cấp khóa không được quan sát trước khi lời mời tồn tại
     /// (`observed_at >= created_at`; khẳng định cũ hơn lời mời là
     /// bằng chứng phát lại/ghép chéo, không phải xác minh cho lần
-    /// thử này). Đây **không** phải TTL chờ xác nhận: lời mời
-    /// `Pending` cũ vẫn hoàn tất được khi khẳng định tươi quan sát
-    /// sau mốc tạo, độ tươi còn lại do cửa sổ khẳng định chặn.
+    /// thử này). Pending TTL độc lập được kiểm bằng `Invite::state_at` ở bước trạng thái.
     fn check_invite_assertion_freshness(
         invite: &Invite,
         assertion: &VerifiedMemberKeyProvisionAssertion,
@@ -2894,7 +2890,11 @@ pub fn prepare_membership_join<'a>(
         return Err(MembershipError::OperationConflict);
     }
     next_invite
-        .record_current_join_outcome(JoinOutcomeRecorder::Owner(owner), JoinOutcome::Accepted)
+        .record_current_join_outcome(
+            JoinOutcomeRecorder::Owner(owner),
+            JoinOutcome::Accepted,
+            now,
+        )
         .map_err(|_| MembershipError::InvalidRecord)?;
     let lifecycle_outcome = next_lifecycle
         .observe_member_joined_with_audit(&mut next_audit, lifecycle_operation_id, candidate, now)
@@ -3967,11 +3967,19 @@ mod tests {
         let _ = &mut cancelled;
         let mut accepted = invite_pending();
         accepted
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         let mut rejected = invite_pending();
         rejected
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Rejected)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Rejected,
+                at(1000),
+            )
             .unwrap();
         let other_invite = invite_pending_for(invite_id(), attempt_id(), other());
         for (invite, expected) in [
@@ -5365,7 +5373,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -5781,7 +5793,11 @@ mod tests {
         // Hiệu ứng RecordInviteAccepted + ApplyLifecycleMemberJoined
         // cùng giao dịch; hàng rào kết quả epoch nguyên, policy +1.
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         assert!(matches!(
             invite.state_at(at(1000)),
@@ -6067,6 +6083,7 @@ mod tests {
                 owner_id: owner(),
                 created_at: at(created),
                 expires_at: at(expiry),
+                consumed_at: matches!(state, InviteState::Consumed { .. }).then_some(at(created)),
                 state,
             }),
         )
@@ -8215,7 +8232,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -9079,7 +9100,11 @@ mod tests {
             .is_ok()
         );
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -9158,6 +9183,7 @@ mod tests {
                 owner_id: owner(),
                 created_at: at(1050),
                 expires_at: at(1050 + 72 * 60 * 60),
+                consumed_at: Some(at(1050)),
                 state: InviteState::Consumed {
                     by: member(),
                     attempt: attempt_id(),
@@ -9222,7 +9248,11 @@ mod tests {
             .is_ok()
         );
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -10403,6 +10433,7 @@ mod tests {
             owner_id: owner(),
             created_at: at(i64::MIN),
             expires_at: at(i64::MIN + 72 * 60 * 60),
+            consumed_at: Some(at(i64::MIN)),
             state: InviteState::Consumed {
                 by: member(),
                 attempt: attempt_id(),
@@ -10439,9 +10470,34 @@ mod tests {
                 },
                 at(1000),
             ),
-            Err(MembershipError::AssertionWindowTooLong)
+            Err(MembershipError::InviteNotPending)
         );
         assert_eq!(membership.current_member(), None);
+
+        // Preserve the original extreme-window assertion separately: expiry
+        // now rejects the ancient pending attempt before the proof-window gate.
+        assert_eq!(
+            membership.check_assertion_window(
+                &assertion_custom(
+                    space(),
+                    owner(),
+                    device(OWNER_DEVICE),
+                    member(),
+                    invite_id(),
+                    attempt_id(),
+                    epoch(5),
+                    PolicyVersion::new(7),
+                    op(401),
+                    at(i64::MIN),
+                    at(i64::MAX),
+                ),
+                MembershipPolicy {
+                    max_evidence_window_secs: 300
+                },
+                at(1000)
+            ),
+            Err(MembershipError::AssertionWindowTooLong)
+        );
 
         // Grant thu hồi cùng biên cap 1 / valid == now / window 2.
         let lifecycle = lifecycle_open(Some(member()));
@@ -10495,7 +10551,7 @@ mod tests {
     }
 
     #[test]
-    fn qa_invite_all_states_binding_and_pending_no_ttl() {
+    fn qa_invite_all_states_binding_and_pending_deadline() {
         let lifecycle = lifecycle_open(None);
         let snapshot_value = owner_snapshot(None);
         let invite_record = |space_id: SpaceId, owner_id: AccountId, state: InviteState| {
@@ -10505,6 +10561,7 @@ mod tests {
                 owner_id,
                 created_at: at(800),
                 expires_at: at(800 + 72 * 60 * 60),
+                consumed_at: matches!(state, InviteState::Consumed { .. }).then_some(at(800)),
                 state,
             })
             .unwrap()
@@ -10640,9 +10697,8 @@ mod tests {
             ),
             Err(MembershipError::AssertionMismatch)
         );
-        // Không TTL chờ xác nhận tự đặt: lời mời Pending đã qua
-        // expires_at của lời mời vẫn hoàn tất được bằng khẳng định
-        // tươi (điểm chờ Smith đã ghi ở doc module).
+        // CTO: pending deadline starts at consumption (850), not issue (800).
+        // The original invite may be expired but pending is still valid.
         let invite = invite_pending();
         let now = 800 + 72 * 60 * 60 + 1;
         let mut membership = membership_empty();
@@ -10675,6 +10731,37 @@ mod tests {
             .unwrap();
         assert!(matches!(outcome, MembershipOutcome::Joined { .. }));
         assert_eq!(membership.current_member().unwrap().joined_at, at(now));
+        let deadline = invite.pending_deadline().unwrap();
+        let mut membership = membership_empty();
+        assert_eq!(
+            membership.complete_join(
+                op(413),
+                &lifecycle,
+                &snapshot_value,
+                member(),
+                AccountState::Active,
+                JoinEligibility::Eligible,
+                &invite,
+                alias(),
+                assertion_custom(
+                    space(),
+                    owner(),
+                    device(OWNER_DEVICE),
+                    member(),
+                    invite_id(),
+                    attempt_id(),
+                    epoch(5),
+                    PolicyVersion::new(7),
+                    op(413),
+                    deadline,
+                    at(deadline.get() + 100)
+                ),
+                policy(),
+                deadline
+            ),
+            Err(MembershipError::InviteNotPending)
+        );
+        assert_eq!(membership.current_member(), None);
     }
 
     #[test]
@@ -10881,7 +10968,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -11058,7 +11149,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -11096,6 +11191,7 @@ mod tests {
                 owner_id,
                 created_at: at(800),
                 expires_at: at(800 + 72 * 60 * 60),
+                consumed_at: Some(at(800)),
                 state: InviteState::Consumed {
                     by,
                     attempt,
@@ -12284,7 +12380,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -12535,7 +12635,11 @@ mod tests {
         // bị chặn và lời mời vẫn Pending, chủ đúng ghi Accepted.
         assert!(
             invite
-                .record_join_outcome(JoinOutcomeRecorder::Owner(other()), JoinOutcome::Accepted)
+                .record_join_outcome(
+                    JoinOutcomeRecorder::Owner(other()),
+                    JoinOutcome::Accepted,
+                    at(1000)
+                )
                 .is_err()
         );
         assert!(matches!(
@@ -12546,7 +12650,11 @@ mod tests {
             }
         ));
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(

@@ -1868,6 +1868,8 @@ pub mod notification_delivery;
 pub mod operation_ledger;
 pub mod otp_passkey_defence;
 pub mod permission;
+#[cfg(pg17_tests)]
+pub mod pg17_space_fixture;
 pub mod quota;
 pub mod quota_ledger;
 pub mod recovery_key_attempts;
