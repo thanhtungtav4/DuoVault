@@ -19,4 +19,9 @@ install_name="$(otool -D "$lib" | tail -1)"
 [[ "$install_name" == "$core_target/debug/"*libduovault_vault_dev.dylib ]]
 cmp "$lib" "$install_name"
 otool -L "$work/dev-peer-upload-host" | grep -F "$install_name" >/dev/null
-DUETVAULT_PEER_UPLOAD_HOST_BIN="$work/dev-peer-upload-host" python3 -Bu tools/db/test_pg17.py --peer-upload-host-tests
+case "${1:-}" in
+  "") mode=--peer-upload-host-tests ;;
+  --exchange) mode=--peer-exchange-host-tests ;;
+  *) echo "Unknown host test mode" >&2; exit 2 ;;
+esac
+DUETVAULT_PEER_UPLOAD_HOST_BIN="$work/dev-peer-upload-host" python3 -Bu tools/db/test_pg17.py "$mode"

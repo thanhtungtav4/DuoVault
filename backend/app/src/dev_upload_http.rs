@@ -614,6 +614,12 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
 /// Opt-in host evidence. Capture the bounded requests at loopback ingress, never
 /// on the normal server. The fixed fake plaintext sentinel must not cross HTTP.
 pub(crate) async fn peer_host_upload(binary: &std::path::Path) {
+    peer_host_journey(binary, false).await;
+}
+pub(crate) async fn peer_host_upload_download(binary: &std::path::Path) {
+    peer_host_journey(binary, true).await;
+}
+async fn peer_host_journey(binary: &std::path::Path, two_actor: bool) {
     use axum::{
         body::Body,
         middleware::{Next, from_fn},
@@ -630,8 +636,41 @@ pub(crate) async fn peer_host_upload(binary: &std::path::Path) {
     let client_token = token();
     let internal_token = token();
     let cleanup_token = token();
-    let provider_write = token();
-    let provider_delete = token();
+    let mut member_data = None;
+    let mut reader = None;
+    if two_actor {
+        let (member, _) = crate::dev_space_http::fixture::seed_actor_with_otp(&pg, true).await;
+        pg.bind_fake_verified_device(member).await.unwrap();
+        crate::dev_read_http::setup_member(&pg, actor, member, input.space_id).await;
+        let version: i64 =
+            sqlx::query_scalar("SELECT membership_version FROM app.spaces WHERE space_id=$1")
+                .bind(space)
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        assert!(version > 0);
+        let member_token = token();
+        let mut h = crate::dev_read_http::Harness::start_peer(
+            &pg,
+            vec![
+                (client_token.clone(), actor),
+                (member_token.clone(), member),
+            ],
+        )
+        .await;
+        let proxy = h.proxy(Duration::ZERO).await;
+        member_data = Some((
+            member,
+            member_token,
+            version,
+            h.app,
+            proxy,
+            h.client_token.clone(),
+        ));
+        reader = Some(h);
+    }
+    let provider_write = reader.as_ref().map_or_else(token, |h| h.write.clone());
+    let provider_delete = reader.as_ref().map_or_else(token, |h| h.delete.clone());
     let observed = Arc::new(Mutex::new(Vec::<(bool, usize, [u8; 32])>::new()));
     let capture = {
         let observed = observed.clone();
@@ -660,11 +699,45 @@ pub(crate) async fn peer_host_upload(binary: &std::path::Path) {
             }
         }
     };
-    let routes = Router::new()
+    let mut routes = Router::new()
         .route("/internal/dev/upload", post(internal))
         .route("/v1/dev/upload/reserve", post(reserve))
         .route("/v1/dev/upload/issue", post(issue))
-        .route("/v1/dev/upload/commit", post(commit))
+        .route("/v1/dev/upload/commit", post(commit));
+    if let Some((member, ..)) = &member_data {
+        let member = *member;
+        let peer_pg = pg.clone();
+        let owner_proof = client_token.clone();
+        routes = routes.route(
+            "/v1/dev/upload/peer-depart",
+            post(move |request: Request| {
+                let pg = peer_pg.clone();
+                let proof = owner_proof.clone();
+                async move {
+                    if !auth(request.headers(), &proof)
+                        || !to_bytes(request.into_body(), 1)
+                            .await
+                            .map_err(|_| DENY)?
+                            .is_empty()
+                    {
+                        return Err(DENY);
+                    }
+                    // Client has received its bytes; wait for the real terminal
+                    // report before testing denial after member revocation.
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        loop {
+                            let count:i64=sqlx::query_scalar("SELECT count(*) FROM app.account_access_ticket_entries WHERE space_id=$1 AND account_id=$2 AND state_kind='completed'").bind(space).bind(member.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+                            if count == 1 { break; }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    }).await.map_err(|_| DENY)?;
+                    crate::dev_read_http::depart(&pg, actor, member, input.space_id).await;
+                    Ok(StatusCode::NO_CONTENT)
+                }
+            }),
+        );
+    }
+    let routes = routes
         .layer(axum::middleware::map_response(no_store))
         .layer(from_fn(capture.clone()))
         .with_state(Arc::new(Fixture {
@@ -674,10 +747,16 @@ pub(crate) async fn peer_host_upload(binary: &std::path::Path) {
             client_token: client_token.clone(),
         }));
     let (app, a) = listen(routes).await;
-    let (provider, p) = listen(
-        duovault_token_broker::fake_provider::router(&provider_write, &provider_delete).unwrap(),
-    )
-    .await;
+    let (provider, p) = if let Some(h) = &reader {
+        (h.provider, None)
+    } else {
+        let (addr, task) = listen(
+            duovault_token_broker::fake_provider::router(&provider_write, &provider_delete)
+                .unwrap(),
+        )
+        .await;
+        (addr, Some(task))
+    };
     let (broker, _) = duovault_token_broker::fake_upload_broker::loopback_routes(LoopbackConfig {
         app,
         provider,
@@ -691,7 +770,8 @@ pub(crate) async fn peer_host_upload(binary: &std::path::Path) {
     let (broker, b) = listen(broker.layer(from_fn(capture))).await;
     let binary = binary.to_path_buf();
     let status = tokio::task::spawn_blocking(move || {
-        let mut child = std::process::Command::new(binary)
+        let mut command = std::process::Command::new(binary);
+        command
             .env_clear()
             .env("DUETVAULT_PEER_UPLOAD_APP_PORT", app.port().to_string())
             .env(
@@ -701,9 +781,24 @@ pub(crate) async fn peer_host_upload(binary: &std::path::Path) {
             .env("DUETVAULT_PEER_UPLOAD_PROOF", client_token)
             .env("DUETVAULT_PEER_SPACE", space.to_string())
             .env("DUETVAULT_PEER_UPLOAD_ID", upload.to_string())
-            .env("DUETVAULT_PEER_OBJECT_ID", object.to_string())
-            .spawn()
-            .unwrap();
+            .env("DUETVAULT_PEER_OBJECT_ID", object.to_string());
+        if let Some((member, member_token, version, read_app, proxy, proxy_proof)) = member_data {
+            command
+                .env(
+                    "DUETVAULT_PEER_OWNER_DEVICE",
+                    actor.device_id.as_uuid().to_string(),
+                )
+                .env(
+                    "DUETVAULT_PEER_MEMBER_DEVICE",
+                    member.device_id.as_uuid().to_string(),
+                )
+                .env("DUETVAULT_PEER_MEMBERSHIP_VERSION", version.to_string())
+                .env("DUETVAULT_PEER_READ_APP_PORT", read_app.port().to_string())
+                .env("DUETVAULT_PEER_READ_PROXY_PORT", proxy.port().to_string())
+                .env("DUETVAULT_PEER_READ_MEMBER_PROOF", member_token)
+                .env("DUETVAULT_PEER_READ_PROXY_PROOF", proxy_proof);
+        }
+        let mut child = command.spawn().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(90);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
@@ -726,16 +821,27 @@ pub(crate) async fn peer_host_upload(binary: &std::path::Path) {
         (u.as_str(), o.as_str(), q.as_str()),
         ("committed", "committed", "used")
     );
-    let captured = observed.lock().unwrap();
-    assert_eq!(captured.len(), 9);
-    let parts: Vec<_> = captured.iter().filter(|x| x.0).collect();
-    assert_eq!(parts.len(), 2, "one ciphertext part plus a denied replay");
-    for (_, len, d) in parts {
-        assert_eq!(i64::try_from(*len).unwrap(), size);
-        assert_eq!(d.as_slice(), hash.as_slice());
+    {
+        let captured = observed.lock().unwrap();
+        assert_eq!(captured.len(), if two_actor { 10 } else { 9 });
+        let parts: Vec<_> = captured.iter().filter(|x| x.0).collect();
+        assert_eq!(parts.len(), 2, "one ciphertext part plus a denied replay");
+        for (_, len, d) in parts {
+            assert_eq!(i64::try_from(*len).unwrap(), size);
+            assert_eq!(d.as_slice(), hash.as_slice());
+        }
     }
-    drop(captured);
+    if two_actor {
+        let complete:i64=sqlx::query_scalar("SELECT count(*) FROM app.account_access_ticket_entries WHERE space_id=$1 AND state_kind='completed'").bind(space).fetch_one(&mut conn).await.unwrap();
+        assert_eq!(complete, 1, "one member ciphertext read must complete");
+    }
     a.abort();
     b.abort();
-    p.abort();
+    if let Some(p) = p {
+        p.abort();
+    }
+    if let Some(reader) = &reader {
+        reader.assert_peer_observations();
+    }
+    drop(reader);
 }

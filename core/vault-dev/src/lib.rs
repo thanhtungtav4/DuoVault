@@ -31,7 +31,9 @@ mod vault;
 
 pub use error::VaultError;
 #[cfg(feature = "peer-upload-fixture")]
-pub use peer_upload_fixture::DevPeerFixtureImage;
+pub use peer_upload_fixture::{
+    DevPeerFixtureGrant, DevPeerFixtureImage, DevPeerFixtureOwner, DevPeerFixtureRecipient,
+};
 pub use platform::{Platform, PlatformError, SecretItem};
 pub use vault::{AddedPhoto, DevVault, NewPhoto, OpenedVault, Photo};
 

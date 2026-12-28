@@ -77,10 +77,11 @@ class NativeGuardTest(unittest.TestCase):
 
 
     def test_peer_host_requires_explicit_ignored_named_case(self):
-        name = "dev_peer_native_fixture::actual_host_encrypted_image_upload"
-        self.assertEqual(expected_app_cases({name}, {name}), frozenset())
-        with self.assertRaises(RuntimeError):
-            expected_app_cases({name}, set())
+        for name in ("dev_peer_native_fixture::actual_host_encrypted_image_upload",
+                     "dev_peer_native_fixture::actual_two_host_encrypted_image_exchange"):
+            self.assertEqual(expected_app_cases({name}, {name}), frozenset())
+            with self.assertRaises(RuntimeError):
+                expected_app_cases({name}, set())
         with self.assertRaises(RuntimeError):
             expected_app_cases({"dev_peer_native_fixture::unknown"}, {"dev_peer_native_fixture::unknown"})
 

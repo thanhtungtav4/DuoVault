@@ -5199,7 +5199,7 @@ def checked_native_fixture(*, drift, worker):
         yield env
 
 
-def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False, claim_fence_only=False, relay_admission_only=False, relay_http_only=False, device_registry_only=False, space_only=False, upload_only=False, read_only=False, peer_host_only=False, peer_upload_host_only=False):
+def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False, claim_fence_only=False, relay_admission_only=False, relay_http_only=False, device_registry_only=False, space_only=False, upload_only=False, read_only=False, peer_host_only=False, peer_upload_host_only=False, peer_exchange_host_only=False):
     if all_tests:
         import native_test_guard
         return native_test_guard.run_full(checked_native_fixture, DB.parents[1])
@@ -5208,12 +5208,12 @@ def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False,
     worker = worker_only or worker_expiry_only or projection_only or claim_fence_only
     with checked_native_fixture(drift=True, worker=worker) as native_env:
         env = {k: v for k, v in native_env.items() if k != "DUETVAULT_TEST_PG17_WORKER_URL"}
-        if peer_host_only or peer_upload_host_only:
+        if peer_host_only or peer_upload_host_only or peer_exchange_host_only:
             # Explicit native host binary only; no external DSN, no work in a
             # normal full CI run, and no success when the test did not run.
-            host = Path(env.get("DUETVAULT_PEER_UPLOAD_HOST_BIN" if peer_upload_host_only else "DUETVAULT_PEER_HOST_BIN", ""))
-            require(host.is_file() and host.name == ("dev-peer-upload-host" if peer_upload_host_only else "dev-peer-metadata-host"), "missing explicit peer host binary")
-            name = "dev_peer_native_fixture::" + ("actual_host_encrypted_image_upload" if peer_upload_host_only else "actual_two_host_metadata_sessions")
+            host = Path(env.get("DUETVAULT_PEER_UPLOAD_HOST_BIN" if peer_upload_host_only or peer_exchange_host_only else "DUETVAULT_PEER_HOST_BIN", ""))
+            require(host.is_file() and host.name == ("dev-peer-upload-host" if peer_upload_host_only or peer_exchange_host_only else "dev-peer-metadata-host"), "missing explicit peer host binary")
+            name = "dev_peer_native_fixture::" + ("actual_two_host_encrypted_image_exchange" if peer_exchange_host_only else "actual_host_encrypted_image_upload" if peer_upload_host_only else "actual_two_host_metadata_sessions")
             result = subprocess.run(["cargo", "test", "-p", "duovault-app", "--lib", "--locked", "--offline",
                                      name, "--", "--ignored", "--exact", "--nocapture"], cwd=DB.parents[1], env=env,
                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -6210,6 +6210,8 @@ if __name__ == "__main__":
         sys.exit(ready_drift_only(relay_http_only=True))
     if sys.argv[1:] == ["--read-tests"]:
         sys.exit(ready_drift_only(read_only=True))
+    if sys.argv[1:] == ["--peer-exchange-host-tests"]:
+        sys.exit(ready_drift_only(peer_exchange_host_only=True))
     if sys.argv[1:] == ["--peer-upload-host-tests"]:
         sys.exit(ready_drift_only(peer_upload_host_only=True))
     if sys.argv[1:] == ["--peer-host-tests"]:

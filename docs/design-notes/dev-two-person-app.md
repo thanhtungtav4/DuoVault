@@ -116,3 +116,49 @@ giữa hai người, manifest mã hóa hoặc giải mã phía người nhận. 
 cấp download/lease trước khi nối luồng nhận ảnh. Feature này không thay core
 release hay định dạng; release scanner tiếp tục cấm marker DevPeer. Không nâng
 G2/AC hoặc tick release gate.
+
+## Checkpoint hai actor trao đổi ảnh giả qua read fixture (nền việc 7 `497bdf4`)
+
+`tools/mobile/verify_peer_upload_host.sh --exchange` tạo PG17 riêng ledger 52,
+hai tài khoản/device giả độc lập, hai OTP session có thật từ service (fake mail
+code chỉ ở test process), bind fixture riêng, tạo Space và confirm membership
+bằng giao dịch thật. Không tự tạo trust từ OTP. Một executable Swift macOS
+host chạy hai key holder Rust độc lập qua UniFFI: mỗi identity có keypair mới,
+recipient pin public key owner trực tiếp từ fixture và đúng device ID. Owner
+sinh container/file key, tạo grant HPKE/chữ ký bằng primitive core hiện có, bọc
+file key; Swift chỉ truyền grant và wrapped key dạng opaque, ciphertext,
+digest và public identity, **không** nhận raw secret hay plaintext từ FFI.
+Recipient kiểm chính xác Space/epoch/object và membership version dương hiện
+tại trước khi unwrap; API Work7 chưa có chữ ký hàm accept_grant của Work11 nên
+adapter kiểm lại scope/version sau khi xác thực grant, trước mọi use/unwrap.
+Không đổi thuật toán hoặc wire format. Test core từ chối đúng chữ ký nhưng sai
+version cũ/mới/0, epoch khác, thiết bị khác, owner key thay thế cùng ID, grant
+hoặc wrapped key bị sửa, và ciphertext bị sửa.
+
+Owner upload thực bằng Work6 TCP app/broker vào cùng provider read-capable
+Work7. Recipient dùng **credential khác**, lease → vé đọc → challenge → proxy
+→ broker → provider, bad proof burn chỉ challenge, lấy challenge mới, nhận
+chính xác ciphertext đã upload, recipient tự mở và so với BMP giả trong Rust.
+Replay bị từ chối. Owner thực hiện revoke membership trong DB sau khi vé đã
+completed; member không lấy lease mới. App/broker upload và app/proxy/broker/
+provider read-side ingress đều kiểm body bounded, cấm BMP/sentinel bản rõ;
+provider ghi đúng một PUT có header ciphertext ứng viên, đối chiếu digest và
+size với committed row, quota used và một read ticket completed. Exact
+host exchange test đạt, không dùng dữ liệu thật, net ngoài loopback hoặc
+production executable. Không log ID, bí mật hay nội dung ảnh.
+
+Giới hạn: hai actor/session/keypair độc lập nhưng cùng **một host Swift test
+process**, không phải hai app iOS/Android chạy runtime. Grant truyền opaque
+trong RAM giữa hai host key holder, không có API durable grant delivery,
+manifest sync/anchor persistence hoặc real device PoP. Revocation chứng minh
+đường cấp quyền mới bị từ chối; không hứa xóa ảnh/khóa đã nhận. Không claim
+production crypto, G2, AC hay gate. Các app vẫn cần triển khai UI/provision/
+transport production và test hai thiết bị/simulator khi môi trường có runtime.
+
+Kiểm checkpoint: ba runner host riêng metadata/upload/exchange đều 1/1, 0
+failed/ignored, ledger 52; exchange cuối 1.59s test body. Core fixture 2/2 +
+strict clippy, app test-cfg strict clippy, native guard 10/10, locked metadata.
+Work6 native upload 13/13 và app TCP upload 1/1. Android JVM 63/63, compile
+instrumentation opt-in, Release APK thực scan đạt; iOS generic physical SDK
+Release build/scan đạt, binding default không có symbol owner/recipient/grant
+fixture. Không chạy runtime iOS/Android.
