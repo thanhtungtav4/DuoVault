@@ -121,7 +121,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        'f28271a0c0e16c853f60d4ad592a29b16ee9491e08e4db0f151c970974be7dd8' THEN
+        '8da46738275d66ada4b58ae38a1e4d842f1f1284f53b82f6ae8dcae082dd9f38' THEN
         RAISE EXCEPTION 'duetvault relay upload attempt preflight failed';
     END IF;
 END;

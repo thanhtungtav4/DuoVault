@@ -35955,9 +35955,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
 _RECFIELD_TABLES = 75
-_RECFIELD_TRIGGERS = 148
+_RECFIELD_TRIGGERS = 147
 _RECFIELD_FUNCTIONS = 108
-_RECFIELD_MULTI_TABLE = 26
+_RECFIELD_MULTI_TABLE = 25
 
 
 def _recfield_chain_text() -> str:
@@ -36513,14 +36513,14 @@ _EXPECTED_0040_STATEMENTS = (
     "abf56ae6de438ea7c38d9f34c8396e26024736b10fd6ede0a1f9d6df055dae46",
     "679acc85982a586fb283a82ba8294db4c657dc6a89e5c4f0f198cadb6aca107b",
     "91cc1d6a57a75adbb127d13578bc7c6cef360a21aefeafa2548511f5869ed77d",
-    "bc0000ac0d635bdda2aa3ebca44809b4b5746315692e8a485ab60179a1390428",
+    "57ef11e388d91fe0bc1bde75ecc18651a37e16deade1dfe6173b674011aa63a0",
     "d53e9a2f4543911017a609053c9f4ac655b1cedaf39e4c57d28e0ce3d59e35c6",
     "c8dd641e1ae7788f67af211c22a94f6813faa796072b8e532fe24ec1daa87def",
     "c0953ed2f6305998e5e9df19c6e8f181002c4b7ed83f61b2c865745b794bc8ff",
     "78398e785d72007654aaab13c3f73dcac5917b4254624ac5418ed0c4a4283e07",
     "6c124cd714f66c898b7082dba149733d506f33be4e7ab5f99060c1ea25e16a15",
     "f60116f37cd39b48138850607526b08597215a15255b52c78bef51cd8a050850",
-    "61441b6beadf5706070f5034abbf8e8988eb411367c439cf95624d2b25d4fd1c",
+    "7255892fd81cd9fe607103ac9bea1acde10d46c7eb9582345c180d95684c2d16",
     "16d36b9bd31c6ba4db892b4e59e2e7bcb500688ef5bf42aad40edcb91f5c8814",
     "5c5060785c108daeac70c1ed443929714c477adcddb5f750a9b5a1f31fcbc349",
     "b1e40bb32aa7cc127dd36cf17284ecd463d44150cdcd5d78ed7e4a8899353980",
@@ -36544,6 +36544,9 @@ def mutation_fixtures_0040(sql):
         ("0040 global lock weakened", sql.replace("WHERE singleton FOR UPDATE", "WHERE singleton"), True),
         ("0040 no capacity cap", sql.replace("NEW.allocation_bytes::numeric+current_reserved>current_limit", "false"), True),
         ("0040 release without cleanup", sql.replace("cleanup_state='confirmed'", "true"), True),
+        ("0040 owner resize guard weakened", sql.replace("current_user<>'duetvault_owner'", "false"), True),
+        ("0040 owner underfunded limit", sql.replace("NEW.limit_bytes<OLD.reserved_bytes", "false"), True),
+        ("0040 wire meter tied to allocation", sql.replace("IF FOUND AND storage_state<>'reserved' THEN", "IF FOUND AND (storage_state<>'reserved' OR NEW.used_bytes>1) THEN"), True),
         ("0040 meter after release", sql.replace("storage_state<>'reserved'", "false"), True),
         ("0040 deferred sum weakened", sql.replace("actual_reserved IS DISTINCT FROM current_reserved::numeric", "false"), True),
         ("0040 snapshot generation weakened", sql.replace("generation>=NEW.generation", "true"), True),
@@ -36558,18 +36561,17 @@ def mutation_fixtures_0040(sql):
 MIGRATION_0041 = MIGRATIONS_DIR / "0041_relay_upload_layout.sql"
 _EXPECTED_0041_STATEMENTS = (
     "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
-    "b05da883da6f3d3aa80e5cbccb31c55468bf033ddebb64cb5824d45e34671546",
+    "2e5746094965fd7c4150125723df80c30c3f1d59e655007ab0f1264229b738e1",
     "61072991351a2f42e137e81834f08fe1f955dc7f2743747f3e3b0494e98bc601",
-    "328035ebf20d5cf6d7c744ecfb5224b72bc35c834bc1efc78a76d9c4d437df90",
-    "95a7117bc0d6366895c8187fd8036320b73793314a79c7b27b7e9dc762a12be1",
+    "144e9314a6fea585ba4d4b84f1d67ddcecfa3218c6456141de91f157436b94ba",
+    "9a36b1de3a8f5d61cd95f8dc3fb418641ed9101c30107018ed8978750cfb8ec8",
     "d76cc46cba8fc50020e35b25a0b061260d4c8d56bead5f9f7341f9a9e4b5ad79",
-    "3fab1f026882bec78f928880da7d4e9e7812d974e5a1dd04e5f8f39ef3a246b4",
+    "f721a26b150211c682de4eba7cf0984032669cda2d6e59061ca635d7a1e4c099",
     "d04e705dab0f4bc07c2254ffc72d38aff1fe31f42a28500475fa5a899a2c88b6",
-    "3704e34518f99b99f9dce4d662fc0a7510d32788e2ddb57a6d655edc348a7d7b",
+    "d475009010a7179d2b05e1960504ed20f459e2f0a978b1190c394cc6b46a9fd1",
     "d20d276f527edbc34a7a3780d2ca1a41350f54e969856ec0731eeee7108de979",
     "086db3543a729d99dfe682bd75dee4560da901c47381793392ef9619c929781a",
     "3532d80ce6c81eedebfab524f2aa8a6bee0afe69549ae887123656fb766c7971",
-    "7b978415270373c0500bce3b2dfb6580bdf1ca6d3113b835ecb18e9bcdf5c68e",
     "2b4bbc6ce975543ecc7760465b91a00079b7fae0102cbb27ab025ccc6525157a",
     "a8390bf0bfd31e2e903425c40b0f31365b051f858939d643daeb8245b61d57a3",
     "e29f4e20b6805cb04fefa8a2fbaf521353d0fa7f4c6c41616df82be65598d47c",
@@ -36588,12 +36590,15 @@ def validate_0041(sql: str):
 
 def mutation_fixtures_0041(sql):
     return [
-        ("0041 old catalog pin",sql.replace("c170721cb319ee32a5055cb4e5dafd9c4cb825f51125bf8911028fc46ce356bb","0"*64),True),
+        ("0041 old catalog pin",sql.replace("7a1caaf3a5050de1c57778c7d2b5de335ed1b7dd4aa633c57d742773856df18a","0"*64),True),
         ("0041 total authority weakened",sql.replace("expected_total IS DISTINCT FROM NEW.total_bytes::numeric","false"),True),
         ("0041 zero meter fence dropped",sql.replace("meter_used IS DISTINCT FROM 0","false"),True),
         ("0041 global lock weakened",sql.replace("WHERE singleton FOR UPDATE","WHERE singleton"),True),
         ("0041 physical allocation weakened",sql.replace("required_allocation>allocation","false"),True),
         ("0041 same transaction fence dropped",sql.replace("parent_xmin IS DISTINCT FROM pg_catalog.pg_current_xact_id()::pg_catalog.xid","false"),True),
+        ("0041 ordinal unique removed",sql.replace("UNIQUE(account_id,transfer_id,ordinal)","UNIQUE(account_id,transfer_id,object_id,ordinal)"),True),
+        ("0041 ordinal bound removed",sql.replace("NEW.ordinal>parent_count","false"),True),
+        ("0041 metadata floor removed",sql.replace("+ NEW.egress_metadata_reserved_bytes::numeric",""),True),
         ("0041 exact part count dropped",sql.replace("actual_parts IS DISTINCT FROM parent_row.part_count::numeric","false"),True),
         ("0041 key count dropped",sql.replace("actual_keys<>1","false"),True),
         ("0041 app owns limits",sql.replace("GRANT SELECT ON app.relay_upload_layout_limits","GRANT SELECT,UPDATE ON app.relay_upload_layout_limits"),True),
@@ -36606,7 +36611,7 @@ def mutation_fixtures_0041(sql):
 MIGRATION_0042 = MIGRATIONS_DIR / "0042_relay_upload_attempts.sql"
 _EXPECTED_0042_STATEMENTS = (
     "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
-    "55345922b93ff474db9164bcbb1d7140c28e08641ee6daf2709e97e0c2bc273e",
+    "709544f7dff46140d1aaa468765d47429cb2dad6c4676fdc8a5bf11db042e104",
     "317cd9cf09570977ac8526dfdc7e8421d6b1ac6400262ba06831df98b187ec8c",
     "f90478e6fa056eb4ef9205cee9914b224c5026872e4b11d026160dec8ddf9c21",
     "e6a27bcc1457b20a50cbc06abe7924a123fde020db9b2c6fd735fe7658e95ffc",
@@ -36647,7 +36652,7 @@ def validate_0042(sql: str):
 
 def mutation_fixtures_0042(sql):
     return [
-        ("0042 old catalog pin",sql.replace("f28271a0c0e16c853f60d4ad592a29b16ee9491e08e4db0f151c970974be7dd8","0"*64),True),
+        ("0042 old catalog pin",sql.replace("8da46738275d66ada4b58ae38a1e4d842f1f1284f53b82f6ae8dcae082dd9f38","0"*64),True),
         ("0042 offset weaker",sql.replace("NEW.offset_bytes IS DISTINCT FROM prefix_bytes","false"),True),
         ("0042 duplicate writer allowed",sql.replace("CREATE UNIQUE INDEX uq_relay_upload_reserved_attempt","CREATE INDEX uq_relay_upload_reserved_attempt"),True),
         ("0042 retry class dropped",sql.replace("NEW.attempt_kind IS DISTINCT FROM (CASE WHEN previous_part_attempt THEN 'retry' ELSE 'initial' END)","false"),True),
@@ -36671,18 +36676,18 @@ def mutation_fixtures_0042(sql):
 MIGRATION_0043 = MIGRATIONS_DIR / "0043_relay_egress.sql"
 _EXPECTED_0043_STATEMENTS = (
     "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
-    "2640152ffcb543d9f76dec70f16d3ac9943ff758a582ed945c447fe66e7f1975",
-    "85326cbe818643989741b57ee9942b088e217b2b378518ac0ff7ffdb6d05af2d",
+    "befb347bdcce594ea515e6f04eb9be5ff8abca53cdf65c801e0ac514ffc92a61",
+    "83b7084e2e726421e6e24e29bbc3e6136a4f6d1dc35e250de6496ca687931233",
     "ac3c3bbdb9c2ee90d7d967f46dd712edd826601afc4b48335f613b81e164ea27",
     "51dccdcdc9fb06fc79ac9662d49c68b1e47389aaff07fac5547e173b9137a493",
     "886ca18dfce44a3ef3cb118fbb2a0ff308f434231361cc049856a14f2c527ee6",
     "39d7d4de38d526e684250d4d96666d9866a3b6ae951f5816f9516d67331453e8",
-    "3da337317874998cd7efc21c999846ca7406e363c0a1ad17d4c0f8716702cb52",
+    "8c5db89ba03d61babcc51324d5c841d96d0badb4dd9713092848967870ff04df",
     "4ebed1dcd081936fa162927f3b2bd6a844aa876a11400f6c519e4b4696a6a3ba",
     "e7d9753551568448ee78bc00058cadb0195f560e3f40be0d4dcca3f8c61adfaa",
-    "c18f33abcc04e2c60e81eb90ce6fcbf37c3c88edda0acddd202d0608c993e0f4",
+    "4c05dd76f2c9c468a3412b69754c77f298a9a4742ace1fe67cf60e4109c2b0bc",
     "fbc5621c65562182c432db03df1c3654672e23aebbeb9ba03b22d423ad32abf3",
-    "894e61764c3d32468a8b761020fc7b5d4d9b303ffa733716becb3fd00bf122cc",
+    "6569997a8cf39824edeb740b963e4ec25829f58a47d19e2c1866c9612c22f66d",
     "6c531250995b841199f000eca14e79d7c938f1c07fe5e7536da8c2c399d63fad",
     "c57bf8c139e145d643984f2796fa612a492e34e70fd2fb42e142c8e19adbd698",
     "3fa22612ccdc17e32954b6c8f53a08be3e25c1490c9a32df3103a73975f9f051",
@@ -36707,10 +36712,15 @@ def validate_0043(sql: str):
 
 def mutation_fixtures_0043(sql):
     return [
-        ("0043 old catalog pin",sql.replace("0c86624a3a77566c6ad8baa19de0ed5ea6087a9267cb376eb68c4c5397e54577","0"*64),True),
+        ("0043 old catalog pin",sql.replace("b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de","0"*64),True),
         ("0043 allowance app mint",sql.replace("GRANT SELECT ON app.relay_egress_allowances","GRANT SELECT,INSERT ON app.relay_egress_allowances"),True),
         ("0043 multiple readers",sql.replace("CREATE UNIQUE INDEX uq_relay_egress_reserved_reader","CREATE INDEX uq_relay_egress_reserved_reader"),True),
         ("0043 range weakened",sql.replace("NEW.offset_bytes::numeric+NEW.range_bytes>object_bytes","false"),True),
+        ("0043 chunk-grid weakened",sql.replace("NEW.offset_bytes%chunk_size<>0", "false"),True),
+        ("0043 exact chunk weakened",sql.replace("NEW.range_bytes<>LEAST(chunk_size,object_bytes-NEW.offset_bytes)","false"),True),
+        ("0043 count cap weakened",sql.replace("meter_generation-1>=request_cap","false"),True),
+        ("0043 metadata reservation weakened",sql.replace("NEW.max_requests::numeric*NEW.request_metadata_bytes>metadata_reserved","false"),True),
+        ("0043 insufficient allowance",sql.replace("NEW.limit_bytes<package_bytes","false"),True),
         ("0043 lease weakened",sql.replace("extract(epoch FROM NEW.lease_until-now_at)>lease_max","false"),True),
         ("0043 limit weakened",sql.replace("NEW.used_bytes>allowed","false"),True),
         ("0043 no-refund weakened",sql.replace("NEW.used_bytes<=OLD.used_bytes","false"),True),

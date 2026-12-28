@@ -121,7 +121,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        '0c86624a3a77566c6ad8baa19de0ed5ea6087a9267cb376eb68c4c5397e54577' THEN
+        'b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de' THEN
         RAISE EXCEPTION 'duetvault relay egress preflight failed';
     END IF;
 END;
@@ -135,6 +135,8 @@ CREATE TABLE app.relay_egress_allowances (
     transfer_id uuid NOT NULL,
     limit_bytes bigint NOT NULL CHECK (limit_bytes>0),
     max_reader_lease_secs bigint NOT NULL CHECK (max_reader_lease_secs>0),
+    max_requests bigint NOT NULL CHECK (max_requests BETWEEN 1 AND 999999999),
+    request_metadata_bytes bigint NOT NULL CHECK (request_metadata_bytes>0),
     CONSTRAINT pk_relay_egress_allowances PRIMARY KEY(account_id,transfer_id),
     CONSTRAINT fk_relay_egress_allowance_package FOREIGN KEY(account_id,transfer_id)
         REFERENCES app.relay_upload_packages(account_id,transfer_id) ON DELETE RESTRICT
@@ -176,8 +178,13 @@ CREATE INDEX ix_relay_egress_reader_object ON app.relay_egress_readers(account_i
 
 CREATE FUNCTION app.guard_relay_egress_allowance() RETURNS trigger LANGUAGE plpgsql SET search_path = ''
 AS $$
+DECLARE package_bytes bigint; parts bigint; metadata_reserved bigint;
 BEGIN
     IF TG_OP<>'INSERT' OR pg_catalog.current_setting('transaction_isolation')<>'read committed' OR NEW.limit_bytes<=0 OR NEW.max_reader_lease_secs<=0 THEN PERFORM app.guard_fail(); END IF;
+    SELECT total_bytes,part_count,egress_metadata_reserved_bytes INTO package_bytes,parts,metadata_reserved
+        FROM app.relay_upload_packages WHERE account_id=NEW.account_id AND transfer_id=NEW.transfer_id;
+    IF NOT FOUND OR NEW.limit_bytes<package_bytes OR NEW.max_requests<parts
+        OR NEW.max_requests::numeric*NEW.request_metadata_bytes>metadata_reserved THEN PERFORM app.guard_fail(); END IF;
     RETURN NEW;
 END;
 $$;
@@ -219,12 +226,12 @@ END;
 $$;
 
 CREATE FUNCTION app.guard_relay_egress_meter() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
-DECLARE allowed bigint;
+DECLARE allowed bigint; request_cap bigint;
 BEGIN
     IF TG_OP='DELETE' THEN PERFORM app.guard_fail(); END IF;
     PERFORM app.guard_relay_egress_scope(NEW.account_id,NEW.transfer_id,true);
-    SELECT limit_bytes INTO allowed FROM app.relay_egress_allowances WHERE account_id=NEW.account_id AND transfer_id=NEW.transfer_id;
-    IF allowed IS NULL OR NEW.used_bytes>allowed THEN PERFORM app.guard_fail(); END IF;
+    SELECT limit_bytes,max_requests INTO allowed,request_cap FROM app.relay_egress_allowances WHERE account_id=NEW.account_id AND transfer_id=NEW.transfer_id;
+    IF allowed IS NULL OR NEW.used_bytes>allowed OR NEW.generation>request_cap+1 THEN PERFORM app.guard_fail(); END IF;
     IF TG_OP='INSERT' THEN
         IF NEW.used_bytes<>0 OR NEW.generation<>1 THEN PERFORM app.guard_fail(); END IF;
     ELSE
@@ -243,6 +250,8 @@ DECLARE
     meter_generation bigint;
     object_bytes bigint;
     lease_max bigint;
+    chunk_size bigint;
+    request_cap bigint;
     now_at timestamptz;
 BEGIN
     IF TG_OP='DELETE' THEN PERFORM app.guard_fail(); END IF;
@@ -250,13 +259,17 @@ BEGIN
     SELECT generation INTO meter_generation FROM app.relay_egress_meters WHERE account_id=NEW.account_id AND transfer_id=NEW.transfer_id FOR UPDATE;
     IF meter_generation IS NULL THEN PERFORM app.guard_fail(); END IF;
     IF TG_OP='INSERT' THEN
-        SELECT expected_bytes INTO object_bytes FROM app.relay_upload_objects WHERE account_id=NEW.account_id AND transfer_id=NEW.transfer_id AND object_id=NEW.object_id;
-        SELECT max_reader_lease_secs INTO lease_max FROM app.relay_egress_allowances WHERE account_id=NEW.account_id AND transfer_id=NEW.transfer_id;
+        SELECT o.expected_bytes,p.chunk_bytes INTO object_bytes,chunk_size FROM app.relay_upload_objects o
+            JOIN app.relay_upload_packages p USING(account_id,transfer_id)
+            WHERE o.account_id=NEW.account_id AND o.transfer_id=NEW.transfer_id AND o.object_id=NEW.object_id;
+        SELECT max_reader_lease_secs,max_requests INTO lease_max,request_cap FROM app.relay_egress_allowances WHERE account_id=NEW.account_id AND transfer_id=NEW.transfer_id;
         -- Fresh DB clock after locks. App-supplied created_at cannot extend a lease.
         now_at:=pg_catalog.date_trunc('second',pg_catalog.clock_timestamp());
         NEW.created_at:=now_at;
         IF NEW.state<>'reserved' OR NEW.generation<>1 OR object_bytes IS NULL OR lease_max IS NULL
-            OR NEW.offset_bytes::numeric+NEW.range_bytes>object_bytes OR NEW.lease_until<=now_at
+            OR NEW.offset_bytes::numeric+NEW.range_bytes>object_bytes OR NEW.offset_bytes%chunk_size<>0
+            OR NEW.range_bytes<>LEAST(chunk_size,object_bytes-NEW.offset_bytes)
+            OR meter_generation-1>=request_cap OR NEW.lease_until<=now_at
             OR NEW.lease_until>deadline OR extract(epoch FROM NEW.lease_until-now_at)>lease_max THEN PERFORM app.guard_fail(); END IF;
     ELSE
         IF NEW.account_id IS DISTINCT FROM OLD.account_id OR NEW.transfer_id IS DISTINCT FROM OLD.transfer_id OR NEW.request_id IS DISTINCT FROM OLD.request_id
