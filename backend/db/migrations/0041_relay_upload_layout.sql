@@ -121,7 +121,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        'c170721cb319ee32a5055cb4e5dafd9c4cb825f51125bf8911028fc46ce356bb' THEN
+        '7a1caaf3a5050de1c57778c7d2b5de335ed1b7dd4aa633c57d742773856df18a' THEN
         RAISE EXCEPTION 'duetvault relay upload layout preflight failed';
     END IF;
 END;
@@ -149,6 +149,9 @@ CREATE TABLE app.relay_upload_packages (
     chunk_bytes bigint NOT NULL CHECK (chunk_bytes BETWEEN 1 AND 1048576),
     attempt_limit bigint NOT NULL CHECK (attempt_limit>=part_count),
     allocated_inodes bigint NOT NULL CHECK (allocated_inodes>0),
+    -- Explicit space reserved for future durable egress history. Zero grants
+    -- no egress capacity; policy/allowance is a separate later slice.
+    egress_metadata_reserved_bytes bigint NOT NULL DEFAULT 0 CHECK (egress_metadata_reserved_bytes>=0),
     CONSTRAINT pk_relay_upload_packages PRIMARY KEY(account_id,transfer_id),
     CONSTRAINT fk_relay_upload_packages_storage FOREIGN KEY(account_id,transfer_id)
         REFERENCES app.relay_storage_reservations(account_id,transfer_id) ON DELETE RESTRICT
@@ -161,7 +164,9 @@ CREATE TABLE app.relay_upload_objects (
     kind text NOT NULL CHECK (kind IN ('key_package','ciphertext_file')),
     expected_bytes bigint NOT NULL CHECK (expected_bytes>0),
     expected_sha256 bytea NOT NULL CHECK (octet_length(expected_sha256)=32),
+    ordinal bigint NOT NULL CHECK (ordinal>0),
     CONSTRAINT pk_relay_upload_objects PRIMARY KEY(account_id,transfer_id,object_id),
+    CONSTRAINT uq_relay_upload_object_ordinal UNIQUE(account_id,transfer_id,ordinal),
     CONSTRAINT fk_relay_upload_objects_package FOREIGN KEY(account_id,transfer_id)
         REFERENCES app.relay_upload_packages(account_id,transfer_id) ON DELETE RESTRICT
 );
@@ -209,7 +214,8 @@ BEGIN
     required_allocation := NEW.total_bytes::numeric + NEW.chunk_bytes::numeric
         + NEW.object_count::numeric*configured.object_metadata_bytes
         + NEW.part_count::numeric*configured.part_metadata_bytes
-        + NEW.attempt_limit::numeric*configured.attempt_metadata_bytes;
+        + NEW.attempt_limit::numeric*configured.attempt_metadata_bytes
+        + NEW.egress_metadata_reserved_bytes::numeric;
     IF required_allocation>allocation THEN PERFORM app.guard_fail(); END IF;
     RETURN NEW;
 END;
@@ -222,14 +228,15 @@ CREATE TRIGGER trg_relay_upload_packages_guard BEFORE INSERT OR UPDATE OR DELETE
 CREATE FUNCTION app.guard_relay_upload_objects() RETURNS trigger
     LANGUAGE plpgsql SET search_path = ''
 AS $$
-DECLARE parent_xmin pg_catalog.xid;
+DECLARE parent_xmin pg_catalog.xid; parent_count bigint;
 BEGIN
     IF TG_OP<>'INSERT' OR pg_catalog.current_setting('transaction_isolation')<>'read committed' THEN
         PERFORM app.guard_fail();
     END IF;
-    SELECT xmin INTO parent_xmin FROM app.relay_upload_packages
+    SELECT xmin,object_count INTO parent_xmin,parent_count FROM app.relay_upload_packages
         WHERE account_id=NEW.account_id AND transfer_id=NEW.transfer_id;
-    IF NOT FOUND OR parent_xmin IS DISTINCT FROM pg_catalog.pg_current_xact_id()::pg_catalog.xid THEN
+    IF NOT FOUND OR parent_xmin IS DISTINCT FROM pg_catalog.pg_current_xact_id()::pg_catalog.xid
+        OR NEW.ordinal>parent_count THEN
         PERFORM app.guard_fail();
     END IF;
     RETURN NEW;
@@ -266,8 +273,10 @@ END;
 $$;
 CREATE CONSTRAINT TRIGGER trg_relay_upload_packages_valid AFTER INSERT ON app.relay_upload_packages
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.validate_relay_upload_layout();
-CREATE CONSTRAINT TRIGGER trg_relay_upload_objects_valid AFTER INSERT ON app.relay_upload_objects
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.validate_relay_upload_layout();
+-- One deferred aggregate per immutable parent, not one per object. Unique
+-- bounded ordinal + exact count means even SET CONSTRAINTS IMMEDIATE after
+-- a valid declaration cannot permit another child afterwards. The same-xact
+-- guard and lack of update/delete prohibit later modification.
 
 REVOKE ALL ON app.relay_upload_layout_limits,app.relay_upload_packages,app.relay_upload_objects FROM PUBLIC;
 REVOKE ALL ON FUNCTION app.guard_relay_upload_packages(),app.guard_relay_upload_objects(),app.validate_relay_upload_layout() FROM PUBLIC;
