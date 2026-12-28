@@ -1,7 +1,8 @@
 //! Real PG17 read of the existing 0023/0024 admission bundle under app role.
 use super::otp_write::seed_login_account_at;
 use super::*;
-use duovault_domain::ids::VaultTransferId;
+use duovault_domain::{ids::VaultTransferId, vault_transfer::VaultTransferChannel};
+use duovault_relay::persistence::{PresentedRelaySession, StoreForwardAdmissionPlan};
 
 async fn paired_transfer(store: &PgStore, at: i64) -> (AccountId, VaultTransferId) {
     let (account, _) = seed_login_account_at(store, 100, at).await;
@@ -62,19 +63,10 @@ async fn relay_read_existing_bundle_preserves_meter_and_rejects_wrong_account() 
     assert_eq!((empty.used_bytes, empty.budget_bytes), (None, None));
     tx.commit().await.unwrap();
 
+    seed_admission(account, transfer, at).await;
     let mut conn = PgConnection::connect(url(APP_URL_VAR).as_str())
         .await
         .unwrap();
-    let mut tx = conn.begin().await.unwrap();
-    sqlx::query("INSERT INTO app.account_relay_admission_ledgers(account_id,last_observed_at,active_store_forward_transfer_id,generation) VALUES($1,NULL,NULL,1)")
-        .bind(account.as_uuid()).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO app.account_relay_admissions(account_id,transfer_id,admitted_at) VALUES($1,$2,to_timestamp($3))")
-        .bind(account.as_uuid()).bind(transfer.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO app.account_relay_admission_meters(account_id,transfer_id,used_bytes,generation) VALUES($1,$2,0,1)")
-        .bind(account.as_uuid()).bind(transfer.as_uuid()).execute(&mut *tx).await.unwrap();
-    sqlx::query("UPDATE app.account_relay_admission_ledgers SET last_observed_at=to_timestamp($3),active_store_forward_transfer_id=$2,generation=2 WHERE account_id=$1")
-        .bind(account.as_uuid()).bind(transfer.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
-    tx.commit().await.unwrap();
     sqlx::query("UPDATE app.account_relay_admission_meters SET used_bytes=321,generation=2 WHERE account_id=$1 AND transfer_id=$2")
         .bind(account.as_uuid()).bind(transfer.as_uuid()).execute(&mut conn).await.unwrap();
     drop(conn);
@@ -106,4 +98,104 @@ async fn relay_read_existing_bundle_preserves_meter_and_rejects_wrong_account() 
     let counts: (i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM app.account_relay_admissions WHERE account_id=$1),(SELECT generation FROM app.account_relay_admission_ledgers WHERE account_id=$1),(SELECT generation FROM app.account_relay_admission_meters WHERE account_id=$1 AND transfer_id=$2)")
         .bind(account.as_uuid()).bind(transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert_eq!(counts, (1, 2, 2));
+}
+
+async fn seed_admission(account: AccountId, transfer: VaultTransferId, at: i64) {
+    let mut conn = PgConnection::connect(url(APP_URL_VAR).as_str())
+        .await
+        .unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("INSERT INTO app.account_relay_admission_ledgers(account_id,last_observed_at,active_store_forward_transfer_id,generation) VALUES($1,NULL,NULL,1)")
+        .bind(account.as_uuid()).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO app.account_relay_admissions(account_id,transfer_id,admitted_at) VALUES($1,$2,to_timestamp($3))")
+        .bind(account.as_uuid()).bind(transfer.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO app.account_relay_admission_meters(account_id,transfer_id,used_bytes,generation) VALUES($1,$2,0,1)")
+        .bind(account.as_uuid()).bind(transfer.as_uuid()).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE app.account_relay_admission_ledgers SET last_observed_at=to_timestamp($3),active_store_forward_transfer_id=$2,generation=2 WHERE account_id=$1")
+        .bind(account.as_uuid()).bind(transfer.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+fn presentation(transfer: VaultTransferId) -> PresentedRelaySession {
+    PresentedRelaySession {
+        transfer_id: transfer,
+        channel: VaultTransferChannel::StoreAndForward,
+        declared_bytes: 1000,
+        manifest_digest: [1; 32],
+    }
+}
+async fn snapshot(account: AccountId) -> String {
+    sqlx::query_scalar("SELECT jsonb_build_array(
+        (SELECT to_jsonb(t) FROM app.account_relay_admission_ledgers t WHERE account_id=$1),
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY transfer_id) FROM app.account_relay_admissions t WHERE account_id=$1),
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY transfer_id) FROM app.account_relay_admission_meters t WHERE account_id=$1))::text")
+        .bind(account.as_uuid()).fetch_one(&mut admin().await).await.unwrap()
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn relay_preview_exact_denial_and_new_leave_all_rows_unchanged() {
+    let at = now();
+    let store = store().await;
+    let (account, transfer) = paired_transfer(&store, at).await;
+    let before = snapshot(account).await;
+    let mut tx = store.begin().await.unwrap();
+    assert!(matches!(
+        tx.preview_relay_store_forward(account, transfer, &presentation(transfer))
+            .await
+            .unwrap(),
+        StoreForwardAdmissionPlan::New { .. }
+    ));
+    tx.commit().await.unwrap();
+    assert_eq!(snapshot(account).await, before);
+    seed_admission(account, transfer, at).await;
+    let before = snapshot(account).await;
+    let mut tx = store.begin().await.unwrap();
+    assert!(matches!(
+        tx.preview_relay_store_forward(account, transfer, &presentation(transfer))
+            .await
+            .unwrap(),
+        StoreForwardAdmissionPlan::AlreadyAdmitted(_)
+    ));
+    tx.commit().await.unwrap();
+    assert_eq!(snapshot(account).await, before);
+    let mut tx = store.begin().await.unwrap();
+    let mut wrong = presentation(transfer);
+    wrong.manifest_digest = [2; 32];
+    assert_eq!(
+        tx.preview_relay_store_forward(account, transfer, &wrong)
+            .await
+            .unwrap_err(),
+        StoreError::InvalidStoredState
+    );
+    assert_eq!(
+        tx.commit().await.unwrap_err(),
+        StoreError::TransactionFailed
+    );
+    assert_eq!(snapshot(account).await, before);
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn relay_preview_fails_closed_before_committed_watermark() {
+    let at = now();
+    let store = store().await;
+    let (account, transfer) = paired_transfer(&store, at).await;
+    // Synthetic future timestamp within the existing 0024 guard's 60s
+    // tolerance; no clock changes or injection in the actual adapter.
+    let future = now() + 45;
+    seed_admission(account, transfer, future).await;
+    let before = snapshot(account).await;
+    let mut tx = store.begin().await.unwrap();
+    assert_eq!(
+        tx.preview_relay_store_forward(account, transfer, &presentation(transfer))
+            .await
+            .unwrap_err(),
+        StoreError::InvalidStoredState
+    );
+    assert_eq!(
+        tx.commit().await.unwrap_err(),
+        StoreError::TransactionFailed
+    );
+    assert_eq!(snapshot(account).await, before);
 }
