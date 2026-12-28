@@ -890,6 +890,7 @@ name = "duovault-vault-store"
 version = "0.1.0"
 dependencies = [
  "duovault-vault-crypto",
+ "rustix",
  "serde_json",
  "sha2 0.11.3",
  "thiserror",
