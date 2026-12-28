@@ -87,7 +87,7 @@ HPKE Base không chứng thực người gửi. Không có chữ ký thì server
 ```text
 máy mới                                       máy cũ
 hiện QR ─────────────── màn hình ───────────▶ quét
-lời mời DVPO ────────── qua server ─────────▶ kiểm mã băm trong QR, chữ ký, hạn 15 phút
+lời mời DVPO ────────── qua server ─────────▶ kiểm mã băm trong QR, chữ ký, hạn (tới 30 phút theo giờ máy này, xem Bảo mật)
         ◀────────────── DVP1 ──────────────── X-Wing tới khóa dùng một lần, Noise e
 Noise e, ee ─────────── DVP2 ───────────────▶
               hai màn hình hiện cùng một mã 8 chữ số, người dùng so
