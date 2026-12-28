@@ -8,7 +8,11 @@ use crate::{
     },
     space_fixture_invite::{lock_registry_pair, lock_space, owner_eligible},
 };
-use duovault_domain::ids::{AccountId, SpaceId};
+use duovault_domain::{
+    ids::{AccountId, SpaceId},
+    lease::AccountState,
+    sensitive_action::AccountRestriction,
+};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 const INVALID: StoreError = StoreError::InvalidStoredState;
@@ -122,7 +126,8 @@ impl PgStore {
             lock_scope(conn,&scope).await?;
             let at=db_now(conn).await?;
             let registry=crate::device_registry_read::load_locked(conn,&actor.expected,at).await?;
-            let (_,identity)=account_snapshot(conn,&actor.expected).await?;
+            let (authority,identity)=account_snapshot(conn,&actor.expected).await?;
+            if authority.account_state!=AccountState::Active||authority.restriction!=AccountRestriction::None{return Err(INVALID)}
             let (_,now)=current_bound_session(conn,&registry,actor,identity).await?;
             let retain:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM retain_until))::bigint FROM app.space_upload_object_registry WHERE object_id=$1 FOR UPDATE")
                 .bind(input.object_id).fetch_one(&mut *conn).await?;
@@ -210,7 +215,8 @@ impl PgStore {
             lock_scope(conn,&scope).await?;
             let at=db_now(conn).await?;
             let registry=crate::device_registry_read::load_locked(conn,&actor.expected,at).await?;
-            let (_,identity)=account_snapshot(conn,&actor.expected).await?;
+            let (authority,identity)=account_snapshot(conn,&actor.expected).await?;
+            if authority.account_state!=AccountState::Active||authority.restriction!=AccountRestriction::None{return Err(INVALID)}
             let (_,now)=current_bound_session(conn,&registry,actor,identity).await?;
             let row=sqlx::query("SELECT o.ciphertext_size,o.ciphertext_digest FROM app.space_upload_object_registry o JOIN app.spaces s USING(space_id) JOIN app.space_lifecycles l USING(space_id) JOIN app.space_item_uploads u USING(upload_id) WHERE o.object_id=$1 AND o.state IN ('pending','uploaded') AND u.state='reserved' AND o.retain_until>to_timestamp($2) AND l.phase_kind='open' AND NOT l.security_lock AND NOT l.cloud_quota_policy_lock AND NOT l.expired_awaiting_extension AND l.over_limit_since IS NULL AND (o.epoch,o.policy_version,o.membership_version,o.state_version)=(s.epoch,s.policy_version,s.membership_version,s.upload_state_version) FOR UPDATE OF o")
                 .bind(object).bind(now.get()).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
@@ -242,7 +248,8 @@ impl PgStore {
             lock_scope(conn,&scope).await?;
             let at=db_now(conn).await?;
             let registry=crate::device_registry_read::load_locked(conn,&actor.expected,at).await?;
-            let (_,identity)=account_snapshot(conn,&actor.expected).await?;
+            let (authority,identity)=account_snapshot(conn,&actor.expected).await?;
+            if authority.account_state!=AccountState::Active||authority.restriction!=AccountRestriction::None{return Err(INVALID)}
             let (_,now)=current_bound_session(conn,&registry,actor,identity).await?;
             let exact:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_upload_object_registry o JOIN app.spaces s USING(space_id) JOIN app.space_item_uploads u USING(upload_id) JOIN app.space_lifecycles l ON l.space_id=o.space_id WHERE o.object_id=$1 AND o.state='uploaded' AND u.state='reserved' AND o.ciphertext_size=$2 AND o.ciphertext_digest=$3 AND o.retain_until>to_timestamp($4) AND (o.epoch,o.policy_version,o.membership_version,o.state_version)=(s.epoch,s.policy_version,s.membership_version,s.upload_state_version) AND l.phase_kind='open' AND NOT l.security_lock AND NOT l.cloud_quota_policy_lock AND NOT l.expired_awaiting_extension AND l.over_limit_since IS NULL)").bind(object).bind(signed(size)?).bind(digest.as_slice()).bind(now.get()).fetch_one(&mut *conn).await?;
             if exact{return Ok(())}
@@ -291,7 +298,8 @@ impl PgStore {
             if scope.actor!=actor.expected.account_id||scope.device!=actor.device_id.as_uuid(){return Err(INVALID)}
             lock_scope(conn,&scope).await?;
             let at=db_now(conn).await?;let registry=crate::device_registry_read::load_locked(conn,&actor.expected,at).await?;
-            let (_,identity)=account_snapshot(conn,&actor.expected).await?;let (_,now)=current_bound_session(conn,&registry,actor,identity).await?;
+            let (authority,identity)=account_snapshot(conn,&actor.expected).await?;
+            if authority.account_state!=AccountState::Active||authority.restriction!=AccountRestriction::None{return Err(INVALID)}let (_,now)=current_bound_session(conn,&registry,actor,identity).await?;
             let version:i64=sqlx::query_scalar("SELECT s.manifest_version FROM app.space_upload_object_registry o JOIN app.spaces s USING(space_id) JOIN app.space_item_uploads u USING(upload_id) JOIN app.space_lifecycles l ON l.space_id=o.space_id JOIN app.space_configurations c ON c.space_id=o.space_id WHERE o.object_id=$1 AND o.state IN ('pending','uploaded') AND u.state='reserved' AND o.retain_until>to_timestamp($2) AND (o.epoch,o.policy_version,o.membership_version,o.state_version)=(s.epoch,s.policy_version,s.membership_version,s.upload_state_version) AND l.phase_kind='open' AND NOT l.security_lock AND NOT l.cloud_quota_policy_lock AND NOT l.expired_awaiting_extension AND l.over_limit_since IS NULL AND (s.owner_account_id=u.actor_account_id OR c.member_can_add)").bind(object).bind(now.get()).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
             u64::try_from(version).map_err(|_|INVALID)
         }).await?;

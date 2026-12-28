@@ -218,3 +218,25 @@ is local, subject to Ember/Smith review, no new AC/gate status.
 Actual rebuilt Compose provider + TCP app/broker + disposable Docker PG17
 also passed native upload 16/16 and HTTP 1/1; project container and network
 were removed after the run. No remote image publication.
+
+Final pre-publication authority review caught an independent-account check:
+member account lock could leave its existing session live while manifest
+refresh/prepare/mark had only checked registry trust, identity and session.
+All these fixture app paths now require active account and no restriction
+under the same account-head locks (matching write issue's SQL idle policy),
+including exact uploaded receipt retry. Internal abort remains a bounded
+terminal attempt failure, not a byte grant. Real PG17 regression old lock
+RED, corrected lock/pending email/closed head with session demonstrably live,
+and actual logout, deny refresh/prepare/mark for pending and uploaded
+objects without changing Space, operation/audit, upload/object, quota rows.
+No external data/provider; DB role remains the trusted internal fixture
+boundary and any direct-SQL expansion of these actor predicates requires
+separate review; no production API claim.
+Final correction receipt: locked metadata, fmt, Clippy and ordinary/feature
+workspace repeat GREEN (4,130 + 23 + 6, 0 failed, 62 PG opt-ins), exact PG17
+92 native + 14 app + 4 seed = 110/110 once, zero failures/ignores; upload
+17/17 (127.21s), rebuilt Compose native upload 17/17 (131.32s) and TCP
+journey 1/1 (0.62s), disposable resources removed. Docs59, guard9, migration
+103 repeated; migration0051 and static/runner scripts are byte-identical
+to the full Docker/catalog/static proof above. No production authorization,
+AC/gate or real provider claim.
