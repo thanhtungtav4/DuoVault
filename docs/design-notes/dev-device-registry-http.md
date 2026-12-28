@@ -20,7 +20,7 @@ cannot perform those operations. Pending begin commits the head and immutable
 begin reference plus the domain-selected recipient snapshot atomically. No
 recipient delivery is dispatched by this slice.
 
-**Smith-approved decision:** migration 0047 separates the pending-session
+**Coordinator-reviewed (Claude), awaiting Smith's approval:** migration 0047 separates the pending-session
 association from the durable approved session/device association. Both foreign
 keys include the account; one immutable approved device per session. A pending
 candidate ID is independently issued from verified proof and never inferred
