@@ -21,6 +21,8 @@ struct Fake {
     refuse_anchor: Mutex<bool>,
     free: Mutex<Option<u64>>,
     on_free: Mutex<Option<Hook>>,
+    /// Chạy một lần, ngay trước khi khóa thiết bị được ghi.
+    on_device_key: Mutex<Option<Hook>>,
 }
 
 impl Platform for Fake {
@@ -30,6 +32,12 @@ impl Platform for Fake {
     fn save(&self, item: SecretItem, value: Vec<u8>) -> Result<(), PlatformError> {
         if item == SecretItem::Anchor && *self.refuse_anchor.lock().unwrap() {
             return Err(PlatformError::Unavailable);
+        }
+        if item == SecretItem::DeviceKey {
+            let hook = self.on_device_key.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
         }
         self.items.lock().unwrap().insert(item, value);
         Ok(())
@@ -71,12 +79,15 @@ impl Phone {
 
     fn with_vault() -> (Self, String) {
         let phone = Self::new();
-        let recovery = phone.vault.create(PASSWORD.into()).unwrap();
+        let recovery = phone
+            .vault
+            .create(phone.vault.session(), PASSWORD.into())
+            .unwrap();
         (phone, recovery)
     }
 
     fn unlock(&self) -> Result<duovault_vault_dev::OpenedVault, Error> {
-        self.vault.unlock(PASSWORD.into())
+        self.vault.unlock(self.vault.session(), PASSWORD.into())
     }
 }
 
@@ -116,25 +127,42 @@ fn a_photo_survives_lock_and_a_new_process() {
     let (phone, _) = Phone::with_vault();
     // Hơn hai khúc, lẻ byte.
     let expected = photo("Biển.jpg", 600_001).content;
-    let added = phone.vault.add_photo(photo("Biển.jpg", 600_001)).unwrap();
+    let added = phone
+        .vault
+        .add_photo(phone.vault.session(), photo("Biển.jpg", 600_001))
+        .unwrap();
     assert!(added.settled);
 
     phone.vault.lock();
-    assert_eq!(phone.vault.photos(), Err(Error::Locked));
-    assert_eq!(phone.vault.photo(added.id.clone()), Err(Error::Locked));
+    assert_eq!(
+        phone.vault.photos(phone.vault.session()),
+        Err(Error::Locked)
+    );
+    assert_eq!(
+        phone.vault.photo(phone.vault.session(), added.id.clone()),
+        Err(Error::Locked)
+    );
 
     // Đối tượng mới, chỉ còn đĩa và Keychain: như khi mở lại app.
     let reopened = DevVault::new(phone.root.to_str().unwrap().into(), phone.keychain.clone());
     assert_eq!(reopened.exists(), Ok(true));
-    let opened = reopened.unlock(PASSWORD.into()).unwrap();
+    let opened = reopened
+        .unlock(reopened.session(), PASSWORD.into())
+        .unwrap();
     assert!(!opened.read_only);
     assert_eq!(opened.unreadable_files, 0);
-    let photos = reopened.photos().unwrap();
+    let photos = reopened.photos(reopened.session()).unwrap();
     assert_eq!(photos.len(), 1, "ảnh thu nhỏ không phải một ảnh");
     assert_eq!(photos[0].name, "Biển.jpg");
     assert_eq!(photos[0].byte_count, 600_001);
-    assert_eq!(reopened.photo(added.id.clone()), Ok(expected));
-    assert_eq!(reopened.thumbnail(added.id), Ok(photo("", 1).thumbnail));
+    assert_eq!(
+        reopened.photo(reopened.session(), added.id.clone()),
+        Ok(expected)
+    );
+    assert_eq!(
+        reopened.thumbnail(reopened.session(), added.id),
+        Ok(photo("", 1).thumbnail)
+    );
 }
 
 #[test]
@@ -142,7 +170,7 @@ fn nothing_readable_reaches_the_disk() {
     let (phone, recovery) = Phone::with_vault();
     phone
         .vault
-        .add_photo(photo("ten-anh-bi-mat.jpg", 300_000))
+        .add_photo(phone.vault.session(), photo("ten-anh-bi-mat.jpg", 300_000))
         .unwrap();
     let device_key = phone.keychain.items.lock().unwrap()[&SecretItem::DeviceKey].clone();
     let mut files = Vec::new();
@@ -171,31 +199,108 @@ fn nothing_readable_reaches_the_disk() {
 fn only_the_right_secret_opens_it() {
     let (phone, recovery) = Phone::with_vault();
     phone.vault.lock();
-    assert_eq!(phone.vault.unlock("sai".into()), Err(Error::WrongPassword));
-    assert_eq!(phone.vault.unlock(String::new()), Err(Error::InvalidInput));
+    assert_eq!(
+        phone.vault.unlock(phone.vault.session(), "sai".into()),
+        Err(Error::WrongPassword)
+    );
+    assert_eq!(
+        phone.vault.unlock(phone.vault.session(), String::new()),
+        Err(Error::InvalidInput)
+    );
     let mut typo = recovery.clone();
     typo.replace_range(..1, if recovery.starts_with('7') { "8" } else { "7" });
     assert_eq!(
-        phone.vault.unlock_with_recovery(typo),
+        phone
+            .vault
+            .unlock_with_recovery(phone.vault.session(), typo),
         Err(Error::WrongPassword)
     );
     assert!(!phone.vault.is_unlocked());
-    phone.vault.unlock_with_recovery(recovery).unwrap();
+    phone
+        .vault
+        .unlock_with_recovery(phone.vault.session(), recovery)
+        .unwrap();
     assert!(phone.vault.is_unlocked());
 }
 
 #[test]
 fn creating_again_never_touches_the_vault_or_its_keys() {
     let (phone, _) = Phone::with_vault();
-    phone.vault.add_photo(photo("a", 10)).unwrap();
+    phone
+        .vault
+        .add_photo(phone.vault.session(), photo("a", 10))
+        .unwrap();
     let keys = phone.keychain.items.lock().unwrap().clone();
     // Đang mở, rồi đang khóa.
-    assert_eq!(phone.vault.create("khác".into()), Err(Error::InUse));
+    assert_eq!(
+        phone.vault.create(phone.vault.session(), "khác".into()),
+        Err(Error::InUse)
+    );
     phone.vault.lock();
-    assert_eq!(phone.vault.create("khác".into()), Err(Error::AlreadyExists));
+    assert_eq!(
+        phone.vault.create(phone.vault.session(), "khác".into()),
+        Err(Error::AlreadyExists)
+    );
     assert_eq!(*phone.keychain.items.lock().unwrap(), keys);
     phone.unlock().unwrap();
-    assert_eq!(phone.vault.photos().unwrap().len(), 1);
+    assert_eq!(phone.vault.photos(phone.vault.session()).unwrap().len(), 1);
+}
+
+#[test]
+fn two_handles_creating_at_once_cannot_overwrite_each_others_keys() {
+    let phone = Phone::new();
+    let other = Arc::new(DevVault::new(
+        phone.root.to_str().unwrap().into(),
+        phone.keychain.clone(),
+    ));
+    // Bên kia chen vào đúng lúc bên này đã thấy "chưa có két" và sắp ghi khóa.
+    let seen = Arc::new(Mutex::new(None));
+    let hook = {
+        let (other, seen) = (other.clone(), seen.clone());
+        move || {
+            let result = other.create(other.session(), "khác".into());
+            *seen.lock().unwrap() = Some(result);
+        }
+    };
+    *phone.keychain.on_device_key.lock().unwrap() = Some(Box::new(hook));
+    phone
+        .vault
+        .create(phone.vault.session(), PASSWORD.into())
+        .unwrap();
+    assert_eq!(*seen.lock().unwrap(), Some(Err(Error::InUse)));
+    phone.vault.lock();
+    phone.unlock().unwrap();
+}
+
+#[test]
+fn a_call_that_arrives_after_locking_is_refused() {
+    let (phone, recovery) = Phone::with_vault();
+    let old = phone.vault.session();
+    let id = phone.vault.add_photo(old, photo("a", 10)).unwrap().id;
+    phone.vault.lock();
+    // Chưa ai mở lại: việc cũ không được tự mở két.
+    assert_eq!(phone.vault.unlock(old, PASSWORD.into()), Err(Error::Locked));
+    assert_eq!(
+        phone.vault.unlock_with_recovery(old, recovery),
+        Err(Error::Locked)
+    );
+    assert!(!phone.vault.is_unlocked());
+    // Đã mở phiên mới: việc cũ vẫn không được đụng vào.
+    phone.unlock().unwrap();
+    let vault = &phone.vault;
+    assert_eq!(vault.add_photo(old, photo("b", 10)), Err(Error::Locked));
+    assert_eq!(vault.photos(old), Err(Error::Locked));
+    assert_eq!(vault.photo(old, id.clone()), Err(Error::Locked));
+    assert_eq!(vault.thumbnail(old, id.clone()), Err(Error::Locked));
+    assert_eq!(vault.remove(old, id), Err(Error::Locked));
+    assert_eq!(vault.photos(vault.session()).unwrap().len(), 1);
+
+    let empty = Phone::new();
+    let old = empty.vault.session();
+    empty.vault.lock();
+    assert_eq!(empty.vault.create(old, PASSWORD.into()), Err(Error::Locked));
+    assert_eq!(empty.vault.exists(), Ok(false));
+    assert!(empty.keychain.items.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -203,7 +308,10 @@ fn a_new_phone_has_no_vault() {
     let phone = Phone::new();
     assert_eq!(phone.vault.exists(), Ok(false));
     assert_eq!(phone.unlock(), Err(Error::NoVault));
-    assert_eq!(phone.vault.create(String::new()), Err(Error::InvalidInput));
+    assert_eq!(
+        phone.vault.create(phone.vault.session(), String::new()),
+        Err(Error::InvalidInput)
+    );
     assert_eq!(phone.vault.exists(), Ok(false), "tạo lỗi thì chưa có két");
 }
 
@@ -228,13 +336,15 @@ fn locking_during_an_import_wins_and_leaves_no_trace() {
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
     }));
-    let result = phone.vault.add_photo(photo("a", 40_000_000));
+    let result = phone
+        .vault
+        .add_photo(phone.vault.session(), photo("a", 40_000_000));
     waiting.join().unwrap();
     *phone.keychain.on_free.lock().unwrap() = None;
     assert_eq!(result, Err(Error::Locked));
     assert!(!phone.vault.is_unlocked());
     phone.unlock().unwrap();
-    assert_eq!(phone.vault.photos(), Ok(vec![]));
+    assert_eq!(phone.vault.photos(phone.vault.session()), Ok(vec![]));
     let mut files = Vec::new();
     every_file(&phone.root.join("incoming"), &mut files);
     every_file(&phone.root.join("objects"), &mut files);
@@ -248,7 +358,7 @@ fn locking_while_the_password_is_checked_keeps_it_locked() {
     // Argon2 chạy hàng chục mili giây; khóa dồn dập suốt lúc đó.
     let opening = {
         let vault = phone.vault.clone();
-        thread::spawn(move || vault.unlock(PASSWORD.into()))
+        thread::spawn(move || vault.unlock(vault.session(), PASSWORD.into()))
     };
     while !opening.is_finished() {
         phone.vault.lock();
@@ -264,11 +374,17 @@ fn locking_while_the_password_is_checked_keeps_it_locked() {
 #[test]
 fn an_old_copy_of_the_folder_is_refused() {
     let (phone, _) = Phone::with_vault();
-    phone.vault.add_photo(photo("cũ", 10)).unwrap();
+    phone
+        .vault
+        .add_photo(phone.vault.session(), photo("cũ", 10))
+        .unwrap();
     let old: Vec<_> = ["catalog", "catalog.copy"]
         .map(|name| (name, fs::read(phone.root.join(name)).unwrap()))
         .into();
-    phone.vault.add_photo(photo("mới", 10)).unwrap();
+    phone
+        .vault
+        .add_photo(phone.vault.session(), photo("mới", 10))
+        .unwrap();
     phone.vault.lock();
     for (name, bytes) in old {
         fs::write(phone.root.join(name), bytes).unwrap();
@@ -280,20 +396,35 @@ fn an_old_copy_of_the_folder_is_refused() {
 fn a_keychain_that_refuses_the_anchor_blocks_deleting_the_original() {
     let (phone, _) = Phone::with_vault();
     *phone.keychain.refuse_anchor.lock().unwrap() = true;
-    assert!(!phone.vault.add_photo(photo("a", 10)).unwrap().settled);
+    assert!(
+        !phone
+            .vault
+            .add_photo(phone.vault.session(), photo("a", 10))
+            .unwrap()
+            .settled
+    );
     assert_eq!(
-        phone.vault.add_photo(photo("b", 10)),
+        phone.vault.add_photo(phone.vault.session(), photo("b", 10)),
         Err(Error::Unavailable)
     );
     *phone.keychain.refuse_anchor.lock().unwrap() = false;
-    assert!(phone.vault.add_photo(photo("b", 10)).unwrap().settled);
-    assert_eq!(phone.vault.photos().unwrap().len(), 2);
+    assert!(
+        phone
+            .vault
+            .add_photo(phone.vault.session(), photo("b", 10))
+            .unwrap()
+            .settled
+    );
+    assert_eq!(phone.vault.photos(phone.vault.session()).unwrap().len(), 2);
 }
 
 #[test]
 fn losing_the_keychain_is_reported_not_guessed() {
     let (phone, _) = Phone::with_vault();
-    phone.vault.add_photo(photo("a", 10)).unwrap();
+    phone
+        .vault
+        .add_photo(phone.vault.session(), photo("a", 10))
+        .unwrap();
     phone.vault.lock();
     phone
         .keychain
@@ -302,8 +433,11 @@ fn losing_the_keychain_is_reported_not_guessed() {
         .unwrap()
         .remove(&SecretItem::Anchor);
     assert!(phone.unlock().unwrap().read_only);
-    assert_eq!(phone.vault.photos().unwrap().len(), 1);
-    assert_eq!(phone.vault.add_photo(photo("b", 10)), Err(Error::ReadOnly));
+    assert_eq!(phone.vault.photos(phone.vault.session()).unwrap().len(), 1);
+    assert_eq!(
+        phone.vault.add_photo(phone.vault.session(), photo("b", 10)),
+        Err(Error::ReadOnly)
+    );
     phone.vault.lock();
     phone
         .keychain
@@ -317,7 +451,11 @@ fn losing_the_keychain_is_reported_not_guessed() {
 #[test]
 fn a_changed_photo_is_never_shown() {
     let (phone, _) = Phone::with_vault();
-    let id = phone.vault.add_photo(photo("a", 600_000)).unwrap().id;
+    let id = phone
+        .vault
+        .add_photo(phone.vault.session(), photo("a", 600_000))
+        .unwrap()
+        .id;
     let path = phone.root.join("objects");
     let mut files = Vec::new();
     every_file(&path, &mut files);
@@ -329,19 +467,42 @@ fn a_changed_photo_is_never_shown() {
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
     fs::write(&largest, bytes).unwrap();
-    assert_eq!(phone.vault.photo(id), Err(Error::Damaged));
+    assert_eq!(
+        phone.vault.photo(phone.vault.session(), id),
+        Err(Error::Damaged)
+    );
 }
 
 #[test]
 fn removing_takes_the_thumbnail_too() {
     let (phone, _) = Phone::with_vault();
-    let gone = phone.vault.add_photo(photo("a", 10)).unwrap().id;
-    let kept = phone.vault.add_photo(photo("b", 10)).unwrap().id;
-    phone.vault.remove(gone.clone()).unwrap();
-    assert_eq!(phone.vault.photo(gone.clone()), Err(Error::NotFound));
-    assert_eq!(phone.vault.thumbnail(gone.clone()), Err(Error::NotFound));
-    assert_eq!(phone.vault.remove(gone), Err(Error::NotFound));
-    assert!(phone.vault.photo(kept).is_ok());
+    let gone = phone
+        .vault
+        .add_photo(phone.vault.session(), photo("a", 10))
+        .unwrap()
+        .id;
+    let kept = phone
+        .vault
+        .add_photo(phone.vault.session(), photo("b", 10))
+        .unwrap()
+        .id;
+    phone
+        .vault
+        .remove(phone.vault.session(), gone.clone())
+        .unwrap();
+    assert_eq!(
+        phone.vault.photo(phone.vault.session(), gone.clone()),
+        Err(Error::NotFound)
+    );
+    assert_eq!(
+        phone.vault.thumbnail(phone.vault.session(), gone.clone()),
+        Err(Error::NotFound)
+    );
+    assert_eq!(
+        phone.vault.remove(phone.vault.session(), gone),
+        Err(Error::NotFound)
+    );
+    assert!(phone.vault.photo(phone.vault.session(), kept).is_ok());
     let mut files = Vec::new();
     every_file(&phone.root.join("objects"), &mut files);
     assert_eq!(files.len(), 2);
@@ -361,20 +522,23 @@ fn bad_input_is_refused_before_anything_is_written() {
     let huge = photo("a", 64 * 1024 * 1024 + 1);
     let long_name = photo(&"a".repeat(256), 1);
     for bad in [empty, no_thumbnail, huge, long_name] {
-        assert_eq!(phone.vault.add_photo(bad), Err(Error::InvalidInput));
+        assert_eq!(
+            phone.vault.add_photo(phone.vault.session(), bad),
+            Err(Error::InvalidInput)
+        );
     }
     let plus = format!("+{}", "0".repeat(31));
     for bad in ["", "xyz", &"0".repeat(32), &"A".repeat(32), &plus] {
         assert_eq!(
-            phone.vault.photo(bad.into()),
+            phone.vault.photo(phone.vault.session(), bad.into()),
             Err(Error::InvalidInput),
             "{bad}"
         );
     }
     *phone.keychain.free.lock().unwrap() = Some(1024);
     assert_eq!(
-        phone.vault.add_photo(photo("a", 1)),
+        phone.vault.add_photo(phone.vault.session(), photo("a", 1)),
         Err(Error::StorageFull)
     );
-    assert_eq!(phone.vault.photos(), Ok(vec![]));
+    assert_eq!(phone.vault.photos(phone.vault.session()), Ok(vec![]));
 }

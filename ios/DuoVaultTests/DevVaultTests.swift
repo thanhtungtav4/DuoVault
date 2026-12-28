@@ -20,26 +20,42 @@ private final class MemoryPlatform: Platform, @unchecked Sendable {
     func refuse(_ item: SecretItem?) { lock.withLock { refused = item } }
 }
 
-/// Giữ một lần mở két lại giữa chừng để đóng app đúng lúc đó.
+/// Két thật, nhưng giữ một lần mở lại trước hoặc sau khi vào lõi để đóng app đúng lúc đó.
 private final class SlowVault: DevVaultProtocol, @unchecked Sendable {
+    enum Pause { case beforeCore, afterCore }
+
     let started = DispatchSemaphore(value: 0)
     let mayFinish = DispatchSemaphore(value: 0)
+    private let vault: DevVault
+    private let pause: Pause
 
-    func exists() throws -> Bool { true }
-    func unlock(password: String) throws -> OpenedVault {
+    init(_ vault: DevVault, pause: Pause) {
+        self.vault = vault
+        self.pause = pause
+    }
+
+    private func wait() {
         started.signal()
         mayFinish.wait()
-        return OpenedVault(readOnly: false, unreadableFiles: 0)
     }
-    func photos() throws -> [Photo] { [Photo(id: "a", name: "a", addedAt: 0, byteCount: 1)] }
-    func addPhoto(photo: NewPhoto) throws -> AddedPhoto { throw VaultError.Locked }
-    func create(password: String) throws -> String { throw VaultError.Locked }
-    func isUnlocked() -> Bool { false }
-    func lock() {}
-    func photo(id: String) throws -> Data { throw VaultError.Locked }
-    func remove(id: String) throws {}
-    func thumbnail(id: String) throws -> Data { throw VaultError.Locked }
-    func unlockWithRecovery(recoveryKey: String) throws -> OpenedVault { throw VaultError.Locked }
+
+    func unlock(session: UInt64, password: String) throws -> OpenedVault {
+        if pause == .beforeCore { wait() }
+        let opened = try vault.unlock(session: session, password: password)
+        if pause == .afterCore { wait() }
+        return opened
+    }
+    func session() -> UInt64 { vault.session() }
+    func exists() throws -> Bool { try vault.exists() }
+    func isUnlocked() -> Bool { vault.isUnlocked() }
+    func lock() { vault.lock() }
+    func photos(session: UInt64) throws -> [Photo] { try vault.photos(session: session) }
+    func addPhoto(session: UInt64, photo: NewPhoto) throws -> AddedPhoto { throw VaultError.Locked }
+    func create(session: UInt64, password: String) throws -> String { throw VaultError.Locked }
+    func photo(session: UInt64, id: String) throws -> Data { throw VaultError.Locked }
+    func remove(session: UInt64, id: String) throws {}
+    func thumbnail(session: UInt64, id: String) throws -> Data { throw VaultError.Locked }
+    func unlockWithRecovery(session: UInt64, recoveryKey: String) throws -> OpenedVault { throw VaultError.Locked }
 }
 
 /// Chạy lõi Rust thật trên hệ tệp của simulator.
@@ -97,11 +113,11 @@ final class DevVaultTests: XCTestCase {
 
     func testDecryptedBytesAreExactlyTheOriginal() async throws {
         let vault = DevVault(root: folder.path, platform: platform)
-        _ = try vault.create(password: password)
+        _ = try vault.create(session: vault.session(), password: password)
         let original = DevVaultPhoto.sample(number: 3)
-        let added = try vault.addPhoto(photo: XCTUnwrap(DevVaultPhoto.prepare(original, name: "Ảnh")))
+        let added = try vault.addPhoto(session: vault.session(), photo: XCTUnwrap(DevVaultPhoto.prepare(original, name: "Ảnh")))
         XCTAssertTrue(added.settled)
-        XCTAssertEqual(try vault.photo(id: added.id), original)
+        XCTAssertEqual(try vault.photo(session: vault.session(), id: added.id), original)
         let files = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
         let jpegStart = original.prefix(16)
         let written = files.allObjects.compactMap { $0 as? URL }.filter { !$0.hasDirectoryPath }
@@ -168,19 +184,51 @@ final class DevVaultTests: XCTestCase {
         XCTAssertEqual(model.notice, "devvault.error.unsettled")
     }
 
-    func testClosingWhileUnlockingStaysClosed() async {
-        let vault = SlowVault()
-        let model = DevVaultModel { vault }
-        await model.open()
-        let password = password
-        let unlocking = Task { await model.unlock(secret: password, isRecoveryKey: false) }
-        await Task.detached { vault.waitUntilStarted() }.value
-        model.close()
-        vault.mayFinish.signal()
-        await unlocking.value
-        XCTAssertEqual(model.screen, .closed)
-        XCTAssertTrue(model.photos.isEmpty)
+    /// Kể cả khi lệnh mở đã rời luồng giao diện mà chưa tới lõi lúc app đóng.
+    func testClosingWhileUnlockingLocksTheVaultItself() async throws {
+        let (first, _) = try await modelWithVault()
+        first.close()
+        for pause in [SlowVault.Pause.beforeCore, .afterCore] {
+            let vault = SlowVault(DevVault(root: folder.path, platform: platform), pause: pause)
+            let model = DevVaultModel { vault }
+            await model.open()
+            XCTAssertEqual(model.screen, .unlock)
+            let password = password
+            let unlocking = Task { await model.unlock(secret: password, isRecoveryKey: false) }
+            await Task.detached { vault.waitUntilStarted() }.value
+            model.close()
+            vault.mayFinish.signal()
+            await unlocking.value
+            XCTAssertEqual(model.screen, .closed)
+            XCTAssertTrue(model.photos.isEmpty)
+            XCTAssertFalse(vault.isUnlocked(), "\(pause)")
+        }
     }
+
+    func testReopeningDuringAnImportDropsTheRestOfTheBatch() async throws {
+        let (model, _) = try await modelWithVault()
+        let password = password
+        let loads = Counter()
+        await model.add(count: 3) { index in
+            loads.add()
+            if index == 1 {
+                await model.close()
+                await model.open()
+                await model.unlock(secret: password, isRecoveryKey: false)
+            }
+            return DevVaultPhoto.sample(number: index)
+        }
+        XCTAssertEqual(loads.value, 2)
+        XCTAssertEqual(model.screen, .photos)
+        XCTAssertEqual(model.photos.count, 1)
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
 }
 
 private extension SlowVault {

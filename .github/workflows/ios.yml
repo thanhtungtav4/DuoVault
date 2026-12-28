@@ -129,7 +129,7 @@ jobs:
             }
             if (( status == 0 )); then
               # 67 earlier tests plus 8 for the dev vault; no success from empty or skipped suite.
-              python3 tools/mobile/check_runtime_results.py ios "$summary" --minimum 75 || status=$?
+              python3 tools/mobile/check_runtime_results.py ios "$summary" --minimum 76 || status=$?
             fi
           elif (( status == 0 )); then
             # A green verify without the result bundle has no XCTest evidence: fail.

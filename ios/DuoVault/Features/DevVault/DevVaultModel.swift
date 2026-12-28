@@ -37,6 +37,9 @@ final class DevVaultModel: ObservableObject {
     private var vault: (any DevVaultProtocol)?
     /// Đổi mỗi lần đóng: kết quả của lần mở trước không được hiện lên lần sau.
     private var session = 0
+    /// Phiên của lõi, lấy lúc mở. Việc rời luồng giao diện mà tới lõi sau khi đã
+    /// khóa thì mang số cũ và bị từ chối.
+    private var vaultSession: UInt64 = 0
 
     init(makeVault: @escaping @MainActor () throws -> any DevVaultProtocol = { try DevVault.onThisDevice() }) {
         self.makeVault = makeVault
@@ -46,12 +49,14 @@ final class DevVaultModel: ObservableObject {
         guard screen == .closed else { return }
         screen = .opening
         do {
-            if vault == nil { vault = try makeVault() }
+            let vault = try vault ?? makeVault()
+            self.vault = vault
+            vaultSession = vault.session()
         } catch {
             notice = Self.explain(error)
             return
         }
-        if let exists = await run({ try $0.exists() }) {
+        if let exists = await run({ vault, _ in try vault.exists() }) {
             screen = exists ? .unlock : .create
         }
     }
@@ -80,7 +85,7 @@ final class DevVaultModel: ObservableObject {
             notice = "devvault.error.mismatch"
             return
         }
-        if let recovery = await run({ try $0.create(password: password) }) {
+        if let recovery = await run({ try $0.create(session: $1, password: password) }) {
             screen = .recoveryKey(recovery)
         }
     }
@@ -94,12 +99,14 @@ final class DevVaultModel: ObservableObject {
         guard screen == .unlock else { return }
         let opened = await run {
             isRecoveryKey
-                ? try $0.unlockWithRecovery(recoveryKey: secret)
-                : try $0.unlock(password: secret)
+                ? try $0.unlockWithRecovery(session: $1, recoveryKey: secret)
+                : try $0.unlock(session: $1, password: secret)
         }
         guard let opened else { return }
         isReadOnly = opened.readOnly
+        let started = session
         await showPhotos()
+        guard started == session else { return }
         if opened.readOnly {
             notice = "devvault.readonly"
         } else if opened.unreadableFiles > 0 {
@@ -110,9 +117,10 @@ final class DevVaultModel: ObservableObject {
     /// `load` trả từng ảnh một để không giữ cả loạt ảnh gốc trong bộ nhớ.
     func add(count: Int, load: @escaping @Sendable (Int) async -> Data?) async {
         guard screen == .photos, !isReadOnly else { return }
+        // Một phiên cho cả loạt: khóa rồi mở lại giữa chừng thì phần còn lại bỏ.
+        let started = session
         for index in 0..<count {
             let name = String(localized: "devvault.photo.name \(photos.count + 1)")
-            let started = session
             isBusy = true
             let photo = await Task.detached {
                 await load(index).flatMap { DevVaultPhoto.prepare($0, name: name) }
@@ -123,8 +131,9 @@ final class DevVaultModel: ObservableObject {
                 notice = "devvault.error.unreadable"
                 return
             }
-            guard let added = await run({ try $0.addPhoto(photo: photo) }) else { return }
+            guard let added = await run({ try $0.addPhoto(session: $1, photo: photo) }) else { return }
             await showPhotos()
+            guard started == session else { return }
             if !added.settled { notice = "devvault.error.unsettled" }
         }
     }
@@ -137,8 +146,8 @@ final class DevVaultModel: ObservableObject {
     func view(_ photo: Photo) async {
         guard screen == .photos, viewed == nil, !isBusy else { return }
         viewed = Viewed(photo: photo, image: nil)
-        let image = await run { vault -> UIImage? in
-            DevVaultPhoto.downsample(try vault.photo(id: photo.id), maxPixels: DevVaultPhoto.viewerPixels)
+        let image = await run { vault, session -> UIImage? in
+            DevVaultPhoto.downsample(try vault.photo(session: session, id: photo.id), maxPixels: DevVaultPhoto.viewerPixels)
         }
         guard viewed?.photo == photo else { return }
         if let image = image ?? nil {
@@ -154,21 +163,21 @@ final class DevVaultModel: ObservableObject {
     }
 
     func remove(_ photo: Photo) async {
-        guard await run({ try $0.remove(id: photo.id) }) != nil else { return }
+        guard await run({ try $0.remove(session: $1, id: photo.id) }) != nil else { return }
         viewed = nil
         thumbnails[photo.id] = nil
         await showPhotos()
     }
 
     private func showPhotos() async {
-        guard let photos = await run({ try $0.photos() }) else { return }
+        guard let photos = await run({ try $0.photos(session: $1) }) else { return }
         self.photos = photos
         screen = .photos
         let missing = photos.map(\.id).filter { thumbnails[$0] == nil }
         for id in missing {
             let started = session
             let small = await background {
-                UIImage(data: try $0.thumbnail(id: id))
+                UIImage(data: try $0.thumbnail(session: $1, id: id))
             }
             guard started == session else { return }
             // Một ảnh hỏng không được giấu những ảnh còn lại.
@@ -177,7 +186,7 @@ final class DevVaultModel: ObservableObject {
     }
 
     /// Chạy ngoài luồng giao diện. `nil` khi lỗi, hoặc khi két đã đóng trong lúc chờ.
-    private func run<T: Sendable>(_ work: @escaping @Sendable (any DevVaultProtocol) throws -> T) async -> T? {
+    private func run<T: Sendable>(_ work: @escaping @Sendable (any DevVaultProtocol, UInt64) throws -> T) async -> T? {
         guard !isBusy else { return nil }
         let started = session
         isBusy = true
@@ -195,10 +204,11 @@ final class DevVaultModel: ObservableObject {
     }
 
     private func background<T: Sendable>(
-        _ work: @escaping @Sendable (any DevVaultProtocol) throws -> T
+        _ work: @escaping @Sendable (any DevVaultProtocol, UInt64) throws -> T
     ) async -> Result<T, any Error> {
         guard let vault else { return .failure(VaultError.Locked) }
-        return await Task.detached(priority: .userInitiated) { Result { try work(vault) } }.value
+        let session = vaultSession
+        return await Task.detached(priority: .userInitiated) { Result { try work(vault, session) } }.value
     }
 
     private static func explain(_ error: any Error) -> LocalizedStringKey {

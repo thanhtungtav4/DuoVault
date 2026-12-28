@@ -24,13 +24,13 @@ Có bốn lớp, lớp nào cũng tự chặn được:
 
 ### Khóa luôn thắng
 
-Dẫn xuất khóa từ mật khẩu mất hàng chục mili giây trở lên, nhập ảnh có thể mất vài giây. App vào nền giữa lúc đó thì két phải khóa và không được tự mở lại. `lock()` tăng một số đếm rồi bỏ két; việc đang chạy so lại số đó trước khi cài khóa, giữa các khúc và lúc đưa ảnh vào danh mục. Lệch thì trả `Locked`. Bước ngắn đang giữ két (đưa ảnh vào danh mục, liệt kê, xóa) thì `lock()` đợi và bước đó vẫn thành công; khi `lock()` trả về, két chắc chắn đã đóng. Màn hình cũng có số đếm riêng để kết quả đến muộn không hiện lên.
+Dẫn xuất khóa từ mật khẩu mất hàng chục mili giây trở lên, nhập ảnh có thể mất vài giây. App vào nền giữa lúc đó thì két phải khóa và không được tự mở lại. `lock()` tăng một số đếm rồi bỏ két; mỗi lệnh mang theo số lấy trên luồng giao diện **trước khi** rời nó, nên lệnh tới lõi sau khi đã khóa bị từ chối kể cả khi két đã được mở lại. Việc đang chạy so lại số đó trước khi cài khóa, giữa các khúc và lúc đưa ảnh vào danh mục. Lệch thì trả `Locked`. Bước ngắn đang giữ két (đưa ảnh vào danh mục, liệt kê, xóa) thì `lock()` đợi và bước đó vẫn thành công; khi `lock()` trả về, két chắc chắn đã đóng. Màn hình cũng có số đếm riêng để kết quả đến muộn không hiện lên.
 
 `lock()` không đợi việc mã hóa, chỉ đợi thao tác ngắn đang giữ két: đọc danh mục, hoặc ghi danh mục khi đưa ảnh vào.
 
 ### Keychain
 
-Ba mục, chỉ ở máy này, chỉ đọc được khi máy mở khóa, không đồng bộ iCloud: khóa bọc của thiết bị, khóa ký đã bọc, mốc chống quay lui. Khóa thiết bị được ghi rồi **đọc lại** trước khi tạo két, vì két ký bằng khóa chưa lưu được thì lần sau không mở được nữa. Đã có két thì `create` không đụng tới các mục này.
+Ba mục, chỉ ở máy này, chỉ đọc được khi máy mở khóa, không đồng bộ iCloud: khóa bọc của thiết bị, khóa ký đã bọc, mốc chống quay lui. Khóa thiết bị được ghi rồi **đọc lại** trước khi tạo két, vì két ký bằng khóa chưa lưu được thì lần sau không mở được nữa. Đã có két thì `create` không đụng tới các mục này. Khóa tệp của thư mục được giữ từ lúc kiểm "chưa có két" tới lúc tạo xong, nên hai bên cùng tạo không ghi đè khóa của nhau.
 
 "Không đọc được lúc này" và "chưa từng có" là hai câu trả lời khác nhau. Nhầm cái đầu thành cái sau sẽ khiến két báo mất mốc.
 

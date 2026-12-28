@@ -67,7 +67,7 @@ pub struct DevVault {
     root: PathBuf,
     platform: Arc<dyn Platform>,
     open: Mutex<Option<Open>>,
-    /// Tăng mỗi lần khóa. Việc nào bắt đầu trước lần khóa thì không được dùng két.
+    /// Số phiên, tăng mỗi lần khóa. Việc của phiên trước không được dùng két.
     epoch: AtomicU64,
     /// Lần nhập đang chạy giữ quyền làm chủ thư mục, nên mở lại phải đợi nó hủy xong.
     importing: Mutex<()>,
@@ -107,15 +107,26 @@ impl DevVault {
         }
     }
 
+    /// Phiên hiện tại; [`Self::lock`] kết thúc nó. App lấy số này **trước khi** rời
+    /// luồng giao diện và đưa vào từng việc: việc đến muộn, sau khi đã khóa, bị từ
+    /// chối dù két đã được mở lại.
+    #[must_use]
+    pub fn session(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
     /// Tạo két rỗng và mở nó. Trả khóa khôi phục để hiện **một lần**.
     ///
     /// # Errors
     /// [`VaultError::AlreadyExists`]; khóa thiết bị của két đang có không bị đụng tới.
-    pub fn create(&self, password: String) -> Result<String, VaultError> {
+    pub fn create(&self, session: u64, password: String) -> Result<String, VaultError> {
         let password = Zeroizing::new(password);
-        let epoch = self.epoch();
         let _idle = quiet(&self.importing);
-        match self.locked_vault() {
+        self.still(session)?;
+        // Giữ đĩa, tức khóa tệp của thư mục, từ lúc thấy chưa có két tới lúc tạo
+        // xong: người khác tạo xen vào thì khóa thiết bị của họ sẽ bị ghi đè.
+        let disk = self.disk()?;
+        match LockedVault::open(disk.clone()) {
             Err(StoreError::NoVault) => {}
             Ok(_) => return Err(VaultError::AlreadyExists),
             Err(error) => return Err(error.into()),
@@ -129,7 +140,7 @@ impl DevVault {
             device: None,
         };
         let store = Store::create(
-            self.disk()?,
+            disk,
             ContainerId::new(random_id()?)?,
             &secrets,
             signing(&identity),
@@ -137,25 +148,29 @@ impl DevVault {
         )?;
         // Bị khóa giữa chừng thì két vẫn đã có; khóa khôi phục phải tới tay người
         // dùng dù két đóng lại ngay.
-        let _ = self.install(epoch, Open { store, identity });
+        let _ = self.install(session, Open { store, identity });
         Ok(recovery.to_display().to_string())
     }
 
     /// # Errors
     /// [`VaultError::WrongPassword`], [`VaultError::NoVault`],
     /// [`VaultError::RolledBack`], hoặc [`VaultError::Locked`] khi bị khóa giữa chừng.
-    pub fn unlock(&self, password: String) -> Result<OpenedVault, VaultError> {
+    pub fn unlock(&self, session: u64, password: String) -> Result<OpenedVault, VaultError> {
         let password = Zeroizing::new(password);
-        self.unlock_with(|vault| vault.key_from_password(&password))
+        self.unlock_with(session, |vault| vault.key_from_password(&password))
     }
 
     /// # Errors
     /// Như [`Self::unlock`]; [`VaultError::WrongPassword`] cả khi chép sai khóa.
-    pub fn unlock_with_recovery(&self, recovery_key: String) -> Result<OpenedVault, VaultError> {
+    pub fn unlock_with_recovery(
+        &self,
+        session: u64,
+        recovery_key: String,
+    ) -> Result<OpenedVault, VaultError> {
         let recovery_key = Zeroizing::new(recovery_key);
         let recovery =
             RecoveryKey::from_display(&recovery_key).map_err(|_| VaultError::WrongPassword)?;
-        self.unlock_with(|vault| vault.key_from_recovery(&recovery))
+        self.unlock_with(session, |vault| vault.key_from_recovery(&recovery))
     }
 
     /// Khóa ngay, xóa mọi khóa khỏi bộ nhớ. Gọi khi đã khóa cũng được.
@@ -176,7 +191,7 @@ impl DevVault {
     /// # Errors
     /// Khi lỗi thì két không đổi, trừ [`VaultError::ReopenRequired`]: chưa rõ, phải
     /// mở lại két mới biết.
-    pub fn add_photo(&self, photo: NewPhoto) -> Result<AddedPhoto, VaultError> {
+    pub fn add_photo(&self, session: u64, photo: NewPhoto) -> Result<AddedPhoto, VaultError> {
         let content = Zeroizing::new(photo.content);
         let thumbnail = Zeroizing::new(photo.thumbnail);
         let name = photo.name;
@@ -186,22 +201,21 @@ impl DevVault {
         {
             return Err(VaultError::InvalidInput);
         }
-        let epoch = self.epoch();
         let _importing = quiet(&self.importing);
         let details = Metadata::Photo {
             added_at: now(),
             byte_count: content.len() as u64,
             name,
         };
-        let original = self.encrypt(epoch, ContentKind::Original, &content, &details)?;
+        let original = self.encrypt(session, ContentKind::Original, &content, &details)?;
         let id = original.file();
         let small = self.encrypt(
-            epoch,
+            session,
             ContentKind::Thumbnail,
             &thumbnail,
             &Metadata::ThumbnailOf(id),
         )?;
-        self.with(epoch, |open| {
+        self.with(session, |open| {
             let signing = signing(&open.identity);
             open.store.commit_imports(vec![original, small], signing)?;
             Ok(AddedPhoto {
@@ -215,8 +229,8 @@ impl DevVault {
     ///
     /// # Errors
     /// [`VaultError::Locked`].
-    pub fn photos(&self) -> Result<Vec<Photo>, VaultError> {
-        self.with(self.epoch(), |open| {
+    pub fn photos(&self, session: u64) -> Result<Vec<Photo>, VaultError> {
+        self.with(session, |open| {
             let mut photos = Vec::new();
             for entry in open.store.files() {
                 if entry.file.kind != ContentKind::Original {
@@ -247,16 +261,17 @@ impl DevVault {
     ///
     /// # Errors
     /// [`VaultError::Damaged`] khi tệp mất hoặc bị sửa.
-    pub fn photo(&self, id: String) -> Result<Vec<u8>, VaultError> {
+    pub fn photo(&self, session: u64, id: String) -> Result<Vec<u8>, VaultError> {
         let id = from_hex(&id)?;
-        self.read(|_| Ok(id), MAX_PHOTO_BYTES)
+        self.read(session, |_| Ok(id), MAX_PHOTO_BYTES)
     }
 
     /// # Errors
     /// Như [`Self::photo`].
-    pub fn thumbnail(&self, id: String) -> Result<Vec<u8>, VaultError> {
+    pub fn thumbnail(&self, session: u64, id: String) -> Result<Vec<u8>, VaultError> {
         let id = from_hex(&id)?;
         self.read(
+            session,
             |open| {
                 thumbnails(open)?
                     .get(&id)
@@ -271,9 +286,9 @@ impl DevVault {
     ///
     /// # Errors
     /// [`VaultError::NotFound`] khi có ID lạ.
-    pub fn remove(&self, id: String) -> Result<(), VaultError> {
+    pub fn remove(&self, session: u64, id: String) -> Result<(), VaultError> {
         let id = from_hex(&id)?;
-        self.with(self.epoch(), |open| {
+        self.with(session, |open| {
             let mut gone = vec![id];
             gone.extend(thumbnails(open)?.get(&id));
             let signing = signing(&open.identity);
@@ -283,8 +298,12 @@ impl DevVault {
 }
 
 impl DevVault {
-    fn epoch(&self) -> u64 {
-        self.epoch.load(Ordering::SeqCst)
+    fn still(&self, session: u64) -> Result<(), VaultError> {
+        if self.session() == session {
+            Ok(())
+        } else {
+            Err(VaultError::Locked)
+        }
     }
 
     /// Một lần sập giữa thay đổi để lại két không rõ trạng thái: bỏ nó, coi như khóa.
@@ -299,21 +318,17 @@ impl DevVault {
 
     fn with<T>(
         &self,
-        epoch: u64,
+        session: u64,
         work: impl FnOnce(&mut Open) -> Result<T, VaultError>,
     ) -> Result<T, VaultError> {
         let mut state = self.state();
-        if self.epoch() != epoch {
-            return Err(VaultError::Locked);
-        }
+        self.still(session)?;
         work(state.as_mut().ok_or(VaultError::Locked)?)
     }
 
-    fn install(&self, epoch: u64, open: Open) -> Result<(), VaultError> {
+    fn install(&self, session: u64, open: Open) -> Result<(), VaultError> {
         let mut state = self.state();
-        if self.epoch() != epoch {
-            return Err(VaultError::Locked);
-        }
+        self.still(session)?;
         *state = Some(open);
         Ok(())
     }
@@ -329,10 +344,11 @@ impl DevVault {
 
     fn unlock_with(
         &self,
+        session: u64,
         key: impl FnOnce(&LockedVault<StdDisk>) -> Result<ContainerKey, StoreError>,
     ) -> Result<OpenedVault, VaultError> {
-        let epoch = self.epoch();
         let _idle = quiet(&self.importing);
+        self.still(session)?;
         let vault = self.locked_vault()?;
         let key = key(&vault).map_err(|error| match error {
             StoreError::Crypto(CryptoError::Authentication) => VaultError::WrongPassword,
@@ -345,19 +361,19 @@ impl DevVault {
             read_only: !store.is_anchored(),
             unreadable_files: (report.missing.len() + report.damaged.len()) as u64,
         };
-        self.install(epoch, Open { store, identity })?;
+        self.install(session, Open { store, identity })?;
         Ok(opened)
     }
 
     /// Không giữ két trong lúc mã hóa, để [`Self::lock`] không phải đợi.
     fn encrypt(
         &self,
-        epoch: u64,
+        session: u64,
         kind: ContentKind,
         content: &[u8],
         metadata: &Metadata,
     ) -> Result<SealedImport<StdDisk>, VaultError> {
-        let mut import: Import<StdDisk> = self.with(epoch, |open| {
+        let mut import: Import<StdDisk> = self.with(session, |open| {
             Ok(open.store.start_import(&NewFile {
                 kind,
                 suite: ContentSuite::Aes256Gcm,
@@ -367,9 +383,7 @@ impl DevVault {
             })?)
         })?;
         for piece in content.chunks(CHUNK.bytes()) {
-            if self.epoch() != epoch {
-                return Err(VaultError::Locked);
-            }
+            self.still(session)?;
             import.write(piece)?;
         }
         Ok(import.seal()?)
@@ -377,29 +391,36 @@ impl DevVault {
 
     fn read(
         &self,
+        session: u64,
         find: impl FnOnce(&Open) -> Result<FileId, VaultError>,
         limit: usize,
     ) -> Result<Vec<u8>, VaultError> {
-        let epoch = self.epoch();
-        let mut file = self.with(epoch, |open| Ok(open.store.open(&find(open)?)?))?;
+        let mut file = self.with(session, |open| Ok(open.store.open(&find(open)?)?))?;
         let len = usize::try_from(file.layout().content_len())
             .ok()
             .filter(|len| *len <= limit)
             .ok_or(VaultError::Damaged)?;
         let mut content = Zeroizing::new(vec![0; len]);
+        self.fill(session, &mut content, |at, piece| {
+            Ok(file.read_at(at, piece)?)
+        })?;
+        Ok(std::mem::take(&mut *content))
+    }
+
+    /// Đọc từng khúc, dừng khi bị khóa, kể cả khóa trong lúc đọc khúc cuối.
+    fn fill(
+        &self,
+        session: u64,
+        content: &mut [u8],
+        mut read_at: impl FnMut(u64, &mut [u8]) -> Result<usize, VaultError>,
+    ) -> Result<(), VaultError> {
         for (index, piece) in content.chunks_mut(CHUNK.bytes()).enumerate() {
-            if self.epoch() != epoch {
-                return Err(VaultError::Locked);
-            }
-            let read = file.read_at((index * CHUNK.bytes()) as u64, piece)?;
-            if read != piece.len() {
+            self.still(session)?;
+            if read_at((index * CHUNK.bytes()) as u64, piece)? != piece.len() {
                 return Err(VaultError::Damaged);
             }
         }
-        if self.epoch() != epoch {
-            return Err(VaultError::Locked);
-        }
-        Ok(std::mem::take(&mut *content))
+        self.still(session)
     }
 }
 
@@ -456,4 +477,42 @@ fn from_hex(text: &str) -> Result<FileId, VaultError> {
     }
     let id = u128::from_str_radix(text, 16).map_err(|_| VaultError::InvalidInput)?;
     FileId::new(id.to_be_bytes()).map_err(|_| VaultError::InvalidInput)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::{PlatformError, SecretItem};
+
+    struct Nothing;
+    impl Platform for Nothing {
+        fn load(&self, _: SecretItem) -> Result<Option<Vec<u8>>, PlatformError> {
+            Ok(None)
+        }
+        fn save(&self, _: SecretItem, _: Vec<u8>) -> Result<(), PlatformError> {
+            Ok(())
+        }
+        fn free_bytes(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    #[test]
+    fn locking_during_any_chunk_even_the_last_returns_nothing() {
+        let mut content = vec![0; 2 * CHUNK.bytes() + 1];
+        for locked_at in 0..3 {
+            let vault = DevVault::new(String::new(), Arc::new(Nothing));
+            let mut reads = 0;
+            let result = vault.fill(vault.session(), &mut content, |_, piece| {
+                if reads == locked_at {
+                    vault.lock();
+                }
+                reads += 1;
+                Ok(piece.len())
+            });
+            assert_eq!(result, Err(VaultError::Locked), "chunk {locked_at}");
+            assert_eq!(reads, locked_at + 1);
+        }
+    }
 }
