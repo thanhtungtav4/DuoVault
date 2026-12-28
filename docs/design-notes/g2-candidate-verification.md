@@ -75,6 +75,30 @@ ca/nhóm; thử trực tiếp với 1.999 ca hoặc seed không hợp lệ đề
 độc nhất, và mutation không đổi byte có thể không đi vào assertion. Còn cần
 engine fuzz dài theo đặc tả; chưa chạy cargo-fuzz/nightly, không claim hoàn tất G2.
 
+## Replay harness chuẩn bị coverage-guided (28/12/2026, lần 3)
+
+Chủ dự án giới hạn chạy fuzz **chỉ Mac**, không chuyển source ra máy khác;
+không tải/cài engine nặng khi dung lượng trống giảm, tôn trọng công việc đang
+chạy. `cargo-fuzz`/nightly và cache `libfuzzer-sys` chưa có trên Mac. Do đó chỉ
+chạy stable Rust offline, không claim coverage-guided/ASan.
+
+```bash
+bash tools/core/replay_fuzz_seeds.sh
+```
+
+Bốn hàm `parser`, `unseal`, `manifest`, `rollback` dùng chung với wrapper chuẩn
+bị libFuzzer; 28 seed độc lập sinh từ vector giả (đối chiếu byte Python/Rust),
+112 lượt seed/mutation bounded. Oracle rollback hữu hạn 5 anchor × 4 head × 3
+scope floor × 21 đường 0–2 links = 1.260 lượt. Cả 2 test đạt, 0 lỗi/bỏ qua,
+thời gian body 0,20s trên Mac. Clippy target với `-D warnings`, format và metadata
+locked đạt. Kiểm âm xác thực một-bit chỉ dùng
+mẫu giả đã xác định; không nới kiểm crypto hoặc thay luật wire. KDF dùng cost
+mẫu giả đã biết, không tải tùy ý từ input. Lệnh offline giữ root lock, 1 build job,
+tự dọn corpus temp. Đây chỉ là seed replay/kiểm graph, không đo số branch/mutation
+engine, sanitizer hay device runtime. [ADR-0017](../adr/0017-coverage-guided-fuzz-tooling.md)
+là đề xuất test-only; manifest cargo-fuzz chưa kích hoạt, chưa có lock riêng được
+xác minh. Không cài thêm tooling, không đưa dependency vào graph app.
+
 ## Bề mặt parser
 
 Sáu nhóm proptest đã có, mỗi nhóm 2.000 ca, dùng seed cố định

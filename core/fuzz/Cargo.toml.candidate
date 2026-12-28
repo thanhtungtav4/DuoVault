@@ -1,0 +1,45 @@
+[package]
+name = "duovault-core-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.10"
+duovault-vault-crypto = { path = "../vault-crypto" }
+serde_json = "=1.0.157"
+
+# Isolated test workspace: never enters the app or normal Cargo.lock.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "parser"
+path = "fuzz_targets/parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "unseal"
+path = "fuzz_targets/unseal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest"
+path = "fuzz_targets/manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rollback"
+path = "fuzz_targets/rollback.rs"
+test = false
+doc = false
+bench = false
