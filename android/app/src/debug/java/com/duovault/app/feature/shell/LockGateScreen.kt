@@ -31,7 +31,7 @@ import com.duovault.app.ui.theme.DuoVaultTheme
 
 /** Cổng khóa: trạng thái mặc định mỗi lần mở app. Bản demo chưa có xác thực thật. */
 @Composable
-fun LockGateScreen(onUnlock: () -> Unit, onDevLogin: (() -> Unit)? = null) {
+fun LockGateScreen(onUnlock: () -> Unit, onDevLogin: (() -> Unit)? = null, onDevVault: (() -> Unit)? = null) {
     Column(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -81,6 +81,9 @@ fun LockGateScreen(onUnlock: () -> Unit, onDevLogin: (() -> Unit)? = null) {
         PrimaryButton(titleRes = R.string.lock_unlock, onClick = onUnlock)
         if (onDevLogin != null) {
             TextButton(onClick = onDevLogin) { Text(stringResource(R.string.dev_otp_open), color = DuoVaultColors.Accent) }
+        }
+        if (onDevVault != null) {
+            TextButton(onClick = onDevVault) { Text(stringResource(R.string.dev_vault_open), color = DuoVaultColors.Accent) }
         }
         Spacer(Modifier.height(16.dp))
         Text(

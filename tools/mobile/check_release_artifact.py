@@ -13,7 +13,7 @@ DEMO_MARKERS = (
     "DevOtpViewModel", "DevOtpView", "devotp.open",
     "DevOtpScreen", "dev_otp_open", "dev_otp_title",
     # Prototype crypto must not ship before G2.
-    "DevVault", "devvault.", "vault_dev", "vault_crypto.", "vault_store.",
+    "DevVault", "devvault.", "devvault_", "dev_vault_open", "com/sun/jna", "jnidispatch", "vault_dev", "vault_crypto.", "vault_store.",
 )
 RELEASE_MARKERS = ("release_locked_title", "release.locked.title", "Vault locked", "Két đang khóa")
 

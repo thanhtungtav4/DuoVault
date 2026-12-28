@@ -1,0 +1,247 @@
+package com.duovault.app.feature.devvault
+
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.colorspace.ColorSpace
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import com.duovault.app.R
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import uniffi.duovault_vault_dev.DevVault
+import uniffi.duovault_vault_dev.DevVaultInterface
+import uniffi.duovault_vault_dev.NewPhoto
+import uniffi.duovault_vault_dev.OpenedVault
+import uniffi.duovault_vault_dev.Platform
+import uniffi.duovault_vault_dev.PlatformException
+import uniffi.duovault_vault_dev.SecretItem
+
+/** Chạy lõi Rust thật qua JNA trên hệ tệp thật của máy tính. Chỉ Keystore và ảnh là giả. */
+class DevVaultViewModelTest {
+    @get:Rule val temporary = TemporaryFolder()
+    private val password = "mật khẩu giả"
+    private val platform = MemoryPlatform()
+    private val root by lazy { File(temporary.root, "vault").apply { mkdirs() } }
+
+    private class MemoryPlatform : Platform {
+        private val items = ConcurrentHashMap<SecretItem, ByteArray>()
+        @Volatile var refused: SecretItem? = null
+        override fun load(item: SecretItem) = items[item]
+        override fun save(item: SecretItem, value: ByteArray) {
+            if (item == refused) throw PlatformException.Unavailable()
+            items[item] = value
+        }
+        override fun freeBytes(): ULong? = null
+    }
+
+    private data class FakeImage(val content: String) : ImageBitmap {
+        override val width = 1
+        override val height = 1
+        override val colorSpace: ColorSpace get() = ColorSpaces.Srgb
+        override val hasAlpha = false
+        override val config get() = ImageBitmapConfig.Argb8888
+        override fun readPixels(buffer: IntArray, startX: Int, startY: Int, width: Int, height: Int, bufferOffset: Int, stride: Int) = Unit
+        override fun prepareToDraw() = Unit
+    }
+
+    private object FakeImages : DevVaultImages {
+        override fun prepare(content: ByteArray, name: String) =
+            if (content.isEmpty()) null else NewPhoto(name, content, "nhỏ ".toByteArray() + content)
+        override fun decode(content: ByteArray, maxPixels: Int) = FakeImage(content.decodeToString())
+        override fun sample(number: Int) = "ảnh giả $number".toByteArray()
+    }
+
+    /** Két thật, nhưng giữ một lần mở lại trước hoặc sau khi vào lõi để đóng app đúng lúc đó. */
+    private class SlowVault(private val vault: DevVault, private val beforeCore: Boolean) : DevVaultInterface by vault {
+        val started = CountDownLatch(1)
+        val mayFinish = CountDownLatch(1)
+        private fun hold() {
+            started.countDown()
+            check(mayFinish.await(30, TimeUnit.SECONDS))
+        }
+        override fun unlock(session: ULong, password: String): OpenedVault {
+            if (beforeCore) hold()
+            val opened = vault.unlock(session, password)
+            if (!beforeCore) hold()
+            return opened
+        }
+    }
+
+    private fun vault() = DevVault(root.path, platform)
+
+    private fun CoroutineScope.model(vault: DevVaultInterface = vault()) =
+        DevVaultViewModel({ vault }, FakeImages, { "Ảnh $it" }, { true }, this)
+
+    private suspend fun CoroutineScope.modelWithVault(): Pair<DevVaultViewModel, String> {
+        val model = model()
+        model.open()!!.join()
+        assertEquals(DevVaultPage.Create, model.state.value.page)
+        model.create(password, password)!!.join()
+        val recovery = (model.state.value.page as DevVaultPage.RecoveryKey).key
+        model.recoveryKeySaved()!!.join()
+        assertEquals(DevVaultPage.Photos, model.state.value.page)
+        return model to recovery
+    }
+
+    private suspend fun DevVaultViewModel.reopen(secret: String = password, isRecoveryKey: Boolean = false) {
+        open()!!.join()
+        assertEquals(DevVaultPage.Unlock, state.value.page)
+        unlock(secret, isRecoveryKey)!!.join()
+    }
+
+    @Test fun photoSurvivesLockingAndANewModel() = runBlocking {
+        val (first, _) = modelWithVault()
+        first.addSample()!!.join()
+        assertNull(first.state.value.notice)
+        assertEquals(1, first.state.value.photos.size)
+        first.close()
+
+        val model = model()
+        model.reopen("sai")
+        assertEquals(DevVaultPage.Unlock, model.state.value.page)
+        assertEquals(R.string.devvault_error_wrong_password, model.state.value.notice)
+        model.unlock(password, false)!!.join()
+        val photo = model.state.value.photos.single()
+        assertEquals("Ảnh 1", photo.name)
+        assertEquals(FakeImage("nhỏ ảnh giả 0"), model.state.value.thumbnails[photo.id])
+        model.view(photo)!!.join()
+        assertEquals(FakeImage("ảnh giả 0"), model.state.value.viewed?.image)
+        val files = root.walk().filter { it.isFile }.toList()
+        assertTrue(files.size >= 6)
+        files.forEach { assertFalse("Bản rõ trên đĩa", it.readBytes().decodeToString().contains("ảnh giả")) }
+    }
+
+    @Test fun closingForgetsEverythingOnScreen() = runBlocking {
+        val (model, recovery) = modelWithVault()
+        model.addSample()!!.join()
+        model.view(model.state.value.photos.single())!!.join()
+        model.close()
+        assertEquals(DevVaultUiState(), model.state.value)
+        model.reopen(recovery.lowercase(), isRecoveryKey = true)
+        assertEquals(DevVaultPage.Photos, model.state.value.page)
+    }
+
+    @Test fun shortOrMismatchedPasswordCreatesNothing() = runBlocking {
+        val model = model()
+        model.open()!!.join()
+        assertNull(model.create("1234567", "1234567"))
+        assertEquals(R.string.devvault_error_short, model.state.value.notice)
+        assertNull(model.create(password, password + "x"))
+        assertEquals(R.string.devvault_error_mismatch, model.state.value.notice)
+        model.close()
+        model.open()!!.join()
+        assertEquals(DevVaultPage.Create, model.state.value.page)
+    }
+
+    @Test fun removingAndUnreadablePhotos() = runBlocking {
+        val (model, _) = modelWithVault()
+        model.add(DevVaultImport(1) { byteArrayOf() })!!.join()
+        assertEquals(R.string.devvault_error_unreadable, model.state.value.notice)
+        model.add(DevVaultImport(1) { null })!!.join()
+        assertEquals(R.string.devvault_error_unreadable, model.state.value.notice)
+        assertTrue(model.state.value.photos.isEmpty())
+        model.addSample()!!.join()
+        model.addSample()!!.join()
+        val gone = model.state.value.photos.first()
+        model.view(gone)!!.join()
+        model.remove(gone)!!.join()
+        assertNull(model.state.value.viewed)
+        assertFalse(gone.id in model.state.value.thumbnails)
+        assertFalse(gone in model.state.value.photos)
+        assertEquals(1, model.state.value.photos.size)
+    }
+
+    @Test fun unsavedAnchorWarnsAgainstDeletingTheOriginal() = runBlocking {
+        val (model, _) = modelWithVault()
+        platform.refused = SecretItem.ANCHOR
+        model.addSample()!!.join()
+        assertEquals(1, model.state.value.photos.size)
+        assertEquals(R.string.devvault_error_unsettled, model.state.value.notice)
+    }
+
+    /** Kể cả khi lệnh mở đã rời luồng giao diện mà chưa tới lõi lúc app đóng. */
+    @Test fun closingWhileUnlockingLocksTheVaultItself() = runBlocking {
+        modelWithVault().first.close()
+        for (beforeCore in listOf(true, false)) {
+            val vault = SlowVault(vault(), beforeCore)
+            val model = model(vault)
+            model.open()!!.join()
+            val unlocking = model.unlock(password, false)!!
+            withContext(Dispatchers.IO) { assertTrue(vault.started.await(30, TimeUnit.SECONDS)) }
+            model.close()
+            vault.mayFinish.countDown()
+            unlocking.join()
+            assertEquals(DevVaultUiState(), model.state.value)
+            assertFalse("beforeCore=$beforeCore", vault.isUnlocked())
+        }
+    }
+
+    @Test fun reopeningDuringAnImportDropsTheRestOfTheBatch() = runBlocking {
+        val (model, _) = modelWithVault()
+        val main = this
+        val loads = mutableListOf<Int>()
+        model.add(DevVaultImport(3) { index ->
+            loads.add(index)
+            if (index == 1) {
+                main.launch {
+                    model.close()
+                    model.reopen()
+                }.join()
+            }
+            "ảnh $index".toByteArray()
+        })!!.join()
+        assertEquals(listOf(0, 1), loads)
+        assertEquals(DevVaultPage.Photos, model.state.value.page)
+        assertEquals(1, model.state.value.photos.size)
+    }
+
+    /** Bộ chọn ảnh che app nên két khóa; ảnh đã chọn chỉ được đọc sau khi mở lại. */
+    @Test fun pickedPhotosWaitForTheVaultToBeUnlockedAgain() = runBlocking {
+        val (model, _) = modelWithVault()
+        model.close()
+        var reads = 0
+        val picked = DevVaultImport(2) { reads += 1; "ảnh chọn $it".toByteArray() }
+        model.picked(picked)!!.join()
+        assertEquals(DevVaultPage.Unlock, model.state.value.page)
+        assertEquals(2, model.state.value.pending)
+        assertEquals(0, reads)
+        model.unlock("sai", false)!!.join()
+        assertEquals(2, model.state.value.pending)
+        assertEquals(0, reads)
+        model.unlock(password, false)!!.join()
+        assertEquals(2, model.state.value.photos.size)
+        assertEquals(0, model.state.value.pending)
+
+        // Rời app lần nữa thì bỏ lựa chọn cũ, không tự thêm về sau.
+        model.close()
+        model.picked(picked)!!.join()
+        model.close()
+        model.reopen()
+        assertEquals(2, model.state.value.photos.size)
+        assertNull(model.picked(DevVaultImport(0) { null }))
+    }
+
+    @Test fun nothingOpensOutsideTheEmulator() = runBlocking {
+        val model = DevVaultViewModel({ error("must not be created") }, FakeImages, { "" }, { false }, this)
+        assertNull(model.open())
+        assertNull(model.picked(DevVaultImport(1) { null }))
+        assertEquals(DevVaultUiState(), model.state.value)
+    }
+
+    @Test fun aMissingNativeLibraryIsReportedNotThrown() = runBlocking {
+        val model = DevVaultViewModel({ throw UnsatisfiedLinkError("fake") }, FakeImages, { "" }, { true }, this)
+        model.open()!!.join()
+        assertEquals(R.string.devvault_error_other, model.state.value.notice)
+        assertFalse(model.state.value.busy)
+    }
+}

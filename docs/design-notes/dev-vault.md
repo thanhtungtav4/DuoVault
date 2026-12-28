@@ -1,4 +1,4 @@
-# Design note: két thử trên simulator
+# Design note: két thử trên simulator và emulator
 
 - **Tác giả:** Claude
 - **Người duyệt:** Dot (review chéo), Ember (bảo mật); `core/` cần hai người
@@ -11,7 +11,7 @@ Lõi mã hóa và kho két đã chạy trong bộ kiểm thử, nhưng chưa ai 
 
 ## Đề xuất
 
-Crate riêng `core/vault-dev` xuất một đối tượng `DevVault` qua UniFFI. App iOS gọi nó ở `Features/DevVault`, mở từ nút "Két thử có mã hóa" ở cổng khóa.
+Crate riêng `core/vault-dev` xuất một đối tượng `DevVault` qua UniFFI. App iOS gọi nó ở `Features/DevVault`, mở từ nút "Két thử có mã hóa" ở cổng khóa. App Android gọi cùng đối tượng đó qua JNA ([ADR-0015](../adr/0015-uniffi-kotlin-jna.md)) ở `feature/devvault`.
 
 ### Không lọt vào bản phát hành
 
@@ -21,6 +21,8 @@ Có bốn lớp, lớp nào cũng tự chặn được:
 2. Mã Swift nằm trong `#if DEBUG && targetEnvironment(simulator)`, nên máy thật chạy bản Debug cũng không có.
 3. `ios/project.yml` chỉ liên kết thư viện cho Debug trên simulator, và loại các tệp này khỏi Release.
 4. `check_release_artifact.py` tìm dấu vết của két thử, `vault-crypto` và `vault-store` trong bản Release đã dựng.
+
+Android có các lớp tương ứng: mã nằm ở `src/devVault` và chỉ được thêm vào **Debug** khi có `-PduetvaultDevVault=true`, không bật thì `src/devVaultOff` thế chỗ; nút chỉ hiện trên emulator; bước 4 kiểm cả APK, gồm dấu vết của JNA.
 
 ### Khóa luôn thắng
 
@@ -33,6 +35,16 @@ Dẫn xuất khóa từ mật khẩu mất hàng chục mili giây trở lên, n
 Ba mục, chỉ ở máy này, chỉ đọc được khi máy mở khóa, không đồng bộ iCloud: khóa bọc của thiết bị, khóa ký đã bọc, mốc chống quay lui. Khóa thiết bị được ghi rồi **đọc lại** trước khi tạo két, vì két ký bằng khóa chưa lưu được thì lần sau không mở được nữa. Đã có két thì `create` không đụng tới các mục này. Khóa tệp của thư mục được giữ từ lúc kiểm "chưa có két" tới lúc tạo xong, nên hai bên cùng tạo không ghi đè khóa của nhau.
 
 "Không đọc được lúc này" và "chưa từng có" là hai câu trả lời khác nhau. Nhầm cái đầu thành cái sau sẽ khiến két báo mất mốc.
+
+### Android Keystore
+
+Keystore giữ khóa chứ không giữ dữ liệu. Mỗi mục ở trên là một tệp trong `noBackupFilesDir/dev-vault-keys`, mã hóa AES-256-GCM bằng khóa nằm trong Keystore và không lấy ra được; ưu tiên StrongBox, máy không có thì dùng TEE. Tên mục là dữ liệu kèm nên không tráo tệp cho nhau được. Tệp không tồn tại là "chưa từng có"; mọi lỗi khác, kể cả mất khóa Keystore, là "không đọc được".
+
+**Yếu hơn iOS ở một chỗ:** mốc chống quay lui nằm trong tệp, nên ai chép lại được **cả** thư mục riêng của app (máy đã root) thì đưa được két lẫn mốc về bản cũ mà app không thấy. Bản thật cần thêm mốc ở server hoặc ở thiết bị khác.
+
+### Bộ chọn ảnh trên Android
+
+Bộ chọn của hệ thống là một Activity khác, nên mở nó là app rời màn hình và két khóa. Spec không nêu thời gian ân hạn nên không có ngoại lệ: app giữ địa chỉ các ảnh đã chọn, mở lại màn nhập mật khẩu, và chỉ đọc ảnh sau khi két mở. Rời app lần nữa thì bỏ lựa chọn. Bất tiện này là thật; đổi nó là quyết định sản phẩm.
 
 ### Siêu dữ liệu
 
@@ -48,7 +60,7 @@ bản gốc:      1 | lúc thêm u64 | số byte u64 | tên UTF-8, tối đa 255
 ## Bảo mật và riêng tư
 
 - Bản rõ không được app hay lõi ghi xuống đĩa. Có bài kiểm quét mọi tệp của két, tìm nội dung, tên ảnh, mật khẩu, khóa khôi phục và khóa thiết bị.
-- **Bản rõ trong bộ nhớ chưa được xóa sạch.** Phía Rust xóa bản sao của mình; bộ đệm UniFFI, `String`, `Data` và `UIImage` của Swift thì không. Không gỡ được bằng cách sửa crate này.
+- **Bản rõ trong bộ nhớ chưa được xóa sạch.** Phía Rust xóa bản sao của mình; bộ đệm UniFFI, `String`, `Data` và `UIImage` của Swift, cũng như JNA, `String`, `ByteArray` và `Bitmap` của Kotlin thì không. Không gỡ được bằng cách sửa crate này.
 - `PhotosPicker` trao ảnh qua bộ nhớ, nhưng hệ điều hành có tạo tệp tạm hay không thì **chưa kiểm**.
 - App không xóa ảnh gốc trong thư viện, và cảnh báo đừng xóa khi mốc chưa ghi xong.
 
@@ -58,10 +70,11 @@ bản gốc:      1 | lúc thêm u64 | số byte u64 | tên UTF-8, tối đa 255
 - Chưa có sinh trắc học, đổi mật khẩu, sao lưu, chuyển máy.
 - App bị tắt hoặc vào nền khi khóa khôi phục chưa được chép lại thì khóa đó mất; mật khẩu vẫn mở được. Bản thật phải cho tạo lại khóa khôi phục.
 - Mất mốc thì két chỉ xem được, chưa có màn hình xác nhận để ghi tiếp.
-- Android chưa có: binding Kotlin cần thư viện JNA, tức là cần ADR.
 
 ## Kiểm thử
 
 `core/vault-dev/tests/dev_vault.rs` chạy luồng thật trên hệ tệp thật, gồm khóa giữa lúc nhập, khóa giữa lúc kiểm mật khẩu, chép lại thư mục cũ và Keychain từ chối ghi. `ios/DuoVaultTests/DevVaultTests.swift` gọi lõi thật từ Swift. Bài UI trong `DemoUISmokeTests.swift` dùng Keychain thật của simulator và tắt hẳn app giữa chừng.
 
-**Chưa chứng minh:** chưa chạy trên iPhone thật, chưa đo tốc độ hay bộ nhớ, chưa thử với ảnh HEIC lớn. Không AC nào được nâng vì ghi chú này.
+Android: `DevVaultViewModelTest` chạy lõi thật qua JNA ngay trên máy tính, chỉ Keystore và ảnh là giả. `DevVaultDeviceTest` và `DevVaultUiSmokeTest` dùng Keystore, bộ giải mã ảnh và thư viện x86_64 thật trên emulator API 29, qua `android-runtime.yml`. Bài UI dựng lại Activity và ViewModel chứ chưa tắt hẳn tiến trình, và chưa bấm qua bộ chọn ảnh thật.
+
+**Chưa chứng minh:** chưa chạy trên iPhone hay điện thoại Android thật (nên chưa thấy StrongBox/TEE thật), chưa đo tốc độ hay bộ nhớ, chưa thử với ảnh HEIC lớn. Không AC nào được nâng vì ghi chú này.
