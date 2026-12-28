@@ -209,9 +209,7 @@ const READER_FIXTURE_SHA: [u8; 32] = [
 // Deliberate child entrypoint: real disk read with the same exclusive owner,
 // no DB credentials. The parent kills it rather than simulating Drop.
 #[cfg(all(unix, pg17_tests))]
-#[test]
-#[ignore = "spawned by the actual PG17 reader recovery fixture"]
-fn relay_reader_fixture_child() {
+fn relay_reader_fixture_child() -> ! {
     use duovault_relay::disk_store::{DiskPartStore, OpaquePartStore, PartKey, PartMetadata};
     use std::{fs, path::PathBuf};
     assert_eq!(
@@ -257,6 +255,12 @@ fn relay_reader_fixture_child() {
 #[cfg(all(unix, pg17_tests))]
 #[tokio::test]
 async fn relay_reader_recovery_needs_real_owner_and_exact_expired_fence() {
+    // The same harness test is the child entrypoint; the runner removes
+    // these synthetic env values for its main process. No ignored/vacuous
+    // test, and the parent still requires a real child read+SIGKILL.
+    if std::env::var_os("DOT_READER_FIXTURE_CHILD").is_some() {
+        relay_reader_fixture_child();
+    }
     use duovault_postgres::FixtureRecoveryOwner;
     use duovault_relay::disk_store::{
         DiskError, DiskPartStore, OpaquePartStore, PartKey, PartMetadata,
@@ -460,8 +464,7 @@ async fn relay_reader_recovery_needs_real_owner_and_exact_expired_fence() {
         Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "relay_admission::relay_reader_fixture_child",
-                "--ignored",
+                "relay_admission::relay_reader_recovery_needs_real_owner_and_exact_expired_fence",
                 "--nocapture",
             ])
             .env_clear()
@@ -495,8 +498,10 @@ async fn relay_reader_recovery_needs_real_owner_and_exact_expired_fence() {
         DiskError::Unavailable
     );
     assert_eq!(snapshot(&mut conn, a, t).await, (1000, 2, 1));
+    assert!(child.0.try_wait().unwrap().is_none());
     child.0.kill().unwrap();
-    assert!(!child.0.wait().unwrap().success());
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(child.0.wait().unwrap().signal(), Some(9));
     fs::remove_file(root.0.join("child-ready")).unwrap();
     let mut recovered = FixtureRecoveryOwner::acquire(&root.0).unwrap();
     assert!(

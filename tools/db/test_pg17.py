@@ -5147,6 +5147,7 @@ def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False,
         port = int(address.rsplit(":", 1)[1])
         require(port != 5432 and 0 < port < 65536, "unsafe test port")
         env = {k: v for k, v in os.environ.items() if not k.startswith("PG")
+               and not k.startswith("DOT_READER_FIXTURE_")
                and k not in ("WORKER_DATABASE_URL", "DUETVAULT_TEST_PG17_WORKER_URL")}
         env.update({
             "RUST_TEST_THREADS": "1",
