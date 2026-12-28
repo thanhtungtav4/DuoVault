@@ -5,8 +5,8 @@
 use crate::{
     dev_login_issue::tests::{admin, store},
     dev_read_http::{
-        api, assert_transfer_read_fail_closed, bearer, encoded, fixture_bytes, http, listen,
-        no_store, now, publish, setup_member, token,
+        api, assert_transfer_read_fail_closed, assert_transfer_source_read_during_copy, bearer,
+        encoded, fixture_bytes, http, listen, no_store, now, publish, setup_member, token,
     },
     dev_space_http::fixture::{create_input, seed_actor},
 };
@@ -27,10 +27,10 @@ use duovault_domain::{
     space::Epoch,
 };
 use duovault_postgres::{
-    FixtureTransferCapacityProof, FixtureTransferCopyPlan, FixtureTransferEndpoint,
-    FixtureTransferOperation, FixtureTransferPurgeKind, FixtureTransferPurgePlan,
-    FixtureVerifiedDevice, PgStore, fixture_transfer_begin_binding, fixture_transfer_binding,
-    fixture_transfer_commit_binding,
+    FixtureReadPresentation, FixtureTransferCapacityProof, FixtureTransferCopyPlan,
+    FixtureTransferEndpoint, FixtureTransferOperation, FixtureTransferPurgeKind,
+    FixtureTransferPurgePlan, FixtureVerifiedDevice, PgStore, fixture_transfer_begin_binding,
+    fixture_transfer_binding, fixture_transfer_commit_binding,
 };
 use duovault_token_broker::{
     fake_provider::{transfer_capable_router, transfer_capable_router_with_capacity},
@@ -973,6 +973,18 @@ async fn fixture_transfer_tcp_atomic_commit_key_read_denied_then_verified_source
     h.assert_source().await;
     assert!(finish(h.child("copy", 0)).await);
     assert_eq!(h.state(transfer).await.1, "verified");
+    assert_transfer_source_read_during_copy(
+        &h.pg,
+        h.owner,
+        h.member,
+        h.space,
+        h.object,
+        destination,
+        h.source,
+        &h.source_read,
+        &h.bytes,
+    )
+    .await;
     assert_eq!(
         read_bytes(
             h.destination,
@@ -984,6 +996,43 @@ async fn fixture_transfer_tcp_atomic_commit_key_read_denied_then_verified_source
         .await,
         h.bytes
     );
+    // Actual source permit issued & broker-claimed before publication;
+    // no egress authorization until after the ownership transaction.
+    let prior_lease = h.pg.issue_fake_read_lease(h.member, h.space).await.unwrap();
+    let prior_ticket =
+        h.pg.issue_fake_read_ticket(
+            h.member,
+            h.space,
+            prior_lease.lease_id,
+            h.object,
+            0,
+            100,
+            false,
+        )
+        .await
+        .unwrap();
+    let prior_challenge =
+        h.pg.issue_fake_read_challenge(h.member, prior_ticket.ticket_id)
+            .await
+            .unwrap();
+    h.pg.consume_fake_read_ticket(FixtureReadPresentation {
+        ticket: prior_ticket.ticket_id,
+        challenge: prior_challenge.challenge_id,
+        proof: prior_challenge.proof,
+        start: 0,
+        len: 100,
+    })
+    .await
+    .unwrap();
+    let prior_permit =
+        h.pg.permit_fake_read_chunk(prior_ticket.ticket_id, 100)
+            .await
+            .unwrap();
+    let served =
+        h.pg.serve_fake_read_permit(prior_permit.permit)
+            .await
+            .unwrap();
+    assert_eq!(served.object, h.object);
     let commit = h.operation(transfer).await;
     let commit_op: Uuid = serde_json::from_value(commit["operation"].clone()).unwrap();
     assert_eq!(
@@ -1003,6 +1052,24 @@ async fn fixture_transfer_tcp_atomic_commit_key_read_denied_then_verified_source
     assert_eq!(committed["over_limit"], false);
     assert_eq!(committed["source_cleanup_pending"], true);
     assert_eq!(h.state(transfer).await.1, "published");
+    assert!(
+        h.pg.egress_fake_read_permit(prior_permit.permit, 100)
+            .await
+            .is_err()
+    );
+    assert!(
+        h.pg.permit_fake_read_chunk(prior_ticket.ticket_id, 1)
+            .await
+            .is_err()
+    );
+    let prior_egress: i64 = sqlx::query_scalar(
+        "SELECT egress_bytes FROM app.space_fixture_read_progress WHERE ticket_id=$1",
+    )
+    .bind(prior_ticket.ticket_id.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(prior_egress, 0);
     let (owner,member):(Uuid,Option<Uuid>)=sqlx::query_as("SELECT s.owner_account_id,m.current_account_id FROM app.spaces s JOIN app.space_memberships m USING(space_id) WHERE s.space_id=$1").bind(h.space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert_eq!((owner, member), (new_account, None));
     // Old source still exists until verified post-publish cleanup. New

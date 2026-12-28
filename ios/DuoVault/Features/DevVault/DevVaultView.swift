@@ -47,6 +47,12 @@ struct DevVaultView: View {
         switch model.screen {
         case .closed, .opening:
             DevVaultNotice(model: model).padding(Theme.Spacing.large)
+        case .unavailable:
+            VStack(spacing: Theme.Spacing.medium) {
+                DevVaultNotice(model: model)
+                PrimaryButton(titleKey: "devvault.open") { Task { await model.open() } }
+                    .disabled(model.isBusy)
+            }.padding(Theme.Spacing.large)
         case .create:
             DevVaultCreateForm(model: model)
         case .recoveryKey(let key):
@@ -211,7 +217,7 @@ private struct DevVaultGrid: View {
         .onChange(of: picked) { items in
             guard !items.isEmpty else { return }
             picked = []
-            Task { await model.add(count: items.count) { try? await items[$0].loadTransferable(type: Data.self) } }
+            Task { await model.add(count: items.count) { try? await items[$0].loadTransferable(type: DevVaultPickedPhoto.self)?.content } }
         }
     }
 

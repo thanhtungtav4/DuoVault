@@ -49,6 +49,26 @@ async fn facts(
     })
 }
 impl PgStore {
+    /// Record one overdue deletion episode as an independent operational
+    /// audit receipt. No provider, notification, quota or lifecycle mutation.
+    /// # Errors
+    /// Invalid durable episode, lock drift, or database refusal.
+    pub async fn escalate_due_fake_space_deletion(&self) -> Result<bool, StoreError> {
+        let mut tx = self.begin().await?;
+        let changed=tx.run(async|conn|{
+            let now=crate::device_registry_fixture::db_now(conn).await?;
+            let candidate:Option<Uuid>=sqlx::query_scalar("SELECT d.space_id FROM app.space_fixture_deletion_episodes d JOIN app.space_lifecycles l USING(space_id) JOIN app.space_operation_ledger_entries e ON e.space_id=d.space_id AND e.operation_id=d.episode_operation_id WHERE l.phase_kind IN ('recovery_hold','delete_pending_provider') AND d.cause=l.delete_cause AND d.episode_started_at+interval '2592000 seconds'<=to_timestamp($1) AND NOT EXISTS(SELECT 1 FROM app.space_fixture_deletion_escalations a WHERE a.space_id=d.space_id AND a.episode_operation_id=d.episode_operation_id) AND NOT EXISTS(SELECT 1 FROM app.space_operation_ledger_entries later WHERE later.space_id=d.space_id AND later.sequence>e.sequence AND later.family='lifecycle' AND later.kind='recover' AND later.outcome='applied') AND NOT EXISTS(SELECT 1 FROM app.space_fixture_deletion_episodes later JOIN app.space_operation_ledger_entries le ON le.space_id=later.space_id AND le.operation_id=later.episode_operation_id WHERE later.space_id=d.space_id AND le.sequence>e.sequence) ORDER BY d.episode_started_at,d.space_id LIMIT 1").bind(now.get()).fetch_optional(&mut *conn).await?;
+            let Some(candidate)=candidate else{return Ok(false)};
+            let space=duovault_domain::ids::SpaceId::from_uuid(candidate).ok_or(INVALID)?;
+            crate::space_fixture_lifecycle::lock_lifecycle_participants(conn,space).await?;
+            let now=crate::device_registry_fixture::db_now(conn).await?;
+            let n=sqlx::query("INSERT INTO app.space_fixture_deletion_escalations(space_id,episode_operation_id,episode_started_at,observed_at,phase_kind,provider_total_bytes,provider_deleted_bytes) SELECT d.space_id,d.episode_operation_id,d.episode_started_at,to_timestamp($2),l.phase_kind,l.provider_progress_total_bytes,l.provider_progress_deleted_bytes FROM app.space_fixture_deletion_episodes d JOIN app.space_lifecycles l USING(space_id) JOIN app.space_operation_ledger_entries e ON e.space_id=d.space_id AND e.operation_id=d.episode_operation_id WHERE d.space_id=$1 AND l.phase_kind IN ('recovery_hold','delete_pending_provider') AND d.cause=l.delete_cause AND d.episode_started_at+interval '2592000 seconds'<=to_timestamp($2) AND NOT EXISTS(SELECT 1 FROM app.space_operation_ledger_entries later WHERE later.space_id=d.space_id AND later.sequence>e.sequence AND later.family='lifecycle' AND later.kind='recover' AND later.outcome='applied') AND NOT EXISTS(SELECT 1 FROM app.space_fixture_deletion_episodes later JOIN app.space_operation_ledger_entries le ON le.space_id=later.space_id AND le.operation_id=later.episode_operation_id WHERE later.space_id=d.space_id AND le.sequence>e.sequence) ON CONFLICT(space_id,episode_operation_id) DO NOTHING").bind(candidate).bind(now.get()).execute(&mut *conn).await?.rows_affected();
+            if n>1{return Err(INVALID)} Ok(n==1)
+        }).await?;
+        tx.commit().await?;
+        Ok(changed)
+    }
+
     /// Claim one due item/Space committed object. No claim inferred from bytes.
     /// # Errors
     /// Invalid durable state, stale scope or database refusal.

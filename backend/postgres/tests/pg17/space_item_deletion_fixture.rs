@@ -29,6 +29,15 @@ use duovault_postgres::{
 };
 use sqlx::Connection;
 
+async fn manifest(space: duovault_domain::ids::SpaceId) -> u64 {
+    let n: i64 = sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+        .bind(space.as_uuid())
+        .fetch_one(&mut admin().await)
+        .await
+        .unwrap();
+    u64::try_from(n).unwrap()
+}
+
 async fn published(
     pg: &PgStore,
     actor: FixtureVerifiedDevice,
@@ -42,7 +51,8 @@ async fn published(
                 space_id: space,
                 upload_id: upload.upload_id,
                 operation_id: UploadOperationId::new()
-            }
+            },
+            manifest(space).await
         )
         .await
         .unwrap(),
@@ -426,9 +436,13 @@ async fn member_withdraw_and_owner_commit_both_commit_orders() {
             let pg = pg.clone();
             tokio::spawn(async move { pg.withdraw_fake_space_member(member, input, proof).await })
         };
+        let expected_manifest = manifest(space).await;
         let launch_commit = || {
             let pg = pg.clone();
-            tokio::spawn(async move { pg.commit_fake_space_upload(owner, commit).await })
+            tokio::spawn(async move {
+                pg.commit_fake_space_upload(owner, commit, expected_manifest)
+                    .await
+            })
         };
         let (a, b) = if withdraw_first {
             let a = launch_withdraw();

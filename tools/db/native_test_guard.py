@@ -159,6 +159,7 @@ def app_clean_env(env):
 # with the existing core drift/relay groups.
 WORK8_NATIVE_PREFIXES = {
     "item-deletion": "space_item_deletion_fixture::",
+    "upload-fence": "space_upload_fence_fixture::",
     "lifecycle": "space_lifecycle_fixture::",
     "system-departure": "space_system_departure_fixture::",
     "transfer": "space_transfer_fixture::",
@@ -222,6 +223,7 @@ def run_full(make_env, cwd):
         # cluster-isolated, not merely in another database.
         prefixes = ("otp_effects::", "relay_admission::", "device_registry::", "space_fixture::", "space_upload_fixture::", "space_read_fixture::", *WORK8_NATIVE_PREFIXES.values())
         expiry = "otp_effects::otp_second_issue_after_real_challenge_expiry"
+        read_retention = "space_read_fixture::purge::real_over_three_hundred_issues_keep_bounded_ticket_and_sidecar_rows"
         native_groups = {
             "core": (sum((["--skip", p] for p in prefixes), []),
                      frozenset(n for n in native_names if not n.startswith(prefixes))),
@@ -231,7 +233,8 @@ def run_full(make_env, cwd):
             "device": ([prefixes[2]], frozenset(n for n in native_names if n.startswith(prefixes[2]))),
             "space": ([prefixes[3]], frozenset(n for n in native_names if n.startswith(prefixes[3]))),
             "upload": ([prefixes[4]], frozenset(n for n in native_names if n.startswith(prefixes[4]))),
-            "read": ([prefixes[5]], frozenset(n for n in native_names if n.startswith(prefixes[5]))),
+            "read-retention": ([read_retention, "--exact"], frozenset({read_retention})),
+            "read": ([prefixes[5], "--skip", read_retention], frozenset(n for n in native_names if n.startswith(prefixes[5]) and n != read_retention)),
         }
         native_groups.update(work8_native_groups(native_names))
         verify_partition(native_names, [expected for _, expected in native_groups.values()], "native listed groups")
@@ -296,12 +299,17 @@ def run_full(make_env, cwd):
         # its own separate disposable cluster.
         with ThreadPoolExecutor(max_workers=3) as pool:
             expiry_future = pool.submit(isolated, "otp-expiry")
+            # Real 301-issue retention waits actual 60s windows. Do not
+            # shorten policy or let a long shard delay the other read cases.
+            retention_future = pool.submit(isolated, "read-retention")
+            # Start the real deadline/retention lanes first (mostly waiting
+            # on their own PG clocks); keep the same exact isolated partition.
+            read_future = pool.submit(isolated, "read", "read-http")
             otp_future = pool.submit(isolated, "otp")
+            upload_future = pool.submit(isolated, "upload", "upload-http")
             relay_future = pool.submit(isolated, "relay", "relay-http")
             device_future = pool.submit(isolated, "device", "device-http")
             space_future = pool.submit(isolated, "space", "space-http")
-            upload_future = pool.submit(isolated, "upload", "upload-http")
-            read_future = pool.submit(isolated, "read", "read-http")
             work8_futures = {label: pool.submit(isolated, label) for label in WORK8_NATIVE_PREFIXES}
             lifecycle_http_future = pool.submit(isolated_app, "lifecycle-http")
             transfer_http_future = pool.submit(isolated_app, "transfer-http")
@@ -317,8 +325,9 @@ def run_full(make_env, cwd):
             work8_done = [future.result()[0] for future in work8_futures.values()]
             lifecycle_http_done = lifecycle_http_future.result()
             transfer_http_done = transfer_http_future.result()
+            retention_done, _ = retention_future.result()
             login_done, seed_done = login_future.result()
-        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done, upload_done, read_done, *work8_done], "executed native")
+        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done, upload_done, read_done, retention_done, *work8_done], "executed native")
         verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, upload_http_done, read_http_done, lifecycle_http_done, transfer_http_done, login_done], "executed app")
         verify_partition(seed_names, [seed_done], "executed seed")
         print(f"PG17 NATIVE CHECKED: {len(native_names)} PostgreSQL + {len(expected_app)} app + {len(seed_names)} seed; exact listed names once, zero failed/ignored", flush=True)

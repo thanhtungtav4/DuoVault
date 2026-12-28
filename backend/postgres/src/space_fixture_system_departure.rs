@@ -308,8 +308,12 @@ pub(crate) async fn depart_member_before_space_delete(
     let space = rows.lifecycle.space_id();
     // This helper checks the exact domain effects, including audit, owner
     // notification, revoke leases, cancel invites and epoch rotation.
-    observe_fixture_member_departure(&mut rows.lifecycle, &mut rows.audit, op, member, now)
-        .map_err(|_| INVALID)?;
+    if observe_fixture_member_departure(&mut rows.lifecycle, &mut rows.audit, op, member, now)
+        .map_err(|_| INVALID)?
+        .is_some()
+    {
+        return Err(INVALID);
+    }
     let mut h = Sha256::new();
     h.update(b"dev-terminal-member-departure-v1\0");
     h.update(space.as_uuid().as_bytes());

@@ -276,7 +276,11 @@ async fn mutate(
         _ => return Err(INVALID),
     };
     let at = now.get();
-    if copying {
+    // Every actual request/cancel changes the write-authority lifecycle
+    // even if the native policy version remains unchanged. 0051's guarded
+    // nonmanifest head update advances upload_state_version permanently.
+    // Exact replay returned above and never reaches this transition.
+    {
         let n=sqlx::query("UPDATE app.spaces SET generation=generation+1,policy_version=$2,updated_at=to_timestamp($3) WHERE space_id=$1 AND policy_version=$4").bind(s).bind(i(l.policy_version().get())?).bind(at).bind(i(input.policy_version.get())?).execute(&mut *conn).await?.rows_affected();
         if n != 1 {
             return Err(INVALID);
@@ -377,6 +381,41 @@ impl PgStore {
             .await?;
         tx.commit().await?;
         Ok(result)
+    }
+    /// Disposable PG fixture composition of two independently authorized
+    /// native transitions in ONE transaction. No arbitrary operation or
+    /// authority is added: recipient and transfer are identical and exact.
+    /// # Errors
+    /// Stale proof, wrong scope, replay, or any native/DB refusal.
+    pub async fn request_cancel_fake_space_transfer_atomic(
+        &self,
+        actor: FixtureVerifiedDevice,
+        request: FixtureTransferOperation,
+        cancel: FixtureTransferOperation,
+        reauth: VerifiedReauthentication,
+    ) -> Result<(), StoreError> {
+        if request.space != cancel.space
+            || request.transfer != cancel.transfer
+            || request.recipient != cancel.recipient
+            || request.epoch != cancel.epoch
+            || request.policy_version != cancel.policy_version
+            || request.operation == cancel.operation
+        {
+            return Err(INVALID);
+        }
+        let mut tx = self.begin().await?;
+        tx.run(async |conn| {
+            if mutate(conn, actor, request, Some(reauth)).await? != FixtureTransferMutation::Waiting
+            {
+                return Err(INVALID);
+            }
+            if mutate(conn, actor, cancel, None).await? != FixtureTransferMutation::Cancelled {
+                return Err(INVALID);
+            }
+            Ok(())
+        })
+        .await?;
+        tx.commit().await
     }
     /// Fixture owner cancels a waiting voluntary transfer from primary
     /// device. Does not grant authority over any copy or provider object.

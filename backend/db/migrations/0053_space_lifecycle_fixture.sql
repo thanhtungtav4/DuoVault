@@ -121,7 +121,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        '45c1f9f621a7a6ea115cb19ff80eda014df7ab902e82d2ef478fa08c9a667492' THEN
+        'fec6f5457fd2d454a6fb2c6b56c2643079a39ee8b5d1077e41b1aafd52e2ad33' THEN
         RAISE EXCEPTION 'duetvault lifecycle fixture preflight failed';
     END IF;
 END;
@@ -213,6 +213,73 @@ BEGIN
 END;
 $$;
 CREATE TRIGGER trg_space_fixture_lifecycle_refs BEFORE INSERT OR UPDATE OR DELETE ON app.space_fixture_lifecycle_refs FOR EACH ROW EXECUTE FUNCTION app.guard_space_fixture_lifecycle_refs();
+-- Operational audit: no new domain lifecycle kind, no terminal transition.
+CREATE TABLE app.space_fixture_deletion_episodes (
+    space_id uuid NOT NULL,
+    episode_operation_id uuid NOT NULL,
+    episode_started_at timestamptz NOT NULL,
+    cause text NOT NULL CHECK(cause IN ('requested','space_expiry')),
+    PRIMARY KEY(space_id,episode_operation_id),
+    FOREIGN KEY(space_id,episode_operation_id) REFERENCES app.space_operation_ledger_entries(space_id,operation_id)
+);
+CREATE FUNCTION app.guard_space_fixture_deletion_episodes() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+BEGIN
+    IF TG_OP<>'INSERT' OR NOT EXISTS(
+      SELECT 1 FROM app.space_lifecycles l JOIN app.space_operation_ledger_entries e USING(space_id)
+      JOIN app.space_fixture_lifecycle_refs r ON r.space_id=e.space_id AND r.operation_id=e.operation_id
+      WHERE l.space_id=NEW.space_id AND l.last_operation_id=NEW.episode_operation_id AND l.last_event_at=NEW.episode_started_at
+        AND l.phase_kind IN ('recovery_hold','delete_pending_provider') AND l.delete_cause=NEW.cause AND l.last_operation_outcome='applied'
+        AND e.operation_id=NEW.episode_operation_id AND e.family='lifecycle' AND e.outcome='applied' AND e.recorded_at=NEW.episode_started_at AND e.resulting_generation=l.generation
+        AND ((NEW.cause='requested' AND e.kind='request_delete' AND r.kind='request_delete' AND l.last_operation_kind='request_delete' AND r.actor_account_id=l.last_operation_actor_account_id)
+          OR (NEW.cause='space_expiry' AND e.kind='observe_space_expiry' AND r.kind='observe_space_expiry' AND l.last_operation_kind='observe_space_expiry' AND l.last_param_expiry_behavior='delete_space' AND r.actor_account_id IS NULL))
+    ) THEN PERFORM app.guard_fail(); END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_space_fixture_deletion_episodes BEFORE INSERT OR UPDATE OR DELETE ON app.space_fixture_deletion_episodes FOR EACH ROW EXECUTE FUNCTION app.guard_space_fixture_deletion_episodes();
+CREATE TABLE app.space_fixture_deletion_escalations (
+    space_id uuid NOT NULL,
+    episode_operation_id uuid NOT NULL,
+    episode_started_at timestamptz NOT NULL,
+    observed_at timestamptz NOT NULL,
+    phase_kind text NOT NULL CHECK(phase_kind IN ('recovery_hold','delete_pending_provider')),
+    provider_total_bytes numeric,
+    provider_deleted_bytes numeric,
+    PRIMARY KEY(space_id,episode_operation_id),
+    FOREIGN KEY(space_id,episode_operation_id) REFERENCES app.space_fixture_deletion_episodes(space_id,episode_operation_id),
+    CHECK(observed_at>=episode_started_at+interval '2592000 seconds'),
+    CHECK((provider_total_bytes IS NULL AND provider_deleted_bytes IS NULL) OR
+          (num_nonnulls(provider_total_bytes,provider_deleted_bytes)=2 AND provider_total_bytes>=0 AND provider_deleted_bytes>=0 AND provider_deleted_bytes<=provider_total_bytes))
+);
+CREATE FUNCTION app.guard_space_fixture_deletion_escalations() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE observed timestamptz;
+BEGIN
+    IF TG_OP<>'INSERT' THEN PERFORM app.guard_fail(); END IF;
+    -- This receipt takes only the Space lock, then reads immutable episode
+    -- facts; no account or provider mutation, quota release, or notification.
+    PERFORM 1 FROM app.spaces WHERE space_id=NEW.space_id FOR UPDATE;
+    observed:=pg_catalog.date_trunc('second',pg_catalog.clock_timestamp());
+    IF NEW.observed_at>observed OR NEW.observed_at<observed-interval '1 second' OR NOT EXISTS(
+      SELECT 1 FROM app.space_fixture_deletion_episodes d JOIN app.space_lifecycles l USING(space_id)
+      JOIN app.space_operation_ledger_entries e ON e.space_id=d.space_id AND e.operation_id=d.episode_operation_id
+      JOIN app.spaces s ON s.space_id=d.space_id
+      WHERE d.space_id=NEW.space_id AND d.episode_operation_id=NEW.episode_operation_id AND d.episode_started_at=NEW.episode_started_at
+        AND l.phase_kind=NEW.phase_kind AND l.delete_cause=d.cause AND l.phase_kind IN ('recovery_hold','delete_pending_provider')
+        AND NEW.observed_at>=d.episode_started_at+interval '2592000 seconds'
+        AND NEW.provider_total_bytes IS NOT DISTINCT FROM l.provider_progress_total_bytes
+        AND NEW.provider_deleted_bytes IS NOT DISTINCT FROM l.provider_progress_deleted_bytes
+        AND NOT EXISTS(SELECT 1 FROM app.space_operation_ledger_entries later WHERE later.space_id=d.space_id AND later.sequence>e.sequence AND later.family='lifecycle' AND later.kind='recover' AND later.outcome='applied')
+        AND NOT EXISTS(SELECT 1 FROM app.space_fixture_deletion_episodes later JOIN app.space_operation_ledger_entries le ON le.space_id=later.space_id AND le.operation_id=later.episode_operation_id WHERE later.space_id=d.space_id AND le.sequence>e.sequence)
+        AND NOT EXISTS(SELECT 1 FROM app.account_quota_ledger_markers q WHERE q.account_id=s.owner_account_id AND q.space_id=d.space_id AND q.marker_kind='space_release')
+    ) THEN PERFORM app.guard_fail(); END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_space_fixture_deletion_escalations BEFORE INSERT OR UPDATE OR DELETE ON app.space_fixture_deletion_escalations FOR EACH ROW EXECUTE FUNCTION app.guard_space_fixture_deletion_escalations();
+REVOKE ALL ON FUNCTION app.guard_space_fixture_deletion_episodes(),app.guard_space_fixture_deletion_escalations() FROM PUBLIC;
+REVOKE ALL ON TABLE app.space_fixture_deletion_episodes,app.space_fixture_deletion_escalations FROM PUBLIC;
+GRANT SELECT,INSERT ON app.space_fixture_deletion_episodes,app.space_fixture_deletion_escalations TO duetvault_app;
+
 CREATE FUNCTION app.guard_space_item_operation_refs() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
 BEGIN
     IF TG_OP<>'INSERT' OR NOT EXISTS(
@@ -395,7 +462,10 @@ GRANT SELECT,INSERT,UPDATE ON app.space_fixture_deletion_jobs TO duetvault_app;
 CREATE OR REPLACE FUNCTION app.guard_space_fixture_read_permit() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
 DECLARE t record; p record; observed timestamptz; binding record;
 BEGIN
-    IF TG_OP='DELETE' THEN PERFORM app.guard_fail(); END IF;
+    IF TG_OP='DELETE' THEN
+        IF pg_catalog.pg_trigger_depth()<>2 OR NOT app.space_fixture_read_purge_eligible(OLD.ticket_id) THEN PERFORM app.guard_fail(); END IF;
+        RETURN OLD;
+    END IF;
     SELECT * INTO binding FROM app.space_fixture_read_bindings WHERE ticket_id=NEW.ticket_id;
     SELECT * INTO t FROM app.account_access_ticket_entries WHERE account_id=binding.account_id AND sequence=binding.sequence;
     SELECT * INTO p FROM app.space_fixture_read_progress WHERE ticket_id=NEW.ticket_id;

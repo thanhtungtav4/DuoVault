@@ -31,6 +31,15 @@ use uuid::Uuid;
 
 // Real fixture domain operations produce the original immutable audience;
 // test does not hand-author a positive delivery or a fake receipt.
+async fn manifest(space: duovault_domain::ids::SpaceId) -> u64 {
+    let n: i64 = sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+        .bind(space.as_uuid())
+        .fetch_one(&mut admin().await)
+        .await
+        .unwrap();
+    u64::try_from(n).unwrap()
+}
+
 async fn notice(
     pg: &PgStore,
     secondary: bool,
@@ -70,6 +79,7 @@ async fn notice(
             upload_id: upload.upload_id,
             operation_id: UploadOperationId::new(),
         },
+        manifest(create.space_id).await,
     )
     .await
     .unwrap();

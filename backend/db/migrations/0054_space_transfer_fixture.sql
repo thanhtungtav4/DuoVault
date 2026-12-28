@@ -120,7 +120,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        '6ce57cfeb120632ff2da1525494c8be8a6c4bf4751e66744e9226fab4752f777' THEN
+        '7dae84b13ee9f79dd0b4a7780373a321ff1f0c65c3a2b3c6c1d0c3a09262b287' THEN
         RAISE EXCEPTION 'duetvault transfer fixture preflight failed';
     END IF;
 END;
@@ -429,29 +429,102 @@ BEGIN
 END;
 $$;
 
+-- Install after Work8 transfer tables, before the 0054 read item guards.
+-- A read uses the current owner's exact committed source registry, never
+-- a pending destination or a retired source. During voluntary copying
+-- the durable plan must still match every head fence; no closure origin.
+CREATE FUNCTION app.space_fixture_read_source_current(p_space uuid,p_object uuid) RETURNS boolean
+LANGUAGE sql STABLE SET search_path='' AS $$
+ SELECT EXISTS(
+   SELECT 1 FROM app.spaces s
+   JOIN app.space_lifecycles l USING(space_id)
+   JOIN app.space_upload_object_registry o ON o.space_id=s.space_id
+   JOIN app.space_item_uploads u ON u.upload_id=o.upload_id AND u.space_id=s.space_id
+   JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id
+   JOIN app.space_cloud_storages st ON st.space_id=s.space_id AND st.owner_account_id=s.owner_account_id
+     AND st.destination_cloud_connection_id=o.cloud_connection_id AND st.destination_storage_connection_id=o.storage_connection_id
+   WHERE s.space_id=p_space AND o.object_id=p_object AND o.state='committed' AND u.state='committed'
+     AND c.owner_account_id=s.owner_account_id AND c.state_kind='connected' AND st.phase='idle'
+     AND NOT l.security_lock AND NOT l.cloud_quota_policy_lock AND NOT l.expired_awaiting_extension AND l.over_limit_since IS NULL
+     AND NOT EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=s.space_id)
+     AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x JOIN app.space_fixture_transfer_runs r USING(transfer_id)
+                    WHERE x.source_object=o.object_id AND r.phase IN('published','complete'))
+     AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x WHERE x.destination_object=o.object_id)
+     AND (l.phase_kind IN ('open','transfer_waiting') OR
+       (l.phase_kind='transfer_copying' AND l.transfer_origin='voluntary' AND EXISTS(
+          SELECT 1 FROM app.space_fixture_transfer_runs r
+          JOIN app.space_fixture_transfer_objects x USING(transfer_id)
+          WHERE r.transfer_id=l.transfer_id AND r.phase='copying' AND r.space_id=s.space_id
+            AND r.from_owner=s.owner_account_id AND r.to_owner=l.transfer_to_member_account_id
+            AND r.source_cloud=o.cloud_connection_id AND r.source_storage=o.storage_connection_id
+            AND r.source_epoch=s.epoch AND r.copy_policy=s.policy_version
+            AND r.membership_version=s.membership_version AND r.manifest_version=s.manifest_version
+            AND r.state_version=s.generation AND x.source_object=o.object_id
+            AND x.ciphertext_size=o.ciphertext_size AND x.ciphertext_digest=o.ciphertext_digest
+            AND x.state IN ('reserved','copy_claimed','verified')
+       )))
+ )
+$$;
+REVOKE ALL ON FUNCTION app.space_fixture_read_source_current(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.space_fixture_read_source_current(uuid,uuid) TO duetvault_app;
+-- Source helper additive to the independently durable item/recovery guards.
 CREATE OR REPLACE FUNCTION app.guard_space_fixture_read_item_generation() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
 BEGIN
     IF NEW.item_generation IS NULL OR NEW.recovery_generation IS NULL OR NOT EXISTS(
       SELECT 1 FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id)
       JOIN app.space_item_deletions i ON i.space_id=u.space_id AND i.item_id=u.item_id
-      WHERE o.object_id=NEW.object_id AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE x.source_object=o.object_id AND r.phase IN ('published','complete')) AND i.state='present' AND i.generation=NEW.item_generation AND NEW.recovery_generation=(SELECT COALESCE(max(e.resulting_generation),0) FROM app.space_operation_ledger_entries e WHERE e.space_id=i.space_id AND e.family='lifecycle' AND e.kind='recover' AND e.outcome='applied')
+      WHERE o.object_id=NEW.object_id AND app.space_fixture_read_source_current(i.space_id,o.object_id)
+        AND i.state='present' AND i.generation=NEW.item_generation AND NEW.recovery_generation=(SELECT COALESCE(max(e.resulting_generation),0) FROM app.space_operation_ledger_entries e WHERE e.space_id=i.space_id AND e.family='lifecycle' AND e.kind='recover' AND e.outcome='applied')
     ) THEN PERFORM app.guard_fail(); END IF;
     RETURN NEW;
 END;
 $$;
-
 CREATE OR REPLACE FUNCTION app.guard_space_fixture_read_permit_item() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
 BEGIN
     IF NOT EXISTS(
       SELECT 1 FROM app.space_fixture_read_bindings b JOIN app.space_upload_object_registry o USING(object_id)
       JOIN app.space_item_uploads u USING(upload_id) JOIN app.space_item_deletions i ON i.space_id=u.space_id AND i.item_id=u.item_id
-      WHERE b.ticket_id=NEW.ticket_id AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE x.source_object=o.object_id AND r.phase IN ('published','complete')) AND i.state='present' AND i.generation=b.item_generation AND b.recovery_generation=(SELECT COALESCE(max(e.resulting_generation),0) FROM app.space_operation_ledger_entries e WHERE e.space_id=i.space_id AND e.family='lifecycle' AND e.kind='recover' AND e.outcome='applied')
+      WHERE b.ticket_id=NEW.ticket_id AND app.space_fixture_read_source_current(i.space_id,o.object_id)
+        AND i.state='present' AND i.generation=b.item_generation AND b.recovery_generation=(SELECT COALESCE(max(e.resulting_generation),0) FROM app.space_operation_ledger_entries e WHERE e.space_id=i.space_id AND e.family='lifecycle' AND e.kind='recover' AND e.outcome='applied')
     ) THEN PERFORM app.guard_fail(); END IF;
     RETURN NEW;
 END;
 $$;
 
--- Extend only the fixture receipt audience for the independently durable copy-start run.
+CREATE OR REPLACE FUNCTION app.guard_space_fixture_read_permit() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE t record; p record; observed timestamptz; binding record;
+BEGIN
+    IF TG_OP='DELETE' THEN
+        IF pg_catalog.pg_trigger_depth()<>2 OR NOT app.space_fixture_read_purge_eligible(OLD.ticket_id) THEN PERFORM app.guard_fail(); END IF;
+        RETURN OLD;
+    END IF;
+    SELECT * INTO binding FROM app.space_fixture_read_bindings WHERE ticket_id=NEW.ticket_id;
+    SELECT * INTO t FROM app.account_access_ticket_entries WHERE account_id=binding.account_id AND sequence=binding.sequence;
+    SELECT * INTO p FROM app.space_fixture_read_progress WHERE ticket_id=NEW.ticket_id;
+    observed:=pg_catalog.date_trunc('second',pg_catalog.clock_timestamp());
+    IF t.ticket_id IS NULL OR t.state_kind<>'in_flight' OR observed>=t.expires_at OR NEW.deadline_at<>t.expires_at
+        OR NEW.start_byte<t.range_start OR NEW.start_byte+NEW.byte_count>t.range_start+t.range_len
+        OR NOT EXISTS(SELECT 1 FROM app.space_fixture_read_key_epoch k WHERE k.singleton AND k.active_version=binding.key_version)
+        OR NOT EXISTS(SELECT 1 FROM app.space_lifecycles l WHERE l.space_id=t.space_id AND (l.phase_kind IN ('open','transfer_waiting') OR (l.phase_kind='transfer_copying' AND l.transfer_origin='voluntary')) AND NOT l.security_lock AND NOT l.cloud_quota_policy_lock AND NOT l.expired_awaiting_extension AND l.over_limit_since IS NULL)
+        OR NOT EXISTS(SELECT 1 FROM app.account_locks l JOIN app.account_closures c USING(account_id) JOIN app.account_email_changes e USING(account_id) WHERE l.account_id=t.account_id AND l.state_kind='unlocked' AND c.state_kind='active' AND e.state_kind='idle')
+        OR NOT EXISTS(SELECT 1 FROM app.space_fixture_view_sessions v JOIN app.account_auth_sessions a ON a.account_id=v.account_id AND a.session_id=v.auth_session_id JOIN app.account_auth_session_device_bindings b ON b.account_id=a.account_id AND b.session_id=a.session_id WHERE v.view_session_id=binding.view_session_id AND b.device_id=t.device_id AND a.revoked_at IS NULL AND a.expires_at>observed)
+        THEN PERFORM app.guard_fail(); END IF;
+    IF TG_OP='INSERT' THEN
+        IF NEW.state<>'issued' OR NEW.issued_at>observed OR NEW.issued_at<observed-interval '1 second'
+            OR NEW.start_byte+NEW.byte_count<>t.range_start+p.granted_bytes THEN PERFORM app.guard_fail(); END IF;
+    ELSE
+        IF OLD.state='issued' AND NEW.state='served' THEN NEW.served_at:=observed; END IF;
+        IF OLD.state='served' AND NEW.state='egressed' THEN NEW.egress_at:=observed; END IF;
+        IF (to_jsonb(NEW)-ARRAY['state','generation','served_at','egress_at']) IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['state','generation','served_at','egress_at'])
+            OR NEW.generation<>OLD.generation+1
+            OR NOT ((OLD.state='issued' AND NEW.state='served' AND NEW.served_at=observed)
+                OR (OLD.state='served' AND NEW.state='egressed' AND NEW.served_at=OLD.served_at AND NEW.egress_at=observed AND p.egress_bytes=NEW.start_byte+NEW.byte_count-t.range_start))
+            THEN PERFORM app.guard_fail(); END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION app.guard_space_fixture_notice_receipts() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
 DECLARE candidate record;
 BEGIN
@@ -525,5 +598,150 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+-- Each real non-manifest Space head advance supplies one transaction-local
+-- authority witness. The immutable 0051 trigger owns upload_state_version;
+-- caller-provided version, xmin, a manifest-only advance, or a previous
+-- transaction cannot supply evidence for a new lifecycle transition. Retain
+-- the consumed row until deferred cleanup so the same version cannot be reused.
+CREATE TABLE app.space_upload_fence_witnesses (
+    space_id uuid NOT NULL REFERENCES app.spaces(space_id),
+    txid xid8 NOT NULL,
+    upload_version bigint NOT NULL CHECK(upload_version BETWEEN 2 AND 1000000000),
+    head_generation bigint NOT NULL CHECK(head_generation BETWEEN 2 AND 1000000000),
+    old_owner uuid NOT NULL,
+    new_owner uuid NOT NULL,
+    consumer text CHECK(consumer IN('lifecycle','storage','ownership_composite')),
+    transfer_id uuid,
+    lifecycle_operation uuid,
+    storage_operation uuid,
+    PRIMARY KEY(space_id,txid,upload_version),
+    CHECK((transfer_id IS NULL)=(lifecycle_operation IS NULL)),
+    CHECK((consumer IS NOT DISTINCT FROM 'ownership_composite')=(storage_operation IS NOT NULL)),
+    CHECK(transfer_id IS NULL OR (old_owner<>new_owner AND consumer IN('lifecycle','ownership_composite')))
+);
+CREATE FUNCTION app.guard_space_upload_fence_witness() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+BEGIN
+    -- These writes only occur inside the fixed source/consumer/cleanup
+    -- triggers. A nested call alone supplies no authority: the actual current
+    -- version, transaction and single-use original witness must also match.
+    IF pg_trigger_depth()<>2 THEN PERFORM app.guard_fail(); END IF;
+    IF TG_OP='DELETE' THEN
+        IF OLD.txid<>pg_current_xact_id() THEN PERFORM app.guard_fail(); END IF;
+        RETURN OLD;
+    END IF;
+    IF NEW.txid<>pg_current_xact_id() OR NOT EXISTS(
+        SELECT 1 FROM app.spaces s WHERE s.space_id=NEW.space_id AND s.upload_state_version=NEW.upload_version
+          AND s.generation=NEW.head_generation AND s.owner_account_id=NEW.new_owner
+    ) THEN PERFORM app.guard_fail(); END IF;
+    IF TG_OP='INSERT' THEN
+        IF NEW.consumer IS NOT NULL OR num_nonnulls(NEW.transfer_id,NEW.lifecycle_operation,NEW.storage_operation)<>0 THEN PERFORM app.guard_fail(); END IF;
+    ELSE
+        IF (NEW.space_id,NEW.txid,NEW.upload_version,NEW.head_generation,NEW.old_owner,NEW.new_owner)
+            IS DISTINCT FROM (OLD.space_id,OLD.txid,OLD.upload_version,OLD.head_generation,OLD.old_owner,OLD.new_owner)
+            OR NOT (
+                (OLD.consumer IS NULL AND NEW.consumer IN('lifecycle','storage') AND NEW.storage_operation IS NULL)
+                OR (OLD.consumer='lifecycle' AND OLD.transfer_id IS NOT NULL AND NEW.consumer='ownership_composite'
+                    AND (NEW.transfer_id,NEW.lifecycle_operation) IS NOT DISTINCT FROM (OLD.transfer_id,OLD.lifecycle_operation)
+                    AND NEW.storage_operation IS NOT NULL)
+            ) THEN PERFORM app.guard_fail(); END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_space_upload_fence_witness_guard BEFORE INSERT OR UPDATE OR DELETE ON app.space_upload_fence_witnesses FOR EACH ROW EXECUTE FUNCTION app.guard_space_upload_fence_witness();
+CREATE FUNCTION app.record_space_upload_fence_witness() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+BEGIN
+    IF NEW.upload_state_version<>OLD.upload_state_version+1 OR NEW.generation<>OLD.generation+1 THEN PERFORM app.guard_fail(); END IF;
+    INSERT INTO app.space_upload_fence_witnesses(space_id,txid,upload_version,head_generation,old_owner,new_owner)
+      VALUES(NEW.space_id,pg_current_xact_id(),NEW.upload_state_version,NEW.generation,OLD.owner_account_id,NEW.owner_account_id);
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER trg_space_upload_fence_witness_source AFTER UPDATE ON app.spaces FOR EACH ROW WHEN(NEW.upload_state_version IS DISTINCT FROM OLD.upload_state_version) EXECUTE FUNCTION app.record_space_upload_fence_witness();
+CREATE FUNCTION app.require_space_lifecycle_upload_fence() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE witness_count integer; transfer uuid; operation uuid;
+BEGIN
+    -- Rights axes rather than the journal generation: no invalidation solely
+    -- for a verified retired-source cleanup or provider progress receipt.
+    -- Any future distinct phase is caught without enumerating phase names.
+    IF (NEW.owner_account_id,NEW.member_account_id,NEW.delete_mode,NEW.phase_kind,NEW.security_lock,NEW.cloud_quota_policy_lock,
+        NEW.over_limit_since,NEW.over_limit_resolve_by,NEW.expired_awaiting_extension,NEW.epoch,NEW.policy_version,
+        NEW.transfer_id,NEW.transfer_to_member_account_id,NEW.transfer_origin,NEW.recovery_deadline,NEW.closure_deadline)
+        IS NOT DISTINCT FROM (OLD.owner_account_id,OLD.member_account_id,OLD.delete_mode,OLD.phase_kind,OLD.security_lock,OLD.cloud_quota_policy_lock,
+        OLD.over_limit_since,OLD.over_limit_resolve_by,OLD.expired_awaiting_extension,OLD.epoch,OLD.policy_version,
+        OLD.transfer_id,OLD.transfer_to_member_account_id,OLD.transfer_origin,OLD.recovery_deadline,OLD.closure_deadline) THEN RETURN NEW; END IF;
+    IF NEW.owner_account_id<>OLD.owner_account_id THEN
+        IF OLD.phase_kind<>'transfer_copying' OR NEW.phase_kind<>'open' OR NEW.last_operation_kind IS DISTINCT FROM 'commit_transfer'
+            OR NEW.pending_source_transfer_id IS DISTINCT FROM OLD.transfer_id OR NEW.pending_source_former_owner_account_id IS DISTINCT FROM OLD.owner_account_id
+            OR NEW.last_operation_id IS NULL OR NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_runs r
+                WHERE r.transfer_id=OLD.transfer_id AND r.space_id=NEW.space_id AND r.phase='copying'
+                  AND r.from_owner=OLD.owner_account_id AND r.to_owner=NEW.owner_account_id
+                  AND r.source_epoch=OLD.epoch AND r.copy_policy=OLD.policy_version) THEN PERFORM app.guard_fail(); END IF;
+        transfer:=OLD.transfer_id; operation:=NEW.last_operation_id;
+    END IF;
+    UPDATE app.space_upload_fence_witnesses w SET consumer='lifecycle',transfer_id=transfer,lifecycle_operation=operation
+      FROM app.spaces s WHERE s.space_id=NEW.space_id AND (s.owner_account_id,s.epoch,s.policy_version)=(NEW.owner_account_id,NEW.epoch,NEW.policy_version)
+        AND w.space_id=s.space_id AND w.txid=pg_current_xact_id() AND w.upload_version=s.upload_state_version AND w.head_generation=s.generation
+        AND w.old_owner=OLD.owner_account_id AND w.new_owner=NEW.owner_account_id AND w.consumer IS NULL;
+    GET DIAGNOSTICS witness_count=ROW_COUNT;
+    IF witness_count<>1 THEN PERFORM app.guard_fail(); END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_space_lifecycle_upload_fence BEFORE UPDATE ON app.space_lifecycles FOR EACH ROW EXECUTE FUNCTION app.require_space_lifecycle_upload_fence();
+CREATE FUNCTION app.require_space_storage_upload_fence() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE witness_count integer;
+BEGIN
+    IF (NEW.owner_account_id,NEW.destination_cloud_connection_id,NEW.destination_storage_connection_id,NEW.phase,NEW.migration_id,
+        NEW.from_cloud_connection_id,NEW.from_storage_connection_id,NEW.to_cloud_connection_id,NEW.to_storage_connection_id)
+        IS NOT DISTINCT FROM (OLD.owner_account_id,OLD.destination_cloud_connection_id,OLD.destination_storage_connection_id,OLD.phase,OLD.migration_id,
+        OLD.from_cloud_connection_id,OLD.from_storage_connection_id,OLD.to_cloud_connection_id,OLD.to_storage_connection_id) THEN RETURN NEW; END IF;
+    IF OLD.owner_account_id<>NEW.owner_account_id THEN
+        -- Only one exact typed ownership composite may consume both axes on
+        -- one head witness; unrelated storage and lifecycle changes may not.
+        IF NEW.last_operation_kind<>'observe_ownership_transfer' OR OLD.phase<>'idle' OR NEW.phase<>'idle' THEN PERFORM app.guard_fail(); END IF;
+        UPDATE app.space_upload_fence_witnesses w SET consumer='ownership_composite',storage_operation=NEW.last_operation_id
+          FROM app.spaces s JOIN app.space_lifecycles l USING(space_id),app.space_fixture_transfer_runs r
+          WHERE s.space_id=NEW.space_id AND l.owner_account_id=NEW.owner_account_id AND l.last_operation_kind='commit_transfer'
+            AND w.space_id=s.space_id AND w.txid=pg_current_xact_id() AND w.upload_version=s.upload_state_version AND w.head_generation=s.generation
+            AND w.consumer='lifecycle' AND w.old_owner=OLD.owner_account_id AND w.new_owner=NEW.owner_account_id
+            AND w.transfer_id=r.transfer_id AND l.pending_source_transfer_id=r.transfer_id AND w.lifecycle_operation=l.last_operation_id
+            AND r.space_id=s.space_id AND r.phase='copying' AND r.from_owner=OLD.owner_account_id AND r.to_owner=NEW.owner_account_id
+            AND r.source_storage_genesis_operation=OLD.last_operation_id AND r.state_version+1=w.head_generation
+            AND (r.source_cloud,r.source_storage,r.destination_cloud,r.destination_storage)=(OLD.destination_cloud_connection_id,OLD.destination_storage_connection_id,NEW.destination_cloud_connection_id,NEW.destination_storage_connection_id);
+    ELSE
+        UPDATE app.space_upload_fence_witnesses w SET consumer='storage'
+          FROM app.spaces s WHERE s.space_id=NEW.space_id AND s.owner_account_id=NEW.owner_account_id AND w.space_id=s.space_id
+            AND w.txid=pg_current_xact_id() AND w.upload_version=s.upload_state_version AND w.head_generation=s.generation
+            AND w.old_owner=OLD.owner_account_id AND w.new_owner=NEW.owner_account_id AND w.consumer IS NULL;
+    END IF;
+    GET DIAGNOSTICS witness_count=ROW_COUNT;
+    IF witness_count<>1 THEN PERFORM app.guard_fail(); END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_space_storage_upload_fence BEFORE UPDATE ON app.space_cloud_storages FOR EACH ROW EXECUTE FUNCTION app.require_space_storage_upload_fence();
+CREATE FUNCTION app.clear_space_upload_fence_witness() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE witness record; removed integer;
+BEGIN
+    SELECT * INTO witness FROM app.space_upload_fence_witnesses w WHERE (w.space_id,w.txid,w.upload_version)=(NEW.space_id,NEW.txid,NEW.upload_version);
+    IF NOT FOUND OR witness.txid<>pg_current_xact_id() THEN PERFORM app.guard_fail(); END IF;
+    IF witness.old_owner<>witness.new_owner THEN
+        IF witness.consumer IS DISTINCT FROM 'ownership_composite' OR NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_runs r
+          WHERE r.transfer_id=witness.transfer_id AND r.space_id=witness.space_id AND r.from_owner=witness.old_owner AND r.to_owner=witness.new_owner
+            AND r.state_version+1=witness.head_generation AND r.phase IN('published','complete')
+            AND r.commit_operation=witness.lifecycle_operation AND r.storage_observation_operation=witness.storage_operation) THEN PERFORM app.guard_fail(); END IF;
+    END IF;
+    DELETE FROM app.space_upload_fence_witnesses w WHERE (w.space_id,w.txid,w.upload_version)=(NEW.space_id,NEW.txid,NEW.upload_version);
+    GET DIAGNOSTICS removed=ROW_COUNT;
+    IF removed<>1 THEN PERFORM app.guard_fail(); END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER trg_space_upload_fence_witness_clear AFTER INSERT ON app.space_upload_fence_witnesses DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.clear_space_upload_fence_witness();
+REVOKE ALL ON TABLE app.space_upload_fence_witnesses FROM PUBLIC;
+GRANT SELECT,INSERT,UPDATE,DELETE ON app.space_upload_fence_witnesses TO duetvault_app;
+REVOKE ALL ON FUNCTION app.guard_space_upload_fence_witness(),app.record_space_upload_fence_witness(),app.require_space_lifecycle_upload_fence(),app.require_space_storage_upload_fence(),app.clear_space_upload_fence_witness() FROM PUBLIC;
 
 COMMIT;

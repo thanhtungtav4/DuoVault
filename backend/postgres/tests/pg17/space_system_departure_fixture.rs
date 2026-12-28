@@ -68,7 +68,17 @@ async fn publish(
                 space_id: space,
                 upload_id: upload.upload_id,
                 operation_id: UploadOperationId::new()
-            }
+            },
+            u64::try_from(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT manifest_version FROM app.spaces WHERE space_id=$1"
+                )
+                .bind(space.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap()
+            )
+            .unwrap(),
         )
         .await
         .unwrap(),

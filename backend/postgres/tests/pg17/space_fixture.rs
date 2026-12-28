@@ -826,15 +826,9 @@ pub(super) async fn add_secondary(
         FixturePendingResult::Created
     );
     actor.expected.generation += 1;
-    // The pending commit advances registry.last_event_at. On a real second
-    // boundary the earlier request time is stale for approval; sample the
-    // disposable database clock again after that commit, without tolerance.
-    let at = UnixSeconds::new(
-        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
-            .fetch_one(&mut admin().await)
-            .await
-            .unwrap(),
-    );
+    // Begin stamped the registry with DB time; approval evidence observed
+    // before that event is correctly refused, so observe it afresh.
+    let at = UnixSeconds::new(now());
     let until = UnixSeconds::new(at.get() + 60);
     let op = DeviceOperationId::new();
     let assertion = VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
@@ -1365,5 +1359,351 @@ async fn space_owner_revoke_and_member_leave_both_commit_orders() {
             O::Retry(duovault_domain::invite::JoinOutcome::Accepted)
         );
         assert!(pg.list_fake_spaces(candidate).await.unwrap().is_empty());
+    }
+}
+
+#[derive(Clone, Copy)]
+enum UnrelatedRegistryOperation {
+    EndPending,
+    Confirm,
+    Depart,
+}
+
+async fn assert_unrelated_registry_denied(operation: UnrelatedRegistryOperation) {
+    use duovault_domain::{
+        ids::{LifecycleOperationId, MembershipOperationId, SensitiveOperationId},
+        lease::PolicyVersion,
+        sensitive_action::{
+            GrantSessionBinding, ReauthenticationMethod, SensitiveAction, VerifiedReauthentication,
+        },
+        space::Epoch,
+    };
+    use duovault_postgres::{
+        FixtureMemberDeparture, FixturePendingAction, fixture_departure_binding,
+    };
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let candidate = bound_candidate(&pg).await;
+    let unrelated = bound_candidate(&pg).await;
+    let proof = issue(&pg, owner, space).await;
+    pg.consume_fake_invite(candidate, proof).await.unwrap();
+    let mut blocker = admin().await;
+    let mut tx = blocker.begin().await.unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(unrelated.expected.account_id.as_uuid())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let limit = std::time::Duration::from_millis(500);
+    let result = match operation {
+        UnrelatedRegistryOperation::EndPending => tokio::time::timeout(
+            limit,
+            pg.end_fake_pending(
+                owner,
+                proof,
+                unrelated.expected.account_id,
+                FixturePendingAction::OwnerReject,
+            ),
+        )
+        .await
+        .map(|r| r.map(|_| ())),
+        UnrelatedRegistryOperation::Confirm => {
+            let wrong_confirm = confirm_input(proof, unrelated);
+            tokio::time::timeout(limit, confirm(&pg, owner, wrong_confirm)).await
+        }
+        UnrelatedRegistryOperation::Depart => {
+            let wrong_depart = FixtureMemberDeparture {
+                space,
+                owner: owner.expected.account_id,
+                member: unrelated.expected.account_id,
+                membership_operation: MembershipOperationId::new(),
+                lifecycle_operation: LifecycleOperationId::new(),
+                epoch: Epoch::INITIAL,
+                policy_version: PolicyVersion::new(1),
+            };
+            let at = UnixSeconds::new(now());
+            let reauth =
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    owner.expected.account_id,
+                    Some(owner.device_id),
+                    SensitiveOperationId::from_uuid(wrong_depart.membership_operation.as_uuid())
+                        .unwrap(),
+                    SensitiveAction::RevokeMember {
+                        space,
+                        member: wrong_depart.member,
+                    },
+                    ReauthenticationMethod::VaultPassword,
+                    at,
+                    UnixSeconds::new(at.get() + 60),
+                    fixture_departure_binding(owner, wrong_depart, true),
+                    GrantSessionBinding::from_server_session(owner.session_id).unwrap(),
+                );
+            tokio::time::timeout(
+                limit,
+                pg.depart_fake_space_member(owner, wrong_depart, Some(reauth)),
+            )
+            .await
+        }
+    };
+    tx.rollback().await.unwrap();
+    assert!(
+        matches!(result, Ok(Err(_))),
+        "unrelated target must deny without waiting for registry"
+    );
+}
+#[tokio::test]
+async fn space_unrelated_registry_end_pending_denied_without_lock() {
+    assert_unrelated_registry_denied(UnrelatedRegistryOperation::EndPending).await;
+}
+#[tokio::test]
+async fn space_unrelated_registry_confirm_denied_without_lock() {
+    assert_unrelated_registry_denied(UnrelatedRegistryOperation::Confirm).await;
+}
+#[tokio::test]
+async fn space_unrelated_registry_depart_denied_without_lock() {
+    assert_unrelated_registry_denied(UnrelatedRegistryOperation::Depart).await;
+}
+
+async fn pending_space_with_expiry(
+    pg: &duovault_postgres::PgStore,
+    start: duovault_domain::space_config::ExpiryStart,
+    duration: i64,
+) -> (
+    FixtureVerifiedDevice,
+    FixtureVerifiedDevice,
+    duovault_postgres::FixtureInviteProof,
+    i64,
+) {
+    use duovault_domain::{lifecycle::ExpiryBehavior, space_config::SpaceExpiry};
+    let (owner, cloud) = seed_actor(pg).await;
+    pg.bind_fake_verified_device(owner).await.unwrap();
+    let candidate = bound_candidate(pg).await;
+    let mut input = create_input(cloud);
+    input.config = SpaceConfig::new(
+        MemberPermissions {
+            can_view: true,
+            can_add: false,
+            can_delete_own_items: false,
+            can_delete_space: false,
+        },
+        AccessMode::TimeLimited,
+        Some(SpaceExpiry::new(duration, start, ExpiryBehavior::CeaseAccess).unwrap()),
+        true,
+        false,
+        UnknownDevicePolicy::Block,
+    )
+    .unwrap();
+    pg.create_fake_space(owner, input).await.unwrap();
+    let proof = issue(pg, owner, input.space_id).await;
+    assert_eq!(
+        pg.consume_fake_invite(candidate, proof).await.unwrap(),
+        duovault_postgres::FixtureInviteOutcome::Pending
+    );
+    let deadline:i64=sqlx::query_scalar("SELECT extract(epoch FROM created_at)::bigint+expiry_duration_secs FROM app.space_configurations WHERE space_id=$1").bind(input.space_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    (owner, candidate, proof, deadline)
+}
+async fn wait_db_second(target: i64) -> i64 {
+    let mut conn = admin().await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let at: i64 =
+                sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+                    .fetch_one(&mut conn)
+                    .await
+                    .unwrap();
+            if at >= target {
+                break at;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+async fn confirm_state_fingerprint(
+    space: SpaceId,
+    invite: duovault_domain::ids::InviteId,
+    candidate: duovault_domain::ids::AccountId,
+) -> String {
+    sqlx::query_scalar("SELECT md5(jsonb_build_array(to_jsonb(s),to_jsonb(m),to_jsonb(l),to_jsonb(i),to_jsonb(slot),to_jsonb(a),to_jsonb(h),to_jsonb(c))::text) FROM app.spaces s JOIN app.space_memberships m USING(space_id) JOIN app.space_lifecycles l USING(space_id) JOIN app.space_invites i USING(space_id) JOIN app.space_invite_slots slot USING(space_id) JOIN app.space_audit_logs a USING(space_id) JOIN app.space_operation_ledgers h USING(space_id) JOIN app.account_operation_ledgers c ON c.account_id=$3 WHERE s.space_id=$1 AND i.invite_id=$2").bind(space.as_uuid()).bind(invite.as_uuid()).bind(candidate.as_uuid()).fetch_one(&mut admin().await).await.unwrap()
+}
+
+#[tokio::test]
+async fn space_confirmation_exact_creation_deadline_and_retry() {
+    use duovault_domain::{lease::PolicyVersion, space_config::ExpiryStart};
+    let pg = store().await;
+    // A heavily scheduled runner can miss a one-second acceptance window.
+    // Retry a bounded number of freshly seeded independent fixtures only if
+    // real DB time proves the window was missed. The test MUST observe an
+    // accepted join at deadline-1, not merely any earlier successful join.
+    let mut witnessed = None;
+    for _ in 0..4 {
+        let (owner, candidate, proof, deadline) =
+            pending_space_with_expiry(&pg, ExpiryStart::FromCreation, 10).await;
+        let input = confirm_input(proof, candidate);
+        if wait_db_second(deadline - 1).await != deadline - 1 {
+            continue;
+        }
+        let result = confirm(&pg, owner, input).await;
+        if result.is_ok() {
+            let joined:i64=sqlx::query_scalar("SELECT extract(epoch FROM current_joined_at)::bigint FROM app.space_memberships WHERE space_id=$1").bind(proof.space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+            assert_eq!(joined, deadline - 1);
+            witnessed = Some((owner, candidate, proof, deadline, input));
+            break;
+        }
+        let actual: i64 =
+            sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        assert!(
+            actual >= deadline,
+            "a failed join before the deadline is not a scheduling miss"
+        );
+    }
+    let (owner, candidate, proof, deadline, input) =
+        witnessed.expect("must observe acceptance at exact deadline-1 within four fresh fixtures");
+    assert!(wait_db_second(deadline).await >= deadline);
+    let retry = duovault_postgres::FixtureConfirmMember {
+        policy_version: PolicyVersion::new(2),
+        ..input
+    };
+    let before =
+        confirm_state_fingerprint(proof.space, proof.invite, candidate.expected.account_id).await;
+    confirm(&pg, owner, retry).await.unwrap();
+    assert_eq!(
+        confirm_state_fingerprint(proof.space, proof.invite, candidate.expected.account_id).await,
+        before
+    );
+    let (owner, candidate, proof, deadline) =
+        pending_space_with_expiry(&pg, ExpiryStart::FromCreation, 10).await;
+    let input = confirm_input(proof, candidate);
+    assert!(wait_db_second(deadline).await >= deadline);
+    let before =
+        confirm_state_fingerprint(proof.space, proof.invite, candidate.expected.account_id).await;
+    assert!(
+        confirm(&pg, owner, input).await.is_err(),
+        "pending request must not confirm at exact Space deadline"
+    );
+    assert_eq!(
+        confirm_state_fingerprint(proof.space, proof.invite, candidate.expected.account_id).await,
+        before,
+        "denial must not mutate any head or invited relationship"
+    );
+    let (owner, candidate, proof, creation_plus_duration) =
+        pending_space_with_expiry(&pg, ExpiryStart::FromJoin, 1).await;
+    if now() < creation_plus_duration {
+        assert!(wait_db_second(creation_plus_duration).await >= creation_plus_duration);
+    }
+    confirm(&pg, owner, confirm_input(proof, candidate))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn space_direct_sql_consume_and_reissue_two_commit_orders() {
+    use std::time::Duration;
+    let pg = store().await;
+    for consume_first in [true, false] {
+        let (owner, space) = new_space(&pg).await;
+        let candidate = bound_candidate(&pg).await;
+        let proof = issue(&pg, owner, space).await;
+        let sid = space.as_uuid();
+        let old = proof.invite.as_uuid();
+        let fresh = Uuid::new_v4();
+        let owner_id = owner.expected.account_id.as_uuid();
+        let candidate_id = candidate.expected.account_id.as_uuid();
+        let attempt = proof.attempt.as_uuid();
+        async fn consume(
+            c: &mut sqlx::PgConnection,
+            old: Uuid,
+            sid: Uuid,
+            candidate: Uuid,
+            attempt: Uuid,
+        ) -> Result<u64, sqlx::Error> {
+            let n=sqlx::query("UPDATE app.space_invites SET generation=generation+1,state='consumed',code_digest=NULL,consumed_by_account_id=$2,join_attempt_id=$3,join_outcome='pending',updated_at=date_trunc('second',clock_timestamp()) WHERE invite_id=$1 AND state='active'").bind(old).bind(candidate).bind(attempt).execute(&mut *c).await?.rows_affected();
+            if n == 1 {
+                sqlx::query("UPDATE app.space_invite_slots SET generation=generation+1,current_invite_id=NULL,updated_at=date_trunc('second',clock_timestamp()) WHERE space_id=$1").bind(sid).execute(c).await?;
+            }
+            Ok(n)
+        }
+        async fn reissue(
+            c: &mut sqlx::PgConnection,
+            sid: Uuid,
+            owner: Uuid,
+            fresh: Uuid,
+        ) -> Result<(), sqlx::Error> {
+            sqlx::query("INSERT INTO app.space_invites(invite_id,space_id,owner_account_id,generation,state,code_digest,created_at,expires_at,updated_at) VALUES($1,$2,$3,1,'active',$4,date_trunc('second',clock_timestamp()),date_trunc('second',clock_timestamp())+interval '60 seconds',date_trunc('second',clock_timestamp()))").bind(fresh).bind(sid).bind(owner).bind([9_u8;32].as_slice()).execute(&mut *c).await?;
+            sqlx::query("UPDATE app.space_invite_slots SET generation=generation+1,current_invite_id=$2,updated_at=date_trunc('second',clock_timestamp()) WHERE space_id=$1").bind(sid).bind(fresh).execute(c).await?;
+            Ok(())
+        }
+        let mut a = admin().await;
+        let mut tx = a.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        if consume_first {
+            assert_eq!(
+                consume(&mut tx, old, sid, candidate_id, attempt)
+                    .await
+                    .unwrap(),
+                1
+            );
+            let mut other = tokio::spawn(async move {
+                let mut b = admin().await;
+                let mut t = b.begin().await.unwrap();
+                sqlx::query("SET LOCAL ROLE duetvault_app")
+                    .execute(&mut *t)
+                    .await
+                    .unwrap();
+                match reissue(&mut t, sid, owner_id, fresh).await {
+                    Ok(()) => t.commit().await,
+                    Err(e) => {
+                        t.rollback().await.unwrap();
+                        Err(e)
+                    }
+                }
+            });
+            assert!(
+                tokio::time::timeout(Duration::from_millis(150), &mut other)
+                    .await
+                    .is_err(),
+                "reissue must wait while consume uncommitted"
+            );
+            tx.commit().await.unwrap();
+            assert!(
+                other.await.unwrap().is_err(),
+                "raw issue must deny after pending commits"
+            );
+        } else {
+            sqlx::query("UPDATE app.space_invites SET generation=generation+1,state='superseded',code_digest=NULL,updated_at=date_trunc('second',clock_timestamp()) WHERE invite_id=$1 AND state='active'").bind(old).execute(&mut *tx).await.unwrap();
+            reissue(&mut tx, sid, owner_id, fresh).await.unwrap();
+            let mut other = tokio::spawn(async move {
+                let mut b = admin().await;
+                let mut t = b.begin().await.unwrap();
+                sqlx::query("SET LOCAL ROLE duetvault_app")
+                    .execute(&mut *t)
+                    .await
+                    .unwrap();
+                let n = consume(&mut t, old, sid, candidate_id, attempt)
+                    .await
+                    .unwrap();
+                t.commit().await.unwrap();
+                n
+            });
+            assert!(
+                tokio::time::timeout(Duration::from_millis(150), &mut other)
+                    .await
+                    .is_err(),
+                "consume must wait while replacement uncommitted"
+            );
+            tx.commit().await.unwrap();
+            assert_eq!(other.await.unwrap(), 0);
+        }
+        let result:(i64,i64)=sqlx::query_as("SELECT count(*) FILTER(WHERE state='active'),count(*) FILTER(WHERE state='consumed' AND join_outcome='pending') FROM app.space_invites WHERE space_id=$1").bind(sid).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(result, if consume_first { (0, 1) } else { (1, 0) });
     }
 }

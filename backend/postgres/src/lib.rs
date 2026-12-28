@@ -134,6 +134,8 @@ pub use space_fixture_read_lease::FixtureReadLease;
 
 #[cfg(pg17_tests)]
 mod space_fixture_read_ledger;
+#[cfg(pg17_tests)]
+mod space_fixture_read_purge;
 
 #[cfg(pg17_tests)]
 mod space_fixture_read;
@@ -199,3 +201,9 @@ mod space_fixture_transfer_commit;
 pub use space_fixture_transfer_commit::{
     FixtureTransferCommitOutcome, fixture_transfer_commit_binding,
 };
+
+#[cfg(pg17_tests)]
+mod space_fixture_read_revocation_debt;
+
+#[cfg(pg17_tests)]
+pub use space_fixture_security::{FixtureTopologyEvent, FixtureTopologyProbe};

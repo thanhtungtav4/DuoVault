@@ -13,14 +13,14 @@ use duovault_domain::{
     ids::{AccountId, LeaseId, SessionId, SpaceId},
     invite::UnixSeconds,
     lease::{
-        AccessMode, DeviceState, EntryAuthentication, EntryAuthenticationEvidence,
+        AccessMode, AccountState, DeviceState, EntryAuthentication, EntryAuthenticationEvidence,
         ExpectedLeaseBinding, Lease, LeaseAuthorizationSnapshot, LeasePolicy, MembershipState,
         PolicyVersion, PresenceEvidence, authorize_lease_request,
     },
     lifecycle::{LifecycleSnapshot, SpaceLifecycle},
     permission::{DeviceContext, MemberPermissions},
     pg17_space_fixture::{FixtureLeaseStored, rehydrate_fixture_lease},
-    sensitive_action::DeviceTrustState,
+    sensitive_action::{AccountRestriction, DeviceTrustState},
     space::{Epoch, Role},
 };
 use sqlx::{PgConnection, Row};
@@ -56,6 +56,13 @@ pub(crate) async fn actor_view(
     let at = db_now(conn).await?;
     let registry = crate::device_registry_read::load_locked(conn, &actor.expected, at).await?;
     let (authority, identity) = account_snapshot(conn, &actor.expected).await?;
+    // Account remains Active while defensively locked. The lease snapshot
+    // only has AccountState; do not silently lose the independent lock axis.
+    if authority.account_state != AccountState::Active
+        || matches!(authority.restriction, AccountRestriction::Locked { .. })
+    {
+        return Err(INVALID);
+    }
     owner_eligible(conn, owner).await?;
     let row = lock_space(conn, space).await?;
     crate::space_fixture_security::require_no_security_fence(conn, space).await?;

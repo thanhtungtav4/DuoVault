@@ -397,7 +397,7 @@ pub fn observe_fixture_member_departure(
     op: crate::ids::LifecycleOperationId,
     member: crate::ids::AccountId,
     now: UnixSeconds,
-) -> Result<(), crate::lifecycle::LifecycleError> {
+) -> Result<Option<crate::ids::TransferId>, crate::lifecycle::LifecycleError> {
     use crate::lifecycle::{
         LifecycleEffect, LifecycleError, LifecycleEventKind, NotifyTarget, TransitionOutcome,
     };
@@ -426,6 +426,14 @@ pub fn observe_fixture_member_departure(
     if planned.sequence().is_none() {
         return Err(LifecycleError::OperationConflict);
     }
+    let cancelling = match lifecycle.phase() {
+        crate::lifecycle::LifecyclePhase::TransferCopying {
+            transfer,
+            origin: crate::lifecycle::TransferOrigin::Voluntary,
+            ..
+        } => Some(transfer.id),
+        _ => None,
+    };
     let out = lifecycle.observe_member_departure(op, member, now)?;
     let expected = [
         LifecycleEffect::Audit(LifecycleEventKind::MemberDeparted),
@@ -438,11 +446,18 @@ pub fn observe_fixture_member_departure(
         LifecycleEffect::RotateEpoch(lifecycle.epoch()),
         LifecycleEffect::ClearDeviceCacheOnNextConnect,
     ];
-    if !matches!(out,TransitionOutcome::Applied{effects} if effects.as_slice()==expected) {
+    let mut required = expected.to_vec();
+    if let Some(transfer_id) = cancelling {
+        if lifecycle.phase() != crate::lifecycle::LifecyclePhase::Open {
+            return Err(LifecycleError::OperationConflict);
+        }
+        required.push(LifecycleEffect::CancelCopyAndCleanupDestination { transfer_id });
+    }
+    if !matches!(out,TransitionOutcome::Applied{effects} if effects==required) {
         return Err(LifecycleError::OperationConflict);
     }
     audit.commit_append(planned);
-    Ok(())
+    Ok(cancelling)
 }
 
 /// Explicit fixture device-revocation security lock, never a membership
@@ -901,6 +916,23 @@ pub fn record_fixture_lifecycle(
             let last = lifecycle.to_record().last_operation().ok_or(invalid)?;
             if last.id != operation
                 || last.kind != LifecycleOperationKind::ObserveSpaceExpiry
+                || last.actor.is_some()
+                || last.outcome != RecordedOutcome::Applied
+                || last.resulting_policy_version != lifecycle.policy_version()
+            {
+                return Err(invalid);
+            }
+            None
+        }
+        Kind::SetCloudLock | Kind::ClearCloudLock => {
+            let last = lifecycle.to_record().last_operation().ok_or(invalid)?;
+            let expected = if kind == Kind::SetCloudLock {
+                LifecycleOperationKind::SetCloudLock
+            } else {
+                LifecycleOperationKind::ClearCloudLock
+            };
+            if last.id != operation
+                || last.kind != expected
                 || last.actor.is_some()
                 || last.outcome != RecordedOutcome::Applied
                 || last.resulting_policy_version != lifecycle.policy_version()

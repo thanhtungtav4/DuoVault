@@ -5,7 +5,7 @@
 //! on argv/logs. Parent test should use `env_clear()` then exact config below.
 #![forbid(unsafe_code)]
 
-use duovault_proxy::dev_read_proxy::{LoopbackReadConfig, loopback_read_routes};
+use duovault_proxy::dev_read_proxy::{LoopbackReadConfig, LoopbackReadServer};
 use std::{io::Write, net::SocketAddr, process::ExitCode, time::Duration};
 
 fn addr(name: &str) -> Option<SocketAddr> {
@@ -46,12 +46,12 @@ fn config() -> Option<(SocketAddr, LoopbackReadConfig)> {
 }
 async fn run() -> Option<()> {
     let (bind, config) = config()?;
-    let routes = loopback_read_routes(config)?;
+    let server = LoopbackReadServer::new(config)?;
     let listener = tokio::net::TcpListener::bind(bind).await.ok()?;
     let addr = listener.local_addr().ok()?;
     println!("fixture proxy ready {addr}");
     std::io::stdout().flush().ok()?;
-    axum::serve(listener, routes).await.ok()?;
+    server.serve(listener).await.ok()?;
     Some(())
 }
 #[tokio::main]

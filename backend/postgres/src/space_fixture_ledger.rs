@@ -403,6 +403,8 @@ pub(crate) async fn space_ledger(
                     | "recover"
                     | "observe_time"
                     | "observe_space_expiry"
+                    | "set_cloud_lock"
+                    | "clear_cloud_lock"
                     | "confirm_provider_deletion"),
                     "applied",
                 ) => {
@@ -414,6 +416,8 @@ pub(crate) async fn space_ledger(
                         SpaceOperationKind::Lifecycle(match kind {
                             "request_delete" => LifecycleSpaceOperationKind::RequestDelete,
                             "recover" => LifecycleSpaceOperationKind::Recover,
+                            "set_cloud_lock" => LifecycleSpaceOperationKind::SetCloudLock,
+                            "clear_cloud_lock" => LifecycleSpaceOperationKind::ClearCloudLock,
                             "observe_time" => LifecycleSpaceOperationKind::ObserveTime,
                             "observe_space_expiry" => {
                                 LifecycleSpaceOperationKind::ObserveSpaceExpiry

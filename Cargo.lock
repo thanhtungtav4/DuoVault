@@ -801,10 +801,14 @@ dependencies = [
  "duovault-domain",
  "duovault-runtime",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "serde",
  "serde_json",
+ "socket2",
  "subtle",
  "tokio",
+ "tower",
  "uuid",
 ]
 

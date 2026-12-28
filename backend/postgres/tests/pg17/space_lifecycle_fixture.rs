@@ -19,6 +19,15 @@ use duovault_postgres::{
     FixtureVerifiedDevice, fixture_lifecycle_binding,
 };
 use uuid::Uuid;
+async fn manifest(space: duovault_domain::ids::SpaceId) -> u64 {
+    let n: i64 = sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+        .bind(space.as_uuid())
+        .fetch_one(&mut admin().await)
+        .await
+        .unwrap();
+    u64::try_from(n).unwrap()
+}
+
 async fn operation(space: SpaceId) -> FixtureLifecycleOperation {
     let (e, p): (i64, i64) =
         sqlx::query_as("SELECT epoch,policy_version FROM app.spaces WHERE space_id=$1")
@@ -78,6 +87,18 @@ async fn space(
 async fn lifecycle_owner_hold_recover_exact_deadline_and_fence() {
     let pg = store().await;
     let (owner, space) = space(&pg, DeleteMode::Recovery24h).await;
+    let upload = reserve_and_fake_verify(&pg, owner, space).await;
+    let pending = FixtureCommitUpload {
+        space_id: space,
+        upload_id: upload.upload_id,
+        operation_id: UploadOperationId::new(),
+    };
+    let before: i64 =
+        sqlx::query_scalar("SELECT upload_state_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
     let input = operation(space).await;
     let held = pg
         .request_fake_space_delete(owner, input, delete_proof(owner, input))
@@ -88,6 +109,19 @@ async fn lifecycle_owner_hold_recover_exact_deadline_and_fence() {
     assert_eq!(deadline - at, 86400);
     assert_eq!(held.recovery_deadline, Some(deadline));
     assert!(pg.issue_fake_read_lease(owner, space).await.is_err());
+    assert!(
+        pg.commit_fake_space_upload(owner, pending, manifest(space).await)
+            .await
+            .is_err()
+    );
+    assert!(!pg.escalate_due_fake_space_deletion().await.unwrap());
+    let held_version: i64 =
+        sqlx::query_scalar("SELECT upload_state_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert!(held_version > before);
     let retry = FixtureLifecycleOperation {
         epoch: Epoch::from_raw(held.epoch).unwrap(),
         policy_version: PolicyVersion::new(held.policy_version),
@@ -107,6 +141,20 @@ async fn lifecycle_owner_hold_recover_exact_deadline_and_fence() {
     assert_eq!(opened.phase, "open");
     assert_eq!(opened.epoch, held.epoch + 1);
     assert!(pg.issue_fake_read_lease(owner, space).await.is_ok());
+    let reopened_version: i64 =
+        sqlx::query_scalar("SELECT upload_state_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert!(reopened_version > held_version);
+    assert!(
+        pg.commit_fake_space_upload(owner, pending, manifest(space).await)
+            .await
+            .is_err()
+    );
+    let actual_episodes:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.space_fixture_deletion_episodes WHERE space_id=$1),(SELECT count(*) FROM app.space_fixture_deletion_escalations WHERE space_id=$1)").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(actual_episodes, (1, 0));
 }
 #[tokio::test]
 async fn lifecycle_immediate_verified_worker_cas_terminal_quota_audit() {
@@ -120,6 +168,7 @@ async fn lifecycle_immediate_verified_worker_cas_terminal_quota_audit() {
             upload_id: upload.upload_id,
             operation_id: UploadOperationId::new(),
         },
+        manifest(space).await,
     )
     .await
     .unwrap();
@@ -221,6 +270,7 @@ async fn lifecycle_real_expiry_before_and_after_upload_commit() {
             upload_id: ua.upload_id,
             operation_id: UploadOperationId::new(),
         },
+        manifest(sa).await,
     )
     .await
     .unwrap();
@@ -234,7 +284,11 @@ async fn lifecycle_real_expiry_before_and_after_upload_commit() {
     ))
     .await;
     // Deadline is independently effective before worker observation.
-    assert!(pg.commit_fake_space_upload(b, pending).await.is_err());
+    assert!(
+        pg.commit_fake_space_upload(b, pending, manifest(sb).await)
+            .await
+            .is_err()
+    );
     let observed: bool = sqlx::query_scalar(
         "SELECT expired_awaiting_extension FROM app.space_lifecycles WHERE space_id=$1",
     )
@@ -248,7 +302,11 @@ async fn lifecycle_real_expiry_before_and_after_upload_commit() {
         assert!(pg.observe_due_fake_space_expiry().await.unwrap())
     }
     assert!(!pg.observe_due_fake_space_expiry().await.unwrap());
-    assert!(pg.commit_fake_space_upload(b, pending).await.is_err());
+    assert!(
+        pg.commit_fake_space_upload(b, pending, manifest(sb).await)
+            .await
+            .is_err()
+    );
     let counts:(i64,i64,i64)=sqlx::query_as("SELECT count(*) FILTER(WHERE l.expired_awaiting_extension), (SELECT count(*) FROM app.space_item_uploads WHERE space_id=$1 AND state='committed'),(SELECT count(*) FROM app.space_item_uploads WHERE space_id=$2 AND state='committed') FROM app.space_lifecycles l WHERE space_id IN($1,$2)").bind(sa.as_uuid()).bind(sb.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert_eq!(counts, (2, 1, 0));
 }

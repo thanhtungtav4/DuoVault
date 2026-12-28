@@ -81,6 +81,16 @@ async fn waiting_preserves_read_fences_and_cancel_is_owner_only() {
             upload_id: upload.upload_id,
             operation_id: UploadOperationId::new(),
         },
+        u64::try_from(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT manifest_version FROM app.spaces WHERE space_id=$1",
+            )
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap(),
+        )
+        .unwrap(),
     )
     .await
     .unwrap();
@@ -342,6 +352,16 @@ async fn nonempty_copy_registry_before_bytes_cancel_purges_destination_only() {
             upload_id: upload.upload_id,
             operation_id: UploadOperationId::new(),
         },
+        u64::try_from(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT manifest_version FROM app.spaces WHERE space_id=$1",
+            )
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap(),
+        )
+        .unwrap(),
     )
     .await
     .unwrap();
@@ -522,6 +542,7 @@ async fn verified_copy_commit_and_source_cleanup(
     existing_space: bool,
     revoke_first: bool,
     revoke_overlimit: bool,
+    leave_first: bool,
 ) {
     use duovault_postgres::{
         FixtureTransferCapacityProof, FixtureTransferPurgeKind, fixture_transfer_begin_binding,
@@ -552,6 +573,16 @@ async fn verified_copy_commit_and_source_cleanup(
             upload_id: upload.upload_id,
             operation_id: UploadOperationId::new(),
         },
+        u64::try_from(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT manifest_version FROM app.spaces WHERE space_id=$1",
+            )
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap(),
+        )
+        .unwrap(),
     )
     .await
     .unwrap();
@@ -680,6 +711,44 @@ async fn verified_copy_commit_and_source_cleanup(
             .unwrap()
             .is_none()
     );
+    if leave_first {
+        let dep = duovault_postgres::FixtureMemberDeparture {
+            space,
+            owner: owner.expected.account_id,
+            member: member.expected.account_id,
+            membership_operation: duovault_domain::ids::MembershipOperationId::new(),
+            lifecycle_operation: LifecycleOperationId::new(),
+            epoch: commit.epoch,
+            policy_version: commit.policy_version,
+        };
+        pg.depart_fake_space_member(member, dep, None)
+            .await
+            .unwrap();
+        assert!(
+            pg.commit_fake_space_transfer(member, commit, make_commit_proof())
+                .await
+                .is_err()
+        );
+        let state:(String,Uuid,Option<Uuid>)=sqlx::query_as("SELECT phase_kind,owner_account_id,member_account_id FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(
+            state,
+            ("open".into(), owner.expected.account_id.as_uuid(), None)
+        );
+        for _ in 0..started.object_count {
+            let purge = pg.claim_fake_transfer_purge(worker).await.unwrap().unwrap();
+            assert_eq!(purge.kind, FixtureTransferPurgeKind::CancelledDestination);
+            assert_eq!(purge.endpoint.owner, member.expected.account_id.as_uuid());
+            pg.complete_fake_transfer_purge(
+                worker,
+                purge.claim,
+                purge.fence,
+                purge.endpoint.object,
+            )
+            .await
+            .unwrap();
+        }
+        return;
+    }
     if revoke_first {
         let revoke = duovault_domain::ids::DeviceOperationId::new();
         pg.revoke_fake_device(
@@ -844,17 +913,157 @@ async fn verified_copy_commit_and_source_cleanup(
 }
 #[tokio::test]
 async fn nonempty_transfer_commit_and_source_cleanup_actual_db() {
-    verified_copy_commit_and_source_cleanup(false, false, false).await
+    verified_copy_commit_and_source_cleanup(false, false, false, false).await
 }
 #[tokio::test]
 async fn nonempty_transfer_above_owned_limit_locks_and_retains_destination() {
-    verified_copy_commit_and_source_cleanup(true, false, false).await
+    verified_copy_commit_and_source_cleanup(true, false, false, false).await
 }
 
 #[tokio::test]
 async fn revoke_first_cuts_fully_verified_transfer_without_source_delete() {
-    verified_copy_commit_and_source_cleanup(false, true, false).await
+    verified_copy_commit_and_source_cleanup(false, true, false, false).await
 }
 
 #[path = "space_transfer_security_fixture.rs"]
 mod security_revoke;
+
+#[tokio::test]
+async fn member_leave_before_verified_transfer_commit_cancels_destination_only() {
+    verified_copy_commit_and_source_cleanup(false, false, false, true).await
+}
+
+#[tokio::test]
+async fn waiting_request_cancel_never_revives_old_upload_fence() {
+    let pg = store().await;
+    let (owner, member, space) = joined(&pg).await;
+    let old = reserve_and_fake_verify(&pg, owner, space).await;
+    let before: i64 =
+        sqlx::query_scalar("SELECT upload_state_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    let request = intent(space, member).await;
+    pg.request_fake_space_transfer(owner, request, proof(owner, request))
+        .await
+        .unwrap();
+    let during: i64 =
+        sqlx::query_scalar("SELECT upload_state_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert_eq!(during, before + 1);
+    let cancel = FixtureTransferOperation {
+        operation: LifecycleOperationId::new(),
+        ..request
+    };
+    pg.cancel_fake_space_transfer(owner, cancel).await.unwrap();
+    let after: i64 =
+        sqlx::query_scalar("SELECT upload_state_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert_eq!(after, before + 2);
+    pg.cancel_fake_space_transfer(owner, cancel).await.unwrap();
+    let again: i64 =
+        sqlx::query_scalar("SELECT upload_state_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert_eq!(after, again);
+    let version: u64 = u64::try_from(
+        sqlx::query_scalar::<_, i64>("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        pg.commit_fake_space_upload(
+            owner,
+            FixtureCommitUpload {
+                space_id: space,
+                upload_id: old.upload_id,
+                operation_id: UploadOperationId::new()
+            },
+            version
+        )
+        .await
+        .is_err()
+    );
+    let fresh = reserve_and_fake_verify(&pg, owner, space).await;
+    assert!(
+        pg.commit_fake_space_upload(
+            owner,
+            FixtureCommitUpload {
+                space_id: space,
+                upload_id: fresh.upload_id,
+                operation_id: UploadOperationId::new()
+            },
+            version
+        )
+        .await
+        .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn request_and_cancel_in_one_transaction_require_two_distinct_head_advances() {
+    let pg = store().await;
+    let (owner, member, space) = joined(&pg).await;
+    let old = reserve_and_fake_verify(&pg, owner, space).await;
+    let before: (i64, i64) =
+        sqlx::query_as("SELECT generation,upload_state_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    let request = intent(space, member).await;
+    let cancel = FixtureTransferOperation {
+        operation: LifecycleOperationId::new(),
+        ..request
+    };
+    pg.request_cancel_fake_space_transfer_atomic(owner, request, cancel, proof(owner, request))
+        .await
+        .unwrap();
+    let after: (i64, i64) =
+        sqlx::query_as("SELECT generation,upload_state_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert_eq!(after, (before.0 + 2, before.1 + 2));
+    let state: String =
+        sqlx::query_scalar("SELECT phase_kind FROM app.space_lifecycles WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert_eq!(state, "open");
+    let version: u64 = u64::try_from(
+        sqlx::query_scalar::<_, i64>("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        pg.commit_fake_space_upload(
+            owner,
+            FixtureCommitUpload {
+                space_id: space,
+                upload_id: old.upload_id,
+                operation_id: UploadOperationId::new()
+            },
+            version
+        )
+        .await
+        .is_err()
+    );
+}

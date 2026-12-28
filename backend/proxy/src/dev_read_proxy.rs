@@ -6,12 +6,14 @@
 //! one <=1 MiB chunk is buffered. Each chunk obtains app permit, reads via
 //! broker (broker claims this permit), and performs separate app Egress
 //! CAS just before yielding bytes. App validates current Locked/account/
-//! session/deadline at Egress; no cached grant. We cannot retract bytes
-//! already authorized and buffered by OS/TLS/network, and do not claim
-//! exact delivery/production stream cutoff. No body on denied consume;
+//! session/deadline at Egress; no cached grant. A bounded HTTP/1 connection
+//! owner independently cuts a backpressured TCP socket at its immutable
+//! deadline, rejects writes at/after expiry and resets unsent socket bytes.
+//! Bytes already received by the peer cannot be recalled; no receipt or
+//! deployed-network delivery timing claim. No body on denied consume;
 //! partial failure terminates binary stream, never appends an error JSON.
 use axum::{
-    Router,
+    Extension, Router,
     body::{Body, Bytes, to_bytes},
     extract::{Path, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode},
@@ -29,10 +31,12 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    time::Instant,
+    net::{TcpListener, TcpStream},
 };
 use uuid::Uuid;
+
+mod connection;
+use connection::{ConnectionState, Deadline};
 
 const DENY: StatusCode = StatusCode::NOT_FOUND;
 const MAX_CHUNK: u64 = 1024 * 1024;
@@ -271,21 +275,15 @@ impl Proxy {
 struct Transfer {
     proxy: Arc<Proxy>,
     ticket: Uuid,
-    deadline: i64,
-    monotonic: Instant,
+    deadline: Deadline,
+    connection: Arc<ConnectionState>,
     next: u64,
     remaining: u64,
     finished: bool,
 }
 impl Transfer {
     fn budget(&self) -> Result<Duration, StatusCode> {
-        let budget = now_remaining(self.deadline)?
-            .min(self.monotonic.saturating_duration_since(Instant::now()));
-        if budget.is_zero() {
-            Err(DENY)
-        } else {
-            Ok(budget)
-        }
+        self.deadline.remaining().ok_or(DENY)
     }
     async fn chunk(&mut self) -> Result<Bytes, StatusCode> {
         let budget = self.budget()?;
@@ -311,7 +309,7 @@ impl Transfer {
         if facts.permit.is_nil()
             || facts.len == 0
             || facts.len > max
-            || facts.deadline != self.deadline
+            || facts.deadline != self.deadline.absolute
         {
             return Err(DENY);
         }
@@ -334,39 +332,22 @@ impl Transfer {
         self.budget()?;
         self.next = self.next.checked_add(facts.len).ok_or(DENY)?;
         self.remaining = self.remaining.checked_sub(facts.len).ok_or(DENY)?;
+        if self.remaining == 0 {
+            self.connection.all_authorized();
+        }
         Ok(bytes)
     }
-    fn schedule_finish(&mut self, completed: bool) {
-        if self.finished {
-            return;
-        }
-        self.finished = true;
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let proxy = self.proxy.clone();
-            let ticket = self.ticket;
-            // Detach one best-effort terminal report on body drop; killing
-            // process before this leaves outstanding until durable expiry.
-            handle.spawn(async move {
-                proxy.finish(ticket, completed).await;
-            });
-        }
-    }
-}
-impl Drop for Transfer {
-    fn drop(&mut self) {
-        // Hyper may stop polling once Content-Length bytes were yielded.
-        // Mark completed if whole range was authorized/yielded, conservative
-        // accounting even if last bytes were only buffered by the socket.
-        self.schedule_finish(self.remaining == 0);
-    }
-}
+} // The HTTP connection owns terminal reporting; Body drop is not completion.
 
 async fn read(
     State(p): State<Arc<Proxy>>,
+    Extension(connection): Extension<Arc<ConnectionState>>,
     Path(raw): Path<String>,
     request: Request,
 ) -> Result<Response, StatusCode> {
-    if !auth(request.headers(), &p.client_token) {
+    if !auth(request.headers(), &p.client_token)
+        || request.headers().contains_key(axum::http::header::EXPECT)
+    {
         return Err(DENY);
     }
     let ticket = Uuid::parse_str(&raw)
@@ -397,24 +378,25 @@ async fn read(
             TIMEOUT,
         )
         .await?;
-    // Check server consume response before creating any byte stream. Never
-    // turn malformed responses into local permissions.
-    let budget = now_remaining(got.deadline);
-    if got.ticket != ticket
-        || got.total != want.len
-        || budget.as_ref().map_or(true, |v| *v > MAX_TTL)
-    {
-        if got.ticket == ticket {
-            p.finish(ticket, false).await;
-        }
+    // A matched committed ticket receives one terminal report even if the
+    // app response axes are malformed. Never arm on a mismatched ticket.
+    if got.ticket != ticket {
         return Err(DENY);
     }
-    let monotonic = Instant::now().checked_add(budget?).ok_or(DENY)?;
+    let deadline = Deadline::from_app(got.deadline);
+    if got.total != want.len || deadline.is_none() {
+        let _ = connection.consumed(ticket, None, None);
+        return Err(DENY);
+    }
+    let deadline = deadline.ok_or(DENY)?;
+    if !connection.consumed(ticket, Some(deadline), Some(got.total)) {
+        return Err(DENY);
+    }
     let transfer = Transfer {
         proxy: p,
         ticket,
-        deadline: got.deadline,
-        monotonic,
+        deadline,
+        connection,
         next: want.start,
         remaining: got.total,
         finished: false,
@@ -424,14 +406,12 @@ async fn read(
             return None;
         }
         if t.remaining == 0 {
-            t.finished = true;
-            t.proxy.finish(t.ticket, true).await;
             return None;
         }
         match t.chunk().await {
             Ok(bytes) => Some((Ok(bytes), t)),
             Err(_) => {
-                t.schedule_finish(false);
+                t.finished = true;
                 Some((Err(io::Error::other("read unavailable")), t))
             }
         }
@@ -455,38 +435,54 @@ async fn no_store(mut response: Response) -> Response {
     response
 }
 
-/// Construct only for explicit test harness listeners on loopback. The
-/// normal executable never installs this fixture proof parser.
-#[must_use]
-pub fn loopback_read_routes(c: LoopbackReadConfig) -> Option<Router> {
-    let tokens = [&c.internal_token, &c.client_token, &c.broker_token];
-    if !c.app.ip().is_loopback()
-        || !c.broker.ip().is_loopback()
-        || c.app.port() == 0
-        || c.broker.port() == 0
-        || c.chunk_delay > Duration::from_secs(10)
-        || tokens.iter().any(|v| !valid(v))
-        || tokens
-            .iter()
-            .enumerate()
-            .any(|(i, t)| tokens[..i].contains(t))
-    {
-        return None;
-    }
-    let state = Arc::new(Proxy {
-        app: c.app,
-        broker: c.broker,
-        internal_token: c.internal_token,
-        client_token: c.client_token,
-        broker_token: c.broker_token,
-        chunk_delay: c.chunk_delay,
-    });
-    Some(
-        Router::new()
+/// Explicit fixture-only server. No router-only public constructor: the
+/// proof parser cannot be mounted without the connection deadline owner.
+pub struct LoopbackReadServer {
+    proxy: Arc<Proxy>,
+    router: Router,
+    probe: connection::Probe,
+}
+impl LoopbackReadServer {
+    #[must_use]
+    pub fn new(c: LoopbackReadConfig) -> Option<Self> {
+        let tokens = [&c.internal_token, &c.client_token, &c.broker_token];
+        if !c.app.ip().is_loopback()
+            || !c.broker.ip().is_loopback()
+            || c.app.port() == 0
+            || c.broker.port() == 0
+            || c.chunk_delay > Duration::from_secs(10)
+            || tokens.iter().any(|v| !valid(v))
+            || tokens
+                .iter()
+                .enumerate()
+                .any(|(i, t)| tokens[..i].contains(t))
+        {
+            return None;
+        }
+        let state = Arc::new(Proxy {
+            app: c.app,
+            broker: c.broker,
+            internal_token: c.internal_token,
+            client_token: c.client_token,
+            broker_token: c.broker_token,
+            chunk_delay: c.chunk_delay,
+        });
+        let router = Router::new()
             .route("/v1/dev/read/{ticket}", post(read))
             .layer(axum::middleware::map_response(no_store))
-            .with_state(state),
-    )
+            .with_state(state.clone());
+        Some(Self {
+            proxy: state,
+            router,
+            probe: connection::Probe::default(),
+        })
+    }
+    /// Run one guarded HTTP/1 driver per bounded loopback connection.
+    /// # Errors
+    /// Listener refusal or unavailable accept; no secrets are logged.
+    pub async fn serve(self, listener: TcpListener) -> io::Result<()> {
+        connection::serve(listener, self.router, self.proxy, self.probe).await
+    }
 }
 
 #[cfg(test)]
@@ -508,6 +504,7 @@ mod tests {
         ShortChunk,
         Deadline,
         DeadlineAfterChunk,
+        SlowSocketDeadline,
     }
     struct Pending {
         permit: Uuid,
@@ -533,12 +530,14 @@ mod tests {
         locked: AtomicBool,
         state: Mutex<FixtureState>,
         done: Notify,
+        probe: Mutex<Option<Arc<connection::SocketProbe>>>,
     }
     impl Fixture {
         fn new(mode: Mode, len: u64) -> Arc<Self> {
             let ttl = match mode {
                 Mode::Deadline => 1,
                 Mode::DeadlineAfterChunk => 6,
+                Mode::SlowSocketDeadline => 4,
                 _ => 60,
             };
             let deadline = i64::try_from(
@@ -564,6 +563,7 @@ mod tests {
                 locked: AtomicBool::new(false),
                 state: Mutex::new(FixtureState::default()),
                 done: Notify::new(),
+                probe: Mutex::new(None),
             })
         }
         async fn wait_finish(&self) {
@@ -764,7 +764,7 @@ mod tests {
         )
         .await;
         let client_token = "56".repeat(32);
-        let routes = loopback_read_routes(LoopbackReadConfig {
+        let server = LoopbackReadServer::new(LoopbackReadConfig {
             app,
             broker,
             internal_token: fixture.app_token.clone(),
@@ -777,7 +777,10 @@ mod tests {
             },
         })
         .unwrap();
-        let (proxy, p) = listen(routes).await;
+        *fixture.probe.lock().unwrap() = Some(server.probe.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        let p = tokio::spawn(async move { server.serve(listener).await.unwrap() });
         (fixture, proxy, client_token, vec![a, b, p])
     }
     async fn read_http(
@@ -900,6 +903,235 @@ mod tests {
             task.abort();
         }
     }
+    #[tokio::test]
+    async fn actual_nonreading_client_socket_is_aborted_at_deadline() {
+        let (f, proxy, token, tasks) = fixture(Mode::SlowSocketDeadline, MAX_RANGE).await;
+        // Set receive buffer before connect/window negotiation. A 64MiB
+        // response cannot be drained by a nonreading client; no client
+        // read happens until *after* observing terminal finish.
+        let sock = tokio::net::TcpSocket::new_v4().unwrap();
+        sock.set_recv_buffer_size(4096).unwrap();
+        assert!(sock.recv_buffer_size().unwrap() <= 64 * 1024);
+        let mut socket = sock.connect(proxy).await.unwrap();
+        let body = serde_json::to_vec(&f.want).unwrap();
+        let request = format!(
+            "POST /v1/dev/read/{} HTTP/1.1\r\nHost: fixture\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            f.ticket,
+            body.len()
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        socket.write_all(&body).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if f.state.lock().unwrap().served >= MAX_CHUNK {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("at least one full chunk authorized before the socket deadline");
+        let probe = f.probe.lock().unwrap().as_ref().unwrap().clone();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !probe.pending.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("actual socket write backpressure");
+        assert!(
+            f.state.lock().unwrap().finish.is_none(),
+            "backpressured transfer unexpectedly terminal before deadline"
+        );
+        let wait = now_remaining(f.deadline).unwrap_or_default() + Duration::from_secs(2);
+        tokio::time::timeout(wait, async {
+            loop {
+                if f.state.lock().unwrap().finish.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("socket must terminate independently of client reading");
+        let before = {
+            let state = f.state.lock().unwrap();
+            assert_eq!(state.finish, Some(false));
+            assert!(state.served < MAX_RANGE);
+            assert_eq!(state.events.iter().filter(|v| **v == "finish").count(), 1);
+            state.served
+        };
+        // Buffered bytes already received before the cut may still be read;
+        // no complete response and no new provider authorization is allowed.
+        assert_eq!(probe.aborted.load(Ordering::Acquire), 1);
+        let sent = probe.bytes.load(Ordering::Acquire);
+        let mut wire = Vec::new();
+        let result = tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut wire))
+            .await
+            .expect("deadline-aborted socket must not resume");
+        if let Err(e) = result {
+            assert!(matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::UnexpectedEof
+            ));
+        }
+        assert!(wire.len() < usize::try_from(MAX_RANGE).unwrap());
+        assert_eq!(f.state.lock().unwrap().served, before);
+        assert_eq!(probe.bytes.load(Ordering::Acquire), sent);
+        assert_eq!(probe.written_after_expiry.load(Ordering::Acquire), 0);
+        for task in tasks {
+            task.abort()
+        }
+    }
+
+    #[tokio::test]
+    async fn actual_nonreading_final_frame_is_not_completed_before_socket_drain() {
+        let (f, proxy, token, tasks) = fixture(Mode::SlowSocketDeadline, MAX_CHUNK).await;
+        // Set receive buffer before connect/window negotiation. A final 1MiB
+        // response cannot be drained by a nonreading client; no client
+        // read happens until *after* observing terminal finish.
+        let sock = tokio::net::TcpSocket::new_v4().unwrap();
+        sock.set_recv_buffer_size(4096).unwrap();
+        assert!(sock.recv_buffer_size().unwrap() <= 64 * 1024);
+        let mut socket = sock.connect(proxy).await.unwrap();
+        let body = serde_json::to_vec(&f.want).unwrap();
+        let request = format!(
+            "POST /v1/dev/read/{} HTTP/1.1\r\nHost: fixture\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            f.ticket,
+            body.len()
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        socket.write_all(&body).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if f.state.lock().unwrap().served >= MAX_CHUNK {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("at least one full chunk authorized before the socket deadline");
+        let probe = f.probe.lock().unwrap().as_ref().unwrap().clone();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !probe.pending_final.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("last authorized frame is actually backpressured at TCP write");
+        assert!(
+            f.state.lock().unwrap().finish.is_none(),
+            "backpressured transfer unexpectedly terminal before deadline"
+        );
+        let wait = now_remaining(f.deadline).unwrap_or_default() + Duration::from_secs(2);
+        tokio::time::timeout(wait, async {
+            loop {
+                if f.state.lock().unwrap().finish.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("socket must terminate independently of client reading");
+        let before = {
+            let state = f.state.lock().unwrap();
+            assert_eq!(state.finish, Some(false));
+            assert_eq!(state.served, MAX_CHUNK);
+            assert_eq!(state.events.iter().filter(|v| **v == "finish").count(), 1);
+            state.served
+        };
+        // Buffered bytes already received before the cut may still be read;
+        // no complete response and no new provider authorization is allowed.
+        assert_eq!(probe.aborted.load(Ordering::Acquire), 1);
+        let sent = probe.bytes.load(Ordering::Acquire);
+        let mut wire = Vec::new();
+        let result = tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut wire))
+            .await
+            .expect("deadline-aborted socket must not resume");
+        if let Err(e) = result {
+            assert!(matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::UnexpectedEof
+            ));
+        }
+        assert!(wire.len() < usize::try_from(MAX_CHUNK).unwrap());
+        assert_eq!(f.state.lock().unwrap().served, before);
+        assert_eq!(probe.bytes.load(Ordering::Acquire), sent);
+        assert_eq!(probe.written_after_expiry.load(Ordering::Acquire), 0);
+        for task in tasks {
+            task.abort()
+        }
+    }
+
+    #[tokio::test]
+    async fn actual_client_disconnect_after_last_authorized_frame_is_abort_not_complete() {
+        let (f, proxy, token, tasks) = fixture(Mode::Normal, MAX_CHUNK).await;
+        let probe = f.probe.lock().unwrap().as_ref().unwrap().clone();
+        let sock = tokio::net::TcpSocket::new_v4().unwrap();
+        sock.set_recv_buffer_size(4096).unwrap();
+        assert!(sock.recv_buffer_size().unwrap() <= 64 * 1024);
+        let mut socket = sock.connect(proxy).await.unwrap();
+        let body = serde_json::to_vec(&f.want).unwrap();
+        let head = format!(
+            "POST /v1/dev/read/{} HTTP/1.1\r\nHost: fixture\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            f.ticket,
+            body.len()
+        );
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&body).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !probe.pending_final.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("last frame backpressured before client disconnect");
+        assert!(f.state.lock().unwrap().finish.is_none());
+        socket.set_zero_linger().unwrap();
+        drop(socket);
+        f.wait_finish().await;
+        let state = f.state.lock().unwrap();
+        assert_eq!(state.finish, Some(false));
+        assert_eq!(state.served, MAX_CHUNK);
+        assert_eq!(state.events.iter().filter(|v| **v == "finish").count(), 1);
+        drop(state);
+        for task in tasks {
+            task.abort()
+        }
+    }
+
+    #[tokio::test]
+    async fn expect_interim_response_refused_before_consume() {
+        let (f, proxy, token, tasks) = fixture(Mode::Normal, 64).await;
+        let mut socket = TcpStream::connect(proxy).await.unwrap();
+        let body = serde_json::to_vec(&f.want).unwrap();
+        let head = format!(
+            "POST /v1/dev/read/{} HTTP/1.1\r\nHost: fixture\r\nAuthorization: Bearer {token}\r\nExpect: 100-continue\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            f.ticket,
+            body.len()
+        );
+        socket.write_all(head.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        let result = tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut bytes))
+            .await
+            .unwrap();
+        if let Err(e) = result {
+            assert!(matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::UnexpectedEof
+            ));
+        }
+        let response = String::from_utf8_lossy(&bytes);
+        assert!(response.starts_with("HTTP/1.1 404"));
+        assert!(!response.contains("100 Continue"));
+        assert!(f.state.lock().unwrap().events.is_empty());
+        for task in tasks {
+            task.abort()
+        }
+    }
+
     #[tokio::test]
     async fn real_deadline_truncates_slow_stream_after_exactly_one_chunk() {
         let (f, proxy, token, tasks) = fixture(Mode::DeadlineAfterChunk, MAX_CHUNK + 64).await;

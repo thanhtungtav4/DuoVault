@@ -25,10 +25,10 @@ def check_catalog(db_dir, s, version=39):
                 48: '2ee26cbf49728bd1783c9e378dc90d9afe55a933977bed808a541a06b8fe0321',
                 49: 'adaa4e9f68dd1cdb9954930623ed4ec180687e43e8cc9c588e7ce93471b4ce55',
                 50: '70d01bd6e10321dfb833866a1fce38ec1932f1156b1d080f33759294c2846d3c',
-                51: '9ecab0ac28a06c182e9d016513f8ece3479c603265208acac98f7cdd572ece80',
-                52: '45c1f9f621a7a6ea115cb19ff80eda014df7ab902e82d2ef478fa08c9a667492',
-                53: '6ce57cfeb120632ff2da1525494c8be8a6c4bf4751e66744e9226fab4752f777',
-                54: '475d4f76878063d78309227423bac762378f73a04ce9d4128d8ad2f4d550da01'}[version]
+                51: 'a34e525202a83a5d98aaa366d2e4d57079106e4cc933d295c75337339b2251cf',
+                52: 'fec6f5457fd2d454a6fb2c6b56c2643079a39ee8b5d1077e41b1aafd52e2ad33',
+                53: '7dae84b13ee9f79dd0b4a7780373a321ff1f0c65c3a2b3c6c1d0c3a09262b287',
+                54: '1819f91aaf303a60e21fa7e6162eb20a79189a6e6a0a7a34286ded63fb1cdf3f'}[version]
     if s.send(fingerprint_sql(db_dir)) != [expected]:
         raise RuntimeError('0038 catalog fingerprint drift')
     rows = s.send("""SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull,

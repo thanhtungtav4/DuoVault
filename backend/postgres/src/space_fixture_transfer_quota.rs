@@ -710,7 +710,7 @@ impl crate::PgStore {
             if !related || from==to{return Err(INVALID)}
             // Same registry ordering as lifecycle paths, then both quota
             // heads, finally Space row for relationship recheck.
-            crate::space_fixture_security::lock_revocation_participants(conn,from).await?;
+            crate::space_fixture_security::lock_revocation_participants(conn,from,None,1).await?;
             let _=lock_quota_pair(conn,from,to).await?;
             let now=crate::device_registry_fixture::db_now(conn).await?;
             let prepared=prepare_fixture_transfer_quota(conn,from,to,space,transfer,now).await?;

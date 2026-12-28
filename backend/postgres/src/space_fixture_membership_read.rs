@@ -330,6 +330,8 @@ pub(crate) async fn load(
                 "begin_transfer_copy" => LifecycleOperationKind::BeginTransferCopy,
                 "commit_transfer" => LifecycleOperationKind::CommitTransfer,
                 "observe_space_expiry" => LifecycleOperationKind::ObserveSpaceExpiry,
+                "set_cloud_lock" => LifecycleOperationKind::SetCloudLock,
+                "clear_cloud_lock" => LifecycleOperationKind::ClearCloudLock,
                 _ => return Err(INVALID),
             },
             actor,
@@ -359,6 +361,16 @@ pub(crate) async fn load(
                         l.try_get::<i64, _>("last_param_commit_max_owned_spaces")?,
                     )
                     .map_err(|_| INVALID)?,
+                },
+                "set_cloud_lock" | "clear_cloud_lock" => OperationParameters::CloudPolicy {
+                    state: match l
+                        .try_get::<String, _>("last_param_cloud_policy_state")?
+                        .as_str()
+                    {
+                        "locked" => duovault_domain::lifecycle::CloudPolicyState::Locked,
+                        "restored" => duovault_domain::lifecycle::CloudPolicyState::Restored,
+                        _ => return Err(INVALID),
+                    },
                 },
                 "observe_space_expiry" => OperationParameters::Expiry {
                     deadline: UnixSeconds::new(l.try_get("expiry_param")?),
@@ -681,6 +693,8 @@ fn lifecycle_kind(s: &str) -> Result<LifecycleEventKind, StoreError> {
         "source_deletion_confirmed" => SourceDeletionConfirmed,
         "source_deletion_failed" => SourceDeletionFailed,
         "space_expired_access_ceased" => SpaceExpiredAccessCeased,
+        "cloud_lock_set" => CloudLockSet,
+        "cloud_lock_cleared" => CloudLockCleared,
         "provider_deletion_started" => ProviderDeletionStarted,
         "provider_deletion_progress" => ProviderDeletionProgress,
         "provider_deletion_failed" => ProviderDeletionFailed,
@@ -703,6 +717,8 @@ pub(crate) fn lifecycle_label(k: LifecycleEventKind) -> &'static str {
         SourceDeletionConfirmed => "source_deletion_confirmed",
         SourceDeletionFailed => "source_deletion_failed",
         SpaceExpiredAccessCeased => "space_expired_access_ceased",
+        CloudLockSet => "cloud_lock_set",
+        CloudLockCleared => "cloud_lock_cleared",
         ProviderDeletionStarted => "provider_deletion_started",
         ProviderDeletionProgress => "provider_deletion_progress",
         ProviderDeletionFailed => "provider_deletion_failed",

@@ -119,6 +119,8 @@ async fn active_key(conn: &mut PgConnection, now: UnixSeconds) -> Result<i64, St
 }
 struct ReadScope {
     ticket: TicketId,
+    account_lock_epoch: i64,
+    account_closure_generation: i64,
     account: AccountId,
     device: DeviceId,
     owner: AccountId,
@@ -133,9 +135,11 @@ struct ReadScope {
     deadline: i64,
 }
 async fn scope(conn: &mut PgConnection, ticket: TicketId) -> Result<ReadScope, StoreError> {
-    let r=sqlx::query("SELECT t.account_id,t.device_id,t.space_id,s.owner_account_id,v.auth_session_id,b.object_id,o.cloud_connection_id,c.owner_account_id AS connection_owner,b.key_version,t.range_start::bigint AS start,t.range_len::bigint AS len,extract(epoch FROM t.expires_at)::bigint AS deadline FROM app.space_fixture_read_bindings b JOIN app.account_access_ticket_entries t ON t.account_id=b.account_id AND t.sequence=b.sequence JOIN app.space_fixture_view_sessions v ON v.view_session_id=b.view_session_id JOIN app.space_upload_object_registry o ON o.object_id=b.object_id JOIN app.spaces s ON s.space_id=t.space_id JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id WHERE b.ticket_id=$1 AND t.ticket_id=$1 AND o.space_id=t.space_id AND t.operation_kind='read' AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE x.source_object=o.object_id AND r.phase IN ('published','complete'))").bind(ticket.as_uuid()).fetch_optional(conn).await?.ok_or(INVALID)?;
+    let r=sqlx::query("SELECT t.account_id,t.device_id,t.space_id,s.owner_account_id,v.auth_session_id,b.object_id,o.cloud_connection_id,c.owner_account_id AS connection_owner,b.key_version,b.account_lock_epoch,b.account_closure_generation,t.range_start::bigint AS start,t.range_len::bigint AS len,extract(epoch FROM t.expires_at)::bigint AS deadline FROM app.space_fixture_read_bindings b JOIN app.account_access_ticket_entries t ON t.account_id=b.account_id AND t.sequence=b.sequence JOIN app.space_fixture_view_sessions v ON v.view_session_id=b.view_session_id JOIN app.space_upload_object_registry o ON o.object_id=b.object_id JOIN app.spaces s ON s.space_id=t.space_id JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id WHERE b.ticket_id=$1 AND t.ticket_id=$1 AND o.space_id=t.space_id AND t.operation_kind='read' AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE x.source_object=o.object_id AND r.phase IN ('published','complete'))").bind(ticket.as_uuid()).fetch_optional(conn).await?.ok_or(INVALID)?;
     Ok(ReadScope {
         ticket,
+        account_lock_epoch: r.try_get("account_lock_epoch")?,
+        account_closure_generation: r.try_get("account_closure_generation")?,
         account: AccountId::from_uuid(r.try_get("account_id")?).ok_or(INVALID)?,
         device: DeviceId::from_uuid(r.try_get("device_id")?).ok_or(INVALID)?,
         owner: AccountId::from_uuid(r.try_get("owner_account_id")?).ok_or(INVALID)?,
@@ -153,6 +157,20 @@ async fn scope(conn: &mut PgConnection, ticket: TicketId) -> Result<ReadScope, S
 async fn lock_scope(conn: &mut PgConnection, ticket: TicketId) -> Result<ReadScope, StoreError> {
     let pre = scope(conn, ticket).await?;
     lock_registry_pair(conn, pre.owner, pre.account).await?;
+    // Raw account-head writers are also serialized: retain these SHARE
+    // locks before Space/session/ledger locks, even for terminal finish.
+    let _: Uuid = sqlx::query_scalar(
+        "SELECT account_id FROM app.account_locks WHERE account_id=$1 FOR SHARE",
+    )
+    .bind(pre.account.as_uuid())
+    .fetch_one(&mut *conn)
+    .await?;
+    let _: Uuid = sqlx::query_scalar(
+        "SELECT account_id FROM app.account_closures WHERE account_id=$1 FOR SHARE",
+    )
+    .bind(pre.account.as_uuid())
+    .fetch_one(&mut *conn)
+    .await?;
     let cloud:Option<Uuid>=sqlx::query_scalar("SELECT owner_account_id FROM app.account_cloud_connections WHERE cloud_connection_id=$1 FOR SHARE").bind(pre.connection).fetch_optional(&mut *conn).await?;
     if cloud != Some(pre.connection_owner.as_uuid()) {
         return Err(INVALID);
@@ -170,6 +188,8 @@ async fn lock_scope(conn: &mut PgConnection, ticket: TicketId) -> Result<ReadSco
         || s.session != pre.session
         || s.connection != pre.connection
         || s.connection_owner != s.owner
+        || s.account_lock_epoch != pre.account_lock_epoch
+        || s.account_closure_generation != pre.account_closure_generation
     {
         return Err(INVALID);
     }
@@ -187,6 +207,18 @@ async fn fresh_authority(
         return Err(INVALID);
     }
     crate::space_fixture_security::require_no_security_fence(conn, s.space).await?;
+    let current: bool =
+        sqlx::query_scalar("SELECT app.space_fixture_read_account_current($1,$2,$3)")
+            .bind(s.account.as_uuid())
+            .bind(s.account_lock_epoch)
+            .bind(s.account_closure_generation)
+            .fetch_one(&mut *conn)
+            .await?;
+    if !current {
+        return Err(INVALID);
+    }
+    crate::space_fixture_read_revocation_debt::require_no_read_revocation_debt(conn, s.ticket)
+        .await?;
     let (_, deadline) = crate::space_fixture_read_lease::derive_access(conn, s.space).await?;
     if deadline.is_some_and(|d| now >= d) {
         return Err(INVALID);
@@ -203,7 +235,7 @@ async fn fresh_authority(
     if session != Some(s.session) {
         return Err(INVALID);
     }
-    let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_lifecycles l JOIN app.account_cloud_connections c ON c.cloud_connection_id=$2 JOIN app.space_upload_object_registry o ON o.object_id=$3 WHERE l.space_id=$1 AND l.phase_kind IN ('open','transfer_waiting') AND NOT l.security_lock AND NOT l.cloud_quota_policy_lock AND NOT l.expired_awaiting_extension AND l.over_limit_since IS NULL AND c.state_kind='connected' AND o.state='committed' AND o.space_id=l.space_id) AND EXISTS(SELECT 1 FROM app.account_auth_sessions a JOIN app.account_auth_session_device_bindings b USING(account_id,session_id) JOIN app.account_devices d ON d.account_id=a.account_id AND d.device_id=b.device_id JOIN app.account_locks l ON l.account_id=a.account_id JOIN app.account_closures c ON c.account_id=a.account_id JOIN app.account_email_changes e ON e.account_id=a.account_id WHERE a.account_id=$4 AND a.session_id=$5 AND b.device_id=$6 AND d.status='active' AND a.revoked_at IS NULL AND a.issued_at<=to_timestamp($7) AND a.expires_at>to_timestamp($7) AND l.state_kind='unlocked' AND c.state_kind='active' AND e.state_kind='idle' AND e.current_identity_id=a.email_identity_id)")
+    let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_lifecycles l JOIN app.account_cloud_connections c ON c.cloud_connection_id=$2 JOIN app.space_upload_object_registry o ON o.object_id=$3 WHERE l.space_id=$1 AND app.space_fixture_read_source_current(l.space_id,o.object_id) AND NOT l.security_lock AND NOT l.cloud_quota_policy_lock AND NOT l.expired_awaiting_extension AND l.over_limit_since IS NULL AND c.state_kind='connected' AND o.state='committed' AND o.space_id=l.space_id) AND EXISTS(SELECT 1 FROM app.account_auth_sessions a JOIN app.account_auth_session_device_bindings b USING(account_id,session_id) JOIN app.account_devices d ON d.account_id=a.account_id AND d.device_id=b.device_id JOIN app.account_locks l ON l.account_id=a.account_id JOIN app.account_closures c ON c.account_id=a.account_id JOIN app.account_email_changes e ON e.account_id=a.account_id WHERE a.account_id=$4 AND a.session_id=$5 AND b.device_id=$6 AND d.status='active' AND a.revoked_at IS NULL AND a.issued_at<=to_timestamp($7) AND a.expires_at>to_timestamp($7) AND l.state_kind='unlocked' AND c.state_kind='active' AND e.state_kind='idle' AND e.current_identity_id=a.email_identity_id)")
         .bind(s.space.as_uuid()).bind(s.connection).bind(s.object).bind(s.account.as_uuid()).bind(s.session).bind(s.device.as_uuid()).bind(now.get()).fetch_one(conn).await?;
     if !ok {
         return Err(INVALID);
@@ -234,7 +266,7 @@ impl PgStore {
             // 0018 fixed 90s ticket TTL; don't mint a ticket outliving the
             // active lease. Clients refresh before their 150s window.
             if ctx.now.get().checked_add(90).ok_or(INVALID)?>lease.expires_at().get(){return Err(INVALID)}
-            let r=sqlx::query("SELECT o.*,u.item_id,u.actor_account_id,d.generation AS item_generation,(SELECT COALESCE(max(e.resulting_generation),0) FROM app.space_operation_ledger_entries e WHERE e.space_id=u.space_id AND e.family='lifecycle' AND e.kind='recover' AND e.outcome='applied') AS recovery_generation FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.space_item_deletions d ON d.space_id=u.space_id AND d.item_id=u.item_id WHERE o.object_id=$1 AND o.space_id=$2 AND o.state='committed' AND u.state='committed' AND d.state='present' AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x JOIN app.space_fixture_transfer_runs tr USING(transfer_id) WHERE x.source_object=o.object_id AND tr.phase IN ('published','complete')) FOR SHARE OF o,u,d").bind(object).bind(space.as_uuid()).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
+            let r=sqlx::query("SELECT o.*,u.item_id,u.actor_account_id,d.generation AS item_generation,(SELECT COALESCE(max(e.resulting_generation),0) FROM app.space_operation_ledger_entries e WHERE e.space_id=u.space_id AND e.family='lifecycle' AND e.kind='recover' AND e.outcome='applied') AS recovery_generation FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.space_item_deletions d ON d.space_id=u.space_id AND d.item_id=u.item_id WHERE o.object_id=$1 AND o.space_id=$2 AND o.state='committed' AND u.state='committed' AND d.state='present' AND app.space_fixture_read_source_current(u.space_id,o.object_id) AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x JOIN app.space_fixture_transfer_runs tr USING(transfer_id) WHERE x.source_object=o.object_id AND tr.phase IN ('published','complete')) FOR SHARE OF o,u,d").bind(object).bind(space.as_uuid()).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
             // New tickets only for objects under the current epoch (old
             // ciphertext is not silently promoted). Manifest/state changed
             // after object commit is allowed; its immutable object version
@@ -245,6 +277,7 @@ impl PgStore {
             let b=TicketBinding{ticket_id:TicketId::new(),account_id:actor.expected.account_id,device_id:actor.device_id,lease_id,space_id:space,item_id:ItemId::from_uuid(r.try_get("item_id")?).ok_or(INVALID)?,object_kind:match r.try_get::<String,_>("kind")?.as_str(){"original"=>TicketObjectKind::Original,"optimized"=>TicketObjectKind::Optimized,"preview"=>TicketObjectKind::Preview,_=>return Err(INVALID)},object_version:ObjectVersion::INITIAL,ciphertext_digest:CiphertextDigest::from_parts(1,digest.try_into().map_err(|_|INVALID)?).ok_or(INVALID)?,object_ciphertext_size:ByteCount::new(u(r.try_get::<i64,_>("ciphertext_size")?)?),operation:TicketOperation::Read,purpose:if prefetch{TicketPurpose::Prefetch}else{TicketPurpose::Interactive},method:TicketMethod::Get,range:Some(range),audience_digest:audience(),fence};
             let key=active_key(conn,ctx.now).await?;
             let mut ledger=load_ledger(conn,b.account_id,ctx.now,true).await?.ok_or(INVALID)?;
+            crate::space_fixture_read_purge::observe_and_purge_fixture_read_tickets(conn,&mut ledger,ctx.now).await?;
             let before=ledger.generation();let op=TicketOperationId::new();
             let issue=TicketIssueSnapshot{lifecycle:ctx.snapshot,added_by_actor:r.try_get::<Uuid,_>("actor_account_id")?==actor.expected.account_id.as_uuid()};
             let session=TicketSessionSnapshot{lease_id,account_id:b.account_id,device_id:b.device_id,space_id:space,state:TicketSessionState::Active};
@@ -253,8 +286,9 @@ impl PgStore {
             let rec=ledger.to_record();let e=rec.entries.last().ok_or(INVALID)?;
             head(conn,&ledger,Mutation{kind:"issue",op:Some(op),ticket:Some(b.ticket_id),sequence:Some(e.sequence)},before).await?;
             issue_row(conn,e).await?;
-            sqlx::query("INSERT INTO app.space_fixture_read_bindings(ticket_id,account_id,sequence,view_session_id,object_id,key_version,created_at,item_generation,recovery_generation) VALUES($1,$2,$3,$4,$5,$6,to_timestamp($7),$8,$9)")
-                .bind(b.ticket_id.as_uuid()).bind(b.account_id.as_uuid()).bind(i(e.sequence)?).bind(lease.session_id().as_uuid()).bind(object).bind(key).bind(e.issued_at.get()).bind(r.try_get::<i64,_>("item_generation")?).bind(r.try_get::<i64,_>("recovery_generation")?).execute(conn).await?;
+            let inserted=sqlx::query("INSERT INTO app.space_fixture_read_bindings(ticket_id,account_id,sequence,view_session_id,object_id,key_version,created_at,account_lock_epoch,account_closure_generation,item_generation,recovery_generation) SELECT $1,$2,$3,$4,$5,$6,to_timestamp($7),l.lock_epoch,c.generation,$8,$9 FROM app.account_locks l JOIN app.account_closures c USING(account_id) WHERE l.account_id=$2 AND l.state_kind='unlocked' AND c.state_kind='active'")
+                .bind(b.ticket_id.as_uuid()).bind(b.account_id.as_uuid()).bind(i(e.sequence)?).bind(lease.session_id().as_uuid()).bind(object).bind(key).bind(e.issued_at.get()).bind(r.try_get::<i64,_>("item_generation")?).bind(r.try_get::<i64,_>("recovery_generation")?).execute(conn).await?.rows_affected();
+            if inserted!=1{return Err(INVALID)}
             Ok(FixtureReadTicket{ticket_id:b.ticket_id,expires_at:e.expires_at.get(),start,len})
         }).await?;
         tx.commit().await?;

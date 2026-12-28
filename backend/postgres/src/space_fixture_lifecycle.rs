@@ -117,10 +117,14 @@ fn phase_name(p: LifecyclePhase) -> &'static str {
         LifecyclePhase::DeletePendingProvider { .. } => "delete_pending_provider",
         LifecyclePhase::Deleted { .. } => "deleted",
         LifecyclePhase::TransferWaiting { .. } => "transfer_waiting",
+        LifecyclePhase::TransferCopying {
+            origin: duovault_domain::lifecycle::TransferOrigin::Voluntary,
+            ..
+        } => "transfer_copying",
         _ => "unsupported",
     }
 }
-fn facts(l: &duovault_domain::lifecycle::SpaceLifecycle) -> FixtureLifecycleMutation {
+pub(crate) fn facts(l: &duovault_domain::lifecycle::SpaceLifecycle) -> FixtureLifecycleMutation {
     FixtureLifecycleMutation {
         phase: phase_name(l.phase()),
         recovery_deadline: match l.phase() {
@@ -165,7 +169,12 @@ pub(crate) async fn lock_lifecycle_participants(
     // Include already pending invite participant; deterministic lock order
     // and recheck prevents new participants appearing while waiting.
     let owner = find_owner(conn, space).await?;
-    crate::space_fixture_security::lock_revocation_participants(conn, owner).await?;
+    if !matches!(
+        crate::space_fixture_security::lock_revocation_participants(conn, owner, None, 1).await?,
+        crate::space_fixture_security::ParticipantLock::Stable
+    ) {
+        return Err(INVALID);
+    }
     crate::space_fixture_invite::lock_quota(conn, owner).await?;
     let row = lock_space(conn, space).await?;
     if row.owner != owner {
@@ -396,7 +405,7 @@ impl PgStore {
     }
 }
 #[allow(clippy::too_many_arguments)]
-async fn persist_transition(
+pub(crate) async fn persist_transition(
     conn: &mut PgConnection,
     row: &SpaceRow,
     rows: &mut MembershipStateRows,
@@ -425,9 +434,12 @@ async fn persist_transition(
     let s = l.space_id().as_uuid();
     let (dc, dr, requested, deadline, member_present, total, deleted, failure, deleted_at) =
         match l.phase() {
-            LifecyclePhase::Open | LifecyclePhase::TransferWaiting { .. } => {
-                (None, None, None, None, None, None, None, None, None::<i64>)
-            }
+            LifecyclePhase::Open
+            | LifecyclePhase::TransferWaiting { .. }
+            | LifecyclePhase::TransferCopying {
+                origin: duovault_domain::lifecycle::TransferOrigin::Voluntary,
+                ..
+            } => (None, None, None, None, None, None, None, None, None::<i64>),
             LifecyclePhase::RecoveryHold {
                 cause: c,
                 requested_by,
@@ -483,16 +495,30 @@ async fn persist_transition(
         i(l.generation())?,
     );
     let at = now.get();
-    let previous_member: Option<Uuid> =
-        sqlx::query_scalar("SELECT member_account_id FROM app.space_lifecycles WHERE space_id=$1")
-            .bind(s)
-            .fetch_one(&mut *conn)
-            .await?;
+    let (previous_member,previous_phase,previous_lock,previous_expired,previous_cloud):(Option<Uuid>,String,bool,bool,bool)=sqlx::query_as("SELECT member_account_id,phase_kind,security_lock,expired_awaiting_extension,cloud_quota_policy_lock FROM app.space_lifecycles WHERE space_id=$1").bind(s).fetch_one(&mut *conn).await?;
     let member_changed = previous_member != l.member().map(AccountId::as_uuid);
-    sqlx::query("UPDATE app.spaces SET generation=generation+1,epoch=$2,policy_version=$3,membership_version=membership_version+$5,updated_at=to_timestamp($4) WHERE space_id=$1 AND (epoch<>$2 OR policy_version<>$3 OR $5>0)").bind(s).bind(epoch).bind(policy).bind(at).bind(i64::from(member_changed)).execute(&mut *conn).await?;
-    let waiting = match l.phase() {
-        LifecyclePhase::TransferWaiting { transfer } => Some(transfer),
-        _ => None,
+    let rights_changed = previous_phase != phase_name(l.phase())
+        || previous_lock != l.security_lock()
+        || previous_expired != l.expired_awaiting_extension()
+        || previous_cloud != l.cloud_quota_policy_lock();
+    let bumped=sqlx::query("UPDATE app.spaces SET generation=generation+1,epoch=$2,policy_version=$3,membership_version=membership_version+$5,updated_at=to_timestamp($4) WHERE space_id=$1 AND (epoch<>$2 OR policy_version<>$3 OR $5>0 OR $6)").bind(s).bind(epoch).bind(policy).bind(at).bind(i64::from(member_changed)).bind(rights_changed).execute(&mut *conn).await?.rows_affected();
+    if rights_changed && bumped != 1 {
+        return Err(INVALID);
+    }
+    let (waiting, copy_started, copy_total) = match l.phase() {
+        LifecyclePhase::TransferWaiting { transfer } => (Some(transfer), None, None),
+        LifecyclePhase::TransferCopying {
+            transfer,
+            origin: duovault_domain::lifecycle::TransferOrigin::Voluntary,
+            copy_started_at,
+            closure_deadline: None,
+            required_copy_total,
+        } => (
+            Some(transfer),
+            Some(copy_started_at.get()),
+            Some(i(required_copy_total.get())?),
+        ),
+        _ => (None, None, None),
     };
     let last = l.last_operation();
     let expiry_param = last.and_then(|x| match x.parameters {
@@ -510,18 +536,22 @@ async fn persist_transition(
         duovault_domain::lifecycle::LifecycleOperationKind::ObserveSpaceExpiry => {
             "observe_space_expiry"
         }
+        duovault_domain::lifecycle::LifecycleOperationKind::SetCloudLock => "set_cloud_lock",
+        duovault_domain::lifecycle::LifecycleOperationKind::ClearCloudLock => "clear_cloud_lock",
         _ => "unsupported",
     });
-    sqlx::query("UPDATE app.space_lifecycles SET phase_kind=$2,delete_cause=$3,delete_requester=$4,recovery_requested_at=to_timestamp($5),recovery_deadline=to_timestamp($6),recovery_member_present=$7,provider_progress_total_bytes=$8,provider_progress_deleted_bytes=$9,provider_definitive_failure=$10,deleted_at=to_timestamp($11),epoch=$12,policy_version=$13,generation=$14,last_event_at=to_timestamp($15),last_operation_id=$16,last_operation_kind=$17,last_operation_actor_account_id=$18,last_operation_outcome=$19,last_operation_resulting_policy_version=$20,last_param_member_account_id=$22,security_lock=$21,member_account_id=$23,transfer_id=$24,transfer_to_member_account_id=$25,transfer_requested_at=to_timestamp($26),transfer_origin=$27,copy_started_at=NULL,closure_deadline=NULL,required_copy_total_bytes=NULL,last_param_transfer_id=NULL,expired_awaiting_extension=$28,last_param_expiry_deadline=to_timestamp($29),last_param_expiry_behavior=$30 WHERE space_id=$1")
+    sqlx::query("UPDATE app.space_lifecycles SET phase_kind=$2,delete_cause=$3,delete_requester=$4,recovery_requested_at=to_timestamp($5),recovery_deadline=to_timestamp($6),recovery_member_present=$7,provider_progress_total_bytes=$8,provider_progress_deleted_bytes=$9,provider_definitive_failure=$10,deleted_at=to_timestamp($11),epoch=$12,policy_version=$13,generation=$14,last_event_at=to_timestamp($15),last_operation_id=$16,last_operation_kind=$17,last_operation_actor_account_id=$18,last_operation_outcome=$19,last_operation_resulting_policy_version=$20,last_param_member_account_id=$22,security_lock=$21,member_account_id=$23,transfer_id=$24,transfer_to_member_account_id=$25,transfer_requested_at=to_timestamp($26),transfer_origin=$27,copy_started_at=to_timestamp($31),closure_deadline=NULL,required_copy_total_bytes=$32,cloud_quota_policy_lock=$33,last_param_cloud_policy_state=$34,last_param_transfer_id=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,expired_awaiting_extension=$28,last_param_expiry_deadline=to_timestamp($29),last_param_expiry_behavior=$30 WHERE space_id=$1")
         .bind(s).bind(phase_name(l.phase())).bind(dc).bind(dr).bind(requested).bind(deadline).bind(member_present).bind(total).bind(deleted).bind(failure).bind(deleted_at).bind(epoch).bind(policy).bind(generation).bind(at).bind(last.map(|x|x.id.as_uuid())).bind(last_kind).bind(last.and_then(|x|x.actor.map(AccountId::as_uuid))).bind(last.map(|_|"applied")).bind(last.map(|x|i(x.resulting_policy_version.get())).transpose()?).bind(l.security_lock()).bind(last.and_then(|x|match (x.kind,x.parameters){(duovault_domain::lifecycle::LifecycleOperationKind::MemberDeparted|duovault_domain::lifecycle::LifecycleOperationKind::MemberJoined,duovault_domain::lifecycle::OperationParameters::Member{member})=>Some(member.as_uuid()),_=>None})).bind(l.member().map(AccountId::as_uuid))
         .bind(waiting.map(|t|t.id.as_uuid())).bind(waiting.map(|t|t.to_member.as_uuid())).bind(waiting.map(|t|t.requested_at.get())).bind(waiting.map(|_|"voluntary"))
-        .bind(l.expired_awaiting_extension()).bind(expiry_param.map(|(d,_)|d.get())).bind(expiry_param.map(|(_,b)|expiry_behavior_label(b))).execute(&mut *conn).await?;
+        .bind(l.expired_awaiting_extension()).bind(expiry_param.map(|(d,_)|d.get())).bind(expiry_param.map(|(_,b)|expiry_behavior_label(b))).bind(copy_started).bind(copy_total).bind(l.cloud_quota_policy_lock()).bind(last.and_then(|x|match x.parameters{duovault_domain::lifecycle::OperationParameters::CloudPolicy{state:duovault_domain::lifecycle::CloudPolicyState::Locked}=>Some("locked"),duovault_domain::lifecycle::OperationParameters::CloudPolicy{state:duovault_domain::lifecycle::CloudPolicyState::Restored}=>Some("restored"),_=>None})).execute(&mut *conn).await?;
     let e = ledger.to_record().entries.pop().ok_or(INVALID)?;
     let op_kind = match kind {
         LifecycleSpaceOperationKind::RequestDelete => "request_delete",
         LifecycleSpaceOperationKind::Recover => "recover",
         LifecycleSpaceOperationKind::ObserveTime => "observe_time",
         LifecycleSpaceOperationKind::ObserveSpaceExpiry => "observe_space_expiry",
+        LifecycleSpaceOperationKind::SetCloudLock => "set_cloud_lock",
+        LifecycleSpaceOperationKind::ClearCloudLock => "clear_cloud_lock",
         LifecycleSpaceOperationKind::ConfirmProviderDeletion => "confirm_provider_deletion",
         _ => return Err(INVALID),
     };
@@ -535,6 +565,34 @@ async fn persist_transition(
         let seq=i(entry.sequence)?;
         sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind=$5,last_operation_item_id=NULL,last_operation_actor_kind=$6,last_operation_actor_account_id=$7,last_operation_recovery_deadline=NULL,last_operation_sequence=$2 WHERE space_id=$1").bind(s).bind(seq).bind(at).bind(op.as_uuid()).bind(name).bind(actor_kind).bind(actor_id).execute(&mut *conn).await?;
         sqlx::query("INSERT INTO app.space_audit_log_entries(space_id,sequence,source_kind,source_operation_id,kind,actor_kind,actor_account_id,occurred_at) VALUES($1,$2,'lifecycle',$3,$4,$5,$6,to_timestamp($7))").bind(s).bind(seq).bind(op.as_uuid()).bind(name).bind(actor_kind).bind(actor_id).bind(at).execute(&mut *conn).await?;
+    }
+    if matches!(
+        kind,
+        LifecycleSpaceOperationKind::RequestDelete
+            | LifecycleSpaceOperationKind::ObserveSpaceExpiry
+    ) {
+        let episode_cause = match l.phase() {
+            LifecyclePhase::RecoveryHold {
+                cause: DeleteCause::Requested,
+                ..
+            }
+            | LifecyclePhase::DeletePendingProvider {
+                cause: DeleteCause::Requested,
+                ..
+            } if kind == LifecycleSpaceOperationKind::RequestDelete => Some("requested"),
+            LifecyclePhase::RecoveryHold {
+                cause: DeleteCause::SpaceExpiry,
+                ..
+            }
+            | LifecyclePhase::DeletePendingProvider {
+                cause: DeleteCause::SpaceExpiry,
+                ..
+            } if kind == LifecycleSpaceOperationKind::ObserveSpaceExpiry => Some("space_expiry"),
+            _ => None,
+        };
+        if let Some(cause) = episode_cause {
+            sqlx::query("INSERT INTO app.space_fixture_deletion_episodes(space_id,episode_operation_id,episode_started_at,cause) VALUES($1,$2,to_timestamp($3),$4)").bind(s).bind(op.as_uuid()).bind(at).bind(cause).execute(&mut *conn).await?;
+        }
     }
     for effect in effects {
         match effect {
@@ -591,6 +649,10 @@ async fn persist_transition(
                     )
                     .await?;
                 }
+            }
+            LifecycleEffect::CancelCopyAndCleanupDestination { transfer_id } => {
+                crate::space_fixture_transfer_copy::cancel_copy_rows(conn, *transfer_id, now)
+                    .await?;
             }
             LifecycleEffect::Notify {
                 target,
@@ -807,7 +869,7 @@ impl PgStore {
         let mut tx = self.begin().await?;
         let done=tx.run(async|conn|{
             let now=db_now(conn).await?;
-            let candidate:Option<Uuid>=sqlx::query_scalar("SELECT c.space_id FROM app.space_configurations c JOIN app.space_memberships m USING(space_id) JOIN app.space_lifecycles l USING(space_id) WHERE l.phase_kind IN('open','transfer_waiting') AND NOT l.expired_awaiting_extension AND c.expiry_duration_secs IS NOT NULL AND ((c.expiry_start='from_creation' AND c.created_at+make_interval(secs=>c.expiry_duration_secs::double precision)<=to_timestamp($1)) OR (c.expiry_start='from_join' AND m.last_departure_account_id IS NULL AND m.current_joined_at IS NOT NULL AND m.current_joined_at+make_interval(secs=>c.expiry_duration_secs::double precision)<=to_timestamp($1))) ORDER BY c.space_id LIMIT 1").bind(now.get()).fetch_optional(&mut *conn).await?;
+            let candidate:Option<Uuid>=sqlx::query_scalar("SELECT c.space_id FROM app.space_configurations c JOIN app.space_memberships m USING(space_id) JOIN app.space_lifecycles l USING(space_id) WHERE (l.phase_kind IN('open','transfer_waiting') OR (l.phase_kind='transfer_copying' AND l.transfer_origin='voluntary')) AND NOT l.expired_awaiting_extension AND c.expiry_duration_secs IS NOT NULL AND ((c.expiry_start='from_creation' AND c.created_at+make_interval(secs=>c.expiry_duration_secs::double precision)<=to_timestamp($1)) OR (c.expiry_start='from_join' AND m.last_departure_account_id IS NULL AND m.current_joined_at IS NOT NULL AND m.current_joined_at+make_interval(secs=>c.expiry_duration_secs::double precision)<=to_timestamp($1))) ORDER BY c.space_id LIMIT 1").bind(now.get()).fetch_optional(&mut *conn).await?;
             let Some(candidate)=candidate else{return Ok(false)};
             let space=SpaceId::from_uuid(candidate).ok_or(INVALID)?;
             let row=lock_lifecycle_participants(conn,space).await?;
@@ -815,7 +877,7 @@ impl PgStore {
             let Some((deadline,behavior))=fixture_expiry_deadline(conn,space).await? else{return Ok(false)};
             if now<deadline{return Ok(false)}
             let mut rows=load(conn,space,row.owner,now).await?;
-            if !matches!(rows.lifecycle.phase(),LifecyclePhase::Open|LifecyclePhase::TransferWaiting{..})||rows.lifecycle.to_record().expired_awaiting_extension(){return Ok(false)}
+            if !matches!(rows.lifecycle.phase(),LifecyclePhase::Open|LifecyclePhase::TransferWaiting{..}|LifecyclePhase::TransferCopying{origin:duovault_domain::lifecycle::TransferOrigin::Voluntary,..})||rows.lifecycle.to_record().expired_awaiting_extension(){return Ok(false)}
             let mut ledger=space_ledger(conn,space,row.owner).await?;
             let op=LifecycleOperationId::new();let evidence=ExpiryEvidence{space_id:space,deadline,behavior,observed_at:now,valid_until:UnixSeconds::new(now.get().checked_add(1).ok_or(INVALID)?)};
             let transition=rows.lifecycle.observe_space_expiry(op,&evidence,now).map_err(|_|INVALID)?;

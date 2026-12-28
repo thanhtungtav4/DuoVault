@@ -66,7 +66,17 @@ async fn publish(
                 space_id: space,
                 upload_id: upload.upload_id,
                 operation_id: UploadOperationId::new()
-            }
+            },
+            u64::try_from(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT manifest_version FROM app.spaces WHERE space_id=$1"
+                )
+                .bind(space.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap()
+            )
+            .unwrap(),
         )
         .await
         .unwrap(),
@@ -329,7 +339,17 @@ async fn full_space_ledger_still_revokes_device_and_fences_old_and_new_content()
                 space_id: space,
                 upload_id: pending.upload_id,
                 operation_id: UploadOperationId::new()
-            }
+            },
+            u64::try_from(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT manifest_version FROM app.spaces WHERE space_id=$1"
+                )
+                .bind(space.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap()
+            )
+            .unwrap(),
         )
         .await
         .is_err()
@@ -455,4 +475,92 @@ async fn unsupported_space_history_device_revoke_and_read_issue_both_commit_orde
                 .any(|r| r.space == space && r.locked)
         );
     }
+}
+
+#[tokio::test]
+async fn mixed_unsupported_and_normal_spaces_revoke_all_actual_content_authority() {
+    let pg = store().await;
+    let (mut owner, _member, secondary, first) =
+        joined_with_secondary(&pg, DeleteMode::Recovery24h).await;
+    let (other, cloud) = seed_actor(&pg).await;
+    pg.bind_fake_verified_device(other).await.unwrap();
+    let create = create_input(cloud);
+    pg.create_fake_space(other, create).await.unwrap();
+    let second = create.space_id;
+    let inv = issue(&pg, other, second).await;
+    pg.consume_fake_invite(owner, inv).await.unwrap();
+    confirm(&pg, other, confirm_input(inv, owner))
+        .await
+        .unwrap();
+    let mut tickets = Vec::new();
+    for (space, actor) in [(first, owner), (second, other)] {
+        let upload = publish(&pg, actor, space).await;
+        let lease = pg.issue_fake_read_lease(owner, space).await.unwrap();
+        let ticket = pg
+            .issue_fake_read_ticket(
+                owner,
+                space,
+                lease.lease_id,
+                upload.objects[0].object_id,
+                0,
+                100,
+                false,
+            )
+            .await
+            .unwrap();
+        let c = pg
+            .issue_fake_read_challenge(owner, ticket.ticket_id)
+            .await
+            .unwrap();
+        pg.consume_fake_read_ticket(duovault_postgres::FixtureReadPresentation {
+            ticket: ticket.ticket_id,
+            challenge: c.challenge_id,
+            proof: c.proof,
+            start: 0,
+            len: 100,
+        })
+        .await
+        .unwrap();
+        let p = pg
+            .permit_fake_read_chunk(ticket.ticket_id, 100)
+            .await
+            .unwrap();
+        pg.serve_fake_read_permit(p.permit).await.unwrap();
+        let state: i64 =
+            sqlx::query_scalar("SELECT upload_state_version FROM app.spaces WHERE space_id=$1")
+                .bind(space.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        tickets.push((
+            space,
+            ticket.ticket_id,
+            p.permit,
+            state,
+            upload.objects[0].object_id,
+        ));
+    }
+    plant_unsupported_history(first).await;
+    let event = revoke(&pg, &mut owner, secondary).await;
+    for (space, ticket, permit, old_state, object) in tickets {
+        assert!(pg.egress_fake_read_permit(permit, 100).await.is_err());
+        assert!(pg.permit_fake_read_chunk(ticket, 1).await.is_err());
+        let (state,lease_active,egress):(i64,bool,i64)=sqlx::query_as("SELECT s.upload_state_version,EXISTS(SELECT 1 FROM app.leases x WHERE x.space_id=s.space_id AND x.state='active'),(SELECT egress_bytes FROM app.space_fixture_read_progress WHERE ticket_id=$2) FROM app.spaces s WHERE s.space_id=$1").bind(space.as_uuid()).bind(ticket.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!((state, lease_active, egress), (old_state + 1, false, 0));
+        if let Ok(lease) = pg.issue_fake_read_lease(owner, space).await {
+            assert!(
+                pg.issue_fake_read_ticket(owner, space, lease.lease_id, object, 0, 100, false)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            pg.reserve_fake_space_upload(owner, fresh_upload(space))
+                .await
+                .is_err()
+        );
+    }
+    let independent:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_fixture_security_fences WHERE space_id=$1 AND device_operation_id=$2)").bind(first.as_uuid()).bind(event.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert!(independent);
+    assert!(security_state(second).await.1);
 }

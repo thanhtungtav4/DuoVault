@@ -15,10 +15,44 @@ use duovault_domain::{
     pg17_space_fixture::observe_fixture_device_lock,
 };
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, PgConnection};
+use sqlx::PgConnection;
 use uuid::Uuid;
 const INVALID: StoreError = StoreError::InvalidStoredState;
 
+/// Internal result is deliberately distinct from a generic stored-state
+/// refusal. Only topology discovery drift may cause a transaction retry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParticipantLock {
+    Stable,
+    TopologyChanged,
+}
+
+/// Test-only PG fixture seam; emits no IDs, no policy override, and is never
+/// available from the normal app executable. Pause after initial discovery
+/// or stable lock acquisition to deterministically exercise both orders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixtureTopologyEvent {
+    Discovered(u8),
+    Locked(u8),
+}
+pub struct FixtureTopologyProbe {
+    observed: tokio::sync::mpsc::Sender<FixtureTopologyEvent>,
+    resume: tokio::sync::mpsc::Receiver<()>,
+}
+impl FixtureTopologyProbe {
+    #[must_use]
+    pub fn new(
+        observed: tokio::sync::mpsc::Sender<FixtureTopologyEvent>,
+        resume: tokio::sync::mpsc::Receiver<()>,
+    ) -> Self {
+        Self { observed, resume }
+    }
+    async fn pause(&mut self, event: FixtureTopologyEvent) -> Result<(), StoreError> {
+        self.observed.send(event).await.map_err(|_| INVALID)?;
+        self.resume.recv().await.ok_or(INVALID)?;
+        Ok(())
+    }
+}
 /// Discover and lock every current or already-pending affected registry in sorted
 /// order BEFORE the actor-specific device operation. Recheck the participant
 /// set after locks; concurrent membership changes with a new participant
@@ -26,7 +60,9 @@ const INVALID: StoreError = StoreError::InvalidStoredState;
 pub(crate) async fn lock_revocation_participants(
     conn: &mut PgConnection,
     account: AccountId,
-) -> Result<(), StoreError> {
+    mut probe: Option<&mut FixtureTopologyProbe>,
+    attempt: u8,
+) -> Result<ParticipantLock, StoreError> {
     async fn participants(
         conn: &mut PgConnection,
         account: AccountId,
@@ -39,16 +75,24 @@ pub(crate) async fn lock_revocation_participants(
         Ok(ids)
     }
     let ids = participants(conn, account).await?;
+    if let Some(p) = probe.as_deref_mut() {
+        p.pause(FixtureTopologyEvent::Discovered(attempt)).await?;
+    }
     let locked:Vec<Uuid>=sqlx::query_scalar("SELECT account_id FROM app.account_device_registries WHERE account_id=ANY($1) ORDER BY account_id FOR UPDATE").bind(&ids).fetch_all(&mut *conn).await?;
-    if locked != ids
-        || participants(conn, account)
-            .await?
-            .iter()
-            .any(|id| !locked.contains(id))
-    {
+    if locked != ids {
         return Err(INVALID);
     }
-    Ok(())
+    if participants(conn, account)
+        .await?
+        .iter()
+        .any(|id| !locked.contains(id))
+    {
+        return Ok(ParticipantLock::TopologyChanged);
+    }
+    if let Some(p) = probe {
+        p.pause(FixtureTopologyEvent::Locked(attempt)).await?;
+    }
+    Ok(ParticipantLock::Stable)
 }
 
 /// Try actual domain lock with full supported journals before any writes.
@@ -62,16 +106,16 @@ async fn try_domain_security_lock(
     target: DeviceId,
     device_op: DeviceOperationId,
     now: UnixSeconds,
-) -> Result<bool, StoreError> {
+) -> Result<Option<LifecycleOperationId>, StoreError> {
     let raw = space.as_uuid();
     let mut ledger = match space_ledger(conn, space, owner).await {
         Ok(v) => v,
-        Err(StoreError::InvalidStoredState) => return Ok(false),
+        Err(StoreError::InvalidStoredState) => return Ok(None),
         Err(e) => return Err(e),
     };
     let mut rows = match load(conn, space, owner, now).await {
         Ok(v) => v,
-        Err(StoreError::InvalidStoredState) => return Ok(false),
+        Err(StoreError::InvalidStoredState) => return Ok(None),
         Err(e) => return Err(e),
     };
     let op = LifecycleOperationId::new();
@@ -100,7 +144,7 @@ async fn try_domain_security_lock(
         now,
     ) {
         Ok(changed) => changed,
-        Err(LifecycleError::OperationConflict | LifecycleError::InvalidPhase) => return Ok(false),
+        Err(LifecycleError::OperationConflict | LifecycleError::InvalidPhase) => return Ok(None),
         Err(_) => return Err(INVALID),
     };
     let policy = i64::try_from(rows.lifecycle.policy_version().get()).map_err(|_| INVALID)?;
@@ -134,7 +178,7 @@ async fn try_domain_security_lock(
         sqlx::query("UPDATE app.space_lifecycles SET policy_version=policy_version+1,generation=generation+1 WHERE space_id=$1")
                 .bind(raw).execute(&mut *conn).await?;
     }
-    Ok(true)
+    Ok(Some(op))
 }
 
 /// Permanent fixture cut: no clear/rotation path is fabricated.
@@ -224,9 +268,9 @@ pub(crate) async fn lock_spaces_for_device_revocation(
             try_domain_security_lock(conn, space, row.owner, account, target, device_op, now)
                 .await?
         } else {
-            false
+            None
         };
-        if !ordinary {
+        if ordinary.is_none() {
             let reason = if phase_supported {
                 "unsupported_or_full_journal"
             } else {
@@ -258,7 +302,11 @@ pub(crate) async fn lock_spaces_for_device_revocation(
         }
         sqlx::query("UPDATE app.leases SET state='revoked',generation=generation+1,end_reason_code='authorization_withdrawn',updated_at=to_timestamp($2) WHERE space_id=$1 AND state='active'")
             .bind(raw).bind(now.get()).execute(&mut *conn).await?;
-        if ordinary {
+        // A genuine domain lock has an exact lifecycle operation for
+        // Work7's ticket reconciliation debt. A minimal independent fence
+        // has no such operation; it already permanently cuts all content
+        // and must never manufacture one just to journal a mark.
+        if let Some(op) = ordinary {
             let fence = crate::space_fixture_read_ledger::live_fence(conn, space).await?;
             let mut affected = vec![row.owner];
             if let Some(member) = row.member {
@@ -266,47 +314,22 @@ pub(crate) async fn lock_spaces_for_device_revocation(
             }
             affected.sort_by_key(|a| a.as_uuid());
             affected.dedup();
-            let mut mark_unavailable = false;
             for participant in affected {
-                // Isolate only the optional ticket journal mutation. The
-                // actual security lock and policy fence are already durable
-                // in the parent transaction. Typed invalid stored state
-                // (unsupported/exhausted fixture ledger) is the fallback;
-                // arbitrary SQL/database errors still abort.
-                let mut attempt = conn.begin().await?;
-                let result = crate::space_fixture_read_ledger::mark_revoked(
-                    &mut attempt,
+                crate::space_fixture_read_revocation_debt::mark_revoked_or_debt(
+                    conn,
                     participant,
                     duovault_domain::access_ticket::RevocationScope::SpaceLocked {
                         space_id: space,
                         cause: duovault_domain::access_ticket::SpaceLockCause::SecurityLock,
                     },
                     fence,
+                    crate::space_fixture_read_revocation_debt::RevocationSource::Device {
+                        account,
+                        device: target,
+                        operation: device_op,
+                        lifecycle: op,
+                    },
                     now,
-                )
-                .await;
-                match result {
-                    Ok(()) => attempt.commit().await?,
-                    Err(StoreError::InvalidStoredState) => {
-                        attempt.rollback().await?;
-                        mark_unavailable = true;
-                    }
-                    Err(e) => {
-                        attempt.rollback().await?;
-                        return Err(e);
-                    }
-                }
-            }
-            if mark_unavailable {
-                record_fallback_fence(
-                    conn,
-                    space,
-                    account,
-                    target,
-                    device_op,
-                    "ticket_journal_unavailable",
-                    now,
-                    false,
                 )
                 .await?;
             }
