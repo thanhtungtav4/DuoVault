@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "core",
     "core/server-digest",
+    "core/vault-crypto",
     "core/uniffi-bindgen",
     "backend/domain",
     "backend/contracts",

@@ -13,6 +13,14 @@ cargo run -p uniffi-bindgen -- generate --library target/debug/libduovault_core.
 
 Trong `duovault-core` chưa có mã mật mã. Mọi thay đổi ở đây theo `docs/standards/security-rules.md` và cần 2 người duyệt.
 
+## `vault-crypto/`: ứng viên định dạng v1, chưa dùng
+
+Tệp mã hóa tua được, cây khóa két, cấp khóa cho thành viên space, danh mục có chữ ký chống quay lại bản cũ. Đây là bản thử để thẩm định ở G2: không crate nào phụ thuộc nó và mọi dữ liệu mang phiên bản `0x8001`. Đặc tả từng byte: [`docs/design-notes/vault-crypto-v1-candidate.md`](../docs/design-notes/vault-crypto-v1-candidate.md).
+
+```bash
+cargo test -p duovault-vault-crypto
+```
+
 ## `server-digest/`: băm có khóa, chỉ server
 
 Crate riêng `duovault-server-digest` (ADR-0014 mục 6): HMAC-SHA-256 cho thẻ email, mã OTP, token phiên, tham chiếu xin mã và khóa bộ đếm, cộng 256 bit ngẫu nhiên từ hệ điều hành. Backend gọi crate này thay vì crate mật mã. Thuật toán, độ dài khóa và cách mã hóa thông điệp là **tạm** tới G2.
