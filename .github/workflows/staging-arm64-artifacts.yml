@@ -1,0 +1,42 @@
+name: staging-arm64-artifacts
+# Manual only, no registry push or deployment. Smith must approve registry separately.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        package: [duovault-app, duovault-token-broker, duovault-proxy, duovault-relay]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, matches existing CI
+        with:
+          persist-credentials: false
+      - name: Build ARM64 OCI archive without registry credentials
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          mkdir -p staging-artifacts
+          docker buildx create --name duetvault-staging-oci --driver docker-container --use
+          trap 'docker buildx rm duetvault-staging-oci' EXIT
+          docker buildx build --platform linux/arm64 --file infra/docker/backend.Dockerfile \
+            --build-arg "PACKAGE=$PACKAGE" --provenance=false --sbom=false \
+            --output "type=oci,dest=staging-artifacts/$PACKAGE.oci.tar" \
+            --metadata-file "staging-artifacts/$PACKAGE.metadata.json" .
+          python3 infra/staging/verify_oci.py "staging-artifacts/$PACKAGE.oci.tar" \
+            "staging-artifacts/$PACKAGE.metadata.json" \
+            > "staging-artifacts/$PACKAGE.digest.txt"
+          sha256sum staging-artifacts/*.oci.tar > staging-artifacts/archive.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: staging-${{ matrix.package }}-${{ github.sha }}
+          path: staging-artifacts/
+          if-no-files-found: error
+          retention-days: 7
