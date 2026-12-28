@@ -132,3 +132,47 @@ real stream or byte bound (Ember 8.4 residual). No gate or AC is upgraded.
   populated 0045–0050 history unchanged, executor checks and 11 role drift
   controls/clean migrated rotation. Historical pending-ID assertions track
   the exact remaining migration sequence rather than a stale final version.
+
+## Follow-up review (local candidate; no policy promotion)
+
+- Domain terminal join recording now receives the actual transaction time. It
+  checks the same half-open pending expiry as `state_at`, rejecting Accepted,
+  Rejected, or VerificationFailed at/after the deadline and clock rollback
+  before consumption. Boundary-1 remains eligible; expiry observation remains
+  an explicit distinct outcome. A regression on the previous signature
+  reproduced acceptance after the virtual deadline.
+- Pending end, confirmation, and departure first read the independently stored
+  Space/invite/membership relationship without locking a caller-selected
+  registry. An unrelated target is denied without waiting for its registry,
+  even with valid fixture actor/proof. A current relationship or exact durable
+  retry still proceeds through the canonical registry and locked state checks.
+- **Proposal requiring policy decision:** if the device that consumed an invite
+  is revoked while its pending join is still open, terminate only the pending
+  attempt initiated by that exact device. Persist an immutable server-derived
+  consuming device (and account/session binding as appropriate) at redemption,
+  then serialize the revocation and terminal pending transition against owner
+  confirmation. A revoked device must not be inferred from request or from
+  another active device; consume-before-revoke and revoke-before-confirm need
+  distinct tests and exact reservation-release behavior. This is a proposal,
+  not enacted in this slice. Current consumed pending attempts can survive
+  device revocation where the Space itself remains eligible; do not infer
+  approval to cancel other pending attempts or broaden rights.
+- Device revocation's cross-Space failure isolation (non-open phases, unknown
+  adapter ledger family, exhausted Space ledger) is required in Work 8, not
+  assumed proven here; do not represent successful revocation without durable
+  session/device revocation and fail-closed Space authority.
+
+Review regression evidence on local corrected ancestry:
+- Previous exact source failed the new invitation deadline test; corrected
+  test passes deadline−1, exact deadline and deadline+1, plus clock rollback.
+- Three separate real PG17 old-source tests blocked on an unrelated registry
+  (pending-end, confirm, depart): 0/3 passed. Corrected source: 3/3 in 0.91 s
+  with the unrelated row still deliberately held. Existing valid races and
+  exact retry controls remain green.
+- Documentation attachment independently checked: old false, corrected true.
+- Main squash tree equality proved: 40450cc and 64bf89e both tree
+  5e2de268fa5e79b7f0c114d55f8cbdab82d6a1b4; local ancestry merge, no rebase.
+  Exact final native guard 73 PostgreSQL +13 app +4 seed =90/90, zero
+  failed/ignored; ordinary workspace 4125 passed, zero failed, 62 PG opt-in
+  ignores. Locked metadata, fmt/clippy, Docs 58, guard 9, migration 103.
+  No SQL or migration change from prior 50/50 catalog and upgrade evidence.

@@ -1355,3 +1355,107 @@ async fn space_owner_revoke_and_member_leave_both_commit_orders() {
         assert!(pg.list_fake_spaces(candidate).await.unwrap().is_empty());
     }
 }
+
+#[derive(Clone, Copy)]
+enum UnrelatedRegistryOperation {
+    EndPending,
+    Confirm,
+    Depart,
+}
+
+async fn assert_unrelated_registry_denied(operation: UnrelatedRegistryOperation) {
+    use duovault_domain::{
+        ids::{LifecycleOperationId, MembershipOperationId, SensitiveOperationId},
+        lease::PolicyVersion,
+        sensitive_action::{
+            GrantSessionBinding, ReauthenticationMethod, SensitiveAction, VerifiedReauthentication,
+        },
+        space::Epoch,
+    };
+    use duovault_postgres::{
+        FixtureMemberDeparture, FixturePendingAction, fixture_departure_binding,
+    };
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let candidate = bound_candidate(&pg).await;
+    let unrelated = bound_candidate(&pg).await;
+    let proof = issue(&pg, owner, space).await;
+    pg.consume_fake_invite(candidate, proof).await.unwrap();
+    let mut blocker = admin().await;
+    let mut tx = blocker.begin().await.unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(unrelated.expected.account_id.as_uuid())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let limit = std::time::Duration::from_millis(500);
+    let result = match operation {
+        UnrelatedRegistryOperation::EndPending => tokio::time::timeout(
+            limit,
+            pg.end_fake_pending(
+                owner,
+                proof,
+                unrelated.expected.account_id,
+                FixturePendingAction::OwnerReject,
+            ),
+        )
+        .await
+        .map(|r| r.map(|_| ())),
+        UnrelatedRegistryOperation::Confirm => {
+            let wrong_confirm = confirm_input(proof, unrelated);
+            tokio::time::timeout(limit, confirm(&pg, owner, wrong_confirm)).await
+        }
+        UnrelatedRegistryOperation::Depart => {
+            let wrong_depart = FixtureMemberDeparture {
+                space,
+                owner: owner.expected.account_id,
+                member: unrelated.expected.account_id,
+                membership_operation: MembershipOperationId::new(),
+                lifecycle_operation: LifecycleOperationId::new(),
+                epoch: Epoch::INITIAL,
+                policy_version: PolicyVersion::new(1),
+            };
+            let at = UnixSeconds::new(now());
+            let reauth =
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    owner.expected.account_id,
+                    Some(owner.device_id),
+                    SensitiveOperationId::from_uuid(wrong_depart.membership_operation.as_uuid())
+                        .unwrap(),
+                    SensitiveAction::RevokeMember {
+                        space,
+                        member: wrong_depart.member,
+                    },
+                    ReauthenticationMethod::VaultPassword,
+                    at,
+                    UnixSeconds::new(at.get() + 60),
+                    fixture_departure_binding(owner, wrong_depart, true),
+                    GrantSessionBinding::from_server_session(owner.session_id).unwrap(),
+                );
+            tokio::time::timeout(
+                limit,
+                pg.depart_fake_space_member(owner, wrong_depart, Some(reauth)),
+            )
+            .await
+        }
+    };
+    tx.rollback().await.unwrap();
+    assert!(
+        matches!(result, Ok(Err(_))),
+        "unrelated target must deny without waiting for registry"
+    );
+}
+#[tokio::test]
+async fn space_unrelated_registry_end_pending_denied_without_lock() {
+    assert_unrelated_registry_denied(UnrelatedRegistryOperation::EndPending).await;
+}
+#[tokio::test]
+async fn space_unrelated_registry_confirm_denied_without_lock() {
+    assert_unrelated_registry_denied(UnrelatedRegistryOperation::Confirm).await;
+}
+#[tokio::test]
+async fn space_unrelated_registry_depart_denied_without_lock() {
+    assert_unrelated_registry_denied(UnrelatedRegistryOperation::Depart).await;
+}

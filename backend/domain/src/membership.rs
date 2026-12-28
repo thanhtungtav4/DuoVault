@@ -2890,7 +2890,11 @@ pub fn prepare_membership_join<'a>(
         return Err(MembershipError::OperationConflict);
     }
     next_invite
-        .record_current_join_outcome(JoinOutcomeRecorder::Owner(owner), JoinOutcome::Accepted)
+        .record_current_join_outcome(
+            JoinOutcomeRecorder::Owner(owner),
+            JoinOutcome::Accepted,
+            now,
+        )
         .map_err(|_| MembershipError::InvalidRecord)?;
     let lifecycle_outcome = next_lifecycle
         .observe_member_joined_with_audit(&mut next_audit, lifecycle_operation_id, candidate, now)
@@ -3963,11 +3967,19 @@ mod tests {
         let _ = &mut cancelled;
         let mut accepted = invite_pending();
         accepted
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         let mut rejected = invite_pending();
         rejected
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Rejected)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Rejected,
+                at(1000),
+            )
             .unwrap();
         let other_invite = invite_pending_for(invite_id(), attempt_id(), other());
         for (invite, expected) in [
@@ -5361,7 +5373,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -5777,7 +5793,11 @@ mod tests {
         // Hiệu ứng RecordInviteAccepted + ApplyLifecycleMemberJoined
         // cùng giao dịch; hàng rào kết quả epoch nguyên, policy +1.
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         assert!(matches!(
             invite.state_at(at(1000)),
@@ -8212,7 +8232,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -9076,7 +9100,11 @@ mod tests {
             .is_ok()
         );
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -9220,7 +9248,11 @@ mod tests {
             .is_ok()
         );
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -10936,7 +10968,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -11113,7 +11149,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -12340,7 +12380,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
@@ -12591,7 +12635,11 @@ mod tests {
         // bị chặn và lời mời vẫn Pending, chủ đúng ghi Accepted.
         assert!(
             invite
-                .record_join_outcome(JoinOutcomeRecorder::Owner(other()), JoinOutcome::Accepted)
+                .record_join_outcome(
+                    JoinOutcomeRecorder::Owner(other()),
+                    JoinOutcome::Accepted,
+                    at(1000)
+                )
                 .is_err()
         );
         assert!(matches!(
@@ -12602,7 +12650,11 @@ mod tests {
             }
         ));
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner()), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner()),
+                JoinOutcome::Accepted,
+                at(1000),
+            )
             .unwrap();
         lifecycle
             .observe_member_joined(
