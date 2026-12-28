@@ -176,3 +176,15 @@ Review regression evidence on local corrected ancestry:
   failed/ignored; ordinary workspace 4125 passed, zero failed, 62 PG opt-in
   ignores. Locked metadata, fmt/clippy, Docs 58, guard 9, migration 103.
   No SQL or migration change from prior 50/50 catalog and upgrade evidence.
+
+Ember follow-up: a consumed pending invite's separate 72-hour reservation
+cannot extend the Space's absolute FromCreation deadline. Check independently
+locked DB time after the durable exact-retry branch and before a new membership
+transition. Actual PG17 test covers deadline−1 acceptance, exact deadline
+denial with unchanged state/ledgers, exact acknowledgement after deadline,
+and FromJoin unaffected. The old code reproduces late confirmation.
+Residual fixture limitations: owner cancellation of an already expired
+invitation is not exposed as a new successful cancellation; canonical
+registry locks still precede some complete authority checks after relation
+precheck; no general rate limiting outside the explicit fixture admission
+rules. No production authorization or gate claim.

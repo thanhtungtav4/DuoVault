@@ -1459,3 +1459,116 @@ async fn space_unrelated_registry_confirm_denied_without_lock() {
 async fn space_unrelated_registry_depart_denied_without_lock() {
     assert_unrelated_registry_denied(UnrelatedRegistryOperation::Depart).await;
 }
+
+async fn pending_space_with_expiry(
+    pg: &duovault_postgres::PgStore,
+    start: duovault_domain::space_config::ExpiryStart,
+    duration: i64,
+) -> (
+    FixtureVerifiedDevice,
+    FixtureVerifiedDevice,
+    duovault_postgres::FixtureInviteProof,
+    i64,
+) {
+    use duovault_domain::{lifecycle::ExpiryBehavior, space_config::SpaceExpiry};
+    let (owner, cloud) = seed_actor(pg).await;
+    pg.bind_fake_verified_device(owner).await.unwrap();
+    let candidate = bound_candidate(pg).await;
+    let mut input = create_input(cloud);
+    input.config = SpaceConfig::new(
+        MemberPermissions {
+            can_view: true,
+            can_add: false,
+            can_delete_own_items: false,
+            can_delete_space: false,
+        },
+        AccessMode::TimeLimited,
+        Some(SpaceExpiry::new(duration, start, ExpiryBehavior::CeaseAccess).unwrap()),
+        true,
+        false,
+        UnknownDevicePolicy::Block,
+    )
+    .unwrap();
+    pg.create_fake_space(owner, input).await.unwrap();
+    let proof = issue(pg, owner, input.space_id).await;
+    assert_eq!(
+        pg.consume_fake_invite(candidate, proof).await.unwrap(),
+        duovault_postgres::FixtureInviteOutcome::Pending
+    );
+    let deadline:i64=sqlx::query_scalar("SELECT extract(epoch FROM created_at)::bigint+expiry_duration_secs FROM app.space_configurations WHERE space_id=$1").bind(input.space_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    (owner, candidate, proof, deadline)
+}
+async fn wait_db_second(target: i64) {
+    let mut conn = admin().await;
+    tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        loop {
+            let at: i64 =
+                sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+                    .fetch_one(&mut conn)
+                    .await
+                    .unwrap();
+            if at >= target {
+                assert_eq!(at, target, "must observe exact DB second");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+async fn confirm_state_fingerprint(
+    space: SpaceId,
+    invite: duovault_domain::ids::InviteId,
+    candidate: duovault_domain::ids::AccountId,
+) -> String {
+    sqlx::query_scalar("SELECT md5(jsonb_build_array(to_jsonb(s),to_jsonb(m),to_jsonb(l),to_jsonb(i),to_jsonb(slot),to_jsonb(a),to_jsonb(h),to_jsonb(c))::text) FROM app.spaces s JOIN app.space_memberships m USING(space_id) JOIN app.space_lifecycles l USING(space_id) JOIN app.space_invites i USING(space_id) JOIN app.space_invite_slots slot USING(space_id) JOIN app.space_audit_logs a USING(space_id) JOIN app.space_operation_ledgers h USING(space_id) JOIN app.account_operation_ledgers c ON c.account_id=$3 WHERE s.space_id=$1 AND i.invite_id=$2").bind(space.as_uuid()).bind(invite.as_uuid()).bind(candidate.as_uuid()).fetch_one(&mut admin().await).await.unwrap()
+}
+
+#[tokio::test]
+async fn space_confirmation_exact_creation_deadline_and_retry() {
+    use duovault_domain::{lease::PolicyVersion, space_config::ExpiryStart};
+    let pg = store().await;
+    let (owner, candidate, proof, deadline) =
+        pending_space_with_expiry(&pg, ExpiryStart::FromCreation, 6).await;
+    let input = confirm_input(proof, candidate);
+    wait_db_second(deadline - 1).await;
+    confirm(&pg, owner, input).await.unwrap();
+    let joined:i64=sqlx::query_scalar("SELECT extract(epoch FROM current_joined_at)::bigint FROM app.space_memberships WHERE space_id=$1").bind(proof.space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(joined, deadline - 1);
+    wait_db_second(deadline).await;
+    let retry = duovault_postgres::FixtureConfirmMember {
+        policy_version: PolicyVersion::new(2),
+        ..input
+    };
+    let before =
+        confirm_state_fingerprint(proof.space, proof.invite, candidate.expected.account_id).await;
+    confirm(&pg, owner, retry).await.unwrap();
+    assert_eq!(
+        confirm_state_fingerprint(proof.space, proof.invite, candidate.expected.account_id).await,
+        before
+    );
+    let (owner, candidate, proof, deadline) =
+        pending_space_with_expiry(&pg, ExpiryStart::FromCreation, 6).await;
+    let input = confirm_input(proof, candidate);
+    wait_db_second(deadline).await;
+    let before =
+        confirm_state_fingerprint(proof.space, proof.invite, candidate.expected.account_id).await;
+    assert!(
+        confirm(&pg, owner, input).await.is_err(),
+        "pending request must not confirm at exact Space deadline"
+    );
+    assert_eq!(
+        confirm_state_fingerprint(proof.space, proof.invite, candidate.expected.account_id).await,
+        before,
+        "denial must not mutate any head or invited relationship"
+    );
+    let (owner, candidate, proof, creation_plus_duration) =
+        pending_space_with_expiry(&pg, ExpiryStart::FromJoin, 1).await;
+    if now() < creation_plus_duration {
+        wait_db_second(creation_plus_duration).await;
+    }
+    confirm(&pg, owner, confirm_input(proof, candidate))
+        .await
+        .unwrap();
+}

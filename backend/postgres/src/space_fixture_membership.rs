@@ -158,6 +158,10 @@ impl PgStore {
                 let result=rows.membership.complete_join(input.membership_operation,&rows.lifecycle,&snap,input.candidate,AccountState::Active,eligible,invite.slot.current().ok_or(INVALID)?,input.alias,provision,MembershipPolicy::cto(),now).map_err(|_|INVALID)?;
                 return if matches!(result,MembershipOutcome::AlreadyApplied){Ok(())}else{Err(INVALID)};
             }
+            // Exact durable retry above stays an acknowledgement. New
+            // membership confirmation cannot cross a from-creation Space
+            // deadline, even when the consumed pending invite still has time.
+            if matches!(row.deadline,duovault_domain::invite::InviteDeadlineMode::FromCreation{space_deadline} if space_deadline<=now){return Err(INVALID);}
             if !row.invitable || pending(conn,input.space).await?!=Some((input.invite,input.candidate)){return Err(INVALID);}
 
             let staged=prepare_membership_join(&mut rows.membership,&mut rows.lifecycle,&mut invite.slot,&mut rows.audit,&candidate_ledger,&snap,input.candidate,AccountState::Active,eligible,input.alias,input.lifecycle_operation,fp,provision,now).map_err(|_|INVALID)?;
