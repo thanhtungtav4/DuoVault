@@ -212,6 +212,8 @@ pub mod dev_login_http;
 pub mod dev_login_issue;
 pub mod dev_login_verify;
 pub mod dev_mailpit;
+#[cfg(all(test, unix, pg17_tests))]
+mod dev_peer_native_fixture;
 pub mod dev_relay_http;
 pub mod dev_space_http;
 pub mod device_registry_bundle;

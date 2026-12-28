@@ -55,3 +55,19 @@ head cuối. Test host và compile test APK không phải runtime hoặc E2E.
   đạt, gồm marker DevPeer. Chưa build/scan iOS artifact head cuối.
 - Không có request media, key grant, invitation mutation hay native HTTP
   round-trip trong checkpoint này; chưa phải kết thúc việc 10.
+
+## Checkpoint TCP thực trên host (28/12/2026, nền việc 5 `42eba1b`)
+
+`bash tools/mobile/verify_peer_metadata_host.sh` dựng đúng Swift metadata client
+trên macOS, chạy test riêng được đánh dấu ignored mặc định bằng PG17 runner
+`--peer-host-tests`. Test app server tạo 3 tài khoản giả, gọi OTP issue/verify
+service thật và lấy session đã lưu, mail code chỉ lấy trong test process
+(không Mailpit/native HTTP OTP). Bind thiết bị bằng assertion fixture riêng;
+capability đọc ngẫu nhiên mỗi actor chỉ giữ ở server/test process. Route đọc
+thiết bị/Space có no-store; capability chỉ list, dùng cho revoke đều bị từ
+chối. 3 thời điểm pending, accepted, revoked: Swift thật qua TCP loopback
+đọc 2 snapshot actor và 2 denial controls mỗi lần. 1/1 test PG17.12 đạt;
+12 native + TCP Space và 3 native + 2 device HTTP regression, clippy fixture
+đạt. Không media, không bản rõ, **chưa có** OTP HTTP/Mailpit cho hai app, iOS
+simulator hoặc Android runtime, trao đổi ảnh, lease/PoP thật, hay G2 proof.
+Normal executable vẫn deny fixture proof; runner/harness chỉ tồn tại test.
