@@ -1,0 +1,57 @@
+# Việc 10: app hai người dùng thử (đang triển khai)
+
+Căn cứ `dot-backlog` và nháp Ember `app-hai-nguoi-luong-man-hinh-trang-thai-loi.md`
+ở `d59ca52`. Chỉ dữ liệu giả, Debug simulator / emulator; không phải luồng
+phát hành, không nâng AC/G2. Tầng giao diện không thay thế quyền server.
+
+## Bước đầu: thiết bị và danh sách Space
+
+- OTP vẫn chỉ là `otp_only`; không tự nâng quyền hoặc mở két. ID của máy dùng
+  để đối chiếu snapshot **phải** do adapter độc lập xác minh binding phiên/
+  thiết bị (fixture ở test), không lấy installation UUID, trường client tự
+  khai hoặc bản thân danh sách thiết bị làm bằng chứng.
+- Dùng đúng hai route `POST /v1/dev/devices/list`, `POST /v1/dev/spaces/list`
+  từ việc 4/5. Mỗi request chỉ chọn operation cố định; không có body, file,
+  khóa, tên người dùng hoặc URL tùy ý. Chỉ đọc Space sau khi list thiết bị có
+  đúng máy đã bind, active, và đúng một primary active; cả hai snapshot kiểm
+  trùng ID, định dạng, kích thước. Reply 200, JSON, `Cache-Control: no-store`
+  bắt buộc. Mọi lỗi quyền/format/network generic. Không cache hoặc log JSON.
+- `DevPeerState` là reducer metadata tạm, không phải nguồn quyền: OTP không
+  có danh sách; trạng thái thiếu snapshot/đang kiểm/denied/closed không có
+  hành động. Phân biệt primary/secondary, owner/member, Locked; khóa hoặc
+  loại bỏ qua logout/background/deny phải xóa snapshot và hủy mọi completion
+  cũ. Không suy diễn mất quyền tức thời trong lúc offline. Danh sách hành
+  động là trần hiển thị (không phải xác nhận đã có member, invite, quota hay
+  reauth để thực thi); thao tác thực tế còn phải hỏi server.
+- Chưa có transport production hay fixture proof trong app: interface đọc
+  chỉ nhận enum, test adapter phải ghép proof độc lập vào từng operation. App
+  executable thường hiện tại cố ý deny việc 4/5; không được đổi sang mint proof
+  từ OTP/header. Test hai bên sau này dùng harness chỉ tồn tại khi build test,
+  xác thực OTP thật qua Mailpit/PG17 giả, bind hai actor server-side, ánh xạ
+  capability dùng riêng từng session/operation; không nhận ID/quyền từ app.
+  Route dev fixture cần no-store kể cả error (việc 5 đã bổ sung; kiểm việc 4
+  khi nối harness), body giới hạn và transport loopback/bridge cố định.
+- Release marker `DevPeer`/`devpeer.` được scanner kiểm; iOS source loại hẳn
+  khỏi Release đồng thời có guard simulator Debug; Android source `debug`.
+  Flag host test Swift chỉ có hiệu lực trên macOS và không cho thiết bị thật.
+
+## Tiếp theo / không chứng minh bằng mock
+
+Nối danh sách vào màn hình theo nháp Ember, thực hiện tạo/mời/nhận/xác nhận/rời/
+thu hồi qua fixture HTTP thực; chờ giao thức việc 5 ổn để có input, output rõ
+và chuẩn xác. Việc 6/7 cung cấp provider giả, upload/manifest, lease và vé đọc;
+khi đó app mới gửi/nhận ciphertext qua `core/` và không gửi bản rõ. Chưa có
+preview media hoặc key provisioning ở lát đầu. Không hiển thị lời hứa thu hồi
+nội dung đã xem; ràng buộc phiên xem và hạn vé do server. Không có simulator,
+emulator đã chạy tại Mac này; cần hai session/runtime thật và artifact scan
+head cuối. Test host và compile test APK không phải runtime hoặc E2E.
+
+## Checkpoint cục bộ 28/12/2026
+
+- Swift macOS host XCTest: 9/9 (reducer + read contract, transport giả chỉ
+  trong test). Không gọi simulator hoặc server. Android JVM: 8/8; Android
+  platform codec 2 ca đã compile cùng test APK, chưa chạy emulator.
+- Build Android Release và scan artifact thật đạt; 5 scanner test âm/dương
+  đạt, gồm marker DevPeer. Chưa build/scan iOS artifact head cuối.
+- Không có request media, key grant, invitation mutation hay native HTTP
+  round-trip trong checkpoint này; chưa phải kết thúc việc 10.
