@@ -22,7 +22,9 @@ use duovault_postgres::{FixtureSpaceCreate, FixtureSpaceCreateOutcome, FixtureVe
 use sqlx::Connection;
 use uuid::Uuid;
 
-async fn seed_actor(pg: &duovault_postgres::PgStore) -> (FixtureVerifiedDevice, CloudConnectionId) {
+pub(super) async fn seed_actor(
+    pg: &duovault_postgres::PgStore,
+) -> (FixtureVerifiedDevice, CloudConnectionId) {
     let at = now();
     let (account, email) = seed_login_account_at(pg, 100, at).await;
     let mut admin = admin().await;
@@ -75,7 +77,7 @@ async fn seed_actor(pg: &duovault_postgres::PgStore) -> (FixtureVerifiedDevice, 
     };
     (actor, cloud)
 }
-fn create_input(cloud: CloudConnectionId) -> FixtureSpaceCreate {
+pub(super) fn create_input(cloud: CloudConnectionId) -> FixtureSpaceCreate {
     let config = SpaceConfig::new(
         MemberPermissions {
             can_view: true,
@@ -168,7 +170,7 @@ pub(super) async fn bound_candidate(pg: &duovault_postgres::PgStore) -> FixtureV
     pg.bind_fake_verified_device(actor).await.unwrap();
     actor
 }
-async fn issue(
+pub(super) async fn issue(
     pg: &duovault_postgres::PgStore,
     owner: FixtureVerifiedDevice,
     space: SpaceId,
@@ -464,7 +466,7 @@ async fn space_confirm_real_domain_and_atomic_ledgers() {
     );
 }
 
-async fn wait_registry_queue(count: i64) {
+pub(super) async fn wait_registry_queue(count: i64) {
     let mut observer = admin().await;
     tokio::time::timeout(std::time::Duration::from_secs(8), async {
         loop {
@@ -591,7 +593,7 @@ async fn space_join_last_slot_both_commit_orders() {
     }
 }
 
-fn confirm_input(
+pub(super) fn confirm_input(
     proof: duovault_postgres::FixtureInviteProof,
     candidate: FixtureVerifiedDevice,
 ) -> duovault_postgres::FixtureConfirmMember {
@@ -612,7 +614,7 @@ fn confirm_input(
         policy_version: PolicyVersion::new(1),
     }
 }
-async fn confirm(
+pub(super) async fn confirm(
     pg: &duovault_postgres::PgStore,
     owner: FixtureVerifiedDevice,
     input: duovault_postgres::FixtureConfirmMember,
@@ -729,7 +731,7 @@ async fn space_confirm_withdraw_both_commit_orders() {
     }
 }
 
-fn device_reauth(
+pub(super) fn device_reauth(
     actor: FixtureVerifiedDevice,
     op: duovault_domain::ids::DeviceOperationId,
     target: DeviceId,
@@ -761,7 +763,7 @@ fn device_reauth(
         GrantSessionBinding::from_server_session(actor.session_id).unwrap(),
     )
 }
-async fn add_secondary(
+pub(super) async fn add_secondary(
     pg: &duovault_postgres::PgStore,
     actor: &mut FixtureVerifiedDevice,
 ) -> FixtureVerifiedDevice {

@@ -116,7 +116,8 @@ pub use space_fixture_membership::{
 mod space_fixture_upload;
 #[cfg(pg17_tests)]
 pub use space_fixture_upload::{
-    FixtureReserveUpload, FixtureReserveUploadOutcome, FixtureUploadObject,
+    FixtureCommitUpload, FixtureCommitUploadOutcome, FixtureReserveUpload,
+    FixtureReserveUploadOutcome, FixtureUploadObject,
 };
 
 #[cfg(pg17_tests)]

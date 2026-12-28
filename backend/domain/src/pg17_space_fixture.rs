@@ -687,6 +687,9 @@ pub fn commit_fixture_upload(
     {
         return Err(UploadError::SnapshotMismatch);
     }
+    let UploadEffect::Audit(event) = effects[2] else {
+        return Err(UploadError::InvalidState);
+    };
     let planned = audit
         .plan_append(
             VerifiedSpaceAuditAppendAssertion::from_server_verification(
@@ -698,7 +701,7 @@ pub fn commit_fixture_upload(
                 None,
                 now,
                 None,
-                None,
+                Some(event),
             ),
             now,
         )
