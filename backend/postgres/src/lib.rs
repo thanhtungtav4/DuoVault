@@ -84,3 +84,30 @@ pub use worker::{
     NotificationExpiryOutcome, WORKER_DATABASE_URL_VAR, WorkerConfigError, WorkerConnectError,
     WorkerDatabaseConfig, WorkerPgStore,
 };
+
+#[cfg(pg17_tests)]
+mod space_fixture_create;
+#[cfg(pg17_tests)]
+pub use space_fixture_create::{FixtureSpaceCreate, FixtureSpaceCreateOutcome};
+#[cfg(pg17_tests)]
+mod space_fixture_invite;
+#[cfg(pg17_tests)]
+pub use space_fixture_invite::{
+    FixtureInviteIssue, FixtureInviteOutcome, FixtureInviteProof, FixtureIssuedInvite,
+    FixturePendingAction, FixtureSpaceSummary,
+};
+#[cfg(pg17_tests)]
+mod space_fixture_ledger;
+
+#[cfg(pg17_tests)]
+mod space_fixture_membership_read;
+#[cfg(pg17_tests)]
+mod space_fixture_security;
+
+#[cfg(pg17_tests)]
+mod space_fixture_membership;
+#[cfg(pg17_tests)]
+pub use space_fixture_membership::{
+    FixtureConfirmMember, FixtureMemberDeparture, fixture_confirm_member_binding,
+    fixture_departure_binding,
+};

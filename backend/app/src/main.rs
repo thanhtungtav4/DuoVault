@@ -47,6 +47,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     {
         routes = routes.merge(registry);
     }
+    if let Some(space) = duovault_app::dev_space_http::build_dev_space_router(&config) {
+        routes = routes.merge(space);
+    }
     if let Some(login) = build_dev_login_router(config, store.clone()) {
         routes = routes.merge(login);
     }

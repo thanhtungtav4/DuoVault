@@ -35954,9 +35954,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 77
-_RECFIELD_TRIGGERS = 152
-_RECFIELD_FUNCTIONS = 113
+_RECFIELD_TABLES = 79
+_RECFIELD_TRIGGERS = 155
+_RECFIELD_FUNCTIONS = 116
 _RECFIELD_MULTI_TABLE = 25
 
 
@@ -36872,6 +36872,104 @@ def mutation_fixtures_0047(sql):
     ]
 
 
+MIGRATION_0048 = MIGRATIONS_DIR / "0048_space_rate_limits.sql"
+_EXPECTED_0048_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "f982d7b8241e785a26f9647e09ea9179467ff8b06f0a68b2af37336e56d1375b",
+    "e1850e407bb0bcceb903737b6ec1fc708dc74c457f8e28f4cf6c25418a1f01f7",
+    "f119a274c826d152473f6a7d47a9cd27fbab8d0b5b49ff062bc6963baa5b733a",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+def validate_0048(sql):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0048_STATEMENTS, "0048 exact reviewed rate axes and unchanged ACL")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0048(sql):
+    return [
+        ("0048 old schema pin", sql.replace("9395be3d0bc929b1c8406198073d8ce4ecab3989a6040a6b38bd45802f71f5f5", "0" * 64), True),
+        ("0048 creation cap", sql.replace("WHEN 'space_create_account' THEN cardinality(hits) <= 10", "WHEN 'space_create_account' THEN cardinality(hits) <= 11"), True),
+        ("0048 presentation device cap", sql.replace("WHEN 'space_invite_present_device' THEN cardinality(hits) <= 10", "WHEN 'space_invite_present_device' THEN cardinality(hits) <= 11"), True),
+        ("0048 old axis cap", sql.replace("WHEN 'otp_request_device' THEN cardinality(hits) <= 5", "WHEN 'otp_request_device' THEN cardinality(hits) <= 6"), True),
+        ("0048 unknown axis", sql.replace("ELSE false", "ELSE true"), True),
+        ("0048 grant widening", sql.replace("COMMIT;", "GRANT INSERT ON app.auth_rate_limits TO duetvault_worker; COMMIT;"), True),
+        ("0048 comment only", sql + "\n-- reviewed\n", False),
+    ]
+
+
+MIGRATION_0049 = MIGRATIONS_DIR / "0049_space_invite_pending_clock.sql"
+_EXPECTED_0049_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "2bd718a8f0d118f89e5167c503b8a38668034e69b3dd85aa536ad10b87cf716c",
+    "f33caab3e5916735576197e03c61ab8e97478e8276dcae78789b5119f8ae40ee",
+    "63acfff11a0878d1f514b12b426abb8087dc267242de2ea5bd08eab8cf64782e",
+    "fa01938ad48f843717a147b1740e14c570a00a6847be3524fe8e1dccf32e153d",
+    "3dcd1c7bdc061adc7e2604b8235007e42fdd0d898df1194b42db2f621f496ab3",
+    "662daebead457a008a111fdf00ecd9ba1f3141ebf1aa6915af1c140826b36e86",
+    "ea423bce85e07106b67b62547f67571610c290c43a0beef5685bd34cbcde3acb",
+    "13542d9d55cd8906aaff80b46e62fb1cb16f7fb134b5162b99d34f179b830ae6",
+    "28ed3cbdab6f013a5a878e747f3afd0e0f048f32d08c389e28f8bc853be82746",
+    "6aa21b1f5d3fab2a5cfccd424baadcb1c24abb9992c3a006caa87b5c22c33305",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+def validate_0049(sql):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0049_STATEMENTS, "0049 exact pending clock, unique slot and immutable terminal outcomes")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0049(sql):
+    return [
+        ("0049 old schema pin", sql.replace("2ee26cbf49728bd1783c9e378dc90d9afe55a933977bed808a541a06b8fe0321", "0" * 64), True),
+        ("0049 pending slot uniqueness", sql.replace("CREATE UNIQUE INDEX uq_space_invites_one_pending_per_space", "CREATE INDEX uq_space_invites_one_pending_per_space"), True),
+        ("0049 terminal reason vocabulary", sql.replace("'withdrawn','expired'", "'rejected','expired'",1), True),
+        ("0049 pending deadline", sql.replace("259200 seconds", "259201 seconds"), True),
+        ("0049 DB clock", sql.replace("pg_catalog.clock_timestamp()", "pg_catalog.transaction_timestamp()"), True),
+        ("0049 old pending identity", sql.replace("NEW.join_attempt_id <> OLD.join_attempt_id", "false",1), True),
+        ("0049 grant widening", sql.replace("COMMIT;", "GRANT UPDATE ON app.space_invites TO duetvault_worker; COMMIT;"), True),
+        ("0049 comment only", sql + "\n-- reviewed\n", False),
+    ]
+
+
+MIGRATION_0050 = MIGRATIONS_DIR / "0050_space_membership_operation_refs.sql"
+_EXPECTED_0050_STATEMENTS = (
+    "e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5",
+    "c3daa8b4025b688050a4fe2ddda0b2990393705c12566cb76108d9eeb1260dd8",
+    "9a7ac3d38d19aeeba1cff72d15f3104b4cf9c38c42d2c73f56655db33988bd41",
+    "0893ad3608bea9eec20b7ded4b3a1755de7061396e33ca5734399b3c1b0a8e06",
+    "16d8442e3f555e708f58dbc7ba3db0a1ac545e83703485ce8891d45f27218896",
+    "abaef761597e5cf6a982fa9e9483b3a637d7b0e517031a4af3c7884650672cd1",
+    "b900778f4a7d1bf0e51be93340f13f7aac4ad5251baabc0b0385223d1c6c5dcc",
+    "174c69339cd2a61fbecb2474bc10baf97c9231fe7e298036758ef5cc8683e432",
+    "026c9c45fa165944c41d8cbd77190f954f148a01a1bf5d5e7617442d64ffc25d",
+    "eedad94703e0325f2aa4826e0c58c88eb0b03c2326a5da344040468efaf49ab9",
+    "fc2bcb4fae58e01f642759ab0589642c3e8ceb1595a08a00d03694f4d12274d6",
+    "f005e71d4c7786b0cef91582d0a3fb29fe5389b681f4a76d816b28b4b55d68f2",
+    "5cf5c7485e4ba94616424a67c230e43bde7fecb907fb64144a488749d3b5df01",
+    "7905631b4313e177ca7f6b2a1999b3811d6e64f912012654d10e564dbef03cae",
+    "9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098",
+)
+
+def validate_0050(sql):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0050_STATEMENTS, "0050 exact immutable membership targets and transaction refs")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0050(sql):
+    return [
+        ("0050 old schema pin", sql.replace("adaa4e9f68dd1cdb9954930623ed4ec180687e43e8cc9c588e7ce93471b4ce55", "0" * 64), True),
+        ("0050 exact target", sql.replace("m.last_operation_member_account_id IS DISTINCT FROM NEW.member_account_id", "false"), True),
+        ("0050 exact transaction", sql.replace("m.written_xid IS DISTINCT FROM xid_now", "false"), True),
+        ("0050 immutable", sql.replace("IF TG_OP<>'INSERT' THEN PERFORM app.guard_fail()", "IF TG_OP<>'INSERT' THEN RETURN NEW"), True),
+        ("0050 grant widening", sql.replace("GRANT SELECT,INSERT ON app.space_membership_operation_refs", "GRANT SELECT,INSERT,UPDATE ON app.space_membership_operation_refs"), True),
+        ("0050 comment only", sql + "\n-- reviewed\n", False),
+    ]
+
+
 def mutation_fixtures_0043(sql):
     return [
         ("0043 old catalog pin",sql.replace("b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de","0"*64),True),
@@ -37128,6 +37226,9 @@ def main() -> int:
         ("0045_relay_admission_egress_allowance", MIGRATION_0045, validate_0045, mutation_fixtures_0045),
         ("0046_relay_received_wipe_fence", MIGRATION_0046, validate_0046, mutation_fixtures_0046),
         ("0047_device_session_bindings", MIGRATION_0047, validate_0047, mutation_fixtures_0047),
+        ("0048_space_rate_limits", MIGRATION_0048, validate_0048, mutation_fixtures_0048),
+        ("0049_space_invite_pending_clock", MIGRATION_0049, validate_0049, mutation_fixtures_0049),
+        ("0050_space_membership_operation_refs", MIGRATION_0050, validate_0050, mutation_fixtures_0050),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "

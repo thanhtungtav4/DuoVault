@@ -484,7 +484,8 @@
 //!   expiry chứ không chỉ `TimeLimited`: đếm từ lúc tạo là
 //!   deadline cố định nên `Pending` lag qua deadline (gồm
 //!   đúng biên) abort generic nguyên trạng, đếm từ lúc tham
-//!   gia neo deadline tại `server_now` nên lag dài vẫn qua,
+//!   gia neo deadline tại `server_now` nên lag dài vẫn qua trước
+//!   hạn pending độc lập 72h kể từ tiêu hao,
 //!   không expiry là `None`, exact-retry miễn trừ nên
 //!   `AlreadyJoined` sau deadline vẫn ack, không
 //!   grace/backdate mốc join) →
@@ -2418,7 +2419,7 @@ impl<'a> InviteEndpoint<'a> {
     /// loại trước `checked_add`, không poison), còn `Pending`
     /// exact ở fence `MAX` thì poison ô + generic, domain
     /// không được gọi. Từ chối chạy được sau hạn lời mời khi
-    /// lần thử đã tiêu hao đang chờ. `Ok` không đồng nghĩa đã
+    /// lần thử đã tiêu hao đang chờ, trước hạn pending 72h. `Ok` không đồng nghĩa đã
     /// thông báo cho người nhận: caller phải match kết cục
     /// (doc [`InviteRejectJoinOutcome`]).
     ///
@@ -7459,7 +7460,7 @@ mod tests {
     }
 
     #[test]
-    fn reject_after_invite_expiry_still_recorded() {
+    fn reject_after_invite_expiry_before_pending_deadline_still_recorded() {
         let (store, bundle_store, _sessions) = stores();
         let f = fx();
         setup(&store, &bundle_store, &f);
@@ -7476,13 +7477,13 @@ mod tests {
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
 
         // Lần thử đã tiêu hao đang chờ: qua hạn lời mời vẫn từ
-        // chối được (trạng thái đã tiêu hao không đổi theo giờ).
+        // chối được trước hạn độc lập 72h kể từ consume.
         let expiry_offset = 100 + INVITE_TTL_SECS;
         let recorded = endpoint
             .reject_join(
-                &scope_at(&f, expiry_offset + 200),
+                &scope_at(&f, expiry_offset),
                 reject_assertion(f.space, invite_id, f.owner, r.owner, attempt),
-                at(expiry_offset + 3_600),
+                at(expiry_offset + 50),
             )
             .unwrap();
         assert_eq!(recorded.generation(), 3);
@@ -7490,9 +7491,9 @@ mod tests {
 
         let consume_retry = endpoint
             .consume_invite(
-                &scope_at(&r, expiry_offset + 200),
+                &scope_at(&r, expiry_offset),
                 assertion(f.space, invite_id, &r, attempt),
-                at(expiry_offset + 3_700),
+                at(expiry_offset + 60),
             )
             .unwrap();
         assert_eq!(
@@ -13156,10 +13157,9 @@ mod tests {
 
     #[test]
     fn complete_join_config_expiry_from_join_long_lag_and_no_expiry_still_join() {
-        // Expiry FromJoin: Pending lag dài hơn cả TTL lời mời
-        // lẫn duration vẫn join, mốc tham gia là lúc complete
-        // nên deadline cấu hình đếm từ mốc đó. Không expiry
-        // cũng không có deadline ẩn chặn lag dài.
+        // Expiry FromJoin: lag lâu hơn duration vẫn join trước hạn
+        // pending độc lập (72h từ consume); mốc tham gia là lúc complete.
+        // Cấu hình không expiry cũng không bỏ qua hạn pending.
         let (store, bundle_store, _sessions) = stores();
         let f = fx();
         setup(&store, &bundle_store, &f);
@@ -13172,8 +13172,9 @@ mod tests {
             &generation_limiter,
             MAX_AGE,
         );
-        let complete_at = 300_000;
-        assert!(complete_at - 200 > INVITE_TTL_SECS);
+        let complete_at = 100 + INVITE_TTL_SECS + 50;
+        assert!(complete_at > 100 + INVITE_TTL_SECS);
+        assert!(complete_at < 200 + duovault_domain::invite::PENDING_JOIN_TTL_SECS);
 
         let from_join = recipient(&store, &bundle_store);
         let from_join_space = SpaceId::new();

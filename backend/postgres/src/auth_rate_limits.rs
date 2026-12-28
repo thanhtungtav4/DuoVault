@@ -133,6 +133,90 @@ impl PgStore {
         .await
     }
 
+    /// One verified fixture account admission for Space creation. Caller
+    /// first checks exact committed retry, then charges once on every other path.
+    /// # Errors
+    /// Database/commit failure; fail closed, no refund.
+    #[cfg(pg17_tests)]
+    pub(crate) async fn admit_fixture_space_create(
+        &self,
+        account_tag: [u8; 32],
+    ) -> Result<bool, StoreError> {
+        use duovault_domain::cto_policy::{
+            SPACE_CREATION_MAX_PER_ACCOUNT_PER_HOUR, SPACE_CREATION_WINDOW_SECS,
+        };
+        self.admit_auth_hits(
+            &[(
+                "space_create_account",
+                account_tag,
+                SPACE_CREATION_MAX_PER_ACCOUNT_PER_HOUR.into(),
+            )],
+            SPACE_CREATION_WINDOW_SECS,
+        )
+        .await
+    }
+
+    /// Independent issue and generation limits; cancellation has no limiter.
+    /// # Errors
+    /// Database/commit failure; fail closed, no refund.
+    #[cfg(pg17_tests)]
+    pub(crate) async fn admit_fixture_space_invite(
+        &self,
+        account_tag: [u8; 32],
+        issue: bool,
+    ) -> Result<bool, StoreError> {
+        use duovault_domain::cto_policy::{
+            INVITE_GENERATION_MAX_PER_ACCOUNT_PER_HOUR, INVITE_GENERATION_WINDOW_SECS,
+            INVITE_ISSUE_MAX_PER_ACCOUNT_PER_HOUR, INVITE_ISSUE_WINDOW_SECS,
+        };
+        let (axis, cap, window) = if issue {
+            (
+                "space_invite_issue_account",
+                INVITE_ISSUE_MAX_PER_ACCOUNT_PER_HOUR,
+                INVITE_ISSUE_WINDOW_SECS,
+            )
+        } else {
+            (
+                "space_invite_generation_account",
+                INVITE_GENERATION_MAX_PER_ACCOUNT_PER_HOUR,
+                INVITE_GENERATION_WINDOW_SECS,
+            )
+        };
+        self.admit_auth_hits(&[(axis, account_tag, cap.into())], window)
+            .await
+    }
+
+    /// Presentation charges before lookup, with both axes in the same commit.
+    /// # Errors
+    /// Database/commit failure; fail closed, no refund.
+    #[cfg(pg17_tests)]
+    pub(crate) async fn admit_fixture_space_invite_presentation(
+        &self,
+        ip_tag: [u8; 32],
+        device_tag: [u8; 32],
+    ) -> Result<bool, StoreError> {
+        use duovault_domain::cto_policy::{
+            INVITE_CONSUME_MAX_PER_DEVICE_PER_HOUR, INVITE_CONSUME_MAX_PER_IP_PER_HOUR,
+            INVITE_CONSUME_WINDOW_SECS,
+        };
+        self.admit_auth_hits(
+            &[
+                (
+                    "space_invite_present_ip",
+                    ip_tag,
+                    INVITE_CONSUME_MAX_PER_IP_PER_HOUR.into(),
+                ),
+                (
+                    "space_invite_present_device",
+                    device_tag,
+                    INVITE_CONSUME_MAX_PER_DEVICE_PER_HOUR.into(),
+                ),
+            ],
+            INVITE_CONSUME_WINDOW_SECS,
+        )
+        .await
+    }
+
     async fn admit_auth_hits(
         &self,
         axes: &[(&'static str, [u8; 32], i64)],

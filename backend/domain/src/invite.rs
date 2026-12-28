@@ -168,6 +168,8 @@ use crate::status::SpaceStatus;
 
 /// Thời hạn hiệu lực của lời mời: 72 giờ (FR-05, đã thống nhất).
 pub const INVITE_TTL_SECS: i64 = 72 * 60 * 60;
+/// CTO-AUTH-01 / CTO-SLOT-01: independent deadline from consumption.
+pub const PENDING_JOIN_TTL_SECS: i64 = 72 * 60 * 60;
 
 /// Mốc thời gian Unix (giây, UTC). Server là nguồn thời gian cho mọi hạn
 /// (coding-standards §4); module này không tự đọc đồng hồ.
@@ -255,6 +257,10 @@ pub enum JoinOutcome {
     Rejected,
     /// Xác minh khóa thất bại. Lời mời không sống lại.
     VerificationFailed,
+    /// Candidate withdrew before confirmation.
+    Withdrawn,
+    /// Pending confirmation reached its independent deadline.
+    Expired,
 }
 
 /// Ai ghi kết cục tham gia: chủ space, hoặc hệ thống (ví dụ xác minh khóa
@@ -421,6 +427,7 @@ pub(crate) struct InviteRecord {
     pub(crate) created_at: UnixSeconds,
     pub(crate) expires_at: UnixSeconds,
     pub(crate) state: InviteState,
+    pub(crate) consumed_at: Option<UnixSeconds>,
 }
 
 /// Một lời mời của một space. Không chứa khóa, mã bí mật hay thông tin nội
@@ -442,6 +449,8 @@ pub struct Invite {
     created_at: UnixSeconds,
     expires_at: UnixSeconds,
     state: InviteState,
+    // Presence is the existing Consumed discriminant, not a second tag.
+    consumed_at: UnixSeconds,
 }
 
 impl Invite {
@@ -488,6 +497,7 @@ impl Invite {
             created_at,
             expires_at,
             state: InviteState::Active,
+            consumed_at: created_at,
         })
     }
 
@@ -505,10 +515,16 @@ impl Invite {
         if lifetime <= 0 || lifetime > i128::from(INVITE_TTL_SECS) {
             return Err(InviteError::InvalidRecord);
         }
-        if let InviteState::Consumed { by, .. } = record.state
-            && by == record.owner_id
-        {
-            return Err(InviteError::InvalidRecord);
+        match (record.state, record.consumed_at) {
+            (InviteState::Consumed { by, .. }, Some(at))
+                if by != record.owner_id
+                    && record.created_at <= at
+                    && at < record.expires_at
+                    && at.checked_add_secs(PENDING_JOIN_TTL_SECS).is_some() => {}
+            (InviteState::Consumed { .. }, _) | (_, Some(_)) => {
+                return Err(InviteError::InvalidRecord);
+            }
+            (_, None) => {}
         }
         Ok(Self {
             id: record.id,
@@ -517,6 +533,7 @@ impl Invite {
             created_at: record.created_at,
             expires_at: record.expires_at,
             state: record.state,
+            consumed_at: record.consumed_at.unwrap_or(record.created_at),
         })
     }
 
@@ -532,6 +549,7 @@ impl Invite {
             created_at: self.created_at,
             expires_at: self.expires_at,
             state: self.state,
+            consumed_at: self.consumed_at(),
         }
     }
 
@@ -560,6 +578,22 @@ impl Invite {
         self.expires_at
     }
 
+    #[must_use]
+    pub const fn consumed_at(&self) -> Option<UnixSeconds> {
+        if matches!(self.state, InviteState::Consumed { .. }) {
+            Some(self.consumed_at)
+        } else {
+            None
+        }
+    }
+
+    /// Pending deadline is independent of the original invitation expiry.
+    #[must_use]
+    pub fn pending_deadline(&self) -> Option<UnixSeconds> {
+        self.consumed_at()
+            .and_then(|at| at.checked_add_secs(PENDING_JOIN_TTL_SECS))
+    }
+
     /// Trạng thái tại `now`. Lời mời còn hiệu lực khi
     /// `created_at <= now < expires_at`; đúng mốc hết hạn đã là hết hiệu lực
     /// ("hết hạn sau 72 giờ", FR-05). Trạng thái cuối (đã tiêu hao/hủy/bị
@@ -568,6 +602,20 @@ impl Invite {
     pub fn state_at(&self, now: UnixSeconds) -> InviteState {
         match self.state {
             InviteState::Active if now >= self.expires_at => InviteState::Expired,
+            InviteState::Consumed {
+                by,
+                attempt,
+                outcome: JoinOutcome::Pending,
+            } if self
+                .pending_deadline()
+                .is_some_and(|deadline| now >= deadline) =>
+            {
+                InviteState::Consumed {
+                    by,
+                    attempt,
+                    outcome: JoinOutcome::Expired,
+                }
+            }
             state => state,
         }
     }
@@ -620,7 +668,7 @@ impl Invite {
         context: SpaceJoinContext,
         now: UnixSeconds,
     ) -> Result<ConsumeOutcome, InviteError> {
-        match self.state {
+        match self.state_at(now) {
             InviteState::Consumed {
                 by,
                 attempt: consumed_attempt,
@@ -649,6 +697,9 @@ impl Invite {
         if eligibility == JoinEligibility::JoinLimitReached {
             return Err(InviteError::JoinLimitReached);
         }
+        now.checked_add_secs(PENDING_JOIN_TTL_SECS)
+            .ok_or(InviteError::TimestampOutOfRange)?;
+        self.consumed_at = now;
         self.state = InviteState::Consumed {
             by: recipient,
             attempt,
@@ -677,7 +728,10 @@ impl Invite {
         {
             return Err(InviteError::NotOwner);
         }
-        if outcome == JoinOutcome::Pending {
+        if matches!(
+            outcome,
+            JoinOutcome::Pending | JoinOutcome::Withdrawn | JoinOutcome::Expired
+        ) {
             return Err(InviteError::InvalidJoinOutcome);
         }
         match &mut self.state {
@@ -691,6 +745,58 @@ impl Invite {
             InviteState::Consumed { .. } => Err(InviteError::OutcomeAlreadyRecorded),
             _ => Err(InviteError::NotConsumed),
         }
+    }
+
+    /// Terminalize the exact pending attempt by the candidate, only before
+    /// its deadline. At the deadline the system expiry transition wins.
+    /// # Errors
+    /// Wrong candidate/attempt, not pending, clock rollback or expired.
+    pub(crate) fn withdraw_pending(
+        &mut self,
+        candidate: AccountId,
+        attempt: JoinAttemptId,
+        now: UnixSeconds,
+    ) -> Result<(), InviteError> {
+        if self.consumed_at().is_none_or(|at| now < at) {
+            return Err(InviteError::NotYetValid);
+        }
+        match self.state_at(now) {
+            InviteState::Consumed {
+                by,
+                attempt: stored,
+                outcome: JoinOutcome::Pending,
+            } if by == candidate && stored == attempt => {
+                self.state = InviteState::Consumed {
+                    by,
+                    attempt,
+                    outcome: JoinOutcome::Withdrawn,
+                };
+                Ok(())
+            }
+            _ => Err(InviteError::OutcomeAlreadyRecorded),
+        }
+    }
+    /// Observe the half-open deadline and persist the specific expired outcome.
+    /// # Errors
+    /// Not pending, or the database time has not reached the deadline.
+    pub(crate) fn expire_pending(&mut self, now: UnixSeconds) -> Result<(), InviteError> {
+        if let InviteState::Consumed {
+            by,
+            attempt,
+            outcome: JoinOutcome::Pending,
+        } = self.state
+            && self
+                .pending_deadline()
+                .is_some_and(|deadline| now >= deadline)
+        {
+            self.state = InviteState::Consumed {
+                by,
+                attempt,
+                outcome: JoinOutcome::Expired,
+            };
+            return Ok(());
+        }
+        Err(InviteError::InvalidJoinOutcome)
     }
 
     /// Chủ hủy lời mời còn hiệu lực (FR-05). Hủy không làm sống lại được;
@@ -1098,6 +1204,26 @@ impl SpaceInviteSlot {
     ///
     /// [`InviteError::NoCurrentInvite`] nếu ô trống; còn lại như
     /// `Invite::record_join_outcome`.
+    /// Candidate withdraws the exact pending attempt before deadline.
+    /// # Errors
+    /// Missing/mismatched attempt or terminal/expired state.
+    pub fn withdraw_current_pending(
+        &mut self,
+        candidate: AccountId,
+        attempt: JoinAttemptId,
+        now: UnixSeconds,
+    ) -> Result<(), InviteError> {
+        self.current_mut()?
+            .withdraw_pending(candidate, attempt, now)
+    }
+
+    /// System observes the actual pending deadline.
+    /// # Errors
+    /// Missing or not-yet-expired pending attempt.
+    pub fn expire_current_pending(&mut self, now: UnixSeconds) -> Result<(), InviteError> {
+        self.current_mut()?.expire_pending(now)
+    }
+
     pub fn record_current_join_outcome(
         &mut self,
         recorder: JoinOutcomeRecorder,
@@ -1349,7 +1475,7 @@ mod tests {
                 at(INVITE_TTL_SECS + 3600),
             ),
             Ok(ConsumeOutcome::Retry {
-                outcome: JoinOutcome::Pending
+                outcome: JoinOutcome::Expired
             })
         );
         // Cùng tài khoản nhưng attempt khác, hoặc tài khoản khác: dùng lần
@@ -1558,6 +1684,112 @@ mod tests {
     }
 
     #[test]
+    fn pending_clock_and_distinct_terminal_reasons() {
+        let (mut invite, owner) = make_invite();
+        let candidate = AccountId::new();
+        let attempt = JoinAttemptId::new();
+        let consumed = at(300);
+        assert_eq!(
+            invite.consume(
+                candidate,
+                attempt,
+                JoinEligibility::Eligible,
+                draft(),
+                consumed
+            ),
+            Ok(ConsumeOutcome::Consumed)
+        );
+        let deadline = at(300 + PENDING_JOIN_TTL_SECS);
+        assert_eq!(invite.pending_deadline(), Some(deadline));
+        assert_eq!(
+            invite.state_at(at(300 + PENDING_JOIN_TTL_SECS - 1)),
+            InviteState::Consumed {
+                by: candidate,
+                attempt,
+                outcome: JoinOutcome::Pending
+            }
+        );
+        assert_eq!(
+            invite.expire_pending(at(300 + PENDING_JOIN_TTL_SECS - 1)),
+            Err(InviteError::InvalidJoinOutcome)
+        );
+        assert_eq!(
+            invite.withdraw_pending(AccountId::new(), attempt, at(301)),
+            Err(InviteError::OutcomeAlreadyRecorded)
+        );
+        assert_eq!(
+            invite.state_at(deadline),
+            InviteState::Consumed {
+                by: candidate,
+                attempt,
+                outcome: JoinOutcome::Expired
+            }
+        );
+        assert_eq!(
+            invite.withdraw_pending(candidate, attempt, deadline),
+            Err(InviteError::OutcomeAlreadyRecorded)
+        );
+        invite.expire_pending(deadline).unwrap();
+        assert_eq!(
+            invite.state_at(consumed),
+            InviteState::Consumed {
+                by: candidate,
+                attempt,
+                outcome: JoinOutcome::Expired
+            }
+        );
+        assert_eq!(
+            invite.consume(
+                candidate,
+                attempt,
+                JoinEligibility::Eligible,
+                draft(),
+                deadline
+            ),
+            Ok(ConsumeOutcome::Retry {
+                outcome: JoinOutcome::Expired
+            })
+        );
+        assert_eq!(
+            invite.record_join_outcome(JoinOutcomeRecorder::Owner(owner), JoinOutcome::Accepted),
+            Err(InviteError::OutcomeAlreadyRecorded)
+        );
+        let (mut invite, _) = make_invite();
+        invite
+            .consume(
+                candidate,
+                attempt,
+                JoinEligibility::Eligible,
+                draft(),
+                consumed,
+            )
+            .unwrap();
+        invite
+            .withdraw_pending(candidate, attempt, at(301))
+            .unwrap();
+        assert_eq!(
+            invite.state_at(deadline),
+            InviteState::Consumed {
+                by: candidate,
+                attempt,
+                outcome: JoinOutcome::Withdrawn
+            }
+        );
+        assert_eq!(
+            invite.consume(
+                candidate,
+                attempt,
+                JoinEligibility::Eligible,
+                draft(),
+                at(302)
+            ),
+            Ok(ConsumeOutcome::Retry {
+                outcome: JoinOutcome::Withdrawn
+            })
+        );
+    }
+
+    #[test]
     fn rehydrate_validates_invariants_for_every_state() {
         let owner = AccountId::new();
         let recipient = AccountId::new();
@@ -1567,6 +1799,7 @@ mod tests {
             owner_id: owner,
             created_at: T0,
             expires_at: at(INVITE_TTL_SECS),
+            consumed_at: matches!(state, InviteState::Consumed { .. }).then_some(T0),
             state,
         };
         // Mọi trạng thái hợp lệ đều dựng lại được, kể cả Expired lưu trữ.
@@ -2610,6 +2843,8 @@ mod tests {
             owner_id: owner,
             created_at: UnixSeconds::new(created),
             expires_at: UnixSeconds::new(expires),
+            consumed_at: matches!(state, InviteState::Consumed { .. })
+                .then_some(UnixSeconds::new(created)),
             state,
         };
         // Hiệu lực 1 giây hợp lệ; khoảng thời gian cực trị không wrap.
