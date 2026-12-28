@@ -326,6 +326,8 @@ impl PgStore {
             sqlx::query("UPDATE app.space_operation_ledgers SET generation=generation+1,entry_count=entry_count+1,next_sequence=next_sequence+1,updated_at=to_timestamp($2) WHERE space_id=$1").bind(s).bind(t).execute(&mut *conn).await?;
             sqlx::query("INSERT INTO app.space_membership_operation_refs(account_id,operation_id,space_id,member_account_id,lifecycle_operation_id,kind) VALUES($1,$2,$3,$4,$5,$6)").bind(a.as_uuid()).bind(op).bind(s).bind(c).bind(lop).bind(kind).execute(&mut *conn).await?;
             sqlx::query("UPDATE app.leases SET state='revoked',generation=generation+1,end_reason_code='membership_unavailable',updated_at=to_timestamp($2) WHERE space_id=$1 AND state='active'").bind(s).bind(t).execute(&mut *conn).await?;
+            let fence=crate::space_fixture_read_ledger::live_fence(conn,input.space).await?;
+            crate::space_fixture_read_ledger::mark_revoked(conn,input.member,duovault_domain::access_ticket::RevocationScope::Member{space_id:input.space},fence,now).await?;
             Ok(())
         }).await?;
         tx.commit().await?;

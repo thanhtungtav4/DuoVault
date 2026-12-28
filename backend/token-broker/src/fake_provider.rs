@@ -42,6 +42,8 @@ enum Object {
 struct Provider {
     write_token: Vec<u8>,
     delete_token: Vec<u8>,
+    #[cfg(feature = "dev-read")]
+    read_token: Option<Vec<u8>>,
     store: Mutex<Store>,
     admission: Semaphore,
 }
@@ -85,6 +87,26 @@ fn digest(bytes: &[u8]) -> String {
 /// credentials, no token is ever returned in a response or logged.
 #[must_use]
 pub fn router(write: &str, delete: &str) -> Option<Router> {
+    build_router(write, delete, None)
+}
+
+/// Separate synthetic read credential, only for the explicit dev-read
+/// fixture. Neither write nor delete credentials can fetch ciphertext.
+#[cfg(feature = "dev-read")]
+#[must_use]
+pub fn read_capable_router(write: &str, delete: &str, read: &str) -> Option<Router> {
+    if !valid_token(read)
+        || bool::from(read.as_bytes().ct_eq(write.as_bytes()))
+        || bool::from(read.as_bytes().ct_eq(delete.as_bytes()))
+    {
+        return None;
+    }
+    build_router(write, delete, Some(read))
+}
+
+fn build_router(write: &str, delete: &str, read: Option<&str>) -> Option<Router> {
+    #[cfg(not(feature = "dev-read"))]
+    let _ = read;
     if !valid_token(write)
         || !valid_token(delete)
         || bool::from(write.as_bytes().ct_eq(delete.as_bytes()))
@@ -94,29 +116,34 @@ pub fn router(write: &str, delete: &str) -> Option<Router> {
     let state = Arc::new(Provider {
         write_token: write.as_bytes().to_vec(),
         delete_token: delete.as_bytes().to_vec(),
+        #[cfg(feature = "dev-read")]
+        read_token: read.map(|token| token.as_bytes().to_vec()),
         store: Mutex::new(Store::default()),
         admission: Semaphore::new(4),
     });
-    Some(
-        Router::new()
-            .route(
-                "/internal/fake/v1/objects/{connection}/{object}",
-                put(write_object).get(metadata).delete(purge),
-            )
-            .route(
-                "/internal/fake/v1/objects/{connection}/{object}/parts/{part}",
-                put(write_part),
-            )
-            .route(
-                "/internal/fake/v1/objects/{connection}/{object}/complete",
-                post(complete),
-            )
-            .route(
-                "/internal/fake/v1/objects/{connection}/{object}/status",
-                get(metadata),
-            )
-            .with_state(state),
-    )
+    let routes = Router::new()
+        .route(
+            "/internal/fake/v1/objects/{connection}/{object}",
+            put(write_object).get(metadata).delete(purge),
+        )
+        .route(
+            "/internal/fake/v1/objects/{connection}/{object}/parts/{part}",
+            put(write_part),
+        )
+        .route(
+            "/internal/fake/v1/objects/{connection}/{object}/complete",
+            post(complete),
+        )
+        .route(
+            "/internal/fake/v1/objects/{connection}/{object}/status",
+            get(metadata),
+        );
+    #[cfg(feature = "dev-read")]
+    let routes = routes.route(
+        "/internal/fake/v1/objects/{connection}/{object}/range",
+        get(read_range),
+    );
+    Some(routes.with_state(state))
 }
 async fn write_object(
     State(s): State<Arc<Provider>>,
@@ -324,4 +351,82 @@ async fn purge(
     };
     store.bytes -= freed;
     StatusCode::NO_CONTENT.into_response()
+}
+
+// Closed byte range grammar. Reject suffix, open, multiple and ambiguous
+// ranges; only one <=1 MiB chunk is permitted per request. Never clamp a
+// request beyond the actual object bounds, or read multipart/purged rows.
+#[cfg(feature = "dev-read")]
+fn exact_range(headers: &HeaderMap) -> Option<(usize, usize)> {
+    let mut values = headers.get_all(axum::http::header::RANGE).iter();
+    let range = values.next()?.to_str().ok()?.strip_prefix("bytes=")?;
+    if values.next().is_some() {
+        return None;
+    }
+    let (a, b) = range.split_once('-')?;
+    let canonical = |v: &str| {
+        !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()) && (v == "0" || !v.starts_with('0'))
+    };
+    if !canonical(a) || !canonical(b) {
+        return None;
+    }
+    let start = a.parse::<usize>().ok()?;
+    let end = b.parse::<usize>().ok()?.checked_add(1)?;
+    let len = end.checked_sub(start)?;
+    (len > 0 && len <= 1024 * 1024).then_some((start, end))
+}
+
+#[cfg(feature = "dev-read")]
+async fn read_range(
+    State(s): State<Arc<Provider>>,
+    Path((c, o)): Path<(String, String)>,
+    request: axum::extract::Request,
+) -> Response {
+    let no_store = |mut response: Response| {
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+        response
+    };
+    let Some(token) = s.read_token.as_deref() else {
+        return no_store(deny());
+    };
+    if request.method() != axum::http::Method::GET || !auth(request.headers(), token) {
+        return no_store(deny());
+    }
+    let Some(key) = key(&c, &o) else {
+        return no_store(deny());
+    };
+    let Some((start, end)) = exact_range(request.headers()) else {
+        return no_store(deny());
+    };
+    // GET with a body is never a valid range operation. Keep body reads
+    // bounded/fast even for malformed fixture requests.
+    if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), to_bytes(request.into_body(), 0)).await, Ok(Ok(bytes)) if bytes.is_empty())
+    {
+        return no_store(deny());
+    }
+    let store = s.store.lock().await;
+    let Some(Object::Complete(bytes)) = store.objects.get(&key) else {
+        return no_store(deny());
+    };
+    let Some(range) = bytes.get(start..end) else {
+        return no_store(deny());
+    };
+    let content_range = format!("bytes {start}-{}/{}", end - 1, bytes.len());
+    no_store(
+        (
+            StatusCode::PARTIAL_CONTENT,
+            [
+                (
+                    axum::http::header::CONTENT_TYPE,
+                    "application/octet-stream".to_owned(),
+                ),
+                (axum::http::header::CONTENT_RANGE, content_range),
+            ],
+            range.to_vec(),
+        )
+            .into_response(),
+    )
 }

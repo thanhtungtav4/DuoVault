@@ -336,3 +336,6 @@ pub fn build_router() -> Router {
 
 #[cfg(all(test, unix, pg17_tests))]
 mod dev_upload_http;
+
+#[cfg(all(test, unix, pg17_tests))]
+mod dev_read_http;

@@ -35954,10 +35954,10 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 82
-_RECFIELD_TRIGGERS = 160
-_RECFIELD_FUNCTIONS = 120
-_RECFIELD_MULTI_TABLE = 26
+_RECFIELD_TABLES = 88
+_RECFIELD_TRIGGERS = 169
+_RECFIELD_FUNCTIONS = 128
+_RECFIELD_MULTI_TABLE = 27
 
 
 def _recfield_chain_text() -> str:
@@ -36993,6 +36993,31 @@ def mutation_fixtures_0051(sql):
         ("0051 comment only", sql+"\n-- reviewed\n",False),
     ]
 
+MIGRATION_0052 = MIGRATIONS_DIR / "0052_space_read_fixture.sql"
+_EXPECTED_0052_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '4ce23c1b47337213ca7e5367eb4f92ba809cbf66af5ac11f183ce81e90d7e877', '39a4effb3611d5fdbdd603b4f1e109bde3af9811d193c9f65fb350f1b831a7cf', '6ce50f15e44624646cd5675f392d10d461ef49d2d742610fa7105d70a6025b5a', 'c8c35871d58f8d1a6fe184478538b8a4777668a0f19e8411600c71ed040a1975', 'fa0238c56a4f229f5add2d1b0b1ec39bac220b2a5b557e54298ebb77d2c8af3e', 'a2c7132539a1b9764aa4dc3342fa965b5acc465f096f39ac705550a6b5aafda3', 'abc21b853da5aa88a56c9e431c7c77546a136f81083728b46f1f5551ef4ef72a', 'b29c02938866d607bbf83219143f6e11a21fae80eea18bc262ee3a70d67ff658', '15b47345913949e095d78ddc2954503815cf218d5732d178d4271cb3956401b9', '0f8cf65e3277912021693754efab2d11f4b280fa4872d91e7a3a201dab8f8713', '0c3fdb60d9c779a8236b42fb48baa746342815047efec4306664171b628f5b15', 'eb0bd6daea6bdb3fb44e48c0fdbd9e36e31d288415dba91fc558ad9fd43536c7', 'aa04b4e7c3a10a4ea443b843a7199a5c77c1303fd4751ad81897eb8ee67e626d', 'e9d2a980fe9825bf727d9e9d2139f2daf1d13f3ea68c4f121ecb59c8e3a5a81a', '35292472de75bda90ab01fb53491024f8589497267ba099dde2152c31bf17768', '453596f7f31c1d91a1a5f3873e82efff686853491b94fe7d1860fb82d4af83ab', 'cd798b3804982635296e509420e666f51ed7d62f2788552868a7a8aca7f40e62', '482228331f23365ae4aef9bab2c4d550b7266b2a4a433e742877682e13ddb4af', '25e03c8244d477790e876399a7f1f9e6605b8e03abd2ebd2059fe82a36c9ae0a', 'b011630e3dd5def275b94b75c0ed847e902960398c8620ea8cc8c50f42f5f277', '0ed3e2fdb9abd18b77a6e576ef612b78509656f7b3b893c41f70122086a20f3b', 'bcb7eea14c577e169994248557a9ffab1237e7d2991c7c810a3cc1e3af80e064', 'b3ea50bdafc049b3fe89770f076edc3979f2e88d82a358ce0bf25a110561d1e8', '5893f19b178b885f41593f6a516902490138cf198f3e606ee6f6c1cf01c54748', '830464a0a8cf7997a4199f39f34412755f0c246e8bf4454d5e2b26d76235bcaa', 'bee8bed5d3d3b12e21a9f433f8a462dc5a54d007cdb9a1aaba605f2fcb44b3c8', '61dad402eafc81a4365a1d137925c375ea6667f9581a903879d911fab6f49c72', '0b9a3a5fa49ab7fccdd54096a8de4ae151ba646b715dd25788c51d9b4f69fb43', '4dfdf9b8b755fcf496363592f930b121f12802a2cfe39edbb07d0829fb404ee2', '4cd4eed3fc994ac1ffdc88720ef7479f08dcd17574e5024a158f3e823c53f612', '088ac3bf778d2c7e1de65e56fc5e1ce2228cdfa3154ba3a16ca5889bd9b383ca', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
+
+def validate_0052(sql):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0052_STATEMENTS, "0052 exact fixture session/challenge/key/byte permit and combined cap ACL")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0052(sql):
+    return [
+        ("0052 catalog pin", sql.replace("9ecab0ac28a06c182e9d016513f8ece3479c603265208acac98f7cdd572ece80", "0"*64), True),
+        ("0052 wrong session", sql.replace("a.session_id=NEW.auth_session_id","true"), True),
+        ("0052 missing combined count", sql.replace("device_count>=h.policy_max_outstanding_per_device_space","false"), True),
+        ("0052 replay burn weakened", sql.replace("OLD.burned_at IS NOT NULL OR NEW.burned_at IS NULL","false OR NEW.burned_at IS NULL"), True),
+        ("0052 chunk widened", sql.replace("byte_count BETWEEN 1 AND 1048576","byte_count BETWEEN 1 AND 2097152"), True),
+        ("0052 Locked bypass", sql.replace("AND NOT l.security_lock","AND true"), True),
+        ("0052 revoked session bypass", sql.replace("a.revoked_at IS NULL AND a.expires_at>observed","a.expires_at>observed"), True),
+        ("0052 key cutover weakened", sql.replace("k.active_version=binding.key_version","true"), True),
+        ("0052 egress replay weakened", sql.replace("OLD.state='served' AND NEW.state='egressed'","NEW.state='egressed'"), True),
+        ("0052 grant accounting bypass", sql.replace("p.granted_bytes<>granted","false"), True),
+        ("0052 worker credential", sql.replace("TO duetvault_app;\nCOMMIT;","TO duetvault_app,duetvault_worker;\nCOMMIT;"), True),
+        ("0052 comment only", sql+"\n-- reviewed\n",False),
+    ]
+
 def mutation_fixtures_0043(sql):
     return [
         ("0043 old catalog pin",sql.replace("b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de","0"*64),True),
@@ -37253,6 +37278,7 @@ def main() -> int:
         ("0049_space_invite_pending_clock", MIGRATION_0049, validate_0049, mutation_fixtures_0049),
         ("0050_space_membership_operation_refs", MIGRATION_0050, validate_0050, mutation_fixtures_0050),
         ("0051_space_upload_object_registry", MIGRATION_0051, validate_0051, mutation_fixtures_0051),
+        ("0052_space_read_fixture", MIGRATION_0052, validate_0052, mutation_fixtures_0052),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "

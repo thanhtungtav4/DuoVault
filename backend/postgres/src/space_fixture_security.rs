@@ -18,6 +18,38 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 const INVALID: StoreError = StoreError::InvalidStoredState;
 
+/// Discover and lock every current or already-pending affected registry in sorted
+/// order BEFORE the actor-specific device operation. Recheck the participant
+/// set after locks; concurrent membership changes with a new participant
+/// force a retry rather than taking an out-of-order registry lock.
+pub(crate) async fn lock_revocation_participants(
+    conn: &mut PgConnection,
+    account: AccountId,
+) -> Result<(), StoreError> {
+    async fn participants(
+        conn: &mut PgConnection,
+        account: AccountId,
+    ) -> Result<Vec<Uuid>, StoreError> {
+        let mut ids:Vec<Uuid>=sqlx::query_scalar("WITH relevant AS (SELECT s.owner_account_id AS owner,m.current_account_id AS member,i.consumed_by_account_id AS pending FROM app.spaces s JOIN app.space_memberships m USING(space_id) JOIN app.space_lifecycles l USING(space_id) LEFT JOIN app.space_invites i ON i.space_id=s.space_id AND i.state='consumed' AND i.join_outcome='pending' WHERE l.phase_kind<>'deleted' AND (s.owner_account_id=$1 OR m.current_account_id=$1 OR i.consumed_by_account_id=$1)) SELECT DISTINCT a FROM (SELECT owner AS a FROM relevant UNION SELECT member AS a FROM relevant UNION SELECT pending AS a FROM relevant) q WHERE a IS NOT NULL ORDER BY a").bind(account.as_uuid()).fetch_all(conn).await?;
+
+        ids.push(account.as_uuid());
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+    let ids = participants(conn, account).await?;
+    let locked:Vec<Uuid>=sqlx::query_scalar("SELECT account_id FROM app.account_device_registries WHERE account_id=ANY($1) ORDER BY account_id FOR UPDATE").bind(&ids).fetch_all(&mut *conn).await?;
+    if locked != ids
+        || participants(conn, account)
+            .await?
+            .iter()
+            .any(|id| !locked.contains(id))
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
 /// Advance the existing policy fence and state generation, preserve every
 /// membership and epoch, mark affected Space locked, append a journal
 /// sequence and revoke leases in the device revocation's transaction.
@@ -119,6 +151,26 @@ pub(crate) async fn lock_spaces_for_device_revocation(
         }
         sqlx::query("UPDATE app.leases SET state='revoked',generation=generation+1,end_reason_code='authorization_withdrawn',updated_at=to_timestamp($2) WHERE space_id=$1 AND state='active'")
             .bind(raw).bind(now.get()).execute(&mut *conn).await?;
+        let fence = crate::space_fixture_read_ledger::live_fence(conn, space).await?;
+        let mut affected = vec![row.owner];
+        if let Some(member) = row.member {
+            affected.push(member)
+        }
+        affected.sort_by_key(|a| a.as_uuid());
+        affected.dedup();
+        for participant in affected {
+            crate::space_fixture_read_ledger::mark_revoked(
+                conn,
+                participant,
+                duovault_domain::access_ticket::RevocationScope::SpaceLocked {
+                    space_id: space,
+                    cause: duovault_domain::access_ticket::SpaceLockCause::SecurityLock,
+                },
+                fence,
+                now,
+            )
+            .await?;
+        }
     }
     // Defensive cleanup also covers a still-active lease not reachable
     // through current membership (already-departed records).

@@ -8,3 +8,6 @@
 #![forbid(unsafe_code)]
 
 pub mod transfer_guard;
+
+#[cfg(feature = "dev-read")]
+pub mod dev_read_proxy;

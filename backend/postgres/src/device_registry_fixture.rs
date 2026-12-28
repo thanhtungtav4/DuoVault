@@ -546,6 +546,7 @@ impl PgStore {
     ) -> Result<FixtureDeviceMutation, StoreError> {
         let mut tx = self.begin().await?;
         let result=tx.run(async |conn|{
+            crate::space_fixture_security::lock_revocation_participants(conn,actor.expected.account_id).await?;
             let now=db_now(conn).await?;let mut registry=crate::device_registry_read::load_locked(conn,&actor.expected,now).await?;
             lock_operation_heads(conn,actor.expected.account_id).await?;
             let (snapshot,identity)=account_snapshot(conn,&actor.expected).await?;

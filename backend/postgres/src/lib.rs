@@ -126,3 +126,19 @@ mod space_fixture_write_ticket;
 pub use space_fixture_write_ticket::{
     FixtureCompletePermit, FixtureWritePermit, FixtureWriteTicket,
 };
+
+#[cfg(pg17_tests)]
+mod space_fixture_read_lease;
+#[cfg(pg17_tests)]
+pub use space_fixture_read_lease::FixtureReadLease;
+
+#[cfg(pg17_tests)]
+mod space_fixture_read_ledger;
+
+#[cfg(pg17_tests)]
+mod space_fixture_read;
+#[cfg(pg17_tests)]
+pub use space_fixture_read::{
+    FixtureReadChallenge, FixtureReadConsume, FixtureReadPermit, FixtureReadPresentation,
+    FixtureReadServe, FixtureReadTicket,
+};

@@ -736,3 +736,60 @@ pub fn commit_fixture_upload(
     .map_err(|_| UploadError::InvalidState)?;
     Ok(item)
 }
+
+/// Persisted fixture lease facts, distinct from the current expected binding.
+pub struct FixtureLeaseStored {
+    pub id: crate::ids::LeaseId,
+    pub times: (UnixSeconds, UnixSeconds, UnixSeconds),
+    pub generation: u64,
+    pub previous: Vec<crate::ids::LeaseId>,
+    pub epoch: crate::space::Epoch,
+    pub policy_version: crate::lease::PolicyVersion,
+    pub access_mode: crate::lease::AccessMode,
+    pub space_deadline: Option<UnixSeconds>,
+}
+
+/// Rehydrate fixture lease from stored row and separately read view session.
+/// # Errors
+/// Invalid or mismatched lease record, clock or policy.
+pub fn rehydrate_fixture_lease(
+    expected: crate::lease::ExpectedLeaseBinding,
+    stored: FixtureLeaseStored,
+    now: UnixSeconds,
+) -> Result<crate::lease::Lease, crate::lease::LeaseRehydrateError> {
+    use crate::lease::{Lease, LeasePolicy, LeaseRecord, LeaseState, PresenceEvidence};
+    let record = LeaseRecord::from_storage(
+        stored.id,
+        expected.session_id,
+        expected.space_id,
+        expected.account_id,
+        expected.device_id,
+        stored.times.0,
+        stored.times.1,
+        stored.times.2,
+        expected.absolute_deadline,
+        stored.epoch,
+        stored.policy_version,
+        stored.access_mode,
+        stored.space_deadline,
+        PresenceEvidence::NotRequired,
+        LeaseState::Active,
+        stored.generation,
+        stored.previous,
+    );
+    let policy =
+        LeasePolicy::cto().map_err(|_| crate::lease::LeaseRehydrateError::InvalidRecord)?;
+    Lease::rehydrate(record, &expected, policy, now)
+}
+
+/// Rehydrate real fixture ticket ledger (not an in-memory counter) from
+/// independently expected account/policy and exact records.
+/// # Errors
+/// Invalid historical ledger, binding, clock or policy.
+pub fn rehydrate_fixture_access_tickets(
+    record: crate::access_ticket::AccountAccessTicketsRecord,
+    expected: crate::access_ticket::ExpectedAccessTicketsBinding,
+    now: UnixSeconds,
+) -> Result<crate::access_ticket::AccountAccessTickets, crate::access_ticket::AccessTicketError> {
+    crate::access_ticket::AccountAccessTickets::rehydrate(record, expected, now)
+}
