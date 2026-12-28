@@ -32,6 +32,19 @@ impl Pair {
         write(disk, self.main, bytes).map_err(Failed::reopen)
     }
 
+    /// Sau một lần [`Self::replace`] lỗi rõ ràng, bản chính còn cũ nhưng bản sao
+    /// có thể đã mới. Đưa nó về `bytes`; không ghi được, ví dụ hết chỗ, thì bỏ
+    /// nó: thiếu bản sao an toàn hơn bản sao của một thay đổi đã báo thất bại.
+    /// Trả về hai bản có giống nhau không; lỗi nghĩa là bản sao có thể vẫn mới.
+    pub(crate) fn revert_copy<D: Disk>(&self, disk: &D, bytes: &[u8]) -> Result<bool, Error> {
+        if write(disk, self.copy, bytes).is_ok() {
+            return Ok(true);
+        }
+        remove_if_present(disk, Dir::Root, self.copy)?;
+        disk.sync_dir(Dir::Root)?;
+        Ok(false)
+    }
+
     /// Lần ghi đầu, khi chưa có bản nào. Bản chính trước: nếu lỗi thì chắc chắn
     /// chưa có gì, không để lại một bản sao trông như két đã tạo xong. Trả về
     /// bản sao đã ghi được chưa.

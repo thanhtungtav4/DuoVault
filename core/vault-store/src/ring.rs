@@ -7,8 +7,9 @@
 //! ```
 //!
 //! Không có khóa rõ nào ở đây. Mã băm cuối chỉ để nhận ra đĩa hỏng mà dùng bản
-//! sao, thay vì báo nhầm "sai mật khẩu"; chống sửa là việc của từng hộp kín, vì
-//! ID két, epoch và phiên bản khe đều nằm trong dữ liệu liên kết của hộp.
+//! sao, thay vì báo nhầm "sai mật khẩu"; chống sửa là việc của từng hộp kín: ID két
+//! và epoch nằm trong dữ liệu liên kết của mọi hộp, phiên bản khe thì chỉ ở khe
+//! mật khẩu và khe khôi phục. Phiên bản khe thiết bị chỉ để đếm.
 
 use duovault_vault_crypto::keys::{ContainerKey, WRAPPED_KEY_LEN};
 use duovault_vault_crypto::slots::{
@@ -29,6 +30,13 @@ pub(crate) struct Slot {
     /// Tăng mỗi lần thay, kể cả khi gỡ.
     pub version: u64,
     pub sealed: Vec<u8>,
+}
+
+impl Slot {
+    /// Không máy nào đếm tới trần: gặp nó là tệp bị sửa.
+    fn next(&self) -> Result<u64, Error> {
+        self.version.checked_add(1).ok_or(Error::Damaged)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +66,7 @@ impl KeyRing {
         password: &str,
         cost: PasswordCost,
     ) -> Result<(), Error> {
-        let version = self.password.version + 1;
+        let version = self.password.next()?;
         let sealed = seal_with_password(key, password, cost, version)?;
         open_with_password(&sealed, password, self.scope, version)?;
         self.password = Slot { version, sealed };
@@ -70,7 +78,7 @@ impl KeyRing {
         key: &ContainerKey,
         recovery: &RecoveryKey,
     ) -> Result<(), Error> {
-        let version = self.recovery.version + 1;
+        let version = self.recovery.next()?;
         let sealed = recovery.seal_vault_key(key, version)?;
         recovery.open_vault_key(&sealed, self.scope, version)?;
         self.recovery = Slot { version, sealed };
@@ -90,10 +98,8 @@ impl KeyRing {
             }
             None => Vec::new(),
         };
-        self.device = Slot {
-            version: self.device.version + 1,
-            sealed,
-        };
+        let version = self.device.next()?;
+        self.device = Slot { version, sealed };
         Ok(())
     }
 
@@ -192,6 +198,12 @@ mod tests {
             assert!(KeyRing::decode(&edited).is_err(), "byte {at}");
             assert!(KeyRing::decode(&bytes[..at]).is_err(), "length {at}");
         }
+        let mut full = ring.clone();
+        full.device.version = u64::MAX;
+        let mut full = KeyRing::decode(&full.encode()).unwrap();
+        let key = ContainerKey::generate(full.scope).unwrap();
+        assert_eq!(full.set_device(&key, None), Err(Error::Damaged));
+        assert_eq!(full.device.version, u64::MAX);
         // Mã băm đúng nhưng nội dung sai: không hoảng loạn, không cấp phát theo số khai.
         for (at, value) in [(8 + 24 + WRAPPED_KEY_LEN + 8, 0xff), (0, 0), (5, 0), (7, 9)] {
             let mut body = bytes[..bytes.len() - 32].to_vec();

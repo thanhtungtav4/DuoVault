@@ -26,7 +26,7 @@ incoming/<ID>.sync   tệp khôi phục đang fsync, không bao giờ nối ti�
 
 Mốc chống quay lui nằm **ngoài** thư mục này, ở Keychain hoặc Keystore, qua trait `AnchorStore`.
 
-`keys` là định dạng mới `DVKR`: `mở đầu 8 | ID két 16 | epoch u64 | khóa siêu dữ liệu đã bọc | khe thiết bị | khe mật khẩu | khe khôi phục | SHA-256 32`, khe = `phiên bản u64 | độ dài u32 | hộp kín`. Mã băm chỉ để phân biệt đĩa hỏng với sai mật khẩu. Chống sửa là việc của từng hộp kín, vì ID két, epoch và phiên bản đều nằm trong dữ liệu liên kết của nó.
+`keys` là định dạng mới `DVKR`: `mở đầu 8 | ID két 16 | epoch u64 | khóa siêu dữ liệu đã bọc | khe thiết bị | khe mật khẩu | khe khôi phục | SHA-256 32`, khe = `phiên bản u64 | độ dài u32 | hộp kín`. Mã băm chỉ để phân biệt đĩa hỏng với sai mật khẩu. Chống sửa là việc của từng hộp kín: ID két và epoch nằm trong dữ liệu liên kết của mọi hộp, phiên bản khe thì chỉ ở khe mật khẩu và khe khôi phục.
 
 ### Danh mục đã ký là nhật ký giao dịch
 
@@ -50,6 +50,8 @@ Luật rút ra từ trật tự đó:
 - `Ok` nghĩa là danh mục mới đã bền trên đĩa. App chỉ được hỏi xóa ảnh gốc khi `Ok` **và** `is_settled()`, tức là mốc cũng đã lưu.
 - **Đổi tên xuyên thư mục phải `fsync` cả hai thư mục**, đích trước. Chỉ `fsync` đích thì sau mất điện tệp có thể còn cả tên cũ, và lần dọn kế tiếp xóa tên cũ kéo theo cả tệp.
 - **Một thư mục có một chủ**, kể cả trong cùng tiến trình (`Lease`). Hai két mở cùng lúc sẽ ghi đè danh mục của nhau. Lần nhập đang chạy cũng giữ quyền này, vì mở lại két sẽ dọn mất tệp nó đang ghi: app khóa két thì phải hủy các lần nhập trước khi mở lại, nếu không sẽ gặp `InUse`. Khóa tệp `lock` cũng nằm trong `Lease`, nên một người ghi bị bỏ quên vẫn chặn được cả tiến trình khác, kể cả khi mọi bản sao của đĩa đã bị hủy. Khóa này là `flock` gọi qua `rustix`, không phải `File::try_lock`: thư viện chuẩn 1.90 không hỗ trợ nó trên Android, nên két không mở được ở đó. Job `core-crypto-mobile` chạy cả `std_disk` trên hai nền tảng để giữ điều này.
+- **Thay đổi đã báo thất bại không được sót trong bản sao.** Bản sao được ghi trước, nên bản chính lỗi thì bản sao phải lùi lại, không lùi được thì bỏ nó. Nếu không, lúc bản chính hỏng vùng đĩa, két sẽ mở ra danh mục nhắc tới tệp đã dọn, hoặc mật khẩu đã báo là không đổi. Không làm được cả hai (đĩa hỏng hẳn) thì giữ tệp vừa nhập lại.
+- Lần mở đầu `fsync` mọi thư mục cha trong cùng ổ đĩa mà app mở được, trước khi có gì bên trong: app có thể vừa tạo cả chuỗi.
 - Lần ghi `keys` đầu tiên đi bản chính trước. Ghi bản sao trước thì một lần tạo báo lỗi vẫn để lại két mở được.
 - Một bản không đọc được thì dùng bản kia, nhưng không dọn tệp lạ. Cả hai chưa đọc được là `Io`, không phải `Damaged`: hệ điều hành có thể chỉ đang khóa tệp.
 - Mốc chậm nhất một bước. Keychain chưa ghi được thì thay đổi kế tiếp bị từ chối, vì chậm hai bước là không nối được chuỗi.
@@ -92,7 +94,7 @@ Ghi chú này **không** sửa kế hoạch. Chọn hẳn thì cần ADR.
 
 `tests/std_disk.rs` chạy trên hệ tệp thật và giết tiến trình bằng `SIGKILL` nhiều lần.
 
-**Chưa chứng minh:** chưa chạy trên iPhone hay Android, chưa cắt điện máy thật, chưa đo tốc độ. Không AC nào được nâng vì ghi chú này.
+**Chưa chứng minh:** mới chạy trên simulator iOS và emulator Android, chưa trên máy thật, chưa cắt điện máy thật, chưa đo tốc độ. Không AC nào được nâng vì ghi chú này.
 
 ## Còn nợ
 
@@ -101,4 +103,6 @@ Ghi chú này **không** sửa kế hoạch. Chọn hẳn thì cần ADR.
 3. Đo với 10.000 và 100.000 mục; con số 16 MiB và 8 MiB chưa đo.
 4. Đọc lại sau `fsync` có thể lấy từ bộ nhớ đệm của hệ điều hành, nên không chứng minh chip nhớ giữ đúng.
 5. `fsync` **thư mục** lỗi rồi thử lại được coi là thành công. Chưa rõ hệ tệp của iOS và Android có giữ lời ở ca này không; cần kiểm trên máy thật.
-6. UniFFI và luồng xóa ảnh gốc của iOS, Android.
+6. Khôi phục đổi `ID.part` thành `ID.sync` mà chưa `fsync` thư mục trước khi `fsync` tệp: đã kiểm khi tiến trình bị giết, chưa chứng minh khi mất điện. Tệp sau khôi phục vẫn được kiểm lại bằng mã băm.
+7. CI chưa chạy lại `generate_vault_store_v1.py --check` (cần thư viện `cryptography` của Python), cùng khoản nợ F8 của `vault-crypto`.
+8. UniFFI và luồng xóa ảnh gốc của iOS, Android.
