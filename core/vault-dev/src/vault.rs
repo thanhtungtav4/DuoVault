@@ -320,12 +320,20 @@ impl DevVault {
 
     /// Một lần sập giữa thay đổi để lại két không rõ trạng thái: bỏ nó, coi như khóa.
     fn state(&self) -> MutexGuard<'_, Option<Open>> {
-        self.open.lock().unwrap_or_else(|poisoned| {
-            let mut guard = poisoned.into_inner();
-            *guard = None;
-            self.open.clear_poison();
-            guard
-        })
+        self.open
+            .lock()
+            .unwrap_or_else(|poisoned| self.recover(poisoned))
+    }
+
+    /// Dùng lại chính khóa đang giữ: khóa thêm lần nữa là tự kẹt.
+    fn recover<'a>(
+        &self,
+        poisoned: PoisonError<MutexGuard<'a, Option<Open>>>,
+    ) -> MutexGuard<'a, Option<Open>> {
+        let mut open = poisoned.into_inner();
+        *open = None;
+        self.open.clear_poison();
+        open
     }
 
     fn with<T>(
@@ -350,12 +358,11 @@ impl DevVault {
     /// Đường duy nhất vào két. Két của phiên đã khóa được bỏ cả trước lẫn sau `work`:
     /// [`Self::lock`] không đợi, nên người đang giữ két phải dọn thay nó.
     fn enter<T>(&self, work: impl FnOnce(&mut Option<Open>) -> T) -> T {
+        // Khai báo trước nên chạy sau khi đã nhả két, kể cả khi `work` panic.
+        let _sweep = SweepOnDrop(self);
         let mut open = self.state();
         self.drop_stale(&mut open);
-        let result = work(&mut open);
-        drop(open);
-        self.sweep();
-        result
+        work(&mut open)
     }
 
     /// Bỏ két của phiên đã khóa nếu không ai đang giữ; có người giữ thì người đó
@@ -366,7 +373,7 @@ impl DevVault {
             let seen = self.session();
             match self.open.try_lock() {
                 Ok(mut open) => self.drop_stale(&mut open),
-                Err(TryLockError::Poisoned(_)) => drop(self.state()),
+                Err(TryLockError::Poisoned(poisoned)) => drop(self.recover(poisoned)),
                 Err(TryLockError::WouldBlock) => return,
             }
             if self.session() == seen {
@@ -472,6 +479,14 @@ impl DevVault {
             }
         }
         self.still(session)
+    }
+}
+
+struct SweepOnDrop<'a>(&'a DevVault);
+
+impl Drop for SweepOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.sweep();
     }
 }
 
