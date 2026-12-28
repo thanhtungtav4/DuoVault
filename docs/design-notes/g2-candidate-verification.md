@@ -27,13 +27,15 @@ cài dependency. `host` không thay cho runtime mobile hoặc prover.
   `DUETVAULT_ADB`, `ANDROID_SERIAL`, target Rust tương ứng:
   `bash tools/core/verify_g2_candidate.sh android`. Dùng runner hiện có.
 - Mô hình, chỉ khi máy đã có Tamarin:
-  `bash tools/core/verify_g2_candidate.sh formal`. Chạy cả hai mô hình nguyên
-  bản, kiểm đủ verdict của từng lemma (kể cả reachable), rồi dựng và chạy các
-  mutant trong thư mục tạm. Bất kỳ verdict thiếu, không rõ, báo lỗi
+  `bash tools/core/verify_g2_candidate.sh formal`. Chạy từng lemma (25, gồm
+  8 reachable) của hai mô hình nguyên bản, rồi dựng và chạy 17 mutant trong
+  thư mục tạm. Runner từ chối khi inventory lệch. Bất kỳ verdict thiếu, không rõ, báo lỗi
   wellformedness, timeout hoặc không đúng kỳ vọng đều thất bại. Sử dụng
   `--quit-on-warning` theo [Tamarin manual](https://tamarin-prover.com/manual/master/book/003_example.html).
-  Đọc trace
-  thực tế và review giả định; không tự ký cổng. Chỉ kiểm edit/cấu trúc runner
+  Có thể chạy riêng phần mô hình trên máy đã có binary: `python3 tools/core/verify_candidate_models.py --jobs 2 --timeout 120 --derivation-timeout 60 --log-dir /tmp/duovault-model-logs`. Giữ từng log, đọc trace
+  thực tế và review giả định; không tự ký cổng. `--only NAME` chỉ dùng chẩn đoán
+  một tập con; ngay cả khi đúng mọi verdict đã chọn, nó trả PARTIAL (exit 2).
+  Chỉ kiểm edit/cấu trúc runner
   mà không có prover: `python3 tools/core/verify_candidate_models.py --check`.
 
 Cả hai runner native hiện có đòi từng tên vector trong log, không tính
@@ -42,7 +44,8 @@ parser mới. Kiểm tại máy Mac: Rust target iOS simulator đã cài, nhưng
 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun simctl list
 runtimes` và danh sách device đều rỗng. Android SDK chỉ có build-tools,
 platform-tools, platforms và licenses; không có NDK/emulator đã sẵn sàng.
-Chưa có Tamarin/cargo-fuzz/nightly. Không cài thêm hoặc tải runtime.
+Trên Mac chưa có Tamarin/cargo-fuzz/nightly; không cài thêm mobile runtime.
+Tamarin/Maude đã chạy ở máy cloud tạm riêng, xem kết quả bên dưới.
 
 ## Kết quả kiểm cục bộ (28/12/2026)
 
@@ -55,6 +58,22 @@ Chưa có Tamarin/cargo-fuzz/nightly. Không cài thêm hoặc tải runtime.
   Không có bằng chứng thực thi vector trên iOS/Android trong lát này.
 - Đây là checkpoint cục bộ trên nền `8b38da9`, chưa có CI head cuối sau
   khi nhập main; tất cả kết quả phải được phân biệt với review/gate.
+
+## Campaign property mở rộng (28/12/2026, lần 2)
+
+```bash
+bash tools/core/verify_g2_candidate.sh fuzz
+```
+
+Lệnh chạy lại host trước (203 đạt, 0 lỗi/bỏ qua, hai generator byte/hash không đổi),
+sau đó chạy `parsers` với 2 seed decimal cố định `4731097720302642891`,
+`16534678711065414217`, mỗi seed 6 nhóm × 10.000 ca, tổng **120.000 ca sinh
+được yêu cầu**. Cả hai lượt 9/9 test đạt, 0 lỗi/bỏ qua (147,83s và 172,14s).
+Không phát hiện panic/assertion sai ở các lượt đó. CI mặc định vẫn giữ 2.000
+ca/nhóm; thử trực tiếp với 1.999 ca hoặc seed không hợp lệ đều đỏ (exit 101).
+Đây không phải coverage-guided fuzz; số ca không phải số nhánh hay số đầu vào
+độc nhất, và mutation không đổi byte có thể không đi vào assertion. Còn cần
+engine fuzz dài theo đặc tả; chưa chạy cargo-fuzz/nightly, không claim hoàn tất G2.
 
 ## Bề mặt parser
 
@@ -88,17 +107,17 @@ ngẫu nhiên cho vật liệu mã hóa giả, nên vị trí/kiểu biến đ�
 ciphertext không nhất thiết giống nhau. Fuzz dài chưa chạy vì
 `cargo-fuzz`/nightly engine chưa có, và cần review tooling nếu thêm.
 
-## Mô hình và kiểm âm (chưa có verdict)
+## Mô hình và kiểm âm (kết quả chưa đầy đủ)
 
 Theo bản nháp Ember `proverif-fuzz-tinh-chat-an-toan.md` tại `d59ca52`,
 Tamarin được chọn vì có linear state và thứ tự sự kiện. Cả hai bản dưới
-là **UNRUN**: chưa có parser/prover, chưa có trace thật; không suy ra tính
-chất đúng từ việc kiểm cấu trúc file. Hai mô hình có lemma reachable riêng
+đã chạy bằng prover; kết quả **INCOMPLETE**, không suy ra tính chất đúng
+từ việc kiểm cấu trúc hoặc kết quả timeout. Hai mô hình có lemma reachable riêng
 để chống kết luận rỗng. `--check` xác nhận 17 thao tác mutation được neo duy
 nhất, lemma được tham chiếu có thật và fixture của bộ đọc verdict từ chối
 kết quả thiếu/mơ hồ; đó không phải kiểm chứng mô hình.
 
-| Tính chất nháp Ember | Mô hình / kiểm âm được chuẩn bị (chưa chạy) |
+| Tính chất nháp Ember | Mô hình / kiểm âm được chuẩn bị (xem kết quả chạy riêng) |
 |---|---|
 | P1 | Khóa chuyển bí mật cả khi QR bị copy; trace copy muộn. Control lộ khóa chuyển kiểm bộ chứng minh phát hiện leak. Không mô hình việc bỏ độc lập QR/PSK trong X-Wing/Noise lý tưởng. |
 | P2–P4 | Cam kết nonce, transcript, phiên kết thúc sau so mã tượng trưng + đúng sender; control bỏ bước xác nhận. Không chứng minh xác suất/code grinding hay từng biến thể tráo transcript riêng. |
@@ -127,10 +146,64 @@ Fork chỉ đóng băng khi quan sát xung đột có chữ ký, không có tín
 mạng (server vẫn có thể giấu nhánh); một thành viên đang có quyền vẫn có thể
 ký dữ liệu xấu. Đường FirstSeen độc lập với anchor cũ. Không chứng minh
 quyền cấp/reauth, secure storage, UI đối chiếu hay backend race ngoài mô
-hình. Chưa chạy 17 negative controls nên không claim bắt được tấn công;
+hình. Chưa có đủ 17 counterexample control nên không claim bắt được tấn công;
 những control còn thiếu/ghép nhiều giả định ở bảng trên phải được Ember và
 người thẩm định đánh giá. Không chạy CI prover mặc định hay thêm dependency
 chưa duyệt.
+
+### Lần chạy prover tạm riêng, 28/12/2026
+
+Linux x86_64, dữ liệu symbolic giả, không backend/khóa thật. Dùng binary release
+chính thức [Tamarin 1.12.0](https://github.com/tamarin-prover/tamarin-prover/releases/tag/1.12.0)
+(`201be06f469e47cff554df6ca93db8366fc2c69d70c61fcbd1370a1074b469c6`)
+và [Maude 3.5.1](https://github.com/maude-lang/Maude/releases/tag/Maude3.5.1)
+(`72ed1ca87e3b3d0dfc6ee1436baf154bf04c45ff97d521bec040c5e8dfc8f92c`)
+cho archive Linux chính thức, SHA256 đối chiếu metadata release. Không thêm
+dependency dự án, cài hệ thống hoặc workflow mặc định; binary nằm thư mục tạm.
+
+Checkpoint `3bf9705` đỏ thật: formula `epoch_reachable` có biến thời điểm chưa
+được guarded và derivation check timeout mặc định. Đưa biến existential vào
+cùng quantifier; không đổi mệnh đề. Hai theory load/translate và qua derivation
+check với timeout 60s và `--quit-on-warning`; chạy toàn theory mỗi lượt 180s
+không ra verdict. Dùng từng lemma riêng, không nhận exit 0 thay cho proof.
+Một lemma manifest cần chiến lược `[use_induction]`, không đổi rule/giả định.
+Mutant kiểm FirstSeen được sửa để giữ cả đường hợp lệ, tránh model âm tự
+mất producer và bị từ chối trước khi tìm trace.
+
+Kết quả symbolic quan sát được (không phải xác nhận Rust, wire hay G2):
+
+| Lemma | Verdict / steps |
+|---|---|
+| `former_old_grant_reachable` | verified / 8 (exists-trace) |
+| `grant_context_matches_trusted_snapshot` | verified / 2 |
+| `pairing_accept_once` | verified / 10 |
+| `pairing_deadline_event` | verified / 4 |
+| `destructive_requires_independent_anchor` | verified / 9 (induction) |
+
+Tổng **5/25 lemma** có verdict verified, còn 20 incomplete; 1/8 witness
+reachable đạt. Chạy riêng 42/42 ca (85s/ca, derivation check 60s, 4 process):
+4 lemma verified, 21 chưa có verdict (timeout hoặc process bị kill). Lần induction
+riêng bổ sung lemma thứ 5. Đã thử 17/17 mutant, **0/17 counterexample được chấp nhận**:
+15 timeout, 2 bị strict warning; sửa mutant FirstSeen rồi retry vẫn không ra
+verdict (timeout/heap cap). Các thử witness tường minh không làm thay đổi rule,
+nhưng cũng timeout/hết heap. Chỉ có một witness reachable; các property pairing,
+epoch và client chưa đủ kiểm non-vacuity. Không đánh dấu model đạt hoặc G2.
+
+Chạy lại bằng runner cuối, chọn đúng năm lemma trong bảng (`--jobs 2 --timeout
+120 --derivation-timeout 60 --log-dir ... --only ...`): **5/5 đúng verdict**,
+exit 2 PARTIAL. Ca mutation chẩn đoán với budget cố ý ngắn (12s, derivation 6s)
+cho exit 1 INCOMPLETE (0/1); không tính thành counterexample. Guard inventory
+cũng đỏ khi đổi tên một lemma reachable. SHA256 input của lần chạy cuối:
+
+- boundaries `c3e2dcae8bb2f3b4f432995693b08e1b71b208dcbf983f49eaf30c1017c4c8cd`
+- manifest `1f569d62ba5f3692d055e2367fd5ec0311671b3ad7fc3387c98d8ae92ca4760a`
+- runner `40807df9d8d44e3305c8b585785385f05a9698e7d4d02fc5fa4b044bcc2cc6be`
+
+Không chạy ProVerif. Tiếp theo cần tìm chiến lược proof có thể kiểm lại, giới hạn
+state-space bằng lập luận sound được review (không đơn giản hóa mệnh đề hoặc
+bỏ giả định để lấy xanh), chạy đủ witness và 17 counterexample thực tế. Tài nguyên
+cloud hữu hạn; không tắt derivation check hoặc dùng timeout làm verdict. Chưa
+coverage-guided fuzz và chưa chạy vector native iOS/Android ở lát này.
 
 ## Đo quy mô cục bộ (chỉ catalog trong bộ nhớ)
 

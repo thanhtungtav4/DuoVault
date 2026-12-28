@@ -226,8 +226,36 @@ fn assert_rejected(bytes: &[u8]) {
     assert!(Manifest::open(bytes, &space(1), None, &[], |_| Some(s.identity.public())).is_err());
 }
 
+fn parser_config() -> ProptestConfig {
+    // CI keeps its existing minimum and deterministic seed. Longer local runs
+    // must supply explicit positive parameters; malformed values never fall back.
+    let mut config = ProptestConfig::default();
+    let cases = std::env::var("DUETVAULT_FUZZ_CASES")
+        .ok()
+        .map_or(2_000, |value| {
+            value
+                .parse::<u32>()
+                .expect("DUETVAULT_FUZZ_CASES must be a decimal u32")
+        });
+    assert!(
+        cases >= 2_000,
+        "parser campaign must not reduce the CI case floor"
+    );
+    let seed = std::env::var("DUETVAULT_FUZZ_SEED")
+        .ok()
+        .map_or(0x7d26_a0b4_6532_91e5, |value| {
+            value
+                .parse::<u64>()
+                .expect("DUETVAULT_FUZZ_SEED must be a decimal u64")
+        });
+    config.cases = cases;
+    config.rng_seed = RngSeed::Fixed(seed);
+    config.failure_persistence = None;
+    config
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 2_000, rng_seed: RngSeed::Fixed(0x7d26_a0b4_6532_91e5), failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(parser_config())]
 
     #[test]
     fn arbitrary_bytes_are_rejected(bytes in vec(any::<u8>(), 0..600)) {

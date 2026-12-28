@@ -1,7 +1,7 @@
 theory DuetVault_Candidate_Boundaries
 begin
 
-// UNRUN review draft. These are symbolic ideal-channel/authority abstractions,
+// Candidate review draft (verification explicitly incomplete). These are symbolic ideal-channel/authority abstractions,
 // not a model of numeric SAS collision probability or the X-Wing/Noise code.
 builtins: signing, symmetric-encryption, asymmetric-encryption, hashing
 
@@ -201,9 +201,9 @@ rule Rotate_After_Revoke:
     Out(<space,~epoch,~membership,senc(~dek,~key),senc(~content,~dek)>) ] // MUT_REVOKED
 
 lemma epoch_reachable: exists-trace
-  "Ex s old e m k d #i #j.
+  "Ex s old e m k d r #i #j.
      Rotated(s,old,e,m,k,d) @ i
-     & (Ex r. GrantAccepted(s,e,m,r,k) @ j) & #i < #j"
+     & GrantAccepted(s,e,m,r,k) @ j & #i < #j"
 
 lemma former_old_grant_reachable: exists-trace
   "Ex s e m k d r #i #j.

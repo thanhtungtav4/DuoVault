@@ -1,7 +1,7 @@
 theory DuetVault_Candidate_Manifest
 begin
 
-// UNRUN review draft. A symbolic, one-container linked-head model.
+// Candidate review draft (verification explicitly incomplete). A symbolic, one-container linked-head model.
 // The network may replay or replace every message. The owner is trusted
 // (except the explicitly modeled case of two genuinely signed fork heads).
 // A formerly authorized endpoint retains its signing key. The current-
@@ -168,7 +168,7 @@ lemma freeze_stops_anchored_observations:
   "All s e seq d signer #i #j. Frozen(s) @ i & ObservedHead(s,e,seq,d,signer) @ j
      ==> not (#i < #j)"
 
-lemma destructive_requires_independent_anchor:
+lemma destructive_requires_independent_anchor [use_induction]:
   "All s c seq d #i. Destructive(s,c,seq,d) @ i
      ==> (Ex #j. IndependentAnchor(s,c,seq,d) @ j & #j < #i)"
 end

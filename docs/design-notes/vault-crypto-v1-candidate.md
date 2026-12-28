@@ -195,7 +195,7 @@ Hộp dùng khóa két, bản rõ = `khóa siêu dữ liệu đã bọc | DVPK m
 
 - `core/test-vectors/generate_vault_crypto_v1.py` là bản cài đặt thứ hai, không gọi mã Rust, tự viết cả ML-KEM-768, X-Wing, HPKE và Noise. Hai bên phải ra cùng chuỗi byte; gói cấp khóa, gói chuyển két và bản sao lưu do Python tạo phải mở được bằng Rust. Cùng một tác giả viết cả hai, nên nó bắt lỗi cài đặt chứ **không thay** thẩm định độc lập.
 - Workflow `core-crypto-mobile` chạy cùng bộ vector và mọi test trên iOS simulator (arm64) và Android emulator (API 29, x86_64). Chưa chạy trên điện thoại thật.
-- `tests/parsers.rs` đưa byte ngẫu nhiên và mẫu bị sửa vào trình đọc. Việc 11 mở rộng ca seed cố định và parser nội bộ, đồng thời chuẩn bị mô hình UNRUN: xem [kiểm chứng ứng viên G2](g2-candidate-verification.md). Fuzz dài có dẫn hướng độ phủ (`cargo-fuzz`) **chưa có**.
+- `tests/parsers.rs` đưa byte ngẫu nhiên và mẫu bị sửa vào trình đọc. Việc 11 mở rộng ca seed cố định và parser nội bộ, đồng thời chạy thử mô hình với kết quả INCOMPLETE: xem [kiểm chứng ứng viên G2](g2-candidate-verification.md). Fuzz dài có dẫn hướng độ phủ (`cargo-fuzz`) **chưa có**.
 
 Không AC nào được nâng trạng thái nhờ phần này: app chưa gọi nó.
 
