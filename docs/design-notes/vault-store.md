@@ -2,14 +2,14 @@
 
 - **Tác giả:** Claude
 - **Người duyệt:** Dot (review chéo), Ember (bảo mật); `core/` cần hai người
-- **Trạng thái:** Nháp. Prototype tới G2, chỉ dữ liệu giả, chưa nối vào app
+- **Trạng thái:** Nháp. Prototype tới G2, chỉ dữ liệu giả; mới nối vào [két thử](dev-vault.md) trên simulator
 - **Liên quan:** spec FR-02a, FR-03, FR-13, §12.1, §13; AC-01, AC-19, AC-25, AC-26, AC-56; [vault-crypto](vault-crypto-v1-candidate.md)
 
 ## Vấn đề
 
 `vault-crypto` biết mã hóa nhưng không biết đĩa. Phần dễ làm mất ảnh của người dùng nằm ở giữa hai thứ đó: app bị tắt khi đang nhập, hết pin giữa lúc đổi mật khẩu, đầy bộ nhớ, đĩa hỏng một vùng, hoặc ai đó chép lại thư mục két của tuần trước.
 
-Crate `core/vault-store` làm phần này. Nó không thêm thư viện ngoài nào vào `Cargo.lock`, và không crate nào được phụ thuộc vào nó (`tests/boundary.rs`).
+Crate `core/vault-store` làm phần này. Nó không thêm thư viện ngoài nào vào `Cargo.lock`, và chỉ két thử được phụ thuộc vào nó (`tests/boundary.rs`).
 
 ## Đề xuất
 
@@ -105,4 +105,4 @@ Ghi chú này **không** sửa kế hoạch. Chọn hẳn thì cần ADR.
 5. `fsync` **thư mục** lỗi rồi thử lại được coi là thành công. Chưa rõ hệ tệp của iOS và Android có giữ lời ở ca này không; cần kiểm trên máy thật.
 6. Khôi phục đổi `ID.part` thành `ID.sync` mà chưa `fsync` thư mục trước khi `fsync` tệp: đã kiểm khi tiến trình bị giết, chưa chứng minh khi mất điện. Tệp sau khôi phục vẫn được kiểm lại bằng mã băm.
 7. CI chưa chạy lại `generate_vault_store_v1.py --check` (cần thư viện `cryptography` của Python), cùng khoản nợ F8 của `vault-crypto`.
-8. UniFFI và luồng xóa ảnh gốc của iOS, Android.
+8. Luồng xóa ảnh gốc của iOS, Android; cầu nối cho bản thật (két thử mới có bản dùng trên simulator).

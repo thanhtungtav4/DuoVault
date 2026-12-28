@@ -12,6 +12,8 @@ DEMO_MARKERS = (
     "DevOtpEmulatorTransport", "http://10.0.2.2:18080", "dev_otp_network_security_config",
     "DevOtpViewModel", "DevOtpView", "devotp.open",
     "DevOtpScreen", "dev_otp_open", "dev_otp_title",
+    # Prototype crypto must not ship before G2.
+    "DevVault", "devvault.", "vault_dev", "vault_crypto.", "vault_store.",
 )
 RELEASE_MARKERS = ("release_locked_title", "release.locked.title", "Vault locked", "Két đang khóa")
 
@@ -37,12 +39,11 @@ def check_android(path: Path):
         dex = [name for name in names if name.startswith("classes") and name.endswith(".dex")]
         if not dex or "resources.arsc" not in names or "AndroidManifest.xml" not in names:
             raise SystemExit("Not an Android APK with code, manifest and resources")
-        xml = [name for name in names if name.startswith("res/") and name.endswith(".xml")]
-        # Inspect packaged manifest and resource payloads too: code shrinking
-        # alone does not ensure the dev network configuration is absent.
+        # Every entry, native libraries and assets included: code shrinking alone
+        # does not ensure the dev network configuration or test vault is absent.
         if any("dev_otp_network_security_config" in name for name in names):
             raise SystemExit("Release artifact unexpectedly contains demo marker in resource path")
-        inspect_payloads((name, apk.read(name)) for name in [*dex, "resources.arsc", "AndroidManifest.xml", *xml])
+        inspect_payloads((name, apk.read(name)) for name in names if not name.endswith("/"))
 
 
 def check_ios(path: Path):
@@ -55,7 +56,11 @@ def check_ios(path: Path):
     localized = list(path.rglob("Release.strings"))
     if not localized:
         raise SystemExit("Release localizations missing")
-    inspect_payloads((str(file.relative_to(path)), file.read_bytes()) for file in [binary, *localized])
+    # Every file: a nested framework or dylib could carry what the binary lacks.
+    inspect_payloads(
+        (str(file.relative_to(path)), file.read_bytes())
+        for file in sorted(path.rglob("*")) if file.is_file()
+    )
 
 
 def main():

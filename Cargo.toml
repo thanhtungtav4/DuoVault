@@ -5,6 +5,7 @@ members = [
     "core/server-digest",
     "core/vault-crypto",
     "core/vault-store",
+    "core/vault-dev",
     "core/uniffi-bindgen",
     "backend/domain",
     "backend/contracts",

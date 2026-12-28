@@ -12,6 +12,8 @@ node_modules/
 # iOS (project sinh từ ios/project.yml bằng XcodeGen)
 ios/DuoVault.xcodeproj/
 ios/DuoVault/Info.plist
+# Thư viện và binding của két thử (tools/mobile/build_dev_vault_ios.sh)
+ios/Generated/
 xcuserdata/
 DerivedData/
 *.xcuserstate
