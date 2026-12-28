@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from check_runtime_results import ANDROID_NATIVE_OTP, ANDROID_REQUIRED, check_android, check_ios
+from check_runtime_results import ANDROID_DEV_VAULT, ANDROID_NATIVE_OTP, ANDROID_REQUIRED, check_android, check_ios
 
 
 class RuntimeResultsTest(unittest.TestCase):
@@ -44,6 +44,24 @@ class RuntimeResultsTest(unittest.TestCase):
             ET.ElementTree(root).write(report)
             with self.assertRaises(ValueError):
                 check_android(path, require_native_otp=True)
+
+    def test_dev_vault_cases_are_required_only_when_asked(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            root = ET.Element("testsuite")
+            for cls, name in sorted(ANDROID_REQUIRED | ANDROID_DEV_VAULT):
+                ET.SubElement(root, "testcase", classname=cls, name=name)
+            report = path / "report.xml"
+            ET.ElementTree(root).write(report)
+            expected = len(ANDROID_REQUIRED) + len(ANDROID_DEV_VAULT)
+            self.assertEqual(check_android(path, require_dev_vault=True), expected)
+            with self.assertRaises(ValueError):
+                check_android(path)
+            vault_case = next(case for case in root if "devvault" in case.get("classname"))
+            root.remove(vault_case)
+            ET.ElementTree(root).write(report)
+            with self.assertRaises(ValueError):
+                check_android(path, require_dev_vault=True)
 
     def test_android_missing_duplicate_failed_skipped_or_no_xml(self):
         with tempfile.TemporaryDirectory() as work:

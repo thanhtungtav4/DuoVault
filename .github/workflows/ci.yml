@@ -521,16 +521,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          /usr/bin/python3 -B -m unittest discover -s tools/db -p test_native_test_guard.py
+          # The runner compares each actual test identity and summary to the
+          # same test executable's --list. Its exit status gates CI; no grep
+          # of aggregate success counts and no all-ignored/overlap loophole.
           log="$(mktemp "$RUNNER_TEMP/pg17-native.XXXXXX")"
           trap 'rm -f "$log"' EXIT
           /usr/bin/python3 -Bu tools/db/test_pg17.py --postgres-tests 2>&1 | tee "$log"
-          # Cargo may report success for an entirely ignored suite. Require
-          # all currently expected tests (or more) to actually run and pass.
-          if [ "$(grep -Ec '^test result: ok\. [1-9][0-9]+ passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$log" || true)" != 1 ]; then
-            echo "::error::Native PostgreSQL integration suite did not report at least 10 passed and zero ignored/failed/filtered tests"
-            exit 1
-          fi
-          echo "- Native Rust integration tests: all passed (at least 10; none ignored)" >> "$GITHUB_STEP_SUMMARY"
+          # Fail closed if the full checked runner was bypassed entirely.
+          /usr/bin/python3 -B tools/db/native_test_guard.py --receipt "$log"
+          echo "- Native Rust integration tests: exact listed names once, all passed; zero failed/ignored" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Skip PostgreSQL 17 (no DB changes)
         if: success() && (github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.changes.outputs.db == 'false')

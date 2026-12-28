@@ -20,7 +20,7 @@ cannot perform those operations. Pending begin commits the head and immutable
 begin reference plus the domain-selected recipient snapshot atomically. No
 recipient delivery is dispatched by this slice.
 
-**Smith-approved decision:** migration 0047 separates the pending-session
+**Coordinator-reviewed (Claude), awaiting Smith's approval:** migration 0047 separates the pending-session
 association from the durable approved session/device association. Both foreign
 keys include the account; one immutable approved device per session. A pending
 candidate ID is independently issued from verified proof and never inferred
@@ -73,14 +73,27 @@ bytes cannot commit after revocation. Only fenced erase releases storage. The fi
   runner 75/75 and docs/CI 58/58; public-code registry 52/52.
 - Rust workspace 3965 passed, 0 failed, 62 fixture-only ignored by default;
   production and PG17-fixture clippy pass with warnings denied.
-- Full native PG17 runner clones the freshly migrated database for the
-  device-only suite, then runs the existing relay suite on its independent
-  database. Global singleton provisioning from device revocation cannot
-  mask or invalidate the relay suite's original capacity checks; all tests
-  run, and the isolated relay regression suite is 5/5.
-- Final full `--postgres-tests` exit 0: 55 existing native + 3 device
-  native + 2 device HTTP + 3 relay HTTP (including six real SIGKILL
-  boundaries) + 7 login service + 4 seed = 74/74, zero failures.
+- Native PG17 CI guard (#111): compile the exact test executables once,
+  compare each shard's `--list` and actual named results to the whole
+  PostgreSQL test list (no omission, duplicate, ignored, failed, or measured
+  test). App fixture selectors and seed have their own exact expected lists.
+  CI separately requires the final receipt after all verified partitions.
+  Eight unit tests include missing/duplicate tests, wrong filtered counts,
+  empty lists, malformed receipts and nonzero process exit. The historical
+  55 + 3 split also checks against the same executable's list (58 exact).
+- Shards use independently migrated disposable PG17 clusters, not simply
+  separate DB names: role mutations are cluster-global. The real challenge
+  expiry case has its own cluster and retains the actual 311-second wait;
+  the other 12 OTP cases can advance independently. Relay native -> HTTP and
+  device native -> HTTP keep their respective ordering. App/seed do not get
+  the worker secret. No arbitrary DSN or real service.
+- Final full `--postgres-tests` exit 0 on the local Mac: 37 core + 12 OTP +
+  1 real expiry + 5 relay + 3 device = 58 native; 2 device HTTP + 3 relay
+  HTTP (including six real SIGKILL boundaries) + 7 login + 4 seed = 74/74.
+  Exact final receipt; no failed/ignored/duplicate. Whole run 348 seconds
+  locally (expiry 311.76s, remaining OTP 223.11s overlapping; prior local
+  unsplit 55-test native group alone 563.39s). This is not a GitHub runner
+  performance measurement.
 - Real opaque disk and PG17: destination revoke during reserved upload cuts
   session and transfer together, late published part cannot commit, credit not
   refunded, cleanup erases then releases; source revoke after Stored keeps

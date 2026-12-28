@@ -113,10 +113,22 @@ real stream or byte bound (Ember 8.4 residual). No gate or AC is upgraded.
 - Static SQL: 6,651 checks + 2,857 mutation controls; migration runner 103
   tests; docs AC checker unchanged (69 status rows) and 58 tool tests.
   No crypto or provider/network release claim.
-- Final ordinary Rust workspace 3,968 pass / 0 failures / 62 explicitly
-  ignored without PG17; targeted PG17 Space 12 native + TCP 1 and device
-  registry regression 3 native + HTTP 2 all passed in separate disposable
-  clusters (no skipped case within those groups). Full fixture/ordinary
-  clippy, fmt and locked Cargo metadata succeeded. A longer broad PG17
-  regression with real OTP expiry timing is separate; do not infer its
-  result from the targeted groups.
+- After integrating the exact native guard from #111, local ordinary Rust
+  workspace 4,124 passed / 0 failures / 62 explicitly ignored without PG17.
+  Full ordinary and fixture clippy with warnings denied, fmt, and full
+  locked/offline Cargo metadata succeeded.
+- On disposable real PostgreSQL 17.12 processes (not Docker CI), the same
+  compiled Rust executables were listed and executed by the full native
+  guard: **70 PostgreSQL + 13 app + 4 seed = 87/87**, exact listed names
+  once, zero failures/ignores across selected shards. This includes Space
+  12 native + 1 TCP; device 3 native + 2 HTTP; relay 5 native + 3 TCP;
+  other OTP 12 and true expiry 1 (311.48 s); core 37; login 7; seed 4.
+  Each Space/device/relay/OTP lane has a separate cluster because role and
+  relay setup can affect other suites. Independent app selection against
+  the test listing rejects a missing fixture module; guard unit tests 9/9.
+  CI execution is separate; these are local synthetic fixture results.
+- Repository default Docker PostgreSQL 17 migration/upgrade/reconnect suite
+  passed with cached image: final 50/50 ledger, zero pending on reconnect,
+  populated 0045–0050 history unchanged, executor checks and 11 role drift
+  controls/clean migrated rotation. Historical pending-ID assertions track
+  the exact remaining migration sequence rather than a stale final version.

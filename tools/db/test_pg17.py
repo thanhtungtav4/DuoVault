@@ -5144,95 +5144,71 @@ def db_roles_only():
         db_roles_checks.check_migrated(cid, DATABASE, psql)
 
 
-def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False, claim_fence_only=False, relay_admission_only=False, relay_http_only=False, device_registry_only=False, space_only=False):
-    # Fake per-run credentials are never echoed. Native integration test
-    # uses the exact same PgStore + HTTP router as the normal test harness.
+@contextlib.contextmanager
+def checked_native_fixture(*, drift, worker):
+    """Independent PG17 cluster and random credentials for one native lane."""
     admin_password = secrets.token_hex(16)
     app_password = secrets.token_hex(16)
-    worker_password = secrets.token_hex(16) if all_tests or worker_only or worker_expiry_only or projection_only or claim_fence_only else None
+    worker_password = secrets.token_hex(16) if worker else None
     with fixture(loopback_password=admin_password) as cid:
-        cmd = psql(cid, "postgres")
-        version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
+        version = subprocess.check_output([*psql(cid, "postgres"), "-c", "SHOW server_version_num;"], text=True)
         require(170000 <= int(version) < 180000, "PG major must be 17")
-        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
+        subprocess.run([*psql(cid, "postgres"), "-f", "-"],
+                       input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
         run(cid, range(1, LAST_MIGRATION + 1), final=False)
+        setup = (f"ALTER ROLE duetvault_app PASSWORD '{app_password}';\n"
+                 + (f"ALTER ROLE duetvault_worker PASSWORD '{worker_password}';\n" if worker else ""))
+        if drift:
+            setup += (f"CREATE DATABASE {DATABASE}_drift TEMPLATE {DATABASE};\n"
+                      f"REVOKE ALL ON DATABASE {DATABASE}_drift FROM PUBLIC;\n"
+                      f"GRANT CONNECT ON DATABASE {DATABASE}_drift TO duetvault_app, duetvault_worker, duetvault_migrator;\n"
+                      f"GRANT CREATE ON DATABASE {DATABASE}_drift TO duetvault_owner;\n")
         subprocess.run([*psql(cid, "postgres"), "-f", "-"], text=True, check=True,
-                       input=f"CREATE DATABASE {DATABASE}_drift TEMPLATE {DATABASE};\n"
-                             f"REVOKE ALL ON DATABASE {DATABASE}_drift FROM PUBLIC;\n"
-                             f"GRANT CONNECT ON DATABASE {DATABASE}_drift TO duetvault_app, duetvault_worker, duetvault_migrator;\n"
-                             f"GRANT CREATE ON DATABASE {DATABASE}_drift TO duetvault_owner;\n"
-                             f"ALTER ROLE duetvault_app PASSWORD '{app_password}';\n"
-                             + (f"ALTER ROLE duetvault_worker PASSWORD '{worker_password}';\n"
-                                if worker_password is not None else ""),
-                       stdout=subprocess.DEVNULL)
-        # The device-revocation integration fixture provisions the global
-        # relay capacity/layout singleton. Keep the existing relay suite's
-        # pristine configuration and all its assertions intact: on a full
-        # run, clone the migrated empty DB before either suite begins, and
-        # run ALL device tests in that independent disposable database.
-        device_database = f"{DATABASE}_device" if all_tests else DATABASE
-        if all_tests:
-            subprocess.run([*psql(cid, "postgres"), "-f", "-"], text=True, check=True,
-                           input=f"CREATE DATABASE {device_database} TEMPLATE {DATABASE};\n"
-                                 f"REVOKE ALL ON DATABASE {device_database} FROM PUBLIC;\n"
-                                 f"GRANT CONNECT ON DATABASE {device_database} TO duetvault_app, duetvault_worker, duetvault_migrator;\n"
-                                 f"GRANT CREATE ON DATABASE {device_database} TO duetvault_owner;\n",
-                           stdout=subprocess.DEVNULL)
+                       input=setup, stdout=subprocess.DEVNULL)
         address = docker("port", cid, "5432/tcp", capture_output=True, text=True).stdout.strip()
         require(re.fullmatch(r"127\.0\.0\.1:[0-9]+", address) is not None, "unsafe test listener")
         port = int(address.rsplit(":", 1)[1])
         require(port != 5432 and 0 < port < 65536, "unsafe test port")
         env = {k: v for k, v in os.environ.items() if not k.startswith("PG")
-               and not k.startswith("DOT_READER_FIXTURE_") and not k.startswith("DOT_FIXTURE_RELAY_") and not k.startswith("DOT_RELAY_HTTP_CRASH_")
+               and not k.startswith("DOT_READER_FIXTURE_") and not k.startswith("DOT_FIXTURE_RELAY_")
+               and not k.startswith("DOT_RELAY_HTTP_CRASH_")
                and k not in ("WORKER_DATABASE_URL", "DUETVAULT_TEST_PG17_WORKER_URL")}
-        env.update({
-            "RUST_TEST_THREADS": "1",
-            "DUETVAULT_TEST_PG17_ADMIN_URL": f"postgres://postgres:{admin_password}@{address}/{DATABASE}?sslmode=disable",
-            "DUETVAULT_TEST_PG17_APP_URL": f"postgres://duetvault_app:{app_password}@{address}/{DATABASE}?sslmode=disable",
-        })
-        args = ["cargo", "test", "-p", "duovault-postgres",
-                "--test", "pg17", "--locked", "--offline"]
-        if not all_tests:
-            args.append("space_fixture::" if space_only else "device_registry::" if device_registry_only else "relay_admission::" if relay_admission_only else "claim_fence::" if claim_fence_only else "otp_effects::projection_" if projection_only else "worker_expiry::" if worker_expiry_only else "worker_store::" if worker_only else
-                        "rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift")
-        if all_tests:
-            args += ["--", "--skip", "device_registry::"]
+        env.update({"RUST_TEST_THREADS": "1", "CARGO_TERM_COLOR": "never",
+                    "DUETVAULT_TEST_PG17_ADMIN_URL": f"postgres://postgres:{admin_password}@{address}/{DATABASE}?sslmode=disable",
+                    "DUETVAULT_TEST_PG17_APP_URL": f"postgres://duetvault_app:{app_password}@{address}/{DATABASE}?sslmode=disable"})
+        if worker:
+            env["DUETVAULT_TEST_PG17_WORKER_URL"] = f"postgres://duetvault_worker:{worker_password}@{address}/{DATABASE}?sslmode=disable"
+        yield env
+
+
+def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False, session_rate_only=False, worker_only=False, worker_expiry_only=False, projection_only=False, claim_fence_only=False, relay_admission_only=False, relay_http_only=False, device_registry_only=False, space_only=False):
+    if all_tests:
+        import native_test_guard
+        return native_test_guard.run_full(checked_native_fixture, DB.parents[1])
+    # Targeted developer invocations retain their existing filters; the full
+    # CI path always uses the independently checked runner above.
+    worker = worker_only or worker_expiry_only or projection_only or claim_fence_only
+    with checked_native_fixture(drift=True, worker=worker) as native_env:
+        env = {k: v for k, v in native_env.items() if k != "DUETVAULT_TEST_PG17_WORKER_URL"}
+        args = ["cargo", "test", "-p", "duovault-postgres", "--test", "pg17", "--locked", "--offline",
+                "space_fixture::" if space_only else "device_registry::" if device_registry_only else "relay_admission::" if relay_admission_only else "claim_fence::" if claim_fence_only else "otp_effects::projection_" if projection_only else "worker_expiry::" if worker_expiry_only else "worker_store::" if worker_only else
+                "rate_limit::" if session_rate_only else "readiness_detects_every_kind_of_schema_drift"]
         if not login_service_only and not seed_only and not relay_http_only:
-            # Only the backend native integration suite receives its own
-            # disposable worker secret; do not pass it to app/seed tests.
-            native_env = dict(env)
-            if worker_password is not None:
-                native_env["DUETVAULT_TEST_PG17_WORKER_URL"] = f"postgres://duetvault_worker:{worker_password}@{address}/{DATABASE}?sslmode=disable"
             result = subprocess.run(args, cwd=DB.parents[1], env=native_env).returncode
-            if result or (not all_tests and not session_rate_only and not device_registry_only and not space_only):
+            if result or (not session_rate_only and not device_registry_only and not space_only):
                 return result
-        if space_only or all_tests:
+        if space_only:
             space_args = ["cargo", "test", "-p", "duovault-app", "--lib", "--locked",
                           "--offline", "dev_space_http::fixture::", "--", "--nocapture"]
-            result = subprocess.run(space_args, cwd=DB.parents[1], env=env).returncode
-            if result or space_only:
-                return result
-        if device_registry_only or all_tests:
-            device_env = dict(env)
-            if all_tests:
-                device_env["DUETVAULT_TEST_PG17_ADMIN_URL"] = f"postgres://postgres:{admin_password}@{address}/{device_database}?sslmode=disable"
-                device_env["DUETVAULT_TEST_PG17_APP_URL"] = f"postgres://duetvault_app:{app_password}@{address}/{device_database}?sslmode=disable"
-                device_native_env = dict(device_env)
-                device_native_env["DUETVAULT_TEST_PG17_WORKER_URL"] = f"postgres://duetvault_worker:{worker_password}@{address}/{device_database}?sslmode=disable"
-                result = subprocess.run(["cargo", "test", "-p", "duovault-postgres", "--test", "pg17", "--locked", "--offline", "device_registry::"], cwd=DB.parents[1], env=device_native_env).returncode
-                if result:
-                    return result
+            return subprocess.run(space_args, cwd=DB.parents[1], env=env).returncode
+        if device_registry_only:
             device_args = ["cargo", "test", "-p", "duovault-app", "--lib", "--locked",
                            "--offline", "dev_device_registry_http::fixture::", "--", "--nocapture"]
-            result = subprocess.run(device_args, cwd=DB.parents[1], env=device_env).returncode
-            if result or device_registry_only:
-                return result
-        if relay_http_only or all_tests:
+            return subprocess.run(device_args, cwd=DB.parents[1], env=env).returncode
+        if relay_http_only:
             relay_args = ["cargo", "test", "-p", "duovault-app", "--lib", "--locked",
                           "--offline", "dev_relay_http::fixture::", "--", "--nocapture"]
-            result = subprocess.run(relay_args, cwd=DB.parents[1], env=env).returncode
-            if result or relay_http_only:
-                return result
+            return subprocess.run(relay_args, cwd=DB.parents[1], env=env).returncode
         # Explicit ignored test, run only in this disposable PG17 fixture.
         login_args = ["cargo", "test", "-p", "duovault-app", "--lib", "--locked",
                       "--offline", "dev_login_", "--", "--ignored", "--nocapture"]
@@ -6013,7 +5989,7 @@ def relay_egress_tests():
         with contextlib.closing(Session(cid)) as migrated:
             migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
             completed=plan(migrated)
-            require(len(completed.applied)==46 and [m.version for m in completed.pending]==[47],"0046 populated reconnect pending")
+            require(len(completed.applied)==46 and [m.version for m in completed.pending]==list(range(47,LAST_MIGRATION+1)),"0046 populated reconnect pending")
             projection_checks.check_catalog(DB,migrated,version=46)
         with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
             require(exact_snapshot(existing)==before_45,"0045/0046 modified relay history/counters")
@@ -6034,7 +6010,7 @@ def relay_egress_tests():
         with contextlib.closing(Session(cid)) as migrated:
             migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
             completed=plan(migrated)
-            require(len(completed.applied)==47 and [m.version for m in completed.pending]==[48,49,50],"0047 populated reconnect pending")
+            require(len(completed.applied)==47 and [m.version for m in completed.pending]==list(range(48,LAST_MIGRATION+1)),"0047 populated reconnect pending")
             projection_checks.check_catalog(DB,migrated,version=47)
         with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
             require(exact_snapshot(existing)==before_47,"0047 modified relay history/counters")
@@ -6050,14 +6026,14 @@ def relay_egress_tests():
         with contextlib.closing(Session(cid)) as migrated:
             migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
             completed=plan(migrated)
-            require(len(completed.applied)==48 and [m.version for m in completed.pending]==[49,50],"0048 populated reconnect pending")
+            require(len(completed.applied)==48 and [m.version for m in completed.pending]==list(range(49,LAST_MIGRATION+1)),"0048 populated reconnect pending")
             projection_checks.check_catalog(DB,migrated,version=48)
         run(cid,[49],final=False)
         require(login_db.ok(old_rate_sql)==old_rates and login_db.ok(old_session_sql)==old_session_snapshot,"0049 modified historical authentication rows")
         with contextlib.closing(Session(cid)) as migrated:
             migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
             completed=plan(migrated)
-            require(len(completed.applied)==49 and [m.version for m in completed.pending]==[50],"0049 populated reconnect pending")
+            require(len(completed.applied)==49 and [m.version for m in completed.pending]==list(range(50,LAST_MIGRATION+1)),"0049 populated reconnect pending")
             projection_checks.check_catalog(DB,migrated,version=49)
         run(cid,[50],final=False)
         require(login_db.ok(old_rate_sql)==old_rates and login_db.ok(old_session_sql)==old_session_snapshot,"0050 modified historical authentication rows")

@@ -1,0 +1,224 @@
+"""Fail-closed libtest evidence for the disposable PostgreSQL integration runner.
+
+Compare exact test identities, not grepped success totals. Invoke the same
+compiled executable for listing and every execution; capture per-run output so
+parallel shards cannot mix or accidentally count a different target's cases.
+"""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+LIST_TEST = re.compile(r"^([^\n]+): test$")
+LIST_SUMMARY = re.compile(r"^(\d+) tests?, (\d+) benchmarks?$")
+RUNNING = re.compile(r"^running (\d+) tests?$")
+RESULT = re.compile(r"^test (.+) \.\.\. (ok|FAILED|ignored(?:, .*)?)$")
+SUMMARY = re.compile(r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out; finished in [0-9.]+s$")
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(f"native test evidence: {message}")
+
+
+def names_from_list(output):
+    lines = output.splitlines()
+    names = [m.group(1) for line in lines if (m := LIST_TEST.fullmatch(line))]
+    summaries = [m.groups() for line in lines if (m := LIST_SUMMARY.fullmatch(line))]
+    require(len(summaries) == 1, "missing or duplicate --list summary")
+    count, benchmarks = map(int, summaries[0])
+    require(count > 0 and benchmarks == 0 and count == len(names), "empty, benchmark or incomplete --list")
+    require(len(set(names)) == len(names), "duplicate test name in --list")
+    return frozenset(names)
+
+
+def verify_run(output, expected, total):
+    """Return exact successful names; refuse any mismatch, even exit code zero."""
+    lines = output.splitlines()
+    starts = [int(m.group(1)) for line in lines if (m := RUNNING.fullmatch(line))]
+    summaries = [m.groups() for line in lines if (m := SUMMARY.fullmatch(line))]
+    require(bool(expected) and total >= len(expected), "empty/invalid expected test set")
+    require(starts == [len(expected)], "missing, duplicate or wrong running count")
+    require(len(summaries) == 1, "missing or duplicate successful summary")
+    require(tuple(map(int, summaries[0])) == (len(expected), 0, 0, 0, total - len(expected)),
+            "summary does not match list (passed/failed/ignored/measured/filtered)")
+    # Reject any additional summary (including FAILED) or malformed result line.
+    require(sum(line.startswith("test result:") for line in lines) == 1, "multiple test summaries")
+    results = [m.groups() for line in lines if (m := RESULT.fullmatch(line))]
+    require(sum(line.startswith("test ") and not line.startswith("test result:") for line in lines) == len(results),
+            "unrecognized test result line")
+    require(all(status == "ok" for _, status in results), "non-successful test result")
+    counts = Counter(name for name, _ in results)
+    require(counts == Counter(expected), "missing, unexpected or duplicate executed test names")
+    return frozenset(counts)
+
+
+def verify_partition(expected, runs, label):
+    """A union alone is insufficient: require every name exactly once."""
+    counts = Counter(name for run in runs for name in run)
+    require(bool(expected) and counts == Counter(expected), f"{label}: shards omit, repeat or add tests")
+
+
+RECEIPT = re.compile(r"^PG17 NATIVE CHECKED: ([0-9]+) PostgreSQL \+ ([0-9]+) app \+ ([0-9]+) seed; exact listed names once, zero failed/ignored$")
+
+
+def verify_receipt(output):
+    # Separate CI check: accidentally bypassing run_full must not go green.
+    candidates = [line for line in output.splitlines() if line.startswith("PG17 NATIVE CHECKED:")]
+    require(len(candidates) == 1, "missing or duplicate final checked receipt")
+    match = RECEIPT.fullmatch(candidates[0])
+    require(match is not None, "malformed final checked receipt")
+    postgres, app, seed = map(int, match.groups())
+    require(postgres >= 10 and app > 0 and seed > 0, "empty or too-small checked suite receipt")
+    return postgres, app, seed
+
+
+def build_binary(cargo_args, target, env, cwd):
+    # `--no-run` identifies the executable in Cargo's machine-readable output.
+    # Build once with pg17_tests enabled, then run that exact executable on
+    # independent disposable clusters (Cargo locks won't serialize test runs).
+    command = ["cargo", "test", *cargo_args, "--locked", "--offline", "--no-run", "--message-format=json"]
+    result = subprocess.run(command, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, check=False)
+    executables = []
+    for line in result.stdout.splitlines():
+        data = json.loads(line)
+        if data.get("reason") == "compiler-message":
+            rendered = data.get("message", {}).get("rendered")
+            if rendered:
+                print(rendered, end="", flush=True)
+        if (data.get("reason") == "compiler-artifact" and data.get("target", {}).get("name") == target
+                and data.get("profile", {}).get("test") and data.get("executable")):
+            executables.append(Path(data["executable"]))
+    require(result.returncode == 0 and len(executables) == 1 and executables[0].is_file(),
+            f"cannot identify exactly one built test executable for {target}")
+    return executables[0]
+
+
+def list_tests(binary, options, env, cwd):
+    result = subprocess.run([str(binary), *options, "--list", "--color", "never"], cwd=cwd, env=env,
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    require(result.returncode == 0, "--list exited nonzero")
+    return names_from_list(result.stdout)
+
+
+def checked_run(binary, options, expected, total, env, cwd, label):
+    result = subprocess.run([str(binary), *options, "--color", "never", "--test-threads", "1"], cwd=cwd, env=env,
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # The fixture tests use captured output, not --nocapture (which could
+    # interleave arbitrary prints with the libtest result for a case).
+    print(f"\n--- native group: {label} ---\n{result.stdout}", flush=True)
+    require(result.returncode == 0, f"{label}: executable exited nonzero")
+    return verify_run(result.stdout, expected, total)
+
+
+def expected_app_cases(app_names, ignored_app):
+    require(ignored_app <= app_names, "unknown ignored app test")
+    http_prefixes = ("dev_device_registry_http::fixture::", "dev_relay_http::fixture::",
+                     "dev_space_http::fixture::")
+    return frozenset(n for n in app_names if n.startswith(http_prefixes)
+                     or (n in ignored_app and n.startswith("dev_login_")))
+
+
+def run_full(make_env, cwd):
+    """Use separate clusters for shards, since role drift is cluster-global."""
+    with make_env(drift=True, worker=True) as build_env:
+        # build.rs uses existence of the isolated fixture env to enable the
+        # native test module. No test credential is printed or placed on argv.
+        native = build_binary(["-p", "duovault-postgres", "--test", "pg17"], "pg17", build_env, cwd)
+        app_build_env = {k: v for k, v in build_env.items() if k != "DUETVAULT_TEST_PG17_WORKER_URL"}
+        app = build_binary(["-p", "duovault-app", "--lib"], "duovault_app", app_build_env, cwd)
+        seed = build_binary(["-p", "duovault-app", "--features", "dev-seed", "--test", "dev_seed_pg17"],
+                            "dev_seed_pg17", app_build_env, cwd)
+        native_names = list_tests(native, [], build_env, cwd)
+        require(len(native_names) >= 10, "native list below historical minimum of ten")
+        app_names = list_tests(app, [], app_build_env, cwd)
+        seed_names = list_tests(seed, ["--include-ignored"], app_build_env, cwd)
+        # Partition every native name exactly once. The historical challenge
+        # expiry case waits ~311 real PG seconds on its own newly seeded
+        # accounts; run it in a separate cluster parallel to the remaining
+        # OTP checks. Do not shorten any time bounds. Role/ACL drift remains
+        # cluster-isolated, not merely in another database.
+        prefixes = ("otp_effects::", "relay_admission::", "device_registry::", "space_fixture::")
+        expiry = "otp_effects::otp_second_issue_after_real_challenge_expiry"
+        native_groups = {
+            "core": (sum((["--skip", p] for p in prefixes), []),
+                     frozenset(n for n in native_names if not n.startswith(prefixes))),
+            "otp-expiry": ([expiry, "--exact"], frozenset({expiry})),
+            "otp": ([prefixes[0], "--skip", expiry], frozenset(n for n in native_names if n.startswith(prefixes[0]) and n != expiry)),
+            "relay": ([prefixes[1]], frozenset(n for n in native_names if n.startswith(prefixes[1]))),
+            "device": ([prefixes[2]], frozenset(n for n in native_names if n.startswith(prefixes[2]))),
+            "space": ([prefixes[3]], frozenset(n for n in native_names if n.startswith(prefixes[3]))),
+        }
+        verify_partition(native_names, [expected for _, expected in native_groups.values()], "native listed groups")
+        for label, (options, expected) in native_groups.items():
+            require(expected and list_tests(native, options, build_env, cwd) == expected, f"{label}: filter/list mismatch")
+        app_groups = {
+            "device-http": ["dev_device_registry_http::fixture::"],
+            "relay-http": ["dev_relay_http::fixture::"],
+            "space-http": ["dev_space_http::fixture::"],
+            "login": ["dev_login_", "--ignored"],
+        }
+        app_expected = {label: list_tests(app, opts, app_build_env, cwd) for label, opts in app_groups.items()}
+        require(all(names <= app_names for names in app_expected.values()), "unknown app listed names")
+        # Derive the target set independently of the executable filters.
+        # Dev login native tests are opt-in ignored tests; the three HTTP
+        # fixture modules must account for every listed identity.
+        ignored_app = list_tests(app, ["--ignored"], app_build_env, cwd)
+        expected_app = expected_app_cases(app_names, ignored_app)
+        verify_partition(expected_app, app_expected.values(), "app listed groups")
+
+        def native_lane(label, env):
+            options, expected = native_groups[label]
+            return checked_run(native, options, expected, len(native_names), env, cwd, label)
+
+        def app_lane(label, env):
+            # Native worker secret is intentionally never available to app or seed tests.
+            clean = {k: v for k, v in env.items() if k != "DUETVAULT_TEST_PG17_WORKER_URL"}
+            return checked_run(app, app_groups[label], app_expected[label], len(app_names), clean, cwd, label)
+
+        def isolated(label, app_label=None):
+            with make_env(drift=False, worker=True) as env:
+                native_done = native_lane(label, env)
+                app_done = app_lane(app_label, env) if app_label else frozenset()
+                return native_done, app_done
+
+        def login_seed():
+            with make_env(drift=False, worker=False) as env:
+                login = app_lane("login", env)
+                seed_done = checked_run(seed, ["--include-ignored"], seed_names, len(seed_names), env, cwd, "seed")
+                return login, seed_done
+
+        # Each worker is a separate disposable PG17 cluster with its own
+        # random loopback port and credentials. Only the core uses the drift
+        # clone. Device native + HTTP share their dedicated pristine lineage;
+        # relay runs preserve the original native -> HTTP ordering. Space
+        # touches relay setup during device revocation, so isolate it too.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            expiry_future = pool.submit(isolated, "otp-expiry")
+            otp_future = pool.submit(isolated, "otp")
+            relay_future = pool.submit(isolated, "relay", "relay-http")
+            device_future = pool.submit(isolated, "device", "device-http")
+            space_future = pool.submit(isolated, "space", "space-http")
+            login_future = pool.submit(login_seed)
+            core_done = native_lane("core", build_env)
+            expiry_done, _ = expiry_future.result()
+            otp_done, _ = otp_future.result()
+            relay_done, relay_http_done = relay_future.result()
+            device_done, device_http_done = device_future.result()
+            space_done, space_http_done = space_future.result()
+            login_done, seed_done = login_future.result()
+        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done], "executed native")
+        verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, login_done], "executed app")
+        verify_partition(seed_names, [seed_done], "executed seed")
+        print(f"PG17 NATIVE CHECKED: {len(native_names)} PostgreSQL + {len(expected_app)} app + {len(seed_names)} seed; exact listed names once, zero failed/ignored", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] != "--receipt":
+        raise SystemExit("usage: native_test_guard.py --receipt LOG")
+    verify_receipt(Path(sys.argv[2]).read_text(encoding="utf-8"))

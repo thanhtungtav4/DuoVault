@@ -34,6 +34,8 @@ class ReleaseArtifactTest(unittest.TestCase):
                                  ("resources.arsc", "dev_otp_title"),
                                  ("resources.arsc", "dev_otp_network_security_config"),
                                  ("AndroidManifest.xml", "dev_otp_network_security_config"),
+                                 ("lib/arm64-v8a/libfake.so", "vault_dev.locked"),
+                                 ("assets/fake.bin", "vault_crypto.malformed"),
                                  ("res/xml/dev_otp_network_security_config.xml", "fake")):
                 with self.subTest(name=name, marker=marker):
                     entries = {"classes.dex": b"fake-dex", "resources.arsc": b"release_locked_title",
@@ -44,6 +46,33 @@ class ReleaseArtifactTest(unittest.TestCase):
                             apk.writestr(entry, content)
                     with self.assertRaisesRegex(SystemExit, "unexpectedly contains demo marker"):
                         check_android(path)
+
+    def test_ios_rejects_prototype_crypto(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "DuoVault.app"
+            path.mkdir()
+            (path / "Info.plist").write_bytes(b"fake-plist")
+            (path / "Release.strings").write_bytes(b"release.locked.title")
+            for marker in ("DevVaultModel", "devvault.open", "vault_dev.locked",
+                           "vault_crypto.malformed", "vault_store.io"):
+                (path / "DuoVault").write_bytes(marker.encode())
+                with self.subTest(marker=marker), self.assertRaisesRegex(SystemExit, "demo marker"):
+                    check_ios(path)
+
+    def test_ios_looks_inside_nested_frameworks_and_dylibs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "DuoVault.app"
+            nested = path / "Frameworks" / "Fake.framework"
+            nested.mkdir(parents=True)
+            (path / "Info.plist").write_bytes(b"fake-plist")
+            (path / "DuoVault").write_bytes(b"fake-binary")
+            (path / "Release.strings").write_bytes(b"release.locked.title")
+            check_ios(path)
+            for file in (nested / "Fake", path / "Frameworks" / "libfake.dylib"):
+                file.write_bytes(b"vault_dev.locked")
+                with self.subTest(file=file.name), self.assertRaisesRegex(SystemExit, "demo marker"):
+                    check_ios(path)
+                file.unlink()
 
     def test_ios_rejects_debug_localizations_and_demo_symbols(self):
         with tempfile.TemporaryDirectory() as directory:

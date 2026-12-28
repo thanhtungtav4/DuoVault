@@ -7,6 +7,8 @@ options:
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
+  # Dựng lõi cho két thử vào Generated/ (chỉ simulator, chỉ Debug).
+  preGenCommand: bash ../tools/mobile/build_dev_vault_ios.sh
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -14,12 +16,18 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
     GCC_TREAT_WARNINGS_AS_ERRORS: YES
+  configs:
+    Debug:
+      # Bản kiểm thử cũng đọc module của app nên cần thấy header này.
+      "SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]": "$(SRCROOT)/Generated"
+      "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 targets:
   DuoVault:
     type: application
     platform: iOS
     sources:
       - path: DuoVault
+      - path: Generated/duovault_vault_dev.swift
     info:
       path: DuoVault/Info.plist
       properties:
@@ -42,9 +50,12 @@ targets:
       configs:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG"
+          "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(SRCROOT)/Generated"
+          "OTHER_LDFLAGS[sdk=iphonesimulator*]": "$(inherited) -lduovault_vault_dev"
+          "EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]": duovault_vault_dev.swift
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""
-          EXCLUDED_SOURCE_FILE_NAMES: "DemoData.swift DemoStateChips.swift ShellView.swift ShellViewModel.swift LockGateView.swift VaultView.swift SpacesView.swift SpaceDetailView.swift SpaceMemberLabel.swift SettingsView.swift QuotaView.swift PrivacyCoverView.swift DevOtpClient.swift DevOtpViewModel.swift DevOtpView.swift Localizable.xcstrings"
+          EXCLUDED_SOURCE_FILE_NAMES: "DemoData.swift DemoStateChips.swift ShellView.swift ShellViewModel.swift LockGateView.swift VaultView.swift SpacesView.swift SpaceDetailView.swift SpaceMemberLabel.swift SettingsView.swift QuotaView.swift PrivacyCoverView.swift DevOtpClient.swift DevOtpViewModel.swift DevOtpView.swift duovault_vault_dev.swift DevVaultPlatform.swift DevVaultPhoto.swift DevVaultModel.swift DevVaultView.swift Localizable.xcstrings"
   DuoVaultTests:
     type: bundle.unit-test
     platform: iOS
