@@ -71,3 +71,18 @@ chối. 3 thời điểm pending, accepted, revoked: Swift thật qua TCP loopba
 đạt. Không media, không bản rõ, **chưa có** OTP HTTP/Mailpit cho hai app, iOS
 simulator hoặc Android runtime, trao đổi ảnh, lease/PoP thật, hay G2 proof.
 Normal executable vẫn deny fixture proof; runner/harness chỉ tồn tại test.
+
+## Android opt-in metadata fixture (chuẩn bị)
+
+`tools/mobile/verify_peer_metadata_android.sh` dùng cùng Rust/PG17 fixture khi
+có emulator API29 x86_64 sở hữu rõ (`ANDROID_SERIAL`, `DUETVAULT_PEER_AVD_NAME`),
+không tự tạo runtime/chấp nhận license, từ chối máy thật hoặc AVD khác. Runner
+chỉ cài debug + test sau kiểm sở hữu; fake capability truyền qua stdin ADB vào
+cache riêng, xóa sau đọc/lỗi, không đưa argv/log hoặc APK thường. Kotlin dùng
+`DevPeerReadClient` và Android JSON codec thật, loopback emulator bridge cố
+định, cap 32 KiB, không body, không redirect, hai actor + denial controls cùng
+fixture như Swift. Test APK opt-in compile đạt, class có ở test APK opt-in và
+vắng mặt trong APK test mặc định; 3 launcher guard unit đạt. **UNRUN runtime** vì
+Mac chưa có emulator, không suy ra app Android đã nối mạng. Việc trao đổi ảnh
+còn phụ thuộc việc 6/7; chưa chứng minh ảnh, key provisioning hay plaintext
+capture đầy đủ.
