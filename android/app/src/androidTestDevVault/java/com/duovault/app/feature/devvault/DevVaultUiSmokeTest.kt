@@ -4,7 +4,9 @@ import android.content.Context
 import android.view.WindowManager
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -109,8 +111,17 @@ class DevVaultUiSmokeTest {
         node.performClick()
     }
 
-    private fun waitFor(tag: String) = compose.waitUntilExactlyOneExists(hasTestTag(tag), TIMEOUT)
-    private fun waitForText(id: Int) = compose.waitUntilExactlyOneExists(hasText(context.getString(id)), TIMEOUT)
+    private fun waitFor(tag: String) = waitFor(hasTestTag(tag))
+    private fun waitForText(id: Int) = waitFor(hasText(context.getString(id)))
+
+    /** Hết giờ thì nói két đang báo gì: thông báo là chữ cố định, không chứa bí mật. */
+    private fun waitFor(matcher: SemanticsMatcher) = try {
+        compose.waitUntilExactlyOneExists(matcher, TIMEOUT)
+    } catch (error: ComposeTimeoutException) {
+        val notice = compose.onAllNodesWithTag("devvault.notice").fetchSemanticsNodes()
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.joinToString { it.text }
+        throw AssertionError("${matcher.description}; notice: $notice", error)
+    }
 
     private companion object {
         /** Argon2 trên emulator dùng chung CPU chậm hơn máy thật nhiều. */
