@@ -1,0 +1,218 @@
+#if DEBUG && targetEnvironment(simulator)
+import SwiftUI
+
+/// Két thử: ảnh giả được mã hóa thật bằng lõi Rust. Tách khỏi khung demo và không
+/// đổi trạng thái khóa của nó.
+@MainActor
+final class DevVaultModel: ObservableObject {
+    enum Screen: Equatable {
+        case closed
+        case opening
+        case create
+        /// Hiện đúng một lần, ngay sau khi tạo két.
+        case recoveryKey(String)
+        case unlock
+        case photos
+    }
+
+    struct Viewed: Equatable {
+        let photo: Photo
+        /// `nil` khi còn đang giải mã.
+        var image: UIImage?
+    }
+
+    static let minimumPasswordLength = 8
+
+    @Published private(set) var screen: Screen = .closed
+    @Published private(set) var photos: [Photo] = []
+    @Published private(set) var thumbnails: [String: UIImage] = [:]
+    @Published private(set) var viewed: Viewed?
+    @Published private(set) var isBusy = false
+    @Published private(set) var isReadOnly = false
+    @Published private(set) var notice: LocalizedStringKey?
+
+    var isVisible: Bool { screen != .closed }
+
+    private let makeVault: @MainActor () throws -> any DevVaultProtocol
+    private var vault: (any DevVaultProtocol)?
+    /// Đổi mỗi lần đóng: kết quả của lần mở trước không được hiện lên lần sau.
+    private var session = 0
+
+    init(makeVault: @escaping @MainActor () throws -> any DevVaultProtocol = { try DevVault.onThisDevice() }) {
+        self.makeVault = makeVault
+    }
+
+    func open() async {
+        guard screen == .closed else { return }
+        screen = .opening
+        do {
+            if vault == nil { vault = try makeVault() }
+        } catch {
+            notice = Self.explain(error)
+            return
+        }
+        if let exists = await run({ try $0.exists() }) {
+            screen = exists ? .unlock : .create
+        }
+    }
+
+    /// Khóa và quên mọi thứ đang hiện. Gọi khi app vào nền.
+    func close() {
+        guard screen != .closed else { return }
+        session += 1
+        vault?.lock()
+        screen = .closed
+        photos = []
+        thumbnails = [:]
+        viewed = nil
+        isBusy = false
+        isReadOnly = false
+        notice = nil
+    }
+
+    func create(password: String, confirmation: String) async {
+        guard screen == .create else { return }
+        guard password.count >= Self.minimumPasswordLength else {
+            notice = "devvault.error.short"
+            return
+        }
+        guard password == confirmation else {
+            notice = "devvault.error.mismatch"
+            return
+        }
+        if let recovery = await run({ try $0.create(password: password) }) {
+            screen = .recoveryKey(recovery)
+        }
+    }
+
+    func recoveryKeySaved() async {
+        guard case .recoveryKey = screen else { return }
+        await showPhotos()
+    }
+
+    func unlock(secret: String, isRecoveryKey: Bool) async {
+        guard screen == .unlock else { return }
+        let opened = await run {
+            isRecoveryKey
+                ? try $0.unlockWithRecovery(recoveryKey: secret)
+                : try $0.unlock(password: secret)
+        }
+        guard let opened else { return }
+        isReadOnly = opened.readOnly
+        await showPhotos()
+        if opened.readOnly {
+            notice = "devvault.readonly"
+        } else if opened.unreadableFiles > 0 {
+            notice = "devvault.error.Damaged"
+        }
+    }
+
+    /// `load` trả từng ảnh một để không giữ cả loạt ảnh gốc trong bộ nhớ.
+    func add(count: Int, load: @escaping @Sendable (Int) async -> Data?) async {
+        guard screen == .photos, !isReadOnly else { return }
+        for index in 0..<count {
+            let name = String(localized: "devvault.photo.name \(photos.count + 1)")
+            let started = session
+            isBusy = true
+            let photo = await Task.detached {
+                await load(index).flatMap { DevVaultPhoto.prepare($0, name: name) }
+            }.value
+            guard started == session else { return }
+            isBusy = false
+            guard let photo else {
+                notice = "devvault.error.unreadable"
+                return
+            }
+            guard let added = await run({ try $0.addPhoto(photo: photo) }) else { return }
+            await showPhotos()
+            if !added.settled { notice = "devvault.error.unsettled" }
+        }
+    }
+
+    func addSample() async {
+        let number = photos.count
+        await add(count: 1) { _ in DevVaultPhoto.sample(number: number) }
+    }
+
+    func view(_ photo: Photo) async {
+        guard screen == .photos, viewed == nil else { return }
+        viewed = Viewed(photo: photo, image: nil)
+        let image = await run { vault -> UIImage? in
+            DevVaultPhoto.downsample(try vault.photo(id: photo.id), maxPixels: DevVaultPhoto.viewerPixels)
+        }
+        guard viewed?.photo == photo else { return }
+        if let image = image ?? nil {
+            viewed?.image = image
+        } else {
+            viewed = nil
+            if notice == nil { notice = "devvault.error.Damaged" }
+        }
+    }
+
+    func closeViewer() {
+        viewed = nil
+    }
+
+    func remove(_ photo: Photo) async {
+        guard await run({ try $0.remove(id: photo.id) }) != nil else { return }
+        viewed = nil
+        thumbnails[photo.id] = nil
+        await showPhotos()
+    }
+
+    private func showPhotos() async {
+        guard let photos = await run({ try $0.photos() }) else { return }
+        self.photos = photos
+        screen = .photos
+        let missing = photos.map(\.id).filter { thumbnails[$0] == nil }
+        for id in missing {
+            let started = session
+            let small = await background {
+                UIImage(data: try $0.thumbnail(id: id))
+            }
+            guard started == session else { return }
+            // Một ảnh hỏng không được giấu những ảnh còn lại.
+            if case .success(let image) = small { thumbnails[id] = image }
+        }
+    }
+
+    /// Chạy ngoài luồng giao diện. `nil` khi lỗi, hoặc khi két đã đóng trong lúc chờ.
+    private func run<T: Sendable>(_ work: @escaping @Sendable (any DevVaultProtocol) throws -> T) async -> T? {
+        guard !isBusy else { return nil }
+        let started = session
+        isBusy = true
+        notice = nil
+        let result = await background(work)
+        guard started == session else { return nil }
+        isBusy = false
+        switch result {
+        case .success(let value):
+            return value
+        case .failure(let error):
+            notice = Self.explain(error)
+            return nil
+        }
+    }
+
+    private func background<T: Sendable>(
+        _ work: @escaping @Sendable (any DevVaultProtocol) throws -> T
+    ) async -> Result<T, any Error> {
+        guard let vault else { return .failure(VaultError.Locked) }
+        return await Task.detached(priority: .userInitiated) { Result { try work(vault) } }.value
+    }
+
+    private static func explain(_ error: any Error) -> LocalizedStringKey {
+        switch error as? VaultError {
+        case .WrongPassword: "devvault.error.WrongPassword"
+        case .StorageFull: "devvault.error.StorageFull"
+        case .Damaged, .NotFound: "devvault.error.Damaged"
+        case .RolledBack: "devvault.error.RolledBack"
+        case .DeviceKeysMissing: "devvault.error.DeviceKeysMissing"
+        case .ReopenRequired: "devvault.error.ReopenRequired"
+        case .InvalidInput: "devvault.error.InvalidInput"
+        case .ReadOnly: "devvault.readonly"
+        default: "devvault.error.other"
+        }
+    }
+}
+#endif

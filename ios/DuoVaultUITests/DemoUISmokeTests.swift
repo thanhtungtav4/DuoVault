@@ -39,6 +39,55 @@ final class DemoUISmokeTests: XCTestCase {
         tapButton("Close and forget local session", in: app)
         assertText("Your vault is locked", in: app)
     }
+
+    /// Keychain, đĩa và lõi Rust thật: thêm ảnh giả, tắt hẳn app, mở lại, xem ảnh.
+    @MainActor
+    func testEncryptedPhotoIsStillThereAfterRelaunch() {
+        continueAfterFailure = false
+        let password = "fake-pass-1"
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        tapButton("Encrypted test vault", in: app)
+        type(password, into: "devvault.password", in: app)
+        type(password, into: "devvault.confirm", in: app)
+        attachScreen(app, named: "duetvault-ios-devvault-create")
+        tapButton("Create vault", in: app)
+        XCTAssertTrue(app.staticTexts["devvault.recovery.key"].waitForExistence(timeout: 20))
+        attachScreen(app, named: "duetvault-ios-devvault-recovery")
+        tapButton("I have written it down", in: app)
+        for count in 1...4 {
+            tapButton("Add a fake photo", in: app)
+            let added = app.buttons.matching(identifier: "devvault.photo").element(boundBy: count - 1)
+            XCTAssertTrue(added.waitForExistence(timeout: 20))
+        }
+        attachScreen(app, named: "duetvault-ios-devvault-grid")
+
+        app.terminate()
+        app.launch()
+        tapButton("Encrypted test vault", in: app)
+        type(password, into: "devvault.password", in: app)
+        attachScreen(app, named: "duetvault-ios-devvault-unlock")
+        tapButton("Unlock", in: app)
+        let photo = app.buttons.matching(identifier: "devvault.photo").firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 20))
+        photo.tap()
+        XCTAssertTrue(app.images["devvault.viewer.image"].waitForExistence(timeout: 20))
+        attachScreen(app, named: "duetvault-ios-devvault-viewer")
+        app.buttons["devvault.viewer.back"].tap()
+
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        assertText("Your vault is locked", in: app)
+    }
+
+    @MainActor
+    private func type(_ text: String, into identifier: String, in app: XCUIApplication) {
+        let field = app.secureTextFields[identifier]
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "Missing field: \(identifier)")
+        field.tap()
+        field.typeText(text)
+    }
     #endif
 
     @MainActor

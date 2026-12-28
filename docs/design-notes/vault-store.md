@@ -2,14 +2,14 @@
 
 - **Tác giả:** Claude
 - **Người duyệt:** Dot (review chéo), Ember (bảo mật); `core/` cần hai người
-- **Trạng thái:** Nháp. Prototype tới G2, chỉ dữ liệu giả, chưa nối vào app
+- **Trạng thái:** Nháp. Prototype tới G2, chỉ dữ liệu giả; mới nối vào [két thử](dev-vault.md) trên simulator
 - **Liên quan:** spec FR-02a, FR-03, FR-13, §12.1, §13; AC-01, AC-19, AC-25, AC-26, AC-56; [vault-crypto](vault-crypto-v1-candidate.md)
 
 ## Vấn đề
 
 `vault-crypto` biết mã hóa nhưng không biết đĩa. Phần dễ làm mất ảnh của người dùng nằm ở giữa hai thứ đó: app bị tắt khi đang nhập, hết pin giữa lúc đổi mật khẩu, đầy bộ nhớ, đĩa hỏng một vùng, hoặc ai đó chép lại thư mục két của tuần trước.
 
-Crate `core/vault-store` làm phần này. Nó không thêm thư viện ngoài nào vào `Cargo.lock`, và không crate nào được phụ thuộc vào nó (`tests/boundary.rs`).
+Crate `core/vault-store` làm phần này. Nó không thêm thư viện ngoài nào vào `Cargo.lock`, và chỉ két thử được phụ thuộc vào nó (`tests/boundary.rs`).
 
 ## Đề xuất
 
@@ -101,4 +101,4 @@ Ghi chú này **không** sửa kế hoạch. Chọn hẳn thì cần ADR.
 3. Đo với 10.000 và 100.000 mục; con số 16 MiB và 8 MiB chưa đo.
 4. Đọc lại sau `fsync` có thể lấy từ bộ nhớ đệm của hệ điều hành, nên không chứng minh chip nhớ giữ đúng.
 5. `fsync` **thư mục** lỗi rồi thử lại được coi là thành công. Chưa rõ hệ tệp của iOS và Android có giữ lời ở ca này không; cần kiểm trên máy thật.
-6. UniFFI và luồng xóa ảnh gốc của iOS, Android.
+6. Luồng xóa ảnh gốc của iOS, Android; cầu nối cho bản thật (két thử mới có bản dùng trên simulator).

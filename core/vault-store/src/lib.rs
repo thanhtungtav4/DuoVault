@@ -3,8 +3,8 @@
 //!
 //! # Prototype tới cổng G2
 //!
-//! Đứng trên `duovault-vault-crypto` nên chỉ dùng với dữ liệu giả, và không crate
-//! nào được phụ thuộc vào nó (`tests/boundary.rs`).
+//! Đứng trên `duovault-vault-crypto` nên chỉ dùng với dữ liệu giả, và chỉ
+//! két thử trên simulator được phụ thuộc vào nó (`tests/boundary.rs`).
 //!
 //! # Trật tự ghi
 //!

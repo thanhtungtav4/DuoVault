@@ -5,6 +5,7 @@ struct LockGateView: View {
     let onUnlock: @MainActor () -> Void
     #if DEBUG && targetEnvironment(simulator)
     var onDevLogin: (@MainActor () -> Void)? = nil
+    var onDevVault: (@MainActor () -> Void)? = nil
     #endif
 
     var body: some View {
@@ -29,6 +30,11 @@ struct LockGateView: View {
             PrimaryButton(titleKey: "lock.unlock", action: onUnlock)
                 .padding(.top, Theme.Spacing.medium)
             #if DEBUG && targetEnvironment(simulator)
+            if let onDevVault {
+                Button("devvault.open", action: onDevVault)
+                    .foregroundStyle(Theme.accent)
+                    .frame(minHeight: 44)
+            }
             if let onDevLogin {
                 Button("devotp.open", action: onDevLogin)
                     .foregroundStyle(Theme.accent)

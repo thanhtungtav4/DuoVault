@@ -1,0 +1,67 @@
+# Design note: két thử trên simulator
+
+- **Tác giả:** Claude
+- **Người duyệt:** Dot (review chéo), Ember (bảo mật); `core/` cần hai người
+- **Trạng thái:** Nháp. Prototype tới G2, chỉ dữ liệu giả
+- **Liên quan:** spec FR-02, FR-03, FR-09, §13; [vault-store](vault-store.md), [vault-crypto](vault-crypto-v1-candidate.md)
+
+## Vấn đề
+
+Lõi mã hóa và kho két đã chạy trong bộ kiểm thử, nhưng chưa ai bấm vào được. Cần luồng **tạo két → thêm ảnh → khóa → mở lại → xem** trên app để thấy sớm chỗ vướng của cầu nối, Keychain và bộ nhớ, trong khi định dạng vẫn chưa được duyệt.
+
+## Đề xuất
+
+Crate riêng `core/vault-dev` xuất một đối tượng `DevVault` qua UniFFI. App iOS gọi nó ở `Features/DevVault`, mở từ nút "Két thử có mã hóa" ở cổng khóa.
+
+### Không lọt vào bản phát hành
+
+Có bốn lớp, lớp nào cũng tự chặn được:
+
+1. `duovault-core` không phụ thuộc crate này; `tests/boundary.rs` kiểm trên `Cargo.lock`.
+2. Mã Swift nằm trong `#if DEBUG && targetEnvironment(simulator)`, nên máy thật chạy bản Debug cũng không có.
+3. `ios/project.yml` chỉ liên kết thư viện cho Debug trên simulator, và loại các tệp này khỏi Release.
+4. `check_release_artifact.py` tìm dấu vết của két thử, `vault-crypto` và `vault-store` trong bản Release đã dựng.
+
+### Khóa luôn thắng
+
+Dẫn xuất khóa từ mật khẩu mất hàng chục mili giây trở lên, nhập ảnh có thể mất vài giây. App vào nền giữa lúc đó thì két phải khóa và không được tự mở lại. `lock()` tăng một số đếm rồi bỏ két; việc đang chạy so lại số đó trước khi cài khóa, giữa các khúc và lúc đưa ảnh vào danh mục. Lệch thì trả `Locked`. Màn hình cũng có số đếm riêng để kết quả đến muộn không hiện lên.
+
+`lock()` không đợi việc mã hóa, chỉ đợi thao tác ngắn đang giữ két: đọc danh mục, hoặc ghi danh mục khi đưa ảnh vào.
+
+### Keychain
+
+Ba mục, chỉ ở máy này, chỉ đọc được khi máy mở khóa, không đồng bộ iCloud: khóa bọc của thiết bị, khóa ký đã bọc, mốc chống quay lui. Khóa thiết bị được ghi rồi **đọc lại** trước khi tạo két, vì két ký bằng khóa chưa lưu được thì lần sau không mở được nữa. Đã có két thì `create` không đụng tới các mục này.
+
+"Không đọc được lúc này" và "chưa từng có" là hai câu trả lời khác nhau. Nhầm cái đầu thành cái sau sẽ khiến két báo mất mốc.
+
+### Siêu dữ liệu
+
+Tạm thời, nằm trong hộp đã mã hóa:
+
+```text
+bản gốc:      1 | lúc thêm u64 | số byte u64 | tên UTF-8, tối đa 255 byte
+ảnh thu nhỏ:  2 | ID bản gốc 16
+```
+
+Ảnh gốc và ảnh thu nhỏ vào danh mục trong cùng một lần cam kết.
+
+## Bảo mật và riêng tư
+
+- Bản rõ không được app hay lõi ghi xuống đĩa. Có bài kiểm quét mọi tệp của két, tìm nội dung, tên ảnh, mật khẩu, khóa khôi phục và khóa thiết bị.
+- **Bản rõ trong bộ nhớ chưa được xóa sạch.** Phía Rust xóa bản sao của mình; bộ đệm UniFFI, `String`, `Data` và `UIImage` của Swift thì không. Không gỡ được bằng cách sửa crate này.
+- `PhotosPicker` trao ảnh qua bộ nhớ, nhưng hệ điều hành có tạo tệp tạm hay không thì **chưa kiểm**.
+- App không xóa ảnh gốc trong thư viện, và cảnh báo đừng xóa khi mốc chưa ghi xong.
+
+## Giới hạn
+
+- Ảnh tối đa 64 MB và nằm trọn trong bộ nhớ. Video cần đường nhập và phát theo khúc.
+- Chưa có sinh trắc học, đổi mật khẩu, sao lưu, chuyển máy.
+- App bị tắt sau khi két đã tạo nhưng trước khi khóa khôi phục hiện ra thì khóa đó mất; mật khẩu vẫn mở được. Bản thật phải cho tạo lại khóa khôi phục.
+- Mất mốc thì két chỉ xem được, chưa có màn hình xác nhận để ghi tiếp.
+- Android chưa có: binding Kotlin cần thư viện JNA, tức là cần ADR.
+
+## Kiểm thử
+
+`core/vault-dev/tests/dev_vault.rs` chạy luồng thật trên hệ tệp thật, gồm khóa giữa lúc nhập, khóa giữa lúc kiểm mật khẩu, chép lại thư mục cũ và Keychain từ chối ghi. `ios/DuoVaultTests/DevVaultTests.swift` gọi lõi thật từ Swift. Bài UI trong `DemoUISmokeTests.swift` dùng Keychain thật của simulator và tắt hẳn app giữa chừng.
+
+**Chưa chứng minh:** chưa chạy trên iPhone thật, chưa đo tốc độ hay bộ nhớ, chưa thử với ảnh HEIC lớn. Không AC nào được nâng vì ghi chú này.

@@ -128,8 +128,8 @@ jobs:
               fi
             }
             if (( status == 0 )); then
-              # Same baseline as the actual 67/67 simulator run; no success from empty or skipped suite.
-              python3 tools/mobile/check_runtime_results.py ios "$summary" --minimum 67 || status=$?
+              # 67 earlier tests plus 8 for the dev vault; no success from empty or skipped suite.
+              python3 tools/mobile/check_runtime_results.py ios "$summary" --minimum 75 || status=$?
             fi
           elif (( status == 0 )); then
             # A green verify without the result bundle has no XCTest evidence: fail.
@@ -150,10 +150,26 @@ jobs:
           xcodebuild test -project DuoVault.xcodeproj -scheme DuoVaultSmoke \
             -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
             -parallel-testing-enabled NO -derivedDataPath "$out/DerivedData" \
-            -resultBundlePath "$out/smoke.xcresult" CODE_SIGNING_ALLOWED=NO \
+            -resultBundlePath "$out/smoke.xcresult" CODE_SIGN_IDENTITY=- \
             -only-testing:DuoVaultUITests/DemoUISmokeTests/testLockSpaceDetailsBackQuotaAndLockAgain \
-            -only-testing:DuoVaultUITests/DemoUISmokeTests/testDevOtpScreenDoesNotOpenVault
+            -only-testing:DuoVaultUITests/DemoUISmokeTests/testDevOtpScreenDoesNotOpenVault \
+            -only-testing:DuoVaultUITests/DemoUISmokeTests/testEncryptedPhotoIsStillThereAfterRelaunch
           cd ..
           test -d "$out/smoke.xcresult"
           xcrun xcresulttool get test-results summary --path "$out/smoke.xcresult" | tee "$out/summary.json"
-          python3 tools/mobile/check_runtime_results.py ios "$out/summary.json" --minimum 2
+          python3 tools/mobile/check_runtime_results.py ios "$out/summary.json" --minimum 3
+      - name: Export smoke screenshots
+        if: always() && inputs.run_ui_smoke == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/ios-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          [[ -d "$out/smoke.xcresult" ]] || exit 0
+          xcrun xcresulttool export attachments --path "$out/smoke.xcresult" --output-path "$RUNNER_TEMP/screens"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && inputs.run_ui_smoke == true
+        with:
+          name: ios-smoke-screens
+          path: ${{ runner.temp }}/screens
+          retention-days: 7
+          if-no-files-found: ignore

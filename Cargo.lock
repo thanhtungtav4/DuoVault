@@ -882,6 +882,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "duovault-vault-dev"
+version = "0.1.0"
+dependencies = [
+ "duovault-vault-crypto",
+ "duovault-vault-store",
+ "getrandom 0.4.4",
+ "uniffi",
+ "zeroize",
+]
+
+[[package]]
 name = "duovault-vault-store"
 version = "0.1.0"
 dependencies = [
