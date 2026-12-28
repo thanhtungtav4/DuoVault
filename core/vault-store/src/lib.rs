@@ -34,6 +34,8 @@ mod import;
 mod restore;
 mod ring;
 mod store;
+#[cfg(test)]
+mod vectors;
 
 pub use error::Error;
 pub use import::{Import, NewFile, SealedImport};
