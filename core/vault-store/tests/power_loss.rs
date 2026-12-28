@@ -295,3 +295,80 @@ fn an_interrupted_creation_can_be_repeated() {
         }
     }
 }
+
+/// Bản sao được ghi trước bản chính. Đã báo thất bại mà sau đó bản chính không đọc
+/// được, thì bản sao không được kể chuyện của thay đổi đã thất bại.
+#[test]
+fn a_failed_change_never_survives_in_the_copy() {
+    let base = Base::new();
+    let mut checked = 0;
+    for fault in [
+        Fault::Fails,
+        Fault::LiesAboutFailing,
+        Fault::Full,
+        Fault::Stuck,
+    ] {
+        for step in 0.. {
+            let (disk, anchors) = base.fork();
+            let (mut store, _) = base.phone.open(disk.clone(), anchors.clone()).unwrap();
+            let before = support::contents(&store);
+            disk.inject(step, fault);
+            let result = import(&mut store, base.phone.signing(), &[("c", b"c")]);
+            if !disk.fired() {
+                break;
+            }
+            if result.is_ok() || matches!(result, Err(Error::ReopenRequired)) {
+                continue;
+            }
+            for survives in SURVIVALS {
+                let at = format!("{fault:?} {step} {survives:?}");
+                let disk = disk.after_power_loss(survives);
+                disk.lock(Dir::Root, "catalog");
+                match base.phone.open(disk.clone(), anchors.on(&disk)) {
+                    // Bản sao bị bỏ: chưa mở được, chứ không mở nhầm.
+                    Err(error) => assert_eq!(error, Error::Io, "{at}"),
+                    Ok((store, report)) => {
+                        // Đĩa hỏng hẳn thì không lùi được, nhưng ảnh phải còn.
+                        assert!(report.missing.is_empty(), "{at}: {report:?}");
+                        if fault != Fault::Stuck {
+                            assert_eq!(support::contents(&store), before, "{at}");
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 20, "{checked}");
+}
+
+#[test]
+fn a_failed_password_change_never_survives_in_the_copy() {
+    let base = Base::new();
+    for fault in [Fault::Fails, Fault::LiesAboutFailing, Fault::Full] {
+        for step in 0.. {
+            let (disk, anchors) = base.fork();
+            let (mut store, _) = base.phone.open(disk.clone(), anchors).unwrap();
+            disk.inject(step, fault);
+            let result = store.set_password("mới", PasswordCost::MINIMUM);
+            if !disk.fired() {
+                break;
+            }
+            if result.is_ok() || result == Err(Error::ReopenRequired) {
+                continue;
+            }
+            let disk = disk.after_power_loss(Survives::Nothing);
+            disk.lock(Dir::Root, "keys");
+            match LockedVault::open(disk) {
+                Err(error) => assert_eq!(error, Error::Io, "{fault:?} {step}"),
+                Ok(locked) => {
+                    assert!(
+                        locked.key_from_password(PASSWORD).is_ok(),
+                        "{fault:?} {step}"
+                    );
+                    assert!(locked.key_from_password("mới").is_err(), "{fault:?} {step}");
+                }
+            }
+        }
+    }
+}

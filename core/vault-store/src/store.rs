@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use crate::Error;
 use crate::disk::{Dir, Disk, Held};
-use crate::files::{CATALOG, KEYS, object_name, part_name};
+use crate::files::{CATALOG, KEYS, Pair, object_name, part_name};
 use crate::import::{self, Import, KEEP_FREE, NewFile, SealedImport};
 use crate::ring::{KeyRing, MAX_RING_LEN};
 
@@ -180,6 +180,7 @@ impl<D: Disk> LockedVault<D> {
             anchor,
             anchored,
             uncertain: false,
+            copy_ahead: false,
             signers: signers.to_vec(),
         };
         let mut report = Report {
@@ -193,6 +194,18 @@ impl<D: Disk> LockedVault<D> {
         KEYS.clear_partial(&store.disk);
         Ok((store, report))
     }
+}
+
+/// Thư mục chưa có gì của một két. Hỏi trước khi thay khóa thiết bị: mất cả hai tệp
+/// khóa mà còn ảnh thì tạo két không được, và khóa cũ vẫn có thể cần tới.
+///
+/// # Errors
+/// [`Error::AlreadyExists`]; lỗi của hệ tệp.
+pub fn ensure_vacant<D: Disk>(disk: &D) -> Result<(), Error> {
+    if KEYS.exists(disk)? || !disk.list(Dir::Objects)?.is_empty() {
+        return Err(Error::AlreadyExists);
+    }
+    Ok(())
 }
 
 /// Có tệp mà không đọc được, khác với chưa từng có.
@@ -223,6 +236,8 @@ pub struct Store<D: Disk, A> {
     anchored: bool,
     /// Một lần đổi tên không rõ kết quả: thứ trong bộ nhớ có thể cũ hơn đĩa.
     uncertain: bool,
+    /// Bản sao danh mục có thể là của một thay đổi đã báo thất bại.
+    copy_ahead: bool,
     signers: Vec<DevicePublicKeys>,
 }
 
@@ -241,9 +256,7 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         anchors: A,
     ) -> Result<Self, Error> {
         let held = disk.lease().take()?;
-        if KEYS.exists(&disk)? || !disk.list(Dir::Objects)?.is_empty() {
-            return Err(Error::AlreadyExists);
-        }
+        ensure_vacant(&disk)?;
         let scope = Scope::new(ContainerKind::Vault, vault, 1)?;
         let key = ContainerKey::generate(scope)?;
         let (_, wrapped) = key.create_metadata_key()?;
@@ -347,8 +360,9 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         let result = self
             .store_objects(&files)
             .and_then(|()| self.commit(entries, signing));
-        // Kết quả không rõ thì danh mục trên đĩa có thể đã nhắc tới các tệp này.
-        if result.is_err() && !self.uncertain {
+        // Kết quả không rõ, hoặc bản sao chưa lùi lại được, thì danh mục trên đĩa
+        // có thể đã nhắc tới các tệp này. Sót lại thì lần mở sau dọn như tệp lạ.
+        if result.is_err() && !self.uncertain && !self.copy_ahead {
             for file in &files {
                 let _ = self.disk.remove(Dir::Objects, &object_name(&file.file()));
             }
@@ -551,6 +565,7 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         if !self.catalog_written {
             CATALOG.replace(&self.disk, &self.signed).map_err(again)?;
             self.catalog_written = true;
+            self.copy_ahead = false;
         }
         if !self.ring_written {
             KEYS.replace(&self.disk, &self.ring.encode())
@@ -583,8 +598,10 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
                 Some(identity)
             })?;
         if let Err(error) = CATALOG.replace(&self.disk, &signed) {
-            self.catalog_written = false;
             self.uncertain = error == Error::ReopenRequired;
+            let reverted = self.revert_copy(CATALOG, &self.signed);
+            self.catalog_written = reverted == Ok(true);
+            self.copy_ahead = reverted.is_err();
             return Err(error);
         }
         self.catalog = catalog;
@@ -596,6 +613,15 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         Ok(())
     }
 
+    /// Không rõ bản chính là cũ hay mới thì không đụng tới bản sao.
+    fn revert_copy(&self, pair: Pair, bytes: &[u8]) -> Result<bool, Error> {
+        if self.uncertain {
+            Err(Error::ReopenRequired)
+        } else {
+            pair.revert_copy(&self.disk, bytes)
+        }
+    }
+
     fn replace_ring(
         &mut self,
         change: impl FnOnce(&mut KeyRing, &ContainerKey) -> Result<(), Error>,
@@ -604,8 +630,8 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         let mut ring = self.ring.clone();
         change(&mut ring, &self.key)?;
         if let Err(error) = KEYS.replace(&self.disk, &ring.encode()) {
-            self.ring_written = false;
             self.uncertain = error == Error::ReopenRequired;
+            self.ring_written = self.revert_copy(KEYS, &self.ring.encode()) == Ok(true);
             return Err(error);
         }
         self.ring = ring;
@@ -732,6 +758,7 @@ pub(crate) fn establish<D: Disk, A: AnchorStore>(
         anchor_saved: true,
         anchored: true,
         uncertain: false,
+        copy_ahead: false,
         signers: signers.to_vec(),
     })
 }

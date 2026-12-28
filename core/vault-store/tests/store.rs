@@ -336,8 +336,9 @@ fn the_anchor_catches_up_before_the_next_change() {
     assert_eq!(store.files().len(), 4);
 }
 
-/// Lần ghi hỏng ở giữa để lại bản sao mới hơn bản chính. Việc kế tiếp phải ghi
-/// lại bản sao, nếu không thay đổi đã báo hỏng sẽ sống lại khi bản chính hỏng.
+/// Lần ghi hỏng ở giữa phải đưa bản sao về như bản chính, nếu không thay đổi đã
+/// báo hỏng sẽ sống lại khi bản chính hỏng. Đĩa hỏng hẳn thì chưa làm được ngay,
+/// nên việc kế tiếp phải làm.
 #[test]
 fn a_failed_change_leaves_no_trace_in_the_copies() {
     type Work = fn(&Phone, &mut Vault) -> Result<(), Error>;
@@ -350,13 +351,17 @@ fn a_failed_change_leaves_no_trace_in_the_copies() {
         let (phone, base, base_anchors, store, _) = vault();
         drop(store);
         let mut differed = 0;
-        for step in 0.. {
+        for (fault, step) in [Fault::Fails, Fault::Stuck]
+            .into_iter()
+            .flat_map(|fault| (0..40).map(move |step| (fault, step)))
+        {
             let disk = base.fork();
             let (mut store, _) = phone.open(disk.clone(), base_anchors.on(&disk)).unwrap();
-            disk.inject(step, Fault::Fails);
+            disk.inject(step, fault);
             let result = fails(&phone, &mut store);
             if !disk.fired() {
-                break;
+                assert!(step > 8);
+                continue;
             }
             disk.heal();
             if result == Err(Error::ReopenRequired) {
@@ -365,7 +370,10 @@ fn a_failed_change_leaves_no_trace_in_the_copies() {
             } else if result.is_err() {
                 let same =
                     |disk: &ModelDisk| disk.read(Dir::Root, name) == disk.read(Dir::Root, copy);
-                differed += usize::from(!same(&disk));
+                match fault {
+                    Fault::Fails => assert!(same(&disk), "{name} {step}"),
+                    _ => differed += usize::from(!same(&disk)),
+                }
                 then(&phone, &mut store).unwrap();
                 assert!(same(&disk), "{name} {step}");
             }
