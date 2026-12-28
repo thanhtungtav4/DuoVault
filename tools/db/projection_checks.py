@@ -13,7 +13,11 @@ def fingerprint_sql(db_dir):
 def check_catalog(db_dir, s, version=39):
     """Pin observed PG17 exact schema, not only privileges inferred from SQL."""
     expected = {38: 'c360f120069f6b635dc055f6c17891f4a5302766bb20c08330d1c9a944b31804',
-                39: '926877fdabc20e4c0e0fe2003ac76127e0474e5bd2a11a5b833d59ce2e534abd'}[version]
+                39: '926877fdabc20e4c0e0fe2003ac76127e0474e5bd2a11a5b833d59ce2e534abd',
+                40: '7a1caaf3a5050de1c57778c7d2b5de335ed1b7dd4aa633c57d742773856df18a',
+                41: '8da46738275d66ada4b58ae38a1e4d842f1f1284f53b82f6ae8dcae082dd9f38',
+                42: 'b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de',
+                43: 'a360a0669239adb64da06f62bff15225fbbd993b51f747a2e0bdf105735a1fa9'}[version]
     if s.send(fingerprint_sql(db_dir)) != [expected]:
         raise RuntimeError('0038 catalog fingerprint drift')
     rows = s.send("""SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull,
@@ -44,7 +48,7 @@ def check_catalog(db_dir, s, version=39):
         raise RuntimeError('0038 invoker function ACL drift')
     print('0038 exact projection catalog, 3 columns, invoker functions and app/worker ACL',flush=True)
 
-    if version == 39:
+    if version >= 39:
         rows = s.send("""SELECT pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull,a.atthasdef,
             pg_catalog.has_column_privilege('duetvault_app',a.attrelid,a.attname,'UPDATE'),
             pg_catalog.has_column_privilege('duetvault_worker',a.attrelid,a.attname,'UPDATE')
