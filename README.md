@@ -10,7 +10,7 @@ Két ảnh/video riêng tư mã hóa đầu cuối, kèm space chia sẻ có ki�
 
 | Thư mục | Nội dung |
 |---|---|
-| `spec/` | Đặc tả sản phẩm và nghiệp vụ — bản hiện hành **v1.21** (`.md` là bản gốc, `.docx` xuất từ đó). `spec/archive/` giữ bản v1.0 ban đầu. |
+| `spec/` | Đặc tả sản phẩm và nghiệp vụ — bản hiện hành **v1.22** (`.md` là bản gốc, `.docx` xuất từ đó). `spec/archive/` giữ bản v1.0 ban đầu. |
 | `docs/plan/` | Kế hoạch triển khai và lựa chọn công nghệ — **v1.46**, dựa trên spec 1.21 (Laravel Rust, lõi Rust + Swift/Kotlin, Docker cục bộ G0, staging VPS Oracle ARM Singapore từ đầu G1). |
 | `design/mockup/` | Mockup v2 (tối sang trọng, 54 màn): `mockup-app.html` xem toàn bộ, `prototype.html` bấm chuyển màn, `flow-audit.md` danh sách luồng so với spec. `v1/` là bản sáng đầu tiên. Đã đồng bộ tên DuetVault/spec 1.20 (20/12/2026); giá placeholder “Chưa công bố giá” (O11/O12 chưa chốt), chưa tra cứu thương hiệu chính thức, không tick gate nào. |
 | `design/tools/` | `build_mockup.py` sinh lại cả hai file mockup từ một nguồn; `icons.svg` là bộ icon. |
