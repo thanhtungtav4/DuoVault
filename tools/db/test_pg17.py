@@ -239,7 +239,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 40
+LAST_MIGRATION = 41
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -438,9 +438,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["66|66|65"], "table inventory or app grants mismatch")
+        require(stats == ["69|69|67"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["95"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["98"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -450,10 +450,10 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["179|129"], "index or user-trigger inventory mismatch")
+            == ["184|132"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
-        projection_checks.check_catalog(DB, s, version=40)
-        print("catalog: 66 app tables; 95 functions; 179 indexes; 129 user triggers; exact ACL/catalog; state schema private",
+        projection_checks.check_catalog(DB, s, version=41)
+        print("catalog: 69 app tables; 98 functions; 184 indexes; 132 user triggers; exact ACL/catalog; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -4759,7 +4759,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 40,
+    require(files[-1].version == LAST_MIGRATION == 41,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5042,6 +5042,11 @@ def main():
             ("0040 old meter guard drift", "ALTER TABLE app.account_relay_admission_meters DISABLE TRIGGER trg_account_relay_admission_meters_guard;"),
             ("0040 old ACL drift", "GRANT UPDATE ON app.account_relay_admissions TO duetvault_app;"),
         ])
+        run(cid, [40], final=False)
+        check_preflight_plants(cid, 41, [
+            ("0041 old capacity guard drift", "ALTER TABLE app.relay_storage_budget DISABLE TRIGGER trg_relay_storage_budget_guard;"),
+            ("0041 old budget ACL drift", "GRANT UPDATE (limit_bytes) ON app.relay_storage_budget TO duetvault_app;"),
+        ])
         run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
@@ -5086,6 +5091,7 @@ def check_historical_claims():
             projection_checks.check_catalog(DB, s)
         print("0039 original historical notification assertions preserved; apply leaves rows/NULL fences unchanged", flush=True)
     relay_capacity_tests()
+    relay_layout_tests()
 
 
 def db_roles_only():
@@ -5160,6 +5166,33 @@ def ready_drift_only(all_tests=False, login_service_only=False, seed_only=False,
         return subprocess.run(seed_args, cwd=DB.parents[1], env=env).returncode
 
 
+def relay_fixture_pair(s,total=1000):
+    # Reuse real 0029 enrollment pattern, adding both 0023 immutable
+    # create references before commit. No disabled validators.
+    statements = _0029_bundle_statements(with_meter=True)
+    old = re.findall(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", "\n".join(statements))
+    ids = {value: str(uuid.uuid4()) for value in set(old)}
+    account = ids[_ACCOUNT_0029]
+    transfer = ids["88888888-8888-4888-8888-888888888888"]
+    operation = ids["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]
+    lock_privilege_checks.checked(s, "BEGIN; SET LOCAL search_path='';")
+    for i, stmt in enumerate(statements):
+        for src,dst in ids.items():
+            stmt = stmt.replace(src,dst)
+        if "INSERT INTO app.account_vault_transfers" in stmt:
+            stmt = stmt.replace("'realtime_relay'", "'store_and_forward'").replace(f"{_INSTANT_0031} + interval '3600 seconds', 1", "NULL, 1").replace(", 1000, 1000,", f", {total}, {total},")
+            lock_privilege_checks.checked(s,stmt)
+            lock_privilege_checks.checked(s,f"INSERT INTO app.account_vault_transfer_operations VALUES('{account}','{operation}','{transfer}','create',1,{_INSTANT_0031});")
+            lock_privilege_checks.checked(s,f"INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES('{account}','{operation}',3,decode(repeat('04',32),'hex'),'vault_transfer','create','applied',1,{_INSTANT_0031});")
+            lock_privilege_checks.checked(s,_0031_ledger_head_update(account,4,3))
+            continue
+        if i == len(statements)-1:
+            stmt = stmt.replace("generation = 2",f"active_store_forward_transfer_id='{transfer}', generation = 2")
+        lock_privilege_checks.checked(s,stmt)
+    lock_privilege_checks.checked(s,"COMMIT;")
+    return account,transfer
+
+
 def relay_capacity_tests():
     """Real role/transaction checks for global capacity; no real config/data."""
     with fixture() as cid:
@@ -5167,7 +5200,7 @@ def relay_capacity_tests():
         version = subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True)
         require(170000 <= int(version) < 180000, "PG major must be 17")
         subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
-        run(cid, range(1, LAST_MIGRATION + 1), final=False)
+        run(cid, range(1, 41), final=False)
         with contextlib.closing(Session(cid, user="duetvault_app")) as s:
             s.send("SET search_path='';")
             print("0040 real PG17 fingerprint:", s.send(projection_checks.fingerprint_sql(DB)), flush=True)
@@ -5179,37 +5212,11 @@ def relay_capacity_tests():
                 has_table_privilege('duetvault_worker','app.relay_storage_budget','SELECT'),
                 has_table_privilege('duetvault_worker','app.relay_storage_reservations','SELECT');""") == ["f|f|t|f|f"], "0040 capacity ACL")
 
-        def fixture_pair(s):
-            # Reuse real 0029 enrollment pattern, adding both 0023 immutable
-            # create references before commit. No disabled validators.
-            statements = _0029_bundle_statements(with_meter=True)
-            old = re.findall(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", "\n".join(statements))
-            ids = {value: str(uuid.uuid4()) for value in set(old)}
-            account = ids[_ACCOUNT_0029]
-            transfer = ids["88888888-8888-4888-8888-888888888888"]
-            operation = ids["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]
-            lock_privilege_checks.checked(s, "BEGIN; SET LOCAL search_path='';")
-            for i, stmt in enumerate(statements):
-                for src,dst in ids.items():
-                    stmt = stmt.replace(src,dst)
-                if "INSERT INTO app.account_vault_transfers" in stmt:
-                    stmt = stmt.replace("'realtime_relay'", "'store_and_forward'").replace(f"{_INSTANT_0031} + interval '3600 seconds', 1", "NULL, 1")
-                    lock_privilege_checks.checked(s,stmt)
-                    lock_privilege_checks.checked(s,f"INSERT INTO app.account_vault_transfer_operations VALUES('{account}','{operation}','{transfer}','create',1,{_INSTANT_0031});")
-                    lock_privilege_checks.checked(s,f"INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES('{account}','{operation}',3,decode(repeat('04',32),'hex'),'vault_transfer','create','applied',1,{_INSTANT_0031});")
-                    lock_privilege_checks.checked(s,_0031_ledger_head_update(account,4,3))
-                    continue
-                if i == len(statements)-1:
-                    stmt = stmt.replace("generation = 2",f"active_store_forward_transfer_id='{transfer}', generation = 2")
-                lock_privilege_checks.checked(s,stmt)
-            lock_privilege_checks.checked(s,"COMMIT;")
-            return account,transfer
-
         with contextlib.closing(Session(cid, user="duetvault_app", on_error_stop=False)) as a, contextlib.closing(Session(cid, user="duetvault_app", on_error_stop=False)) as b:
             for session in (a,b):
                 lock_privilege_checks.checked(session,"\\set VERBOSITY verbose")
-            first = fixture_pair(a)
-            second = fixture_pair(b)
+            first = relay_fixture_pair(a)
+            second = relay_fixture_pair(b)
             def reserve(session, pair, amount):
                 account,transfer=pair
                 return session.send(f"INSERT INTO app.relay_storage_reservations VALUES('{account}','{transfer}',{amount},'reserved',1);")
@@ -5318,7 +5325,133 @@ def relay_capacity_tests():
         print("0040 real capacity checks: role ACL/empty config, cap+1, observed two-account lock, exact cap, cleanup precondition, separate wire meter, owner resize, atomic sum, terminal release/reconnect, no reactivation/double release",flush=True)
 
 
+def relay_layout_tests():
+    """Immutable fake layout through the real PG17 app role and guards."""
+    with fixture() as cid:
+        cmd=psql(cid,"postgres")
+        version=subprocess.check_output([*cmd,"-c","SHOW server_version_num;"],text=True)
+        require(170000<=int(version)<180000,"PG major must be 17")
+        subprocess.run([*cmd,"-f","-"],input=(DB/"bootstrap/0000_roles.sql").read_bytes(),check=True)
+        run(cid,range(1,LAST_MIGRATION+1),final=False)
+        with contextlib.closing(Session(cid,user="duetvault_app",on_error_stop=False)) as app:
+            lock_privilege_checks.checked(app,"\\set VERBOSITY sqlstate")
+            lock_privilege_checks.checked(app,"SET search_path='';")
+            print("0041 real PG17 fingerprint:",app.send(projection_checks.fingerprint_sql(DB)),flush=True)
+            projection_checks.check_catalog(DB,app,version=41)
+            require(app.send("SELECT count(*) FROM app.relay_upload_layout_limits;")==["0"],"0041 seeded layout policy")
+            require(app.send("""SELECT has_table_privilege('duetvault_app','app.relay_upload_layout_limits','INSERT'),
+                has_table_privilege('duetvault_app','app.relay_upload_layout_limits','UPDATE'),
+                has_table_privilege('duetvault_app','app.relay_upload_packages','INSERT'),
+                has_table_privilege('duetvault_app','app.relay_upload_packages','UPDATE,DELETE'),
+                has_table_privilege('duetvault_app','app.relay_upload_objects','INSERT'),
+                has_table_privilege('duetvault_app','app.relay_upload_objects','UPDATE,DELETE'),
+                has_table_privilege('duetvault_worker','app.relay_upload_objects','SELECT');""")==["f|f|t|f|t|f|f"],"0041 exact layout ACL")
+            first=relay_fixture_pair(app); second=relay_fixture_pair(app)
+            with contextlib.closing(Session(cid,user="postgres")) as owner:
+                owner.send("SET ROLE duetvault_owner; INSERT INTO app.relay_storage_budget VALUES(true,10000,100,0,1);")
+            for (account,transfer),allocation in [(first,2000),(second,1000)]:
+                lock_privilege_checks.checked(app,"BEGIN;")
+                lock_privilege_checks.checked(app,f"INSERT INTO app.relay_storage_reservations VALUES('{account}','{transfer}',{allocation},'reserved',1);")
+                lock_privilege_checks.checked(app,f"UPDATE app.relay_storage_budget SET reserved_bytes=reserved_bytes+{allocation},generation=generation+1 WHERE singleton;")
+                lock_privilege_checks.checked(app,"COMMIT;")
+            def package(pair, total=1000,objects=2,parts=5,chunk=256,attempts=12,inodes=7,egress_metadata=0):
+                account,transfer=pair
+                return f"INSERT INTO app.relay_upload_packages VALUES('{account}','{transfer}',{total},{objects},{parts},{chunk},{attempts},{inodes},{egress_metadata});"
+            def obj(pair,kind,size,ordinal,object_id=None):
+                account,transfer=pair
+                id=object_id or str(uuid.uuid4())
+                return f"INSERT INTO app.relay_upload_objects VALUES('{account}','{transfer}','{id}','{kind}',{size},decode(repeat('01',32),'hex'),{ordinal});"
+            def reject(statement,state="55000"):
+                lock_privilege_checks.checked(app,"BEGIN;")
+                app.send(statement)
+                require(any(state in e for e in app.errors),"0041 invalid statement accepted")
+                lock_privilege_checks.checked(app,"ROLLBACK;")
+            reject(package(first)) # no explicit layout config
+            with contextlib.closing(Session(cid,user="postgres")) as owner:
+                owner.send("SET ROLE duetvault_owner; INSERT INTO app.relay_upload_layout_limits VALUES(true,256,3,8,12,1,1,1);")
+            reject("UPDATE app.relay_upload_layout_limits SET chunk_bytes=128;","42501")
+            for stmt in (package(first,total=1001),package(first,chunk=128),package(first,objects=4),package(first,parts=9),package(first,inodes=6),package(first,attempts=13),package(first,egress_metadata=800),package(second)):
+                reject(stmt)
+            # Missing object and wrong exact byte/part sums must fail at the
+            # deferred validator, not merely an immediate CHECK.
+            for pkg,objects in [(package(first),[]),
+                (package(first),[obj(first,"key_package",100,1),obj(first,"ciphertext_file",901,2)]),
+                (package(first,parts=4),[obj(first,"key_package",100,1),obj(first,"ciphertext_file",900,2)]),
+                (package(first),[obj(first,"ciphertext_file",100,1),obj(first,"ciphertext_file",900,2)])]:
+                lock_privilege_checks.checked(app,"BEGIN;")
+                lock_privilege_checks.checked(app,pkg)
+                for statement in objects:
+                    lock_privilege_checks.checked(app,statement)
+                app.send("COMMIT;")
+                require(any("55000" in e for e in app.errors),"0041 incomplete package committed")
+                require(app.send("SELECT count(*) FROM app.relay_upload_packages;")==["0"],"invalid package survived rollback")
+            lock_privilege_checks.checked(app,"BEGIN;")
+            lock_privilege_checks.checked(app,package(first))
+            lock_privilege_checks.checked(app,obj(first,"key_package",100,1))
+            app.send(obj(first,"key_package",900,2))
+            require(any("23505" in e for e in app.errors),"0041 second key package accepted")
+            lock_privilege_checks.checked(app,"ROLLBACK;")
+            for ordinal,code in [(1,"23505"),(3,"55000"),(0,"23514")]:
+                lock_privilege_checks.checked(app,"BEGIN;")
+                lock_privilege_checks.checked(app,package(first))
+                lock_privilege_checks.checked(app,obj(first,"key_package",100,1))
+                app.send(obj(first,"ciphertext_file",900,ordinal))
+                require(any(code in e for e in app.errors),"invalid ordinal accepted")
+                lock_privilege_checks.checked(app,"ROLLBACK;")
+            lock_privilege_checks.checked(app,"BEGIN;")
+            lock_privilege_checks.checked(app,package(first))
+            lock_privilege_checks.checked(app,obj(first,"key_package",100,1))
+            lock_privilege_checks.checked(app,obj(first,"ciphertext_file",900,2))
+            lock_privilege_checks.checked(app,"SET CONSTRAINTS app.trg_relay_upload_packages_valid IMMEDIATE;")
+            app.send(obj(first,"ciphertext_file",1,3))
+            require(any("55000" in e for e in app.errors),"appended object after immediate validation")
+            lock_privilege_checks.checked(app,"ROLLBACK;")
+            lock_privilege_checks.checked(app,"BEGIN;")
+            lock_privilege_checks.checked(app,package(first))
+            lock_privilege_checks.checked(app,obj(first,"key_package",100,1))
+            lock_privilege_checks.checked(app,obj(first,"ciphertext_file",900,2))
+            lock_privilege_checks.checked(app,"COMMIT;")
+            # Parent is immutable and no later transaction may append a child.
+            reject(obj(first,"ciphertext_file",1,3))
+            reject("UPDATE app.relay_upload_packages SET total_bytes=1001;","42501")
+            reject("DELETE FROM app.relay_upload_objects;","42501")
+        with contextlib.closing(Session(cid,user="duetvault_worker",on_error_stop=False)) as worker:
+            lock_privilege_checks.checked(worker,"\\set VERBOSITY sqlstate")
+            worker.send("SELECT count(*) FROM app.relay_upload_objects;")
+            require(any("42501" in e for e in worker.errors),"worker can read layout")
+        with contextlib.closing(Session(cid,user="duetvault_app")) as reopened:
+            require(reopened.send("SELECT total_bytes,object_count,part_count,chunk_bytes,attempt_limit,allocated_inodes FROM app.relay_upload_packages;")==["1000|2|5|256|12|7"],"durable layout lost or changed")
+            require(reopened.send("SELECT count(*),sum(expected_bytes),count(*) FILTER(WHERE kind='key_package') FROM app.relay_upload_objects;")==["2|1000|1"],"durable objects lost or changed")
+        # A large immutable declaration must run precisely one deferred
+        # aggregate on its parent, with bounded ordinals on each child.
+        with contextlib.closing(Session(cid,user="duetvault_app",on_error_stop=False)) as app:
+            lock_privilege_checks.checked(app,"\\set VERBOSITY sqlstate")
+            n=8000
+            large=relay_fixture_pair(app,total=n)
+            with contextlib.closing(Session(cid,user="postgres")) as owner:
+                owner.send("SET ROLE duetvault_owner; UPDATE app.relay_storage_budget SET limit_bytes=100000,generation=generation+1 WHERE singleton; UPDATE app.relay_upload_layout_limits SET max_objects=8000,max_parts=8000,max_attempts=8000 WHERE singleton;")
+            account,transfer=large
+            allocation=n+256+3*n
+            require(app.send("SELECT count(*) FROM pg_trigger WHERE tgrelid IN ('app.relay_upload_packages'::regclass,'app.relay_upload_objects'::regclass) AND tgdeferrable AND NOT tgisinternal;")==["1"],"0041 repeated deferred aggregate")
+            lock_privilege_checks.checked(app,"BEGIN;")
+            lock_privilege_checks.checked(app,f"INSERT INTO app.relay_storage_reservations VALUES('{account}','{transfer}',{allocation},'reserved',1);")
+            lock_privilege_checks.checked(app,f"UPDATE app.relay_storage_budget SET reserved_bytes=reserved_bytes+{allocation},generation=generation+1 WHERE singleton;")
+            lock_privilege_checks.checked(app,package(large,total=n,objects=n,parts=n,attempts=n,inodes=n+2))
+            started=time.monotonic()
+            lock_privilege_checks.checked(app,f"INSERT INTO app.relay_upload_objects SELECT '{account}'::uuid,'{transfer}'::uuid,pg_catalog.gen_random_uuid(),CASE WHEN i=1 THEN 'key_package' ELSE 'ciphertext_file' END,1,decode(repeat('01',32),'hex'),i FROM generate_series(1,{n}) AS i;")
+            inserted=time.monotonic()-started
+            started=time.monotonic()
+            lock_privilege_checks.checked(app,"COMMIT;")
+            committed=time.monotonic()-started
+            require(app.send(f"SELECT count(*),sum(expected_bytes),min(ordinal),max(ordinal),count(*) FILTER(WHERE kind='key_package') FROM app.relay_upload_objects WHERE account_id='{account}' AND transfer_id='{transfer}';")==[f"{n}|{n}|1|{n}|1"],"large layout exact inventory")
+            print(f"0041 large fake package: {n} objects; insert={inserted:.3f}s; commit={committed:.3f}s; one deferred parent aggregate",flush=True)
+        print("0041 real layout checks: owner-only config/ACL, exact authority and resource bounds, deferred byte/count/key invariants, one key, same-tx child fence, immutable rows/reconnect",flush=True)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--relay-layout-tests"]:
+        relay_layout_tests()
+        sys.exit(0)
     if sys.argv[1:] == ["--relay-capacity-tests"]:
         relay_capacity_tests()
         sys.exit(0)
