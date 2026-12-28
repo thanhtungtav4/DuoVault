@@ -4,6 +4,7 @@ members = [
     "core",
     "core/server-digest",
     "core/vault-crypto",
+    "core/vault-store",
     "core/uniffi-bindgen",
     "backend/domain",
     "backend/contracts",
@@ -64,3 +65,15 @@ unwrap_used = "warn"
 codegen-units = 1
 lto = "thin"
 strip = true
+
+# Chỉ các thư viện mật mã: không tối ưu thì Argon2 và đường cong chậm gấp
+# hàng chục lần, làm các ca mất điện chạy cả phút. Mã của dự án giữ nguyên
+# mức debug, kể cả kiểm tra tràn số.
+[profile.dev.package.argon2]
+opt-level = 2
+[profile.dev.package.blake2]
+opt-level = 2
+[profile.dev.package.curve25519-dalek]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
