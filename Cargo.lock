@@ -427,6 +427,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "duovault-domain",
+ "duovault-relay",
  "duovault-runtime",
  "sqlx",
  "thiserror",
@@ -453,8 +454,11 @@ version = "0.1.0"
 dependencies = [
  "duovault-domain",
  "duovault-runtime",
+ "rustix",
  "serde",
+ "sha2",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

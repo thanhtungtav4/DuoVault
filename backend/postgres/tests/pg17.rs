@@ -39,6 +39,9 @@ mod otp_effects;
 #[path = "pg17/otp_write.rs"]
 mod otp_write;
 
+#[path = "pg17/relay_admission.rs"]
+mod relay_admission;
+
 const ADMIN_URL_VAR: &str = "DUETVAULT_TEST_PG17_ADMIN_URL";
 const APP_URL_VAR: &str = "DUETVAULT_TEST_PG17_APP_URL";
 
