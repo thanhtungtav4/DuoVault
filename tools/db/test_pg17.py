@@ -438,9 +438,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["88|88|86"], "table inventory or app grants mismatch")
+        require(stats == ["89|89|87"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["130"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["132"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -450,7 +450,7 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["224|169"], "index or user-trigger inventory mismatch")
+            == ["227|171"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
         require(s.send("""SELECT relname,relowner='duetvault_owner'::regrole,
             has_table_privilege('duetvault_app',oid,'SELECT'),
@@ -460,14 +460,15 @@ def run(cid, expected_pending, final=True):
             has_table_privilege('duetvault_worker',oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'),
             has_table_privilege('public',oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
             FROM pg_class WHERE relnamespace='app'::regnamespace
-                AND relname IN ('space_upload_object_registry','space_fixture_write_tickets','space_upload_operation_refs')
+                AND relname IN ('space_upload_object_registry','space_fixture_write_tickets','space_upload_operation_refs','space_upload_cleanup_backoffs')
             ORDER BY relname COLLATE "C";""")==[
             "space_fixture_write_tickets|t|t|t|t|f|f|f",
+            "space_upload_cleanup_backoffs|t|t|t|t|f|f|f",
             "space_upload_object_registry|t|t|t|t|f|f|f",
             "space_upload_operation_refs|t|t|t|f|f|f|f",
         ],"0051 fixture upload ACL")
         projection_checks.check_catalog(DB, s, version=LAST_MIGRATION)
-        print("catalog: 88 app tables; 130 functions; 224 indexes; 169 user triggers; exact ACL/catalog; state schema private",
+        print("catalog: 89 app tables; 132 functions; 227 indexes; 171 user triggers; exact ACL/catalog; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)

@@ -121,7 +121,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        '9ecab0ac28a06c182e9d016513f8ece3479c603265208acac98f7cdd572ece80' THEN
+        'a34e525202a83a5d98aaa366d2e4d57079106e4cc933d295c75337339b2251cf' THEN
         RAISE EXCEPTION 'duetvault read fixture preflight failed';
     END IF;
 END;
@@ -212,9 +212,9 @@ BEGIN
     IF h.account_id IS NULL OR NEW.issued_at>observed OR NEW.issued_at<observed-interval '1 second' THEN PERFORM app.guard_fail(); END IF;
     SELECT count(*) FILTER(WHERE active),count(*) FILTER(WHERE active AND device_id=NEW.device_id AND space_id=NEW.space_id),count(*) FILTER(WHERE issued_at>NEW.issued_at-interval '60 seconds')
       INTO active_count,device_count,recent_count FROM (
-        SELECT device_id,space_id,issued_at,(state_kind IN ('issued','in_flight') AND expires_at>NEW.issued_at) AS active FROM app.account_access_ticket_entries WHERE account_id=NEW.account_id
+        SELECT device_id,space_id,issued_at,(state_kind IN ('issued','in_flight') AND expires_at>NEW.issued_at) AS active FROM app.account_access_ticket_entries WHERE account_id=NEW.account_id AND issued_at>NEW.issued_at-interval '90 seconds'
         UNION ALL
-        SELECT device_id,space_id,issued_at,(state IN ('issued','in_flight') AND deadline_at>NEW.issued_at) FROM app.space_fixture_write_tickets WHERE account_id=NEW.account_id
+        SELECT device_id,space_id,issued_at,(state IN ('issued','in_flight') AND deadline_at>NEW.issued_at) FROM app.space_fixture_write_tickets WHERE account_id=NEW.account_id AND issued_at>NEW.issued_at-interval '90 seconds'
       ) q;
     IF active_count>=h.policy_max_outstanding_per_account OR device_count>=h.policy_max_outstanding_per_device_space OR recent_count>=h.policy_max_issued_per_minute THEN PERFORM app.guard_fail(); END IF;
     RETURN NEW;

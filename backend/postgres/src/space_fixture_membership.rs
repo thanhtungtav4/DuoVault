@@ -119,6 +119,11 @@ impl PgStore {
         }
         let mut tx = self.begin().await?;
         tx.run(async |conn| {
+            // Non-locking relation check first. A current accepted exact
+            // replay qualifies; unrelated/historical arbitrary accounts do
+            // not. Read the actual relationship again under canonical locks.
+            let related:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.spaces s JOIN app.space_invites i USING(space_id) JOIN app.space_memberships m USING(space_id) WHERE s.space_id=$1 AND s.owner_account_id=$2 AND i.owner_account_id=$2 AND i.invite_id=$3 AND i.consumed_by_account_id=$4 AND i.join_attempt_id=$5 AND i.state='consumed' AND (i.join_outcome='pending' OR (i.join_outcome='accepted' AND m.current_account_id=$4 AND m.current_invite_id=$3 AND m.current_join_attempt_id=$5)))").bind(input.space.as_uuid()).bind(owner.as_uuid()).bind(input.invite.as_uuid()).bind(input.candidate.as_uuid()).bind(input.attempt.as_uuid()).fetch_one(&mut *conn).await?;
+            if !related{return Err(INVALID)}
             lock_registry_pair(conn,owner,input.candidate).await?;
             let before=db_now(conn).await?;
             let registry=crate::device_registry_read::load_locked(conn,&actor.expected,before).await?;
@@ -153,6 +158,10 @@ impl PgStore {
                 let result=rows.membership.complete_join(input.membership_operation,&rows.lifecycle,&snap,input.candidate,AccountState::Active,eligible,invite.slot.current().ok_or(INVALID)?,input.alias,provision,MembershipPolicy::cto(),now).map_err(|_|INVALID)?;
                 return if matches!(result,MembershipOutcome::AlreadyApplied){Ok(())}else{Err(INVALID)};
             }
+            // Exact durable retry above stays an acknowledgement. New
+            // membership confirmation cannot cross a from-creation Space
+            // deadline, even when the consumed pending invite still has time.
+            if matches!(row.deadline,duovault_domain::invite::InviteDeadlineMode::FromCreation{space_deadline} if space_deadline<=now){return Err(INVALID);}
             if !row.invitable || pending(conn,input.space).await?!=Some((input.invite,input.candidate)){return Err(INVALID);}
 
             let staged=prepare_membership_join(&mut rows.membership,&mut rows.lifecycle,&mut invite.slot,&mut rows.audit,&candidate_ledger,&snap,input.candidate,AccountState::Active,eligible,input.alias,input.lifecycle_operation,fp,provision,now).map_err(|_|INVALID)?;
@@ -267,6 +276,10 @@ impl PgStore {
         }
         let mut tx = self.begin().await?;
         tx.run(async|conn|{
+            // Current member, or the exact durable departure operation
+            // retry only. This read must not acquire target registry locks.
+            let related:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.spaces s JOIN app.space_memberships m USING(space_id) WHERE s.space_id=$1 AND s.owner_account_id=$2 AND (m.current_account_id=$3 OR (m.current_account_id IS NULL AND m.last_departure_account_id=$3 AND EXISTS(SELECT 1 FROM app.space_membership_operation_refs r WHERE r.account_id=$4 AND r.operation_id=$5 AND r.space_id=$1 AND r.member_account_id=$3 AND r.lifecycle_operation_id=$6 AND r.kind=$7))))").bind(input.space.as_uuid()).bind(input.owner.as_uuid()).bind(input.member.as_uuid()).bind(a.as_uuid()).bind(input.membership_operation.as_uuid()).bind(input.lifecycle_operation.as_uuid()).bind(if revoke{"revoke"}else{"leave"}).fetch_one(&mut *conn).await?;
+            if !related{return Err(INVALID)}
             lock_registry_pair(conn,input.owner,input.member).await?;
             let at=db_now(conn).await?;
             let registry=crate::device_registry_read::load_locked(conn,&actor.expected,at).await?;

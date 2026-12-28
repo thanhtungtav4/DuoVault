@@ -35954,9 +35954,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 88
-_RECFIELD_TRIGGERS = 169
-_RECFIELD_FUNCTIONS = 128
+_RECFIELD_TABLES = 89
+_RECFIELD_TRIGGERS = 171
+_RECFIELD_FUNCTIONS = 130
 _RECFIELD_MULTI_TABLE = 27
 
 
@@ -36971,7 +36971,7 @@ def mutation_fixtures_0050(sql):
 
 
 MIGRATION_0051 = MIGRATIONS_DIR / "0051_space_upload_object_registry.sql"
-_EXPECTED_0051_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '6bdb2132353846a1e38141bbd6761fdc9ff73dac98a62736fca547a8112410ac', 'e4a26b86f5a9b7678bf8709bb15ea09055eda4685e2d1258854725b3a3f1e2a0', '70a6140308ace04934cfd4f46d4b6ff6dab1fc19e700046ebc5857c15d6b7176', '8b2699d1c9fb3413824ea8239c06250761f9d2641a938684bf89ddeffe54a728', '7aca3fd17c4b98b4c878b2a6e3ae7180a71ca06ee69dae0cfbdfb3de0c958486', '797532a0ae902db45d5f09562989958b9d6b7bd6d5944260d1fe5615b7cf119f', 'af037404ff17d6d56c96c3462b1c4bed249caf6175886be8c189e25547aa60a7', 'd0ca5090ac6a912d52501e56b4b6054276b5f4489d0f4ce148b3b1a8d9fc7b48', '210ea6e389c8cff4c85593e5d62bf4f4c7a48df1e73f127c8e85754020552808', 'b3dbde32f8d1e0079eaae214ace6d796f7ca9a006ae479dcd9c1609608d9603c', 'ef9eaf34b15c6441a6a2451e87dfa07d33275660ab5867062e9f019fd11d5569', 'f0415aa4b8cc7782186d6f875c9e9c03a0c8388f79ca014dd11d0c3e9095d5f7', '39dbf0c82ac4257e8d10a5ce114a20cba1bf6c3840672321e0cd699d0547eb73', 'e0f045ae74afcae580be06e3a7634314b1e4767c06462707a1c85d192a4dd3ef', '4b5c1de95e884d3f9c7aa98a93dd350622d5ca564e83a016ae75f0855ae505cb', 'a5390839a2e677a35fae8d3dee59530f8366d6c2f6a73a8370220c7ce0b45fb6', '3abb7691d24a61e773b8c8214c108e422969965901f116e175048d5bd51dd792', 'e8071fc0c4151491d2d2c4586470c29226098baf26101179c17b9d7e4a21096a', '2a056797108aa682eb08eb4dd22058764a633fb908ae99517eb6e85528de1289', '98fcf180d7e4dc5d43963710beb9917fe1789f0e4c45d5087685836476881ee2', '6f65bcde52ab30735bd807b55a4ba1c296311da41bd72c71fa7d049216f19e20', '94accac9a19fb714703e92b1f91f937b67cdfd84cad233be6172959a57ffcab1', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
+_EXPECTED_0051_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '6bdb2132353846a1e38141bbd6761fdc9ff73dac98a62736fca547a8112410ac', 'c76f8671089705c6a5b42a0c2dd1c7d812d8b40cb57fed5a505e36ba9719804e', '8001c8323e28575cdb1818eca2b86ad1ac035782994fd7682b2e9d84e1f1278d', 'fa0352f63116ef1f5a8839daebcb665d933a0b3b79cd1280f286a79a020abb2b', '3346477648e9910b630a56f2a59f0e9d2885ad729bd319fb7f20f46a9bef14cf', 'b8a07d30c6dda77caac1280e47aedfa2492a48baea4b9ee1b838a408b13f364b', '990b622d95918d5c30a0d30a313bf5db558f4845bb46c09fb62e7e16b43679de', '70a6140308ace04934cfd4f46d4b6ff6dab1fc19e700046ebc5857c15d6b7176', '20bd3847288dcc01f7da246f46a3710fd88d0c66643b61286baa4dfb3267d2bc', '7dfafedaf39a363822e0001f926e9a1a44a81da2e83f42be495acf102d3fc990', '80b7e7dde1dd5e9aa02857ea27891f3eaa8624812f9562548405c38abe3aa090', '7aca3fd17c4b98b4c878b2a6e3ae7180a71ca06ee69dae0cfbdfb3de0c958486', '797532a0ae902db45d5f09562989958b9d6b7bd6d5944260d1fe5615b7cf119f', '395e948bee7662f845c17f3a2ea03b541d8f453cf7538a7150a9b43bd8023f4f', 'd0ca5090ac6a912d52501e56b4b6054276b5f4489d0f4ce148b3b1a8d9fc7b48', 'c43829cd237808ad38c0f32a5a62a22b11738a99fc8fe97af8d3943dc054d89a', 'b3dbde32f8d1e0079eaae214ace6d796f7ca9a006ae479dcd9c1609608d9603c', '2c457c41b10db8ecf3b2bc507d5876bc11d02519f047894bff5b8cf83313686c', 'f0415aa4b8cc7782186d6f875c9e9c03a0c8388f79ca014dd11d0c3e9095d5f7', '39dbf0c82ac4257e8d10a5ce114a20cba1bf6c3840672321e0cd699d0547eb73', 'ec94c70b35cfa25a767c99b2d6dd8d3c39eba3e420d3a4d9f4f97ab780bbdd5b', '46bc78fefcd74178af7c1f63b5ecdc6b43c95d8de33fe78e9e385fb618479dac', '196b4c9f1b58b0700274b1d6f82c45222bb8d3907668d33f52200ffd7250d424', 'a5390839a2e677a35fae8d3dee59530f8366d6c2f6a73a8370220c7ce0b45fb6', '3abb7691d24a61e773b8c8214c108e422969965901f116e175048d5bd51dd792', 'e8071fc0c4151491d2d2c4586470c29226098baf26101179c17b9d7e4a21096a', '2a056797108aa682eb08eb4dd22058764a633fb908ae99517eb6e85528de1289', '98fcf180d7e4dc5d43963710beb9917fe1789f0e4c45d5087685836476881ee2', '6f65bcde52ab30735bd807b55a4ba1c296311da41bd72c71fa7d049216f19e20', '94accac9a19fb714703e92b1f91f937b67cdfd84cad233be6172959a57ffcab1', 'adc61a0d535b1ece6cec4a4753878d335d2f81f907730d010fca8f31ca9b2911', '082c13f93a86581ac44968667c6b2d68b3d4b7ae8c7dac304f66f39d182aa1fb', '5052749eac316c5d1d2b1feb3b1c88bccb2ab0d7c3a6609a9b85ba7163839fef', 'c48d2c3681e7d5082a629db7a29f1abffa2594ba2471d945acc2a3c7e6650ea2', '197e0fae541d3e796310830fb9d7a939b234496713b71ac5ca460b7321340dfa', '08ba2674f520e8c549998514edabd318da5843869ebc33bd78d2b8c7378b06cb', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
 
 def validate_0051(sql):
     checker = _Checker()
@@ -36983,18 +36983,24 @@ def mutation_fixtures_0051(sql):
     return [
         ("0051 catalog pin", sql.replace("70d01bd6e10321dfb833866a1fce38ec1932f1156b1d080f33759294c2846d3c", "0"*64), True),
         ("0051 incomplete manifest", sql.replace("t.total<>t.finished", "false"), True),
-        ("0051 stale state fence", sql.replace("NEW.state_version+1", "NEW.state_version"), True),
+        ("0051 stale state fence", sql.replace("NEW.upload_state_version:=OLD.upload_state_version+1", "NEW.upload_state_version:=OLD.upload_state_version"), True),
         ("0051 ticket slot widened", sql.replace("device_count>=4", "device_count>=5"), True),
         ("0051 overlapping part", sql.replace("AND NEW.byte_offset<t.byte_offset+t.byte_count", "AND false"), True),
         ("0051 worker credential", sql.replace("TO duetvault_app;\nCOMMIT;", "TO duetvault_app,duetvault_worker;\nCOMMIT;"), True),
         ("0051 clock chosen by caller", sql.replace("NEW.updated_at:=observed;", "NULL;"), True),
         ("0051 registry future time", sql.replace("NEW.updated_at>observed", "false"), True),
         ("0051 commit past deadline", sql.replace("observed>=NEW.retain_until OR NEW.committed_at", "false OR NEW.committed_at"), True),
+        ("0051 manifest CAS receipt",sql.replace("NEW.committed_manifest_version IS DISTINCT FROM s.manifest_version","false"),True),
+        ("0051 part history exact digest",sql.replace("t.body_digest) IS DISTINCT FROM (NEW.byte_offset,NEW.byte_count,NEW.body_digest)","NEW.body_digest) IS DISTINCT FROM (NEW.byte_offset,NEW.byte_count,NEW.body_digest)"),True),
+        ("0051 bounded scan",sql.replace("AND issued_at>observed-interval '90 seconds'",""),True),
+        ("0051 immutable backoff",sql.replace("OLD.retry_after>observed","false"),True),
+        ("0051 pending writer lock",sql.replace("WHERE space_id=NEW.space_id FOR UPDATE;","WHERE space_id=NEW.space_id FOR SHARE;"),True),
+        ("0051 insert writer lock",sql.replace("WHERE space_id = NEW.space_id FOR UPDATE;","WHERE space_id = NEW.space_id FOR SHARE;"),True),
         ("0051 comment only", sql+"\n-- reviewed\n",False),
     ]
 
 MIGRATION_0052 = MIGRATIONS_DIR / "0052_space_read_fixture.sql"
-_EXPECTED_0052_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '4ce23c1b47337213ca7e5367eb4f92ba809cbf66af5ac11f183ce81e90d7e877', '39a4effb3611d5fdbdd603b4f1e109bde3af9811d193c9f65fb350f1b831a7cf', '6ce50f15e44624646cd5675f392d10d461ef49d2d742610fa7105d70a6025b5a', 'c8c35871d58f8d1a6fe184478538b8a4777668a0f19e8411600c71ed040a1975', 'fa0238c56a4f229f5add2d1b0b1ec39bac220b2a5b557e54298ebb77d2c8af3e', 'a2c7132539a1b9764aa4dc3342fa965b5acc465f096f39ac705550a6b5aafda3', 'abc21b853da5aa88a56c9e431c7c77546a136f81083728b46f1f5551ef4ef72a', 'b29c02938866d607bbf83219143f6e11a21fae80eea18bc262ee3a70d67ff658', '15b47345913949e095d78ddc2954503815cf218d5732d178d4271cb3956401b9', '0f8cf65e3277912021693754efab2d11f4b280fa4872d91e7a3a201dab8f8713', '0c3fdb60d9c779a8236b42fb48baa746342815047efec4306664171b628f5b15', 'eb0bd6daea6bdb3fb44e48c0fdbd9e36e31d288415dba91fc558ad9fd43536c7', 'aa04b4e7c3a10a4ea443b843a7199a5c77c1303fd4751ad81897eb8ee67e626d', 'e9d2a980fe9825bf727d9e9d2139f2daf1d13f3ea68c4f121ecb59c8e3a5a81a', '35292472de75bda90ab01fb53491024f8589497267ba099dde2152c31bf17768', '453596f7f31c1d91a1a5f3873e82efff686853491b94fe7d1860fb82d4af83ab', 'cd798b3804982635296e509420e666f51ed7d62f2788552868a7a8aca7f40e62', '482228331f23365ae4aef9bab2c4d550b7266b2a4a433e742877682e13ddb4af', '25e03c8244d477790e876399a7f1f9e6605b8e03abd2ebd2059fe82a36c9ae0a', 'b011630e3dd5def275b94b75c0ed847e902960398c8620ea8cc8c50f42f5f277', '0ed3e2fdb9abd18b77a6e576ef612b78509656f7b3b893c41f70122086a20f3b', 'bcb7eea14c577e169994248557a9ffab1237e7d2991c7c810a3cc1e3af80e064', 'b3ea50bdafc049b3fe89770f076edc3979f2e88d82a358ce0bf25a110561d1e8', '5893f19b178b885f41593f6a516902490138cf198f3e606ee6f6c1cf01c54748', '830464a0a8cf7997a4199f39f34412755f0c246e8bf4454d5e2b26d76235bcaa', 'bee8bed5d3d3b12e21a9f433f8a462dc5a54d007cdb9a1aaba605f2fcb44b3c8', '61dad402eafc81a4365a1d137925c375ea6667f9581a903879d911fab6f49c72', '0b9a3a5fa49ab7fccdd54096a8de4ae151ba646b715dd25788c51d9b4f69fb43', '4dfdf9b8b755fcf496363592f930b121f12802a2cfe39edbb07d0829fb404ee2', '4cd4eed3fc994ac1ffdc88720ef7479f08dcd17574e5024a158f3e823c53f612', '088ac3bf778d2c7e1de65e56fc5e1ce2228cdfa3154ba3a16ca5889bd9b383ca', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
+_EXPECTED_0052_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '89506bdfbac365c8f6e91d3af26286d6d0e0d6996d1c9dfe7749c693720f5df2', '39a4effb3611d5fdbdd603b4f1e109bde3af9811d193c9f65fb350f1b831a7cf', '6ce50f15e44624646cd5675f392d10d461ef49d2d742610fa7105d70a6025b5a', 'c8c35871d58f8d1a6fe184478538b8a4777668a0f19e8411600c71ed040a1975', 'fa0238c56a4f229f5add2d1b0b1ec39bac220b2a5b557e54298ebb77d2c8af3e', 'a2c7132539a1b9764aa4dc3342fa965b5acc465f096f39ac705550a6b5aafda3', 'abc21b853da5aa88a56c9e431c7c77546a136f81083728b46f1f5551ef4ef72a', 'b29c02938866d607bbf83219143f6e11a21fae80eea18bc262ee3a70d67ff658', '15b47345913949e095d78ddc2954503815cf218d5732d178d4271cb3956401b9', 'bc4611855892dbdbc29510b29ca044f9f09087818214d42d4f87c778a94db508', '0c3fdb60d9c779a8236b42fb48baa746342815047efec4306664171b628f5b15', 'eb0bd6daea6bdb3fb44e48c0fdbd9e36e31d288415dba91fc558ad9fd43536c7', 'aa04b4e7c3a10a4ea443b843a7199a5c77c1303fd4751ad81897eb8ee67e626d', 'e9d2a980fe9825bf727d9e9d2139f2daf1d13f3ea68c4f121ecb59c8e3a5a81a', '35292472de75bda90ab01fb53491024f8589497267ba099dde2152c31bf17768', '453596f7f31c1d91a1a5f3873e82efff686853491b94fe7d1860fb82d4af83ab', 'cd798b3804982635296e509420e666f51ed7d62f2788552868a7a8aca7f40e62', '482228331f23365ae4aef9bab2c4d550b7266b2a4a433e742877682e13ddb4af', '25e03c8244d477790e876399a7f1f9e6605b8e03abd2ebd2059fe82a36c9ae0a', 'b011630e3dd5def275b94b75c0ed847e902960398c8620ea8cc8c50f42f5f277', '0ed3e2fdb9abd18b77a6e576ef612b78509656f7b3b893c41f70122086a20f3b', 'bcb7eea14c577e169994248557a9ffab1237e7d2991c7c810a3cc1e3af80e064', 'b3ea50bdafc049b3fe89770f076edc3979f2e88d82a358ce0bf25a110561d1e8', '5893f19b178b885f41593f6a516902490138cf198f3e606ee6f6c1cf01c54748', '830464a0a8cf7997a4199f39f34412755f0c246e8bf4454d5e2b26d76235bcaa', 'bee8bed5d3d3b12e21a9f433f8a462dc5a54d007cdb9a1aaba605f2fcb44b3c8', '61dad402eafc81a4365a1d137925c375ea6667f9581a903879d911fab6f49c72', '0b9a3a5fa49ab7fccdd54096a8de4ae151ba646b715dd25788c51d9b4f69fb43', '4dfdf9b8b755fcf496363592f930b121f12802a2cfe39edbb07d0829fb404ee2', '4cd4eed3fc994ac1ffdc88720ef7479f08dcd17574e5024a158f3e823c53f612', '088ac3bf778d2c7e1de65e56fc5e1ce2228cdfa3154ba3a16ca5889bd9b383ca', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
 
 def validate_0052(sql):
     checker = _Checker()
@@ -37004,7 +37010,7 @@ def validate_0052(sql):
 
 def mutation_fixtures_0052(sql):
     return [
-        ("0052 catalog pin", sql.replace("9ecab0ac28a06c182e9d016513f8ece3479c603265208acac98f7cdd572ece80", "0"*64), True),
+        ("0052 catalog pin", sql.replace("a34e525202a83a5d98aaa366d2e4d57079106e4cc933d295c75337339b2251cf", "0"*64), True),
         ("0052 wrong session", sql.replace("a.session_id=NEW.auth_session_id","true"), True),
         ("0052 missing combined count", sql.replace("device_count>=h.policy_max_outstanding_per_device_space","false"), True),
         ("0052 replay burn weakened", sql.replace("OLD.burned_at IS NOT NULL OR NEW.burned_at IS NULL","false OR NEW.burned_at IS NULL"), True),
@@ -37015,6 +37021,7 @@ def mutation_fixtures_0052(sql):
         ("0052 egress replay weakened", sql.replace("OLD.state='served' AND NEW.state='egressed'","NEW.state='egressed'"), True),
         ("0052 grant accounting bypass", sql.replace("p.granted_bytes<>granted","false"), True),
         ("0052 worker credential", sql.replace("TO duetvault_app;\nCOMMIT;","TO duetvault_app,duetvault_worker;\nCOMMIT;"), True),
+        ("0052 bounded signed/write issuance",sql.replace("AND issued_at>NEW.issued_at-interval '90 seconds'",""),True),
         ("0052 comment only", sql+"\n-- reviewed\n",False),
     ]
 

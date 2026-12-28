@@ -11,6 +11,10 @@ async fn published(
     space: duovault_domain::ids::SpaceId,
 ) -> Uuid {
     let upload = reserve_and_fake_verify(pg, actor, space).await;
+    let expected_manifest_version = pg
+        .fake_upload_manifest_version(actor, upload.objects[0].object_id)
+        .await
+        .unwrap();
     pg.commit_fake_space_upload(
         actor,
         FixtureCommitUpload {
@@ -18,6 +22,7 @@ async fn published(
             upload_id: upload.upload_id,
             operation_id: UploadOperationId::new(),
         },
+        expected_manifest_version,
     )
     .await
     .unwrap();

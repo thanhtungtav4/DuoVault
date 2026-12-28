@@ -535,6 +535,10 @@ async fn publish(
     pg.mark_fake_object_uploaded(actor, object, size, hash)
         .await
         .unwrap();
+    let expected_manifest_version = pg
+        .fake_upload_manifest_version(actor, object)
+        .await
+        .unwrap();
     pg.commit_fake_space_upload(
         actor,
         FixtureCommitUpload {
@@ -542,6 +546,7 @@ async fn publish(
             upload_id,
             operation_id: UploadOperationId::new(),
         },
+        expected_manifest_version,
     )
     .await
     .unwrap();

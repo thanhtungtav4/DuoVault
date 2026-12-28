@@ -494,8 +494,24 @@ impl PgStore {
         candidate: AccountId,
         action: FixturePendingAction,
     ) -> Result<FixtureInviteOutcome, StoreError> {
+        let actor_account = actor.expected.account_id;
+        if !match action {
+            FixturePendingAction::OwnerReject => actor_account == proof.owner,
+            FixturePendingAction::CandidateWithdraw => actor_account == candidate,
+            FixturePendingAction::ObserveExpiry => {
+                actor_account == proof.owner || actor_account == candidate
+            }
+        } {
+            return Err(INVALID);
+        }
         let mut tx = self.begin().await?;
-        let result=tx.run(async|conn|{lock_registry_pair(conn,proof.owner,candidate).await?;locked_actor(conn,actor,true).await?;lock_quota(conn,candidate).await?;let row=lock_space(conn,proof.space).await?;if row.owner!=proof.owner||pending(conn,proof.space).await?!=Some((proof.invite,candidate)){return Err(INVALID)}let mut current=load_invite(conn,proof.space,row.owner,Some(proof.invite)).await?;let now=locked_actor(conn,actor,true).await?;let state=current.slot.current().ok_or(INVALID)?.state_at(now);if !matches!(state,InviteState::Consumed{by,attempt,..} if by==candidate&&attempt==proof.attempt){return Err(INVALID)}let actor_account=actor.expected.account_id;let (reason,result)=match action{FixturePendingAction::OwnerReject if actor_account==row.owner && actor.device_id==actor.expected.primary_device_id && matches!(state,InviteState::Consumed{outcome:JoinOutcome::Pending,..})=>{current.slot.record_current_join_outcome(JoinOutcomeRecorder::Owner(row.owner),JoinOutcome::Rejected).map_err(|_|INVALID)?;("rejected",FixtureInviteOutcome::Rejected)},FixturePendingAction::CandidateWithdraw if actor_account==candidate=>{current.slot.withdraw_current_pending(candidate,proof.attempt,now).map_err(|_|INVALID)?;("withdrawn",FixtureInviteOutcome::Withdrawn)},FixturePendingAction::ObserveExpiry if actor_account==candidate||actor_account==row.owner=>{current.slot.expire_current_pending(now).map_err(|_|INVALID)?;("expired",FixtureInviteOutcome::Expired)},_=>return Err(INVALID)};terminal(conn,proof.invite,current.generation,reason,now).await?;Ok(result)}).await?;
+        let result=tx.run(async|conn|{
+            // No lock on arbitrary caller-selected account. This is only
+            // an early denial; canonical locked relationship checks still
+            // run below and remain the final authority.
+            let related:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.spaces s JOIN app.space_invites i USING(space_id) WHERE s.space_id=$1 AND s.owner_account_id=$2 AND i.owner_account_id=$2 AND i.invite_id=$3 AND i.consumed_by_account_id=$4 AND i.join_attempt_id=$5 AND i.state='consumed' AND i.join_outcome='pending')").bind(proof.space.as_uuid()).bind(proof.owner.as_uuid()).bind(proof.invite.as_uuid()).bind(candidate.as_uuid()).bind(proof.attempt.as_uuid()).fetch_one(&mut *conn).await?;
+            if !related{return Err(INVALID)}
+            lock_registry_pair(conn,proof.owner,candidate).await?;locked_actor(conn,actor,true).await?;lock_quota(conn,candidate).await?;let row=lock_space(conn,proof.space).await?;if row.owner!=proof.owner||pending(conn,proof.space).await?!=Some((proof.invite,candidate)){return Err(INVALID)}let mut current=load_invite(conn,proof.space,row.owner,Some(proof.invite)).await?;let now=locked_actor(conn,actor,true).await?;let state=current.slot.current().ok_or(INVALID)?.state_at(now);if !matches!(state,InviteState::Consumed{by,attempt,..} if by==candidate&&attempt==proof.attempt){return Err(INVALID)}let actor_account=actor.expected.account_id;let (reason,result)=match action{FixturePendingAction::OwnerReject if actor_account==row.owner && actor.device_id==actor.expected.primary_device_id && matches!(state,InviteState::Consumed{outcome:JoinOutcome::Pending,..})=>{current.slot.record_current_join_outcome(JoinOutcomeRecorder::Owner(row.owner),JoinOutcome::Rejected, now).map_err(|_|INVALID)?;("rejected",FixtureInviteOutcome::Rejected)},FixturePendingAction::CandidateWithdraw if actor_account==candidate=>{current.slot.withdraw_current_pending(candidate,proof.attempt,now).map_err(|_|INVALID)?;("withdrawn",FixtureInviteOutcome::Withdrawn)},FixturePendingAction::ObserveExpiry if actor_account==candidate||actor_account==row.owner=>{current.slot.expire_current_pending(now).map_err(|_|INVALID)?;("expired",FixtureInviteOutcome::Expired)},_=>return Err(INVALID)};terminal(conn,proof.invite,current.generation,reason,now).await?;Ok(result)}).await?;
         tx.commit().await?;
         Ok(result)
     }

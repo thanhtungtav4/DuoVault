@@ -127,6 +127,112 @@ FROM facts ) AS pinned(actual);
 END;
 $preflight$;
 
+-- Harden the existing 0049 guard without editing historical migrations.
+-- Both active INSERT and consume->pending take the same exclusive Space
+-- anchor before any pending check. The original transition vocabulary,
+-- immutable fields, deferred slot proof and DB clock guard stay unchanged.
+CREATE OR REPLACE FUNCTION app.guard_space_invites() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path = ''
+AS $$
+DECLARE
+    current_owner uuid;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        PERFORM app.guard_fail();
+    ELSIF TG_OP = 'INSERT' THEN
+        IF NEW.generation <> 1 OR NEW.state <> 'active'
+            OR NEW.code_digest IS NULL
+            OR NEW.consumed_by_account_id IS NOT NULL
+            OR NEW.join_attempt_id IS NOT NULL
+            OR NEW.join_outcome IS NOT NULL
+            OR NEW.updated_at <> NEW.created_at
+            OR NEW.created_at > clock_timestamp() + interval '60 seconds'
+            OR NEW.created_at < clock_timestamp() - interval '300 seconds'
+        THEN
+            PERFORM app.guard_fail();
+        END IF;
+        -- An active invite's owner is the space's current owner.
+        SELECT owner_account_id INTO current_owner FROM app.spaces
+            WHERE space_id = NEW.space_id FOR UPDATE;
+        IF current_owner IS NULL OR NEW.owner_account_id <> current_owner THEN
+            PERFORM app.guard_fail();
+        END IF;
+    ELSE
+        IF NEW.invite_id <> OLD.invite_id
+            OR NEW.space_id <> OLD.space_id
+            OR NEW.owner_account_id <> OLD.owner_account_id
+            OR NEW.created_at <> OLD.created_at
+            OR NEW.expires_at <> OLD.expires_at
+            OR NEW.generation <> OLD.generation + 1
+            OR NEW.code_digest IS NOT NULL
+            OR NEW.updated_at < OLD.updated_at
+            OR NEW.updated_at > clock_timestamp() + interval '60 seconds'
+            OR NEW.updated_at < clock_timestamp() - interval '300 seconds'
+        THEN
+            PERFORM app.guard_fail();
+        END IF;
+        IF OLD.state = 'active' THEN
+            -- Same anchor as insertion, before the pending-clock guard and
+            -- unique-index wait. A direct SQL writer cannot observe an
+            -- uncommitted consume as no pending invite.
+            IF NEW.state='consumed' THEN
+                SELECT owner_account_id INTO current_owner FROM app.spaces
+                    WHERE space_id=NEW.space_id FOR UPDATE;
+                IF current_owner IS NULL OR current_owner<>NEW.owner_account_id THEN PERFORM app.guard_fail(); END IF;
+            END IF;
+            -- Consumption enters as pending; other terminals carry
+            -- no consumed triple (also a CHECK). No active->active.
+            IF NEW.state NOT IN ('consumed', 'cancelled', 'superseded', 'expired')
+                OR (NEW.state = 'consumed' AND NEW.join_outcome <> 'pending')
+                OR (NEW.state = 'consumed'
+                    AND NEW.updated_at >= OLD.expires_at)
+                OR (NEW.state = 'expired'
+                    AND NEW.updated_at < OLD.expires_at)
+            THEN
+                PERFORM app.guard_fail();
+            END IF;
+        ELSIF OLD.state = 'consumed' AND OLD.join_outcome = 'pending' THEN
+            -- The one post-terminal update: record the final join
+            -- outcome once. Identity and consumed triple frozen.
+            IF NEW.state <> 'consumed'
+                OR NEW.consumed_by_account_id <> OLD.consumed_by_account_id
+                OR NEW.join_attempt_id <> OLD.join_attempt_id
+                OR NEW.join_outcome NOT IN
+                    ('accepted', 'rejected', 'verification_failed', 'withdrawn', 'expired')
+            THEN
+                PERFORM app.guard_fail();
+            END IF;
+        ELSE
+            PERFORM app.guard_fail();
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+-- Upload authority has a separate DB-owned monotone fence. Only a pure
+-- manifest CAS preserves it; every other Space-head change advances it.
+ALTER TABLE app.spaces ADD COLUMN upload_state_version bigint NOT NULL DEFAULT 1
+    CHECK(upload_state_version BETWEEN 1 AND 1000000000);
+CREATE FUNCTION app.guard_space_upload_state_version() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+BEGIN
+    IF TG_OP='INSERT' THEN
+        IF NEW.upload_state_version<>1 THEN PERFORM app.guard_fail(); END IF;
+    ELSE
+        IF NEW.upload_state_version<>OLD.upload_state_version THEN PERFORM app.guard_fail(); END IF;
+        IF NOT (NEW.generation=OLD.generation+1 AND NEW.manifest_version=OLD.manifest_version+1
+            AND (NEW.space_id,NEW.owner_account_id,NEW.epoch,NEW.policy_version,NEW.membership_version,NEW.created_at)
+                IS NOT DISTINCT FROM (OLD.space_id,OLD.owner_account_id,OLD.epoch,OLD.policy_version,OLD.membership_version,OLD.created_at)) THEN
+            NEW.upload_state_version:=OLD.upload_state_version+1;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_spaces_upload_state_version BEFORE INSERT OR UPDATE ON app.spaces FOR EACH ROW EXECUTE FUNCTION app.guard_space_upload_state_version();
+REVOKE ALL ON FUNCTION app.guard_space_upload_state_version() FROM PUBLIC;
+
 -- Registry is permanent, including purged ID tombstones. A bundle has at
 -- most one object per domain kind and retains expected ciphertext hash/size.
 CREATE TABLE app.space_upload_object_registry (
@@ -150,9 +256,11 @@ CREATE TABLE app.space_upload_object_registry (
     updated_at timestamptz NOT NULL CHECK(updated_at>=reserved_at),
     uploaded_at timestamptz,
     committed_at timestamptz,
+    committed_manifest_version bigint CHECK(committed_manifest_version BETWEEN 2 AND 1000000000),
     purge_claim_id uuid,
     purged_at timestamptz,
     UNIQUE(upload_id,kind),
+    CHECK ((state='committed')=(committed_manifest_version IS NOT NULL)),
     CHECK (
         (state='pending' AND num_nonnulls(uploaded_at,committed_at,purge_claim_id,purged_at)=0)
         OR (state='uploaded' AND uploaded_at IS NOT NULL AND num_nonnulls(committed_at,purge_claim_id,purged_at)=0)
@@ -184,9 +292,11 @@ CREATE TABLE app.space_fixture_write_tickets (
     state text NOT NULL CHECK(state IN ('issued','in_flight','finished','aborted')),
     generation bigint NOT NULL CHECK(generation BETWEEN 1 AND 3),
     updated_at timestamptz NOT NULL CHECK(updated_at>=issued_at),
-    UNIQUE(object_id,part_index),
     FOREIGN KEY(account_id,device_id) REFERENCES app.account_devices(account_id,device_id)
 );
+-- Aborted attempts remain permanent for exact range/digest history and rate.
+CREATE UNIQUE INDEX uq_space_fixture_write_part_current ON app.space_fixture_write_tickets(object_id,part_index) WHERE state<>'aborted';
+CREATE INDEX ix_space_fixture_write_part_history ON app.space_fixture_write_tickets(object_id,part_index);
 CREATE INDEX ix_space_fixture_tickets_account_time ON app.space_fixture_write_tickets(account_id,issued_at);
 CREATE INDEX ix_space_fixture_tickets_device_space ON app.space_fixture_write_tickets(account_id,device_id,space_id,deadline_at)
     WHERE state IN ('issued','in_flight');
@@ -210,28 +320,30 @@ BEGIN
             OR c.phase<>'idle' OR c.destination_cloud_connection_id<>NEW.cloud_connection_id
             OR c.destination_storage_connection_id<>NEW.storage_connection_id
             OR (NEW.epoch,NEW.policy_version,NEW.membership_version,NEW.manifest_version,NEW.state_version)
-                IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.generation)
+                IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.upload_state_version)
         THEN PERFORM app.guard_fail(); END IF;
     ELSE
-        IF (pg_catalog.to_jsonb(NEW)-ARRAY['state','generation','updated_at','uploaded_at','committed_at','purge_claim_id','purged_at'])
-            IS DISTINCT FROM (pg_catalog.to_jsonb(OLD)-ARRAY['state','generation','updated_at','uploaded_at','committed_at','purge_claim_id','purged_at'])
+        IF (pg_catalog.to_jsonb(NEW)-ARRAY['state','generation','updated_at','uploaded_at','committed_at','committed_manifest_version','purge_claim_id','purged_at'])
+            IS DISTINCT FROM (pg_catalog.to_jsonb(OLD)-ARRAY['state','generation','updated_at','uploaded_at','committed_at','committed_manifest_version','purge_claim_id','purged_at'])
             OR NEW.generation<>OLD.generation+1 OR NEW.updated_at<OLD.updated_at
             OR (OLD.uploaded_at IS NOT NULL AND NEW.uploaded_at IS DISTINCT FROM OLD.uploaded_at)
         THEN PERFORM app.guard_fail(); END IF;
         IF OLD.state='pending' AND NEW.state='uploaded' THEN
-            SELECT count(*) AS total,count(*) FILTER(WHERE state='finished') AS finished,
-                sum(byte_count) AS bytes,min(byte_offset) AS start,max(byte_offset+byte_count) AS stop,max(part_index) AS max_part
+            SELECT count(*) FILTER(WHERE state<>'aborted') AS total,count(*) FILTER(WHERE state='finished') AS finished,
+                sum(byte_count) FILTER(WHERE state='finished') AS bytes,min(byte_offset) FILTER(WHERE state='finished') AS start,max(byte_offset+byte_count) FILTER(WHERE state='finished') AS stop,max(part_index) FILTER(WHERE state='finished') AS max_part
                 INTO t FROM app.space_fixture_write_tickets WHERE object_id=NEW.object_id;
             IF u.state<>'reserved' OR observed>=NEW.retain_until OR NEW.uploaded_at<>NEW.updated_at
                 OR t.total=0 OR t.total<>t.finished OR t.bytes<>NEW.ciphertext_size OR t.start<>0
                 OR t.stop<>NEW.ciphertext_size OR t.max_part<>t.total-1
-                OR (NEW.epoch,NEW.policy_version,NEW.membership_version,NEW.manifest_version,NEW.state_version)
-                    IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.generation)
+                OR (NEW.epoch,NEW.policy_version,NEW.membership_version,NEW.state_version)
+                    IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.upload_state_version)
             THEN PERFORM app.guard_fail(); END IF;
         ELSIF OLD.state='uploaded' AND NEW.state='committed' THEN
             IF u.state<>'committed' OR observed>=NEW.retain_until OR NEW.committed_at<>NEW.updated_at OR u.committed_at<>NEW.updated_at
-                OR (NEW.epoch,NEW.policy_version,NEW.membership_version,NEW.manifest_version+1,NEW.state_version+1)
-                    IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.generation)
+                OR (NEW.epoch,NEW.policy_version,NEW.membership_version,NEW.state_version)
+                    IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.upload_state_version)
+                OR NEW.committed_manifest_version IS DISTINCT FROM s.manifest_version
+                OR NEW.committed_manifest_version<=NEW.manifest_version
             THEN PERFORM app.guard_fail(); END IF;
         ELSIF OLD.state IN ('pending','uploaded') AND NEW.state='delete_claimed' THEN
             IF u.state<>'cleanup_pending' OR NEW.purge_claim_id='00000000-0000-0000-0000-000000000000'
@@ -274,8 +386,8 @@ BEGIN
     IF TG_OP='INSERT' OR NEW.state IN ('in_flight','finished') THEN
         IF o.state<>'pending' OR u.state<>'reserved' OR observed>=NEW.deadline_at
             OR l.phase_kind<>'open' OR l.security_lock OR l.cloud_quota_policy_lock OR l.expired_awaiting_extension OR l.over_limit_since IS NOT NULL
-            OR (o.epoch,o.policy_version,o.membership_version,o.manifest_version,o.state_version)
-                IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.generation)
+            OR (o.epoch,o.policy_version,o.membership_version,o.state_version)
+                IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.upload_state_version)
             OR NOT EXISTS(SELECT 1 FROM app.account_devices d WHERE d.account_id=NEW.account_id AND d.device_id=NEW.device_id AND d.status='active')
             OR NOT EXISTS(SELECT 1 FROM app.account_auth_sessions a JOIN app.account_auth_session_device_bindings b USING(account_id,session_id) WHERE a.account_id=NEW.account_id AND a.session_id=NEW.session_id AND b.device_id=NEW.device_id AND a.revoked_at IS NULL AND a.issued_at<=observed AND a.expires_at>observed)
             OR NOT EXISTS(SELECT 1 FROM app.account_locks WHERE account_id=NEW.account_id AND state_kind='unlocked')
@@ -286,13 +398,15 @@ BEGIN
     END IF;
     IF TG_OP='INSERT' THEN
         IF NEW.state<>'issued' OR NEW.generation<>1 OR NEW.issued_at<>observed
-            OR EXISTS(SELECT 1 FROM app.space_fixture_write_tickets t WHERE t.object_id=NEW.object_id AND t.byte_offset<NEW.byte_offset+NEW.byte_count AND NEW.byte_offset<t.byte_offset+t.byte_count)
+            OR EXISTS(SELECT 1 FROM app.space_fixture_write_tickets t WHERE t.object_id=NEW.object_id
+                AND ((t.part_index=NEW.part_index AND (t.state<>'aborted' OR (t.byte_offset,t.byte_count,t.body_digest) IS DISTINCT FROM (NEW.byte_offset,NEW.byte_count,NEW.body_digest)))
+                    OR (t.part_index<>NEW.part_index AND t.byte_offset<NEW.byte_offset+NEW.byte_count AND NEW.byte_offset<t.byte_offset+t.byte_count)))
         THEN PERFORM app.guard_fail(); END IF;
         SELECT count(*) FILTER(WHERE active),count(*) FILTER(WHERE active AND device_id=NEW.device_id AND space_id=NEW.space_id),count(*) FILTER(WHERE issued_at>observed-interval '60 seconds')
             INTO active_count,device_count,recent_count FROM (
-                SELECT device_id,space_id,issued_at,(state IN ('issued','in_flight') AND deadline_at>observed) AS active FROM app.space_fixture_write_tickets WHERE account_id=NEW.account_id
+                SELECT device_id,space_id,issued_at,(state IN ('issued','in_flight') AND deadline_at>observed) AS active FROM app.space_fixture_write_tickets WHERE account_id=NEW.account_id AND issued_at>observed-interval '90 seconds'
                 UNION ALL
-                SELECT device_id,space_id,issued_at,(state_kind IN ('issued','in_flight') AND expires_at>observed) FROM app.account_access_ticket_entries WHERE account_id=NEW.account_id
+                SELECT device_id,space_id,issued_at,(state_kind IN ('issued','in_flight') AND expires_at>observed) FROM app.account_access_ticket_entries WHERE account_id=NEW.account_id AND issued_at>observed-interval '90 seconds'
             ) issued;
         IF active_count>=20 OR device_count>=4 OR recent_count>=60 THEN PERFORM app.guard_fail(); END IF;
     ELSE
@@ -316,6 +430,9 @@ BEGIN
     -- Historical uploads without the new registry remain untouched; new
     -- fixture authorizations require a complete bundle before any ticket.
     IF total<>0 AND (total<>num_nonnulls(u.bundle_original_bytes,u.bundle_optimized_bytes,u.bundle_preview_bytes) OR bytes<>u.quota_bytes OR valid<>total) THEN PERFORM app.guard_fail(); END IF;
+    IF total<>0 AND u.state='committed' AND NOT EXISTS(
+        SELECT 1 FROM app.space_upload_operation_refs r WHERE r.space_id=u.space_id AND r.operation_id=u.last_operation_id AND r.upload_id=u.upload_id AND r.kind='commit'
+           AND NOT EXISTS(SELECT 1 FROM app.space_upload_object_registry o WHERE o.upload_id=u.upload_id AND o.committed_manifest_version IS DISTINCT FROM r.expected_manifest_version+1)) THEN PERFORM app.guard_fail(); END IF;
     RETURN NULL;
 END;
 $$;
@@ -331,11 +448,14 @@ CREATE TABLE app.space_upload_operation_refs (
     item_id uuid NOT NULL,
     actor_account_id uuid REFERENCES app.accounts(account_id),
     kind text NOT NULL CHECK(kind IN ('reserve','commit','cancel_by_actor','abort_by_system','observe_time','confirm_cleanup')),
+    expected_manifest_version bigint CHECK(expected_manifest_version BETWEEN 1 AND 999999999),
+    CHECK ((kind='commit')=(expected_manifest_version IS NOT NULL)),
     PRIMARY KEY(space_id,operation_id),
     FOREIGN KEY(space_id,operation_id) REFERENCES app.space_operation_ledger_entries(space_id,operation_id)
 );
+CREATE UNIQUE INDEX uq_space_upload_commit_manifest ON app.space_upload_operation_refs(space_id,expected_manifest_version) WHERE kind='commit';
 CREATE FUNCTION app.guard_space_upload_operation_ref() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
-DECLARE u record; e record; xid_now pg_catalog.xid;
+DECLARE u record; e record; sh record; xid_now pg_catalog.xid;
 BEGIN
     IF TG_OP<>'INSERT' THEN PERFORM app.guard_fail(); END IF;
     xid_now:=pg_catalog.pg_current_xact_id()::pg_catalog.xid;
@@ -351,6 +471,12 @@ BEGIN
         OR (NEW.kind='commit' AND (u.state<>'committed' OR u.last_operation_id<>NEW.operation_id))
         OR (NEW.kind IN ('cancel_by_actor','abort_by_system','observe_time') AND u.state<>'cleanup_pending')
         OR (NEW.kind='confirm_cleanup' AND u.state<>'closed') THEN PERFORM app.guard_fail(); END IF;
+    IF NEW.kind='commit' THEN
+        SELECT manifest_version,xmin AS written_xid INTO sh FROM app.spaces WHERE space_id=NEW.space_id FOR SHARE;
+        IF sh.written_xid IS DISTINCT FROM xid_now OR sh.manifest_version IS DISTINCT FROM NEW.expected_manifest_version+1
+            OR EXISTS(SELECT 1 FROM app.space_upload_object_registry o WHERE o.upload_id=NEW.upload_id AND o.committed_manifest_version IS DISTINCT FROM sh.manifest_version)
+        THEN PERFORM app.guard_fail(); END IF;
+    END IF;
     RETURN NEW;
 END;
 $$;
@@ -361,4 +487,31 @@ GRANT SELECT,INSERT ON app.space_upload_operation_refs TO duetvault_app;
 REVOKE ALL ON FUNCTION app.guard_space_upload_object_registry(),app.guard_space_fixture_write_ticket(),app.validate_space_upload_registry() FROM PUBLIC;
 REVOKE ALL ON TABLE app.space_upload_object_registry,app.space_fixture_write_tickets FROM PUBLIC;
 GRANT SELECT,INSERT,UPDATE ON app.space_upload_object_registry,app.space_fixture_write_tickets TO duetvault_app;
+-- Failure backoff is scheduling only; it confers no deletion or quota authority.
+CREATE TABLE app.space_upload_cleanup_backoffs (
+    upload_id uuid PRIMARY KEY REFERENCES app.space_item_uploads(upload_id),
+    attempts bigint NOT NULL CHECK(attempts BETWEEN 1 AND 1000000000),
+    retry_after timestamptz NOT NULL
+);
+CREATE FUNCTION app.guard_space_upload_cleanup_backoff() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE observed timestamptz;
+BEGIN
+    IF TG_OP='DELETE' THEN PERFORM app.guard_fail(); END IF;
+    observed:=pg_catalog.date_trunc('second',pg_catalog.clock_timestamp());
+    IF NOT EXISTS(SELECT 1 FROM app.space_item_uploads u JOIN app.spaces s USING(space_id) JOIN app.space_upload_object_registry o USING(upload_id) WHERE u.upload_id=NEW.upload_id
+        AND ((u.state='cleanup_pending' AND o.state IN ('delete_claimed','purged')) OR (u.state='reserved' AND o.state IN ('pending','uploaded')
+            AND (o.retain_until<=observed OR (o.epoch,o.policy_version,o.membership_version,o.state_version) IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.upload_state_version))))) THEN PERFORM app.guard_fail(); END IF;
+    IF TG_OP='INSERT' THEN
+        IF NEW.attempts<>1 THEN PERFORM app.guard_fail(); END IF;
+    ELSE
+        IF NEW.upload_id<>OLD.upload_id OR NEW.attempts<>OLD.attempts+1 OR OLD.retry_after>observed THEN PERFORM app.guard_fail(); END IF;
+    END IF;
+    NEW.retry_after:=observed+interval '30 seconds';
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_space_upload_cleanup_backoff BEFORE INSERT OR UPDATE OR DELETE ON app.space_upload_cleanup_backoffs FOR EACH ROW EXECUTE FUNCTION app.guard_space_upload_cleanup_backoff();
+REVOKE ALL ON FUNCTION app.guard_space_upload_cleanup_backoff() FROM PUBLIC;
+REVOKE ALL ON TABLE app.space_upload_cleanup_backoffs FROM PUBLIC;
+GRANT SELECT,INSERT,UPDATE ON app.space_upload_cleanup_backoffs TO duetvault_app;
 COMMIT;
