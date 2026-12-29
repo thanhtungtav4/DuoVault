@@ -34,6 +34,7 @@ mod import;
 mod restore;
 mod ring;
 mod store;
+mod trust;
 #[cfg(test)]
 mod vectors;
 
@@ -43,3 +44,4 @@ pub use restore::{Checker, Progress, Restore, RestoringObject};
 pub use store::{
     AnchorStore, CommitStatus, LockedVault, Report, Secrets, Signing, Store, ensure_vacant,
 };
+pub use trust::{TrustRecord, TrustState};
