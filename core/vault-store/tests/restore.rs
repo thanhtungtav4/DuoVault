@@ -120,20 +120,14 @@ fn a_vault_moves_between_two_real_stores() {
 
     let (vault, receipt) = received.finish(&new.identity).unwrap();
     let mut store = restore
-        .finish(vault, &new.secrets(), anchors.clone(), &signers)
+        .finish_paired(vault, &new.secrets(), anchors.clone(), &signers)
         .unwrap();
     sent.terms
         .verify_receipt(&receipt, new.identity.public())
         .unwrap();
     assert_eq!(contents(&store), contents(&old.store));
     assert_eq!(store.anchor(), old.store.anchor());
-    // Until a typed pairing authority proof is wired, explicitly compare
-    // with the independently held old store. This is not auto-trust from
-    // the received manifest, and the transfer receipt remains independently checked.
-    assert!(!store.is_anchored());
-    assert_eq!(store.adopt(new.signing()), Err(Error::Unanchored));
-    store.trust_current(old.store.anchor().head_hash()).unwrap();
-    assert!(store.is_settled());
+    assert!(store.is_anchored() && store.is_settled());
 
     // Máy mới ký lại danh mục; máy cũ rời tài khoản mà két vẫn mở được.
     store.adopt(new.signing()).unwrap();
@@ -220,6 +214,7 @@ fn a_restore_rejects_a_changed_marker_before_publication() {
     let mut restore = Restore::begin(disk.clone(), received.manifest(), &anchors).unwrap();
     old.feed(&mut restore, &mut received).unwrap();
     let (vault, _) = received.finish(&new.identity).unwrap();
+    let vault = vault.into_vault();
     // Another trusted observation occurred after begin, using a real record
     // produced by the independently held source, not an invented marker.
     let observed = old.anchors.load().unwrap().unwrap();
@@ -544,6 +539,7 @@ fn a_restore_does_not_finish_while_a_writer_is_open() {
     disk.overwrite(Dir::Objects, &support::hex(&ids[0]), old.object(&ids[0]));
     restore.recheck(&ids[0], &mut received).unwrap();
     let (vault, _) = received.finish(&new.identity).unwrap();
+    let vault = vault.into_vault();
     assert_eq!(
         restore
             .finish(vault, &new.secrets(), anchors.clone(), &signers)
@@ -583,6 +579,7 @@ fn a_restore_that_reports_failure_leaves_no_vault() {
             let mut restore = Restore::begin(disk.clone(), received.manifest(), &anchors).unwrap();
             old.feed(&mut restore, &mut received).unwrap();
             let (vault, _) = received.finish(&new.identity).unwrap();
+            let vault = vault.into_vault();
             disk.inject(step, fault);
             let result = restore
                 .finish(vault, &new.secrets(), anchors.clone(), &signers)
@@ -656,6 +653,7 @@ fn a_retry_after_a_failed_write_is_really_on_the_disk() {
             old.feed(&mut restore, &mut received).unwrap();
         }
         let (vault, _) = received.finish(&new.identity).unwrap();
+        let vault = vault.into_vault();
         let mut done = restore
             .finish(vault, &new.secrets(), anchors.clone(), &signers)
             .unwrap();
@@ -738,6 +736,7 @@ fn an_interrupted_restore_resumes_to_the_same_vault() {
         let mut restore = Restore::begin(disk.clone(), received.manifest(), anchors)?;
         old.feed(&mut restore, &mut received)?;
         let (vault, _) = received.finish(&new.identity)?;
+        let vault = vault.into_vault();
         let mut store = restore.finish(vault, &new.secrets(), anchors.clone(), &signers)?;
         store.trust_current(old.store.anchor().head_hash())
     };

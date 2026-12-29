@@ -1,10 +1,11 @@
 //! Những thứ chỉ hệ điều hành làm được: Keychain và số chỗ trống.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use duovault_vault_crypto::DeviceId;
 use duovault_vault_crypto::grant::DeviceIdentity;
 use duovault_vault_crypto::slots::DeviceWrapKey;
+use duovault_vault_store::disk::StdDisk;
 use duovault_vault_store::{AnchorStore, Error as StoreError};
 use zeroize::Zeroizing;
 
@@ -60,17 +61,54 @@ pub trait Platform: Send + Sync {
     fn free_bytes(&self) -> Option<u64>;
 }
 
-pub(crate) struct Anchors(pub(crate) Arc<dyn Platform>);
+// Dev-only process-wide serialization. Each adapter retains the actual open
+// StdDisk (and thus its directory flock) so the same folder cannot be opened
+// by an independent process during a transaction. Across different folders
+// or native processes this is NOT a secure-store CAS; production adapters
+// need a separately approved native atomic durable record contract.
+static ANCHOR_CAS: Mutex<()> = Mutex::new(());
+
+pub(crate) struct Anchors {
+    platform: Arc<dyn Platform>,
+    _directory: StdDisk,
+}
+
+impl Anchors {
+    pub(crate) fn new(platform: Arc<dyn Platform>, disk: &StdDisk) -> Self {
+        Self {
+            platform,
+            _directory: disk.clone(),
+        }
+    }
+}
 
 impl AnchorStore for Anchors {
     fn load(&self) -> Result<Option<Vec<u8>>, StoreError> {
-        self.0.load(SecretItem::Anchor).map_err(|_| StoreError::Io)
+        let _guard = ANCHOR_CAS.lock().map_err(|_| StoreError::Io)?;
+        self.platform
+            .load(SecretItem::Anchor)
+            .map_err(|_| StoreError::Io)
     }
 
-    fn save(&self, anchor: &[u8]) -> Result<(), StoreError> {
-        self.0
-            .save(SecretItem::Anchor, anchor.to_vec())
-            .map_err(|_| StoreError::Io)
+    fn compare_and_swap(
+        &self,
+        expected: Option<&[u8]>,
+        replacement: &[u8],
+    ) -> Result<bool, StoreError> {
+        let _guard = ANCHOR_CAS.lock().map_err(|_| StoreError::Io)?;
+        let current = self
+            .platform
+            .load(SecretItem::Anchor)
+            .map_err(|_| StoreError::Io)?;
+        if current.as_deref() != expected {
+            return Ok(false);
+        }
+        // A platform error is ambiguous; caller re-reads the authoritative
+        // store under the same mutex before making a decision.
+        self.platform
+            .save(SecretItem::Anchor, replacement.to_vec())
+            .map_err(|_| StoreError::Io)?;
+        Ok(true)
     }
 }
 
@@ -139,6 +177,49 @@ mod tests {
         fn free_bytes(&self) -> Option<u64> {
             None
         }
+    }
+
+    #[test]
+    fn dev_anchor_compare_and_swap_has_one_winner() {
+        use std::sync::Barrier;
+        struct AnchorFake(Mutex<Option<Vec<u8>>>);
+        impl Platform for AnchorFake {
+            fn load(&self, item: SecretItem) -> Result<Option<Vec<u8>>, PlatformError> {
+                assert_eq!(item, SecretItem::Anchor);
+                Ok(self.0.lock().unwrap().clone())
+            }
+            fn save(&self, item: SecretItem, value: Vec<u8>) -> Result<(), PlatformError> {
+                assert_eq!(item, SecretItem::Anchor);
+                *self.0.lock().unwrap() = Some(value);
+                Ok(())
+            }
+            fn free_bytes(&self) -> Option<u64> {
+                None
+            }
+        }
+        let root =
+            std::env::temp_dir().join(format!("duetvault-anchor-cas-{}", std::process::id()));
+        let disk = StdDisk::open(&root, || None).unwrap();
+        let platform = Arc::new(AnchorFake(Mutex::new(None)));
+        let a = Anchors::new(platform.clone(), &disk);
+        let b = Anchors::new(platform, &disk);
+        let barrier = Barrier::new(2);
+        let (one, two) = std::thread::scope(|scope| {
+            let one = scope.spawn(|| {
+                barrier.wait();
+                a.compare_and_swap(None, b"one").unwrap()
+            });
+            let two = scope.spawn(|| {
+                barrier.wait();
+                b.compare_and_swap(None, b"two").unwrap()
+            });
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        assert_ne!(one, two);
+        let expected = if one { b"one" } else { b"two" };
+        assert_eq!(a.load().unwrap().as_deref(), Some(expected.as_slice()));
+        drop((a, b, disk));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

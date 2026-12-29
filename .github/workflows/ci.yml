@@ -210,6 +210,15 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo deny check
+      # Bộ sinh Python là bản cài đặt thứ hai của định dạng; vector lệch là lỗi.
+      - name: Regenerate crypto vectors
+        run: |
+          python3 -m venv "$RUNNER_TEMP/vectors"
+          "$RUNNER_TEMP/vectors/bin/pip" install --quiet --only-binary :all: --require-hashes \
+            -r core/test-vectors/requirements.txt
+          for generator in core/test-vectors/generate_*.py; do
+            "$RUNNER_TEMP/vectors/bin/python" -B "$generator" --check
+          done
       - name: DB static check
         run: python3 backend/db/check_static.py
       - name: DB migration runner tests

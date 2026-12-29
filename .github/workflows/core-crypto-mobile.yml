@@ -11,6 +11,7 @@ on:
       - 'core/test-vectors/vault-crypto-*'
       - 'core/test-vectors/vault-store-*'
       - 'core/test-vectors/parser_cases.rs'
+      - 'core/test-vectors/external-primitives.json'
       - 'tools/mobile/verify_core_crypto.sh'
       - 'tools/mobile/android_test_runner.sh'
       - 'tools/mobile/verify_android_runtime.sh'

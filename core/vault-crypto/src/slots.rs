@@ -60,12 +60,13 @@ impl PasswordCost {
 
     /// # Errors
     /// [`Error::WeakParameters`] dưới mức tối thiểu, [`Error::LimitExceeded`]
-    /// trên 1 GiB, 16 lượt hoặc 4 làn.
+    /// trên 256 MiB, 4 lượt hoặc 4 làn. Trần áp cho cả khe đọc từ đĩa và
+    /// bản sao lưu: khe bị tráo không được làm máy yếu hết bộ nhớ. G3 có thể hạ.
     pub const fn new(memory_kib: u32, passes: u32, lanes: u32) -> Result<Self, Error> {
         if memory_kib < Self::MINIMUM.memory_kib || passes < Self::MINIMUM.passes || lanes == 0 {
             return Err(Error::WeakParameters);
         }
-        if memory_kib > 1024 * 1024 || passes > 16 || lanes > 4 {
+        if memory_kib > 256 * 1024 || passes > 4 || lanes > 4 {
             return Err(Error::LimitExceeded);
         }
         Ok(Self {

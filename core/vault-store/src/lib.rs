@@ -43,6 +43,6 @@ pub use import::{Import, NewFile, SealedImport};
 pub use restore::{Checker, Progress, Restore, RestoringObject};
 pub use store::{
     AnchorStore, CommitStatus, LockedVault, Report, RotationReport, Secrets, Signing, Store,
-    ensure_vacant,
+    ensure_vacant, vault_exists,
 };
 pub use trust::{TrustRecord, TrustState};

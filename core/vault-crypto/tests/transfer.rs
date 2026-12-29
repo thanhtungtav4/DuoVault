@@ -178,6 +178,7 @@ fn a_vault_moves_to_the_new_phone() {
         received.verify_object(file, &bytes.as_slice()).unwrap();
     }
     let (vault, receipt) = received.finish(&phone).unwrap();
+    let vault = vault.into_vault();
     outgoing
         .terms
         .verify_receipt(&receipt, phone.public())

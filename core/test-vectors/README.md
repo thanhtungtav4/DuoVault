@@ -16,6 +16,10 @@ python3 core/test-vectors/generate_vault_crypto_v1.py --check
 
 Workflow `core-crypto-mobile` chạy bộ này trên iOS simulator và Android emulator.
 
+`external-primitives.json` là vector công bố (RFC, bản nháp IETF) cho từng thuật toán mà lõi dùng, gõ lại từ nguồn ghi trong tệp; không sinh từ mã của dự án.
+
+Job Rust của CI chạy `--check` cho mọi bộ sinh; `requirements.txt` ghim gói Python theo mã băm.
+
 ## Chỉ server, chỉ chạy trên Rust
 
 Hàm băm có khóa của server không có trong bản di động (ADR-0014, Q6), nên hai tệp này không chạy trên iOS/Android. Ngoại lệ này đã ghi ở security-rules §1 mục 10 (CTO chốt 26/12/2026).

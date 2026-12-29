@@ -397,6 +397,21 @@ fn verify_generation<D: Disk>(
     Ok(())
 }
 
+/// Probe storage without deriving any key or trusting disk contents.
+/// A damaged or partial vault must not be overwritten by fresh creation.
+///
+/// # Errors
+/// Damaged storage or I/O failure.
+pub fn vault_exists<D: Disk>(disk: &D) -> Result<bool, Error> {
+    if !key_epochs(disk)?.is_empty() {
+        Ok(true)
+    } else if !disk.list(Dir::Objects)?.is_empty() {
+        Err(Error::Damaged)
+    } else {
+        Ok(false)
+    }
+}
+
 /// Thư mục chưa có gì của một két. Hỏi trước khi thay khóa thiết bị: mất cả hai tệp
 /// khóa mà còn ảnh thì tạo két không được, và khóa cũ vẫn có thể cần tới.
 ///
@@ -1059,7 +1074,10 @@ impl SignedCatalog {
 /// restored backup without a trusted exact marker stays read-only.
 pub(crate) enum Establish {
     Create,
-    Restore { observed: Option<Vec<u8>> },
+    Restore {
+        observed: Option<Vec<u8>>,
+        paired: bool,
+    },
 }
 
 pub(crate) fn restore_preflight(
@@ -1110,11 +1128,14 @@ pub(crate) fn establish<D: Disk, A: AnchorStore>(
             }
             (true, None)
         }
-        Establish::Restore { observed: expected } => {
+        Establish::Restore {
+            observed: expected,
+            paired,
+        } => {
             if observed != expected {
                 return Err(Error::ReopenRequired);
             }
-            (false, restore_preflight(observed.as_deref(), anchor)?)
+            (paired, restore_preflight(observed.as_deref(), anchor)?)
         }
     };
     ring.set_password(&key, secrets.password, secrets.cost)?;

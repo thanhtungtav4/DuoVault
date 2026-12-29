@@ -291,6 +291,25 @@ pub struct ReceivedVault {
     terms: Terms,
 }
 
+/// Két vừa nhận qua phiên ghép cặp đã đối chiếu mã, đủ mọi tệp. Chỉ
+/// [`ReceivedVault::finish`] tạo được, nên khôi phục từ sao lưu không thể nhận là
+/// đã ghép cặp để bỏ qua bước xác nhận mốc.
+#[derive(Debug)]
+pub struct PairedVault(Vault);
+
+impl PairedVault {
+    #[must_use]
+    pub const fn vault(&self) -> &Vault {
+        &self.0
+    }
+
+    /// Lấy két ra và **bỏ** bằng chứng ghép cặp.
+    #[must_use]
+    pub fn into_vault(self) -> Vault {
+        self.0
+    }
+}
+
 impl ReceivedVault {
     /// # Errors
     /// Xem [`Checklist::verify`].
@@ -313,7 +332,7 @@ impl ReceivedVault {
     ///
     /// # Errors
     /// [`Error::Incomplete`]; [`Error::ContextMismatch`] khi không phải máy nhận.
-    pub fn finish(self, identity: &DeviceIdentity) -> Result<(Vault, Vec<u8>), Error> {
+    pub fn finish(self, identity: &DeviceIdentity) -> Result<(PairedVault, Vec<u8>), Error> {
         self.checklist.finish()?;
         if self.terms.destination != identity.public().fingerprint() {
             return Err(Error::ContextMismatch);
@@ -322,7 +341,7 @@ impl ReceivedVault {
         receipt.bytes(&self.terms.hash());
         let signature = identity.sign(RECEIPT_LABEL, receipt.as_slice());
         receipt.bytes(&signature);
-        Ok((self.vault, receipt.finish()))
+        Ok((PairedVault(self.vault), receipt.finish()))
     }
 }
 

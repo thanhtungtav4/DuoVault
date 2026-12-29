@@ -656,7 +656,20 @@ def generate():
     }
 
 
+def check_published_xwing():
+    """Vector đầu của draft-connolly-cfrg-xwing-kem-06, phụ lục C.
+
+    Hạt giống là 96 byte đầu của SHAKE128 rỗng. Neo phần tự viết của tệp này (và
+    qua nó là Rust, vốn phải ra cùng byte) vào một nguồn ngoài dự án."""
+    stream = hashlib.shake_128(b"").digest(96)
+    shared, _ = xwing_encapsulate(xwing_public(stream[:32]), stream[32:])
+    expected = "d2df0522128f09dd8e2c92b1e905c793d8f57a54c3da25861f10bf4ca613e384"
+    if shared.hex() != expected:
+        sys.exit("X-Wing khác vector công bố")
+
+
 def main():
+    check_published_xwing()
     text = json.dumps(generate(), ensure_ascii=False, indent=2) + "\n"
     if sys.argv[1:] == ["--check"]:
         if OUTPUT.read_text(encoding="utf-8") != text:

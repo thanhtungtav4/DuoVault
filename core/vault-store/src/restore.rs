@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use duovault_vault_crypto::file::{EncryptedDigest, ReadAt};
 use duovault_vault_crypto::grant::DevicePublicKeys;
 use duovault_vault_crypto::manifest::Manifest;
-use duovault_vault_crypto::transfer::ReceivedVault;
+use duovault_vault_crypto::transfer::{PairedVault, ReceivedVault};
 use duovault_vault_crypto::vault::{Checklist, Vault};
 use duovault_vault_crypto::{Error as CryptoError, FileId};
 
@@ -391,6 +391,33 @@ impl<D: Disk> Restore<D> {
         anchors: A,
         signers: &[DevicePublicKeys],
     ) -> Result<Store<D, A>, Error> {
+        self.finish_inner(vault, secrets, anchors, signers, false)
+    }
+
+    /// Commit an authenticated pairing receipt candidate. Only the sealed
+    /// `PairedVault` produced by a completed authentic pairing can use this
+    /// path; an ordinary restored `Vault` is never silently elevated.
+    ///
+    /// # Errors
+    /// Same as ordinary restore, including a changed/rolled-back trust marker.
+    pub fn finish_paired<A: AnchorStore>(
+        self,
+        paired: PairedVault,
+        secrets: &Secrets<'_>,
+        anchors: A,
+        signers: &[DevicePublicKeys],
+    ) -> Result<Store<D, A>, Error> {
+        self.finish_inner(paired.into_vault(), secrets, anchors, signers, true)
+    }
+
+    fn finish_inner<A: AnchorStore>(
+        self,
+        vault: Vault,
+        secrets: &Secrets<'_>,
+        anchors: A,
+        signers: &[DevicePublicKeys],
+        paired: bool,
+    ) -> Result<Store<D, A>, Error> {
         let scope = vault.key.scope();
         let catalog = SignedCatalog::open(
             vault.signed_manifest,
@@ -425,6 +452,7 @@ impl<D: Disk> Restore<D> {
             signers,
             Establish::Restore {
                 observed: self.observed,
+                paired,
             },
         )
     }
