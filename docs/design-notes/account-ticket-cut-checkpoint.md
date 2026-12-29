@@ -297,3 +297,16 @@ scoped strict Clippy with `pg17_tests` configured also passed offline.
 No owner-debt raw lease guard change/test, native lock/closure, journal
 mark, quarantine/drain or security-unlock integration was performed.
 No gate or AC is promoted by these scoped checks.
+
+### Bước D2 — dữ liệu lịch sử trước prefix 61
+
+Bốn cụm PG17 tạm độc lập kiểm prefix 60 có dữ liệu, áp 0061, rồi
+thử áp 0062. Seed khóa/đang chờ mở/đóng chỉ là hình chứng cứ cấu
+trúc của schema cũ: không gọi luồng unlock/closure, không sửa giờ
+24h. Đối chiếu toàn bộ row lịch sử đầu nguồn, cut, operation/history,
+ledger và tài khoản đối chứng không bị ảnh hưởng. Ba trạng thái
+hạn chế có cut thật đều bị từ chối đúng preflight, ledger 61, không
+có bảng nghĩa vụ/receipt và dữ liệu nguyên vẹn. Ca không bị ảnh
+hưởng áp 62, kết nối lại 0 pending, fingerprint catalog và owner/ACL
+app/worker/PUBLIC của hai bảng đúng, không suy diễn nghĩa vụ.
+Không mở đường tắt nâng cấp: thiếu cutoff lịch sử vẫn cần review.

@@ -5202,61 +5202,143 @@ def fresh_apply():
     legacy_account_cut_upgrade_rejected()
 
 
-def legacy_account_cut_upgrade_rejected():
-    """0062 must refuse a committed, legal old cut without a known cutoff.
-
-    The original guarded lock head/operation is synthetic structural
-    fixture data, not proof of the native account authority adapter.
-    No unlock is executed and no historic watermark is fabricated.
+def legacy_account_cut_upgrade_rejected(kinds=("unaffected", "locked", "unlock_pending", "closed")):
+    """Existing prefix60 synthetic history must be preserved, not rewritten.
+    Structural head bundles exercise historical schema only (not the native
+    account authority, unlock or closure adapters).
     """
-    with fixture() as cid:
-        cmd = psql(cid, "postgres")
-        version = int(subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True))
-        require(170000 <= version < 180000, "PG major must be 17")
-        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
-        run(cid, range(1, 62), final=False)
-        db = login_checks.Db(lambda user: psql(cid, user))
-        account, _, _ = login_checks.seed_account(db)
-        # Account genesis already exists. Execute only the exact existing
-        # structural lock head and operation bundle in a fresh app-role tx;
-        # 0052 itself creates the cut and checks the source at COMMIT.
-        bundle = _0030_lock_statements(account)[-2:]
-        db.ok("BEGIN;\n" + "\n".join(bundle) + "\nCOMMIT;")
-        snapshot = f"""SELECT l.state_kind,l.generation,l.lock_epoch,
-                       c.source_kind,c.source_operation_id,c.mark_kind,
-                       c.source_generation,c.lock_epoch,c.recorded_at,
-                       o.operation_kind,o.resulting_generation,o.occurred_at
-                FROM app.account_locks l
-                JOIN app.space_fixture_account_read_cuts c USING(account_id)
-                JOIN app.account_lock_operations o
-                  ON (o.account_id,o.operation_id)=(c.account_id,c.source_operation_id)
-                WHERE l.account_id='{account}';"""
-        before = db.ok(snapshot)
-        require(len(before) == 1 and before[0].startswith(
-            f"locked|2|1|lock|{_LOCK_OPERATION_0030}|account|2|1|"),
-            "0062 actual committed legacy source cut missing")
+    for kind in kinds:
+        with fixture() as cid:
+            cmd = psql(cid, "postgres")
+            version = int(subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True))
+            require(170000 <= version < 180000, "PG major must be 17")
+            subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
+            run(cid, range(1, 61), final=False)
+            db = login_checks.Db(lambda user: psql(cid, user))
+            account, email, _ = login_checks.seed_account(db)
+            other, _, _ = login_checks.seed_account(db)
+            # login seed is intentionally OTP-only. Add the exact closure
+            # genesis rows (account-created instant), as in session_store.rs.
+            db.ok(f"""INSERT INTO app.account_closures(account_id,generation,created_at,last_event_at,state_kind,task_kind)
+                     SELECT account_id,1,created_at,created_at,'active','not_required'
+                     FROM app.accounts WHERE account_id IN ('{account}','{other}');""")
+            if kind in ("locked", "unlock_pending"):
+                # Only the historical, schema-valid head and operation rows;
+                # no invocation of any unlock authority, and no epoch change
+                # back to unlocked. Pending has the real 86400-second deadline.
+                bundle = _0030_lock_statements(account)[-2:]
+                db.ok("BEGIN;\n" + "\n".join(bundle) + "\nCOMMIT;")
+                if kind == "unlock_pending":
+                    bundle = [
+                        _0030_initiate_head_statement(account, _INITIATE_OPERATION_0030, 3),
+                        _0030_operation_statement(account, _INITIATE_OPERATION_0030,
+                                                  "unlock_initiated", "NULL", "unlock_pending", 3),
+                        _0030_history_statement(account, _INITIATE_OPERATION_0030),
+                    ]
+                    db.ok("BEGIN;\n" + "\n".join(bundle) + "\nCOMMIT;")
+            elif kind == "closed":
+                # Structural history following the existing closed-account
+                # fixture; not a native closure path. No backup/cloud resources.
+                op, closure, device = (str(uuid.uuid4()) for _ in range(3))
+                instant = _INSTANT_0030
+                close_bundle = f"""BEGIN;
+                    INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,
+                      fingerprint,family,kind,outcome,resulting_generation,recorded_at)
+                    VALUES('{account}','{op}',2,decode(repeat('03',32),'hex'),
+                      'account_closure','confirm_closure','closed',2,{instant});
+                    UPDATE app.account_operation_ledgers SET generation=3,entry_count=2,
+                      next_sequence=3,updated_at={instant} WHERE account_id='{account}';
+                    UPDATE app.account_closures SET state_kind='closed',closure_id='{closure}',
+                      closed_at={instant},deletion_deadline={instant}+interval '2592000 seconds',
+                      generation=2,last_event_at={instant},last_operation_id='{op}',
+                      last_operation_kind='confirm_closure',last_operation_device_id='{device}',
+                      last_operation_method='vault_password',last_operation_contact_identity_id='{email}'
+                      WHERE account_id='{account}';
+                    INSERT INTO app.account_closure_obligations(account_id,item_kind,backup_disposition,
+                      status_kind,completed_kind)
+                    VALUES('{account}','backup','no_backup','completed','no_backup');
+                    COMMIT;"""
+                subprocess.run(psql(cid, "duetvault_app"), input=close_bundle, text=True,
+                               stdout=subprocess.DEVNULL, check=True)
+            # Snapshot whole historical rows, including unrelated account
+            # heads and journal rows; deterministic ordering, no secrets.
+            def snapshot():
+                tables = ("accounts", "account_locks", "account_closures", "account_lock_operations",
+                          "account_unlock_initiate_history", "account_closure_obligations",
+                          "account_operation_ledgers", "account_operation_ledger_entries",
+                          "space_fixture_account_read_cuts")
+                return [db.ok(f"SELECT row_to_json(t)::text FROM app.{table} t "
+                              f"WHERE account_id IN ('{account}','{other}') ORDER BY 1;")
+                        for table in tables]
 
-        migration = next(m for m in runner.discover_migrations(DB / "migrations") if m.version == 62)
-        _begin, insert, source, _verify = runner.build_apply_steps(migration)
-        data = (DB / "migrations" / source.source_name).read_bytes()
-        require(runner.validate_file_bytes(migration.name, data) == source.source_sha256, migration.name)
-        with contextlib.closing(Session(cid, on_error_stop=False)) as s:
-            s.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
-            s.send("BEGIN;")
-            s.bind(insert.sql, insert.parameters)
-            errors, probe = send_planted_migration(s, base64.b64encode(data).decode("ascii"))
-            s.send("ROLLBACK;")
-            require_preflight_rejection(62, "committed legacy account cut", preflight_message(migration.name, data),
-                                        errors, probe)
-            require(s.send("SELECT count(*) FROM migration.applied_migrations;") == ["61"],
-                    "0062 legacy refusal changed migration ledger")
-            require(s.send("SELECT to_regclass('app.account_ticket_cut_obligations') IS NULL,"
-                           "to_regclass('app.account_ticket_cut_expiry_receipts') IS NULL;") == ["t|t"],
-                    "0062 legacy refusal left obligation or receipt tables")
-            require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "advisory lock release failed")
-        require(db.ok(snapshot) == before, "0062 legacy refusal changed the original source witness")
-        print("0062 committed prefix61 legacy locked cut: preflight refusal, source and ledger unchanged",
-              flush=True)
+            before = snapshot()
+            require(db.ok(f"SELECT count(*) FROM app.space_fixture_account_read_cuts WHERE account_id='{account}'")
+                    == (["0"] if kind == "unaffected" else ["1"]), "prefix60 cut witness missing")
+            if kind == "closed":
+                require(db.ok(f"""SELECT c.source_kind,c.mark_kind,c.source_generation,
+                    a.state_kind,a.last_operation_id=c.source_operation_id
+                    FROM app.space_fixture_account_read_cuts c JOIN app.account_closures a USING(account_id)
+                    WHERE c.account_id='{account}';""") == ["closure|account|2|closed|t"],
+                    "prefix60 exact closure source mismatch")
+            elif kind != "unaffected":
+                require(db.ok(f"""SELECT c.source_kind,c.mark_kind,c.source_generation,c.lock_epoch,
+                    a.state_kind,c.source_operation_id=o.operation_id
+                    FROM app.space_fixture_account_read_cuts c JOIN app.account_locks a USING(account_id)
+                    JOIN app.account_lock_operations o ON (o.account_id,o.operation_id)=(c.account_id,c.source_operation_id)
+                    WHERE c.account_id='{account}';""") == [f"lock|account|2|1|{kind}|t"],
+                    "prefix60 exact lock source mismatch")
+
+            run(cid, [61], final=False)
+            require(snapshot() == before, "0061 changed historical source/state")
+            if kind == "unaffected":
+                run(cid, [62], final=False)
+                with contextlib.closing(Session(cid)) as session:
+                    session.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+                    complete = plan(session)
+                    require(len(complete.applied) == 62 and not complete.pending,
+                            "prefix60 upgrade reconnect ledger mismatch")
+                    require(session.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"],
+                            "prefix60 reconnect advisory unlock failed")
+                require(snapshot() == before, "unaffected upgrade changed state")
+                require(db.ok("SELECT count(*) FROM app.account_ticket_cut_obligations;") == ["0"],
+                        "unaffected upgrade invented obligation")
+                with contextlib.closing(Session(cid, user="duetvault_app")) as session:
+                    projection_checks.check_catalog(DB, session, version=62)
+                    require(session.send("""SELECT relname,relowner='duetvault_owner'::regrole,
+                         has_table_privilege('duetvault_app',oid,'SELECT'),
+                         has_table_privilege('duetvault_app',oid,'INSERT'),
+                         has_table_privilege('duetvault_app',oid,'UPDATE,DELETE'),
+                         has_table_privilege('duetvault_worker',oid,'SELECT,INSERT,UPDATE,DELETE'),
+                         has_table_privilege('public',oid,'SELECT,INSERT,UPDATE,DELETE')
+                        FROM pg_class WHERE oid IN ('app.account_ticket_cut_obligations'::regclass,
+                          'app.account_ticket_cut_expiry_receipts'::regclass) ORDER BY relname;""")
+                        == ["account_ticket_cut_expiry_receipts|t|t|t|f|f|f",
+                            "account_ticket_cut_obligations|t|t|t|f|f|f"],
+                        "0062 exact obligation/receipt owner and ACL")
+                print("0062 prefix60 unaffected: apply/reconnect, unchanged history/catalog/ACL", flush=True)
+                continue
+
+            migration = next(m for m in runner.discover_migrations(DB / "migrations") if m.version == 62)
+            _begin, insert, source, _verify = runner.build_apply_steps(migration)
+            data = (DB / "migrations" / source.source_name).read_bytes()
+            require(runner.validate_file_bytes(migration.name, data) == source.source_sha256, migration.name)
+            with contextlib.closing(Session(cid, on_error_stop=False)) as s:
+                s.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+                s.send("BEGIN;")
+                s.bind(insert.sql, insert.parameters)
+                errors, probe = send_planted_migration(s, base64.b64encode(data).decode("ascii"))
+                s.send("ROLLBACK;")
+                require_preflight_rejection(62, f"committed prefix60 {kind} account cut",
+                                            preflight_message(migration.name, data), errors, probe)
+                require(s.send("SELECT count(*) FROM migration.applied_migrations;") == ["61"],
+                        "0062 legacy refusal changed migration ledger")
+                require(s.send("SELECT to_regclass('app.account_ticket_cut_obligations') IS NULL,"
+                               "to_regclass('app.account_ticket_cut_expiry_receipts') IS NULL;") == ["t|t"],
+                        "0062 legacy refusal left obligation or receipt tables")
+                require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "advisory lock release failed")
+            require(snapshot() == before, "0062 legacy refusal changed source/state/history")
+            print(f"0062 committed prefix60 legacy {kind}: refusal, history and ledger unchanged",
+                  flush=True)
 
 
 def historical_owner():
