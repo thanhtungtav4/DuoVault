@@ -535,6 +535,10 @@ async fn publish(
     pg.mark_fake_object_uploaded(actor, object, size, hash)
         .await
         .unwrap();
+    let expected_manifest_version = pg
+        .fake_upload_manifest_version(actor, object)
+        .await
+        .unwrap();
     pg.commit_fake_space_upload(
         actor,
         FixtureCommitUpload {
@@ -542,6 +546,7 @@ async fn publish(
             upload_id,
             operation_id: UploadOperationId::new(),
         },
+        expected_manifest_version,
     )
     .await
     .unwrap();
@@ -679,7 +684,7 @@ impl Harness {
         }
     }
     pub(crate) async fn proxy(&mut self, delay: Duration) -> SocketAddr {
-        let r = duovault_proxy::dev_read_proxy::loopback_read_routes(ProxyConfig {
+        let server = duovault_proxy::dev_read_proxy::LoopbackReadServer::new(ProxyConfig {
             app: self.app,
             broker: self.broker,
             internal_token: self.proxy_internal.clone(),
@@ -688,12 +693,20 @@ impl Harness {
             chunk_delay: delay,
         })
         .unwrap();
-        let r = if let Some(obs) = &self.peer_observations {
-            observe_peer(r, obs.clone(), 3)
+        let server = if let Some(obs) = &self.peer_observations {
+            let obs = obs.clone();
+            server
+                .with_host_observation(move |body| {
+                    assert!(crate::dev_peer_capture::plaintext_free(body));
+                    obs.calls[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                })
+                .unwrap()
         } else {
-            r
+            server
         };
-        let (addr, t) = listen(r).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = tokio::spawn(async move { server.serve(listener).await.unwrap() });
         self.tasks.push(t);
         addr
     }
@@ -1071,7 +1084,12 @@ async fn fixture_read_tcp_real_proxy_kill_restart_and_slot_deadline() {
         u64::try_from((deadline - now().get()).max(0) + 1).unwrap(),
     ))
     .await;
-    // Outstanding expires independently of a terminal worker action.
+    // No terminal worker has observed the deadline. The actual abandoned
+    // slots/offsets still exist; issue must itself observe and purge eligible
+    // terminal rows without reusing any old ticket/challenge/permit refs.
+    let (in_flight,granted):(i64,i64)=sqlx::query_as("SELECT count(*) FILTER(WHERE t.state_kind='in_flight'),COALESCE(sum(p.granted_bytes),0)::bigint FROM app.account_access_ticket_entries t LEFT JOIN app.space_fixture_read_progress p USING(ticket_id) WHERE t.account_id=$1").bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(in_flight, 4);
+    assert!(granted >= i64::try_from(4 * MIB).unwrap());
     assert_eq!(
         http(
             h.app,
@@ -1085,10 +1103,12 @@ async fn fixture_read_tcp_real_proxy_kill_restart_and_slot_deadline() {
         .0,
         Some(200)
     );
-    pg.observe_fake_read_ticket_time(owner.expected.account_id)
-        .await
-        .unwrap();
-    let (aborted,granted):(i64,i64)=sqlx::query_as("SELECT count(*) FILTER(WHERE t.state_kind='aborted' AND t.abort_cause='deadline'),COALESCE(sum(p.granted_bytes),0)::bigint FROM app.account_access_ticket_entries t LEFT JOIN app.space_fixture_read_progress p USING(ticket_id) WHERE t.account_id=$1").bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
-    assert_eq!(aborted, 4);
-    assert!(granted >= i64::try_from(4 * MIB).unwrap());
+    let old: Vec<Uuid> = requests.iter().map(|(ticket, _)| *ticket).collect();
+    let retained:(i64,i64,i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.account_access_ticket_entries WHERE account_id=$1 AND ticket_id=ANY($2)),(SELECT count(*) FROM app.space_fixture_read_bindings WHERE ticket_id=ANY($2)),(SELECT count(*) FROM app.space_fixture_read_challenges WHERE ticket_id=ANY($2)),(SELECT count(*) FROM app.space_fixture_read_progress WHERE ticket_id=ANY($2)),(SELECT count(*) FROM app.space_fixture_read_permits WHERE ticket_id=ANY($2)),(SELECT count(*) FROM app.account_access_ticket_refs WHERE account_id=$1 AND ticket_id=ANY($2))").bind(owner.expected.account_id.as_uuid()).bind(&old).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(retained, (0, 0, 0, 0, 0, 4));
+    let issued:i64=sqlx::query_scalar("SELECT count(*) FROM app.account_access_ticket_entries WHERE account_id=$1 AND state_kind='issued'").bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(issued, 1);
+    let (status, body) = finish_wire(read_start(&h, restarted.addr, *t, r).await, data.len()).await;
+    assert_eq!(status, Some(404));
+    assert!(body.is_empty());
 }

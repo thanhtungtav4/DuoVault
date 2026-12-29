@@ -173,6 +173,224 @@ fn issued_in_rate_window(issued_at: UnixSeconds, now: UnixSeconds) -> bool {
         && i128::from(now.get()) - i128::from(issued_at.get()) < i128::from(ISSUE_RATE_WINDOW_SECS)
 }
 
+/// Sequence at which the entry stopped holding its historical slot, if
+/// it was an explicit mutation. Observed expiry/deadline is governed by
+/// expires_at rather than an invented sequence. Entry/state validation has
+/// already established the matching finish/mark evidence.
+fn historical_terminal_sequence(
+    entry: &AccessTicketEntryRecord,
+    marks: &[RevocationMarkRecord],
+) -> Result<Option<u64>, AccessTicketError> {
+    let invalid = AccessTicketError::InvalidRecord;
+    match entry.state {
+        TicketState::Issued | TicketState::InFlight { .. } | TicketState::Expired { .. } => {
+            Ok(None)
+        }
+        TicketState::Completed { .. }
+        | TicketState::Aborted {
+            cause: TicketAbortCause::Client | TicketAbortCause::Proxy,
+            ..
+        } => entry.finish.map(|f| Some(f.sequence)).ok_or(invalid),
+        TicketState::Aborted {
+            cause: TicketAbortCause::Deadline,
+            ..
+        } => Ok(entry.finish.map(|f| f.sequence)),
+        TicketState::Aborted {
+            cause: TicketAbortCause::RevokedImmediate,
+            finished_at,
+        } => marks
+            .iter()
+            .filter(|mark| {
+                mark.sequence > entry.sequence
+                    && entry
+                        .consume
+                        .as_ref()
+                        .is_some_and(|consume| consume.sequence < mark.sequence)
+                    && mark.scope.matches(entry.binding)
+                    && mark.recorded_at == finished_at
+                    && !mark
+                        .charges
+                        .iter()
+                        .any(|charge| charge.ticket_id == entry.binding.ticket_id)
+            })
+            .map(|mark| mark.sequence)
+            .min()
+            .map(Some)
+            .ok_or(invalid),
+        TicketState::Revoked { revoked_at } => marks
+            .iter()
+            .filter(|mark| {
+                mark.sequence > entry.sequence
+                    && mark.scope.is_immediate_cut()
+                    && mark.scope.matches(entry.binding)
+                    && mark.recorded_at == revoked_at
+            })
+            .map(|mark| mark.sequence)
+            .min()
+            .map(Some)
+            .ok_or(invalid),
+    }
+}
+
+/// The rehydrate preflight proves ascending unique sequence, monotonic
+/// issue instants, and every expiry equal to issue + the same validated TTL.
+/// Validate rate first: equal-second later sequences count toward the same
+/// rate window, unlike outstanding. Once valid, TTL <= 90 and rate <= 60
+/// imply at most 120 candidate rows in any historical outstanding scan.
+fn validate_historical_issue_limits(
+    record: &AccountAccessTicketsRecord,
+    policy: AccessTicketPolicy,
+) -> Result<(), AccessTicketError> {
+    let invalid = AccessTicketError::InvalidRecord;
+    let entries = &record.entries;
+    let rate_cap = usize::try_from(policy.max_issued_per_minute).map_err(|_| invalid)?;
+    let mut left = 0;
+    let mut end = 0;
+    while end < entries.len() {
+        let at = entries[end].issued_at;
+        while end < entries.len() && entries[end].issued_at == at {
+            end += 1;
+        }
+        while left < end && !issued_in_rate_window(entries[left].issued_at, at) {
+            left += 1;
+        }
+        if end - left > rate_cap {
+            return Err(invalid);
+        }
+    }
+    let terminal: Vec<Option<u64>> = entries
+        .iter()
+        .map(|entry| historical_terminal_sequence(entry, &record.marks))
+        .collect::<Result<_, _>>()?;
+    left = 0;
+    for (index, entry) in entries.iter().enumerate() {
+        let at = entry.issued_at;
+        while left < index && entries[left].expires_at <= at {
+            left += 1;
+        }
+        let mut account_count = 0_u32;
+        let mut device_space_count = 0_u32;
+        for (other, stopped) in entries[left..=index].iter().zip(&terminal[left..=index]) {
+            if at < other.expires_at && stopped.is_none_or(|sequence| sequence > entry.sequence) {
+                account_count = account_count.saturating_add(1);
+                if other.binding.device_id == entry.binding.device_id
+                    && other.binding.space_id == entry.binding.space_id
+                {
+                    device_space_count = device_space_count.saturating_add(1);
+                }
+            }
+        }
+        if account_count > policy.max_outstanding_per_account
+            || device_space_count > policy.max_outstanding_per_device_space
+        {
+            return Err(invalid);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn historical_issue_limits_pair_oracle(
+    record: &AccountAccessTicketsRecord,
+    policy: AccessTicketPolicy,
+) -> Result<(), AccessTicketError> {
+    let invalid = AccessTicketError::InvalidRecord;
+    for entry in &record.entries {
+        let at = entry.issued_at;
+        let mut account_count = 0_u32;
+        let mut device_space_count = 0_u32;
+        for other in &record.entries {
+            if other.sequence > entry.sequence || other.issued_at > at {
+                continue;
+            }
+            // Vé còn outstanding tại điểm cấp của `entry`
+            // khi chưa tới hạn và chuyển terminal của nó
+            // chưa xảy ra trước điểm cấp đó. Sequence phân
+            // biệt cùng giây: hoàn tất/dấu cắt có sequence
+            // sau cấp nghĩa là tại điểm cấp vé vẫn giữ
+            // slot, dù mốc terminal cùng giây cấp. Terminal
+            // do quan sát thời gian (`Expired`/abort
+            // `Deadline` không finish record) hiệu lực tại
+            // hạn vé nên chỉ cổng `at < expires_at` quyết.
+            let outstanding = at < other.expires_at
+                && match other.state {
+                    TicketState::Issued
+                    | TicketState::InFlight { .. }
+                    | TicketState::Expired { .. } => true,
+                    TicketState::Completed { .. }
+                    | TicketState::Aborted {
+                        cause: TicketAbortCause::Client | TicketAbortCause::Proxy,
+                        ..
+                    } => other
+                        .finish
+                        .is_some_and(|finish| finish.sequence > entry.sequence),
+                    TicketState::Aborted {
+                        cause: TicketAbortCause::Deadline,
+                        ..
+                    } => other
+                        .finish
+                        .is_none_or(|finish| finish.sequence > entry.sequence),
+                    TicketState::Aborted {
+                        cause: TicketAbortCause::RevokedImmediate,
+                        finished_at,
+                    } => record
+                        .marks
+                        .iter()
+                        .filter(|mark| {
+                            mark.sequence > other.sequence
+                                && other
+                                    .consume
+                                    .as_ref()
+                                    .is_some_and(|consume| consume.sequence < mark.sequence)
+                                && mark.scope.matches(other.binding)
+                                && mark.recorded_at == finished_at
+                                && !mark
+                                    .charges
+                                    .iter()
+                                    .any(|charge| charge.ticket_id == other.binding.ticket_id)
+                        })
+                        .map(|mark| mark.sequence)
+                        .min()
+                        .is_some_and(|sequence| sequence > entry.sequence),
+                    TicketState::Revoked { revoked_at } => record
+                        .marks
+                        .iter()
+                        .filter(|mark| {
+                            mark.sequence > other.sequence
+                                && mark.scope.is_immediate_cut()
+                                && mark.scope.matches(other.binding)
+                                && mark.recorded_at == revoked_at
+                        })
+                        .map(|mark| mark.sequence)
+                        .min()
+                        .is_some_and(|sequence| sequence > entry.sequence),
+                };
+            if outstanding {
+                account_count = account_count.saturating_add(1);
+                if other.binding.device_id == entry.binding.device_id
+                    && other.binding.space_id == entry.binding.space_id
+                {
+                    device_space_count = device_space_count.saturating_add(1);
+                }
+            }
+        }
+        if account_count > policy.max_outstanding_per_account
+            || device_space_count > policy.max_outstanding_per_device_space
+        {
+            return Err(invalid);
+        }
+        let in_window = record
+            .entries
+            .iter()
+            .filter(|other| issued_in_rate_window(other.issued_at, at))
+            .count();
+        if in_window > usize::try_from(policy.max_issued_per_minute).unwrap_or(0) {
+            return Err(invalid);
+        }
+    }
+    Ok(())
+}
+
 /// Tổng bão hòa thay vì cộng tràn: bất biến trần H1 giữ từng
 /// tổng nhỏ, nhưng tổng qua nhiều dấu/khoản ở cực trị không
 /// được wrap thành số nhỏ (báo cáo/kiểm trần sẽ tưởng còn chỗ)
@@ -2712,100 +2930,7 @@ impl AccountAccessTickets {
                 }
             }
         }
-        // Outstanding lịch sử tại từng mốc cấp + cửa sổ tần suất.
-        for entry in &record.entries {
-            let at = entry.issued_at;
-            let mut account_count = 0_u32;
-            let mut device_space_count = 0_u32;
-            for other in &record.entries {
-                if other.sequence > entry.sequence || other.issued_at > at {
-                    continue;
-                }
-                // Vé còn outstanding tại điểm cấp của `entry`
-                // khi chưa tới hạn và chuyển terminal của nó
-                // chưa xảy ra trước điểm cấp đó. Sequence phân
-                // biệt cùng giây: hoàn tất/dấu cắt có sequence
-                // sau cấp nghĩa là tại điểm cấp vé vẫn giữ
-                // slot, dù mốc terminal cùng giây cấp. Terminal
-                // do quan sát thời gian (`Expired`/abort
-                // `Deadline` không finish record) hiệu lực tại
-                // hạn vé nên chỉ cổng `at < expires_at` quyết.
-                let outstanding = at < other.expires_at
-                    && match other.state {
-                        TicketState::Issued
-                        | TicketState::InFlight { .. }
-                        | TicketState::Expired { .. } => true,
-                        TicketState::Completed { .. }
-                        | TicketState::Aborted {
-                            cause: TicketAbortCause::Client | TicketAbortCause::Proxy,
-                            ..
-                        } => other
-                            .finish
-                            .is_some_and(|finish| finish.sequence > entry.sequence),
-                        TicketState::Aborted {
-                            cause: TicketAbortCause::Deadline,
-                            ..
-                        } => other
-                            .finish
-                            .is_none_or(|finish| finish.sequence > entry.sequence),
-                        TicketState::Aborted {
-                            cause: TicketAbortCause::RevokedImmediate,
-                            finished_at,
-                        } => record
-                            .marks
-                            .iter()
-                            .filter(|mark| {
-                                mark.sequence > other.sequence
-                                    && other
-                                        .consume
-                                        .as_ref()
-                                        .is_some_and(|consume| consume.sequence < mark.sequence)
-                                    && mark.scope.matches(other.binding)
-                                    && mark.recorded_at == finished_at
-                                    && !mark
-                                        .charges
-                                        .iter()
-                                        .any(|charge| charge.ticket_id == other.binding.ticket_id)
-                            })
-                            .map(|mark| mark.sequence)
-                            .min()
-                            .is_some_and(|sequence| sequence > entry.sequence),
-                        TicketState::Revoked { revoked_at } => record
-                            .marks
-                            .iter()
-                            .filter(|mark| {
-                                mark.sequence > other.sequence
-                                    && mark.scope.is_immediate_cut()
-                                    && mark.scope.matches(other.binding)
-                                    && mark.recorded_at == revoked_at
-                            })
-                            .map(|mark| mark.sequence)
-                            .min()
-                            .is_some_and(|sequence| sequence > entry.sequence),
-                    };
-                if outstanding {
-                    account_count = account_count.saturating_add(1);
-                    if other.binding.device_id == entry.binding.device_id
-                        && other.binding.space_id == entry.binding.space_id
-                    {
-                        device_space_count = device_space_count.saturating_add(1);
-                    }
-                }
-            }
-            if account_count > policy.max_outstanding_per_account
-                || device_space_count > policy.max_outstanding_per_device_space
-            {
-                return Err(invalid);
-            }
-            let in_window = record
-                .entries
-                .iter()
-                .filter(|other| issued_in_rate_window(other.issued_at, at))
-                .count();
-            if in_window > usize::try_from(policy.max_issued_per_minute).unwrap_or(0) {
-                return Err(invalid);
-            }
-        }
+        validate_historical_issue_limits(&record, policy)?;
         // Dấu thu hồi: served sắp xếp/duy nhất, đặt chỗ H1 khớp
         // dấu/khóa/trần, vé đã tiêu thụ khớp dấu ân hạn phải có
         // khoản đặt chỗ, vé chưa tiêu thụ không có khoản nào.
@@ -6458,6 +6583,96 @@ mod tests {
     }
 
     #[test]
+    fn historical_issue_sliding_window_matches_pair_oracle_on_large_and_cut_histories() {
+        let fx = Fx::new();
+        let policy = AccessTicketPolicy::cto();
+        let mut agg = fx.agg();
+        // 384 real domain issues, retained terminal history. Exact TTL border
+        // means each previous batch stops holding its four slots at next issue.
+        for batch in 0..96 {
+            let now = 10 + i64::from(batch) * 90;
+            if batch > 0 {
+                agg.observe_time(at(now)).expect("observe boundary");
+            }
+            for _ in 0..4 {
+                fx.issue_ok(&mut agg, fx.binding(TicketOperation::Read), now);
+            }
+        }
+        let rec = agg.to_record();
+        assert_eq!(rec.entries.len(), 384);
+        assert_eq!(
+            validate_historical_issue_limits(&rec, policy),
+            historical_issue_limits_pair_oracle(&rec, policy)
+        );
+        assert!(validate_historical_issue_limits(&rec, policy).is_ok());
+        let mut forged = agg.to_record();
+        // Five same-second entries remain in order, same expiry. Rate is
+        // valid but the fifth exceeds device-space outstanding.
+        forged.entries[4].issued_at = forged.entries[3].issued_at;
+        forged.entries[4].expires_at = forged.entries[3].expires_at;
+        assert_eq!(
+            validate_historical_issue_limits(&forged, policy),
+            historical_issue_limits_pair_oracle(&forged, policy)
+        );
+        assert_eq!(
+            validate_historical_issue_limits(&forged, policy),
+            Err(AccessTicketError::InvalidRecord)
+        );
+        let mut forged = agg.to_record();
+        // Full same-second group must include later issue sequences (61st).
+        for entry in forged.entries.iter_mut().take(61) {
+            entry.issued_at = at(10);
+            entry.expires_at = at(100);
+        }
+        assert_eq!(
+            validate_historical_issue_limits(&forged, policy),
+            historical_issue_limits_pair_oracle(&forged, policy)
+        );
+        assert_eq!(
+            validate_historical_issue_limits(&forged, policy),
+            Err(AccessTicketError::InvalidRecord)
+        );
+        let (cuts, _, _) = rich_agg(&fx);
+        let rec = cuts.to_record();
+        assert_eq!(
+            validate_historical_issue_limits(&rec, policy),
+            historical_issue_limits_pair_oracle(&rec, policy)
+        );
+        // Actual same-second finishes free their slots before later issues.
+        let mut done = fx.agg();
+        for challenge in 1..=60 {
+            let b = fx.binding(TicketOperation::Read);
+            fx.issue_ok(&mut done, b, 10);
+            consume_ok(&mut done, b, challenge, 10);
+            done.finish(
+                TicketOperationId::new(),
+                b.ticket_id,
+                TicketFinishEnd::Completed,
+                at(10),
+            )
+            .unwrap();
+        }
+        fx.issue_ok(&mut done, fx.binding(TicketOperation::Read), 70); // half-open 60 boundary
+        let rec = done.to_record();
+        assert_eq!(
+            validate_historical_issue_limits(&rec, policy),
+            historical_issue_limits_pair_oracle(&rec, policy)
+        );
+        assert!(validate_historical_issue_limits(&rec, policy).is_ok());
+        let mut early = done.to_record();
+        early.entries[60].issued_at = at(69);
+        early.entries[60].expires_at = at(159);
+        assert_eq!(
+            validate_historical_issue_limits(&early, policy),
+            historical_issue_limits_pair_oracle(&early, policy)
+        );
+        assert_eq!(
+            validate_historical_issue_limits(&early, policy),
+            Err(AccessTicketError::InvalidRecord)
+        );
+    }
+
+    #[test]
     fn hunter_rehydrate_outstanding_same_second_sequence_forge() {
         let fx = Fx::new();
         let mut agg = fx.agg();
@@ -6500,6 +6715,10 @@ mod tests {
                 finish.sequence = 10 + u64::try_from(index).expect("index");
             }
         }
+        assert_eq!(
+            validate_historical_issue_limits(&record, AccessTicketPolicy::cto()),
+            historical_issue_limits_pair_oracle(&record, AccessTicketPolicy::cto())
+        );
         assert_eq!(
             AccountAccessTickets::rehydrate(record, expected(&fx), at(10)).map(|_| ()),
             Err(AccessTicketError::InvalidRecord)

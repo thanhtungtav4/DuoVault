@@ -22,13 +22,14 @@ private struct UploadTransport {
         self.app = app; self.broker = broker; self.proof = proof
     }
     enum Operation {
-        case reserve, issue, part(UUID), complete(UUID), commit, depart, revoke
+        case reserve, issue, part(UUID), complete(UUID), manifest, commit, depart, revoke
         var path: String {
             switch self {
             case .reserve: "/v1/dev/upload/reserve"
             case .issue: "/v1/dev/upload/issue"
             case .part(let id): "/v1/dev/upload/parts/\(id.uuidString.lowercased())"
             case .complete(let id): "/v1/dev/upload/complete/\(id.uuidString.lowercased())"
+            case .manifest: "/v1/dev/upload/manifest"
             case .commit: "/v1/dev/upload/commit"
             case .depart: "/v1/dev/upload/peer-depart"
             case .revoke: "/v1/dev/upload/peer-revoke"
@@ -37,7 +38,8 @@ private struct UploadTransport {
         var broker: Bool { switch self { case .part, .complete: true; default: false } }
         var method: String { if case .part = self { "PUT" } else { "POST" } }
     }
-    func request(_ op: Operation, _ body: Data, expected: Int = 204) async throws {
+    @discardableResult
+    func request(_ op: Operation, _ body: Data, expected: Int = 204) async throws -> Data {
         guard body.count <= 131_072 else { throw FixtureError.unavailable }
         var address = URLComponents()
         address.scheme = "http"; address.host = "127.0.0.1"; address.port = op.broker ? broker : app; address.path = op.path
@@ -58,9 +60,10 @@ private struct UploadTransport {
         let (bytes, reply) = try await session.bytes(for: request)
         guard let response = reply as? HTTPURLResponse, response.statusCode == expected,
               response.value(forHTTPHeaderField: "Cache-Control") == "no-store" else { throw FixtureError.unavailable }
-        var length = 0
-        for try await _ in bytes { length += 1; guard length <= 128 else { throw FixtureError.unavailable } }
-        if expected == 204 && length != 0 { throw FixtureError.unavailable }
+        var result = Data()
+        for try await byte in bytes { guard result.count < 128 else { throw FixtureError.unavailable }; result.append(byte) }
+        if expected == 204 && !result.isEmpty { throw FixtureError.unavailable }
+        return result
     }
 }
 private struct Reserve: Encodable {
@@ -68,7 +71,9 @@ private struct Reserve: Encodable {
     let space: UUID; let upload: UUID; let item: UUID; let operation: UUID; let objects: [Object]
 }
 private struct Issue: Encodable { let ticket: UUID; let object: UUID; let part = 0; let offset = 0; let size: Int; let digest: [UInt8] }
-private struct Commit: Encodable { let space_id: UUID; let upload_id: UUID; let operation_id: UUID }
+private struct ManifestInput: Encodable { let object: UUID }
+private struct ManifestReply: Decodable { let manifest_version: UInt64 }
+private struct Commit: Encodable { let space_id: UUID; let upload_id: UUID; let operation_id: UUID; let expected_manifest_version: UInt64 }
 private func idBytes(_ id: UUID) -> Data { var raw = id.uuid; return withUnsafeBytes(of: &raw) { Data($0) } }
 
 // Work7 host-only lease/ticket/challenge and proxy read transport. No concrete
@@ -167,8 +172,8 @@ private struct PeerContext {
         var badBytes = bytes; badBytes[badBytes.index(before:badBytes.endIndex)] ^= 1
         guard !recipient.authenticateDownload(grant:grant,ciphertext:badBytes) else { throw FixtureError.unavailable }
         _ = try await reader.request(.read(ticket.ticket),input,expected:404)
-        // A valid but unused ticket cannot survive departure, nor can a
-        // previous lease be used to mint another ticket afterwards.
+        // Member departure keeps H1 grace for an issued read, but cannot
+        // mint via the old lease. Hard device revocation cuts both paths.
         let staleLease = try JSONDecoder().decode(LeaseReply.self,from: try await reader.request(.lease,LeaseInput(space:space)))
         let staleIssue = TicketInput(space:space,lease:staleLease.lease,object:object,len:expected.count)
         let staleTicket = try JSONDecoder().decode(TicketReply.self,from: try await reader.request(.ticket,staleIssue))
@@ -216,14 +221,20 @@ private enum UploadFixtureMain {
             let reserve = try JSONEncoder().encode(Reserve(space: space, upload: upload, item: UUID(), operation: UUID(), objects: [.init(id: object, size: ciphertext.count, digest: digest)]))
             let ticket = UUID()
             let issue = try JSONEncoder().encode(Issue(ticket: ticket, object: object, size: ciphertext.count, digest: digest))
-            let commit = try JSONEncoder().encode(Commit(space_id: space, upload_id: upload, operation_id: UUID()))
             try await denied.request(.reserve, reserve, expected: 404)
             try await client.request(.reserve, reserve)
+            let manifest = try JSONEncoder().encode(ManifestInput(object: object))
+            try await denied.request(.manifest, manifest, expected: 404)
+            let version = try JSONDecoder().decode(ManifestReply.self, from: try await client.request(.manifest, manifest, expected: 200)).manifest_version
+            guard version > 0 else { throw FixtureError.unavailable }
+            let commit = try JSONEncoder().encode(Commit(space_id: space, upload_id: upload, operation_id: UUID(), expected_manifest_version: version))
             try await client.request(.commit, commit, expected: 404)
             try await client.request(.issue, issue)
             try await client.request(.part(ticket), ciphertext)
             try await client.request(.part(ticket), ciphertext, expected: 404)
             try await client.request(.complete(object), Data())
+            let refreshed = try JSONDecoder().decode(ManifestReply.self, from: try await client.request(.manifest, manifest, expected: 200)).manifest_version
+            guard refreshed == version else { throw FixtureError.unavailable }
             try await client.request(.commit, commit)
             try await client.request(.commit, commit)
             print("Swift host real core synthetic image upload: committed and retry controls passed")

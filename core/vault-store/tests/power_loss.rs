@@ -184,7 +184,7 @@ fn importing_a_pair_is_all_or_nothing() {
 fn removing_is_all_or_nothing() {
     Base::new().torture(|phone, store| {
         let file = find(store, "a.jpg");
-        store.remove(&[file], phone.signing())
+        store.remove(&[file], phone.signing()).map(|_| ())
     });
 }
 
@@ -192,7 +192,9 @@ fn removing_is_all_or_nothing() {
 fn renaming_is_all_or_nothing() {
     Base::new().torture(|phone, store| {
         let file = find(store, "a.jpg");
-        store.set_metadata(&file, "a2.jpg".as_bytes(), phone.signing())
+        store
+            .set_metadata(&file, "a2.jpg".as_bytes(), phone.signing())
+            .map(|_| ())
     });
 }
 

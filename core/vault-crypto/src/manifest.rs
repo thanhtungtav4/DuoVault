@@ -40,7 +40,7 @@ const MIN_ENTRY_LEN: usize = FileContext::ENCODED_LEN + 8 + 32 + WRAPPED_KEY_LEN
 type Hash = [u8; 32];
 
 /// Một đối tượng mã hóa trong danh mục.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Entry {
     pub file: FileContext,
     pub digest: EncryptedDigest,
@@ -50,6 +50,11 @@ pub struct Entry {
     pub sealed_metadata: Vec<u8>,
 }
 
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Entry { .. }")
+    }
+}
 impl Entry {
     /// Bản mã vừa tải có đúng là đối tượng này không.
     #[must_use]

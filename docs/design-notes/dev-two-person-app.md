@@ -228,3 +228,17 @@ replacement cleanup; capture unit red trước/green sau bằng rustc test nhỏ
 hai script fixture target failure red trước/green sau. Strict app clippy với
 cfg test PG17 đạt; dylib chỉ ở thư mục tạm, xác minh cả hai đã được dọn. Không
 có emulator/simulator hoặc production runtime evidence mới.
+
+## Tích hợp main sau PR 115
+
+Merge thật với main `5fe470b` (tree đúng `0f025e9`); giữ nguyên migration 0051,
+0052, fingerprint catalog 52 `624bd7fcb5aee53b41b8e3e289c4c2bd7a890839ba81f4c9bd04e7ff6296be0d`
+và bộ điều khiển socket deadline. Host observer chỉ là feature của dev-dependency
+app test, thấy body đã giới hạn 4096 byte trước parse; không thêm router hoặc
+quyền đọc. Host lấy manifest_version qua API fixture đã xác thực (deny với
+proof sai), refresh sau complete, giữ exact commit version khi retry; kiểm
+ACK Finish sau mất phản hồi đã commit theo đúng Work7. H1 member grace và
+hard device cut vẫn là hai hành trình độc lập.
+
+Swift host trên PG17 mới: 1/1, hai hành trình, 64.38s, 0 failed/ignored;
+feature dylib trong thư mục tạm đã dọn. Đây là host-only, không phải runtime iOS.

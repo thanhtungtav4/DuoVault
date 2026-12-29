@@ -20,6 +20,7 @@ use duovault_domain::{
     space::Epoch,
 };
 use sqlx::{PgConnection, Row, postgres::PgRow};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 const INVALID: StoreError = StoreError::InvalidStoredState;
 pub(crate) fn u(n: i64) -> Result<u64, StoreError> {
@@ -225,7 +226,17 @@ async fn marks(
     account: AccountId,
 ) -> Result<Vec<RevocationMarkRecord>, StoreError> {
     let rows=sqlx::query("SELECT *,extract(epoch FROM recorded_at)::bigint AS recorded FROM app.account_access_ticket_revocation_marks WHERE account_id=$1 ORDER BY sequence").bind(account.as_uuid()).fetch_all(&mut *conn).await?;
-    let mut result = Vec::new();
+    // Bound is checked under the ticket-head lock before this loader.
+    // Fetch each child family once, not two queries per retained mark.
+    let mut served_by_mark: BTreeMap<i64, Vec<(TicketId, ByteCount)>> = BTreeMap::new();
+    for r in sqlx::query("SELECT mark_sequence,ticket_id,served_bytes::bigint AS served FROM app.account_access_ticket_mark_served WHERE account_id=$1 ORDER BY mark_sequence,ticket_id").bind(account.as_uuid()).fetch_all(&mut *conn).await? {
+        served_by_mark.entry(r.try_get("mark_sequence")?).or_default().push((id(r.try_get("ticket_id")?,TicketId::from_uuid)?,ByteCount::new(u(r.try_get("served")?)?)));
+    }
+    let mut charges_by_mark: BTreeMap<i64, Vec<PostRevocationChargeRecord>> = BTreeMap::new();
+    for r in sqlx::query("SELECT *,charge_bytes::bigint AS bytes FROM app.account_access_ticket_mark_charges WHERE account_id=$1 ORDER BY mark_sequence,ticket_id").bind(account.as_uuid()).fetch_all(&mut *conn).await? {
+        charges_by_mark.entry(r.try_get("mark_sequence")?).or_default().push(PostRevocationChargeRecord{ticket_id:id(r.try_get("ticket_id")?,TicketId::from_uuid)?,device_id:id(r.try_get("device_id")?,DeviceId::from_uuid)?,space_id:id(r.try_get("space_id")?,SpaceId::from_uuid)?,membership_version:MembershipVersion::from_raw(u(r.try_get("membership_version")?)?).ok_or(INVALID)?,epoch:Epoch::from_raw(u32::try_from(r.try_get::<i64,_>("epoch")?).map_err(|_|INVALID)?).ok_or(INVALID)?,bytes:ByteCount::new(u(r.try_get("bytes")?)?)});
+    }
+    let mut result = Vec::with_capacity(rows.len());
     for r in rows {
         let seq: i64 = r.try_get("sequence")?;
         let scope = match r.try_get::<String, _>("scope_kind")?.as_str() {
@@ -248,8 +259,8 @@ async fn marks(
             },
             _ => return Err(INVALID),
         };
-        let served=sqlx::query("SELECT ticket_id,served_bytes::bigint AS served FROM app.account_access_ticket_mark_served WHERE account_id=$1 AND mark_sequence=$2 ORDER BY ticket_id").bind(account.as_uuid()).bind(seq).fetch_all(&mut *conn).await?.into_iter().map(|r|Ok((id(r.try_get("ticket_id")?,TicketId::from_uuid)?,ByteCount::new(u(r.try_get("served")?)?)))).collect::<Result<Vec<_>,StoreError>>()?;
-        let charges=sqlx::query("SELECT *,charge_bytes::bigint AS bytes FROM app.account_access_ticket_mark_charges WHERE account_id=$1 AND mark_sequence=$2 ORDER BY ticket_id").bind(account.as_uuid()).bind(seq).fetch_all(&mut *conn).await?.into_iter().map(|r|Ok(PostRevocationChargeRecord{ticket_id:id(r.try_get("ticket_id")?,TicketId::from_uuid)?,device_id:id(r.try_get("device_id")?,DeviceId::from_uuid)?,space_id:id(r.try_get("space_id")?,SpaceId::from_uuid)?,membership_version:MembershipVersion::from_raw(u(r.try_get("membership_version")?)?).ok_or(INVALID)?,epoch:Epoch::from_raw(u32::try_from(r.try_get::<i64,_>("epoch")?).map_err(|_|INVALID)?).ok_or(INVALID)?,bytes:ByteCount::new(u(r.try_get("bytes")?)?)})).collect::<Result<Vec<_>,StoreError>>()?;
+        let served = served_by_mark.remove(&seq).unwrap_or_default();
+        let charges = charges_by_mark.remove(&seq).unwrap_or_default();
         let at = UnixSeconds::new(r.try_get("recorded")?);
         result.push(RevocationMarkRecord {
             sequence: u(seq)?,
@@ -261,6 +272,9 @@ async fn marks(
             served,
             charges,
         });
+    }
+    if !served_by_mark.is_empty() || !charges_by_mark.is_empty() {
+        return Err(INVALID);
     }
     Ok(result)
 }
@@ -302,6 +316,9 @@ pub(crate) async fn load_ledger(
             row.try_get("policy_post_revocation_max_bytes_per_account")?
         )?,
     };
+    if !crate::space_fixture_read_revocation_debt::bounded_history(conn, account).await? {
+        return Err(INVALID);
+    }
     let entries=sqlx::query("SELECT *,object_ciphertext_size::bigint AS size,range_start::bigint AS start,range_len::bigint AS len,extract(epoch FROM issued_at)::bigint AS issued,extract(epoch FROM expires_at)::bigint AS expires,extract(epoch FROM state_at)::bigint AS state_time,extract(epoch FROM consume_observed_at)::bigint AS consume_observed,extract(epoch FROM consume_valid_until)::bigint AS consume_valid,extract(epoch FROM consumed_at)::bigint AS consumed FROM app.account_access_ticket_entries WHERE account_id=$1 ORDER BY sequence FOR UPDATE").bind(account.as_uuid()).fetch_all(&mut *conn).await?.into_iter().map(row_entry).collect::<Result<Vec<_>,_>>()?;
     let marks = marks(conn, account).await?;
     let record = AccountAccessTicketsRecord {
@@ -445,6 +462,12 @@ pub(crate) async fn mark_revoked(
         return Ok(());
     };
     let before = ledger.generation();
+    let previous: std::collections::HashMap<_, _> = ledger
+        .to_record()
+        .entries
+        .into_iter()
+        .map(|e| (e.binding.ticket_id, e.state))
+        .collect();
     let op = TicketOperationId::new();
     // Conservative H1 reservation: don't deduct bytes whose egress
     // authorization may precede the mark but socket transmission may not.
@@ -493,6 +516,10 @@ pub(crate) async fn mark_revoked(
         charge_row(conn, account, mark.sequence, c).await?;
     }
     for e in &rec.entries {
+        let old_state = previous.get(&e.binding.ticket_id).ok_or(INVALID)?;
+        if *old_state == e.state {
+            continue;
+        }
         let next = match e.state {
             TicketState::Revoked { revoked_at } if revoked_at == now => {
                 Some(("revoked", None, "issued"))
@@ -504,7 +531,12 @@ pub(crate) async fn mark_revoked(
             _ => None,
         };
         if let Some((state, cause, old)) = next {
-            sqlx::query("UPDATE app.account_access_ticket_entries SET state_kind=$3,abort_cause=$4,state_at=to_timestamp($5) WHERE account_id=$1 AND ticket_id=$2 AND state_kind=$6").bind(account.as_uuid()).bind(e.binding.ticket_id.as_uuid()).bind(state).bind(cause).bind(now.get()).bind(old).execute(&mut *conn).await?;
+            let changed=sqlx::query("UPDATE app.account_access_ticket_entries SET state_kind=$3,abort_cause=$4,state_at=to_timestamp($5) WHERE account_id=$1 AND ticket_id=$2 AND state_kind=$6").bind(account.as_uuid()).bind(e.binding.ticket_id.as_uuid()).bind(state).bind(cause).bind(now.get()).bind(old).execute(&mut *conn).await?.rows_affected();
+            if changed != 1 {
+                return Err(INVALID);
+            }
+        } else {
+            return Err(INVALID);
         }
     }
     op_ref(conn, account, op).await

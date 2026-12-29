@@ -33,3 +33,21 @@ Code checkpoint `df74b48a5fade97b2e1dbae76a3a88ed47fcdc87`, Work6 ancestor `9547
 - Ordinary Rust workspace 4,134 passed, zero failed, 62 explicit PG opt-in ignores; locked metadata, fmt, workspace clippy and PG17/feature clippy all pass.
 - SQL static 6,689 checks + 2,879 mutation fixtures pass; actual Docker PG17 52 migrations fresh, reconnect 0 pending, populated 0045–0052 upgrade exact including historical rows with no inferred read/device binding. Schema fingerprint `45c1f9f621a7a6ea115cb19ff80eda014df7ab902e82d2ef478fa08c9a667492`; ACL/catalog, migration executor and 11 role drift controls pass.
 - Docs 58/58, exact native guard regressions 9/9, AC matrix unchanged. Staged secret scan and normal pre-commit/commit-msg hooks passed. No production/gate claims.
+
+## Local integration checkpoint (not final Work7 review correction)
+
+Published old review branch `497bdf423d1aeaff64fdd6050be3e4d88cc042aa`
+remains unchanged. The separate local integration branch normally merged
+Work6 `ce218678d6d1d4b818dd497ad1cdbc881784c608`; read provider retains distinct
+read credentials and bounded exact range while preserving multipart retry
+semantics. The shared issuance guard scans only the previous 90 seconds in
+both branches. Actual schema52 pin `2a380be08bac051be4b285e6ed7e8852a9262a4fde18bec0c0c46f070d75045e`,
+89 tables /132 functions /227 indexes /171 user triggers. Locked metadata,
+fmt, workspace/feature/PG fixture clippy, ordinary+explicit feature 4,200
+passed (zero failed, 62 opt-ins ignored), exact native 98+16+4=118/118
+zero failed/ignored including actual read TCP 2/2 101.72s, Docker fresh52,
+reconnect0, populated upgrade and role/executor checks, static6695/2886,
+docs59 guard9 migration103. No remote integration push, no AC/gate.
+Claude's later review blockers on purge, revoke resilience, participant
+retry and multi-Space marks remain OPEN; this checkpoint is integration
+proof only, not a claim of final review acceptance.

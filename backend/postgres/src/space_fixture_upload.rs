@@ -190,7 +190,7 @@ impl PgStore {
                 .bind(owner.as_uuid()).bind(item).bind(s).bind(size).bind(uid).bind(op).bind(a.as_uuid()).bind(actor.device_id.as_uuid()).bind(dest.1).bind(epoch).bind(policy).bind(original).bind(optimized).bind(preview).bind(date).bind(deadline).bind(window).execute(&mut *conn).await?;
             sqlx::query("INSERT INTO app.space_item_uploads(upload_id,space_id,item_id,reserve_operation_id,actor_account_id,device_id,owner_at_reserve_account_id,destination_connection_id,epoch,policy_version,bundle_original_bytes,bundle_optimized_bytes,bundle_preview_bytes,quota_bytes,provider_reserved,reserved_at,deadline_at,max_evidence_window_secs,state,generation,last_event_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,false,to_timestamp($15),to_timestamp($16),$17,'reserved',0,to_timestamp($15))")
                 .bind(uid).bind(s).bind(item).bind(op).bind(a.as_uuid()).bind(actor.device_id.as_uuid()).bind(owner.as_uuid()).bind(dest.1).bind(epoch).bind(policy).bind(original).bind(optimized).bind(preview).bind(size).bind(date).bind(deadline).bind(window).execute(&mut *conn).await?;
-            let (membership_version,manifest_version,generation):(i64,i64,i64)=sqlx::query_as("SELECT membership_version,manifest_version,generation FROM app.spaces WHERE space_id=$1").bind(s).fetch_one(&mut *conn).await?;
+            let (membership_version,manifest_version,generation):(i64,i64,i64)=sqlx::query_as("SELECT membership_version,manifest_version,upload_state_version FROM app.spaces WHERE space_id=$1").bind(s).fetch_one(&mut *conn).await?;
             for object in &input.objects{
                 sqlx::query("INSERT INTO app.space_upload_object_registry(object_id,upload_id,space_id,cloud_connection_id,storage_connection_id,kind,ciphertext_size,ciphertext_digest,epoch,policy_version,membership_version,manifest_version,state_version,reserved_at,retain_until,state,generation,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,to_timestamp($14),to_timestamp($15),'pending',1,to_timestamp($14))")
                     .bind(object.object_id).bind(uid).bind(s).bind(dest.0).bind(dest.1).bind(kind(object.kind)).bind(signed(object.bytes)?).bind(object.digest.as_slice()).bind(epoch).bind(policy).bind(membership_version).bind(manifest_version).bind(generation).bind(date).bind(deadline).execute(&mut *conn).await?;
@@ -383,6 +383,7 @@ impl PgStore {
         &self,
         actor: FixtureVerifiedDevice,
         input: FixtureCommitUpload,
+        expected_manifest_version: u64,
     ) -> Result<FixtureCommitUploadOutcome, StoreError> {
         use duovault_domain::{
             permission::Action,
@@ -414,7 +415,8 @@ impl PgStore {
             let s=input.space_id.as_uuid();let uid=input.upload_id.as_uuid();let op=input.operation_id.as_uuid();let item_id=upload.item_id().as_uuid();
             let objects=sqlx::query("SELECT *,extract(epoch FROM uploaded_at)::bigint AS seen FROM app.space_upload_object_registry WHERE upload_id=$1 ORDER BY object_id FOR UPDATE").bind(uid).fetch_all(&mut *conn).await?;
             if objects.is_empty(){return Err(INVALID)}
-            let mut hash=Sha256::new();hash.update(b"dev-space-upload-commit-v1\0");
+            let expected=signed(expected_manifest_version)?;if !(1..1_000_000_000).contains(&expected){return Err(INVALID)}
+            let mut hash=Sha256::new();hash.update(b"dev-space-upload-commit-v2\0");hash.update(expected.to_be_bytes());
             for id in [s,uid,op,item_id,account.as_uuid(),actor.device_id.as_uuid()] {hash.update(id.as_bytes());}
             for object in &objects {
                 hash.update(object.try_get::<Uuid,_>("object_id")?.as_bytes());
@@ -425,17 +427,18 @@ impl PgStore {
             let fp=OperationIntentFingerprint::from_bytes(hash.finalize().into());
             let receipt=ledger.to_record();
             if let Some(record)=receipt.entries.iter().find(|r|r.operation_uuid==op){
-                let exact:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_upload_operation_refs WHERE space_id=$1 AND operation_id=$2 AND upload_id=$3 AND item_id=$4 AND actor_account_id=$5 AND kind='commit')").bind(s).bind(op).bind(uid).bind(item_id).bind(account.as_uuid()).fetch_one(&mut *conn).await?;
+                let exact:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_upload_operation_refs WHERE space_id=$1 AND operation_id=$2 AND upload_id=$3 AND item_id=$4 AND actor_account_id=$5 AND kind='commit' AND expected_manifest_version=$6)").bind(s).bind(op).bind(uid).bind(item_id).bind(account.as_uuid()).bind(expected).fetch_one(&mut *conn).await?;
                 return if exact && record.fingerprint==fp && matches!(upload.state(),UploadState::Committed{..}) && objects.iter().all(|o|o.try_get::<String,_>("state").is_ok_and(|v|v=="committed")) {
                     Ok(FixtureCommitUploadOutcome::AlreadyCommitted)
                 }else{Err(INVALID)};
             }
             if !matches!(upload.state(),UploadState::Reserved){return Err(INVALID)}
-            let live:(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT epoch,policy_version,membership_version,manifest_version,generation FROM app.spaces WHERE space_id=$1").bind(s).fetch_one(&mut *conn).await?;
+            let live:(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT epoch,policy_version,membership_version,manifest_version,upload_state_version FROM app.spaces WHERE space_id=$1").bind(s).fetch_one(&mut *conn).await?;
+            if live.3!=expected{return Err(INVALID)}
             let mut seen=now.get();
             let mut all=UploadBundle{original:None,optimized:None,preview:None};
             for object in &objects{
-                if object.try_get::<String,_>("state")?!="uploaded" || (object.try_get::<i64,_>("epoch")?,object.try_get::<i64,_>("policy_version")?,object.try_get::<i64,_>("membership_version")?,object.try_get::<i64,_>("manifest_version")?,object.try_get::<i64,_>("state_version")?)!=live{return Err(INVALID)}
+                if object.try_get::<String,_>("state")?!="uploaded" || (object.try_get::<i64,_>("epoch")?,object.try_get::<i64,_>("policy_version")?,object.try_get::<i64,_>("membership_version")?,object.try_get::<i64,_>("state_version")?)!=(live.0,live.1,live.2,live.4){return Err(INVALID)}
                 seen=seen.min(object.try_get::<i64,_>("seen")?);
                 let bytes=ByteCount::new(u64::try_from(object.try_get::<i64,_>("ciphertext_size")?).map_err(|_|INVALID)?);
                 match object.try_get::<String,_>("kind")?.as_str(){
@@ -449,9 +452,9 @@ impl PgStore {
             sqlx::query("UPDATE app.account_quota_ledgers SET generation=generation+1,convert_writes=convert_writes+1,last_occurred_at=to_timestamp($2),last_operation_at=to_timestamp($2),last_operation_kind='convert',last_operation_id=$3,last_operation_occurred_at=to_timestamp($2),last_operation_space_id=$4,last_operation_item_id=$5,last_operation_owner_account_id=$1,last_operation_bytes=$6,last_operation_migration_id=NULL,last_operation_added_by_account_id=NULL,last_operation_release_cause=NULL,last_operation_entry_count=NULL,last_operation_purged_count=NULL,last_operation_entries_purged=NULL,last_operation_markers_purged=NULL,last_operation_from_owner_account_id=NULL,last_operation_to_owner_account_id=NULL,last_operation_transfer_id=NULL,last_operation_from_connection_id=NULL,last_operation_to_connection_id=NULL,last_operation_upload_id=NULL,last_operation_reserve_operation_id=NULL,last_operation_actor_account_id=NULL,last_operation_device_id=NULL,last_operation_owner_at_reserve_account_id=NULL,last_operation_destination_connection_id=NULL,last_operation_epoch=NULL,last_operation_policy_version=NULL,last_operation_bundle_original_bytes=NULL,last_operation_bundle_optimized_bytes=NULL,last_operation_bundle_preview_bytes=NULL,last_operation_provider_reserved=NULL,last_operation_deadline_at=NULL,last_operation_max_evidence_window_secs=NULL,last_operation_limit_bytes=NULL,last_operation_provider_available_bytes=NULL WHERE account_id=$1")
                 .bind(owner.as_uuid()).bind(t).bind(quota_op).bind(s).bind(item_id).bind(size).execute(&mut *conn).await?;
             let q=sqlx::query("UPDATE app.account_quota_ledger_entries SET state='used',converted_at=to_timestamp($3) WHERE account_id=$1 AND entry_id=$2 AND state='reserved'").bind(owner.as_uuid()).bind(item_id).bind(t).execute(&mut *conn).await?.rows_affected();if q!=1{return Err(INVALID)}
-            let cas=sqlx::query("UPDATE app.spaces SET generation=generation+1,manifest_version=manifest_version+1,updated_at=to_timestamp($7) WHERE space_id=$1 AND epoch=$2 AND policy_version=$3 AND membership_version=$4 AND manifest_version=$5 AND generation=$6").bind(s).bind(live.0).bind(live.1).bind(live.2).bind(live.3).bind(live.4).bind(t).execute(&mut *conn).await?.rows_affected();if cas!=1{return Err(INVALID)}
+            let cas=sqlx::query("UPDATE app.spaces SET generation=generation+1,manifest_version=manifest_version+1,updated_at=to_timestamp($7) WHERE space_id=$1 AND epoch=$2 AND policy_version=$3 AND membership_version=$4 AND manifest_version=$5 AND upload_state_version=$6").bind(s).bind(live.0).bind(live.1).bind(live.2).bind(live.3).bind(live.4).bind(t).execute(&mut *conn).await?.rows_affected();if cas!=1{return Err(INVALID)}
             let u=sqlx::query("UPDATE app.space_item_uploads SET state='committed',generation=generation+1,committed_at=to_timestamp($2),last_event_at=to_timestamp($2),last_operation_id=$3,last_operation_kind='commit',last_operation_actor_account_id=$4 WHERE upload_id=$1 AND state='reserved'").bind(uid).bind(t).bind(op).bind(account.as_uuid()).execute(&mut *conn).await?.rows_affected();if u!=1{return Err(INVALID)}
-            let count=sqlx::query("UPDATE app.space_upload_object_registry SET state='committed',generation=generation+1,committed_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE upload_id=$1 AND state='uploaded'").bind(uid).bind(t).execute(&mut *conn).await?.rows_affected();if usize::try_from(count).map_err(|_|INVALID)?!=objects.len(){return Err(INVALID)}
+            let count=sqlx::query("UPDATE app.space_upload_object_registry SET state='committed',generation=generation+1,committed_at=to_timestamp($2),updated_at=to_timestamp($2),committed_manifest_version=$3 WHERE upload_id=$1 AND state='uploaded'").bind(uid).bind(t).bind(expected+1).execute(&mut *conn).await?.rows_affected();if usize::try_from(count).map_err(|_|INVALID)?!=objects.len(){return Err(INVALID)}
             sqlx::query("INSERT INTO app.space_item_deletions(space_id,item_id,added_by_account_id,quota_bytes,state,generation,last_event_at) VALUES($1,$2,$3,$4,'present',$5,to_timestamp($6))").bind(s).bind(item.item_id().as_uuid()).bind(account.as_uuid()).bind(size).bind(signed(item.generation())?).bind(t).execute(&mut *conn).await?;
             let audit=rows.audit.to_record();let seq=signed(audit.entries().last().ok_or(INVALID)?.sequence)?;
             sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='upload',last_operation_entry_kind='item_added',last_operation_actor_kind='account',last_operation_actor_account_id=$5,last_operation_item_id=$6,last_operation_sequence=$2 WHERE space_id=$1").bind(s).bind(seq).bind(t).bind(op).bind(account.as_uuid()).bind(item_id).execute(&mut *conn).await?;
@@ -459,7 +462,7 @@ impl PgStore {
             let rec=ledger.to_record();let last=rec.entries.last().ok_or(INVALID)?;
             sqlx::query("INSERT INTO app.space_operation_ledger_entries(space_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,$3,$4,'upload','commit','applied',1,to_timestamp($5))").bind(s).bind(op).bind(signed(last.sequence)?).bind(last.fingerprint.as_bytes().as_slice()).bind(t).execute(&mut *conn).await?;
             sqlx::query("UPDATE app.space_operation_ledgers SET generation=generation+1,entry_count=entry_count+1,next_sequence=next_sequence+1,updated_at=to_timestamp($2) WHERE space_id=$1").bind(s).bind(t).execute(&mut *conn).await?;
-            sqlx::query("INSERT INTO app.space_upload_operation_refs(space_id,operation_id,upload_id,item_id,actor_account_id,kind) VALUES($1,$2,$3,$4,$5,'commit')").bind(s).bind(op).bind(uid).bind(item_id).bind(account.as_uuid()).execute(&mut *conn).await?;
+            sqlx::query("INSERT INTO app.space_upload_operation_refs(space_id,operation_id,upload_id,item_id,actor_account_id,kind,expected_manifest_version) VALUES($1,$2,$3,$4,$5,'commit',$6)").bind(s).bind(op).bind(uid).bind(item_id).bind(account.as_uuid()).bind(expected).execute(&mut *conn).await?;
             Ok(FixtureCommitUploadOutcome::Committed)
         }).await?;
         tx.commit().await?;
@@ -567,10 +570,10 @@ impl PgStore {
             if objects.is_empty(){return Err(INVALID)}
             if matches!(upload.state(),UploadState::Committed{..}|UploadState::Closed{..}){return Ok(Vec::new())}
             if matches!(upload.state(),UploadState::Reserved){
-                let live:(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT epoch,policy_version,membership_version,manifest_version,generation FROM app.spaces WHERE space_id=$1").bind(s).fetch_one(&mut *conn).await?;
+                let live:(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT epoch,policy_version,membership_version,manifest_version,upload_state_version FROM app.spaces WHERE space_id=$1").bind(s).fetch_one(&mut *conn).await?;
                 let mut stale=false;
                 for o in &objects {
-                    stale |= (o.try_get::<i64,_>("epoch")?,o.try_get::<i64,_>("policy_version")?,o.try_get::<i64,_>("membership_version")?,o.try_get::<i64,_>("manifest_version")?,o.try_get::<i64,_>("state_version")?)!=live;
+                    stale |= (o.try_get::<i64,_>("epoch")?,o.try_get::<i64,_>("policy_version")?,o.try_get::<i64,_>("membership_version")?,o.try_get::<i64,_>("state_version")?)!=(live.0,live.1,live.2,live.4);
                 }
                 let expired=now>=upload.deadline();
                 if !expired&&!stale{return Ok(Vec::new())}
@@ -687,10 +690,31 @@ impl PgStore {
     ) -> Result<Vec<FixtureCommitUpload>, StoreError> {
         let mut tx = self.begin().await?;
         let candidates=tx.run(async|conn|{
-            let rows=sqlx::query("SELECT o.space_id,o.upload_id,min(o.retain_until) AS due FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.spaces s ON s.space_id=o.space_id WHERE ($1::uuid IS NULL OR o.space_id=$1) AND ((u.state='cleanup_pending' AND o.state IN ('delete_claimed','purged')) OR (u.state='reserved' AND o.state IN ('pending','uploaded') AND (o.retain_until<=date_trunc('second',clock_timestamp()) OR (o.epoch,o.policy_version,o.membership_version,o.manifest_version,o.state_version) IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.generation)))) GROUP BY o.space_id,o.upload_id ORDER BY due,o.space_id,o.upload_id LIMIT 16").bind(scope.map(SpaceId::as_uuid)).fetch_all(conn).await?;
+            let rows=sqlx::query("SELECT o.space_id,o.upload_id,min(o.retain_until) AS due FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.spaces s ON s.space_id=o.space_id LEFT JOIN app.space_upload_cleanup_backoffs backoff ON backoff.upload_id=u.upload_id WHERE ($1::uuid IS NULL OR o.space_id=$1) AND NOT EXISTS(SELECT 1 FROM app.space_upload_cleanup_backoffs b WHERE b.upload_id=u.upload_id AND b.retry_after>date_trunc('second',clock_timestamp())) AND ((u.state='cleanup_pending' AND o.state IN ('delete_claimed','purged')) OR (u.state='reserved' AND o.state IN ('pending','uploaded') AND (o.retain_until<=date_trunc('second',clock_timestamp()) OR (o.epoch,o.policy_version,o.membership_version,o.state_version) IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.upload_state_version)))) GROUP BY o.space_id,o.upload_id ORDER BY min(backoff.retry_after) NULLS FIRST,due,o.space_id,o.upload_id LIMIT 16").bind(scope.map(SpaceId::as_uuid)).fetch_all(conn).await?;
             rows.iter().map(|r|Ok(FixtureCommitUpload{space_id:SpaceId::from_uuid(r.try_get("space_id")?).ok_or(INVALID)?,upload_id:UploadId::from_uuid(r.try_get("upload_id")?).ok_or(INVALID)?,operation_id:UploadOperationId::new()})).collect::<Result<Vec<_>,StoreError>>()
         }).await?;
         tx.commit().await?;
         Ok(candidates)
+    }
+}
+
+impl PgStore {
+    /// A failed fixture cleanup round records only bounded retry scheduling.
+    /// No claim, provider tombstone or quota release is implied.
+    /// # Errors
+    /// Wrong candidate binding or DB refusal.
+    pub async fn backoff_fake_upload_cleanup(
+        &self,
+        input: FixtureCommitUpload,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.begin().await?;
+        tx.run(async|conn|{
+            let uid=input.upload_id.as_uuid();let sid=input.space_id.as_uuid();
+            let eligible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_item_uploads u JOIN app.spaces s USING(space_id) JOIN app.space_upload_object_registry o USING(upload_id) WHERE u.upload_id=$1 AND u.space_id=$2 AND ((u.state='cleanup_pending' AND o.state IN ('delete_claimed','purged')) OR (u.state='reserved' AND o.state IN ('pending','uploaded') AND (o.retain_until<=date_trunc('second',clock_timestamp()) OR (o.epoch,o.policy_version,o.membership_version,o.state_version) IS DISTINCT FROM (s.epoch,s.policy_version,s.membership_version,s.upload_state_version)))))").bind(uid).bind(sid).fetch_one(&mut *conn).await?;
+            if !eligible{return Err(INVALID)}
+            sqlx::query("INSERT INTO app.space_upload_cleanup_backoffs(upload_id,attempts,retry_after) VALUES($1,1,clock_timestamp()) ON CONFLICT(upload_id) DO UPDATE SET attempts=app.space_upload_cleanup_backoffs.attempts+1,retry_after=clock_timestamp() WHERE app.space_upload_cleanup_backoffs.retry_after<=date_trunc('second',clock_timestamp())").bind(uid).execute(&mut *conn).await?;
+            Ok(())
+        }).await?;
+        tx.commit().await
     }
 }

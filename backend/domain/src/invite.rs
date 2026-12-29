@@ -716,12 +716,14 @@ impl Invite {
     ///
     /// [`InviteError::NotOwner`] nếu `recorder` là chủ nhưng không phải chủ
     /// của lời mời; [`InviteError::NotConsumed`] nếu lời mời chưa bị tiêu
-    /// hao; [`InviteError::OutcomeAlreadyRecorded`] nếu kết cục đã ghi;
+    /// hao; [`InviteError::OutcomeAlreadyRecorded`] nếu kết cục đã ghi hoặc
+    /// đã tới hạn chờ; [`InviteError::NotYetValid`] nếu trước lúc tiêu hao;
     /// [`InviteError::InvalidJoinOutcome`] nếu ghi lại `Pending`.
     pub(crate) fn record_join_outcome(
         &mut self,
         recorder: JoinOutcomeRecorder,
         outcome: JoinOutcome,
+        now: UnixSeconds,
     ) -> Result<(), InviteError> {
         if let JoinOutcomeRecorder::Owner(actor) = recorder
             && actor != self.owner_id
@@ -733,6 +735,24 @@ impl Invite {
             JoinOutcome::Pending | JoinOutcome::Withdrawn | JoinOutcome::Expired
         ) {
             return Err(InviteError::InvalidJoinOutcome);
+        }
+        if self.consumed_at().is_some_and(|at| now < at) {
+            return Err(InviteError::NotYetValid);
+        }
+        // state_at owns the half-open 72-hour deadline. Do not materialize
+        // another outcome (including system failure) after virtual expiry.
+        if !matches!(
+            self.state_at(now),
+            InviteState::Consumed {
+                outcome: JoinOutcome::Pending,
+                ..
+            }
+        ) {
+            return if matches!(self.state, InviteState::Consumed { .. }) {
+                Err(InviteError::OutcomeAlreadyRecorded)
+            } else {
+                Err(InviteError::NotConsumed)
+            };
         }
         match &mut self.state {
             InviteState::Consumed {
@@ -1197,13 +1217,6 @@ impl SpaceInviteSlot {
         self.current_mut()?.cancel(actor, now)
     }
 
-    /// Ghi kết cục tham gia cho lời mời hiện tại của ô; xem
-    /// `Invite::record_join_outcome`.
-    ///
-    /// # Errors
-    ///
-    /// [`InviteError::NoCurrentInvite`] nếu ô trống; còn lại như
-    /// `Invite::record_join_outcome`.
     /// Candidate withdraws the exact pending attempt before deadline.
     /// # Errors
     /// Missing/mismatched attempt or terminal/expired state.
@@ -1224,12 +1237,21 @@ impl SpaceInviteSlot {
         self.current_mut()?.expire_pending(now)
     }
 
+    /// Ghi kết cục tham gia cho lời mời hiện tại của ô; xem
+    /// `Invite::record_join_outcome`.
+    ///
+    /// # Errors
+    ///
+    /// [`InviteError::NoCurrentInvite`] nếu ô trống; còn lại như
+    /// `Invite::record_join_outcome`.
     pub fn record_current_join_outcome(
         &mut self,
         recorder: JoinOutcomeRecorder,
         outcome: JoinOutcome,
+        now: UnixSeconds,
     ) -> Result<(), InviteError> {
-        self.current_mut()?.record_join_outcome(recorder, outcome)
+        self.current_mut()?
+            .record_join_outcome(recorder, outcome, now)
     }
 }
 
@@ -1497,11 +1519,76 @@ mod tests {
     }
 
     #[test]
+    fn pending_terminal_outcome_cannot_resurrect_at_half_open_deadline() {
+        for outcome in [
+            JoinOutcome::Accepted,
+            JoinOutcome::Rejected,
+            JoinOutcome::VerificationFailed,
+        ] {
+            let (mut invite, owner) = make_invite();
+            invite
+                .consume(
+                    AccountId::new(),
+                    JoinAttemptId::new(),
+                    JoinEligibility::Eligible,
+                    draft(),
+                    at(60),
+                )
+                .unwrap();
+            let deadline = at(60 + PENDING_JOIN_TTL_SECS);
+            assert!(matches!(
+                invite.state_at(deadline),
+                InviteState::Consumed {
+                    outcome: JoinOutcome::Expired,
+                    ..
+                }
+            ));
+            assert_eq!(
+                invite.record_join_outcome(JoinOutcomeRecorder::Owner(owner), outcome, deadline),
+                Err(InviteError::OutcomeAlreadyRecorded)
+            );
+            assert_eq!(
+                invite.record_join_outcome(
+                    JoinOutcomeRecorder::Owner(owner),
+                    outcome,
+                    UnixSeconds::new(deadline.get() + 1)
+                ),
+                Err(InviteError::OutcomeAlreadyRecorded)
+            );
+            assert_eq!(
+                invite.record_join_outcome(JoinOutcomeRecorder::Owner(owner), outcome, at(59)),
+                Err(InviteError::NotYetValid)
+            );
+            assert!(matches!(
+                invite.state_at(UnixSeconds::new(deadline.get() - 1)),
+                InviteState::Consumed {
+                    outcome: JoinOutcome::Pending,
+                    ..
+                }
+            ));
+            invite
+                .record_join_outcome(
+                    JoinOutcomeRecorder::Owner(owner),
+                    outcome,
+                    UnixSeconds::new(deadline.get() - 1),
+                )
+                .unwrap();
+            assert!(
+                matches!(invite.state_at(deadline),InviteState::Consumed{outcome:recorded,..} if recorded==outcome)
+            );
+        }
+    }
+
+    #[test]
     fn join_outcome_recorded_once_from_pending_by_owner_or_system() {
         let (mut invite, owner) = make_invite();
         // Chưa tiêu hao thì không ghi kết cục được.
         assert_eq!(
-            invite.record_join_outcome(JoinOutcomeRecorder::Owner(owner), JoinOutcome::Accepted),
+            invite.record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner),
+                JoinOutcome::Accepted,
+                at(60)
+            ),
             Err(InviteError::NotConsumed)
         );
         let recipient = AccountId::new();
@@ -1517,23 +1604,28 @@ mod tests {
             .unwrap();
         // Ghi lại Pending và người không phải chủ đều bị từ chối.
         assert_eq!(
-            invite.record_join_outcome(JoinOutcomeRecorder::System, JoinOutcome::Pending),
+            invite.record_join_outcome(JoinOutcomeRecorder::System, JoinOutcome::Pending, at(60)),
             Err(InviteError::InvalidJoinOutcome)
         );
         assert_eq!(
             invite.record_join_outcome(
                 JoinOutcomeRecorder::Owner(AccountId::new()),
-                JoinOutcome::Rejected
+                JoinOutcome::Rejected,
+                at(60)
             ),
             Err(InviteError::NotOwner)
         );
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner), JoinOutcome::Rejected)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner),
+                JoinOutcome::Rejected,
+                at(60),
+            )
             .unwrap();
         // Đã ghi thì không ghi đè; retry trả kết cục đã ghi (Ok không đồng
         // nghĩa còn là thành viên).
         assert_eq!(
-            invite.record_join_outcome(JoinOutcomeRecorder::System, JoinOutcome::Accepted),
+            invite.record_join_outcome(JoinOutcomeRecorder::System, JoinOutcome::Accepted, at(60)),
             Err(InviteError::OutcomeAlreadyRecorded)
         );
         assert_eq!(
@@ -1561,7 +1653,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::System, JoinOutcome::VerificationFailed)
+            .record_join_outcome(
+                JoinOutcomeRecorder::System,
+                JoinOutcome::VerificationFailed,
+                at(60),
+            )
             .unwrap();
     }
 
@@ -1751,7 +1847,11 @@ mod tests {
             })
         );
         assert_eq!(
-            invite.record_join_outcome(JoinOutcomeRecorder::Owner(owner), JoinOutcome::Accepted),
+            invite.record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner),
+                JoinOutcome::Accepted,
+                deadline
+            ),
             Err(InviteError::OutcomeAlreadyRecorded)
         );
         let (mut invite, _) = make_invite();
@@ -2167,7 +2267,11 @@ mod tests {
             Err(InviteError::NoCurrentInvite)
         );
         assert_eq!(
-            slot.record_current_join_outcome(JoinOutcomeRecorder::System, JoinOutcome::Accepted),
+            slot.record_current_join_outcome(
+                JoinOutcomeRecorder::System,
+                JoinOutcome::Accepted,
+                at(60)
+            ),
             Err(InviteError::NoCurrentInvite)
         );
     }
@@ -2284,7 +2388,11 @@ mod tests {
         // Retry idempotent kể cả khi eligibility nay đã chạm hạn mức, và
         // trả kết cục cuối Accepted.
         invite
-            .record_join_outcome(JoinOutcomeRecorder::Owner(owner), JoinOutcome::Accepted)
+            .record_join_outcome(
+                JoinOutcomeRecorder::Owner(owner),
+                JoinOutcome::Accepted,
+                at(60),
+            )
             .unwrap();
         assert_eq!(
             invite.consume(
@@ -2313,7 +2421,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::System, JoinOutcome::VerificationFailed)
+            .record_join_outcome(
+                JoinOutcomeRecorder::System,
+                JoinOutcome::VerificationFailed,
+                at(60),
+            )
             .unwrap();
         assert_eq!(
             invite.consume(
@@ -2885,7 +2997,11 @@ mod tests {
             );
             assert_eq!(invite.cancel(owner, at(60)), Ok(cancel_outcome));
             assert_eq!(
-                invite.record_join_outcome(JoinOutcomeRecorder::System, JoinOutcome::Accepted),
+                invite.record_join_outcome(
+                    JoinOutcomeRecorder::System,
+                    JoinOutcome::Accepted,
+                    at(60)
+                ),
                 Err(InviteError::NotConsumed)
             );
         }
@@ -2903,7 +3019,11 @@ mod tests {
             )
             .unwrap();
         invite
-            .record_join_outcome(JoinOutcomeRecorder::System, JoinOutcome::VerificationFailed)
+            .record_join_outcome(
+                JoinOutcomeRecorder::System,
+                JoinOutcome::VerificationFailed,
+                at(60),
+            )
             .unwrap();
         assert_eq!(Invite::rehydrate(invite.to_record()).unwrap(), invite);
         // Ô dựng từ bản ghi hỏng bị từ chối, không tin tưởng dữ liệu lưu trữ.
@@ -2987,19 +3107,25 @@ mod tests {
         assert_eq!(
             slot.record_current_join_outcome(
                 JoinOutcomeRecorder::Owner(AccountId::new()),
-                JoinOutcome::Accepted
+                JoinOutcome::Accepted,
+                at(240)
             ),
             Err(InviteError::NotOwner)
         );
         assert_eq!(
             slot.record_current_join_outcome(
                 JoinOutcomeRecorder::Owner(owner),
-                JoinOutcome::Accepted
+                JoinOutcome::Accepted,
+                at(240)
             ),
             Ok(())
         );
         assert_eq!(
-            slot.record_current_join_outcome(JoinOutcomeRecorder::System, JoinOutcome::Rejected),
+            slot.record_current_join_outcome(
+                JoinOutcomeRecorder::System,
+                JoinOutcome::Rejected,
+                at(240)
+            ),
             Err(InviteError::OutcomeAlreadyRecorded)
         );
     }

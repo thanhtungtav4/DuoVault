@@ -633,3 +633,53 @@ fn a_crash_while_holding_the_vault_closes_it_and_locking_still_works() {
     *phone.keychain.on_free.lock().unwrap() = None;
     phone.unlock().unwrap();
 }
+
+#[test]
+fn invalid_password_does_not_store_identity_or_device_key() {
+    for password in [String::new(), "a".repeat(1025)] {
+        let phone = Phone::new();
+        assert_eq!(
+            phone.vault.create(phone.vault.session(), password),
+            Err(Error::InvalidInput)
+        );
+        assert!(phone.keychain.items.lock().unwrap().is_empty());
+        assert_eq!(phone.vault.exists(), Ok(false));
+    }
+}
+#[test]
+fn removal_warns_if_the_anchor_cannot_settle() {
+    let (phone, _) = Phone::with_vault();
+    let added = phone
+        .vault
+        .add_photo(phone.vault.session(), photo("synthetic.jpg", 200))
+        .unwrap();
+    *phone.keychain.refuse_anchor.lock().unwrap() = true;
+    let removed = phone.vault.remove(phone.vault.session(), added.id).unwrap();
+    assert!(!removed.settled);
+    assert!(
+        phone
+            .vault
+            .photos(phone.vault.session())
+            .unwrap()
+            .is_empty()
+    );
+}
+#[test]
+fn photo_debug_redacts_private_facts() {
+    let photo = duovault_vault_dev::Photo {
+        id: "fake-private-id-9876".into(),
+        name: "synthetic-private-name.jpg".into(),
+        added_at: 234_567,
+        byte_count: 456_789,
+    };
+    let added = duovault_vault_dev::AddedPhoto {
+        id: photo.id.clone(),
+        settled: true,
+    };
+    for value in [format!("{photo:?}"), format!("{added:?}")] {
+        assert!(!value.contains("fake-private-id-9876"));
+        assert!(!value.contains("synthetic-private-name.jpg"));
+        assert!(!value.contains("234567"));
+        assert!(!value.contains("456789"));
+    }
+}

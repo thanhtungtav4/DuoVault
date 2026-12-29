@@ -8029,7 +8029,7 @@ mod tests {
                 )
                 .unwrap();
             aggregate
-                .record_current_join_outcome(recorder, outcome)
+                .record_current_join_outcome(recorder, outcome, at(200))
                 .unwrap();
             store.tamper_invite_slot_binding_with_for_test(space, |_, _| aggregate);
 
@@ -8285,7 +8285,7 @@ mod tests {
                 )
                 .unwrap();
             aggregate
-                .record_current_join_outcome(recorder, outcome)
+                .record_current_join_outcome(recorder, outcome, at(200))
                 .unwrap();
             store.tamper_invite_slot_binding_with_for_test(space, |_, _| aggregate);
             store.set_invite_fence_for_test(space, u64::MAX);
@@ -8550,19 +8550,30 @@ mod tests {
         );
         let r = recipient(&store, &bundle_store);
         let (invite_id, attempt) = pending_join(&endpoint, &f, f.space, &r);
+        // The helper consumed at t=200; rollback must not record a
+        // rejection or advance the invitation generation.
+        assert_generic(
+            endpoint
+                .reject_join(
+                    &scope_at(&f, 100),
+                    reject_assertion(f.space, invite_id, f.owner, r.owner, attempt),
+                    at(100),
+                )
+                .unwrap_err(),
+        );
         let recorded = endpoint
             .reject_join(
-                &scope_at(&f, 100),
+                &scope_at(&f, 200),
                 reject_assertion(f.space, invite_id, f.owner, r.owner, attempt),
-                at(100),
+                at(200),
             )
             .unwrap();
         assert_eq!(recorded.generation(), 3);
-        let last = issue_n(&endpoint, &f, 3, 9, 100);
+        let last = issue_n(&endpoint, &f, 3, 9, 200);
         assert_eq!(last.generation(), 12);
         assert_generic(
             endpoint
-                .issue_invite(&scope_at(&f, 100), bundle(&f), 12, at(100))
+                .issue_invite(&scope_at(&f, 200), bundle(&f), 12, at(200))
                 .unwrap_err(),
         );
 
@@ -8628,9 +8639,9 @@ mod tests {
         );
         let recorded_h = poisoned_endpoint
             .reject_join(
-                &scope_at(&h, 100),
+                &scope_at(&h, 200),
                 reject_assertion(h.space, invite_h, h.owner, r.owner, attempt_h),
-                at(100),
+                at(200),
             )
             .unwrap();
         assert_eq!(recorded_h.generation(), 3);
@@ -10829,7 +10840,7 @@ mod tests {
                 )
                 .unwrap();
             aggregate
-                .record_current_join_outcome(recorder, outcome_kind)
+                .record_current_join_outcome(recorder, outcome_kind, at(200))
                 .unwrap();
             store.tamper_invite_slot_binding_with_for_test(space, |_, _| aggregate);
             assert_generic(

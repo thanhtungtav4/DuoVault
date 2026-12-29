@@ -37,7 +37,15 @@ class DevVaultViewModelTest {
     private class MemoryPlatform : Platform {
         private val items = ConcurrentHashMap<SecretItem, ByteArray>()
         @Volatile var refused: SecretItem? = null
-        override fun load(item: SecretItem) = items[item]
+        @Volatile var damagedAnchor = false
+        override fun load(item: SecretItem): ByteArray? {
+            if (item != SecretItem.ANCHOR || !damagedAnchor) return items[item]
+            return try {
+                openDevVaultItem(item, byteArrayOf(1, 2), { javax.crypto.spec.SecretKeySpec(ByteArray(32), "AES") })
+            } catch (_: Exception) {
+                throw PlatformException.Unavailable()
+            }
+        }
         override fun save(item: SecretItem, value: ByteArray) {
             if (item == refused) throw PlatformException.Unavailable()
             items[item] = value
@@ -160,6 +168,7 @@ class DevVaultViewModelTest {
         assertFalse(gone.id in model.state.value.thumbnails)
         assertFalse(gone in model.state.value.photos)
         assertEquals(1, model.state.value.photos.size)
+        assertNull(model.state.value.notice)
     }
 
     @Test fun unsavedAnchorWarnsAgainstDeletingTheOriginal() = runBlocking {
@@ -167,6 +176,19 @@ class DevVaultViewModelTest {
         platform.refused = SecretItem.ANCHOR
         model.addSample()!!.join()
         assertEquals(1, model.state.value.photos.size)
+        assertEquals(R.string.devvault_error_unsettled, model.state.value.notice)
+    }
+
+    @Test fun removingWithAnUnsavedAnchorWarnsAndReflectsTheCommittedCatalog() = runBlocking {
+        val (model, _) = modelWithVault()
+        model.addSample()!!.join()
+        val photo = model.state.value.photos.single()
+        model.view(photo)!!.join()
+        platform.refused = SecretItem.ANCHOR
+        model.remove(photo)!!.join()
+        assertTrue(model.state.value.photos.isEmpty())
+        assertNull(model.state.value.viewed)
+        assertFalse(photo.id in model.state.value.thumbnails)
         assertEquals(R.string.devvault_error_unsettled, model.state.value.notice)
     }
 
@@ -241,6 +263,123 @@ class DevVaultViewModelTest {
         assertNull(model.open())
         assertNull(model.picked(DevVaultImport(1) { null }))
         assertEquals(DevVaultUiState(), model.state.value)
+    }
+
+    @Test fun openingFailureAllowsRetry() = runBlocking {
+        var calls = 0
+        val model = DevVaultViewModel({
+            if (++calls == 1) throw UnsatisfiedLinkError("fixture")
+            vault()
+        }, FakeImages, { "" }, { true }, this)
+        model.open()!!.join()
+        assertNotEquals(DevVaultPage.Opening, model.state.value.page)
+        assertFalse(model.state.value.busy)
+        assertEquals(R.string.devvault_error_other, model.state.value.notice)
+        model.open()!!.join()
+        assertEquals(2, calls)
+        assertEquals(DevVaultPage.Create, model.state.value.page)
+    }
+
+    @Test fun factoryRejectsOutsideEmulatorBeforeRequestingContext() {
+        // The JVM has no emulator hardware identifier. Even a caller that
+        // directly invokes the native factory cannot obtain the app context.
+        var accessed = false
+        assertThrows(SecurityException::class.java) {
+            devVaultOnThisDevice { accessed = true; error("fixture context unavailable") }
+        }
+        assertFalse(accessed)
+    }
+
+    @Test fun anExistenceCheckFailureAllowsRetry() = runBlocking {
+        val raw = vault()
+        var calls = 0
+        val failing = object : DevVaultInterface by raw {
+            override fun exists(): Boolean {
+                if (++calls == 1) throw uniffi.duovault_vault_dev.VaultException.Unavailable()
+                return false
+            }
+        }
+        val model = model(failing)
+        model.open()!!.join()
+        assertNotEquals(DevVaultPage.Opening, model.state.value.page)
+        assertFalse(model.state.value.busy)
+        assertEquals(R.string.devvault_error_other, model.state.value.notice)
+        model.open()!!.join()
+        assertEquals(2, calls)
+        assertEquals(DevVaultPage.Create, model.state.value.page)
+    }
+
+    @Test fun closingWhileConstructingRetiresTheReturnedObject() = runBlocking {
+        val started = CountDownLatch(1)
+        val mayFinish = CountDownLatch(1)
+        val raw = vault()
+        val locks = java.util.concurrent.atomic.AtomicInteger()
+        val tracked = object : DevVaultInterface by raw {
+            override fun lock() { locks.incrementAndGet(); raw.lock() }
+        }
+        val model = DevVaultViewModel({
+            started.countDown()
+            check(mayFinish.await(30, TimeUnit.SECONDS))
+            tracked
+        }, FakeImages, { "" }, { true }, this)
+        val opening = model.open()!!
+        withContext(Dispatchers.IO) { assertTrue(started.await(30, TimeUnit.SECONDS)) }
+        model.close()
+        mayFinish.countDown()
+        opening.join()
+        assertEquals(DevVaultUiState(), model.state.value)
+        assertEquals(1, locks.get())
+    }
+
+    @Test fun cancellingWhileConstructingAlsoRetiresTheReturnedObject() = runBlocking {
+        val started = CountDownLatch(1)
+        val mayFinish = CountDownLatch(1)
+        val raw = vault()
+        val locks = java.util.concurrent.atomic.AtomicInteger()
+        val tracked = object : DevVaultInterface by raw {
+            override fun lock() { locks.incrementAndGet(); raw.lock() }
+        }
+        val model = DevVaultViewModel({
+            started.countDown()
+            check(mayFinish.await(30, TimeUnit.SECONDS))
+            tracked
+        }, FakeImages, { "" }, { true }, this)
+        val opening = model.open()!!
+        withContext(Dispatchers.IO) { assertTrue(started.await(30, TimeUnit.SECONDS)) }
+        opening.cancel()
+        mayFinish.countDown()
+        opening.join()
+        assertNotEquals(DevVaultPage.Opening, model.state.value.page)
+        assertEquals(1, locks.get())
+    }
+
+    @Test fun aDamagedAnchorOpensReadOnly() = runBlocking {
+        val (model, _) = modelWithVault()
+        model.addSample()!!.join()
+        model.close()
+        platform.damagedAnchor = true
+        model.reopen()
+        assertEquals(DevVaultPage.Photos, model.state.value.page)
+        assertTrue(model.state.value.readOnly)
+        assertEquals(R.string.devvault_readonly, model.state.value.notice)
+        assertEquals(1, model.state.value.photos.size)
+        model.addSample()!!.join()
+        assertNull(model.remove(model.state.value.photos.single()))
+        assertEquals(1, model.state.value.photos.size)
+    }
+
+    @Test fun diagnosticStringsDoNotContainPhotoData() {
+        val photo = uniffi.duovault_vault_dev.Photo("fixture-id", "fixture-name", 987654321uL, 123456789uL)
+        val newPhoto = NewPhoto("fixture-name", byteArrayOf(91, 92, 93), byteArrayOf(51, 52, 53))
+        val added = uniffi.duovault_vault_dev.AddedPhoto("fixture-id", true)
+        val viewed = DevVaultViewed(photo, FakeImage("fixture-image"))
+        val state = DevVaultUiState(photos = listOf(photo), thumbnails = mapOf(photo.id to FakeImage("fixture-image")), viewed = viewed)
+        for (value in listOf(photo, newPhoto, added, viewed, state)) {
+            val diagnostic = value.toString()
+            for (secret in listOf("fixture-id", "fixture-name", "fixture-image", "987654321", "123456789", "91, 92, 93", "51, 52, 53")) {
+                assertFalse("Diagnostic redaction", diagnostic.contains(secret))
+            }
+        }
     }
 
     @Test fun aMissingNativeLibraryIsReportedNotThrown() = runBlocking {

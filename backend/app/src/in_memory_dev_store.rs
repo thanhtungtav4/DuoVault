@@ -3058,6 +3058,7 @@ impl InMemoryDevStore {
                 let result = bundle.invite_slot.record_current_join_outcome(
                     JoinOutcomeRecorder::Owner(scope.account_id()),
                     JoinOutcome::Rejected,
+                    now,
                 );
                 restore_space_bundle(slot, bundle);
                 match result {
@@ -6658,6 +6659,7 @@ impl InMemoryDevStore {
             .record_current_join_outcome(
                 JoinOutcomeRecorder::Owner(owner_id),
                 JoinOutcome::Accepted,
+                now,
             )
             .unwrap();
         bundle.config_member_joined_at = Some(now);
