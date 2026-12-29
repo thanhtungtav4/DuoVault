@@ -357,3 +357,31 @@ exact 0064 + 7 controls + comment, recfield598,row-lock2 pass.
 Full static của checkpoint D3 chạy chồng lên thay inventory D4 nên báo
 5 fail recfield inventory lỗi thời; không tính là xanh, cần chạy riêng
 trên cây cuối. Native source savepoint đã có, chưa wired lock tới đây.
+
+### D5 — Native trusted-device lock (fixture only)
+
+The new fixture transaction consumes a fresh exact session-bound trusted-device
+reauthentication and calls the domain lock operation. It writes the dedicated
+immutable lock operation, exact account audit and actual recipient outbox,
+typed ticket mark or classified durable diagnostic, revokes every live session,
+and cancels the live pending enrollment. A pending email change remains
+byte-identical and is frozen by the locked compound restriction. The initiating
+device is denied when that email change is pending. No unlock, closure,
+cancel-unlock, defensive-pair or recovery-key fixture route is added.
+
+Migration 0065 explicitly distinguishes a system-cancelled pending enrollment
+from device-authored cancellation. The new nullable source has an FK to the
+immutable account lock operation; the update and deferred guards prove the
+exact source, time, account, resulting head and same transaction. Existing
+device actor rules are preserved. The older non-fixture bundle format refuses
+to encode this new authority axis rather than discard it. Catalog measured
+on PG17: 5ff0bbd856c94b7f2d7bf26f63422497f6da29d637a52fe00b6f791bbc5d1eb2.
+
+Four disposable native tests exercise exact lock replay, actual two blocked
+registry transactions, live pending cancellation, forged source denial,
+session revocation, real old read denial, pending email freeze with a
+non-initiating trusted device, native unsupported-history savepoint diagnostic,
+and full rollback after explicit effect-boundary faults or a real full audit.
+A typed journal mark is not itself clearance of all old write/read sidecars:
+the source obligation remains pending until the authorized worker records
+sufficient evidence. No acceptance or gate is claimed.

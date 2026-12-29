@@ -25,8 +25,15 @@ use uuid::Uuid;
 pub(super) async fn seed_actor(
     pg: &duovault_postgres::PgStore,
 ) -> (FixtureVerifiedDevice, CloudConnectionId) {
+    seed_actor_with_audit(pg, 100).await
+}
+
+pub(super) async fn seed_actor_with_audit(
+    pg: &duovault_postgres::PgStore,
+    audit_cap: i64,
+) -> (FixtureVerifiedDevice, CloudConnectionId) {
     let at = now();
-    let (account, email) = seed_login_account_at(pg, 100, at).await;
+    let (account, email) = seed_login_account_at(pg, audit_cap, at).await;
     let mut admin = admin().await;
     let primary: Uuid = sqlx::query_scalar(
         "SELECT primary_device_id FROM app.account_device_registries WHERE account_id=$1",

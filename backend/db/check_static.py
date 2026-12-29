@@ -37265,6 +37265,7 @@ MIGRATION_0060 = MIGRATIONS_DIR / "0060_transfer_reservation_genesis.sql"
 MIGRATION_0062 = MIGRATIONS_DIR / "0062_account_ticket_cut_obligations.sql"
 MIGRATION_0063 = MIGRATIONS_DIR / "0063_account_cut_fence.sql"
 MIGRATION_0064 = MIGRATIONS_DIR / "0064_account_cut_alerts.sql"
+MIGRATION_0065 = MIGRATIONS_DIR / "0065_account_lock_pending_cut.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37525,6 +37526,35 @@ def mutation_fixtures_0064(sql):
         ("quarantine receipt denial", "AND a.disposition='quarantine'", "AND false"),
         ("alert immutable", "IF TG_OP<>'INSERT' THEN PERFORM app.guard_fail(); END IF;", ""),
         ("quarantine source exact", "(a.account_id,a.source_kind,a.source_operation_id)", "(a.account_id,a.source_kind,NEW.source_operation_id)"),
+    ])
+
+_EXPECTED_0065_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '4e1379b287c45a7866afa8c6b3d1b48a014bc79fcb11292934d342740d860fe8',
+    '51cc0eb341f40f3e16d123df91e24749670c9f4d5991f216cc5b729b7e3d4339',
+    'e65eedd3cfe1f9acc88d5387d1583cd536432cc60b6eb370af3ff318b9c6cd0c',
+    '0b9609683b531622730dfcfa413d51da818976e4532dd488904904dbbb871b3b',
+    'e4298a2b342b91fa4e7d384db1eb61282d9e3168ff096c1e0f4167376d3047e1',
+    '34887bc69b249d2a9eeb50d7882141200da654d3471f4b73849f8faea1c3d751',
+    '11f9ee3fdd01b762c26646ef7f33a80872155a8fe6916a06a049056c0b547e55',
+    'eaf386aa65fd22f00ccaaf4d4a8fd91a79abd4efbe7e5d3ec675b3eeebdfab2b',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0065(sql):
+    return _validate_followup(sql, _EXPECTED_0065_STATEMENTS, "0065 exact pending lock cut provenance")
+
+def mutation_fixtures_0065(sql):
+    return _followup_mutations(sql, "0065", [
+        ('catalog preflight', 'c9573524ae2b8ae70ea26e4e528d342844127031f146dace1f9f095053093a16', '0000000000000000000000000000000000000000000000000000000000000000'),
+        ('source account', 'o.account_id=NEW.account_id', 'true'),
+        ('source operation', 'o.operation_id=NEW.pending_cancelled_by_account_lock_operation_id', 'true'),
+        ('same transaction', 'o.xmin=pg_current_xact_id()::xid', 'true'),
+        ('source head same transaction', 'h.xmin=pg_current_xact_id()::xid', 'true'),
+        ('pending status', "OLD.pending_status IS DISTINCT FROM 'pending'", 'false'),
+        ('source time', 'o.occurred_at=NEW.pending_terminal_at', 'true'),
+        ('exactly one actor', 'pg_catalog.num_nonnulls(pending_cancelled_by_device_id, pending_cancelled_by_account_lock_operation_id) = 1', 'true'),
+        ('system source immutability', "OLD.pending_status = 'cancelled'", 'true'),
     ])
 
 def _followup_mutations(sql, label, changes):
@@ -37903,6 +37933,7 @@ def main() -> int:
         ("0062_account_ticket_cut_obligations", MIGRATION_0062, validate_0062, mutation_fixtures_0062),
         ("0063_account_cut_fence", MIGRATION_0063, validate_0063, mutation_fixtures_0063),
         ("0064_account_cut_alerts", MIGRATION_0064, validate_0064, mutation_fixtures_0064),
+        ("0065_account_lock_pending_cut", MIGRATION_0065, validate_0065, mutation_fixtures_0065),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),

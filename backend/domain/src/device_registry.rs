@@ -756,8 +756,8 @@ use std::fmt;
 use thiserror::Error;
 
 use crate::ids::{
-    AccountId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId, VaultBackupOperationId,
-    VaultSnapshotId, VaultTransferId,
+    AccountId, AccountLockOperationId, DeviceId, DeviceOperationId, PendingDeviceEnrollmentId,
+    VaultBackupOperationId, VaultSnapshotId, VaultTransferId,
 };
 use crate::invite::UnixSeconds;
 use crate::lease::AccountState;
@@ -930,6 +930,8 @@ pub struct PendingDeviceEnrollment {
     pub expires_at: UnixSeconds,
     pub terminal_at: Option<UnixSeconds>,
     pub cancelled_by_device_id: Option<DeviceId>,
+    /// Distinct immutable system source; never a fabricated device actor.
+    pub cancelled_by_account_lock_operation_id: Option<AccountLockOperationId>,
 }
 
 /// Lớp actor đã hủy pending, đóng đúng hai lớp được hủy: chính
@@ -3749,6 +3751,7 @@ impl AccountDeviceRegistry {
             expires_at,
             terminal_at: None,
             cancelled_by_device_id: None,
+            cancelled_by_account_lock_operation_id: None,
         });
         self.record_pending_begin(now);
         self.record_pending_mutation(generation, now);
@@ -3853,6 +3856,38 @@ impl AccountDeviceRegistry {
                 cancelled_by,
             }],
         })
+    }
+
+    /// Cancel an active pending enrollment as an atomic effect of a
+    /// domain-applied account lock, with no synthetic device actor.
+    /// Expired/terminal/absent pending slots cannot grant enrollment.
+    ///
+    /// # Errors
+    /// A mismatched account, backwards clock, or generation overflow.
+    #[cfg(pg17_tests)]
+    pub(crate) fn cancel_pending_for_account_lock(
+        &mut self,
+        proof: &crate::account_lock::AccountLockPendingCut,
+        now: UnixSeconds,
+    ) -> Result<bool, DeviceRegistryError> {
+        self.check_clock(now)?;
+        if proof.account_id() != self.account_id || proof.observed_at() != now {
+            return Err(DeviceRegistryError::AssertionMismatch);
+        }
+        if self.active_pending_device(now).is_none() {
+            return Ok(false);
+        }
+        let generation = self.next_generation()?;
+        let pending = self
+            .pending_device
+            .as_mut()
+            .ok_or(DeviceRegistryError::PendingNotFound)?;
+        pending.status = PendingDeviceStatus::Cancelled;
+        pending.terminal_at = Some(now);
+        pending.cancelled_by_device_id = None;
+        pending.cancelled_by_account_lock_operation_id = Some(proof.operation_id());
+        self.record_pending_mutation(generation, now);
+        Ok(true)
     }
 
     /// Đăng ký thiết bị tin cậy mới (FR-02): ứng viên chưa từng có
@@ -5205,14 +5240,15 @@ impl AccountDeviceRegistry {
             let candidate_entry = lookup(pending.candidate_device_id);
             let candidate_new = candidate_entry.is_none()
                 && pending.candidate_device_id != record.primary_device_id;
-            let consistent =
-                match pending.status {
-                    PendingDeviceStatus::Pending => {
-                        pending.terminal_at.is_none()
-                            && pending.cancelled_by_device_id.is_none()
-                            && candidate_new
-                    }
-                    PendingDeviceStatus::Cancelled => terminal_in_window
+            let consistent = match pending.status {
+                PendingDeviceStatus::Pending => {
+                    pending.terminal_at.is_none()
+                        && pending.cancelled_by_device_id.is_none()
+                        && pending.cancelled_by_account_lock_operation_id.is_none()
+                        && candidate_new
+                }
+                PendingDeviceStatus::Cancelled => terminal_in_window
+                    && ((pending.cancelled_by_account_lock_operation_id.is_none()
                         && pending.cancelled_by_device_id.is_some_and(|cancelled_by| {
                             cancelled_by == pending.candidate_device_id
                                 || matches!(
@@ -5223,27 +5259,30 @@ impl AccountDeviceRegistry {
                                                 .revoked_at
                                                 .is_none_or(|revoked_at| revoked_at >= terminal_at)
                                 )
-                        })
-                        && candidate_new,
-                    PendingDeviceStatus::Consumed => {
-                        terminal_in_window
-                            && pending.cancelled_by_device_id.is_none()
-                            && matches!(
-                                (candidate_entry, pending.terminal_at),
-                                (Some(entry), Some(terminal_at))
-                                    if entry.enrolled_at == terminal_at
-                            )
-                            && !(matches!(
-                                candidate_entry,
-                                Some(entry) if entry.enrolled_at == record.created_at
-                            ) && record
-                                .devices
-                                .iter()
-                                .filter(|entry| entry.enrolled_at == record.created_at)
-                                .count()
-                                == 1)
-                    }
-                };
+                        }))
+                        || (pending.cancelled_by_device_id.is_none()
+                            && pending.cancelled_by_account_lock_operation_id.is_some()))
+                    && candidate_new,
+                PendingDeviceStatus::Consumed => {
+                    terminal_in_window
+                        && pending.cancelled_by_device_id.is_none()
+                        && pending.cancelled_by_account_lock_operation_id.is_none()
+                        && matches!(
+                            (candidate_entry, pending.terminal_at),
+                            (Some(entry), Some(terminal_at))
+                                if entry.enrolled_at == terminal_at
+                        )
+                        && !(matches!(
+                            candidate_entry,
+                            Some(entry) if entry.enrolled_at == record.created_at
+                        ) && record
+                            .devices
+                            .iter()
+                            .filter(|entry| entry.enrolled_at == record.created_at)
+                            .count()
+                            == 1)
+                }
+            };
             if !consistent {
                 return Err(invalid);
             }
@@ -6542,6 +6581,7 @@ mod tests {
             expires_at: UnixSeconds::new(at.get() + 900),
             terminal_at: Some(at),
             cancelled_by_device_id: None,
+            cancelled_by_account_lock_operation_id: None,
         }
     }
 
@@ -14862,6 +14902,7 @@ mod tests {
                     expires_at: at(910),
                     terminal_at: None,
                     cancelled_by_device_id: None,
+                    cancelled_by_account_lock_operation_id: None,
                 }),
                 pending_begin_history: vec![at(10)],
                 generation: generation + device_count,
@@ -15122,6 +15163,7 @@ mod tests {
                     expires_at: at(910),
                     terminal_at: None,
                     cancelled_by_device_id: None,
+                    cancelled_by_account_lock_operation_id: None,
                 }),
                 pending_begin_history: vec![at(10)],
                 generation: generation + device_count,
@@ -26366,6 +26408,7 @@ mod tests {
             expires_at: at(created_offset + 900),
             terminal_at: terminal_offset.map(at),
             cancelled_by_device_id: cancelled_by,
+            cancelled_by_account_lock_operation_id: None,
         }
     }
 

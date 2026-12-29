@@ -1018,3 +1018,25 @@ pub mod transfer_commit;
 
 #[path = "pg17_cloud_migration_fixture.rs"]
 pub mod cloud_migration;
+
+/// The native fixture reads and validates the stored lock aggregate.
+pub fn rehydrate_fixture_account_lock(
+    record: crate::account_lock::AccountAccountLockRecord,
+    expected_account_id: crate::ids::AccountId,
+) -> Result<crate::account_lock::AccountAccountLock, crate::account_lock::AccountLockError> {
+    crate::account_lock::AccountAccountLock::rehydrate(record, expected_account_id)
+}
+
+/// Terminalize a live pending enrollment only from the exact freshly
+/// applied domain lock, to be persisted with its authenticated source.
+pub fn fixture_cancel_pending_for_lock(
+    registry: &mut crate::device_registry::AccountDeviceRegistry,
+    lock: &crate::account_lock::AccountAccountLock,
+    operation_id: crate::ids::AccountLockOperationId,
+    now: UnixSeconds,
+) -> Result<bool, crate::device_registry::DeviceRegistryError> {
+    let proof = lock
+        .pending_cut(operation_id, now)
+        .ok_or(crate::device_registry::DeviceRegistryError::AssertionMismatch)?;
+    registry.cancel_pending_for_account_lock(&proof, now)
+}
