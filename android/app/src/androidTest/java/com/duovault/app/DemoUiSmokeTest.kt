@@ -3,11 +3,15 @@ package com.duovault.app
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Build
 import android.util.Log
 import android.view.WindowManager
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.Locale
@@ -72,7 +76,23 @@ class DemoUiSmokeTest {
             check(view.isShown && view.isLaidOut && view.width > 0 && view.height > 0)
             val origin = IntArray(2)
             view.getLocationOnScreen(origin)
-            Rect(origin[0], origin[1], origin[0] + view.width, origin[1] + view.height)
+            val appContent = Rect(origin[0], origin[1], origin[0] + view.width, origin[1] + view.height)
+            val window = compose.activity.window
+            val decor = window.decorView
+            val insets = checkNotNull(ViewCompat.getRootWindowInsets(decor))
+                .getInsets(WindowInsetsCompat.Type.systemBars())
+            val windowBounds = if (Build.VERSION.SDK_INT >= 30) {
+                compose.activity.windowManager.currentWindowMetrics.bounds
+            } else {
+                // API 29: decor occupies the window; insets are relative to that root.
+                val decorOrigin = IntArray(2)
+                decor.getLocationOnScreen(decorOrigin)
+                Rect(
+                    decorOrigin[0], decorOrigin[1],
+                    decorOrigin[0] + decor.width, decorOrigin[1] + decor.height,
+                )
+            }
+            contentOutsideSystemBars(appContent, windowBounds, insets)
         }
         val shot = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
         if (shot == null) {
@@ -95,6 +115,21 @@ class DemoUiSmokeTest {
         } finally {
             shot.recycle()
         }
+    }
+
+    /** Edge-to-edge content may extend under system-owned pixels on every side. */
+    private fun contentOutsideSystemBars(content: Rect, window: Rect, insets: Insets): Rect {
+        assertTrue("App and window bounds must be nonempty", !content.isEmpty && !window.isEmpty)
+        val nonBarWindow = Rect(
+            window.left + insets.left,
+            window.top + insets.top,
+            window.right - insets.right,
+            window.bottom - insets.bottom,
+        )
+        assertTrue("Window must contain a non-system-bar area", !nonBarWindow.isEmpty)
+        val cropped = Rect(content)
+        assertTrue("App content must intersect the non-system-bar window", cropped.intersect(nonBarWindow))
+        return cropped
     }
 
     /** Test oracle: inspect the entire app-content rectangle, not unrelated system bars. */
@@ -121,14 +156,30 @@ class DemoUiSmokeTest {
         val shot = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
         try {
             shot.eraseColor(android.graphics.Color.BLACK)
-            val content = Rect(1, 1, 3, 3)
-            // A non-app pixel (e.g. system bar) does not affect the app-content observation.
-            shot.setPixel(0, 0, android.graphics.Color.WHITE)
+            val window = Rect(0, 0, 4, 4)
+            val bars = Insets.of(1, 1, 1, 1)
+            val content = contentOutsideSystemBars(window, window, bars)
+            assertEquals(Rect(1, 1, 3, 3), content)
+            assertEquals(Rect(2, 1, 3, 2), contentOutsideSystemBars(Rect(2, 0, 4, 2), window, bars))
+            assertEquals(window, contentOutsideSystemBars(window, window, Insets.NONE))
+            // Non-app pixels on each system-bar edge do not affect the app-content observation.
+            for (offset in 0 until 4) {
+                shot.setPixel(offset, 0, android.graphics.Color.WHITE)
+                shot.setPixel(offset, 3, android.graphics.Color.WHITE)
+                shot.setPixel(0, offset, android.graphics.Color.WHITE)
+                shot.setPixel(3, offset, android.graphics.Color.WHITE)
+            }
             assertBlackContent(shot, content)
             shot.setPixel(2, 2, android.graphics.Color.WHITE)
             assertThrows(AssertionError::class.java) { assertBlackContent(shot, content) }
             assertThrows(AssertionError::class.java) { assertBlackContent(shot, Rect(0, 0, 5, 5)) }
             assertThrows(AssertionError::class.java) { assertBlackContent(shot, Rect(1, 1, 1, 1)) }
+            assertThrows(AssertionError::class.java) {
+                contentOutsideSystemBars(window, window, Insets.of(2, 2, 2, 2))
+            }
+            assertThrows(AssertionError::class.java) {
+                contentOutsideSystemBars(Rect(0, 0, 4, 1), window, bars)
+            }
         } finally {
             shot.recycle()
         }
