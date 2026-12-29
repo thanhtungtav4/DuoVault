@@ -166,8 +166,7 @@ fn damaged_objects_are_named_and_never_shown() {
     // Đúng độ dài, sai một bit ở khúc sau: mở được, tới đúng khúc đó thì dừng.
     disk.flip(Dir::Objects, &big, 80_000);
     let (store, report) = phone.open(disk.clone(), anchors.clone()).unwrap();
-    assert_eq!(report.damaged, [ids[0]]);
-    assert!(report.missing.is_empty() && report.unavailable.is_empty());
+    assert_eq!(report, Report::default());
     assert!(store.is_settled());
     let broken = Error::Crypto(CryptoError::Authentication);
     assert_eq!(store.check(&ids[0]), Err(broken));

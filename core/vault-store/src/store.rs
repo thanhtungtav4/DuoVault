@@ -72,10 +72,8 @@ pub struct Report {
     pub removed_orphans: usize,
     /// Có trong danh mục nhưng không còn trên đĩa.
     pub missing: Vec<FileId>,
-    /// Sai độ dài, chữ xác thực, siêu dữ liệu hoặc digest khi kiểm lúc mở.
+    /// Sai độ dài. Nội dung hỏng mà đúng độ dài chỉ lộ ở [`Store::check`].
     pub damaged: Vec<FileId>,
-    /// Lỗi đọc tạm thời; chưa đủ bằng chứng kết luận tệp hỏng.
-    pub unavailable: Vec<FileId>,
 }
 
 /// Kết quả của thay đổi danh mục đã cam kết trên đĩa. `Unsettled` không
@@ -404,33 +402,14 @@ fn verify_generation<D: Disk>(
         if entry.file.scope != catalog.head().scope {
             return Err(CryptoError::ContextMismatch.into());
         }
-        verify_object(disk, key, metadata, entry)?;
-    }
-    Ok(())
-}
-
-// Verify a single object without affecting the trust of its siblings.
-fn verify_object<D: Disk>(
-    disk: &D,
-    key: &ContainerKey,
-    metadata: &MetadataKey,
-    entry: &Entry,
-) -> Result<(), Error> {
-    let file_key = key.unwrap_file_key(&entry.wrapped_key, &entry.file)?;
-    metadata.open(&entry.file, &entry.sealed_metadata)?;
-    let source = disk
-        .open(
+        let file_key = key.unwrap_file_key(&entry.wrapped_key, &entry.file)?;
+        metadata.open(&entry.file, &entry.sealed_metadata)?;
+        let source = disk.open(
             Dir::Objects,
             &scoped_name(key.scope().epoch(), &object_name(&entry.file.file)),
-        )
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Error::NotFound
-            } else {
-                e.into()
-            }
-        })?;
-    verify_exact(source, entry.digest, &entry.file, &file_key)?;
+        )?;
+        verify_exact(source, entry.digest, &entry.file, &file_key)?;
+    }
     Ok(())
 }
 
@@ -1075,14 +1054,8 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
                 Some(len) if len != entry.digest.encrypted_len => {
                     report.damaged.push(entry.file.file);
                 }
-                Some(_) => match verify_object(&self.disk, &self.key, &self.metadata_key, entry) {
-                    Ok(()) => {}
-                    Err(Error::NotFound) => report.missing.push(entry.file.file),
-                    Err(Error::Io | Error::StorageFull | Error::Crypto(CryptoError::Io)) => {
-                        report.unavailable.push(entry.file.file);
-                    }
-                    Err(_) => report.damaged.push(entry.file.file),
-                },
+                // Không đọc nội dung ở đây: mở két phải nhanh dù két lớn cỡ nào.
+                Some(_) => {}
             }
         }
         if may_remove {

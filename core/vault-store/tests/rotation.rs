@@ -8,7 +8,7 @@ use duovault_vault_crypto::slots::PasswordCost;
 use duovault_vault_crypto::{Error as CryptoError, FileId};
 use duovault_vault_store::disk::Dir;
 use duovault_vault_store::{
-    AnchorStore, CommitStatus, Error, LockedVault, Restore, Secrets, Store, TrustRecord,
+    AnchorStore, CommitStatus, Error, LockedVault, Report, Restore, Secrets, Store, TrustRecord,
 };
 use std::collections::BTreeMap;
 use support::{Fault, ModelAnchors, ModelDisk, PASSWORD, Phone, Survives, contents, import};
@@ -681,14 +681,8 @@ fn damage_case(epoch: u64, damage: Damage) -> usize {
                 assert_eq!(selected.current().anchor(), *store.anchor());
                 let seq = store.anchor().sequence();
                 assert!(seq == sequence || seq == sequence + 1);
-                assert_eq!(
-                    report.damaged,
-                    if matches!(damage, Damage::Flipped) {
-                        vec![bad]
-                    } else {
-                        vec![]
-                    }
-                );
+                // Đúng độ dài mà sai nội dung thì `check` ngay dưới mới thấy.
+                assert!(report.damaged.is_empty());
                 assert_eq!(
                     report.missing,
                     if matches!(damage, Damage::Missing) {
@@ -697,7 +691,6 @@ fn damage_case(epoch: u64, damage: Damage) -> usize {
                         vec![]
                     }
                 );
-                assert!(report.unavailable.is_empty());
                 assert_eq!(store.check(&bad).is_ok(), matches!(damage, Damage::Healthy));
                 for entry in store.files() {
                     if entry.file.file != bad {
@@ -784,19 +777,45 @@ fn rotation_refuses_damaged_source_but_removal_allows_retry() {
     }
 }
 
+/// Mở két không được phụ thuộc dung lượng ảnh, kể cả khi đọc ảnh đang lỗi.
 #[test]
-fn transient_object_read_error_is_reported_separately() {
-    let base = Base::new();
-    let disk = base.disk.fork();
-    let marker = base.anchors.on(&disk);
-    disk.lock(Dir::Objects, &name_for(1, &base.ids[0]));
-    let (mut store, report) = base.old.open(disk.clone(), marker).unwrap();
-    assert_eq!(report.unavailable, [base.ids[0]]);
-    assert!(report.damaged.is_empty() && report.missing.is_empty());
-    assert!(store.is_settled());
-    import(&mut store, base.old.signing(), &[("three", b"fake-c")]).unwrap();
-    disk.unlock();
-    store.check(&base.ids[0]).unwrap();
+fn opening_a_settled_vault_reads_no_object() {
+    for epoch in [1, 2] {
+        let base = Base::new();
+        let marker = base.anchors.on(&base.disk);
+        let (mut store, _) = base.old.open(base.disk.clone(), marker.clone()).unwrap();
+        if epoch == 2 {
+            base.transform(&mut store).unwrap();
+        }
+        let bad = store.files()[0].file.file;
+        drop(store);
+        let disk = base.disk.fork();
+        disk.lock(Dir::Objects, &name_for(epoch, &bad));
+        let names = disk.names(Dir::Objects);
+        assert_eq!(names.len(), 2);
+        let read = || -> Vec<_> {
+            names
+                .iter()
+                .map(|name| disk.bytes_read(Dir::Objects, name))
+                .collect()
+        };
+        let before = read();
+        let locked = LockedVault::open(disk.clone(), &marker, &base.old.keys()).unwrap();
+        let password = if epoch == 1 { PASSWORD } else { NEW_PASSWORD };
+        let key = locked.key_from_password(password).unwrap();
+        let (mut store, report) = locked
+            .open_with(key, marker.clone(), &base.old.keys())
+            .unwrap();
+        assert!(store.is_settled());
+        assert_eq!(report, Report::default());
+        assert_eq!(read(), before, "epoch {epoch}");
+        import(&mut store, base.old.signing(), &[("three", b"fake-c")]).unwrap();
+        assert!(store.check(&bad).is_err());
+        disk.unlock();
+        store.check(&bad).unwrap();
+        // Bộ đếm có răng.
+        assert_ne!(read(), before);
+    }
 }
 
 #[test]
@@ -847,7 +866,8 @@ fn failed_pending_epoch_inventory_selects_old_but_committed_epoch_never_rolls_ba
     assert!(locked.key_from_password(PASSWORD).is_err());
     let key = locked.key_from_password(NEW_PASSWORD).unwrap();
     let (mut store, report) = locked.open_with(key, marker, &base.old.keys()).unwrap();
-    assert_eq!(report.damaged, [damaged]);
+    assert_eq!(report.damaged, []);
+    assert!(store.check(&damaged).is_err());
     assert!(store.is_settled());
     assert!(disk.names(Dir::Objects).iter().all(|n| n.starts_with('@')));
     import(&mut store, base.old.signing(), &[("new", b"fake")]).unwrap();

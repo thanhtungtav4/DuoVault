@@ -26,8 +26,9 @@ fresh restore thường chỉ xem, pairing typed hoặc xác thực head độc 
 được tạo mốc.
 
 Tệp mất/hỏng sau committed là lỗi riêng từng object, không khóa cả két.
-Reopen kiểm digest/AEAD từng object, báo lỗi đọc tạm riêng; chi phí tuyến tính
-theo ciphertext, cần đo trên mobile. Commit thường không scan ảnh cũ.
+Mở két chỉ so có/không và độ dài, không đọc nội dung ảnh; nội dung hỏng lộ
+khi xem hoặc gọi `check`. Đọc cả két lúc mở đo được khoảng 0,63 s/GiB trên Mac
+với đĩa trong RAM, quá chậm cho két lớn. Commit thường không scan ảnh cũ.
 Khi exact mốc cuối bền, dọn epoch khác dù một ảnh hiện tại hỏng; không giữ
 khóa cũ như đường mở dự phòng. Không xóa nếu mốc không rõ. Xoay từ nguồn
 có tệp hỏng phải từ chối trước prepare; người dùng có thể xóa mục hỏng rồi xoay.

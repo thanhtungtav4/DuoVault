@@ -453,9 +453,7 @@ impl DevVault {
         let (store, report) = vault.open_with(key, anchors, &signers)?;
         let opened = OpenedVault {
             read_only: !store.is_settled(),
-            unreadable_files: (report.missing.len()
-                + report.damaged.len()
-                + report.unavailable.len()) as u64,
+            unreadable_files: (report.missing.len() + report.damaged.len()) as u64,
         };
         self.install(Open {
             session,

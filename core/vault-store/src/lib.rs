@@ -18,8 +18,8 @@
 //!
 //! - Chỉ `Ok` cùng `is_settled()` mới được coi là cam kết hẳn.
 //! - Bản rõ chỉ ở bộ nhớ; tệp tạm được dọn khi mốc chính xác đã settled.
-//! - Tệp hỏng không làm mất quyền đọc hoặc sửa các tệp khác. Khi mở, báo lỗi
-//!   từng tệp; thao tác thông thường không đọc lại toàn két.
+//! - Tệp hỏng không làm mất quyền đọc hoặc sửa các tệp khác. Mở két và thao tác
+//!   thường không đọc nội dung ảnh: chỉ báo tệp mất hoặc sai độ dài.
 //! - Xoay epoch đòi toàn thế hệ mới nguyên vẹn trước khi chọn nó; sau mốc
 //!   committed, không quay về epoch cũ. Xem ADR-0020.
 //!

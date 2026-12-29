@@ -258,7 +258,7 @@ store hoặc tốc độ máy thật G3. Không lấy các số này làm giới
 | PR 91 F4 / B-S1 | `accept_grant` yêu cầu đúng Scope (ID + epoch), mốc membership dương tối thiểu; từ chối epoch cũ/mới lệch, version cũ và mốc 0 kể cả chữ ký hợp lệ. Manifest từ chối thấp hơn epoch floor kể cả FirstSeen; anchor đã có kiểm sequence/epoch/policy/membership. Không đổi wire, vector độc lập vẫn kiểm. Nguồn snapshot/neo độc lập, kiểm membership hiện hành chính xác, và chính sách replay khe/app trước phát hành vẫn cần review. |
 | PR 91 F6 | Đã kiểm khóa KEM khi đọc DVPK bằng cách đóng gói thử qua thư viện, không tự viết phép kiểm. |
 | PR 91 F7 | Giữ layout ID ứng viên; quyết định bản gốc/tối ưu/thumbnail và ID cần review khi nối space thật. |
-| PR 91 F8 + vault-store nợ 7 | Hai generator đã kiểm được bằng một lệnh local. CI chưa cài `cryptography`: đề xuất ADR 0017+ nếu thêm runtime test dependency ghim phiên bản/hash sau phê duyệt; chưa thêm package hoặc workflow cài đặt. |
+| PR 91 F8 + vault-store nợ 7 | Đã sửa: job Rust của CI chạy lại các generator, gói Python ghim theo mã băm (ADR-0019). |
 | PR 92 so mã, retry, receipt và backup slot | Vẫn cần UI/authority, rate-limit, deadline, receipt sau store settled và thử mở khe lúc tạo; không tự chốt UX hoặc protocol. |
 | Vault-store nợ 1, 2 | Migration tài liệu chưa thành implementation vì layout chưa khóa; xử lý đĩa đầy và file dự trữ cần review cơ chế, chưa hứa xóa ảnh. |
 | Vault-store nợ 3, 4, 5 | Đã đo catalog 10k/100k trong bộ nhớ host như bảng trên. Margin 16/8 MiB, page cache, directory fsync cần benchmark/thiết bị thật; model disk không phải power-loss vật lý. |

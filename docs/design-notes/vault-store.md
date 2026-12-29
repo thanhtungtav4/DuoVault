@@ -54,7 +54,7 @@ xoay: ghi namespace epoch+1, fsync, xác thực toàn bộ → DVTR pending
 
 - `Ok` và `is_settled()` mới cho phép app hỏi xóa ảnh gốc. Hết chỗ trong lúc ghi cặp sau pending có thể trả `ReopenRequired`: mở lại để phân biệt trạng thái cũ/mới, không báo đã thành công hoặc chắc chắn thất bại.
 - Hai bản phải được fsync bền trước CAS cuối. Rename xuyên thư mục vẫn fsync đích rồi nguồn. Một thư mục chỉ có một chủ (Lease, flock); không mở lại khi lần nhập còn sống.
-- Khi reopen, kiểm từng object theo digest trên đúng byte đã xác thực AEAD, size và metadata. `Report` phân biệt mất, hỏng và chưa đọc được; không mất quyền sửa/xóa các entry khác, không làm `is_settled` sai chỉ vì hỏng một ảnh. Chi phí mở là đọc toàn bộ ciphertext (O(tổng byte), chưa đo trên thiết bị thật); không đọc lại ảnh cũ khi commit thường. Sau lần mở, mỗi lần xem vẫn tự xác thực. Đây là quyết định ứng viên cần đo ngân sách mở két lớn, có thể chuyển kiểm nền theo thiết kế sau review.
+- Mở két chỉ so từng object có trên đĩa và đúng độ dài, không đọc nội dung ảnh, nên thời gian mở không tăng theo dung lượng. `Report` nêu tệp mất hoặc sai độ dài. Nội dung hỏng mà đúng độ dài lộ khi xem hoặc khi gọi `check`; ảnh hỏng không làm mất quyền sửa/xóa ảnh khác và không làm `is_settled` sai. Commit thường cũng không đọc lại ảnh cũ.
 - Xoay và establish/restore phải kiểm toàn bộ inventory trước prepare; xoay pending new kiểm lại trước chọn/commit. Nếu pending new không đủ và chứng minh được lỗi dữ liệu, chọn current; lỗi đọc tạm không chứng minh được thiếu.
 - Sau mốc committed, hỏng ảnh không hồi sinh khóa cũ. Dọn namespace khác chỉ sau recheck exact mốc và cặp bền; không tuyên bố xóa vật lý. Tệp Incoming dở được dọn lúc reopen settled; chưa settled thì giữ cho lần reopen sau.
 - Store thật cần CAS nguyên tử, bền của nền tảng; adapter két thử chỉ mutex cùng tiến trình + lease thư mục, không chứng minh cross-process Keychain/Keystore.
@@ -103,5 +103,5 @@ Ghi chú này **không** sửa kế hoạch. Chọn hẳn thì cần ADR.
 4. Đọc lại sau `fsync` có thể lấy từ bộ nhớ đệm của hệ điều hành, nên không chứng minh chip nhớ giữ đúng.
 5. `fsync` **thư mục** lỗi rồi thử lại được coi là thành công. Chưa rõ hệ tệp của iOS và Android có giữ lời ở ca này không; cần kiểm trên máy thật.
 6. Ứng viên việc 11 đã đưa `fsync` thư mục ngay sau đổi `ID.part` thành `ID.sync`, trước `fsync` tệp. Test mô hình `a_failed_file_sync_has_a_durable_discard_marker` kiểm tên discard còn bền khi fsync tệp và cleanup lỗi; thiết bị thật/mất điện vật lý chưa chứng minh. Xem [kiểm chứng việc 11](g2-candidate-verification.md).
-7. CI chưa chạy lại `generate_vault_store_v1.py --check` (cần thư viện `cryptography` của Python), cùng khoản nợ F8 của `vault-crypto`.
+7. App chưa có lượt quét nền gọi `check` để báo sớm ảnh hỏng; xoay khóa sẽ từ chối khi gặp ảnh như vậy.
 8. Luồng xóa ảnh gốc của iOS, Android; cầu nối cho bản thật (két thử mới có bản dùng trên simulator).
