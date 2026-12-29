@@ -150,9 +150,11 @@ impl PgStore {
             owner_eligible(conn,owner).await?;
             lock_quota(conn,owner).await?;
             let row=lock_space(conn,input.space_id).await?;
+            crate::space_fixture_security::require_no_security_fence(conn,input.space_id).await?;
             if row.owner!=owner{return Err(INVALID)}
             let mut ledger=space_ledger(conn,input.space_id,owner).await?;
             let (_,now)=current_bound_session(conn,&registry,actor,identity).await?;
+            crate::space_fixture_lifecycle::require_unexpired_space(conn,input.space_id,now).await?;
             let lifecycle_rows=load(conn,input.space_id,owner,now).await?;
             let p=sqlx::query("SELECT member_can_view,member_can_add,member_can_delete_own_items,member_can_delete_space FROM app.space_configurations WHERE space_id=$1")
                 .bind(input.space_id.as_uuid()).fetch_one(&mut *conn).await?;
@@ -400,9 +402,11 @@ impl PgStore {
             owner_eligible(conn,owner).await?;
             lock_quota(conn,owner).await?;
             let row=lock_space(conn,input.space_id).await?;
+            crate::space_fixture_security::require_no_security_fence(conn,input.space_id).await?;
             if row.owner!=owner{return Err(INVALID)}
             let mut ledger=space_ledger(conn,input.space_id,owner).await?;
             let (_,now)=current_bound_session(conn,&registry,actor,identity).await?;
+            crate::space_fixture_lifecycle::require_unexpired_space(conn,input.space_id,now).await?;
             let mut rows=load(conn,input.space_id,owner,now).await?;
             let mut upload=load_upload(conn,input,owner,now).await?;
             let account=actor.expected.account_id;
@@ -457,7 +461,7 @@ impl PgStore {
             let count=sqlx::query("UPDATE app.space_upload_object_registry SET state='committed',generation=generation+1,committed_at=to_timestamp($2),updated_at=to_timestamp($2),committed_manifest_version=$3 WHERE upload_id=$1 AND state='uploaded'").bind(uid).bind(t).bind(expected+1).execute(&mut *conn).await?.rows_affected();if usize::try_from(count).map_err(|_|INVALID)?!=objects.len(){return Err(INVALID)}
             sqlx::query("INSERT INTO app.space_item_deletions(space_id,item_id,added_by_account_id,quota_bytes,state,generation,last_event_at) VALUES($1,$2,$3,$4,'present',$5,to_timestamp($6))").bind(s).bind(item.item_id().as_uuid()).bind(account.as_uuid()).bind(size).bind(signed(item.generation())?).bind(t).execute(&mut *conn).await?;
             let audit=rows.audit.to_record();let seq=signed(audit.entries().last().ok_or(INVALID)?.sequence)?;
-            sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='upload',last_operation_entry_kind='item_added',last_operation_actor_kind='account',last_operation_actor_account_id=$5,last_operation_item_id=$6,last_operation_sequence=$2 WHERE space_id=$1").bind(s).bind(seq).bind(t).bind(op).bind(account.as_uuid()).bind(item_id).execute(&mut *conn).await?;
+            sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='upload',last_operation_entry_kind='item_added',last_operation_actor_kind='account',last_operation_actor_account_id=$5,last_operation_item_id=$6,last_operation_recovery_deadline=NULL,last_operation_sequence=$2 WHERE space_id=$1").bind(s).bind(seq).bind(t).bind(op).bind(account.as_uuid()).bind(item_id).execute(&mut *conn).await?;
             sqlx::query("INSERT INTO app.space_audit_log_entries(space_id,sequence,source_kind,source_operation_id,kind,actor_kind,actor_account_id,item_id,occurred_at) VALUES($1,$2,'upload',$3,'item_added','account',$4,$5,to_timestamp($6))").bind(s).bind(seq).bind(op).bind(account.as_uuid()).bind(item_id).bind(t).execute(&mut *conn).await?;
             let rec=ledger.to_record();let last=rec.entries.last().ok_or(INVALID)?;
             sqlx::query("INSERT INTO app.space_operation_ledger_entries(space_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,$3,$4,'upload','commit','applied',1,to_timestamp($5))").bind(s).bind(op).bind(signed(last.sequence)?).bind(last.fingerprint.as_bytes().as_slice()).bind(t).execute(&mut *conn).await?;

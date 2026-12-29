@@ -46,7 +46,7 @@ pub struct UploadRef {
     pub upload_id: Uuid,
     pub operation_id: Uuid,
 }
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
     pub space: Uuid,

@@ -7180,6 +7180,70 @@ mod tests {
     }
 
     #[test]
+    fn transfer_storage_snapshot_derives_actual_postcommit_axes() {
+        use crate::space_cloud_migration::SpaceCloudMigrationSnapshot as Snapshot;
+        let f = fx();
+        for (used, limit, count, max, expected_status) in [
+            (500, 1000, 0, 1, SpaceStatus::DraftOrInvited),
+            (
+                500,
+                499,
+                0,
+                1,
+                SpaceStatus::Locked(LockReason::CloudQuotaOrPolicy),
+            ),
+            (
+                500,
+                1000,
+                1,
+                1,
+                SpaceStatus::Locked(LockReason::CloudQuotaOrPolicy),
+            ),
+        ] {
+            let (mut lc, tid) = to_copying(&f);
+            assert!(
+                Snapshot::from_verified_transfer_lifecycle(
+                    &lc,
+                    AccountState::Active,
+                    AccountRestriction::None
+                )
+                .is_err()
+            );
+            commit_with(
+                &mut lc,
+                &f,
+                f.member,
+                &copy_complete(&f, tid, 500, at(300)),
+                &capacity(&f, f.member, used, limit, at(300)),
+                count,
+                max,
+                at(300),
+            )
+            .unwrap();
+            let snapshot = Snapshot::from_verified_transfer_lifecycle(
+                &lc,
+                AccountState::Active,
+                AccountRestriction::None,
+            )
+            .unwrap();
+            assert_eq!(snapshot.owner(), f.member);
+            assert_eq!(snapshot.effective_status(), Some(expected_status));
+            assert_eq!(snapshot.epoch(), lc.epoch());
+            assert_eq!(snapshot.policy_version(), lc.policy_version());
+            lc.set_security_lock(LifecycleOperationId::new(), at(301))
+                .unwrap();
+            assert!(
+                Snapshot::from_verified_transfer_lifecycle(
+                    &lc,
+                    AccountState::Active,
+                    AccountRestriction::None
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn commit_transfer_happy_path_and_source_deletion() {
         let f = fx();
         let (mut lc, tid) = to_copying(&f);

@@ -116,6 +116,63 @@ def build_read_child(env, cwd):
     return executables[0]
 
 
+def build_fixture_child(env, cwd, target, feature):
+    command = ["cargo", "build", "-p", "duovault-token-broker", "--bin", target,
+               "--features", feature, "--locked", "--offline", "--message-format=json"]
+    result = subprocess.run(command, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, check=False)
+    executables = []
+    for line in result.stdout.splitlines():
+        data = json.loads(line)
+        if data.get("reason") == "compiler-message":
+            rendered = data.get("message", {}).get("rendered")
+            if rendered:
+                print(rendered, end="", flush=True)
+        if (data.get("reason") == "compiler-artifact" and data.get("target", {}).get("name") == target
+                and data.get("target", {}).get("kind") == ["bin"] and data.get("executable")):
+            path = Path(data["executable"])
+            require(path.is_absolute(), f"{target}: child executable must be absolute")
+            executables.append(path.resolve())
+    require(result.returncode == 0 and len(executables) == 1 and executables[0].is_file(),
+            f"missing exact {target} child executable")
+    return executables[0]
+
+
+def build_lifecycle_child(env, cwd):
+    return build_fixture_child(env, cwd, "duovault-dev-lifecycle-worker", "dev-lifecycle-worker")
+
+def build_transfer_child(env, cwd):
+    return build_fixture_child(env, cwd, "duovault-dev-transfer-worker", "dev-transfer")
+
+
+def lifecycle_clean_env(env):
+    return {k: v for k, v in env.items() if not k.startswith(("DOT_FIXTURE_LIFECYCLE_", "DOT_FIXTURE_TRANSFER_"))}
+
+
+def app_clean_env(env):
+    return {k: v for k, v in lifecycle_clean_env(env).items()
+            if k != "DUETVAULT_TEST_PG17_WORKER_URL"
+            and not k.startswith(("DOT_FIXTURE_UPLOAD_", "DOT_FIXTURE_READ_"))}
+
+
+# Every Work8 group uses a separate cluster: lifecycle/provider fixtures can
+# create cleanup work or revoke devices, and global role setup is not shared
+# with the existing core drift/relay groups.
+WORK8_NATIVE_PREFIXES = {
+    "item-deletion": "space_item_deletion_fixture::",
+    "upload-fence": "space_upload_fence_fixture::",
+    "lifecycle": "space_lifecycle_fixture::",
+    "system-departure": "space_system_departure_fixture::",
+    "transfer": "space_transfer_fixture::",
+    "notice": "space_notice_fixture::",
+    "security-fallback": "space_security_fallback_fixture::",
+}
+
+
+def work8_native_groups(native_names):
+    return {label: ([prefix], frozenset(n for n in native_names if n.startswith(prefix)))
+            for label, prefix in WORK8_NATIVE_PREFIXES.items()}
+
+
 def list_tests(binary, options, env, cwd):
     result = subprocess.run([str(binary), *options, "--list", "--color", "never"], cwd=cwd, env=env,
                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -144,20 +201,22 @@ def expected_app_cases(app_names, ignored_app):
             "unknown native peer host case")
     require((app_names & peer_host) <= ignored_app, "peer host fixture must be opt-in ignored")
     http_prefixes = ("dev_device_registry_http::fixture::", "dev_relay_http::fixture::",
-                     "dev_space_http::fixture::", "dev_upload_http::", "dev_read_http::")
+                     "dev_space_http::fixture::", "dev_upload_http::", "dev_read_http::", "dev_lifecycle_http::", "dev_transfer_http::")
     return frozenset(n for n in app_names if n.startswith(http_prefixes)
                      or (n in ignored_app and n.startswith("dev_login_")))
 
 
 def run_full(make_env, cwd):
     """Use separate clusters for shards, since role drift is cluster-global."""
-    with make_env(drift=True, worker=True) as build_env:
+    with make_env(drift=True, worker=True) as fixture_env:
+        build_env = lifecycle_clean_env(fixture_env)
         # build.rs uses existence of the isolated fixture env to enable the
         # native test module. No test credential is printed or placed on argv.
         native = build_binary(["-p", "duovault-postgres", "--test", "pg17"], "pg17", build_env, cwd)
-        app_build_env = {k: v for k, v in build_env.items()
-                         if k != "DUETVAULT_TEST_PG17_WORKER_URL" and not k.startswith(("DOT_FIXTURE_UPLOAD_", "DOT_FIXTURE_READ_"))}
+        app_build_env = app_clean_env(build_env)
         read_child = build_read_child(app_build_env, cwd)
+        lifecycle_child = build_lifecycle_child(app_build_env, cwd)
+        transfer_child = build_transfer_child(app_build_env, cwd)
         app = build_binary(["-p", "duovault-app", "--lib"], "duovault_app", app_build_env, cwd)
         seed = build_binary(["-p", "duovault-app", "--features", "dev-seed", "--test", "dev_seed_pg17"],
                             "dev_seed_pg17", app_build_env, cwd)
@@ -170,7 +229,7 @@ def run_full(make_env, cwd):
         # accounts; run it in a separate cluster parallel to the remaining
         # OTP checks. Do not shorten any time bounds. Role/ACL drift remains
         # cluster-isolated, not merely in another database.
-        prefixes = ("otp_effects::", "relay_admission::", "device_registry::", "space_fixture::", "space_upload_fixture::", "space_read_fixture::")
+        prefixes = ("otp_effects::", "relay_admission::", "device_registry::", "space_fixture::", "space_upload_fixture::", "space_read_fixture::", *WORK8_NATIVE_PREFIXES.values())
         expiry = "otp_effects::otp_second_issue_after_real_challenge_expiry"
         read_retention = "space_read_fixture::purge::real_over_three_hundred_issues_keep_bounded_ticket_and_sidecar_rows"
         native_groups = {
@@ -185,6 +244,7 @@ def run_full(make_env, cwd):
             "read-retention": ([read_retention, "--exact"], frozenset({read_retention})),
             "read": ([prefixes[5], "--skip", read_retention], frozenset(n for n in native_names if n.startswith(prefixes[5]) and n != read_retention)),
         }
+        native_groups.update(work8_native_groups(native_names))
         verify_partition(native_names, [expected for _, expected in native_groups.values()], "native listed groups")
         for label, (options, expected) in native_groups.items():
             require(expected and list_tests(native, options, build_env, cwd) == expected, f"{label}: filter/list mismatch")
@@ -194,12 +254,14 @@ def run_full(make_env, cwd):
             "space-http": ["dev_space_http::fixture::"],
             "upload-http": ["dev_upload_http::"],
             "read-http": ["dev_read_http::"],
+            "lifecycle-http": ["dev_lifecycle_http::"],
+            "transfer-http": ["dev_transfer_http::"],
             "login": ["dev_login_", "--ignored"],
         }
         app_expected = {label: list_tests(app, opts, app_build_env, cwd) for label, opts in app_groups.items()}
         require(all(names <= app_names for names in app_expected.values()), "unknown app listed names")
         # Derive the target set independently of the executable filters.
-        # Dev login native tests are opt-in ignored tests; the four HTTP
+        # Dev login native tests are opt-in ignored tests; the explicit HTTP
         # fixture modules must account for every listed identity.
         ignored_app = list_tests(app, ["--ignored"], app_build_env, cwd)
         expected_app = expected_app_cases(app_names, ignored_app)
@@ -207,15 +269,18 @@ def run_full(make_env, cwd):
 
         def native_lane(label, env):
             options, expected = native_groups[label]
-            return checked_run(native, options, expected, len(native_names), env, cwd, label)
+            return checked_run(native, options, expected, len(native_names), lifecycle_clean_env(env), cwd, label)
 
         def app_lane(label, env):
             # Native worker secret and optional external Compose fixture
             # variables never enter full CI app/seed tests.
-            clean = {k: v for k, v in env.items()
-                     if k != "DUETVAULT_TEST_PG17_WORKER_URL" and not k.startswith(("DOT_FIXTURE_UPLOAD_", "DOT_FIXTURE_READ_"))}
+            clean = app_clean_env(env)
             if label == "read-http":
                 clean["DOT_FIXTURE_READ_CHILD_BIN"] = str(read_child)
+            if label == "lifecycle-http":
+                clean["DOT_FIXTURE_LIFECYCLE_CHILD_BIN"] = str(lifecycle_child)
+            if label == "transfer-http":
+                clean["DOT_FIXTURE_TRANSFER_CHILD_BIN"] = str(transfer_child)
             return checked_run(app, app_groups[label], app_expected[label], len(app_names), clean, cwd, label)
 
         def isolated(label, app_label=None):
@@ -223,6 +288,10 @@ def run_full(make_env, cwd):
                 native_done = native_lane(label, env)
                 app_done = app_lane(app_label, env) if app_label else frozenset()
                 return native_done, app_done
+
+        def isolated_app(label):
+            with make_env(drift=False, worker=False) as env:
+                return app_lane(label, env)
 
         def login_seed():
             with make_env(drift=False, worker=False) as env:
@@ -249,6 +318,9 @@ def run_full(make_env, cwd):
             relay_future = pool.submit(isolated, "relay", "relay-http")
             device_future = pool.submit(isolated, "device", "device-http")
             space_future = pool.submit(isolated, "space", "space-http")
+            work8_futures = {label: pool.submit(isolated, label) for label in WORK8_NATIVE_PREFIXES}
+            lifecycle_http_future = pool.submit(isolated_app, "lifecycle-http")
+            transfer_http_future = pool.submit(isolated_app, "transfer-http")
             login_future = pool.submit(login_seed)
             core_done = native_lane("core", build_env)
             expiry_done, _ = expiry_future.result()
@@ -258,10 +330,13 @@ def run_full(make_env, cwd):
             space_done, space_http_done = space_future.result()
             upload_done, upload_http_done = upload_future.result()
             read_done, read_http_done = read_future.result()
+            work8_done = [future.result()[0] for future in work8_futures.values()]
+            lifecycle_http_done = lifecycle_http_future.result()
+            transfer_http_done = transfer_http_future.result()
             retention_done, _ = retention_future.result()
             login_done, seed_done = login_future.result()
-        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done, upload_done, read_done, retention_done], "executed native")
-        verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, upload_http_done, read_http_done, login_done], "executed app")
+        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done, upload_done, read_done, retention_done, *work8_done], "executed native")
+        verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, upload_http_done, read_http_done, lifecycle_http_done, transfer_http_done, login_done], "executed app")
         verify_partition(seed_names, [seed_done], "executed seed")
         print(f"PG17 NATIVE CHECKED: {len(native_names)} PostgreSQL + {len(expected_app)} app + {len(seed_names)} seed; exact listed names once, zero failed/ignored", flush=True)
     return 0
