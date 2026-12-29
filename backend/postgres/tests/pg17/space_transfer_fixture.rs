@@ -1247,49 +1247,74 @@ async fn bounded_copy_queue_cursor_crosses_batch_and_wraps_distinct_runs() {
         runs.push((owner, begin, objects));
     }
     let healthy = runs.last().unwrap().1.transfer.as_uuid();
+    // A real fresh PgStore reconstructs its cursors, unlike changing worker
+    // UUID within one live app. Repeated reconstruction before a second poll
+    // can starve the same prefix; this is a fixture residual, not durability.
+    for _ in 0..2 {
+        let restarted = store().await;
+        assert!(
+            restarted
+                .claim_fake_transfer_copy(Uuid::new_v4())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        drop(restarted);
+    }
     let worker = Uuid::new_v4();
-    // One bounded scan cannot reach the fifth denial. A clone shares the
-    // cursor, so the next poll must continue, not restart at the first key.
     assert!(pg.claim_fake_transfer_copy(worker).await.unwrap().is_none());
     let next = pg.clone();
+    let replacement_worker = Uuid::new_v4();
     let first = next
-        .claim_fake_transfer_copy(worker)
+        .claim_fake_transfer_copy(replacement_worker)
         .await
         .unwrap()
-        .expect("second poll crosses bounded scan");
+        .expect("second poll crosses bounded scan despite worker identity restart");
     assert_eq!(first.transfer, healthy);
     assert_eq!(first.fence, 1);
-    pg.mark_fake_transfer_object_verified(
-        worker,
-        first.claim,
-        first.fence,
-        first.size,
-        first.digest,
-    )
-    .await
-    .unwrap();
-    // Reaching the final Space wraps fairly to the beginning. Healthy's
-    // second object is still reserved, so two more polls reach it again.
+    // First valid object remains exclusively leased, not verified or
+    // repaired. The next valid object in this Space can progress separately.
+    let later_worker = Uuid::new_v4();
     assert!(
-        next.claim_fake_transfer_copy(worker)
+        next.claim_fake_transfer_copy(later_worker)
             .await
             .unwrap()
             .is_none()
     );
     let second = pg
-        .claim_fake_transfer_copy(worker)
+        .claim_fake_transfer_copy(later_worker)
         .await
         .unwrap()
-        .expect("cursor wraps and continues");
+        .expect("cursor wraps and continues past the held lease");
     assert_eq!(second.transfer, healthy);
     assert_ne!(second.source.object, first.source.object);
     assert_eq!(second.fence, 1);
+    assert_eq!(
+        pg.resolve_fake_transfer_copy(replacement_worker, first.claim, first.fence)
+            .await
+            .unwrap(),
+        first
+    );
+    assert!(
+        pg.resolve_fake_transfer_copy(later_worker, first.claim, first.fence)
+            .await
+            .is_err()
+    );
     pg.mark_fake_transfer_object_verified(
-        worker,
+        later_worker,
         second.claim,
         second.fence,
         second.size,
         second.digest,
+    )
+    .await
+    .unwrap();
+    pg.mark_fake_transfer_object_verified(
+        replacement_worker,
+        first.claim,
+        first.fence,
+        first.size,
+        first.digest,
     )
     .await
     .unwrap();
@@ -1346,5 +1371,204 @@ async fn bounded_copy_queue_cursor_crosses_batch_and_wraps_distinct_runs() {
                 i64::try_from(objects).unwrap()
             )
         );
+    }
+}
+
+/// The immutable copy-start fence is not revived by clearing the cloud
+/// policy. This is native synthetic capacity evidence; the independent
+/// actual fake-provider capacity TCP test is elsewhere. No provider I/O.
+#[tokio::test]
+async fn copying_cloud_lock_clear_never_revives_old_claim_and_owner_can_cancel() {
+    use duovault_postgres::{
+        FixtureCloudPolicyCapacityProof, FixtureTransferCapacityProof, FixtureTransferCopyPlan,
+        FixtureTransferPurgeKind, fixture_transfer_begin_binding,
+    };
+    use uuid::Uuid;
+    async fn start(
+        pg: &PgStore,
+        owner: FixtureVerifiedDevice,
+        member: FixtureVerifiedDevice,
+        space: SpaceId,
+    ) -> FixtureTransferOperation {
+        let request = intent(space, member).await;
+        pg.request_fake_space_transfer(owner, request, proof(owner, request))
+            .await
+            .unwrap();
+        let (epoch, policy): (i64, i64) =
+            sqlx::query_as("SELECT epoch,policy_version FROM app.spaces WHERE space_id=$1")
+                .bind(space.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        let begin = FixtureTransferOperation {
+            operation: LifecycleOperationId::new(),
+            epoch: Epoch::from_raw(u32::try_from(epoch).unwrap()).unwrap(),
+            policy_version: PolicyVersion::new(u64::try_from(policy).unwrap()),
+            ..request
+        };
+        let req = pg
+            .observe_fake_transfer_requirements(member, begin)
+            .await
+            .unwrap();
+        let at = UnixSeconds::new(now());
+        let capacity = FixtureTransferCapacityProof::from_server_verification(
+            member,
+            begin,
+            req.destination_cloud,
+            req.destination_storage,
+            req.required,
+            req.required,
+            at,
+            UnixSeconds::new(at.get() + 60),
+        );
+        let auth = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+            member.expected.account_id,
+            Some(member.device_id),
+            SensitiveOperationId::from_uuid(begin.operation.as_uuid()).unwrap(),
+            SensitiveAction::TransferOwnership {
+                space,
+                recipient: member.expected.account_id,
+            },
+            ReauthenticationMethod::VaultPassword,
+            at,
+            UnixSeconds::new(at.get() + 60),
+            fixture_transfer_begin_binding(member, begin, capacity),
+            GrantSessionBinding::from_server_session(member.session_id).unwrap(),
+        );
+        assert_eq!(
+            pg.begin_fake_space_transfer_copy(member, begin, auth, capacity)
+                .await
+                .unwrap()
+                .object_count,
+            1
+        );
+        begin
+    }
+    async fn capacity(pg: &PgStore, space: SpaceId, available: u64) {
+        let scope = pg.fake_cloud_policy_scope(space).await.unwrap();
+        let at = UnixSeconds::new(now());
+        pg.apply_fake_cloud_policy_capacity(
+            FixtureCloudPolicyCapacityProof::from_server_verification(
+                scope,
+                LifecycleOperationId::new(),
+                available,
+                at,
+                UnixSeconds::new(at.get() + 60),
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    async fn deny(pg: &PgStore, worker: Uuid, old: FixtureTransferCopyPlan) {
+        assert!(
+            pg.resolve_fake_transfer_copy(worker, old.claim, old.fence)
+                .await
+                .is_err()
+        );
+        assert!(
+            pg.mark_fake_transfer_object_verified(
+                worker, old.claim, old.fence, old.size, old.digest
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            pg.claim_fake_transfer_copy(Uuid::new_v4())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    async fn cancel(pg: &PgStore, owner: FixtureVerifiedDevice, run: FixtureTransferOperation) {
+        let (epoch, policy): (i64, i64) =
+            sqlx::query_as("SELECT epoch,policy_version FROM app.spaces WHERE space_id=$1")
+                .bind(run.space.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        let cancel = FixtureTransferOperation {
+            operation: LifecycleOperationId::new(),
+            epoch: Epoch::from_raw(u32::try_from(epoch).unwrap()).unwrap(),
+            policy_version: PolicyVersion::new(u64::try_from(policy).unwrap()),
+            ..run
+        };
+        assert_eq!(
+            pg.cancel_fake_space_transfer(owner, cancel).await.unwrap(),
+            FixtureTransferMutation::Cancelled
+        );
+    }
+    async fn purge(pg: &PgStore, worker: Uuid, expected: FixtureTransferCopyPlan) {
+        let plan = pg.claim_fake_transfer_purge(worker).await.unwrap().unwrap();
+        assert_eq!(plan.transfer, expected.transfer);
+        assert_eq!(plan.endpoint.object, expected.destination.object);
+        assert_eq!(plan.kind, FixtureTransferPurgeKind::CancelledDestination);
+        assert_eq!(
+            pg.resolve_fake_transfer_purge(worker, plan.claim, plan.fence)
+                .await
+                .unwrap(),
+            plan
+        );
+        pg.complete_fake_transfer_purge(worker, plan.claim, plan.fence, plan.endpoint.object)
+            .await
+            .unwrap();
+    }
+    let pg = store().await;
+    for cancel_while_locked in [true, false] {
+        let (owner, member, space) = joined(&pg).await;
+        let upload = reserve_and_fake_verify(&pg, owner, space).await;
+        let manifest: i64 =
+            sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+                .bind(space.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        pg.commit_fake_space_upload(
+            owner,
+            FixtureCommitUpload {
+                space_id: space,
+                upload_id: upload.upload_id,
+                operation_id: UploadOperationId::new(),
+            },
+            u64::try_from(manifest).unwrap(),
+        )
+        .await
+        .unwrap();
+        let run = start(&pg, owner, member, space).await;
+        let worker = Uuid::new_v4();
+        let old = pg.claim_fake_transfer_copy(worker).await.unwrap().unwrap();
+        assert_eq!(old.transfer, run.transfer.as_uuid());
+        let source_before:(String,i64,Uuid)=sqlx::query_as("SELECT o.state,q.bytes,s.owner_account_id FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.account_quota_ledger_entries q ON q.space_id=u.space_id AND q.entry_id=u.item_id JOIN app.spaces s ON s.space_id=u.space_id WHERE o.object_id=$1 AND q.state='used'").bind(old.source.object).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(source_before.0, "committed");
+        capacity(&pg, space, 0).await;
+        deny(&pg, worker, old).await;
+        if cancel_while_locked {
+            cancel(&pg, owner, run).await;
+            purge(&pg, worker, old).await;
+        }
+        capacity(&pg, space, 1024).await;
+        deny(&pg, worker, old).await;
+        let (stale,locked):(bool,bool)=sqlx::query_as("SELECT (r.copy_policy,r.state_version)<>(s.policy_version,s.generation),l.cloud_quota_policy_lock FROM app.space_fixture_transfer_runs r JOIN app.spaces s USING(space_id) JOIN app.space_lifecycles l USING(space_id) WHERE transfer_id=$1").bind(run.transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!((stale, locked), (true, false));
+        if !cancel_while_locked {
+            let old_state:(String,i64,Uuid)=sqlx::query_as("SELECT state,generation,claim_id FROM app.space_fixture_transfer_objects WHERE transfer_id=$1").bind(run.transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+            assert_eq!(old_state, ("copy_claimed".into(), 2, old.claim));
+            cancel(&pg, owner, run).await;
+            purge(&pg, worker, old).await;
+        }
+        let fresh = start(&pg, owner, member, space).await;
+        let new = pg.claim_fake_transfer_copy(worker).await.unwrap().unwrap();
+        assert_eq!(new.transfer, fresh.transfer.as_uuid());
+        assert_ne!(new.transfer, old.transfer);
+        assert_ne!(new.destination.object, old.destination.object);
+        assert_eq!(new.source, old.source);
+        assert!(
+            pg.resolve_fake_transfer_copy(worker, old.claim, old.fence)
+                .await
+                .is_err()
+        );
+        cancel(&pg, owner, fresh).await;
+        purge(&pg, worker, new).await;
+        let source_after:(String,i64,Uuid)=sqlx::query_as("SELECT o.state,q.bytes,s.owner_account_id FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.account_quota_ledger_entries q ON q.space_id=u.space_id AND q.entry_id=u.item_id JOIN app.spaces s ON s.space_id=u.space_id WHERE o.object_id=$1 AND q.state='used'").bind(old.source.object).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(source_before, source_after);
     }
 }
