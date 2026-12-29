@@ -787,3 +787,68 @@ fn an_interrupted_restore_resumes_to_the_same_vault() {
         }
     });
 }
+
+#[test]
+fn check_rejects_valid_alternate_ciphertext_from_the_same_key_and_context() {
+    let raw = include_bytes!("../../test-vectors/check-digest-backup.bin");
+    let good = include_bytes!("../../test-vectors/check-digest-good.bin");
+    let other = include_bytes!("../../test-vectors/check-digest-other.bin");
+    let id = FileId::new([0x12; 16]).unwrap();
+    let vault_id = duovault_vault_crypto::ContainerId::new([9; 16]).unwrap();
+    let backup = Backup::read(raw, vault_id).unwrap();
+    let vault = backup.open_with_password("tiếng Việt giả", 0).unwrap();
+    let signers = [vault.signer.clone()];
+    let phone = Phone::new(2);
+    let disk = ModelDisk::default();
+    let anchors = ModelAnchors::new(&disk);
+    let mut restore = Restore::begin(disk.clone(), &vault.manifest, &anchors).unwrap();
+    let mut checker = vault.checklist();
+    let mut object = restore.receive(&id).unwrap();
+    object.write(good).unwrap();
+    restore.accept(object, &mut checker).unwrap();
+    checker.finish().unwrap();
+    let store = restore
+        .finish(vault, &phone.secrets(), anchors, &signers)
+        .unwrap();
+    let name = support::hex(&id);
+    let before = disk.bytes_read(Dir::Objects, &name);
+    store.check(&id).unwrap();
+    assert_eq!(
+        disk.bytes_read(Dir::Objects, &name) - before,
+        good.len() as u64
+    );
+    let pending = store.prepare_check(&id).unwrap();
+    disk.spoil(Dir::Objects, &name);
+    assert_eq!(pending.verify(), Err(Error::Crypto(CryptoError::Io)));
+    disk.overwrite(Dir::Objects, &name, other.to_vec());
+    // Prove this is valid AEAD with the same DEK/context, not a broken tag.
+    let mut opened = store.open(&id).unwrap();
+    opened.verify_all().unwrap();
+    let mut actual = [0u8; 13];
+    assert_eq!(opened.read_at(0, &mut actual).unwrap(), actual.len());
+    assert_eq!(&actual, b"synthetic-alt");
+    assert_eq!(
+        store.check(&id),
+        Err(Error::Crypto(CryptoError::Authentication))
+    );
+    disk.overwrite(Dir::Objects, &name, good.to_vec());
+    store.check(&id).unwrap();
+    disk.flip(Dir::Objects, &name, good.len() - 1);
+    assert!(store.check(&id).is_err());
+}
+
+#[test]
+fn check_streaming_timing_control() {
+    let old = Old::new();
+    let mut store = old.store;
+    let data = content(7, 8 * 1024 * 1024);
+    let id = import(&mut store, old.phone.signing(), &[("timing", &data)]).unwrap()[0];
+    let start = std::time::Instant::now();
+    for _ in 0..5 {
+        store.check(&id).unwrap();
+    }
+    println!(
+        "five checks of 8MiB synthetic plaintext: {:?}",
+        start.elapsed()
+    );
+}

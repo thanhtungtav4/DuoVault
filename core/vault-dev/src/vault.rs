@@ -663,6 +663,83 @@ mod tests {
         }
     }
     #[test]
+    fn scan_rejects_valid_alternate_ciphertext() {
+        use duovault_vault_crypto::backup::Backup;
+        use duovault_vault_store::Restore;
+
+        let root =
+            std::env::temp_dir().join(format!("duovault-scan-digest-{:x?}", random_id().unwrap()));
+        let platform = Arc::new(Memory::default());
+        let vault = DevVault::new(root.to_str().unwrap().into(), platform.clone());
+        let session = vault.session();
+        let disk = vault.disk().unwrap();
+        let anchors = Anchors::new(platform.clone(), &disk);
+        let disk = DevDisk::new(disk);
+        let reads = disk.reads.clone();
+        let id = FileId::new([0x12; 16]).unwrap();
+        let raw = include_bytes!("../../test-vectors/check-digest-backup.bin");
+        let good = include_bytes!("../../test-vectors/check-digest-good.bin");
+        let other = include_bytes!("../../test-vectors/check-digest-other.bin");
+        let backup = Backup::read(raw, ContainerId::new([9; 16]).unwrap()).unwrap();
+        let saved = backup.open_with_password("tiếng Việt giả", 0).unwrap();
+        let signers = [saved.signer.clone()];
+        let identity = create_identity(&*platform).unwrap();
+        let recovery = RecoveryKey::generate().unwrap();
+        let secrets = Secrets {
+            password: "synthetic password",
+            cost: PasswordCost::MINIMUM,
+            recovery: &recovery,
+            device: None,
+        };
+        let mut restore = Restore::begin(disk, &saved.manifest, &anchors).unwrap();
+        let mut checker = saved.checklist();
+        let mut object = restore.receive(&id).unwrap();
+        object.write(good).unwrap();
+        restore.accept(object, &mut checker).unwrap();
+        checker.finish().unwrap();
+        let store = restore.finish(saved, &secrets, anchors, &signers).unwrap();
+        vault
+            .install(Open {
+                session,
+                reads,
+                scan: Scan::new(&store),
+                store,
+                identity,
+            })
+            .unwrap();
+        // The existing public vector contains one original and no thumbnail:
+        // good original -> missing pair. Valid alternate -> damaged, not missing.
+        assert_eq!(
+            vault.scan_step(session).unwrap(),
+            ScanProgress {
+                total: 1,
+                checked: 1,
+                missing: 1,
+                ..Default::default()
+            }
+        );
+        let path = root.join("objects").join(to_hex(&id));
+        std::fs::write(&path, other).unwrap();
+        vault
+            .with(session, |open| {
+                open.scan = Scan::new(&open.store);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            vault.scan_step(session).unwrap(),
+            ScanProgress {
+                total: 1,
+                checked: 1,
+                damaged: 1,
+                ..Default::default()
+            }
+        );
+        vault.lock();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn scan_releases_the_vault_and_discards_the_in_flight_result() {
         let root = std::env::temp_dir().join(format!("duovault-scan-{:x?}", random_id().unwrap()));
         let vault = Arc::new(DevVault::new(

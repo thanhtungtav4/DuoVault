@@ -7,9 +7,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use duovault_vault_crypto::backup::{self, BackupSlots};
-use duovault_vault_crypto::file::{EncryptedFile, ReadAt, rotation::verify_exact};
+use duovault_vault_crypto::file::{
+    EncryptedDigest, EncryptedFile, FileContext, ReadAt, rotation::verify_exact,
+};
 use duovault_vault_crypto::grant::{DeviceIdentity, DevicePublicKeys};
-use duovault_vault_crypto::keys::{ContainerKey, MetadataKey};
+use duovault_vault_crypto::keys::{ContainerKey, FileKey, MetadataKey};
 use duovault_vault_crypto::manifest::{Anchor, Change, Entry, MAX_MANIFEST_LEN, Manifest, Trust};
 use duovault_vault_crypto::slots::{DeviceWrapKey, PasswordCost, RecoveryKey, open_with_password};
 use duovault_vault_crypto::vault::VaultSource;
@@ -26,6 +28,31 @@ use crate::files::{
 use crate::import::{self, Import, KEEP_FREE, NewFile, SealedImport};
 use crate::ring::{KeyRing, MAX_RING_LEN};
 use crate::{TrustRecord, TrustState};
+
+/// One opened ciphertext source pinned to its signed catalog entry. It can
+/// outlive the store mutex, but exposes neither the key nor plaintext.
+pub struct PreparedCheck<R> {
+    source: R,
+    digest: EncryptedDigest,
+    context: FileContext,
+    key: FileKey,
+}
+
+impl<R: ReadAt> PreparedCheck<R> {
+    /// Verify the same sequential ciphertext bytes against both AEAD and the
+    /// signed digest, using the bounded zeroizing crypto reader.
+    ///
+    /// # Errors
+    /// Authentication, malformed ciphertext, or I/O errors.
+    pub fn verify(self) -> Result<(), Error> {
+        Ok(verify_exact(
+            self.source,
+            self.digest,
+            &self.context,
+            &self.key,
+        )?)
+    }
+}
 
 /// Nơi giữ mốc: Keychain hoặc Keystore, **ngoài** thư mục két, để ai chép lại thư
 /// mục cũ vào máy thì bị phát hiện.
@@ -748,6 +775,12 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     /// # Errors
     /// [`Error::Damaged`] khi tệp mất hoặc sai độ dài; lỗi xác thực khi bị sửa.
     pub fn open(&self, file: &FileId) -> Result<EncryptedFile<D::Reader>, Error> {
+        let (stored, entry) = self.open_entry(file)?;
+        let key = self.key.unwrap_file_key(&entry.wrapped_key, &entry.file)?;
+        Ok(EncryptedFile::open(stored, &key, &entry.file)?)
+    }
+
+    fn open_entry(&self, file: &FileId) -> Result<(D::Reader, &Entry), Error> {
         let entry = self.catalog.find(file).ok_or(Error::NotFound)?;
         let stored = self
             .disk
@@ -762,16 +795,31 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         if stored.len()? != entry.digest.encrypted_len {
             return Err(Error::Damaged);
         }
-        let key = self.key.unwrap_file_key(&entry.wrapped_key, &entry.file)?;
-        Ok(EncryptedFile::open(stored, &key, &entry.file)?)
+        Ok((stored, entry))
     }
 
-    /// Đọc và xác thực trọn một tệp.
+    /// Pin a reader, key and signed digest for a full check without retaining
+    /// the Store borrow. It does not return any plaintext or reusable key.
     ///
     /// # Errors
-    /// Như [`Self::open`].
+    /// Missing or wrong-length file, unavailable storage, or invalid wrapping.
+    pub fn prepare_check(&self, file: &FileId) -> Result<PreparedCheck<D::Reader>, Error> {
+        let (source, entry) = self.open_entry(file)?;
+        let key = self.key.unwrap_file_key(&entry.wrapped_key, &entry.file)?;
+        Ok(PreparedCheck {
+            source,
+            digest: entry.digest,
+            context: entry.file,
+            key,
+        })
+    }
+
+    /// Đọc và xác thực trọn một tệp, kể cả digest đã ký.
+    ///
+    /// # Errors
+    /// Như [`Self::open`], hoặc digest không khớp.
     pub fn check(&self, file: &FileId) -> Result<(), Error> {
-        Ok(self.open(file)?.verify_all()?)
+        self.prepare_check(file)?.verify()
     }
 
     /// Đổi mật khẩu. `Ok` nghĩa là không bản nào trên máy còn khe của mật khẩu cũ;
@@ -1190,6 +1238,12 @@ pub(crate) fn establish<D: Disk, A: AnchorStore>(
     }
     let metadata_key = key.unwrap_metadata_key(&ring.metadata_key)?;
     verify_generation(&disk, &key, &metadata_key, &catalog)?;
+    // Restore may retain remnants of earlier epochs even though no committed
+    // key pair exists on the destination. Detect them before publication so
+    // a failed inventory cannot be reported as settled. Only settle(), with
+    // an exact trusted durable marker, may remove them.
+    let cleanup_pending =
+        !generation_files(&disk, |epoch| epoch != key.scope().epoch())?.is_empty();
     let mut store = Store {
         disk,
         held,
@@ -1208,7 +1262,7 @@ pub(crate) fn establish<D: Disk, A: AnchorStore>(
         selected: None,
         anchored: false,
         uncertain: false,
-        cleanup_pending: false,
+        cleanup_pending,
         signers: signers.to_vec(),
     };
     let epoch = store.key.scope().epoch();
