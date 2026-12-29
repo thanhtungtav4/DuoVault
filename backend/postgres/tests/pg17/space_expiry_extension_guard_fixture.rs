@@ -129,6 +129,8 @@ async fn raw_expiry_extension_provenance_deadline_and_one_use_proof_fail_closed(
     assert!(pg.observe_due_fake_space_expiry().await.unwrap());
     let (expiry,generation,at,expired):(Uuid,i64,i64,bool)=sqlx::query_as("SELECT o.operation_id,o.lifecycle_generation,extract(epoch FROM o.recorded_at)::bigint,l.expired_awaiting_extension FROM app.space_fixture_expiry_observations o JOIN app.space_lifecycles l USING(space_id) WHERE o.space_id=$1").bind(space.as_uuid()).fetch_one(&mut conn).await.unwrap();
     assert!(expired && at >= deadline);
+    // Native lifecycle genesis is zero; first expiry is generation one.
+    assert_eq!(generation, 1);
     let prior_event_at = at;
     // App direct mint of observation/ref is not a trusted source trigger.
     let mut tx = conn.begin().await.unwrap();

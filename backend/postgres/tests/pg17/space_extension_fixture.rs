@@ -225,11 +225,22 @@ async fn fresh_read(
     deadline: i64,
 ) {
     let l = pg.issue_fake_read_lease(actor, space).await.unwrap();
-    assert!(l.absolute_deadline <= deadline);
+    // Session maximum is independent of the current Space deadline.
+    // The actual lease expiry and each fixed ticket must be clamped.
+    assert!(l.expires_at <= deadline);
+    let persisted: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM space_deadline)::bigint FROM app.leases WHERE lease_id=$1",
+    )
+    .bind(l.lease_id.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(persisted, deadline);
     let t = pg
         .issue_fake_read_ticket(actor, space, l.lease_id, object, 0, 100, false)
         .await
         .unwrap();
+    assert!(t.expires_at <= deadline);
     let c = pg
         .issue_fake_read_challenge(actor, t.ticket_id)
         .await
@@ -257,6 +268,24 @@ async fn extension_real_elapsed_authority_and_both_race_orders() {
     let revoke_first = create(&pg, false).await;
     let extend_first = create(&pg, false).await;
     let member = joined.member.unwrap();
+    // Real committed objects on both device-revocation race Spaces;
+    // metadata-only owner access must not be mistaken for content access.
+    let mut race_objects = Vec::new();
+    for t in [&revoke_first, &extend_first] {
+        let published = reserve_and_fake_verify(&pg, t.owner, t.space).await;
+        pg.commit_fake_space_upload(
+            t.owner,
+            FixtureCommitUpload {
+                space_id: t.space,
+                upload_id: published.upload_id,
+                operation_id: UploadOperationId::new(),
+            },
+            u64::try_from(head(t.space).await.3).unwrap(),
+        )
+        .await
+        .unwrap();
+        race_objects.push((t.space, published.objects[0].object_id, published));
+    }
     let published = reserve_and_fake_verify(&pg, joined.owner, joined.space).await;
     pg.commit_fake_space_upload(
         joined.owner,
@@ -270,7 +299,10 @@ async fn extension_real_elapsed_authority_and_both_race_orders() {
     .await
     .unwrap();
     let old_upload = reserve_and_fake_verify(&pg, joined.owner, joined.space).await;
-    wait_until(joined.deadline - 20).await;
+    // Native read tickets are fixed 90s; issue while the actual absolute
+    // Space deadline still admits the whole ticket. They naturally expire
+    // before/at the old deadline; no shortened TTL or fake clock.
+    assert!(at().await + 90 <= joined.deadline);
     let old_owner = old_read(
         &pg,
         joined.owner,
@@ -287,6 +319,7 @@ async fn extension_real_elapsed_authority_and_both_race_orders() {
         joined.deadline,
     )
     .await;
+    let (owner_cut_before,member_cut_before):(i64,i64)=sqlx::query_as("SELECT app.space_fixture_lifecycle_read_cut_generation($1,$2),app.space_fixture_lifecycle_read_cut_generation($1,$3)").bind(joined.space.as_uuid()).bind(joined.owner.expected.account_id.as_uuid()).bind(member.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     let mut due = [&joined, &private, &revoke_first, &extend_first];
     let max = due.iter().map(|t| t.deadline).max().unwrap();
     wait_until(max).await;
@@ -420,6 +453,18 @@ async fn extension_real_elapsed_authority_and_both_race_orders() {
     assert_eq!(durable_deadline(joined.space).await, deadline.get());
     let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.space_fixture_expiry_extensions WHERE space_id=$1),(SELECT count(*) FROM app.space_fixture_extension_proof_uses WHERE space_id=$1 AND source_kind='applied'),(SELECT count(*) FROM app.space_fixture_extension_proof_uses WHERE space_id=$1 AND source_kind='exact_retry'),(SELECT count(*) FROM app.space_audit_log_entries WHERE space_id=$1 AND kind='space_extended')").bind(joined.space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert_eq!(counts, (1, 1, 1, 1));
+    // The durable lifecycle cut advances for both accounts independently
+    // of naturally elapsed old ticket TTLs. Exact old bound generations
+    // remain stale even if exception/retry logic ever consults the ledger.
+    let (owner_cut_after,member_cut_after):(i64,i64)=sqlx::query_as("SELECT app.space_fixture_lifecycle_read_cut_generation($1,$2),app.space_fixture_lifecycle_read_cut_generation($1,$3)").bind(joined.space.as_uuid()).bind(joined.owner.expected.account_id.as_uuid()).bind(member.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert!(owner_cut_after > owner_cut_before && member_cut_after > member_cut_before);
+    for (old, cut) in [
+        (&old_owner, owner_cut_after),
+        (&old_member, member_cut_after),
+    ] {
+        let bound:i64=sqlx::query_scalar("SELECT lifecycle_read_cut_generation FROM app.space_fixture_read_bindings WHERE ticket_id=$1").bind(old.flying.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert!(bound < cut);
+    }
     assert_old_cut(&pg, &old_owner).await;
     assert_old_cut(&pg, &old_member).await;
     assert!(
@@ -520,7 +565,42 @@ async fn extension_real_elapsed_authority_and_both_race_orders() {
         assert!(after.5);
         let mut current = owner;
         current.expected.generation += 1;
-        assert!(pg.issue_fake_read_lease(current, t.space).await.is_err());
+        // SecurityEvent allows a current trusted owner to obtain metadata
+        // View authority; it must not authorize provider content bytes.
+        let mut revoked = secondary;
+        revoked.expected.generation = current.expected.generation;
+        assert!(pg.issue_fake_read_lease(revoked, t.space).await.is_err());
+        let (_, object, original) = race_objects
+            .iter()
+            .find(|(space, _, _)| *space == t.space)
+            .unwrap();
+        if let Ok(lease) = pg.issue_fake_read_lease(current, t.space).await
+            && let Ok(ticket) = pg
+                .issue_fake_read_ticket(current, t.space, lease.lease_id, *object, 0, 100, false)
+                .await
+        {
+            // The actual fresh-authority gate is stricter than metadata.
+            assert!(
+                pg.issue_fake_read_challenge(current, ticket.ticket_id)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                pg.permit_fake_read_chunk(ticket.ticket_id, 100)
+                    .await
+                    .is_err()
+            );
+            let egress:i64=sqlx::query_scalar("SELECT COALESCE(sum(egress_bytes),0)::bigint FROM app.space_fixture_read_progress WHERE ticket_id=$1").bind(ticket.ticket_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+            assert_eq!(egress, 0);
+        }
+        let mut fresh = original.clone();
+        fresh.upload_id = duovault_domain::ids::UploadId::new();
+        fresh.item_id = duovault_domain::ids::ItemId::new();
+        fresh.reserve_operation = UploadOperationId::new();
+        for object in &mut fresh.objects {
+            object.object_id = Uuid::new_v4();
+        }
+        assert!(pg.reserve_fake_space_upload(current, fresh).await.is_err());
         let terminal: bool = sqlx::query_scalar(
             "SELECT status='revoked' FROM app.account_devices WHERE account_id=$1 AND device_id=$2",
         )

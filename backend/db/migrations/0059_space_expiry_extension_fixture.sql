@@ -134,7 +134,7 @@ CREATE TABLE app.space_fixture_expiry_observations (
     operation_id uuid NOT NULL CHECK(operation_id<>'00000000-0000-0000-0000-000000000000'),
     deadline timestamptz NOT NULL,
     behavior text NOT NULL CHECK(behavior='cease_access'),
-    lifecycle_generation bigint NOT NULL CHECK(lifecycle_generation>1),
+    lifecycle_generation bigint NOT NULL CHECK(lifecycle_generation BETWEEN 1 AND 1000000000),
     recorded_at timestamptz NOT NULL CHECK(recorded_at>=deadline),
     source_txid xid8 NOT NULL,
     PRIMARY KEY(space_id,operation_id),
