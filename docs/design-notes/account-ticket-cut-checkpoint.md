@@ -486,3 +486,42 @@ obligation. 0064's manual-review rejection of a source from the outer transactio
 is not itself a general subtransaction-proof test; do not extend source creation
 without re-evaluating it. No authorization is derived from these diagnostics.
 The 0064 historical guard is not changed here.
+
+### F4 / F5 follow-up
+
+The closed transient set also includes SQLSTATE class `08`, `57P01`, `57P02`,
+`57P03`, and `53300`, all recorded as `unavailable` (same journal schema).
+These are changes to availability classification, never authorization. At
+attempt three the automatic scheduler waits 900 seconds from the immutable
+third observed_at, not forever. Earlier attempts keep short cooldown; lower
+retry counts sort first. Once the long cooldown elapses the exhausted source
+can be selected at lowest priority. An already committed warning remains
+immutable. Additional failures after the third cannot advance its clock or
+add more rows; subsequent scheduler calls can select it again after the one
+cooldown expires, so this is not a new periodic backoff mechanism. The caller
+must pace repeated polling; the persistent warning is not removed. This is the
+reviewed Rust-only scope; no new diagnostic schema or receipt authority.
+
+### G1: equivalent history inversion predicate (0069)
+
+The old predicate reports a pair of non-NULL sequence/time rows with strictly
+increasing seq and decreasing time. For each distinct non-NULL sequence with
+non-NULL times, group its minimum and maximum time. If adjacent sequence
+groups are ordered with earlier maximum <= later minimum, transitivity makes
+all earlier/later pairs ordered. Conversely any adjacent group violation
+selects actual rows attaining the extrema with strictly increasing sequences,
+so is an old inversion. Equal times remain valid; rows of identical seq are
+not compared by this predicate, and the independent duplicate-sequence check
+continues to reject them. NULL axes are excluded exactly as the old strict
+SQL comparisons did. The migration replaces only this predicate in
+`validate_account_access_tickets`; the other function bytes, three deferred
+per-row trigger calls, generic guard rejection, history batch256, and ACL
+remain unchanged. No fixture guards, deadlines, or history boundary were
+relaxed. Fixed-seed PG17 differential tests extract the actual migration
+predicates and compare 655 cases against an independent pairwise oracle;
+four mutations are distinguished. Isolated native history ran all three
+4095/4096/4097 assertions and exact fresh-pool reconciliation in 101.49s
+(previous unchanged fixture 2026.44s). At 4096 and 4097, real single-mark
+statement and deferred COMMIT under explicit statement_timeout=5s and
+lock_timeout=3s measured 2/8 ms and 2/9 ms respectively. These are specific
+Mac/PG17 local measurements, not a general latency bound or CI receipt.

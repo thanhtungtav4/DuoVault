@@ -18,6 +18,8 @@ fn transient_cause(error: StoreError) -> Option<&'static str> {
             "40001" => Some("40001"),
             "55P03" => Some("55P03"),
             "57014" => Some("57014"),
+            "57P01" | "57P02" | "57P03" | "53300" => Some("unavailable"),
+            code if code.starts_with("08") => Some("unavailable"),
             _ => None,
         },
         _ => None,
@@ -282,13 +284,30 @@ impl PgStore {
 
     /// Choose one *runnable* exact source, so waiting/quarantined earlier
     /// sources do not starve other accounts. Transient retries have a
-    /// source-local durable budget of three, short cooldown, and lower
-    /// priority than less-attempted sources. Explicit exact-source calls
-    /// remain available after contention clears; no quarantine is lifted.
+    /// source-local durable budget of three recording attempts, short
+    /// cooldown, and lower priority than less-attempted sources. The third
+    /// warning imposes a fifteen-minute cooldown, not permanent abandonment.
+    /// Explicit exact-source calls remain available; no quarantine is lifted.
     /// # Errors
     /// An invalid source identifier or a real DB/mutation failure.
     pub async fn fixture_drain_next_due_account_cut(
         &self,
+    ) -> Result<Option<FixtureAccountCutDrain>, StoreError> {
+        self.drain_next_due_account_cut(900).await
+    }
+
+    /// PG17-only shorter real-clock cooldown for the exhaustion regression.
+    /// # Errors
+    /// The same database/guard errors as fixture_drain_next_due_account_cut.
+    pub async fn fixture_drain_next_due_account_cut_short_cooldown(
+        &self,
+    ) -> Result<Option<FixtureAccountCutDrain>, StoreError> {
+        self.drain_next_due_account_cut(5).await
+    }
+
+    async fn drain_next_due_account_cut(
+        &self,
+        exhausted_cooldown_seconds: i32,
     ) -> Result<Option<FixtureAccountCutDrain>, StoreError> {
         let mut tx = self.begin().await?;
         let selected:Option<(Uuid,String,Uuid)>=tx.run(async |conn| {
@@ -296,8 +315,7 @@ impl PgStore {
                 LEFT JOIN LATERAL (SELECT attempt,observed_at FROM app.account_ticket_cut_retry_attempts q
                     WHERE (q.account_id,q.source_kind,q.source_operation_id)=(o.account_id,o.source_kind,o.source_operation_id)
                     ORDER BY q.attempt DESC LIMIT 1) retry ON true
-                WHERE COALESCE(retry.attempt,0)<3
-                AND (retry.observed_at IS NULL OR retry.observed_at+retry.attempt*interval '2 seconds'<=date_trunc('second',clock_timestamp()))
+                WHERE (retry.observed_at IS NULL OR retry.observed_at+(CASE WHEN retry.attempt=3 THEN $1 ELSE retry.attempt*2 END)*interval '1 second'<=date_trunc('second',clock_timestamp()))
                 AND NOT EXISTS(SELECT 1 FROM app.account_ticket_cut_expiry_receipts r WHERE (r.account_id,r.source_kind,r.source_operation_id)=(o.account_id,o.source_kind,o.source_operation_id))
                 AND NOT EXISTS(SELECT 1 FROM app.account_ticket_cut_alerts a WHERE (a.account_id,a.source_kind,a.source_operation_id)=(o.account_id,o.source_kind,o.source_operation_id) AND a.disposition='quarantine')
                 AND (EXISTS(SELECT 1 FROM app.space_fixture_write_tickets t WHERE t.account_id=o.account_id AND t.issued_at<=o.observed_at AND t.state IN ('issued','in_flight') AND t.deadline_at<=date_trunc('second',clock_timestamp()))
@@ -306,7 +324,7 @@ impl PgStore {
                    AND NOT EXISTS(SELECT 1 FROM app.space_fixture_write_tickets t WHERE t.account_id=o.account_id AND t.issued_at<=o.observed_at AND (t.state IN ('issued','in_flight') OR t.deadline_at>date_trunc('second',clock_timestamp()) OR t.issued_at+interval '60 seconds'>date_trunc('second',clock_timestamp())))
                    AND NOT EXISTS(SELECT 1 FROM app.space_fixture_read_bindings b JOIN app.space_fixture_read_permits p USING(ticket_id) WHERE b.account_id=o.account_id AND b.sequence<=o.cutoff_sequence AND p.state IN ('issued','served') AND p.deadline_at>date_trunc('second',clock_timestamp()))
                    AND NOT EXISTS(SELECT 1 FROM app.space_fixture_read_bindings b JOIN app.space_fixture_read_challenges c USING(ticket_id) WHERE b.account_id=o.account_id AND b.sequence<=o.cutoff_sequence AND c.burned_at IS NULL AND c.expires_at>date_trunc('second',clock_timestamp()))))
-                ORDER BY COALESCE(retry.attempt,0),o.observed_at,o.account_id,o.source_kind,o.source_operation_id LIMIT 1").fetch_optional(conn).await?)
+                ORDER BY COALESCE(retry.attempt,0),o.observed_at,o.account_id,o.source_kind,o.source_operation_id LIMIT 1").bind(exhausted_cooldown_seconds).fetch_optional(conn).await?)
         }).await?;
         tx.commit().await?;
         let Some((account, kind, op)) = selected else {
@@ -343,7 +361,17 @@ mod tests {
             transient_cause(StoreError::Unavailable),
             Some("unavailable")
         );
-        for c in ["55000", "23503", "23505", "42501", "57P01", "?????"] {
+        for c in [
+            "57P01", "57P02", "57P03", "53300", "08000", "08003", "08006", "08P01",
+        ] {
+            assert_eq!(
+                transient_cause(StoreError::Rejected(crate::SqlState::new(Some(c)))),
+                Some("unavailable")
+            );
+        }
+        for c in [
+            "55000", "23503", "23505", "42501", "57P04", "53200", "?????",
+        ] {
             assert_eq!(
                 transient_cause(StoreError::Rejected(crate::SqlState::new(Some(c)))),
                 None

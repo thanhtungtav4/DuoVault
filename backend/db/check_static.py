@@ -37269,6 +37269,7 @@ MIGRATION_0065 = MIGRATIONS_DIR / "0065_account_lock_pending_cut.sql"
 MIGRATION_0066 = MIGRATIONS_DIR / "0066_account_ticket_cut_drain.sql"
 MIGRATION_0067 = MIGRATIONS_DIR / "0067_owner_account_cut_admission.sql"
 MIGRATION_0068 = MIGRATIONS_DIR / "0068_account_cut_retry_attempts.sql"
+MIGRATION_0069 = MIGRATIONS_DIR / "0069_account_ticket_history_order.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37651,6 +37652,28 @@ def mutation_fixtures_0068(sql):
         ('append only ACL', 'GRANT SELECT,INSERT ON TABLE', 'GRANT SELECT,INSERT,UPDATE ON TABLE'),
     ])
 
+_EXPECTED_0069_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '7453c6ae26c5ae38a80f376f57f9cb0a53d246e9e38f14bd8f8b3d4b75eaf3b5',
+    '95424ed24a11cd71417724bfd215214fcbfb3e765f9924cf0dac19cd5eea911f',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0069(sql):
+    return _validate_followup(sql, _EXPECTED_0069_STATEMENTS, "0069 equivalent ordered ticket history validator")
+
+def mutation_fixtures_0069(sql):
+    return _followup_mutations(sql, "0069", [
+        ('prior catalog pin', 'd517fe57f840f3ac943c8f106d62160b9f52316979637acc72bed1eb2f93be5b', '0'*64),
+        ('strict comparison', 'min_at < previous_max_at', 'min_at <= previous_max_at'),
+        ('null sequences', 'WHERE seq IS NOT NULL AND at IS NOT NULL', 'WHERE at IS NOT NULL'),
+        ('distinct sequence extrema', 'GROUP BY seq', ''),
+        ('previous max', 'lag(max_at)', 'lag(min_at)'),
+        ('current min', 'min(at) AS min_at', 'max(at) AS min_at'),
+        ('duplicate check', 'count(*) <> count(DISTINCT seq)', 'false'),
+        ('guard fail', 'PERFORM app.guard_fail()', 'RETURN NULL'),
+    ])
+
 def _followup_mutations(sql, label, changes):
     result=[]
     for name, old, new in changes:
@@ -38031,6 +38054,7 @@ def main() -> int:
         ("0066_account_ticket_cut_drain", MIGRATION_0066, validate_0066, mutation_fixtures_0066),
         ("0067_owner_account_cut_admission", MIGRATION_0067, validate_0067, mutation_fixtures_0067),
         ("0068_account_cut_retry_attempts", MIGRATION_0068, validate_0068, mutation_fixtures_0068),
+        ("0069_account_ticket_history_order", MIGRATION_0069, validate_0069, mutation_fixtures_0069),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),

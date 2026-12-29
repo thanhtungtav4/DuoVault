@@ -1271,9 +1271,40 @@ async fn account_cut_worker_legal_history_4095_4096_4097() {
                 "DO $$ DECLARE i bigint; seq bigint; at timestamptz; op uuid; BEGIN FOR i IN 1..{n} LOOP SELECT next_sequence INTO seq FROM app.account_access_tickets WHERE account_id='{a}' FOR UPDATE; at:=date_trunc('second',clock_timestamp()); op:=gen_random_uuid(); UPDATE app.account_access_tickets SET generation=generation+1,next_sequence=next_sequence+1,last_event_at=at,last_mutation_kind='mark_revocation',last_mutation_operation_id=op,last_mutation_ticket_id=NULL,last_mutation_sequence=seq WHERE account_id='{a}'; INSERT INTO app.account_access_ticket_revocation_marks(account_id,sequence,operation_id,scope_kind,scope_device_id,fence_epoch,fence_policy_version,fence_membership_version,fence_manifest_version,fence_state_version,recorded_at) VALUES('{a}',seq,op,'device','{device}',{epoch},{policy},{membership},{manifest},{generation},at); INSERT INTO app.account_access_ticket_refs(account_id,operation_id) VALUES('{a}',op); END LOOP; END; $$",
                 device = secondary.device_id.as_uuid()
             );
+            let near_boundary = n == 1 && count >= 4095;
+            if near_boundary {
+                sqlx::query("SET LOCAL statement_timeout='5s'")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                sqlx::query("SET LOCAL lock_timeout='3s'")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                let gucs: (String, String) = sqlx::query_as(
+                    "SELECT current_setting('statement_timeout'),current_setting('lock_timeout')",
+                )
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                assert_eq!(gucs, ("5s".into(), "3s".into()));
+            }
+            let stmt_start = std::time::Instant::now();
             sqlx::query(&statement).execute(&mut *tx).await.unwrap();
+            let stmt_elapsed = stmt_start.elapsed();
+            let commit_start = std::time::Instant::now();
             tx.commit().await.unwrap();
+            let commit_elapsed = commit_start.elapsed();
             count += n;
+            if near_boundary {
+                eprintln!(
+                    "legal near-boundary mark count={count} statement_ms={} deferred_commit_ms={} statement_timeout=5s lock_timeout=3s",
+                    stmt_elapsed.as_millis(),
+                    commit_elapsed.as_millis()
+                );
+                assert!(stmt_elapsed < std::time::Duration::from_secs(5));
+                assert!(commit_elapsed < std::time::Duration::from_secs(5));
+            }
         }
         let actual:(i64,bool)=sqlx::query_as("SELECT count(*),EXISTS(SELECT 1 FROM app.account_access_ticket_revocation_marks WHERE account_id=$1 OFFSET 4096 LIMIT 1) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1").bind(a).fetch_one(&mut c).await.unwrap();
         assert_eq!(actual, (target, target > 4096));
@@ -1562,4 +1593,120 @@ async fn f1_repeated_transient_a_does_not_starve_b() {
     );
     let after:Vec<(i32,String,bool)>=sqlx::query_as("SELECT attempt,cause,exhausted FROM app.account_ticket_cut_retry_attempts WHERE account_id=$1 ORDER BY attempt").bind(a.as_uuid()).fetch_all(&mut observer).await.unwrap();
     assert_eq!(after, journal);
+}
+
+#[tokio::test]
+async fn f4_terminated_worker_connection_is_transient() {
+    use duovault_postgres::{FixtureAccountCutDrain as D, StoreError};
+    let pg = store().await;
+    let (a, source) = f1_pending_cut(&pg).await;
+    let mut c = admin().await;
+    let mut lock = c.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(a.as_uuid())
+    .execute(&mut *lock)
+    .await
+    .unwrap();
+    let worker = pg.clone();
+    let task = tokio::spawn(async move { worker.fixture_drain_account_cut(a, source).await });
+    f1_waiter(pid).await;
+    let mut observer = admin().await;
+    let targets:Vec<i32>=sqlx::query_scalar("SELECT pid FROM pg_stat_activity WHERE usename='duetvault_app' AND $1=ANY(pg_blocking_pids(pid))").bind(pid).fetch_all(&mut observer).await.unwrap();
+    assert_eq!(
+        targets.len(),
+        1,
+        "terminate exactly the worker blocked on this synthetic account"
+    );
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(targets[0])
+        .fetch_one(&mut observer)
+        .await
+        .unwrap();
+    assert!(terminated);
+    lock.rollback().await.unwrap();
+    let error = task.await.unwrap().unwrap_err();
+    eprintln!("actual terminated worker classification: {error:?}");
+    assert!(
+        matches!(error, StoreError::Unavailable)
+            || matches!(error,StoreError::Rejected(state) if state.as_str()=="57P01")
+    );
+    f1_is_pending_not_quarantined(a).await;
+    let cause:Vec<String>=sqlx::query_scalar("SELECT cause FROM app.account_ticket_cut_retry_attempts WHERE account_id=$1 ORDER BY attempt").bind(a.as_uuid()).fetch_all(&mut observer).await.unwrap();
+    assert_eq!(cause, vec!["unavailable".to_owned()]);
+    assert_eq!(
+        store()
+            .await
+            .fixture_drain_account_cut(a, source)
+            .await
+            .unwrap(),
+        D::Settled
+    );
+}
+
+#[tokio::test]
+async fn f5_exhausted_source_cooldown_then_new_source_first() {
+    use duovault_postgres::FixtureAccountCutDrain as D;
+    let pg = store().await;
+    let (a, source) = f1_pending_cut(&pg).await;
+    let mut c = admin().await;
+    let mut lock = c.begin().await.unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(a.as_uuid())
+    .execute(&mut *lock)
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        f1_assert_state(
+            pg.fixture_drain_account_cut(a, source).await.unwrap_err(),
+            "55P03",
+        );
+    }
+    lock.rollback().await.unwrap();
+    let warning:bool=sqlx::query_scalar("SELECT exhausted FROM app.account_ticket_cut_retry_attempts WHERE account_id=$1 AND attempt=3").bind(a.as_uuid()).fetch_one(&mut c).await.unwrap();
+    assert!(warning);
+    assert_eq!(pg.fixture_drain_next_due_account_cut().await.unwrap(), None);
+    assert_eq!(
+        pg.fixture_drain_next_due_account_cut_short_cooldown()
+            .await
+            .unwrap(),
+        None
+    );
+    f1_is_pending_not_quarantined(a).await;
+    // Real clock, not backdated evidence. A becomes eligible but a new
+    // runnable source has higher priority.
+    let (b, bsource) = f1_pending_cut(&pg).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5200)).await;
+    assert_eq!(
+        pg.fixture_drain_next_due_account_cut_short_cooldown()
+            .await
+            .unwrap(),
+        Some(D::Settled)
+    );
+    assert_eq!(
+        pg.fixture_drain_account_cut(b, bsource).await.unwrap(),
+        D::AlreadySettled
+    );
+    f1_is_pending_not_quarantined(a).await;
+    assert_eq!(
+        store()
+            .await
+            .fixture_drain_next_due_account_cut_short_cooldown()
+            .await
+            .unwrap(),
+        Some(D::Settled)
+    );
+    assert_eq!(
+        pg.fixture_drain_account_cut(a, source).await.unwrap(),
+        D::AlreadySettled
+    );
+    let warning_after:bool=sqlx::query_scalar("SELECT exhausted FROM app.account_ticket_cut_retry_attempts WHERE account_id=$1 AND attempt=3").bind(a.as_uuid()).fetch_one(&mut c).await.unwrap();
+    assert!(warning_after);
 }
