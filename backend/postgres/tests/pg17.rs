@@ -113,6 +113,23 @@ fn now() -> i64 {
     i64::try_from(elapsed.as_secs()).unwrap()
 }
 
+// Positive verifier fixture assertions must use the same DB clock that the
+// real adapter checks. Never use the synthetic host-ahead regression hint
+// as authority, and never adjust system or database time.
+#[cfg(pg17_tests)]
+async fn fixture_positive_proof_at(host_ahead_for_regression: Option<i64>) -> UnixSeconds {
+    let db: i64 = sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+        .fetch_one(&mut admin().await)
+        .await
+        .unwrap();
+    if let Some(ahead) = host_ahead_for_regression {
+        // The controlled hint proves the regression is a future host sample,
+        // but the proof is observed on the authoritative DB clock.
+        assert!(db.checked_add(ahead).is_some_and(|host| host > db));
+    }
+    UnixSeconds::new(db)
+}
+
 fn ledger(account: AccountId, operation: Uuid, fingerprint: u8, at: i64) -> AccountOperationLedger {
     AccountOperationLedger::create_genesis(
         account,

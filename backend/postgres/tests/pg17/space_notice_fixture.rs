@@ -44,6 +44,13 @@ async fn notice(
     pg: &PgStore,
     secondary: bool,
 ) -> (FixtureVerifiedDevice, FixtureVerifiedDevice, SpaceId, Uuid) {
+    notice_with_host_hint(pg, secondary, None).await
+}
+async fn notice_with_host_hint(
+    pg: &PgStore,
+    secondary: bool,
+    host_ahead_for_regression: Option<i64>,
+) -> (FixtureVerifiedDevice, FixtureVerifiedDevice, SpaceId, Uuid) {
     let (owner, cloud) = seed_actor(pg).await;
     pg.bind_fake_verified_device(owner).await.unwrap();
     let mut create = create_input(cloud);
@@ -92,7 +99,7 @@ async fn notice(
         epoch: Epoch::from_raw(u32::try_from(e).unwrap()).unwrap(),
         policy_version: PolicyVersion::new(u64::try_from(p).unwrap()),
     };
-    let at = UnixSeconds::new(now());
+    let at = super::fixture_positive_proof_at(host_ahead_for_regression).await;
     let proof = VerifiedReauthentication::from_server_verification_with_binding_and_session(
         owner.expected.account_id,
         Some(owner.device_id),
@@ -374,4 +381,11 @@ async fn fixture_notice_lifecycle_current_member_email_and_device() {
         assert!(pg.dispatch_space_fixture_notice(delivery).await.unwrap());
         assert_eq!(facts(delivery).await, ("pending".into(), 1, 0, 1));
     }
+}
+
+#[tokio::test]
+async fn notice_positive_delete_proof_uses_db_clock_despite_future_host_hint() {
+    let pg = store().await;
+    let (_, _, _, delivery) = notice_with_host_hint(&pg, false, Some(30)).await;
+    assert_eq!(facts(delivery).await, ("pending".into(), 1, 0, 0));
 }

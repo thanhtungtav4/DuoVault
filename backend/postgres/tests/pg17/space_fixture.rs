@@ -744,13 +744,21 @@ pub(super) fn device_reauth(
     target: DeviceId,
     enroll: bool,
 ) -> duovault_domain::sensitive_action::VerifiedReauthentication {
+    device_reauth_at(actor, op, target, enroll, UnixSeconds::new(now()))
+}
+fn device_reauth_at(
+    actor: FixtureVerifiedDevice,
+    op: duovault_domain::ids::DeviceOperationId,
+    target: DeviceId,
+    enroll: bool,
+    at: UnixSeconds,
+) -> duovault_domain::sensitive_action::VerifiedReauthentication {
     use duovault_domain::{
         ids::SensitiveOperationId,
         sensitive_action::{
             GrantSessionBinding, ReauthenticationMethod, SensitiveAction, VerifiedReauthentication,
         },
     };
-    let at = UnixSeconds::new(now());
     let until = UnixSeconds::new(at.get() + 60);
     VerifiedReauthentication::from_server_verification_with_binding_and_session(
         actor.expected.account_id,
@@ -774,6 +782,13 @@ pub(super) async fn add_secondary(
     pg: &duovault_postgres::PgStore,
     actor: &mut FixtureVerifiedDevice,
 ) -> FixtureVerifiedDevice {
+    add_secondary_with_host_hint(pg, actor, None).await
+}
+async fn add_secondary_with_host_hint(
+    pg: &duovault_postgres::PgStore,
+    actor: &mut FixtureVerifiedDevice,
+    host_ahead_for_regression: Option<i64>,
+) -> FixtureVerifiedDevice {
     use duovault_domain::{
         device_registry::{
             PendingDeviceBinding, VerifiedPendingDeviceRequestAssertion,
@@ -791,7 +806,7 @@ pub(super) async fn add_secondary(
     .fetch_one(&mut admin().await)
     .await
     .unwrap();
-    let at = UnixSeconds::new(now());
+    let at = super::fixture_positive_proof_at(host_ahead_for_regression).await;
     let email = EmailIdentityId::from_uuid(email).unwrap();
     let mut otp = AccountOtpDefence::genesis(account, at);
     let challenge = OtpChallengeId::new();
@@ -816,6 +831,9 @@ pub(super) async fn add_secondary(
         platform_digest: random_tag(),
         digest_version: 1,
     };
+    // Session creation committed; observe a fresh server instant for the
+    // next transaction, rather than reusing the OTP assertion timestamp.
+    let at = super::fixture_positive_proof_at(host_ahead_for_regression).await;
     let until = UnixSeconds::new(at.get() + 60);
     let begin = VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
         account,
@@ -835,7 +853,7 @@ pub(super) async fn add_secondary(
     actor.expected.generation += 1;
     // Begin stamped the registry with DB time; approval evidence observed
     // before that event is correctly refused, so observe it afresh.
-    let at = UnixSeconds::new(now());
+    let at = super::fixture_positive_proof_at(host_ahead_for_regression).await;
     let until = UnixSeconds::new(at.get() + 60);
     let op = DeviceOperationId::new();
     let assertion = VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
@@ -856,7 +874,7 @@ pub(super) async fn add_secondary(
             candidate,
             op,
             assertion,
-            device_reauth(*actor, op, candidate, true)
+            device_reauth_at(*actor, op, candidate, true, at)
         )
         .await
         .unwrap(),
@@ -1724,4 +1742,14 @@ async fn space_direct_sql_consume_and_reissue_two_commit_orders() {
         let result:(i64,i64)=sqlx::query_as("SELECT count(*) FILTER(WHERE state='active'),count(*) FILTER(WHERE state='consumed' AND join_outcome='pending') FROM app.space_invites WHERE space_id=$1").bind(sid).fetch_one(&mut admin().await).await.unwrap();
         assert_eq!(result, if consume_first { (0, 1) } else { (1, 0) });
     }
+}
+
+#[tokio::test]
+async fn secondary_enrollment_positive_proof_uses_db_clock_despite_future_host_hint() {
+    let pg = store().await;
+    let (mut actor, _) = new_space(&pg).await;
+    let old = actor.expected.generation;
+    let secondary = add_secondary_with_host_hint(&pg, &mut actor, Some(30)).await;
+    assert_ne!(secondary.device_id, actor.device_id);
+    assert_eq!(actor.expected.generation, old + 2);
 }
