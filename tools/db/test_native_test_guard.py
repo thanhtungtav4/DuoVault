@@ -1,6 +1,11 @@
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+import threading
+from collections import Counter
 from unittest.mock import patch
 import subprocess
+import native_test_guard as guard
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -139,6 +144,70 @@ class NativeGuardTest(unittest.TestCase):
         for runs in ((self.names, {"groups::one"}), ({"groups::one"}, {"groups::two"}), (self.names, {"unexpected"})):
             with self.subTest(runs=runs), self.assertRaises(RuntimeError):
                 verify_partition(self.names, runs, "native")
+
+
+class ApplyGuardTest(unittest.TestCase):
+    def test_exact_disposable_lane_inventory_and_bounded_concurrency(self):
+        import test_pg17
+        self.assertEqual(tuple(test_pg17.apply_lanes()), guard.APPLY_LANES)
+        self.assertEqual(guard.APPLY_WORKERS, 3)
+        self.assertEqual(guard.NATIVE_WORKERS, 4)
+        lock = threading.Lock()
+        barrier = threading.Barrier(guard.APPLY_WORKERS, timeout=5)
+        active, peak, started = 0, 0, []
+        def fake_run(command, **kwargs):
+            nonlocal active, peak
+            self.assertEqual(command[-2], "--apply-lane")
+            label = command[-1]
+            with lock:
+                active += 1
+                peak = max(active, peak)
+                started.append(label)
+                first_wave = len(started) <= guard.APPLY_WORKERS
+            if first_wave:
+                barrier.wait()
+            with lock:
+                active -= 1
+            return subprocess.CompletedProcess(command, 0, guard.APPLY_LANE_PREFIX + label + "\n")
+        out = StringIO()
+        with patch.object(guard.subprocess, "run", side_effect=fake_run), redirect_stdout(out):
+            guard.run_apply_lanes(Path("fake-fixture"), test_pg17.apply_lanes().keys())
+        guard.verify_apply_receipt(out.getvalue())
+        self.assertEqual(Counter(started), Counter(guard.APPLY_LANES))
+        self.assertEqual(peak, guard.APPLY_WORKERS)
+        self.assertEqual(active, 0)
+
+    def test_registration_rejects_missing_duplicate_unexpected_before_start(self):
+        for lanes in (guard.APPLY_LANES[:-1], (*guard.APPLY_LANES, guard.APPLY_LANES[0]),
+                      (*guard.APPLY_LANES[:-1], "unexpected")):
+            with self.subTest(lanes=lanes), patch.object(guard.subprocess, "run") as run, self.assertRaises(RuntimeError):
+                guard.run_apply_lanes(Path("fake-fixture"), lanes)
+            run.assert_not_called()
+
+    def test_exit_and_receipt_fail_closed(self):
+        for code, output in ((1, "valid"), (0, ""), (0, "duplicate"), (0, "wrong")):
+            def fake_run(command, **kwargs):
+                label = command[-1]
+                valid = guard.APPLY_LANE_PREFIX + label + "\n"
+                if label != guard.APPLY_LANES[0]:
+                    return subprocess.CompletedProcess(command, 0, valid)
+                value = {"valid": valid, "": "", "duplicate": valid * 2,
+                         "wrong": guard.APPLY_LANE_PREFIX + guard.APPLY_LANES[-1] + "\n"}[output]
+                return subprocess.CompletedProcess(command, code, value)
+            out = StringIO()
+            with self.subTest(code=code, output=output), patch.object(guard.subprocess, "run", side_effect=fake_run), \
+                 redirect_stdout(out), self.assertRaises(RuntimeError):
+                guard.run_apply_lanes(Path("fake-fixture"), guard.APPLY_LANES)
+            self.assertNotIn(guard.APPLY_RECEIPT, out.getvalue())
+
+    def test_independent_apply_receipt_rejects_missing_duplicate_unknown(self):
+        lines = [guard.APPLY_LANE_PREFIX + label for label in guard.APPLY_LANES]
+        final = guard.APPLY_RECEIPT
+        guard.verify_apply_receipt("\n".join([*lines, final]))
+        for bad in ([final], [*lines[:-1], final], [*lines, lines[0], final],
+                    [*lines[:-1], guard.APPLY_LANE_PREFIX + "unknown", final], [*lines], [*lines, final, final]):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                guard.verify_apply_receipt("\n".join(bad))
 
 
 if __name__ == "__main__":

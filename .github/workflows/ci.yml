@@ -510,7 +510,11 @@ jobs:
             fi
             echo "- Result: running \`/usr/bin/python3 -Bu tools/db/test_pg17.py\`"
           } >> "$GITHUB_STEP_SUMMARY"
-          /usr/bin/python3 -Bu tools/db/test_pg17.py
+          set -euo pipefail
+          apply_log="$(mktemp "$RUNNER_TEMP/pg17-apply.XXXXXX")"
+          trap 'rm -f "$apply_log"' EXIT
+          /usr/bin/python3 -Bu tools/db/test_pg17.py 2>&1 | tee "$apply_log"
+          /usr/bin/python3 -B tools/db/native_test_guard.py --apply-receipt "$apply_log"
           echo "PostgreSQL 17 fresh apply and resume: event=\"$EVENT_NAME\" sha=\"$COMMIT_SHA\" changed_files=\"$PR_CHANGED_FILES\" head=\"$PR_HEAD_SHA\" base=\"$PR_BASE_SHA\" - completed successfully"
           echo "- Completed: success" >> "$GITHUB_STEP_SUMMARY"
 

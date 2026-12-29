@@ -5054,6 +5054,11 @@ def main():
     check_fixture_shape()
     print(f"Python {sys.version.split()[0]}", flush=True)
     docker("version", "--format", "Docker client={{.Client.Version}} server={{.Server.Version}}")
+    import native_test_guard
+    native_test_guard.run_apply_lanes(Path(__file__).resolve(), apply_lanes().keys())
+
+
+def fresh_apply():
     with fixture() as cid:
         docker("image", "inspect", IMAGE, "--format", "{{json .RepoDigests}}")
         cmd = psql(cid, "postgres")
@@ -5174,6 +5179,9 @@ def main():
         space_owner_checks.check(role_session, _0031_genesis_statements, _PRIMARY_0031,
                                  require_verified_owner_composite=True)
         space_owner_checks.check_fingerprint(role_session)
+
+
+def historical_owner():
     # The original 0035 membership/slot-only owner composite was valid
     # before the new 0054 verified lifecycle/storage publication guard.
     # Exercise its unchanged historical positive at exact prefix52 in an
@@ -5191,18 +5199,17 @@ def main():
         space_owner_checks.check(historical_owner_session, _0031_genesis_statements, _PRIMARY_0031)
         # The app-role runtime fingerprint still runs against final54 above;
         # its compiled pin must never be compared to a historical prefix.
-    # Old raw notification claim fixtures exercise the historical 0034/0037
-    # semantics at 0038, immediately before 0039 enforces projection. The
-    # exact same assertions run, then actual migration proves no backfill.
-    check_historical_claims()
+
+
+def check_executor():
     # The product executor, from an empty cluster of its own.
     with fixture() as cid:
         executor_checks.check(cid, DATABASE, psql(cid, "postgres"))
     print("executor checks: all passed", flush=True)
-    db_roles_only()
 
 
 def check_historical_claims():
+    # Old notification claims at exact 0038 -> 0039; do not backfill.
     with fixture() as cid:
         cmd = psql(cid, "postgres")
         version = int(subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True))
@@ -5226,13 +5233,30 @@ def check_historical_claims():
             s.send("SET ROLE duetvault_owner; SET search_path='';")
             projection_checks.check_catalog(DB, s)
         print("0039 original historical notification assertions preserved; apply leaves rows/NULL fences unchanged", flush=True)
-    relay_capacity_tests()
-    relay_layout_tests()
-    relay_attempt_tests()
-    relay_egress_tests()
-    relay_allowance_tests()
+
+
+def relay_wipe_tests():
     import relay_wipe_checks
     relay_wipe_checks.run(sys.modules[__name__])
+
+
+def apply_lanes():
+    # All eleven pre-existing independent fixtures; each invokes fixture()
+    # internally. Keep the fresh migration/preflight chain and historical
+    # 0038 -> 0039 no-backfill sequence intact. No shared cluster/role/port.
+    return {
+        "fresh-chain": fresh_apply,
+        "executor": check_executor,
+        "relay-egress": relay_egress_tests,
+        "historical-owner": historical_owner,
+        "historical-claims": check_historical_claims,
+        "relay-capacity": relay_capacity_tests,
+        "relay-layout": relay_layout_tests,
+        "relay-attempt": relay_attempt_tests,
+        "relay-allowance": relay_allowance_tests,
+        "relay-wipe": relay_wipe_tests,
+        "db-roles": db_roles_only,
+    }
 
 
 def db_roles_only():
@@ -6327,6 +6351,13 @@ if __name__ == "__main__":
         sys.exit(ready_drift_only(device_registry_only=True))
     if sys.argv[1:] == ["--relay-admission-tests"]:
         sys.exit(ready_drift_only(relay_admission_only=True))
+    if sys.argv[1:2] == ["--apply-lane"]:
+        require(len(sys.argv) == 3, "exactly one apply lane required")
+        lanes = apply_lanes()
+        require(sys.argv[2] in lanes, "unknown apply lane")
+        lanes[sys.argv[2]]()
+        print(f"PG17 APPLY LANE CHECKED: {sys.argv[2]}", flush=True)
+        sys.exit(0)
     if sys.argv[1:] == ["--postgres-tests"]:
         sys.exit(ready_drift_only(all_tests=True))
     main()
