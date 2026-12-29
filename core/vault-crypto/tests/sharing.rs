@@ -237,6 +237,7 @@ fn manifest_round_trips_and_reports_hidden_files() {
     let bytes = album.sign(None, &[3, 1, 2]);
     let (manifest, anchor, trust) = album.open(&bytes, None, &[]).unwrap();
     assert_eq!(trust, Trust::FirstSeen);
+    assert_eq!(manifest.anchor(), anchor);
     assert_eq!(anchor.sequence(), 1);
     assert_eq!(manifest.entries().len(), 3);
     let id = |n: u8| FileId::new([n; 16]).unwrap();

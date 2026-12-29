@@ -135,8 +135,7 @@ và từ chối biến đổi. Không bỏ panic bằng `catch_unwind` và khôn
 Đây là **kiểm fuzz giới hạn theo corpus và property**, không phải coverage-guided
 fuzz dài, không xác nhận mọi nhánh đã được phủ. Corpus còn dùng dữ liệu tạo mới
 ngẫu nhiên cho vật liệu mã hóa giả, nên vị trí/kiểu biến đổi lặp lại nhưng
-ciphertext không nhất thiết giống nhau. Fuzz dài chưa chạy vì
-`cargo-fuzz`/nightly engine chưa có, và cần review tooling nếu thêm.
+ciphertext không nhất thiết giống nhau. Phần fuzz có dẫn hướng là mục riêng ở trên.
 
 ## Mô hình và kiểm âm (kết quả chưa đầy đủ)
 
