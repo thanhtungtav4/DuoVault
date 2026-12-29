@@ -1683,6 +1683,30 @@ async fn account_cut_empty_journal_has_exact_expiry_receipt_not_mark() {
             tx.rollback().await.unwrap();
         }
     }
+    // Exact adapter replay must acknowledge only the immutable historical
+    // receipt, not insert a new one or create a mark. Wrong source is denied.
+    use duovault_domain::ids::{AccountClosureOperationId, AccountLockOperationId};
+    use duovault_postgres::{FixtureAccountCutSource, FixtureCutReceiptOutcome};
+    let lock_operation = AccountLockOperationId::from_uuid(stamp.0).unwrap();
+    assert_eq!(
+        pg.fixture_reconcile_account_cut_expiry(
+            account,
+            FixtureAccountCutSource::Lock(lock_operation)
+        )
+        .await
+        .unwrap(),
+        FixtureCutReceiptOutcome::AlreadyRecorded
+    );
+    assert!(
+        pg.fixture_reconcile_account_cut_expiry(
+            account,
+            FixtureAccountCutSource::Closure(
+                AccountClosureOperationId::from_uuid(stamp.0).unwrap()
+            )
+        )
+        .await
+        .is_err()
+    );
     let result:(bool,String,i64,i64)=sqlx::query_as("SELECT app.account_ticket_cut_pending($1),(SELECT state_kind FROM app.account_locks WHERE account_id=$1),(SELECT count(*) FROM app.account_ticket_cut_expiry_receipts WHERE account_id=$1),(SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1)")
         .bind(account.as_uuid()).fetch_one(&mut c).await.unwrap();
     assert_eq!(result, (false, "locked".into(), 1, 0));
@@ -1706,7 +1730,8 @@ async fn account_cut_empty_journal_has_exact_expiry_receipt_not_mark() {
 /// abbreviated clock, invented journal mark or new authority adapter.
 #[tokio::test]
 async fn account_cut_receipt_waits_for_actual_write_window_and_terminal() {
-    use duovault_domain::ids::EmailIdentityId;
+    use duovault_domain::ids::{AccountLockOperationId, EmailIdentityId};
+    use duovault_postgres::{FixtureAccountCutSource, FixtureCutReceiptOutcome, StoreError};
     use sqlx::{Connection, PgConnection};
     async fn receipt(c: &mut PgConnection, account: Uuid, source: Uuid) -> Result<(), sqlx::Error> {
         let mut tx = c.begin().await?;
@@ -1773,6 +1798,8 @@ async fn account_cut_receipt_waits_for_actual_write_window_and_terminal() {
     .fetch_one(&mut c)
     .await
     .unwrap();
+    let cut_source =
+        FixtureAccountCutSource::Lock(AccountLockOperationId::from_uuid(source).unwrap());
     let initial: (String, i64) = sqlx::query_as(
         "SELECT state,generation FROM app.space_fixture_write_tickets WHERE ticket_id=$1",
     )
@@ -1790,6 +1817,10 @@ async fn account_cut_receipt_waits_for_actual_write_window_and_terminal() {
         .as_deref(),
         Some("55000")
     );
+    assert!(matches!(
+        pg.fixture_reconcile_account_cut_expiry(account, cut_source).await,
+        Err(StoreError::Rejected(code)) if code.as_str() == "55000"
+    ));
     let still_pending: bool = sqlx::query_scalar("SELECT app.account_ticket_cut_pending($1)")
         .bind(account.as_uuid())
         .fetch_one(&mut c)
@@ -1814,6 +1845,10 @@ async fn account_cut_receipt_waits_for_actual_write_window_and_terminal() {
         .as_deref(),
         Some("55000")
     );
+    assert!(matches!(
+        pg.fixture_reconcile_account_cut_expiry(account, cut_source).await,
+        Err(StoreError::Rejected(code)) if code.as_str() == "55000"
+    ));
     let state: (String, i64) = sqlx::query_as(
         "SELECT state,generation FROM app.space_fixture_write_tickets WHERE ticket_id=$1",
     )
@@ -1839,7 +1874,25 @@ async fn account_cut_receipt_waits_for_actual_write_window_and_terminal() {
         .bind(t.ticket_id).execute(&mut *tx).await.unwrap().rows_affected();
     assert_eq!(terminal, 1);
     tx.commit().await.unwrap();
-    receipt(&mut c, account.as_uuid(), source).await.unwrap();
+    let (first, second) = tokio::join!(
+        pg.fixture_reconcile_account_cut_expiry(account, cut_source),
+        pg.fixture_reconcile_account_cut_expiry(account, cut_source)
+    );
+    let outcomes = [first.unwrap(), second.unwrap()];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|o| **o == FixtureCutReceiptOutcome::Recorded)
+            .count(),
+        1
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|o| **o == FixtureCutReceiptOutcome::AlreadyRecorded)
+            .count(),
+        1
+    );
     let before:(String,String,i64,bool,i64)=sqlx::query_as("SELECT (SELECT state_kind FROM app.account_locks WHERE account_id=$1),(SELECT state FROM app.space_fixture_write_tickets WHERE ticket_id=$2),(SELECT cutoff_sequence FROM app.account_ticket_cut_obligations WHERE account_id=$1),app.account_ticket_cut_pending($1),(SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1)")
         .bind(account.as_uuid()).bind(t.ticket_id).fetch_one(&mut c).await.unwrap();
     assert_eq!(before, ("locked".into(), "aborted".into(), 0, false, 0));
@@ -1862,6 +1915,12 @@ async fn account_cut_receipt_waits_for_actual_write_window_and_terminal() {
         )
         .as_deref(),
         Some("23505")
+    );
+    assert_eq!(
+        pg.fixture_reconcile_account_cut_expiry(account, cut_source)
+            .await
+            .unwrap(),
+        FixtureCutReceiptOutcome::AlreadyRecorded
     );
     let after:(String,String,i64,bool,i64)=sqlx::query_as("SELECT (SELECT state_kind FROM app.account_locks WHERE account_id=$1),(SELECT state FROM app.space_fixture_write_tickets WHERE ticket_id=$2),(SELECT cutoff_sequence FROM app.account_ticket_cut_obligations WHERE account_id=$1),app.account_ticket_cut_pending($1),(SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1)")
         .bind(account.as_uuid()).bind(t.ticket_id).fetch_one(&mut c).await.unwrap();

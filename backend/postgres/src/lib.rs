@@ -18,6 +18,10 @@
 //! nên không bao giờ được chuyển tiếp (security-rules §4).
 #![forbid(unsafe_code)]
 
+#[cfg(all(unix, pg17_tests))]
+mod account_cut_reconciliation_fixture;
+#[cfg(all(unix, pg17_tests))]
+pub use account_cut_reconciliation_fixture::{FixtureAccountCutSource, FixtureCutReceiptOutcome};
 mod account_ledger;
 mod auth_rate_limits;
 mod auth_session;

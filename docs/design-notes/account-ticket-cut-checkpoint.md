@@ -143,3 +143,95 @@ old exact-receipt replay, every issuance path including any future
 non-Space route. Domain simulated-time tests are independent evidence,
 not real database lock/unlock. No production lock/unlock adapter or
 additional read permit/consume trigger is introduced in this checkpoint.
+
+## Receipt adapter follow-up (WIP, not native account mutation)
+
+Separate local branch from the immutable integrated checkpoint
+`dd7c08675b4648db5ca5f0aea520e0ee34aec992`. The fixture-only
+`account_cut_reconciliation_fixture` maps the exact immutable 0062
+obligation and source witness to an account-scoped fence. The source is
+typed Lock(AccountLockOperationId) or Closure(AccountClosureOperationId)
+rather than a Space ID. Validate generation, source-specific lock epoch
+parity, mark kind and bounded cutoff; the closure generation is the exact
+existing source generation. This is a mapping of the present obligation
+schema, **not** the eventual signed-ticket-domain mark representation.
+
+Under the registry, lock/closure head and ticket head locks, the adapter
+checks the exact source key and existing receipt. It inserts only the
+existing guarded expiry receipt and rechecks the original fence and
+observation time. Existing exact receipt returns AlreadyRecorded without
+any INSERT, ticket mutation, advancement of cutoff, new audit, or
+source-account authority. A missing/mismatched source or generic SQL
+guard refusal remains an error, not a classified debt or a success.
+There is no production route. The adapter is internal/test-fixture
+only; it does not itself establish actor authority or perform lock,
+closure, unlock, ticket marking, terminal observation, quarantine or
+background drain. It cannot make a pending account eligible before
+0062's database evidence guard accepts the receipt.
+
+Existing actual PG test cases have been extended (source changes only,
+not yet compiled or executed on this branch): wrong typed source,
+early and elapsed-but-unterminated refusal through the adapter, exact
+two-transaction receipt with one Recorded and one AlreadyRecorded,
+raw duplicate constraint refusal retained; replay immutable source
+and receipt times; unrelated newer account retains its existing
+write authority. Same-account post-unlock replay remains unverified.
+No time shortcut is introduced. Raw old checkpoint evidence remains
+valid only for its exact commit.
+
+### Remaining reviewed contract and implementation
+
+* Native lock MUST execute AccountAccountLock::lock_account with current
+  typed grant/snapshot and the existing full effects: audit+notification
+  routed to actual recipients, real same-transaction operation row,
+  session revocation, pending-enrollment cancellation, email freeze and
+  exact journal/debt. Missing any mandatory effect is a real refusal or
+  rollback, not a partial success. Pending-enrollment system authority
+  must be tied to a fresh native lock receipt, never a manufactured
+  primary/candidate. No old dirty adapter is imported.
+* Native closure MUST execute AccountClosure::confirm_closure with a
+  current primary DeleteAccount grant and complete verified plan and
+  cloud connection inventory, actual mandatory effects and durable
+  source operation. It cannot use OTP-only authority, synthetic
+  closure evidence, or a partial inventory. Resolve the retained
+  transfer/cleanup/email/notification policies if incomplete; no fake
+  audit or new route. The current receipt fixture does not establish
+  closure authority.
+* Immediate journal mark requires an additive, explicit account fence
+  representation in signed-ticket domain and persistence. Existing
+  RevocationMarkRecord requires SpaceFence and 0018's fence columns
+  are mandatory; neither the account epoch nor a source operation may
+  masquerade as Space metadata. Preserve historical old-format
+  records and exact retry semantics; new account fence is bound to
+  real source operation, generation, lock/closure axis, source commit
+  time and immutable cutoff. Migration/rehydration and exact catalog
+  measurements need review and actual PG tests before integrating.
+* Classified debt: exact bounded-history overflow can be recognized
+  independently by the existing bounded probe; generic 55000 and
+  InvalidStoredState do not identify a specific account journal
+  condition. Define a narrow named diagnostic (closed typed reason,
+  no leaking raw driver/DB text), verify identity at ticket-only
+  savepoint, quarantine with durable operational alert, and treat
+  unknown timeout/FK/ACL/I/O/other failures as errors. No catch-all
+  debt mapping. An invalid/corrupt journal remains denied, not
+  automatically purged or forged into valid history.
+* A bounded drain must observe only original pre-cut candidates,
+  handle history beyond 4096 without attempting to load the whole
+  ledger, enforce real DB time and terminal/expiry/rate windows,
+  preserve every immutable marker and accounting reference, and never
+  modify later candidates or backdate a mark. The receipt adapter is
+  a final observation of already terminal evidence, not such a drain.
+  Use a separately approved exact bounded domain/storage observation
+  contract with no positive issue while pending; receipt closes only
+  its exact source. Over-cap/corrupt history stays unresolved until
+  actual progress or quarantined; no synthetic proof.
+* Claude's review of dd7 found pre-0062 historical cuts absent an
+  obligation and an owner-debt/member-old-view lease check. Both
+  remain separate pending review; recommend fail-closed preflight for
+  unresolved legacy cuts, without fabricating a cutoff. The owner
+  view/lease issue must not be addressed by retrying the previously
+  denied broad read/consume/progress change.
+
+Smith's "Xử lý xong mới mở" and real 24-hour window remain unchanged.
+There is no production security unlock implementation or self-approved
+authority. Do not claim 9A complete or promote any gate.
