@@ -71,6 +71,7 @@ Kết quả phản ánh lần xác thực nội dung mã hóa trong phiên, gồ
 
 ## Bảo mật và riêng tư
 
+- Ô mật khẩu có nút hiện chữ, mặc định che. Bàn phím Telex của iOS đổi chữ ngay trong ô bảo mật ("ass" thành "as"), nên người dùng có thể tạo mật khẩu khác với chữ mình nghĩ. iOS vẫn nhận chữ qua `SecureField` và hiện ở dòng dưới, vì ô thường cho bàn phím của bên thứ ba đọc mật khẩu. Android giữ kiểu bàn phím mật khẩu khi hiện.
 - Bản rõ không được app hay lõi ghi xuống đĩa. Có bài kiểm quét mọi tệp của két, tìm nội dung, tên ảnh, mật khẩu, khóa khôi phục và khóa thiết bị.
 - **Bản rõ trong bộ nhớ chưa được xóa sạch.** Phía Rust xóa bản sao của mình; bộ đệm UniFFI, `String`, `Data` và `UIImage` của Swift, cũng như JNA, `String`, `ByteArray` và `Bitmap` của Kotlin thì không. Không gỡ được bằng cách sửa crate này.
 - `PhotosPicker` trao ảnh qua bộ nhớ, nhưng hệ điều hành có tạo tệp tạm hay không thì **chưa kiểm**.
