@@ -38,6 +38,15 @@ impl fmt::Display for SqlState {
     }
 }
 
+/// A closed diagnostic from a verified account journal probe, not a DB
+/// SQLSTATE and never evidence of a completed cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountCutJournalRefusal {
+    HistoryTooLarge,
+    UnsupportedHistory,
+    InvalidDomainRecord,
+}
+
 /// Lỗi nội bộ của một thao tác kho. Không mang định danh, giá trị hàng hay
 /// tên ràng buộc; không ánh xạ thẳng ra API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -66,6 +75,10 @@ pub enum StoreError {
     /// Hàng đã lưu không đúng hình mà schema bảo đảm.
     #[error("stored state is not valid")]
     InvalidStoredState,
+    /// A classified refusal from the isolated account-ticket journal.
+    /// Unknown guard, integrity, ACL or transport errors stay errors.
+    #[error("account cut journal requires reconciliation")]
+    AccountCutJournal(AccountCutJournalRefusal),
     /// Tx2 không còn đủ dung lượng audit; admission đã commit phải tồn tại.
     #[error("OTP audit unavailable")]
     OtpAuditUnavailable,

@@ -19,7 +19,11 @@
 #![forbid(unsafe_code)]
 
 #[cfg(all(unix, pg17_tests))]
+mod account_cut_journal;
+#[cfg(all(unix, pg17_tests))]
 mod account_cut_reconciliation_fixture;
+#[cfg(all(unix, pg17_tests))]
+pub use account_cut_journal::FixtureCutAlertOutcome;
 #[cfg(all(unix, pg17_tests))]
 pub use account_cut_reconciliation_fixture::{FixtureAccountCutSource, FixtureCutReceiptOutcome};
 mod account_ledger;
@@ -75,7 +79,7 @@ mod worker;
 pub use account_ledger::LedgerGenesisOutcome;
 pub use auth_session::OtpSession;
 pub use config::{ConfigError, DATABASE_URL_VAR, DatabaseConfig};
-pub use error::{SqlState, StoreError};
+pub use error::{AccountCutJournalRefusal, SqlState, StoreError};
 pub use otp_read::{LoginEmailCandidate, OtpLoginBinding, StoredOtpLoginRequest};
 pub use otp_write::{
     OtpAdmissionTicket, OtpIssueWriteOutcome, OtpRequestTags, OtpVerificationWriteOutcome,

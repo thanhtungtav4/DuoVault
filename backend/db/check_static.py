@@ -35954,9 +35954,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 113
-_RECFIELD_TRIGGERS = 271
-_RECFIELD_FUNCTIONS = 195
+_RECFIELD_TABLES = 114
+_RECFIELD_TRIGGERS = 273
+_RECFIELD_FUNCTIONS = 197
 _RECFIELD_MULTI_TABLE = 37
 
 
@@ -37264,6 +37264,7 @@ MIGRATION_0059 = MIGRATIONS_DIR / "0059_space_expiry_extension_fixture.sql"
 MIGRATION_0060 = MIGRATIONS_DIR / "0060_transfer_reservation_genesis.sql"
 MIGRATION_0062 = MIGRATIONS_DIR / "0062_account_ticket_cut_obligations.sql"
 MIGRATION_0063 = MIGRATIONS_DIR / "0063_account_cut_fence.sql"
+MIGRATION_0064 = MIGRATIONS_DIR / "0064_account_cut_alerts.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37496,6 +37497,34 @@ def mutation_fixtures_0063(sql):
         ("exact generation", "AND o.source_generation=NEW.account_cut_source_generation", ""),
         ("exact cutoff", "AND o.cutoff_sequence=NEW.account_cut_sequence", ""),
         ("legacy on insert", "IF NEW.account_cut_source_kind IS NULL OR NOT EXISTS", "IF NOT EXISTS"),
+    ])
+
+_EXPECTED_0064_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '98570cc5e17053afd2e83a02f501846bea79cd6dcb0702ac50e810024eaca4f5',
+    '0c8748587b69231c1d533bd6f00f31c62d10f85fd0d29a9d2b0eafcf3374b9b1',
+    'b556cb60d01c7a407caf2a79a5c770c55f2a16c33ea8cb31f32125ee0f56dd6c',
+    'ebb3c40b9e5a4df563e5f43fcfb397a2141d7d419217f9b6b5cba338d0307acd',
+    'cddcda6fdc5f52d206b4282d9ee12eae4b7d10c1f8461e9df80ea1d537edc712',
+    'b9d828e0e9a134f4320a88f03d9e7a66df80d6dd2494ffb5afe154821988342e',
+    '622393de42d030f1bb0d0054530905fa094d2733c3c7f8ce9c80fdcbad10f362',
+    '3196e504055222c6017b16368826d908c581c454f69ea9ad6466ce7bf6611d8a',
+    '7211812a9faa89fed757cb8e3c89cba629612e7df5351e390f9e8767ef6c3387',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0064(sql):
+    return _validate_followup(sql, _EXPECTED_0064_STATEMENTS, '0064 exact durable quarantine diagnostic')
+
+def mutation_fixtures_0064(sql):
+    return _followup_mutations(sql, "0064", [
+        ("catalog preflight", "491742feb281f3933a01974a3a6a10ee131bb34a83215239d136883f413e10dd", "0"*64),
+        ("history limit", "OFFSET 4096 LIMIT 1", "OFFSET 1 LIMIT 1"),
+        ("unsupported history", "operation_kind<>'read'", "true"),
+        ("manual review source committed", "AND o.source_xmin=pg_current_xact_id()::xid", ""),
+        ("quarantine receipt denial", "AND a.disposition='quarantine'", "AND false"),
+        ("alert immutable", "IF TG_OP<>'INSERT' THEN PERFORM app.guard_fail(); END IF;", ""),
+        ("quarantine source exact", "(a.account_id,a.source_kind,a.source_operation_id)", "(a.account_id,a.source_kind,NEW.source_operation_id)"),
     ])
 
 def _followup_mutations(sql, label, changes):
@@ -37873,6 +37902,7 @@ def main() -> int:
         ("0060_transfer_reservation_genesis", MIGRATION_0060, validate_0060, mutation_fixtures_0060),
         ("0062_account_ticket_cut_obligations", MIGRATION_0062, validate_0062, mutation_fixtures_0062),
         ("0063_account_cut_fence", MIGRATION_0063, validate_0063, mutation_fixtures_0063),
+        ("0064_account_cut_alerts", MIGRATION_0064, validate_0064, mutation_fixtures_0064),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),

@@ -332,3 +332,28 @@ row-lock 2 đều đạt. Native compile và receipt 2/2, device revocation
 1/1. Full static cần chạy lại ở checkpoint cuối khi chain ổn định.
 Typed source writer chưa wired native lock ở checkpoint này; không
 tuyên bố adapter hoàn chỉnh.
+
+### Bước D4 — diagnostic đóng và cách ly bền
+
+Migration 0064 thêm alert append-only theo exact nguồn và disposition;
+giữ được alert drain đầu cùng quarantine sau. Bounded-history vượt 4096
+và non-read unsupported là hai lý do dữ liệu được DB kiểm độc lập;
+`InvalidRecord` từ rehydrate domain là quarantine (không phải lỗi CAS
+generic). Lỗi SQLSTATE 55000/ACL/FK/timeout/I/O hoặc trạng thái không rõ
+không trở thành thành công của native lock: ticket savepoint rollback,
+lỗi thật truyền ra. Worker gặp lỗi chưa phân loại trên nguồn đã commit
+có thể cách ly `manual_review` trong giao dịch riêng, không lặp vô hạn
+và không ghi receipt. Quarantine chặn luôn receipt dù đã hết hạn, giữ
+pending cho quy trình review chưa được duyệt. Known drain vẫn chờ bằng
+chứng thật. Không có luồng unlock hoặc closure mới.
+
+PG17 thật 0064 fingerprint c9573524ae2b8ae70ea26e4e528d342844127031f146dace1f9f095053093a16,
+114/209/284/273. Điều kiện phân loại unit 1/1; native PG17 2/2:
+quarantine source rỗng, hai transaction app thật sự đợi registry lock,
+retry đúng không đổi alert, reason không có evidence từ chối; history
+non-read hợp lệ nhận drain rồi thêm quarantine, giữ hai alert, vé và
+nguồn giữ nguyên. Receipt bị từ chối khi quarantine. Runner75, static
+exact 0064 + 7 controls + comment, recfield598,row-lock2 pass.
+Full static của checkpoint D3 chạy chồng lên thay inventory D4 nên báo
+5 fail recfield inventory lỗi thời; không tính là xanh, cần chạy riêng
+trên cây cuối. Native source savepoint đã có, chưa wired lock tới đây.

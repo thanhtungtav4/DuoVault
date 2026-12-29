@@ -1,9 +1,9 @@
 //! Map actual 0018 signed read ledger to domain, persist exact journal and
 //! revocation charge rows. Non-read histories fail closed in this fixture.
-use crate::StoreError;
+use crate::{StoreError, error::AccountCutJournalRefusal};
 use duovault_domain::{
     access_ticket::{
-        AccessTicketEntryRecord, AccessTicketPolicy, AccountAccessTickets,
+        AccessTicketEntryRecord, AccessTicketError, AccessTicketPolicy, AccountAccessTickets,
         AccountAccessTicketsRecord, AccountCutFence, AudienceDigest, BodyDigest, ByteRange,
         ChallengeDigest, CiphertextDigest, ExpectedAccessTicketsBinding, ManifestVersion,
         MembershipVersion, ObjectVersion, PostRevocationChargeRecord, ProofOfPossessionFingerprint,
@@ -323,6 +323,16 @@ pub(crate) async fn load_ledger(
     now: UnixSeconds,
     create: bool,
 ) -> Result<Option<AccountAccessTickets>, StoreError> {
+    load_ledger_with_diagnostic(conn, account, now, create, false).await
+}
+
+async fn load_ledger_with_diagnostic(
+    conn: &mut PgConnection,
+    account: AccountId,
+    now: UnixSeconds,
+    create: bool,
+    classify_account_cut: bool,
+) -> Result<Option<AccountAccessTickets>, StoreError> {
     let row=sqlx::query("SELECT *,extract(epoch FROM created_at)::bigint AS created,extract(epoch FROM last_event_at)::bigint AS last_at FROM app.account_access_tickets WHERE account_id=$1 FOR UPDATE").bind(account.as_uuid()).fetch_optional(&mut *conn).await?;
     let policy = AccessTicketPolicy::cto();
     let Some(row) = row else {
@@ -356,7 +366,20 @@ pub(crate) async fn load_ledger(
         )?,
     };
     if !crate::space_fixture_read_revocation_debt::bounded_history(conn, account).await? {
-        return Err(INVALID);
+        return Err(if classify_account_cut {
+            StoreError::AccountCutJournal(AccountCutJournalRefusal::HistoryTooLarge)
+        } else {
+            INVALID
+        });
+    }
+    if classify_account_cut {
+        let unsupported: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.account_access_ticket_entries WHERE account_id=$1 AND operation_kind<>'read')")
+            .bind(account.as_uuid()).fetch_one(&mut *conn).await?;
+        if unsupported {
+            return Err(StoreError::AccountCutJournal(
+                AccountCutJournalRefusal::UnsupportedHistory,
+            ));
+        }
     }
     let entries=sqlx::query("SELECT *,object_ciphertext_size::bigint AS size,range_start::bigint AS start,range_len::bigint AS len,extract(epoch FROM issued_at)::bigint AS issued,extract(epoch FROM expires_at)::bigint AS expires,extract(epoch FROM state_at)::bigint AS state_time,extract(epoch FROM consume_observed_at)::bigint AS consume_observed,extract(epoch FROM consume_valid_until)::bigint AS consume_valid,extract(epoch FROM consumed_at)::bigint AS consumed FROM app.account_access_ticket_entries WHERE account_id=$1 ORDER BY sequence FOR UPDATE").bind(account.as_uuid()).fetch_all(&mut *conn).await?.into_iter().map(row_entry).collect::<Result<Vec<_>,_>>()?;
     let marks = marks(conn, account).await?;
@@ -379,7 +402,13 @@ pub(crate) async fn load_ledger(
             },
             now,
         )
-        .map_err(|_| INVALID)?,
+        .map_err(|error| {
+            if classify_account_cut && error == AccessTicketError::InvalidRecord {
+                StoreError::AccountCutJournal(AccountCutJournalRefusal::InvalidDomainRecord)
+            } else {
+                INVALID
+            }
+        })?,
     ))
 }
 pub(crate) struct Mutation {
@@ -532,7 +561,8 @@ async fn persist_mark(
     now: UnixSeconds,
 ) -> Result<(), StoreError> {
     let typed = matches!(fence, RevocationFence::Account(_));
-    let Some(mut ledger) = load_ledger(conn, account, now, typed).await? else {
+    let Some(mut ledger) = load_ledger_with_diagnostic(conn, account, now, typed, typed).await?
+    else {
         return Ok(());
     };
     let before = ledger.generation();

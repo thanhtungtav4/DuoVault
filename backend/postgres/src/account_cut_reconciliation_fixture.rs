@@ -21,7 +21,7 @@ pub enum FixtureAccountCutSource {
 }
 
 impl FixtureAccountCutSource {
-    fn key(self) -> (&'static str, Uuid) {
+    pub(crate) fn key(self) -> (&'static str, Uuid) {
         match self {
             Self::Lock(operation) => ("lock", operation.as_uuid()),
             Self::Closure(operation) => ("closure", operation.as_uuid()),

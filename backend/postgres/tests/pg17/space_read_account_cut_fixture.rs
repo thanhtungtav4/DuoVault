@@ -285,3 +285,210 @@ async fn co_online_fixture_still_denies_all_unverified_presence() {
         assert_eq!(n, 0);
     }
 }
+
+/// A committed source, no signed/write tickets. Before quarantine the
+/// existing receipt would be eligible. The diagnostic must keep denial,
+/// survive exact retry and not manufacture a receipt. The lock source
+/// is the existing structural synthetic fixture, not the native adapter.
+#[tokio::test]
+async fn account_cut_quarantine_is_durable_and_serialized() {
+    use duovault_domain::ids::AccountLockOperationId;
+    use duovault_postgres::{FixtureAccountCutSource, FixtureCutAlertOutcome};
+    let pg = store().await;
+    let actor = bound_candidate(&pg).await;
+    let account = actor.expected.account_id;
+    let mut conn = admin().await;
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(account.as_uuid())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    fixture_apply_authority(
+        &mut tx,
+        account,
+        EmailIdentityId::from_uuid(identity).unwrap(),
+        "lock",
+    )
+    .await;
+    tx.commit().await.unwrap();
+    let source_op: Uuid = sqlx::query_scalar(
+        "SELECT source_operation_id FROM app.account_ticket_cut_obligations WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let source =
+        FixtureAccountCutSource::Lock(AccountLockOperationId::from_uuid(source_op).unwrap());
+    assert!(
+        pg.fixture_quarantine_account_cut(
+            account,
+            FixtureAccountCutSource::Lock(AccountLockOperationId::new())
+        )
+        .await
+        .is_err()
+    );
+    for reason in ["history_too_large", "unsupported_history"] {
+        let mut tx = conn.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let error = sqlx::query("INSERT INTO app.account_ticket_cut_alerts(account_id,source_kind,source_operation_id,reason,disposition,observed_at) VALUES($1,'lock',$2,$3,'drain',clock_timestamp())")
+            .bind(account.as_uuid()).bind(source_op).bind(reason).execute(&mut *tx).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("55000")
+        );
+        tx.rollback().await.unwrap();
+    }
+    let mut blocker = conn.begin().await.unwrap();
+    let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(account.as_uuid())
+    .execute(&mut *blocker)
+    .await
+    .unwrap();
+    let first = pg.clone();
+    let second = pg.clone();
+    let a =
+        tokio::spawn(async move { first.fixture_quarantine_account_cut(account, source).await });
+    let b =
+        tokio::spawn(async move { second.fixture_quarantine_account_cut(account, source).await });
+    let mut observer = admin().await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE usename='duetvault_app' AND state='active' AND wait_event_type='Lock' AND query LIKE '%account_device_registries%FOR UPDATE%' AND cardinality(pg_blocking_pids(pid))>0")
+                .fetch_one(&mut observer).await.unwrap();
+            let direct: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE usename='duetvault_app' AND $1=ANY(pg_blocking_pids(pid)))")
+                .bind(blocker_pid).fetch_one(&mut observer).await.unwrap();
+            if count>=2 && direct { break }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.expect("both app transactions must actually wait for registry lock");
+    blocker.commit().await.unwrap();
+    let a = a.await.unwrap().unwrap();
+    let b = b.await.unwrap().unwrap();
+    assert!(matches!(
+        (a, b),
+        (
+            FixtureCutAlertOutcome::Recorded,
+            FixtureCutAlertOutcome::AlreadyRecorded
+        ) | (
+            FixtureCutAlertOutcome::AlreadyRecorded,
+            FixtureCutAlertOutcome::Recorded
+        )
+    ));
+    let before:(String,String,i64,bool,i64)=sqlx::query_as("SELECT reason,disposition,extract(epoch FROM observed_at)::bigint,app.account_ticket_cut_pending(account_id),(SELECT count(*) FROM app.account_ticket_cut_expiry_receipts r WHERE r.account_id=a.account_id) FROM app.account_ticket_cut_alerts a WHERE account_id=$1")
+        .bind(account.as_uuid()).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(
+        (&before.0[..], &before.1[..], before.3, before.4),
+        ("manual_review", "quarantine", true, 0)
+    );
+    assert!(
+        pg.fixture_reconcile_account_cut_expiry(account, source)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store()
+            .await
+            .fixture_quarantine_account_cut(account, source)
+            .await
+            .unwrap(),
+        FixtureCutAlertOutcome::AlreadyRecorded
+    );
+    let after:(String,String,i64,bool,i64)=sqlx::query_as("SELECT reason,disposition,extract(epoch FROM observed_at)::bigint,app.account_ticket_cut_pending(account_id),(SELECT count(*) FROM app.account_ticket_cut_expiry_receipts r WHERE r.account_id=a.account_id) FROM app.account_ticket_cut_alerts a WHERE account_id=$1")
+        .bind(account.as_uuid()).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn account_cut_known_history_diagnostic_survives_later_quarantine() {
+    use duovault_domain::ids::AccountLockOperationId;
+    use duovault_postgres::{FixtureAccountCutSource, FixtureCutAlertOutcome};
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let object = published(&pg, owner, space).await;
+    let lease = pg.issue_fake_read_lease(owner, space).await.unwrap();
+    let read = pg
+        .issue_fake_read_ticket(owner, space, lease.lease_id, object, 0, 100, false)
+        .await
+        .unwrap();
+    let nonread = super::revocation::seed_legal_nonread_history(owner, read.ticket_id).await;
+    let account = owner.expected.account_id;
+    let mut conn = admin().await;
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(account.as_uuid())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    fixture_apply_authority(
+        &mut tx,
+        account,
+        EmailIdentityId::from_uuid(identity).unwrap(),
+        "lock",
+    )
+    .await;
+    let op: Uuid = sqlx::query_scalar(
+        "SELECT source_operation_id FROM app.account_ticket_cut_obligations WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO app.account_ticket_cut_alerts(account_id,source_kind,source_operation_id,reason,disposition,observed_at) VALUES($1,'lock',$2,'unsupported_history','drain',clock_timestamp())")
+        .bind(account.as_uuid()).bind(op).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let source = FixtureAccountCutSource::Lock(AccountLockOperationId::from_uuid(op).unwrap());
+    assert_eq!(
+        pg.fixture_quarantine_account_cut(account, source)
+            .await
+            .unwrap(),
+        FixtureCutAlertOutcome::Recorded
+    );
+    let alerts:Vec<(String,String)>=sqlx::query_as("SELECT reason,disposition FROM app.account_ticket_cut_alerts WHERE account_id=$1 ORDER BY disposition").bind(account.as_uuid()).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(
+        alerts,
+        vec![
+            ("unsupported_history".into(), "drain".into()),
+            ("manual_review".into(), "quarantine".into())
+        ]
+    );
+    let state:(bool,String,i64)=sqlx::query_as("SELECT app.account_ticket_cut_pending($1),(SELECT state_kind FROM app.account_access_ticket_entries WHERE ticket_id=$2),(SELECT count(*) FROM app.account_ticket_cut_expiry_receipts WHERE account_id=$1)")
+        .bind(account.as_uuid()).bind(nonread).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(state, (true, "issued".into(), 0));
+}

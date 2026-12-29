@@ -156,7 +156,7 @@ def run(c):
         "WHERE pronamespace = 'app'::regnamespace), "
         "has_schema_privilege('duetvault_app', 'migration', 'USAGE'), "
         "has_database_privilege('duetvault_app', current_database(), "
-        "'CREATE')") == "113|207|f|f", "final catalog or app privileges")
+        "'CREATE')") == "114|209|f|f", "final catalog or app privileges")
 
     # Last, because this one does commit.
     c.expect("apply", refused, "is committed, but its warnings differ", c.files(
