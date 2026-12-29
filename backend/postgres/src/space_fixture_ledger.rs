@@ -425,6 +425,7 @@ pub(crate) async fn space_ledger(
                     | "set_cloud_lock"
                     | "clear_cloud_lock"
                     | "change_delete_mode"
+                    | "extend_space"
                     | "confirm_provider_deletion"),
                     "applied",
                 ) => {
@@ -439,6 +440,7 @@ pub(crate) async fn space_ledger(
                             "set_cloud_lock" => LifecycleSpaceOperationKind::SetCloudLock,
                             "clear_cloud_lock" => LifecycleSpaceOperationKind::ClearCloudLock,
                             "change_delete_mode" => LifecycleSpaceOperationKind::ChangeDeleteMode,
+                            "extend_space" => LifecycleSpaceOperationKind::ExtendSpace,
                             "observe_time" => LifecycleSpaceOperationKind::ObserveTime,
                             "observe_space_expiry" => {
                                 LifecycleSpaceOperationKind::ObserveSpaceExpiry

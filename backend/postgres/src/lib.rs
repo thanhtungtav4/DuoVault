@@ -166,8 +166,8 @@ mod space_fixture_lifecycle;
 mod space_fixture_lifecycle_notice;
 #[cfg(pg17_tests)]
 pub use space_fixture_lifecycle::{
-    FixtureLifecycleMutation, FixtureLifecycleOperation, FixtureLifecycleRestoreProof,
-    fixture_lifecycle_binding,
+    FixtureLifecycleExtendProof, FixtureLifecycleMutation, FixtureLifecycleOperation,
+    FixtureLifecycleRestoreProof, fixture_lifecycle_binding,
 };
 #[cfg(pg17_tests)]
 mod space_fixture_deletion_worker;

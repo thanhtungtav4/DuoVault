@@ -279,7 +279,7 @@ pub(crate) async fn load(
         operation,
     )
     .map_err(|_| INVALID)?;
-    let l=sqlx::query("SELECT *,extract(epoch FROM last_event_at)::bigint AS event,extract(epoch FROM recovery_requested_at)::bigint AS requested,extract(epoch FROM recovery_deadline)::bigint AS deadline,extract(epoch FROM deleted_at)::bigint AS deleted,extract(epoch FROM transfer_requested_at)::bigint AS transfer_requested,extract(epoch FROM last_param_expiry_deadline)::bigint AS expiry_param,extract(epoch FROM copy_started_at)::bigint AS copy_started,extract(epoch FROM over_limit_since)::bigint AS limit_since,extract(epoch FROM over_limit_resolve_by)::bigint AS limit_resolve,required_copy_total_bytes::bigint AS copy_total,last_param_readiness_available_bytes::bigint AS readiness_available,last_param_readiness_required_bytes::bigint AS readiness_required,last_param_commit_total_bytes::bigint AS commit_total,last_param_commit_used_after_bytes::bigint AS commit_used,last_param_commit_limit_bytes::bigint AS commit_limit,provider_progress_total_bytes::bigint AS progress_total,provider_progress_deleted_bytes::bigint AS progress_deleted FROM app.space_lifecycles WHERE space_id=$1 AND phase_kind IN('open','recovery_hold','delete_pending_provider','deleted','transfer_waiting','transfer_copying') AND retained_copy_transfer_id IS NULL AND retained_source_transfer_id IS NULL AND retained_provider_until IS NULL FOR UPDATE")
+    let l=sqlx::query("SELECT *,extract(epoch FROM last_event_at)::bigint AS event,extract(epoch FROM recovery_requested_at)::bigint AS requested,extract(epoch FROM recovery_deadline)::bigint AS deadline,extract(epoch FROM deleted_at)::bigint AS deleted,extract(epoch FROM transfer_requested_at)::bigint AS transfer_requested,extract(epoch FROM last_param_expiry_deadline)::bigint AS expiry_param,extract(epoch FROM last_param_new_deadline)::bigint AS extension_param,extract(epoch FROM copy_started_at)::bigint AS copy_started,extract(epoch FROM over_limit_since)::bigint AS limit_since,extract(epoch FROM over_limit_resolve_by)::bigint AS limit_resolve,required_copy_total_bytes::bigint AS copy_total,last_param_readiness_available_bytes::bigint AS readiness_available,last_param_readiness_required_bytes::bigint AS readiness_required,last_param_commit_total_bytes::bigint AS commit_total,last_param_commit_used_after_bytes::bigint AS commit_used,last_param_commit_limit_bytes::bigint AS commit_limit,provider_progress_total_bytes::bigint AS progress_total,provider_progress_deleted_bytes::bigint AS progress_deleted FROM app.space_lifecycles WHERE space_id=$1 AND phase_kind IN('open','recovery_hold','delete_pending_provider','deleted','transfer_waiting','transfer_copying') AND retained_copy_transfer_id IS NULL AND retained_source_transfer_id IS NULL AND retained_provider_until IS NULL FOR UPDATE")
         .bind(s).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
     if l.try_get::<Uuid, _>("owner_account_id")? != owner.as_uuid()
         || l.try_get::<Option<Uuid>, _>("member_account_id")? != member.map(AccountId::as_uuid)
@@ -333,6 +333,7 @@ pub(crate) async fn load(
                 "set_cloud_lock" => LifecycleOperationKind::SetCloudLock,
                 "clear_cloud_lock" => LifecycleOperationKind::ClearCloudLock,
                 "change_delete_mode" => LifecycleOperationKind::ChangeDeleteMode,
+                "extend_space" => LifecycleOperationKind::ExtendSpace,
                 _ => return Err(INVALID),
             },
             actor,
@@ -379,6 +380,9 @@ pub(crate) async fn load(
                         "restored" => duovault_domain::lifecycle::CloudPolicyState::Restored,
                         _ => return Err(INVALID),
                     },
+                },
+                "extend_space" => OperationParameters::Extend {
+                    new_deadline: UnixSeconds::new(l.try_get("extension_param")?),
                 },
                 "observe_space_expiry" => OperationParameters::Expiry {
                     deadline: UnixSeconds::new(l.try_get("expiry_param")?),
@@ -779,6 +783,7 @@ fn lifecycle_kind(s: &str) -> Result<LifecycleEventKind, StoreError> {
         "cloud_lock_set" => CloudLockSet,
         "cloud_lock_cleared" => CloudLockCleared,
         "delete_mode_changed" => DeleteModeChanged,
+        "space_extended" => SpaceExtended,
         "provider_deletion_started" => ProviderDeletionStarted,
         "provider_deletion_progress" => ProviderDeletionProgress,
         "provider_deletion_failed" => ProviderDeletionFailed,
@@ -804,6 +809,7 @@ pub(crate) fn lifecycle_label(k: LifecycleEventKind) -> &'static str {
         CloudLockSet => "cloud_lock_set",
         CloudLockCleared => "cloud_lock_cleared",
         DeleteModeChanged => "delete_mode_changed",
+        SpaceExtended => "space_extended",
         ProviderDeletionStarted => "provider_deletion_started",
         ProviderDeletionProgress => "provider_deletion_progress",
         ProviderDeletionFailed => "provider_deletion_failed",

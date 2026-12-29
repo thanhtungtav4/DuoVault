@@ -106,6 +106,50 @@ impl FixtureLifecycleRestoreProof {
         }
     }
 }
+/// One-use, server-verified synthetic reauthentication for the existing
+/// ExtendSpace operation (not a generic SensitiveAction grant). Only the
+/// disposable fixture build exposes this type. No client proof DTO.
+pub struct FixtureLifecycleExtendProof {
+    proof_id: Uuid,
+    binding: SensitiveGrantBinding,
+    method: ReauthenticationMethod,
+    observed: UnixSeconds,
+    valid_until: UnixSeconds,
+}
+fn extension_binding(
+    actor: FixtureVerifiedDevice,
+    input: FixtureLifecycleOperation,
+    new_deadline: UnixSeconds,
+) -> SensitiveGrantBinding {
+    let mut binding = fixture_lifecycle_binding(actor, input, true);
+    let mut h = Sha256::new();
+    h.update(b"dev-space-extend-proof-v1\0");
+    h.update(binding.param_digest);
+    h.update(new_deadline.get().to_be_bytes());
+    binding.param_digest = h.finalize().into();
+    binding
+}
+impl FixtureLifecycleExtendProof {
+    /// Injected server verification fixture; not a production verifier.
+    #[must_use]
+    pub fn from_server_verification(
+        actor: FixtureVerifiedDevice,
+        input: FixtureLifecycleOperation,
+        new_deadline: UnixSeconds,
+        method: ReauthenticationMethod,
+        proof_id: Uuid,
+        observed: UnixSeconds,
+        valid_until: UnixSeconds,
+    ) -> Self {
+        Self {
+            proof_id,
+            binding: extension_binding(actor, input, new_deadline),
+            method,
+            observed,
+            valid_until,
+        }
+    }
+}
 enum Proof {
     Delete(VerifiedReauthentication),
     Recover(FixtureLifecycleRestoreProof),
@@ -384,7 +428,226 @@ async fn mutate(
     }
     Ok(facts(&rows.lifecycle))
 }
+async fn extend_space_in_tx(
+    conn: &mut PgConnection,
+    actor: FixtureVerifiedDevice,
+    input: FixtureLifecycleOperation,
+    new_deadline: UnixSeconds,
+    proof: FixtureLifecycleExtendProof,
+) -> Result<FixtureLifecycleMutation, StoreError> {
+    let row = lock_lifecycle_participants(conn, input.space).await?;
+    if row.owner != actor.expected.account_id {
+        return Err(INVALID);
+    }
+    let at = db_now(conn).await?;
+    let registry = crate::device_registry_read::load_locked(conn, &actor.expected, at).await?;
+    let (authority, identity) = account_snapshot(conn, &actor.expected).await?;
+    let (_session, now) = current_bound_session(conn, &registry, actor, identity).await?;
+    if registry.trust_state(Some(actor.device_id)) != DeviceTrustState::TrustedPrimary {
+        return Err(INVALID);
+    }
+    let mut rows = load(conn, input.space, row.owner, now).await?;
+    if rows.lifecycle.epoch() != input.epoch
+        || rows.lifecycle.policy_version() != input.policy_version
+    {
+        return Err(INVALID);
+    }
+    let binding = extension_binding(actor, input, new_deadline);
+    let method = match proof.method {
+        ReauthenticationMethod::VaultPassword => "vault_password",
+        ReauthenticationMethod::BiometricCurrentSet => "biometric_current_set",
+        _ => return Err(INVALID),
+    };
+    if proof.proof_id.is_nil()
+        || proof.binding != binding
+        || proof.observed < rows.lifecycle.last_event_at()
+        || proof.observed > now
+        || now >= proof.valid_until
+        || proof
+            .valid_until
+            .get()
+            .checked_sub(proof.observed.get())
+            .is_none_or(|d| d > duovault_domain::cto_policy::SENSITIVE_GRANT_WINDOW_SECS)
+    {
+        return Err(INVALID);
+    }
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM app.space_fixture_extension_proof_uses WHERE proof_id=$1)",
+    )
+    .bind(proof.proof_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if used {
+        return Err(INVALID);
+    }
+    let s = input.space.as_uuid();
+    let op = input.operation.as_uuid();
+    let p=sqlx::query("SELECT member_can_view,member_can_add,member_can_delete_own_items,member_can_delete_space FROM app.space_configurations WHERE space_id=$1").bind(s).fetch_one(&mut *conn).await?;
+    let snap = LifecycleSnapshot {
+        space_id: input.space,
+        actor: row.owner,
+        device_id: actor.device_id,
+        account: authority.account_state,
+        membership: MembershipState::Active(Role::Owner),
+        member_permissions: MemberPermissions {
+            can_view: p.try_get("member_can_view")?,
+            can_add: p.try_get("member_can_add")?,
+            can_delete_own_items: p.try_get("member_can_delete_own_items")?,
+            can_delete_space: p.try_get("member_can_delete_space")?,
+        },
+        device: DeviceState::Active(DeviceContext::Primary),
+        expected_owner: row.owner,
+        expected_member: row.member,
+        epoch: input.epoch,
+        policy_version: input.policy_version,
+        restriction: authority.restriction,
+    };
+    let last = rows.lifecycle.to_record().last_operation();
+    let retry = last.is_some_and(|x| {
+        x.id == input.operation
+            && x.kind == duovault_domain::lifecycle::LifecycleOperationKind::ExtendSpace
+    });
+    let Some((deadline, behavior)) = fixture_expiry_deadline(conn, input.space).await? else {
+        return Err(INVALID);
+    };
+    if behavior != duovault_domain::lifecycle::ExpiryBehavior::CeaseAccess
+        || if retry {
+            deadline != new_deadline
+        } else {
+            deadline > now
+        }
+    {
+        return Err(INVALID);
+    }
+    let mut ledger = space_ledger(conn, input.space, row.owner).await?;
+    let evidence = SensitiveOperationEvidence {
+        actor: row.owner,
+        device_id: actor.device_id,
+        space_id: input.space,
+        operation_id: input.operation,
+        kind: SensitiveOperationKind::ExtendSpace,
+        observed_at: proof.observed,
+        valid_until: proof.valid_until,
+    };
+    let transition = rows
+        .lifecycle
+        .extend_space(&snap, input.operation, &evidence, new_deadline, now)
+        .map_err(|_| INVALID)?;
+    let fp = OperationIntentFingerprint::from_bytes(binding.param_digest);
+    let source_kind = match &transition {
+        TransitionOutcome::AlreadyApplied => {
+            let e = ledger
+                .to_record()
+                .entries
+                .into_iter()
+                .find(|e| e.operation_uuid == op)
+                .ok_or(INVALID)?;
+            if e.fingerprint != fp {
+                return Err(INVALID);
+            }
+            "exact_retry"
+        }
+        TransitionOutcome::Applied { effects } => {
+            // Domain already verified the full native phase/lock matrix.
+            // Persist only the actual changed axes, preserving transfer,
+            // security/quota lock and current membership exactly.
+            record_fixture_lifecycle(
+                &rows.lifecycle,
+                &mut ledger,
+                &mut rows.audit,
+                input.operation,
+                LifecycleSpaceOperationKind::ExtendSpace,
+                fp,
+                &transition,
+                now,
+            )
+            .map_err(|_| INVALID)?;
+            let l = rows.lifecycle.to_record();
+            let generation = i(l.generation())?;
+            let policy = i(l.policy_version().get())?;
+            let at = now.get();
+            let changed=sqlx::query("UPDATE app.spaces SET generation=generation+1,policy_version=$2,updated_at=to_timestamp($3) WHERE space_id=$1 AND policy_version=$4").bind(s).bind(policy).bind(at).bind(i(input.policy_version.get())?).execute(&mut *conn).await?.rows_affected();
+            if changed != 1 {
+                return Err(INVALID);
+            }
+            let changed=sqlx::query("UPDATE app.space_lifecycles SET expired_awaiting_extension=false,policy_version=$2,generation=$3,last_event_at=to_timestamp($4),last_operation_id=$5,last_operation_kind='extend_space',last_operation_actor_account_id=$6,last_operation_outcome='applied',last_operation_resulting_policy_version=$2,last_param_new_deadline=to_timestamp($7),last_param_member_account_id=NULL,last_param_transfer_id=NULL,last_param_delete_mode=NULL,last_param_expiry_deadline=NULL,last_param_expiry_behavior=NULL,last_param_cloud_policy_state=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,last_param_commit_total_bytes=NULL,last_param_commit_used_after_bytes=NULL,last_param_commit_limit_bytes=NULL,last_param_commit_owned_spaces_before=NULL,last_param_commit_max_owned_spaces=NULL,last_param_within_owned_spaces=NULL,last_param_within_max_owned_spaces=NULL,last_param_within_used_bytes=NULL,last_param_within_limit_bytes=NULL WHERE space_id=$1 AND generation=$3-1 AND expired_awaiting_extension").bind(s).bind(policy).bind(generation).bind(at).bind(op).bind(row.owner.as_uuid()).bind(new_deadline.get()).execute(&mut *conn).await?.rows_affected();
+            if changed != 1 {
+                return Err(INVALID);
+            }
+            let e = ledger.to_record().entries.pop().ok_or(INVALID)?;
+            sqlx::query("INSERT INTO app.space_operation_ledger_entries(space_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,$3,$4,'lifecycle','extend_space','applied',$5,to_timestamp($6))").bind(s).bind(op).bind(i(e.sequence)?).bind(e.fingerprint.as_bytes().as_slice()).bind(generation).bind(at).execute(&mut *conn).await?;
+            sqlx::query("UPDATE app.space_operation_ledgers SET generation=generation+1,entry_count=entry_count+1,next_sequence=next_sequence+1,updated_at=to_timestamp($2) WHERE space_id=$1").bind(s).bind(at).execute(&mut *conn).await?;
+            sqlx::query("INSERT INTO app.space_fixture_lifecycle_refs(space_id,operation_id,actor_account_id,kind) VALUES($1,$2,$3,'extend_space')").bind(s).bind(op).bind(row.owner.as_uuid()).execute(&mut *conn).await?;
+            let a = rows.audit.to_record();
+            let mut entries=a.entries().iter().filter(|x|matches!(x.source,duovault_domain::space_audit_log::SpaceAuditSource::Lifecycle(id) if id==input.operation));
+            let entry = entries.next().ok_or(INVALID)?;
+            if entries.next().is_some()
+                || entry.kind
+                    != duovault_domain::space_audit_log::SpaceAuditKind::Lifecycle(
+                        duovault_domain::lifecycle::LifecycleEventKind::SpaceExtended,
+                    )
+                || entry.actor
+                    != duovault_domain::space_audit_log::SpaceAuditActor::Account(row.owner)
+            {
+                return Err(INVALID);
+            }
+            let seq = i(entry.sequence)?;
+            sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_kind='append',last_operation_source_kind='lifecycle',last_operation_entry_kind='space_extended',last_operation_item_id=NULL,last_operation_actor_kind='account',last_operation_actor_account_id=$5,last_operation_recovery_deadline=NULL,last_operation_sequence=$2,last_operation_changed_fields_bits=NULL,last_operation_migration_mode=NULL,last_operation_aborter=NULL,last_operation_cleanup_kind=NULL,last_operation_failure_cause=NULL,last_operation_authorization_lost_side=NULL,last_operation_purged_count=NULL,last_operation_through_sequence=NULL,last_operation_entry_count=NULL WHERE space_id=$1").bind(s).bind(seq).bind(at).bind(op).bind(row.owner.as_uuid()).execute(&mut *conn).await?;
+            sqlx::query("INSERT INTO app.space_audit_log_entries(space_id,sequence,source_kind,source_operation_id,kind,actor_kind,actor_account_id,occurred_at) VALUES($1,$2,'lifecycle',$3,'space_extended','account',$4,to_timestamp($5))").bind(s).bind(seq).bind(op).bind(row.owner.as_uuid()).bind(at).execute(&mut *conn).await?;
+            for effect in effects {
+                match effect {
+                    LifecycleEffect::Audit(
+                        duovault_domain::lifecycle::LifecycleEventKind::SpaceExtended,
+                    ) => {}
+                    LifecycleEffect::Notify {
+                        target: NotifyTarget::Member,
+                        kind: duovault_domain::lifecycle::LifecycleEventKind::SpaceExtended,
+                    } => {
+                        enqueue_space_fixture_notice(
+                            conn,
+                            input.space,
+                            op,
+                            "lifecycle",
+                            "member",
+                            "space_extended",
+                            row.member.ok_or(INVALID)?,
+                            now,
+                        )
+                        .await?
+                    }
+                    _ => return Err(INVALID),
+                }
+            }
+            "applied"
+        }
+        _ => return Err(INVALID),
+    };
+    // One-use evidence per successful apply/ack. A pre-existing proof ID is
+    // always denied, including exact retry; a fresh proof can ack without
+    // any deadline/head/audit/operation mutation.
+    sqlx::query("INSERT INTO app.space_fixture_extension_proof_uses(proof_id,space_id,operation_id,actor_account_id,device_id,session_id,new_deadline,method,observed_at,valid_until,recorded_at,source_kind,expected_epoch,expected_policy_version) VALUES($1,$2,$3,$4,$5,$6,to_timestamp($7),$8,to_timestamp($9),to_timestamp($10),to_timestamp($11),$12,$13,$14)").bind(proof.proof_id).bind(s).bind(op).bind(row.owner.as_uuid()).bind(actor.device_id.as_uuid()).bind(actor.session_id).bind(new_deadline.get()).bind(method).bind(proof.observed.get()).bind(proof.valid_until.get()).bind(now.get()).bind(source_kind).bind(i64::from(input.epoch.get())).bind(i(input.policy_version.get())?).execute(conn).await?;
+    Ok(facts(&rows.lifecycle))
+}
 impl PgStore {
+    /// Native ExtendSpace only, after independently verified actual owner
+    /// primary session and one-use fixture reauthentication.
+    /// # Errors
+    /// Missing/stale/replayed evidence, native denial or database refusal.
+    pub async fn extend_fake_space(
+        &self,
+        actor: FixtureVerifiedDevice,
+        input: FixtureLifecycleOperation,
+        new_deadline: UnixSeconds,
+        proof: Option<FixtureLifecycleExtendProof>,
+    ) -> Result<FixtureLifecycleMutation, StoreError> {
+        let proof = proof.ok_or(INVALID)?;
+        let mut tx = self.begin().await?;
+        let out = tx
+            .run(async |conn| extend_space_in_tx(conn, actor, input, new_deadline, proof).await)
+            .await?;
+        tx.commit().await?;
+        Ok(out)
+    }
     /// Request a fixture Space deletion with actual device/session/reauth grant.
     /// # Errors
     /// Invalid or stale authority, domain denial, or DB refusal.
@@ -554,7 +817,7 @@ pub(crate) async fn persist_transition(
         duovault_domain::lifecycle::LifecycleOperationKind::ClearCloudLock => "clear_cloud_lock",
         _ => "unsupported",
     });
-    sqlx::query("UPDATE app.space_lifecycles SET phase_kind=$2,delete_cause=$3,delete_requester=$4,recovery_requested_at=to_timestamp($5),recovery_deadline=to_timestamp($6),recovery_member_present=$7,provider_progress_total_bytes=$8,provider_progress_deleted_bytes=$9,provider_definitive_failure=$10,provider_failure_kind=$35,deleted_at=to_timestamp($11),epoch=$12,policy_version=$13,generation=$14,last_event_at=to_timestamp($15),last_operation_id=$16,last_operation_kind=$17,last_operation_actor_account_id=$18,last_operation_outcome=$19,last_operation_resulting_policy_version=$20,last_param_member_account_id=$22,security_lock=$21,member_account_id=$23,transfer_id=$24,transfer_to_member_account_id=$25,transfer_requested_at=to_timestamp($26),transfer_origin=$27,copy_started_at=to_timestamp($31),closure_deadline=NULL,required_copy_total_bytes=$32,cloud_quota_policy_lock=$33,last_param_cloud_policy_state=$34,last_param_delete_mode=NULL,last_param_new_deadline=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_new_deadline END,last_param_commit_total_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_total_bytes END,last_param_commit_used_after_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_used_after_bytes END,last_param_commit_limit_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_limit_bytes END,last_param_commit_owned_spaces_before=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_owned_spaces_before END,last_param_commit_max_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_max_owned_spaces END,last_param_within_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_owned_spaces END,last_param_within_max_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_max_owned_spaces END,last_param_within_used_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_used_bytes END,last_param_within_limit_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_limit_bytes END,last_param_transfer_id=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,expired_awaiting_extension=$28,last_param_expiry_deadline=to_timestamp($29),last_param_expiry_behavior=$30 WHERE space_id=$1")
+    sqlx::query("UPDATE app.space_lifecycles SET phase_kind=$2,delete_cause=$3,delete_requester=$4,recovery_requested_at=to_timestamp($5),recovery_deadline=to_timestamp($6),recovery_member_present=$7,provider_progress_total_bytes=$8,provider_progress_deleted_bytes=$9,provider_definitive_failure=$10,provider_failure_kind=$35,deleted_at=to_timestamp($11),epoch=$12,policy_version=$13,generation=$14,last_event_at=to_timestamp($15),last_operation_id=$16,last_operation_kind=$17,last_operation_actor_account_id=$18,last_operation_outcome=$19,last_operation_resulting_policy_version=$20,last_param_member_account_id=$22,security_lock=$21,member_account_id=$23,transfer_id=$24,transfer_to_member_account_id=$25,transfer_requested_at=to_timestamp($26),transfer_origin=$27,copy_started_at=to_timestamp($31),closure_deadline=NULL,required_copy_total_bytes=$32,cloud_quota_policy_lock=$33,last_param_cloud_policy_state=$34,last_param_delete_mode=NULL,last_param_new_deadline=NULL,last_param_commit_total_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_total_bytes END,last_param_commit_used_after_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_used_after_bytes END,last_param_commit_limit_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_limit_bytes END,last_param_commit_owned_spaces_before=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_owned_spaces_before END,last_param_commit_max_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_max_owned_spaces END,last_param_within_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_owned_spaces END,last_param_within_max_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_max_owned_spaces END,last_param_within_used_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_used_bytes END,last_param_within_limit_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_limit_bytes END,last_param_transfer_id=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,expired_awaiting_extension=$28,last_param_expiry_deadline=to_timestamp($29),last_param_expiry_behavior=$30 WHERE space_id=$1")
         .bind(s).bind(phase_name(l.phase())).bind(dc).bind(dr).bind(requested).bind(deadline).bind(member_present).bind(total).bind(deleted).bind(failure).bind(deleted_at).bind(epoch).bind(policy).bind(generation).bind(at).bind(last.map(|x|x.id.as_uuid())).bind(last_kind).bind(last.and_then(|x|x.actor.map(AccountId::as_uuid))).bind(last.map(|_|"applied")).bind(last.map(|x|i(x.resulting_policy_version.get())).transpose()?).bind(l.security_lock()).bind(last.and_then(|x|match (x.kind,x.parameters){(duovault_domain::lifecycle::LifecycleOperationKind::MemberDeparted|duovault_domain::lifecycle::LifecycleOperationKind::MemberJoined,duovault_domain::lifecycle::OperationParameters::Member{member})=>Some(member.as_uuid()),_=>None})).bind(l.member().map(AccountId::as_uuid))
         .bind(waiting.map(|t|t.id.as_uuid())).bind(waiting.map(|t|t.to_member.as_uuid())).bind(waiting.map(|t|t.requested_at.get())).bind(waiting.map(|_|"voluntary"))
         .bind(l.expired_awaiting_extension()).bind(expiry_param.map(|(d,_)|d.get())).bind(expiry_param.map(|(_,b)|expiry_behavior_label(b))).bind(copy_started).bind(copy_total).bind(l.cloud_quota_policy_lock()).bind(last.and_then(|x|match x.parameters{duovault_domain::lifecycle::OperationParameters::CloudPolicy{state:duovault_domain::lifecycle::CloudPolicyState::Locked}=>Some("locked"),duovault_domain::lifecycle::OperationParameters::CloudPolicy{state:duovault_domain::lifecycle::CloudPolicyState::Restored}=>Some("restored"),_=>None})).bind(match l.provider_failure(){Some(duovault_domain::lifecycle::ProviderDeletionOutcome::DefinitiveFailure)=>Some("definitive_failure"),Some(duovault_domain::lifecycle::ProviderDeletionOutcome::TemporaryFailure)=>Some("temporary_failure"),None=>None,_=>return Err(INVALID)}).execute(&mut *conn).await?;
@@ -907,34 +1170,19 @@ pub(crate) async fn fixture_expiry_deadline(
     space: SpaceId,
 ) -> Result<Option<(UnixSeconds, duovault_domain::lifecycle::ExpiryBehavior)>, StoreError> {
     use duovault_domain::lifecycle::ExpiryBehavior;
-    let r=sqlx::query("SELECT c.expiry_duration_secs,c.expiry_start,c.expiry_behavior,extract(epoch FROM c.created_at)::bigint AS created,extract(epoch FROM m.current_joined_at)::bigint AS joined,m.last_departure_account_id FROM app.space_configurations c JOIN app.space_memberships m USING(space_id) WHERE c.space_id=$1").bind(space.as_uuid()).fetch_one(conn).await?;
-    let Some(duration) = r.try_get::<Option<i64>, _>("expiry_duration_secs")? else {
+    let r=sqlx::query("SELECT known,extract(epoch FROM deadline)::bigint AS deadline,behavior FROM app.space_fixture_expiry_deadline($1)").bind(space.as_uuid()).fetch_one(conn).await?;
+    if !r.try_get::<bool, _>("known")? {
+        return Err(INVALID);
+    }
+    let Some(deadline) = r.try_get::<Option<i64>, _>("deadline")? else {
         return Ok(None);
     };
-    let start = match r.try_get::<String, _>("expiry_start")?.as_str() {
-        "from_creation" => Some(r.try_get::<i64, _>("created")?),
-        "from_join" => {
-            if r.try_get::<Option<Uuid>, _>("last_departure_account_id")?
-                .is_some()
-            {
-                return Err(INVALID);
-            }
-            r.try_get::<Option<i64>, _>("joined")?
-        }
-        _ => return Err(INVALID),
-    };
-    let behavior = match r.try_get::<String, _>("expiry_behavior")?.as_str() {
+    let behavior = match r.try_get::<String, _>("behavior")?.as_str() {
         "cease_access" => ExpiryBehavior::CeaseAccess,
         "delete_space" => ExpiryBehavior::DeleteSpace,
         _ => return Err(INVALID),
     };
-    start
-        .map(|t| {
-            t.checked_add(duration)
-                .map(|d| (UnixSeconds::new(d), behavior))
-                .ok_or(INVALID)
-        })
-        .transpose()
+    Ok(Some((UnixSeconds::new(deadline), behavior)))
 }
 pub(crate) async fn require_unexpired_space(
     conn: &mut PgConnection,
@@ -960,7 +1208,7 @@ impl PgStore {
         let mut tx = self.begin().await?;
         let done=tx.run(async|conn|{
             let now=db_now(conn).await?;
-            let candidate:Option<Uuid>=sqlx::query_scalar("SELECT c.space_id FROM app.space_configurations c JOIN app.space_memberships m USING(space_id) JOIN app.space_lifecycles l USING(space_id) WHERE (l.phase_kind IN('open','transfer_waiting') OR (l.phase_kind='transfer_copying' AND l.transfer_origin='voluntary')) AND NOT l.expired_awaiting_extension AND c.expiry_duration_secs IS NOT NULL AND ((c.expiry_start='from_creation' AND c.created_at+make_interval(secs=>c.expiry_duration_secs::double precision)<=to_timestamp($1)) OR (c.expiry_start='from_join' AND m.last_departure_account_id IS NULL AND m.current_joined_at IS NOT NULL AND m.current_joined_at+make_interval(secs=>c.expiry_duration_secs::double precision)<=to_timestamp($1))) ORDER BY c.space_id LIMIT 1").bind(now.get()).fetch_optional(&mut *conn).await?;
+            let candidate:Option<Uuid>=sqlx::query_scalar("SELECT l.space_id FROM app.space_lifecycles l CROSS JOIN LATERAL app.space_fixture_expiry_deadline(l.space_id) e WHERE (l.phase_kind IN('open','transfer_waiting') OR (l.phase_kind='transfer_copying' AND l.transfer_origin='voluntary')) AND NOT l.expired_awaiting_extension AND e.known AND e.deadline<=to_timestamp($1) ORDER BY l.space_id LIMIT 1").bind(now.get()).fetch_optional(&mut *conn).await?;
             let Some(candidate)=candidate else{return Ok(false)};
             let space=SpaceId::from_uuid(candidate).ok_or(INVALID)?;
             let row=lock_lifecycle_participants(conn,space).await?;

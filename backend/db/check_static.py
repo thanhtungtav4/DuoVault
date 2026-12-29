@@ -35954,9 +35954,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 108
-_RECFIELD_TRIGGERS = 249
-_RECFIELD_FUNCTIONS = 177
+_RECFIELD_TABLES = 111
+_RECFIELD_TRIGGERS = 257
+_RECFIELD_FUNCTIONS = 185
 _RECFIELD_MULTI_TABLE = 35
 
 
@@ -37260,6 +37260,7 @@ MIGRATION_0055 = MIGRATIONS_DIR / "0055_space_delete_mode_fixture.sql"
 MIGRATION_0056 = MIGRATIONS_DIR / "0056_space_cloud_migration_fixture.sql"
 MIGRATION_0057 = MIGRATIONS_DIR / "0057_space_provider_failure_fixture.sql"
 MIGRATION_0058 = MIGRATIONS_DIR / "0058_transfer_worker_clock.sql"
+MIGRATION_0059 = MIGRATIONS_DIR / "0059_space_expiry_extension_fixture.sql"
 _EXPECTED_0055_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
     '2f20a95fd2ef580237bd3cda7f87fc2b4220882c187f32bdf99b9dda834c59f9',
@@ -37337,6 +37338,48 @@ _EXPECTED_0058_STATEMENTS = (
     '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
 )
 
+_EXPECTED_0059_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    'fa74cd1fc49d6662ec9a4bfe4e7accb8f1897ab3549c53a63db2e2a288e054f3',
+    '41b536051c011c668c8cb590a0e3b5632e0d38df09fd9d3ba4db33fbe487f72e',
+    'da2104046f2aa4127b3b68ab6b632dd908a0921b7a1fcb7f64a60384e69d24ba',
+    'e41c71e80de78696e7bb8dda5dee2817d40d7b592bd78b6cd546c515c26fd10b',
+    'a28e8b028f25d2425b31e7eaae07a2c54a4262a603e753777a3ca60389468ec7',
+    '9fdc8e343cca29f776cc53cbf6c30f1c0b37a6c2b264d6a2b4d36dc142f5d78e',
+    'f2d6ff2f7d878f0ec9b47ae59eed5af82a01552c1e7d795cc6f701a09d3cb501',
+    'dede4d268a697275eeede5449c0fd16a0680268aa3035512ced127066720977c',
+    'c792ddd3305d4ef8fc3026e8de6674b55881a7a659ebf7c16627d1c9fb857aae',
+    '40961e7b9ee175734677ca4149dc634e1a544255a82b352d75f848465700b3dd',
+    'faae2b3bc027317fd51a6448f1a232a15b6a70beabd511ff145459f230b719cd',
+    'bc0c289608df5b78bfaed872a5e118dc56870debe2716ab2b12a0af063d41d51',
+    'cfd7b9e1da7ae4bc320c359f49cc788fcb834847dd2e268c529131a55d308483',
+    '431d5d13c53d6be1b3d42ec7daf715fcac220c71ed0909f40b728ceb11fead86',
+    'd9a84ca8caafb739ae6d2346969409aee4ab3366b1604e88655faeb6f32e00fc',
+    '10a297a32a104f1813d5aed6741601c41f9635e739a4e0554921ef194e47bc2f',
+    '2b7e31671867c418ab77090e8ee5bef27213982474f238fedb97abf1c6bb4689',
+    '72592fb3293dbe64176c20d7469a89c4912f9799335b2582104b7b3f5a011b43',
+    '1146cf65939418b8856108a6f74aa7ff5ee087344d19a962b2a0af1125f5aa48',
+    'cb5a271806ca469d3f54c33dfd5a8470d2432b64046749ab65a0984e94b55497',
+    '70037ebdcf0da5c415985a6fc22f9db8b718c4fd4bf0a0c20a1edad5c356fa59',
+    '116b358102d0704113c3d4ce944b580e96c6f0fc1de28e11587e23d3a8c5a8ea',
+    '60df0a0a72a37fdffd6a53e5aaf8314d384ed70da6565b746a301a71406d135c',
+    '62dbd003139cfb75f3a3b0ef31d6512d5b973b179c2fcbe83048e97437fd35ae',
+    'edeb3f039e6bfe3ab1ee2b06bfa3212dea9308b1dfd9bc6f0cc1d8ef1ba69460',
+    'e9c5c223ffcfec9092f1d5df3683624b3395c91eb19739fc38b8609dc57b83b6',
+    'f30d65aaa988a3b6f447aa75a80025f37fd330225b116ec20c2c88737c752954',
+    'fdc24a19e2ca676177961cfc281c073112407d394fdd8369223e3a17646f13a9',
+    '09eaaab24725b190e1baa740fb4f15295398960976e179eb8a2c9d6b57a283a0',
+    '71f8263a032962aa7d785ac4e5ee56ef9f981e116a44da35b2f0c4a0905c83bb',
+    '88e3953e53906ed940fee2d5e4ccbf5e95743649266534b098045009903aaae0',
+    '4dc28c8aff6e76c9653f926843b279881749b0af3e34cc02dc3c7305c12b55f0',
+    'c146d5f033c0df878e8fba887b866febf4788daeddd00e0b6ca7cee7937c401e',
+    '3292bd55fcd54094dd558d69020059d22c1592fcc674df021d585ff65478c108',
+    '7f019b209c17a7e5afff24eef217e9c14be80a7122ecc964acae40bb5f3fcc8f',
+    '75b4275278748d36be5f0c240bfe514611fc6ca4e1efe923d817bb361feb33be',
+    '493d3c2d10fd9d2afa780397e14205e7ac0b3a233eb5902c175d8298f568f99b',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
 def _validate_followup(sql, expected, label):
     checker = _Checker()
     observed = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
@@ -37354,6 +37397,9 @@ def validate_0057(sql):
 
 def validate_0058(sql):
     return _validate_followup(sql, _EXPECTED_0058_STATEMENTS, "0058 exact authoritative worker clock and existing phase/lease guards")
+
+def validate_0059(sql):
+    return _validate_followup(sql, _EXPECTED_0059_STATEMENTS, "0059 exact native expiry/extension/proof source and canonical effective deadline/read cut")
 
 def _followup_mutations(sql, label, changes):
     result=[]
@@ -37399,6 +37445,18 @@ def mutation_fixtures_0058(sql):
         ("verified time caller-controlled", "NEW.verified_at := observed", "NEW.verified_at := NEW.updated_at-interval '1 second'"),
         ("purge timestamp caller-controlled", "NEW.purged_at := observed", "NEW.purged_at := NEW.updated_at-interval '1 second'"),
         ("submitted time lower bound omitted", "NEW.updated_at<observed-interval '2 seconds'", "false"),
+    ])
+
+
+def mutation_fixtures_0059(sql):
+    return _followup_mutations(sql,"0059",[
+        ("proof old event omitted", "NEW.observed_at<extension.prior_lifecycle_event_at", "false"),
+        ("retry stale event allowed", "NEW.observed_at<lifecycle.last_event_at", "false"),
+        ("global extension read cut omitted", "'commit_transfer','extend_space'", "'commit_transfer'"),
+        ("raw lease access mode omitted", "NEW.access_mode=c.access_mode", "true"),
+        ("effective lease deadline omitted", "NEW.space_deadline IS NOT DISTINCT FROM e.deadline", "true"),
+        ("worker proof insertion", "app.space_fixture_extension_proof_uses TO duetvault_app;", "app.space_fixture_extension_proof_uses TO duetvault_app,duetvault_worker;"),
+        ("source transaction omitted", "NEW.source_txid<>pg_current_xact_id()", "false"),
     ])
 
 
@@ -37669,6 +37727,7 @@ def main() -> int:
         ("0056_space_cloud_migration_fixture", MIGRATION_0056, validate_0056, mutation_fixtures_0056),
         ("0057_space_provider_failure_fixture", MIGRATION_0057, validate_0057, mutation_fixtures_0057),
         ("0058_transfer_worker_clock", MIGRATION_0058, validate_0058, mutation_fixtures_0058),
+        ("0059_space_expiry_extension_fixture", MIGRATION_0059, validate_0059, mutation_fixtures_0059),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "

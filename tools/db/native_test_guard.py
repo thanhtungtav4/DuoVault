@@ -169,6 +169,8 @@ WORK8_NATIVE_PREFIXES = {
     "provider-failure": "space_provider_failure_fixture::",
     "transfer-clock": "space_transfer_clock_fixture::",
     "cloud-migration": "space_cloud_migration_fixture::",
+    "extension": "space_extension_fixture::",
+    "extension-guard": "space_expiry_extension_guard_fixture::",
 }
 
 

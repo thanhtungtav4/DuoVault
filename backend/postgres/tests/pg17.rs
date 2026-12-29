@@ -64,6 +64,12 @@ mod space_item_deletion_fixture;
 #[path = "pg17/space_lifecycle_fixture.rs"]
 mod space_lifecycle_fixture;
 
+#[path = "pg17/space_expiry_extension_guard_fixture.rs"]
+mod space_expiry_extension_guard_fixture;
+#[cfg(pg17_tests)]
+#[path = "pg17/space_extension_fixture.rs"]
+mod space_extension_fixture;
+
 #[cfg(pg17_tests)]
 #[path = "pg17/space_transfer_fixture.rs"]
 mod space_transfer_fixture;

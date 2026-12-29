@@ -85,7 +85,7 @@ class NativeGuardTest(unittest.TestCase):
         groups = work8_native_groups(names)
         expected = names - {"ordinary::unit", "space_fixture::existing"}
         self.assertEqual(set(groups), {"item-deletion", "upload-fence", "lifecycle",
-                                       "system-departure", "transfer", "notice", "security-fallback", "delete-mode", "provider-failure", "transfer-clock", "cloud-migration"})
+                                       "system-departure", "transfer", "notice", "security-fallback", "delete-mode", "provider-failure", "transfer-clock", "cloud-migration", "extension", "extension-guard"})
         verify_partition(expected, [cases for _, cases in groups.values()], "work8")
         for label, (options, cases) in groups.items():
             self.assertEqual(options, [WORK8_NATIVE_PREFIXES[label]])

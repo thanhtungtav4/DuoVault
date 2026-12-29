@@ -137,7 +137,15 @@ pub(crate) async fn lock_space(
         return Err(INVALID);
     }
     let member = member.map(|u| id(u, AccountId::from_uuid)).transpose()?;
-    let invitable = member.is_none()
+    let expiry=sqlx::query("SELECT known,extract(epoch FROM deadline)::bigint AS deadline,extension_operation_id FROM app.space_fixture_expiry_deadline($1)")
+        .bind(s).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
+    let expiry_known = expiry.try_get::<bool, _>("known")?;
+    let effective = expiry
+        .try_get::<Option<i64>, _>("deadline")?
+        .map(UnixSeconds::new);
+    let extension = expiry.try_get::<Option<Uuid>, _>("extension_operation_id")?;
+    let invitable = expiry_known
+        && member.is_none()
         && row.try_get::<String, _>("phase_kind")? == "open"
         && !row.try_get::<bool, _>("security_lock")?
         && !row.try_get::<bool, _>("fallback_locked")?
@@ -150,15 +158,32 @@ pub(crate) async fn lock_space(
     ) {
         (None, None) => InviteDeadlineMode::FromJoin,
         (Some(start), Some(duration)) if start == "from_join" && duration > 0 => {
-            InviteDeadlineMode::FromJoin
+            // Before first join FromJoin deliberately has no absolute cap.
+            // A verified extension is an absolute deadline, not a new
+            // duration; unknown post-departure anchors deny new invites but
+            // do not make defensive lifecycle lock acquisition fail.
+            if expiry_known && extension.is_some() {
+                InviteDeadlineMode::FromCreation {
+                    space_deadline: effective.ok_or(INVALID)?,
+                }
+            } else {
+                InviteDeadlineMode::FromJoin
+            }
         }
         (Some(start), Some(duration)) if start == "from_creation" && duration > 0 => {
             InviteDeadlineMode::FromCreation {
-                space_deadline: UnixSeconds::new(
-                    row.try_get::<i64, _>("created")?
-                        .checked_add(duration)
-                        .ok_or(INVALID)?,
-                ),
+                // In malformed/unsupported history keep invitable=false;
+                // use the actual previous config cap only for defensive
+                // cancellation paths that require a mode but grant no invite.
+                space_deadline: if expiry_known {
+                    effective.ok_or(INVALID)?
+                } else {
+                    UnixSeconds::new(
+                        row.try_get::<i64, _>("created")?
+                            .checked_add(duration)
+                            .ok_or(INVALID)?,
+                    )
+                },
             }
         }
         _ => return Err(INVALID),

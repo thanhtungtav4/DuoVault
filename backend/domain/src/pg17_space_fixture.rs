@@ -896,14 +896,16 @@ pub fn record_fixture_lifecycle(
         return Err(invalid);
     };
     let actor = match kind {
-        Kind::RequestDelete | Kind::Recover | Kind::ChangeDeleteMode => {
+        Kind::RequestDelete | Kind::Recover | Kind::ChangeDeleteMode | Kind::ExtendSpace => {
             let last = lifecycle.to_record().last_operation().ok_or(invalid)?;
             let expected = if kind == Kind::RequestDelete {
                 LifecycleOperationKind::RequestDelete
             } else if kind == Kind::Recover {
                 LifecycleOperationKind::Recover
-            } else {
+            } else if kind == Kind::ChangeDeleteMode {
                 LifecycleOperationKind::ChangeDeleteMode
+            } else {
+                LifecycleOperationKind::ExtendSpace
             };
             if last.id != operation
                 || last.kind != expected
