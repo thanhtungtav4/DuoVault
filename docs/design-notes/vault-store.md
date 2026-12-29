@@ -100,9 +100,9 @@ Ghi chú này **không** sửa kế hoạch. Chọn hẳn thì cần ADR.
 
 1. Nâng cấp cấu trúc dữ liệu có sao lưu trước và quay lại được (§12.1). `DVKR` mới có số phiên bản, chưa có đường nâng cấp.
 2. Đĩa đầy hẳn thì không xóa được tệp, vì phải ghi danh mục trước. Có thể giữ sẵn một tệp dự phòng để giải phóng lúc đó.
-3. Đo với 10.000 và 100.000 mục; con số 16 MiB và 8 MiB chưa đo.
+3. Việc 11 đã đo ký/mở catalog 10.000/100.000 mục giả trong bộ nhớ host (debug); chưa đo store hoặc máy thật. Con số margin 16 MiB và 8 MiB chưa đo. Xem [kiểm chứng việc 11](g2-candidate-verification.md).
 4. Đọc lại sau `fsync` có thể lấy từ bộ nhớ đệm của hệ điều hành, nên không chứng minh chip nhớ giữ đúng.
 5. `fsync` **thư mục** lỗi rồi thử lại được coi là thành công. Chưa rõ hệ tệp của iOS và Android có giữ lời ở ca này không; cần kiểm trên máy thật.
-6. Khôi phục đổi `ID.part` thành `ID.sync` mà chưa `fsync` thư mục trước khi `fsync` tệp: đã kiểm khi tiến trình bị giết, chưa chứng minh khi mất điện. Tệp sau khôi phục vẫn được kiểm lại bằng mã băm.
+6. Ứng viên việc 11 đã đưa `fsync` thư mục ngay sau đổi `ID.part` thành `ID.sync`, trước `fsync` tệp. Test mô hình `a_failed_file_sync_has_a_durable_discard_marker` kiểm tên discard còn bền khi fsync tệp và cleanup lỗi; thiết bị thật/mất điện vật lý chưa chứng minh. Xem [kiểm chứng việc 11](g2-candidate-verification.md).
 7. CI chưa chạy lại `generate_vault_store_v1.py --check` (cần thư viện `cryptography` của Python), cùng khoản nợ F8 của `vault-crypto`.
 8. Luồng xóa ảnh gốc của iOS, Android; cầu nối cho bản thật (két thử mới có bản dùng trên simulator).

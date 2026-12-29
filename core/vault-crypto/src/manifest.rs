@@ -158,6 +158,11 @@ impl Head {
 }
 
 /// Phần đầu đã kiểm chữ ký; chỉ [`SignedHead::verify`] tạo ra.
+///
+/// Đây là **đề nghị** của một thiết bị, không phải bằng chứng server đã nhận.
+/// Hai phần đầu khác nhau cùng số thứ tự là chuyện thường: ký lại sau khi ghi
+/// lỗi, hoặc hai người sửa cùng lúc. Không dùng chúng để đóng băng space (B5);
+/// việc đó cần hai biên nhận commit do server ký.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedHead {
     head: Head,
@@ -199,15 +204,6 @@ impl SignedHead {
     #[must_use]
     pub const fn hash(&self) -> Hash {
         self.hash
-    }
-
-    /// Hai phần đầu cùng số thứ tự, đều có chữ ký hợp lệ, nhưng khác nhau: bằng
-    /// chứng rẽ nhánh mà bên thứ ba kiểm lại được (B5).
-    #[must_use]
-    pub fn proves_fork_with(&self, other: &Self) -> bool {
-        self.head.scope.same_container(&other.head.scope)
-            && self.head.sequence == other.head.sequence
-            && self.hash != other.hash
     }
 }
 
@@ -396,7 +392,9 @@ impl Manifest {
     /// giữa mốc và bản này, theo thứ tự tăng dần; không có mốc thì phải rỗng, vì
     /// không có gì để nối chúng vào.
     ///
-    /// Trả mốc mới; lớp gọi phải lưu bền mốc đó trước khi dùng danh mục.
+    /// Epoch của `container` là mốc tối thiểu độc lập do lớp gọi cung cấp.
+    /// Không dùng phần đầu vừa nhận để tạo mốc. Trả mốc mới; lớp gọi phải
+    /// lưu bền mốc đó trước khi dùng danh mục.
     ///
     /// # Errors
     /// Xem [`SignedHead::verify`] và [`Anchor::advance`];
@@ -419,6 +417,12 @@ impl Manifest {
         let head = &signed.head;
         if !head.scope.same_container(container) {
             return Err(Error::ContextMismatch);
+        }
+        // The caller supplies its independently trusted scope floor. An old
+        // signed head remains valid cryptographically, but may not go below
+        // that epoch, even on a newly provisioned (FirstSeen) device.
+        if head.scope.epoch() < container.epoch() {
+            return Err(Error::RolledBack);
         }
         let (next, trust) = match anchor {
             Some(anchor) => {
@@ -500,4 +504,58 @@ fn hash(label: &[u8], bytes: &[u8]) -> Hash {
         .chain_update(bytes)
         .finalize()
         .into()
+}
+
+#[cfg(test)]
+#[test]
+fn seeded_unsigned_manifest_fields_roundtrip() {
+    // Exercise structural fields directly, rather than expecting a corrupted
+    // signature or body hash to reach the entry decoder.
+    use crate::{ContainerId, ContainerKind, parser_cases};
+    let scope = Scope::new(ContainerKind::Space, ContainerId::new([9; 16]).unwrap(), 1).unwrap();
+    let signer = DeviceId::new([3; 16]).unwrap();
+    let head = Head {
+        scope,
+        sequence: 1,
+        policy_version: 1,
+        membership_version: 1,
+        created_at: 20,
+        previous: [0; 32],
+        signer,
+        entry_count: 1,
+        entries_hash: [5; 32],
+    };
+    let encoded = head.encode();
+    parser_cases::exercise(&encoded, |candidate| {
+        if let Ok(parsed) = Head::decode(candidate) {
+            assert_eq!(parsed.encode(), candidate);
+        }
+    });
+    let entry = Entry {
+        file: FileContext {
+            scope,
+            file: FileId::new([4; 16]).unwrap(),
+            object_version: 1,
+            kind: crate::file::ContentKind::Original,
+        },
+        digest: EncryptedDigest {
+            encrypted_len: 912,
+            encrypted_sha256: [5; 32],
+        },
+        wrapped_key: vec![6; WRAPPED_KEY_LEN],
+        sealed_metadata: vec![7; 256],
+    };
+    let mut writer = Writer::default();
+    entry.encode(&mut writer).unwrap();
+    let encoded = writer.finish();
+    parser_cases::exercise(&encoded, |candidate| {
+        let mut reader = Reader::new(candidate);
+        if let Ok(parsed) = Entry::decode(&mut reader)
+            && reader.end().is_ok()
+        {
+            let mut writer = Writer::default();
+            parsed.encode(&mut writer).unwrap();
+            assert_eq!(writer.finish(), candidate);
+        }
+    });
 }

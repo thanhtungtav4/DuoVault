@@ -4,14 +4,16 @@
 //! riêng của cổng G2.
 #![allow(clippy::unwrap_used)]
 mod common;
+#[path = "../../test-vectors/parser_cases.rs"]
+mod parser_cases;
 
 use std::sync::OnceLock;
 
 use common::{device, encrypt, file_in, space, vault};
 use duovault_vault_crypto::file::{ContentSuite, EncryptedFile};
 use duovault_vault_crypto::grant::{DeviceIdentity, DevicePublicKeys};
-use duovault_vault_crypto::keys::{ContainerKey, FileKey};
-use duovault_vault_crypto::manifest::{Anchor, Change, Entry, Manifest};
+use duovault_vault_crypto::keys::{ContainerKey, FileKey, MetadataKey};
+use duovault_vault_crypto::manifest::{Anchor, Change, Entry, Manifest, SignedHead};
 use duovault_vault_crypto::pairing::{PairingOffer, SourcePairing};
 use duovault_vault_crypto::slots::{
     DeviceWrapKey, PasswordCost, RecoveryKey, open_with_password, seal_with_password,
@@ -22,6 +24,7 @@ use duovault_vault_crypto::{Scope, TransferId, backup};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::Index;
+use proptest::test_runner::RngSeed;
 
 struct Samples {
     file: Vec<u8>,
@@ -31,6 +34,9 @@ struct Samples {
     identity: DeviceIdentity,
     grant: Vec<u8>,
     manifest: Vec<u8>,
+    metadata_key: MetadataKey,
+    wrapped_metadata: Vec<u8>,
+    metadata: Vec<u8>,
     anchor: Vec<u8>,
 }
 
@@ -161,12 +167,13 @@ fn samples() -> &'static Samples {
         let wrapped = container.wrap_file_key(&file_key, &context).unwrap();
         let identity = DeviceIdentity::generate(device(1)).unwrap();
         let grant = identity.grant(&container, identity.public(), 1).unwrap();
-        let (metadata_key, _) = container.create_metadata_key().unwrap();
+        let (metadata_key, wrapped_metadata) = container.create_metadata_key().unwrap();
+        let metadata = metadata_key.seal(&context, b"fake.jpg").unwrap();
         let entry = Entry {
             file: context,
             digest,
             wrapped_key: wrapped.clone(),
-            sealed_metadata: metadata_key.seal(&context, b"fake.jpg").unwrap(),
+            sealed_metadata: metadata.clone(),
         };
         let manifest = Manifest::sign(&identity, None, change(space(1)), vec![entry]).unwrap();
         let (_, anchor, _) =
@@ -179,6 +186,9 @@ fn samples() -> &'static Samples {
             identity,
             grant,
             manifest,
+            metadata_key,
+            wrapped_metadata,
+            metadata,
             anchor: anchor.to_bytes(),
         }
     })
@@ -210,14 +220,42 @@ fn assert_rejected(bytes: &[u8]) {
     assert!(s.container.unwrap_metadata_key(bytes).is_err());
     assert!(
         s.identity
-            .accept_grant(bytes, space(1).id(), s.identity.public())
+            .accept_grant(bytes, space(1), 1, s.identity.public())
             .is_err()
     );
     assert!(Manifest::open(bytes, &space(1), None, &[], |_| Some(s.identity.public())).is_err());
 }
 
+fn parser_config() -> ProptestConfig {
+    // CI keeps its existing minimum and deterministic seed. Longer local runs
+    // must supply explicit positive parameters; malformed values never fall back.
+    let mut config = ProptestConfig::default();
+    let cases = std::env::var("DUETVAULT_FUZZ_CASES")
+        .ok()
+        .map_or(2_000, |value| {
+            value
+                .parse::<u32>()
+                .expect("DUETVAULT_FUZZ_CASES must be a decimal u32")
+        });
+    assert!(
+        cases >= 2_000,
+        "parser campaign must not reduce the CI case floor"
+    );
+    let seed = std::env::var("DUETVAULT_FUZZ_SEED")
+        .ok()
+        .map_or(0x7d26_a0b4_6532_91e5, |value| {
+            value
+                .parse::<u64>()
+                .expect("DUETVAULT_FUZZ_SEED must be a decimal u64")
+        });
+    config.cases = cases;
+    config.rng_seed = RngSeed::Fixed(seed);
+    config.failure_persistence = None;
+    config
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 2_000, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(parser_config())]
 
     #[test]
     fn arbitrary_bytes_are_rejected(bytes in vec(any::<u8>(), 0..600)) {
@@ -276,6 +314,171 @@ proptest! {
 
     #[test]
     fn arbitrary_recovery_text_never_panics(text in any::<String>()) {
-        prop_assert!(RecoveryKey::from_display(&text).is_err());
+        if let Ok(recovery) = RecoveryKey::from_display(&text) {
+            let display = recovery.to_display();
+            prop_assert_eq!(RecoveryKey::from_display(&display).unwrap().to_display(), display);
+        }
+    }
+}
+
+/// Each parser gets its own correctly typed, valid seed. Structural decoders
+/// may legitimately accept another value; require canonical encoding instead
+/// of incorrectly asserting that every mutation is invalid.
+#[test]
+fn seeded_structural_readers_roundtrip() {
+    let s = samples();
+    let m = moves();
+    let public = s.identity.public().to_bytes();
+    for (name, seed) in [
+        ("DVPK", public),
+        ("DVAN", s.anchor.clone()),
+        ("DVTT", m.terms.to_bytes()),
+    ] {
+        parser_cases::exercise(&seed, |bytes| {
+            let encoded = match name {
+                "DVPK" => DevicePublicKeys::from_bytes(bytes).map(|v| v.to_bytes()),
+                "DVAN" => Anchor::from_bytes(bytes).map(|v| v.to_bytes()),
+                _ => Terms::from_bytes(bytes).map(|v| v.to_bytes()),
+            };
+            if let Ok(encoded) = encoded {
+                assert_eq!(encoded, bytes, "{name}");
+            }
+        });
+    }
+    let display = m.recovery.to_display();
+    parser_cases::exercise(display.as_bytes(), |bytes| {
+        if let Ok(text) = std::str::from_utf8(bytes)
+            && let Ok(key) = RecoveryKey::from_display(text)
+        {
+            // Crockford aliases and separators intentionally normalize.
+            let canonical = key.to_display();
+            assert_eq!(
+                RecoveryKey::from_display(&canonical).unwrap().to_display(),
+                canonical
+            );
+        }
+    });
+}
+
+#[test]
+fn seeded_authentication_readers_reject_mutations() {
+    let s = samples();
+    let m = moves();
+    let context = file_in(space(1), 1);
+    let wrap = DeviceWrapKey::from_hardware(device(1), &[1; 32]).unwrap();
+    let vault_key = ContainerKey::generate(vault()).unwrap();
+    let device_slot = wrap.seal_vault_key(&vault_key).unwrap();
+    let identity = s.identity.seal(&wrap).unwrap();
+    let recovery_slot = m.recovery.seal_vault_key(&vault_key, 1).unwrap();
+    let state = m.incoming.seal(&wrap).unwrap();
+    // Positive controls: these are accepted with the same authority and
+    // context used for the mutated-input checks below.
+    assert!(s.container.unwrap_metadata_key(&s.wrapped_metadata).is_ok());
+    assert!(s.metadata_key.open(&context, &s.metadata).is_ok());
+    assert!(wrap.open_vault_key(&device_slot, vault()).is_ok());
+    assert!(DeviceIdentity::open(&identity, &wrap).is_ok());
+    assert!(
+        m.recovery
+            .open_vault_key(&recovery_slot, vault(), 1)
+            .is_ok()
+    );
+    assert!(IncomingTransfer::open(&state, &wrap, TransferId::new(TRANSFER).unwrap()).is_ok());
+    parser_cases::exercise(&s.wrapped_metadata, |bytes| {
+        assert!(s.container.unwrap_metadata_key(bytes).is_err());
+    });
+    parser_cases::exercise(&s.metadata, |bytes| {
+        assert!(s.metadata_key.open(&context, bytes).is_err());
+    });
+    parser_cases::exercise(&device_slot, |bytes| {
+        assert!(wrap.open_vault_key(bytes, vault()).is_err());
+    });
+    parser_cases::exercise(&identity, |bytes| {
+        assert!(DeviceIdentity::open(bytes, &wrap).is_err());
+    });
+    parser_cases::exercise(&recovery_slot, |bytes| {
+        assert!(m.recovery.open_vault_key(bytes, vault(), 1).is_err());
+    });
+    parser_cases::exercise(&state, |bytes| {
+        assert!(IncomingTransfer::open(bytes, &wrap, TransferId::new(TRANSFER).unwrap()).is_err());
+    });
+    let head = Manifest::head_bytes(&s.manifest).unwrap();
+    assert!(SignedHead::verify(head, |_| Some(s.identity.public())).is_ok());
+    parser_cases::exercise(head, |bytes| {
+        assert!(SignedHead::verify(bytes, |_| Some(s.identity.public())).is_err());
+    });
+}
+
+// The earlier cross-format test checks rejection with unrelated Noise states.
+// Here each corrupted handshake message is fed to precisely its original live
+// state, so the negative result cannot be attributed to an unrelated session.
+#[test]
+fn seeded_pairing_messages_use_their_own_state() {
+    let owner = DeviceIdentity::generate(device(1)).unwrap();
+    let phone = DeviceIdentity::generate(device(2)).unwrap();
+    let (key, metadata, manifest) = empty_vault(&owner);
+    let anchor = Manifest::open(&manifest, &vault(), None, &[], |_| Some(owner.public()))
+        .unwrap()
+        .1;
+    let vault = VaultSource {
+        key: &key,
+        wrapped_metadata_key: &metadata,
+        manifest: &manifest,
+        signer: owner.public(),
+        anchor: &anchor,
+    };
+    let account = [owner.public().clone(), phone.public().clone()];
+    for case in 0..64usize {
+        // Fresh state for each case: respond/read_reply/receive are one-shot.
+        let offer = new_offer(&phone);
+        let (source, mut first) = SourcePairing::scan(&offer.qr(), offer.offer(), 0).unwrap();
+        if case % 4 == 0 {
+            let at = case * 71 % first.len();
+            first[at] ^= 0x80;
+            assert!(offer.respond(&first, 0).is_err());
+            continue;
+        }
+        let (destination, mut reply) = offer.respond(&first, 0).unwrap();
+        if case % 4 == 1 {
+            let at = case * 71 % reply.len();
+            reply[at] ^= 0x80;
+            assert!(source.read_reply(&reply, 0).is_err());
+            continue;
+        }
+        let mut sent = source
+            .read_reply(&reply, 0)
+            .unwrap()
+            .send(&owner, &vault, &account, 0)
+            .unwrap();
+        if case % 4 == 2 {
+            let at = case * 71 % sent.message.len();
+            sent.message[at] ^= 0x80;
+            assert!(destination.receive(&sent.message, &phone, 0).is_err());
+            continue;
+        }
+        let incoming = destination
+            .receive(&sent.message, &phone, 0)
+            .unwrap()
+            .confirm(&account, 0)
+            .unwrap();
+        assert!(incoming.open_package(&sent.package).is_ok());
+    }
+    let m = moves();
+    parser_cases::exercise(&m.qr, |bytes| {
+        // A changed secret is not authenticated by the visible offer hash.
+        // Scanning alone may succeed; the holder must reject the first Noise
+        // message when it cannot derive the same PSK.
+        if let Ok((source, first)) = SourcePairing::scan(bytes, &m.offer, 0) {
+            drop(source);
+            // The one-shot holder for this exact offer cannot be cloned;
+            // exercise the true live state with varied QR below instead.
+            assert!(!first.is_empty());
+        }
+    });
+    for at in 56..88 {
+        let offer = new_offer(&phone);
+        let mut qr = offer.qr().to_vec();
+        qr[at] ^= 1;
+        let (_, first) = SourcePairing::scan(&qr, offer.offer(), 0).unwrap();
+        assert!(offer.respond(&first, 0).is_err());
     }
 }

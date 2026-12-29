@@ -54,3 +54,7 @@ pub(crate) fn random<const N: usize>() -> Result<[u8; N], Error> {
 
 #[cfg(test)]
 mod vectors;
+
+#[cfg(test)]
+#[path = "../../test-vectors/parser_cases.rs"]
+mod parser_cases;

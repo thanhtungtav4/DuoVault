@@ -9,7 +9,7 @@ use duovault_vault_crypto::pairing::{PairingOffer, SourcePairing};
 use duovault_vault_crypto::transfer::{OutgoingTransfer, ReceivedVault};
 use duovault_vault_crypto::vault::Checklist;
 use duovault_vault_crypto::{ContainerKind, Error as CryptoError, FileId, Scope, TransferId};
-use duovault_vault_store::disk::Dir;
+use duovault_vault_store::disk::{Dir, Disk};
 use duovault_vault_store::{Checker, Error, LockedVault, Progress, Restore, Store};
 use support::{
     Fault, ModelAnchors, ModelDisk, NOW, PASSWORD, Phone, Survives, content, contents, import,
@@ -546,6 +546,34 @@ fn a_retry_after_a_failed_write_is_really_on_the_disk() {
         assert_eq!(contents(&store), expected, "{fault:?} bước {step}");
         assert_eq!(fired, step < steps, "{fault:?} bước {step}");
     }
+}
+
+/// The marker must be on durable directory metadata before a potentially failed
+/// file fsync. Even if cleanup also fails and power is lost, the previous
+/// durable .part name must not reappear.
+#[test]
+fn a_failed_file_sync_has_a_durable_discard_marker() {
+    let (old, new) = (Old::new(), Phone::new(2));
+    let (_, mut received) = old.send_to(&new);
+    let disk = ModelDisk::default();
+    let mut restore = Restore::begin(disk.clone(), received.manifest()).unwrap();
+    let file = *restore.files().next().unwrap();
+    let mut object = restore.receive(&file).unwrap();
+    object.write(&old.object(&file)).unwrap();
+    disk.sync_dir(Dir::Incoming).unwrap(); // .part was durable before accept.
+    // Accept: rename to .sync, fsync directory, fsync file. Fail the
+    // file fsync and all subsequent cleanup operations.
+    disk.inject(2, Fault::Stuck);
+    assert!(restore.accept(object, &mut received).is_err());
+    assert!(disk.fired());
+    drop(restore);
+    let disk = disk.after_power_loss(Survives::Nothing);
+    let names = disk.names(Dir::Incoming);
+    assert_eq!(names.len(), 1);
+    assert!(names[0].ends_with(".sync"), "{names:?}");
+    let restore = Restore::begin(disk.clone(), received.manifest()).unwrap();
+    assert!(disk.names(Dir::Incoming).is_empty());
+    assert_eq!(restore.progress(&file).unwrap(), Progress::Missing);
 }
 
 #[test]

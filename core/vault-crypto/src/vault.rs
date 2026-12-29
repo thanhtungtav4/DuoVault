@@ -190,3 +190,67 @@ pub(crate) fn encode_with_key(source: &VaultSource<'_>) -> Result<Zeroizing<Vec<
     plain.extend_from_slice(rest.as_slice());
     Ok(plain)
 }
+
+#[cfg(test)]
+#[test]
+fn seeded_authenticated_vault_inner_reader_roundtrips() {
+    use crate::grant::DeviceIdentity;
+    use crate::manifest::Change;
+    use crate::{ContainerId, DeviceId, Scope, parser_cases};
+    let scope = Scope::new(ContainerKind::Vault, ContainerId::new([9; 16]).unwrap(), 1).unwrap();
+    let key = ContainerKey::from_slice(scope, &[6; 32]).unwrap();
+    let signer = DeviceIdentity::generate(DeviceId::new([7; 16]).unwrap()).unwrap();
+    let (_, wrapped_metadata_key) = key.create_metadata_key().unwrap();
+    let manifest = Manifest::sign(
+        &signer,
+        None,
+        Change {
+            scope,
+            membership_version: 1,
+            policy_version: 1,
+            created_at: 1,
+        },
+        Vec::new(),
+    )
+    .unwrap();
+    let anchor = Manifest::open(&manifest, &scope, None, &[], |_| Some(signer.public()))
+        .unwrap()
+        .1;
+    let mut writer = Writer::default();
+    VaultSource {
+        key: &key,
+        wrapped_metadata_key: &wrapped_metadata_key,
+        manifest: &manifest,
+        signer: signer.public(),
+        anchor: &anchor,
+    }
+    .encode(&mut writer)
+    .unwrap();
+    let encoded = writer.finish();
+    assert!(
+        Vault::decode(
+            ContainerKey::from_slice(scope, &[6; 32]).unwrap(),
+            Reader::new(&encoded)
+        )
+        .is_ok()
+    );
+    parser_cases::exercise(&encoded, |candidate| {
+        // The compound inner structure is structural after its containing
+        // AEAD is authenticated. Valid changed public key material isn't
+        // automatically a parser error.
+        if let Ok(parsed) = Vault::decode(
+            ContainerKey::from_slice(scope, &[6; 32]).unwrap(),
+            Reader::new(candidate),
+        ) {
+            assert_eq!(
+                [
+                    parsed.wrapped_metadata_key.as_slice(),
+                    &parsed.signer.to_bytes(),
+                    parsed.signed_manifest.as_slice()
+                ]
+                .concat(),
+                candidate
+            );
+        }
+    });
+}
