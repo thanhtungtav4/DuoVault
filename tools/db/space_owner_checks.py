@@ -72,9 +72,14 @@ def joined(s, genesis, device):
         {NOW}+interval '3600 seconds',{NOW});""")
     checked(s, f"""UPDATE app.space_invite_slots SET generation=2,
         current_invite_id='{INVITE}',updated_at={NOW} WHERE space_id='{SPACE}';""")
+    # 0049 samples actual DB time on consume. Force a genuine second
+    # boundary relative to the transaction's original genesis clock.
+    checked(s, "SELECT pg_sleep(1.1);")
     checked(s, f"""UPDATE app.space_invites SET generation=2,state='consumed',
         code_digest=NULL,consumed_by_account_id='{NEW}',join_attempt_id='{ATTEMPT}',
         join_outcome='pending',updated_at={NOW} WHERE invite_id='{INVITE}';""")
+    consumed = checked(s, f"SELECT extract(epoch FROM consumed_at)::bigint FROM app.space_invites WHERE invite_id='{INVITE}' AND consumed_at=updated_at AND consumed_at>{NOW};")
+    require(len(consumed)==1 and consumed[0].isdigit(), "actual consume did not cross the real DB second")
     checked(s, f"""UPDATE app.space_invite_slots SET generation=3,
         current_invite_id=NULL,updated_at={NOW} WHERE space_id='{SPACE}';""")
     checked(s, f"""UPDATE app.spaces SET generation=2, policy_version=2,
@@ -89,8 +94,11 @@ def joined(s, genesis, device):
         last_operation_watermark_alias_id='{ALIAS}',last_operation_base_epoch=1,
         last_operation_base_policy_version=1,last_operation_expected_epoch=1,
         last_operation_expected_policy_version=2 WHERE space_id='{SPACE}';""")
+    # Use fresh DB seconds, not the transaction clock from before consume.
     checked(s, f"""UPDATE app.space_invites SET generation=3,join_outcome='accepted',
-        updated_at={NOW} WHERE invite_id='{INVITE}';""")
+        updated_at=pg_catalog.date_trunc('second',pg_catalog.clock_timestamp()) WHERE invite_id='{INVITE}';""")
+    accepted = checked(s, f"SELECT extract(epoch FROM consumed_at)::bigint FROM app.space_invites WHERE invite_id='{INVITE}' AND join_outcome='accepted' AND updated_at>=consumed_at AND updated_at<consumed_at+interval '259200 seconds';")
+    require(accepted==consumed, "actual acceptance changed consumed_at or pending window")
     checked(s, "COMMIT;")
 
 
