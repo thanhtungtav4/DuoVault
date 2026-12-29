@@ -252,3 +252,22 @@ fingerprint catalog được kiểm trực tiếp trước mỗi hành trình. K
 rerun mới đạt 1/1 (hai hành trình), 66.36s, 0 failed/ignored, cả hai ghi đúng
 `624bd7fcb5aee53b41b8e3e289c4c2bd7a890839ba81f4c9bd04e7ff6296be0d` và thư
 mục dylib feature đã dọn.
+
+Swift host rerun sau cùng trên fixture đã sửa: 1/1 (hai hành trình độc lập),
+64.12s, 0 failed/ignored; cả hai kiểm readiness và catalog đúng
+`624bd7fcb5aee53b41b8e3e289c4c2bd7a890839ba81f4c9bd04e7ff6296be0d`. Swift
+metadata host 1/1 (1.57s), 0 failed/ignored. Hai host exchange thực thử
+manifest authority + exact Finish retry, H1 read charge đúng ciphertext size,
+hard device revoke cắt lease/ticket/session và không egress mới. Không claim
+xóa key/ảnh đã cấp cho người nhận hay hai app chạy trên thiết bị thật.
+
+Local checks trên code cuối: strict app PG17 test-cfg clippy, proxy all-feature
+clippy + 34/34 tests (bao gồm child TCP thực và raw socket deadline), core
+feature opt-in 28/28, 0 failed/ignored; artifact feature trong temp đã dọn.
+Static DB 6.719 checks + 2.901 mutation fixtures, migration runner 75/75,
+native receipt guard 10/10, Docs 60/60, mobile Python 29/29. Android JVM 63/63
+(8 peer tests), debug/release lint, scan hai APK Release (thường và bật cờ
+Debug) đạt, instrumentation opt-in compile-only. iOS unsigned generic
+iphoneos SDK Release build + scan đạt; default Swift/Kotlin bindings không
+có symbol DevPeerFixture. Không có simulator runtime trên máy, không nâng
+AC/G2/gate. Migration 0051/0052, catalog pin và raw socket owner giống main.
