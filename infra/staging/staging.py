@@ -17,6 +17,7 @@ ROOT = HERE.parents[1]
 PROJECT = "duetvault-staging"
 IMAGES = {"PG_IMAGE", "CADDY_IMAGE", "APP_IMAGE", "BROKER_IMAGE", "PROXY_IMAGE", "RELAY_IMAGE"}
 PASSWORDS = {"POSTGRES_PASSWORD", "DUETVAULT_APP_PASSWORD"}
+HOSTS = {"STAGING_API_HOST", "STAGING_APP_HOST"}
 SERVICES = {"postgres", "app", "token-broker", "proxy", "relay", "caddy"}
 IMAGE = re.compile(r"[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}\Z")
 ARCHITECTURES = {"arm64", "amd64"}
@@ -47,10 +48,22 @@ def read_config(path, local_images=None):
         if not line or line.startswith("#"):
             continue
         key, sep, value = line.partition("=")
-        require(sep and key in IMAGES | PASSWORDS and key not in values,
+        require(sep and key in IMAGES | PASSWORDS | HOSTS and key not in values,
                 "unknown, duplicate or malformed configuration entry")
         values[key] = value
-    require(values.keys() == IMAGES | PASSWORDS, "configuration incomplete")
+    return validate_config(values, local_images)
+
+
+def validate_config(values, local_images=None):
+    require(values.keys() in (IMAGES | PASSWORDS, IMAGES | PASSWORDS | HOSTS), "configuration incomplete")
+    if HOSTS <= values.keys():
+        for key in HOSTS:
+            host = values[key]
+            require(len(host) <= 253 and re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", host), "invalid staging DNS hostname")
+        api_prefix, api_suffix = values["STAGING_API_HOST"].split(".", 1)
+        app_prefix, app_suffix = values["STAGING_APP_HOST"].split(".", 1)
+        require(api_prefix == "staging-api" and app_prefix == "staging-app" and api_suffix == app_suffix,
+                "expected separate staging-api/staging-app sibling hostnames")
     for key in IMAGES:
         if local_images is not None and key in local_images:
             require(IMAGE.fullmatch(values[key]) and values[key] == local_images[key], f"{key} does not match trusted artifact receipt")
@@ -220,8 +233,10 @@ def preflight(env, update=False):
 
 
 def compose(env, *args, capture=False):
+    clean = dict(env)
+    clean["STAGING_CADDYFILE"] = str(HERE / ("Caddyfile.operator" if HOSTS <= env.keys() else "Caddyfile"))
     return run(["docker", "compose", "--project-name", PROJECT, "--env-file", "/dev/null",
-                "--file", str(HERE / "compose.yml"), *args], env, capture)
+                "--file", str(HERE / "compose.yml"), *args], clean, capture)
 
 
 def verify_config(env):
@@ -243,6 +258,12 @@ def verify_config(env):
     require(all(not v.get("external") for v in config["volumes"].values()), "external volumes forbidden")
     require(set(services["app"]["environment"][k] for k in ("LOGIN_ENABLED", "RELAY_ENABLED")) == {"false"}
             and services["app"]["environment"]["APP_ENV"] == "staging", "staging feature gate mismatch")
+    if HOSTS <= env.keys():
+        caddy = services["caddy"]
+        require(all(caddy.get("environment", {}).get(key) == env[key] for key in HOSTS), "Caddy staging hosts mismatch")
+        mounts = [v for v in caddy["volumes"] if v.get("target") == "/etc/caddy/Caddyfile"]
+        require(len(mounts) == 1 and mounts[0].get("source") == str(HERE / "Caddyfile.operator")
+                and mounts[0].get("read_only") is True, "Caddy configured-host binding mismatch")
     ports = services["caddy"]["ports"]
     require(len(ports) == 2 and {(str(p["published"]), int(p["target"]), p["protocol"]) for p in ports} ==
             {("80", 80, "tcp"), ("443", 443, "tcp")}, "Caddy ports must be TCP 80/443")
@@ -271,13 +292,16 @@ def migrate(env, action):
          "--container", postgres_container(env), "--database", "duovault"], env)
 
 
-def smoke():
+def smoke(env=None):
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     api = "https://staging-api.duetvault.nttung.dev"
     app = "https://staging-app.duetvault.nttung.dev"
+    if env and HOSTS <= env.keys():
+        api = "https://" + env["STAGING_API_HOST"]
+        app = "https://" + env["STAGING_APP_HOST"]
     for base, path, service in ((api, "/v1/health", "app"), (app, "/v1/health", "app"),
                                 (api, "/proxy/v1/health", "proxy"), (api, "/relay/v1/health", "relay")):
         with opener.open(base + path, timeout=10) as response:
@@ -362,7 +386,7 @@ def main():
         verify_daemon(env)
         migrate(env, "plan")
     elif args.action == "smoke":
-        smoke()
+        smoke(env)
     elif args.action == "down":
         verify_daemon(env)
         compose(env, "down")  # intentionally no --volumes

@@ -90,9 +90,12 @@ services:
     security_opt: [no-new-privileges:true]
     ports: ['80:80', '443:443']
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${STAGING_CADDYFILE:-./Caddyfile}:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    environment:
+      STAGING_API_HOST: ${STAGING_API_HOST:-}
+      STAGING_APP_HOST: ${STAGING_APP_HOST:-}
     depends_on: [app, proxy, relay]
     networks: [edge, wan]
     logging: *logs
