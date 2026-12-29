@@ -123,6 +123,28 @@ FROM facts ) AS pinned(actual);
         'f53b64d932b22f2f59155123bdedb174675066bbfaa6c623ddcab6864c695ec8' THEN
         RAISE EXCEPTION 'duetvault account cut obligation preflight failed';
     END IF;
+    -- A previously committed cut has no trustworthy historic cutoff at
+    -- this prefix. Serialize the check with old authority/cut writers
+    -- until the new cut trigger is installed in this transaction.
+    LOCK TABLE app.account_locks, app.account_closures,
+               app.space_fixture_account_read_cuts IN SHARE ROW EXCLUSIVE MODE;
+    -- Refuse to upgrade a currently restricted account with such history
+    -- rather than inventing an obligation or declaring it settled.
+    -- In particular an unlock-pending account is still locked.
+    IF EXISTS (
+        SELECT 1 FROM app.space_fixture_account_read_cuts AS c
+        WHERE c.mark_kind = 'account'
+          AND (
+            EXISTS (SELECT 1 FROM app.account_locks AS l
+                    WHERE l.account_id = c.account_id
+                      AND l.state_kind IN ('locked', 'unlock_pending'))
+            OR EXISTS (SELECT 1 FROM app.account_closures AS a
+                       WHERE a.account_id = c.account_id
+                         AND a.state_kind = 'closed')
+          )
+    ) THEN
+        RAISE EXCEPTION 'duetvault account cut obligation preflight failed';
+    END IF;
 END;
 $preflight$;
 

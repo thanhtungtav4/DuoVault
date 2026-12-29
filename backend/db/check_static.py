@@ -37444,7 +37444,7 @@ def validate_0061(sql):
 
 _EXPECTED_0062_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
-    'c33ec5bd4eb3ea8c42f2763ce2359343180a4b082761cc03a27501f2bf147aa9',
+    'c396dc8500ad6b99aac22ffaf67ccc8b0d444d685bab179bac2a8d2515b18cfd',
     '6f54936a57efc522e475dbc8678f7bf499d96ce65ccc85c94d8274793b771c56',
     '1bbb6af276f117f2f1378eb5afcdba8999cc82e828aead22bcf351a07a8ca9c9',
     'fc78b9ff9096388bec4a152294f8881ec81dedb6f327449dedf29a948979bb6f',
@@ -37563,6 +37563,10 @@ def mutation_fixtures_0061(sql):
 
 def mutation_fixtures_0062(sql):
     return _followup_mutations(sql,"0062",[
+        ("legacy writer serialization weakened","IN SHARE ROW EXCLUSIVE MODE","IN ACCESS SHARE MODE"),
+        ("legacy cut source ignored","WHERE c.mark_kind = 'account'","WHERE false"),
+        ("legacy locked or pending omitted","l.state_kind IN ('locked', 'unlock_pending')","false"),
+        ("legacy closed omitted","a.state_kind = 'closed'","false"),
         ("cut source transaction omitted","AND xmin=pg_current_xact_id()::xid",""),
         ("cut source watermark changed","SELECT next_sequence-1 INTO cutoff","SELECT next_sequence INTO cutoff"),
         ("unresolved admission omitted","IF app.account_ticket_cut_pending(NEW.account_id)","IF false"),

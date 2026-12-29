@@ -5199,6 +5199,64 @@ def fresh_apply():
         space_owner_checks.check(role_session, _0031_genesis_statements, _PRIMARY_0031,
                                  require_verified_owner_composite=True)
         space_owner_checks.check_fingerprint(role_session)
+    legacy_account_cut_upgrade_rejected()
+
+
+def legacy_account_cut_upgrade_rejected():
+    """0062 must refuse a committed, legal old cut without a known cutoff.
+
+    The original guarded lock head/operation is synthetic structural
+    fixture data, not proof of the native account authority adapter.
+    No unlock is executed and no historic watermark is fabricated.
+    """
+    with fixture() as cid:
+        cmd = psql(cid, "postgres")
+        version = int(subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True))
+        require(170000 <= version < 180000, "PG major must be 17")
+        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
+        run(cid, range(1, 62), final=False)
+        db = login_checks.Db(lambda user: psql(cid, user))
+        account, _, _ = login_checks.seed_account(db)
+        # Account genesis already exists. Execute only the exact existing
+        # structural lock head and operation bundle in a fresh app-role tx;
+        # 0052 itself creates the cut and checks the source at COMMIT.
+        bundle = _0030_lock_statements(account)[-2:]
+        db.ok("BEGIN;\n" + "\n".join(bundle) + "\nCOMMIT;")
+        snapshot = f"""SELECT l.state_kind,l.generation,l.lock_epoch,
+                       c.source_kind,c.source_operation_id,c.mark_kind,
+                       c.source_generation,c.lock_epoch,c.recorded_at,
+                       o.operation_kind,o.resulting_generation,o.occurred_at
+                FROM app.account_locks l
+                JOIN app.space_fixture_account_read_cuts c USING(account_id)
+                JOIN app.account_lock_operations o
+                  ON (o.account_id,o.operation_id)=(c.account_id,c.source_operation_id)
+                WHERE l.account_id='{account}';"""
+        before = db.ok(snapshot)
+        require(len(before) == 1 and before[0].startswith(
+            f"locked|2|1|lock|{_LOCK_OPERATION_0030}|account|2|1|"),
+            "0062 actual committed legacy source cut missing")
+
+        migration = next(m for m in runner.discover_migrations(DB / "migrations") if m.version == 62)
+        _begin, insert, source, _verify = runner.build_apply_steps(migration)
+        data = (DB / "migrations" / source.source_name).read_bytes()
+        require(runner.validate_file_bytes(migration.name, data) == source.source_sha256, migration.name)
+        with contextlib.closing(Session(cid, on_error_stop=False)) as s:
+            s.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+            s.send("BEGIN;")
+            s.bind(insert.sql, insert.parameters)
+            errors, probe = send_planted_migration(s, base64.b64encode(data).decode("ascii"))
+            s.send("ROLLBACK;")
+            require_preflight_rejection(62, "committed legacy account cut", preflight_message(migration.name, data),
+                                        errors, probe)
+            require(s.send("SELECT count(*) FROM migration.applied_migrations;") == ["61"],
+                    "0062 legacy refusal changed migration ledger")
+            require(s.send("SELECT to_regclass('app.account_ticket_cut_obligations') IS NULL,"
+                           "to_regclass('app.account_ticket_cut_expiry_receipts') IS NULL;") == ["t|t"],
+                    "0062 legacy refusal left obligation or receipt tables")
+            require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "advisory lock release failed")
+        require(db.ok(snapshot) == before, "0062 legacy refusal changed the original source witness")
+        print("0062 committed prefix61 legacy locked cut: preflight refusal, source and ledger unchanged",
+              flush=True)
 
 
 def historical_owner():

@@ -235,3 +235,37 @@ valid only for its exact commit.
 Smith's "Xử lý xong mới mở" and real 24-hour window remain unchanged.
 There is no production security unlock implementation or self-approved
 authority. Do not claim 9A complete or promote any gate.
+
+### Legacy preflight follow-up (WIP)
+
+For a pre-0062 committed account cut with no defensible historical ticket
+cutoff, the proposed still-unmerged 0062 preflight rejects an affected
+account that is currently locked, unlock_pending, or closed. It does not
+synthesize a cutoff from today's counter, create an obligation for old
+history, or claim an expiry/mark receipt. This is a migration refusal,
+not an account recovery flow. The check holds table locks on the account authority heads and their
+source-cut table until the new trigger commits, so an old writer cannot
+slip between the data check and trigger installation. No other migration
+or catalog object is changed. Only the data-check DO statement's static pin changes; actual
+PG catalog and migration behavior still require independent measurement.
+
+A dedicated disposable prefix61 test is added to the existing fresh-chain
+lane after the ordinary fixture's successful new-chain test. It commits
+a synthetic guarded lock head and exact operation row (not a real native
+account domain adapter), verifies the original source witness, attempts
+0062 and requires its specific generic preflight refusal, unchanged
+migration ledger61, original source and absent new tables. No unlock is
+attempted. Before the fix, the same legacy source is not considered by
+the preflight. Actual old-RED/new-GREEN execution is pending. Static
+mutation controls independently pin the legacy source, locked/pending
+and closed predicates. The runtime regression targets the locked source;
+actual closed and unlock_pending cases are not claimed as executed.
+
+A blocked legacy closed/locked account may require a separately reviewed
+historical reconciliation/upgrade decision (especially irreversible
+closure). An operator should halt the migration and review the affected
+history with the project authority; no deleting cuts, bypassing preflight,
+forcing account-state changes or pretending the old cut was settled.
+No production unlock or alteration of 24h policy. Owner-debt/member
+old-view raw lease remains separate unresolved review; no broad guard
+or test for that previously blocked operation appears in this change.
