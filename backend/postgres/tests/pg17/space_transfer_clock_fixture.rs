@@ -400,3 +400,133 @@ async fn null_future_stale_and_mutated_verified_times_remain_denied() {
     );
     tx.rollback().await.unwrap();
 }
+
+#[tokio::test]
+async fn batch_reservation_after_real_three_second_wait_retains_source_provenance() {
+    let pg = &store().await;
+    let (owner, member, space) = joined(pg).await;
+    for _ in 0..2 {
+        let upload = reserve_and_fake_verify(pg, owner, space).await;
+        let mv: i64 =
+            sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+                .bind(space.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        pg.commit_fake_space_upload(
+            owner,
+            FixtureCommitUpload {
+                space_id: space,
+                upload_id: upload.upload_id,
+                operation_id: UploadOperationId::new(),
+            },
+            u64::try_from(mv).unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    let request = intent(space, member).await;
+    pg.request_fake_space_transfer(owner, request, proof(owner, request))
+        .await
+        .unwrap();
+    let begin = FixtureTransferOperation {
+        operation: LifecycleOperationId::new(),
+        ..request
+    };
+    let req = pg
+        .observe_fake_transfer_requirements(member, begin)
+        .await
+        .unwrap();
+    let at = UnixSeconds::new(now());
+    let capacity = FixtureTransferCapacityProof::from_server_verification(
+        member,
+        begin,
+        req.destination_cloud,
+        req.destination_storage,
+        req.required,
+        req.required,
+        at,
+        UnixSeconds::new(at.get() + 60),
+    );
+    let reauth = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        member.expected.account_id,
+        Some(member.device_id),
+        SensitiveOperationId::from_uuid(begin.operation.as_uuid()).unwrap(),
+        SensitiveAction::TransferOwnership {
+            space,
+            recipient: member.expected.account_id,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        fixture_transfer_begin_binding(member, begin, capacity),
+        GrantSessionBinding::from_server_session(member.session_id).unwrap(),
+    );
+    let result = pg
+        .begin_fake_space_transfer_copy_after_first_real_wait(member, begin, reauth, capacity)
+        .await;
+    if result.is_err() {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM app.space_fixture_transfer_runs WHERE transfer_id=$1",
+        )
+        .bind(begin.transfer.as_uuid())
+        .fetch_one(&mut admin().await)
+        .await
+        .unwrap();
+        assert_eq!(
+            n, 0,
+            "failed native begin must rollback entire run and reservations"
+        );
+        let phase: String =
+            sqlx::query_scalar("SELECT phase_kind FROM app.space_lifecycles WHERE space_id=$1")
+                .bind(space.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        assert_eq!(phase, "transfer_waiting");
+    }
+    let started =
+        result.expect("actual >2s batch reservation must not fail legitimate native begin");
+    assert_eq!(started.object_count, 2);
+    assert_eq!(started.required_bytes, 200);
+    let result:(i64,i64)=sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE o.updated_at=r.started_at AND o.state='reserved' AND o.generation=1) FROM app.space_fixture_transfer_objects o JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE o.transfer_id=$1").bind(begin.transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(result, (2, 2));
+    let run = begin.transfer.as_uuid();
+    let mut db = admin().await;
+    let stamp: Option<String> = sqlx::query_scalar(
+        "SELECT genesis_txid::text FROM app.space_fixture_transfer_runs WHERE transfer_id=$1",
+    )
+    .bind(run)
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert!(stamp.is_some());
+    let (source,size,digest,started):(Uuid,i64,Vec<u8>,i64)=sqlx::query_as("SELECT o.source_object,o.ciphertext_size,o.ciphertext_digest,extract(epoch FROM r.started_at)::bigint FROM app.space_fixture_transfer_objects o JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE o.transfer_id=$1 ORDER BY o.source_object LIMIT 1").bind(run).fetch_one(&mut db).await.unwrap();
+    for (role, code) in [("duetvault_app", "55000"), ("duetvault_worker", "42501")] {
+        let mut tx = db.begin().await.unwrap();
+        let set = match role {
+            "duetvault_app" => "SET LOCAL ROLE duetvault_app",
+            _ => "SET LOCAL ROLE duetvault_worker",
+        };
+        sqlx::query(set).execute(&mut *tx).await.unwrap();
+        let err=sqlx::query("INSERT INTO app.space_fixture_transfer_objects(transfer_id,source_object,destination_object,ciphertext_size,ciphertext_digest,generation,state,updated_at) VALUES($1,$2,$3,$4,$5,1,'reserved',to_timestamp($6))").bind(run).bind(source).bind(Uuid::new_v4()).bind(size).bind(&digest).bind(started).execute(&mut *tx).await.unwrap_err();
+        assert_eq!(
+            err.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some(code)
+        );
+        tx.rollback().await.unwrap();
+    }
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let err=sqlx::query("UPDATE app.space_fixture_transfer_runs SET genesis_txid=pg_current_xact_id(),generation=generation+1 WHERE transfer_id=$1").bind(run).execute(&mut *tx).await.unwrap_err();
+    assert_eq!(
+        err.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("55000")
+    );
+    tx.rollback().await.unwrap();
+    let result:(i64,i64,Option<String>)=sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE o.updated_at=r.started_at AND o.state='reserved' AND o.generation=1),r.genesis_txid::text FROM app.space_fixture_transfer_objects o JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE o.transfer_id=$1 GROUP BY r.genesis_txid").bind(run).fetch_one(&mut db).await.unwrap();
+    assert_eq!(result, (2, 2, stamp));
+}

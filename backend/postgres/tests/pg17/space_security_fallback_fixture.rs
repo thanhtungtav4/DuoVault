@@ -821,3 +821,100 @@ async fn device_revoke_after_actual_observed_expiry_preserves_expired_state_and_
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn device_revoke_while_cloud_quota_locked_preserves_policy_and_all_content_cuts() {
+    // Native PG case uses the existing independently scoped synthetic
+    // capacity verification seam. The separate Work8 TCP provider test
+    // establishes actual fake drive zero-capacity and restored capacity.
+    // No direct lifecycle row planting or fake security unlock here.
+    let pg = store().await;
+    let (mut owner, member, secondary, space) =
+        joined_with_secondary(&pg, DeleteMode::Recovery24h).await;
+    let object = publish(&pg, owner, space).await.objects[0].object_id;
+    let old_upload = reserve_and_fake_verify(&pg, owner, space).await;
+    let lease = pg.issue_fake_read_lease(member, space).await.unwrap();
+    let ticket = pg
+        .issue_fake_read_ticket(member, space, lease.lease_id, object, 0, 100, false)
+        .await
+        .unwrap();
+    let challenge = pg
+        .issue_fake_read_challenge(member, ticket.ticket_id)
+        .await
+        .unwrap();
+    pg.consume_fake_read_ticket(duovault_postgres::FixtureReadPresentation {
+        ticket: ticket.ticket_id,
+        challenge: challenge.challenge_id,
+        proof: challenge.proof,
+        start: 0,
+        len: 100,
+    })
+    .await
+    .unwrap();
+    let permit = pg
+        .permit_fake_read_chunk(ticket.ticket_id, 100)
+        .await
+        .unwrap();
+    pg.serve_fake_read_permit(permit.permit).await.unwrap();
+    let scope = pg.fake_cloud_policy_scope(space).await.unwrap();
+    let at = UnixSeconds::new(now());
+    pg.apply_fake_cloud_policy_capacity(
+        duovault_postgres::FixtureCloudPolicyCapacityProof::from_server_verification(
+            scope,
+            LifecycleOperationId::new(),
+            0,
+            at,
+            UnixSeconds::new(at.get() + 60),
+        ),
+    )
+    .await
+    .unwrap();
+    let before:(bool,bool,i64,i64)=sqlx::query_as("SELECT l.cloud_quota_policy_lock,l.security_lock,s.policy_version,s.upload_state_version FROM app.space_lifecycles l JOIN app.spaces s USING(space_id) WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert!(before.0);
+    assert!(!before.1);
+    assert!(
+        pg.egress_fake_read_permit(permit.permit, 100)
+            .await
+            .is_err()
+    );
+    let _event = revoke(&pg, &mut owner, secondary).await;
+    let after:(bool,bool,i64,i64)=sqlx::query_as("SELECT l.cloud_quota_policy_lock,l.security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id),s.policy_version,s.upload_state_version FROM app.space_lifecycles l JOIN app.spaces s USING(space_id) WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(after, (true, true, before.2 + 1, before.3 + 1));
+    assert!(
+        pg.egress_fake_read_permit(permit.permit, 100)
+            .await
+            .is_err()
+    );
+    assert!(
+        pg.permit_fake_read_chunk(ticket.ticket_id, 1)
+            .await
+            .is_err()
+    );
+    let (egress,active):(i64,bool)=sqlx::query_as("SELECT (SELECT egress_bytes FROM app.space_fixture_read_progress WHERE ticket_id=$1),EXISTS(SELECT 1 FROM app.leases WHERE space_id=$2 AND state='active')").bind(ticket.ticket_id.as_uuid()).bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!((egress, active), (0, false));
+    let manifest: i64 =
+        sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert!(
+        pg.commit_fake_space_upload(
+            owner,
+            FixtureCommitUpload {
+                space_id: space,
+                upload_id: old_upload.upload_id,
+                operation_id: UploadOperationId::new()
+            },
+            u64::try_from(manifest).unwrap()
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        pg.reserve_fake_space_upload(owner, fresh_upload(space))
+            .await
+            .is_err()
+    );
+    assert!(pg.issue_fake_read_lease(member, space).await.is_err());
+}

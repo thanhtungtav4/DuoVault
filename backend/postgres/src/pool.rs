@@ -51,7 +51,22 @@ impl From<sqlx::Error> for ConnectError {
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,
+    #[cfg(pg17_tests)]
+    pub(crate) fixture_claim_cursors: std::sync::Arc<FixtureClaimCursors>,
 }
+
+/// Scheduling hints only, never provider authority. Clones share a bounded
+/// rotating cursor per fixture queue. Restart resets discovery to its first
+/// row; repeated polls move past an unavailable prefix without durable debt.
+#[cfg(pg17_tests)]
+#[derive(Default)]
+pub(crate) struct FixtureClaimCursors {
+    pub(crate) copy: tokio::sync::Mutex<Option<(uuid::Uuid, uuid::Uuid)>>,
+    pub(crate) purge: tokio::sync::Mutex<Option<(uuid::Uuid, uuid::Uuid)>>,
+    pub(crate) deletion: tokio::sync::Mutex<Option<(uuid::Uuid, uuid::Uuid)>>,
+}
+#[cfg(pg17_tests)]
+pub(crate) const FIXTURE_CLAIM_SCAN_LIMIT: usize = 4;
 
 impl fmt::Debug for PgStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -97,7 +112,11 @@ impl PgStore {
                 })
             })
             .connect_lazy_with(options.clone());
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            #[cfg(pg17_tests)]
+            fixture_claim_cursors: std::sync::Arc::default(),
+        })
     }
 
     /// CSDL trả lời và schema đúng mức mong đợi.

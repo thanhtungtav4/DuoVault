@@ -30,6 +30,17 @@ type Key = (Uuid, Uuid);
 struct Store {
     objects: HashMap<Key, Object>,
     bytes: usize,
+    #[cfg(feature = "dev-lifecycle-worker")]
+    failure_target: Option<FailureTarget>,
+    #[cfg(feature = "dev-lifecycle-worker")]
+    failure_receipts: HashMap<Uuid, crate::fake_lifecycle_worker::DefinitiveFailureReceipt>,
+}
+#[cfg(feature = "dev-lifecycle-worker")]
+#[derive(Clone, Copy)]
+struct FailureTarget {
+    space: Uuid,
+    episode: Uuid,
+    key: Key,
 }
 enum Object {
     Complete {
@@ -154,6 +165,15 @@ fn build_router(
     transfer: bool,
     max_total: usize,
 ) -> Option<Router> {
+    build_router_with_state(write, delete, read, transfer, max_total).map(|(router, _)| router)
+}
+fn build_router_with_state(
+    write: &str,
+    delete: &str,
+    read: Option<&str>,
+    transfer: bool,
+    max_total: usize,
+) -> Option<(Router, Arc<Provider>)> {
     #[cfg(not(feature = "dev-transfer"))]
     let _ = transfer;
     #[cfg(not(feature = "dev-read"))]
@@ -196,10 +216,19 @@ fn build_router(
         get(read_range),
     );
     #[cfg(feature = "dev-lifecycle-worker")]
-    let routes = routes.route(
-        "/internal/fake/v1/objects/{connection}/{object}/verification",
-        get(verify_exact_deletion),
-    );
+    let routes = routes
+        .route(
+            "/internal/fake/v1/objects/{connection}/{object}/verification",
+            get(verify_exact_deletion),
+        )
+        .route(
+            "/internal/fake/v1/objects/{connection}/{object}/lifecycle-attempt",
+            post(lifecycle_attempt),
+        )
+        .route(
+            "/internal/fake/v1/objects/{connection}/{object}/lifecycle-failure/{receipt}",
+            get(verify_lifecycle_failure),
+        );
     #[cfg(feature = "dev-transfer")]
     let routes = if transfer {
         routes
@@ -218,8 +247,60 @@ fn build_router(
     } else {
         routes
     };
-    Some(routes.with_state(state))
+    Some((routes.with_state(state.clone()), state))
 }
+/// Explicit synthetic fault controller, no HTTP configuration route.
+/// The test harness can install one exact fault only on a real complete
+/// object already held by this same fake provider. It cannot select an
+/// arbitrary unknown object or change the receipt after observation.
+#[cfg(all(feature = "dev-lifecycle-worker", feature = "dev-read"))]
+pub struct LifecycleFailureControl {
+    state: Arc<Provider>,
+}
+#[cfg(all(feature = "dev-lifecycle-worker", feature = "dev-read"))]
+impl LifecycleFailureControl {
+    pub async fn configure(
+        &self,
+        space: Uuid,
+        episode: Uuid,
+        connection: Uuid,
+        object: Uuid,
+    ) -> bool {
+        if [space, episode, connection, object]
+            .iter()
+            .any(Uuid::is_nil)
+        {
+            return false;
+        }
+        let mut store = self.state.store.lock().await;
+        let key = (connection, object);
+        if store.failure_target.is_some()
+            || !matches!(store.objects.get(&key), Some(Object::Complete { .. }))
+        {
+            return false;
+        }
+        store.failure_target = Some(FailureTarget {
+            space,
+            episode,
+            key,
+        });
+        true
+    }
+}
+#[cfg(all(feature = "dev-lifecycle-worker", feature = "dev-read"))]
+#[must_use]
+pub fn lifecycle_failure_router(
+    write: &str,
+    delete: &str,
+    read: &str,
+) -> Option<(Router, LifecycleFailureControl)> {
+    if !valid_token(read) || read == write || read == delete {
+        return None;
+    }
+    let (router, state) = build_router_with_state(write, delete, Some(read), false, MAX_TOTAL)?;
+    Some((router, LifecycleFailureControl { state }))
+}
+
 async fn write_object(
     State(s): State<Arc<Provider>>,
     Path((c, o)): Path<(String, String)>,
@@ -456,6 +537,9 @@ async fn purge(
         return deny();
     };
     let mut store = s.store.lock().await;
+    if failure_target_matches(&store, key) {
+        return deny();
+    }
     if !store.objects.contains_key(&key) && store.objects.len() >= MAX_ROWS {
         return retry();
     }
@@ -467,6 +551,121 @@ async fn purge(
     };
     store.bytes -= freed;
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[cfg(feature = "dev-lifecycle-worker")]
+fn failure_target_matches(store: &Store, key: Key) -> bool {
+    store.failure_target.is_some_and(|t| t.key == key)
+}
+#[cfg(not(feature = "dev-lifecycle-worker"))]
+fn failure_target_matches(_store: &Store, _key: Key) -> bool {
+    false
+}
+#[cfg(feature = "dev-lifecycle-worker")]
+fn failure_no_store(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        "cache-control",
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+#[cfg(feature = "dev-lifecycle-worker")]
+async fn lifecycle_attempt(
+    State(s): State<Arc<Provider>>,
+    Path((c, o)): Path<(String, String)>,
+    request: axum::extract::Request,
+) -> Response {
+    use crate::fake_lifecycle_worker::{DefinitiveFailureReceipt, DeletionAttempt, FailureKind};
+    if !auth(request.headers(), &s.delete_token) {
+        return failure_no_store(deny());
+    }
+    let Some(key) = key(&c, &o) else {
+        return failure_no_store(deny());
+    };
+    let Ok(body) = to_bytes(request.into_body(), 1024).await else {
+        return failure_no_store(deny());
+    };
+    let Ok(attempt) = serde_json::from_slice::<DeletionAttempt>(&body) else {
+        return failure_no_store(deny());
+    };
+    if attempt.connection != key.0
+        || attempt.object != key.1
+        || attempt.space.is_nil()
+        || attempt.episode.is_nil()
+        || attempt.claim.is_nil()
+        || attempt.fence == 0
+    {
+        return failure_no_store(deny());
+    }
+    let mut store = s.store.lock().await;
+    if let Some(target) = store.failure_target.filter(|t| t.key == key) {
+        if target.space != attempt.space
+            || target.episode != attempt.episode
+            || !matches!(store.objects.get(&key), Some(Object::Complete { .. }))
+        {
+            return failure_no_store(deny());
+        }
+        let receipt = if let Some(existing) = store
+            .failure_receipts
+            .values()
+            .find(|r| r.attempt == attempt)
+        {
+            *existing
+        } else {
+            if store.failure_receipts.len() >= MAX_ROWS {
+                return failure_no_store(retry());
+            }
+            let receipt = DefinitiveFailureReceipt {
+                receipt_id: Uuid::new_v4(),
+                kind: FailureKind::DefinitiveFailure,
+                attempt,
+            };
+            store.failure_receipts.insert(receipt.receipt_id, receipt);
+            receipt
+        };
+        return failure_no_store((StatusCode::UNPROCESSABLE_ENTITY, Json(receipt)).into_response());
+    }
+    if !store.objects.contains_key(&key) && store.objects.len() >= MAX_ROWS {
+        return failure_no_store(retry());
+    }
+    let old = store.objects.insert(key, Object::Purged);
+    let freed = match old {
+        Some(Object::Complete { data, .. }) => data.len(),
+        Some(Object::Multipart { bytes, .. }) => bytes,
+        _ => 0,
+    };
+    store.bytes -= freed;
+    failure_no_store(StatusCode::NO_CONTENT.into_response())
+}
+#[cfg(feature = "dev-lifecycle-worker")]
+async fn verify_lifecycle_failure(
+    State(s): State<Arc<Provider>>,
+    Path((c, o, r)): Path<(String, String, String)>,
+    request: axum::extract::Request,
+) -> Response {
+    if !auth(request.headers(), &s.delete_token) {
+        return failure_no_store(deny());
+    }
+    let (Some(key), Ok(id)) = (key(&c, &o), Uuid::parse_str(&r)) else {
+        return failure_no_store(deny());
+    };
+    if !matches!(to_bytes(request.into_body(),0).await,Ok(bytes) if bytes.is_empty()) {
+        return failure_no_store(deny());
+    }
+    let store = s.store.lock().await;
+    let Some(receipt) = store.failure_receipts.get(&id) else {
+        return failure_no_store(deny());
+    };
+    if receipt.attempt.connection != key.0
+        || receipt.attempt.object != key.1
+        || !matches!(store.objects.get(&key), Some(Object::Complete { .. }))
+        || !store.failure_target.is_some_and(|t| {
+            t.key == key && t.space == receipt.attempt.space && t.episode == receipt.attempt.episode
+        })
+    {
+        return failure_no_store(deny());
+    }
+    failure_no_store(Json(*receipt).into_response())
 }
 
 // Closed byte range grammar. Reject suffix, open, multiple and ambiguous

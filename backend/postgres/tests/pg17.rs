@@ -65,10 +65,18 @@ mod space_item_deletion_fixture;
 mod space_lifecycle_fixture;
 
 #[cfg(pg17_tests)]
+#[path = "pg17/space_expiry_extension_guard_fixture.rs"]
+mod space_expiry_extension_guard_fixture;
+
+#[cfg(pg17_tests)]
+#[path = "pg17/space_extension_fixture.rs"]
+mod space_extension_fixture;
+
+#[cfg(pg17_tests)]
 #[path = "pg17/space_transfer_fixture.rs"]
 mod space_transfer_fixture;
 
-#[cfg(pg17_tests)]
+#[cfg(all(unix, pg17_tests))]
 #[path = "pg17/space_transfer_clock_fixture.rs"]
 mod space_transfer_clock_fixture;
 
@@ -599,3 +607,14 @@ mod space_notice_fixture;
 #[cfg(pg17_tests)]
 #[path = "pg17/space_security_fallback_fixture.rs"]
 mod space_security_fallback_fixture;
+
+#[cfg(all(unix, pg17_tests))]
+#[path = "pg17/space_delete_mode_fixture.rs"]
+mod space_delete_mode_fixture;
+#[cfg(all(unix, pg17_tests))]
+#[path = "pg17/space_provider_failure_fixture.rs"]
+mod space_provider_failure_fixture;
+
+#[cfg(all(unix, pg17_tests))]
+#[path = "pg17/space_cloud_migration_fixture.rs"]
+mod space_cloud_migration_fixture;
