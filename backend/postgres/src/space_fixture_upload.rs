@@ -167,7 +167,8 @@ impl PgStore {
             if let Some(record)=records.entries.iter().find(|r|r.operation_uuid==input.reserve_operation.as_uuid()){
                 let reference:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_upload_operation_refs WHERE space_id=$1 AND operation_id=$2 AND upload_id=$3 AND item_id=$4 AND actor_account_id=$5 AND kind='reserve')")
                     .bind(input.space_id.as_uuid()).bind(input.reserve_operation.as_uuid()).bind(input.upload_id.as_uuid()).bind(input.item_id.as_uuid()).bind(a.as_uuid()).fetch_one(&mut *conn).await?;
-                return if reference&&record.fingerprint==fp{Ok(FixtureReserveUploadOutcome::AlreadyReserved)}else{Err(INVALID)};
+                let current:bool=sqlx::query_scalar("SELECT app.space_fixture_upload_account_current($1)").bind(input.upload_id.as_uuid()).fetch_one(&mut *conn).await?;
+                return if reference&&record.fingerprint==fp&&current{Ok(FixtureReserveUploadOutcome::AlreadyReserved)}else{Err(INVALID)};
             }
             let dest:(Uuid,Uuid)=sqlx::query_as("SELECT st.destination_cloud_connection_id,st.destination_storage_connection_id FROM app.space_cloud_storages st JOIN app.account_cloud_connections c ON c.cloud_connection_id=st.destination_cloud_connection_id AND c.storage_connection_id=st.destination_storage_connection_id AND c.owner_account_id=st.owner_account_id WHERE st.space_id=$1 AND st.owner_account_id=$2 AND st.phase='idle' AND c.state_kind='connected'")
                 .bind(input.space_id.as_uuid()).bind(owner.as_uuid()).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
@@ -410,6 +411,8 @@ impl PgStore {
             crate::space_fixture_lifecycle::require_unexpired_space(conn,input.space_id,now).await?;
             let mut rows=load(conn,input.space_id,owner,now).await?;
             let mut upload=load_upload(conn,input,owner,now).await?;
+            let current:bool=sqlx::query_scalar("SELECT app.space_fixture_upload_account_current($1)").bind(input.upload_id.as_uuid()).fetch_one(&mut *conn).await?;
+            if !current{return Err(INVALID)}
             let account=actor.expected.account_id;
             if upload.actor()!=account||upload.device_id()!=actor.device_id{return Err(INVALID)}
             let member=if owner==account {MembershipState::Active(Role::Owner)}else if rows.lifecycle.member()==Some(account){MembershipState::Active(Role::Member)}else{return Err(INVALID)};

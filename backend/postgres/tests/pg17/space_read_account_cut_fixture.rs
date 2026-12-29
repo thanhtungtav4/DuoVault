@@ -113,7 +113,43 @@ async fn account_head_cut(kind: &str) {
             ("closure".into(), "account".into(), 2, None)
         }
     );
+    let watermark: i64 = sqlx::query_scalar(
+        "SELECT cutoff_sequence FROM app.account_ticket_cut_obligations WHERE account_id=$1",
+    )
+    .bind(a.as_uuid())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let head: i64 = sqlx::query_scalar(
+        "SELECT next_sequence-1 FROM app.account_access_tickets WHERE account_id=$1",
+    )
+    .bind(a.as_uuid())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(watermark, head);
     tx.commit().await.unwrap();
+    let pending: bool = sqlx::query_scalar("SELECT app.account_ticket_cut_pending($1)")
+        .bind(a.as_uuid())
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    assert!(pending);
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let prematurely=sqlx::query("INSERT INTO app.account_ticket_cut_expiry_receipts(account_id,source_kind,source_operation_id,observed_at) SELECT account_id,source_kind,source_operation_id,clock_timestamp() FROM app.account_ticket_cut_obligations WHERE account_id=$1")
+        .bind(a.as_uuid()).execute(&mut *tx).await.unwrap_err();
+    assert_eq!(
+        prematurely
+            .as_database_error()
+            .and_then(|e| e.code())
+            .as_deref(),
+        Some("55000")
+    );
+    tx.rollback().await.unwrap();
     let still_live:bool=sqlx::query_scalar("SELECT revoked_at IS NULL AND expires_at>clock_timestamp() FROM app.account_auth_sessions WHERE session_id=$1").bind(member.session_id).fetch_one(&mut c).await.unwrap();
     assert!(
         still_live,
