@@ -51,6 +51,7 @@ pub struct FixtureCompletePermit {
     pub ciphertext_digest: [u8; 32],
 }
 struct BoundObject {
+    upload: Uuid,
     owner: AccountId,
     actor: AccountId,
     space: SpaceId,
@@ -59,9 +60,10 @@ struct BoundObject {
     connection_owner: Uuid,
 }
 async fn object_scope(conn: &mut PgConnection, object: Uuid) -> Result<BoundObject, StoreError> {
-    let row=sqlx::query("SELECT o.space_id,o.cloud_connection_id,u.actor_account_id,u.device_id,u.owner_at_reserve_account_id,c.owner_account_id AS connection_owner FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id WHERE o.object_id=$1")
+    let row=sqlx::query("SELECT o.upload_id,o.space_id,o.cloud_connection_id,u.actor_account_id,u.device_id,u.owner_at_reserve_account_id,c.owner_account_id AS connection_owner FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id WHERE o.object_id=$1")
         .bind(object).fetch_optional(conn).await?.ok_or(INVALID)?;
     Ok(BoundObject {
+        upload: row.try_get("upload_id")?,
         owner: AccountId::from_uuid(row.try_get("owner_at_reserve_account_id")?).ok_or(INVALID)?,
         actor: AccountId::from_uuid(row.try_get("actor_account_id")?).ok_or(INVALID)?,
         space: SpaceId::from_uuid(row.try_get("space_id")?).ok_or(INVALID)?,
@@ -70,9 +72,23 @@ async fn object_scope(conn: &mut PgConnection, object: Uuid) -> Result<BoundObje
         connection_owner: row.try_get("connection_owner")?,
     })
 }
-async fn lock_scope(conn: &mut PgConnection, scope: &BoundObject) -> Result<(), StoreError> {
+async fn lock_scope(
+    conn: &mut PgConnection,
+    scope: &BoundObject,
+    positive: bool,
+) -> Result<(), StoreError> {
     lock_registry_pair(conn, scope.owner, scope.actor).await?;
     owner_eligible(conn, scope.owner).await?;
+    if positive {
+        let current: bool =
+            sqlx::query_scalar("SELECT app.space_fixture_upload_account_current($1)")
+                .bind(scope.upload)
+                .fetch_one(&mut *conn)
+                .await?;
+        if !current {
+            return Err(INVALID);
+        }
+    }
     let cloud_owner:Option<Uuid>=sqlx::query_scalar("SELECT owner_account_id FROM app.account_cloud_connections WHERE cloud_connection_id=$1 AND state_kind='connected' FOR SHARE").bind(scope.storage).fetch_optional(&mut *conn).await?;
     if cloud_owner != Some(scope.owner.as_uuid()) || scope.connection_owner != scope.owner.as_uuid()
     {
@@ -126,7 +142,7 @@ impl PgStore {
         tx.run(async|conn|{
             let scope=object_scope(conn,input.object_id).await?;
             if scope.actor!=actor.expected.account_id||scope.device!=actor.device_id.as_uuid(){return Err(INVALID)}
-            lock_scope(conn,&scope).await?;
+            lock_scope(conn,&scope,true).await?;
             let at=db_now(conn).await?;
             let registry=crate::device_registry_read::load_locked(conn,&actor.expected,at).await?;
             let (authority,identity)=account_snapshot(conn,&actor.expected).await?;
@@ -160,7 +176,7 @@ impl PgStore {
         let permit=tx.run(async|conn|{
             let (object,session):(Uuid,Uuid)=sqlx::query_as("SELECT object_id,session_id FROM app.space_fixture_write_tickets WHERE ticket_id=$1").bind(ticket).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
             let scope=object_scope(conn,object).await?;
-            lock_scope(conn,&scope).await?;
+            lock_scope(conn,&scope,true).await?;
             lock_ticket_session(conn,scope.actor,session).await?;
             let row=sqlx::query("SELECT part_index,byte_count,body_digest,floor(extract(epoch FROM deadline_at))::bigint AS deadline FROM app.space_fixture_write_tickets WHERE ticket_id=$1 AND object_id=$2 AND session_id=$3 AND state='issued' FOR UPDATE")
                 .bind(ticket).bind(object).bind(session).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
@@ -191,7 +207,7 @@ impl PgStore {
         tx.run(async|conn|{
             let (object,session):(Uuid,Uuid)=sqlx::query_as("SELECT object_id,session_id FROM app.space_fixture_write_tickets WHERE ticket_id=$1").bind(ticket).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
             let scope=object_scope(conn,object).await?;
-            lock_scope(conn,&scope).await?;
+            lock_scope(conn,&scope,true).await?;
             lock_ticket_session(conn,scope.actor,session).await?;
             let row=sqlx::query("SELECT state,body_digest,byte_count FROM app.space_fixture_write_tickets WHERE ticket_id=$1 FOR UPDATE").bind(ticket).fetch_one(&mut *conn).await?;
             let stored:Vec<u8>=row.try_get("body_digest")?;
@@ -223,7 +239,7 @@ impl PgStore {
         let permit=tx.run(async|conn|{
             let scope=object_scope(conn,object).await?;
             if scope.actor!=actor.expected.account_id||scope.device!=actor.device_id.as_uuid(){return Err(INVALID)}
-            lock_scope(conn,&scope).await?;
+            lock_scope(conn,&scope,true).await?;
             let at=db_now(conn).await?;
             let registry=crate::device_registry_read::load_locked(conn,&actor.expected,at).await?;
             let (authority,identity)=account_snapshot(conn,&actor.expected).await?;
@@ -256,7 +272,7 @@ impl PgStore {
         tx.run(async|conn|{
             let scope=object_scope(conn,object).await?;
             if scope.actor!=actor.expected.account_id||scope.device!=actor.device_id.as_uuid(){return Err(INVALID)}
-            lock_scope(conn,&scope).await?;
+            lock_scope(conn,&scope,true).await?;
             let at=db_now(conn).await?;
             let registry=crate::device_registry_read::load_locked(conn,&actor.expected,at).await?;
             let (authority,identity)=account_snapshot(conn,&actor.expected).await?;
@@ -286,7 +302,7 @@ impl PgStore {
         let mut tx = self.begin().await?;
         tx.run(async|conn|{
             let (object,session):(Uuid,Uuid)=sqlx::query_as("SELECT object_id,session_id FROM app.space_fixture_write_tickets WHERE ticket_id=$1").bind(ticket).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
-            let scope=object_scope(conn,object).await?;lock_scope(conn,&scope).await?;lock_ticket_session(conn,scope.actor,session).await?;
+            let scope=object_scope(conn,object).await?;lock_scope(conn,&scope,false).await?;lock_ticket_session(conn,scope.actor,session).await?;
             let n=sqlx::query("UPDATE app.space_fixture_write_tickets SET state='aborted',generation=generation+1 WHERE ticket_id=$1 AND state='in_flight' AND body_digest=$2 AND byte_count=$3").bind(ticket).bind(digest.as_slice()).bind(signed(size)?).execute(&mut *conn).await?.rows_affected();if n!=1{return Err(INVALID)}Ok(())
         }).await?;
         tx.commit().await
@@ -307,7 +323,7 @@ impl PgStore {
         let version=tx.run(async|conn|{
             let scope=object_scope(conn,object).await?;
             if scope.actor!=actor.expected.account_id||scope.device!=actor.device_id.as_uuid(){return Err(INVALID)}
-            lock_scope(conn,&scope).await?;
+            lock_scope(conn,&scope,true).await?;
             let at=db_now(conn).await?;let registry=crate::device_registry_read::load_locked(conn,&actor.expected,at).await?;
             let (authority,identity)=account_snapshot(conn,&actor.expected).await?;
             if authority.account_state!=AccountState::Active||authority.restriction!=AccountRestriction::None{return Err(INVALID)}let (_,now)=current_bound_session(conn,&registry,actor,identity).await?;

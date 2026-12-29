@@ -1512,3 +1512,366 @@ async fn member_upload_refresh_prepare_and_mark_require_current_unrestricted_act
         );
     }
 }
+
+#[tokio::test]
+async fn owner_account_lock_cuts_member_upload_even_at_database_boundary() {
+    use super::space_fixture::{confirm, confirm_input, create_input, issue, seed_actor};
+    use duovault_domain::{
+        ids::EmailIdentityId,
+        lease::AccessMode,
+        permission::MemberPermissions,
+        space_config::{SpaceConfig, UnknownDevicePolicy},
+    };
+    use duovault_postgres::FixtureInviteOutcome;
+    use sqlx::Connection;
+    let pg = store().await;
+    let (owner, cloud) = seed_actor(&pg).await;
+    pg.bind_fake_verified_device(owner).await.unwrap();
+    let mut input = create_input(cloud);
+    input.config = SpaceConfig::new(
+        MemberPermissions {
+            can_view: true,
+            can_add: true,
+            can_delete_own_items: false,
+            can_delete_space: false,
+        },
+        AccessMode::Free,
+        None,
+        true,
+        false,
+        UnknownDevicePolicy::Block,
+    )
+    .unwrap();
+    pg.create_fake_space(owner, input).await.unwrap();
+    let member = bound_candidate(&pg).await;
+    let proof = issue(&pg, owner, input.space_id).await;
+    assert_eq!(
+        pg.consume_fake_invite(member, proof).await.unwrap(),
+        FixtureInviteOutcome::Pending
+    );
+    confirm(&pg, owner, confirm_input(proof, member))
+        .await
+        .unwrap();
+    let reservation = upload(input.space_id, 2);
+    pg.reserve_fake_space_upload(member, reservation.clone())
+        .await
+        .unwrap();
+    let first = single_byte_ticket(reservation.objects[0].object_id, 0);
+    pg.issue_fake_write_ticket(member, first).await.unwrap();
+    pg.consume_fake_write_ticket(first.ticket_id, first.body_digest, 1)
+        .await
+        .unwrap();
+    pg.finish_fake_write_ticket(first.ticket_id, first.body_digest, 1)
+        .await
+        .unwrap();
+    let mut conn = admin().await;
+    let account = owner.expected.account_id;
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(account.as_uuid())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    super::otp_effects::fixture_apply_authority(
+        &mut tx,
+        account,
+        EmailIdentityId::from_uuid(identity).unwrap(),
+        "lock",
+    )
+    .await;
+    tx.commit().await.unwrap();
+    // A real source cut, not an altered clock or invented account state.
+    let cut:i64=sqlx::query_scalar("SELECT count(*) FROM app.space_fixture_account_read_cuts WHERE account_id=$1 AND mark_kind='account' AND lock_epoch=1")
+        .bind(account.as_uuid()).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(cut, 1);
+    let second = single_byte_ticket(reservation.objects[0].object_id, 1);
+    assert!(pg.issue_fake_write_ticket(member, second).await.is_err());
+    // The database must independently enforce the same account authority;
+    // the actor is still a current trusted member, with live session.
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let denied=sqlx::query("WITH t AS MATERIALIZED(SELECT date_trunc('second',clock_timestamp()) AS at) INSERT INTO app.space_fixture_write_tickets(ticket_id,object_id,account_id,device_id,session_id,space_id,part_index,byte_offset,byte_count,body_digest,issued_at,deadline_at,state,generation,updated_at) SELECT $1,$2,$3,$4,$5,$6,1,1,1,$7,at,at+interval '30 seconds','issued',1,at FROM t")
+        .bind(second.ticket_id).bind(second.object_id).bind(member.expected.account_id.as_uuid()).bind(member.device_id.as_uuid()).bind(member.session_id).bind(input.space_id.as_uuid()).bind(second.body_digest.as_slice()).execute(&mut *tx).await;
+    tx.rollback().await.unwrap();
+    assert!(
+        matches!(denied,Err(sqlx::Error::Database(ref e)) if e.code().as_deref()==Some("55000")),
+        "owner cut must deny the app-role issue"
+    );
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.space_fixture_write_tickets WHERE object_id=$1",
+    )
+    .bind(second.object_id)
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn account_cut_empty_journal_has_exact_expiry_receipt_not_mark() {
+    use duovault_domain::ids::EmailIdentityId;
+    use sqlx::Connection;
+    let pg = store().await;
+    let (owner, _) = new_space(&pg).await;
+    let account = owner.expected.account_id;
+    let mut c = admin().await;
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(account.as_uuid())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    super::otp_effects::fixture_apply_authority(
+        &mut tx,
+        account,
+        EmailIdentityId::from_uuid(identity).unwrap(),
+        "lock",
+    )
+    .await;
+    tx.commit().await.unwrap();
+    let stamp:(Uuid,i64,bool)=sqlx::query_as("SELECT source_operation_id,cutoff_sequence,app.account_ticket_cut_pending(account_id) FROM app.account_ticket_cut_obligations WHERE account_id=$1")
+        .bind(account.as_uuid()).fetch_one(&mut c).await.unwrap();
+    assert_eq!((stamp.1, stamp.2), (0, true));
+    for op in [Uuid::new_v4(), stamp.0] {
+        let mut tx = c.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let outcome=sqlx::query("INSERT INTO app.account_ticket_cut_expiry_receipts(account_id,source_kind,source_operation_id,observed_at) VALUES($1,'lock',$2,clock_timestamp())").bind(account.as_uuid()).bind(op).execute(&mut *tx).await;
+        if op == stamp.0 {
+            outcome.unwrap();
+            tx.commit().await.unwrap();
+        } else {
+            assert_eq!(
+                outcome
+                    .unwrap_err()
+                    .as_database_error()
+                    .and_then(|e| e.code())
+                    .as_deref(),
+                Some("55000")
+            );
+            tx.rollback().await.unwrap();
+        }
+    }
+    let result:(bool,String,i64,i64)=sqlx::query_as("SELECT app.account_ticket_cut_pending($1),(SELECT state_kind FROM app.account_locks WHERE account_id=$1),(SELECT count(*) FROM app.account_ticket_cut_expiry_receipts WHERE account_id=$1),(SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1)")
+        .bind(account.as_uuid()).fetch_one(&mut c).await.unwrap();
+    assert_eq!(result, (false, "locked".into(), 1, 0));
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let duplicate=sqlx::query("INSERT INTO app.account_ticket_cut_expiry_receipts(account_id,source_kind,source_operation_id,observed_at) VALUES($1,'lock',$2,clock_timestamp())").bind(account.as_uuid()).bind(stamp.0).execute(&mut *tx).await.unwrap_err();
+    assert_eq!(
+        duplicate
+            .as_database_error()
+            .and_then(|e| e.code())
+            .as_deref(),
+        Some("23505")
+    );
+    tx.rollback().await.unwrap();
+}
+
+/// Exercise real TTL/rate expiry plus observed terminal evidence. No unlock,
+/// abbreviated clock, invented journal mark or new authority adapter.
+#[tokio::test]
+async fn account_cut_receipt_waits_for_actual_write_window_and_terminal() {
+    use duovault_domain::ids::EmailIdentityId;
+    use sqlx::{Connection, PgConnection};
+    async fn receipt(c: &mut PgConnection, account: Uuid, source: Uuid) -> Result<(), sqlx::Error> {
+        let mut tx = c.begin().await?;
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await?;
+        let result=sqlx::query("INSERT INTO app.account_ticket_cut_expiry_receipts(account_id,source_kind,source_operation_id,observed_at) VALUES($1,'lock',$2,clock_timestamp())")
+            .bind(account).bind(source).execute(&mut *tx).await;
+        match result {
+            Ok(_) => tx.commit().await,
+            Err(e) => {
+                tx.rollback().await?;
+                Err(e)
+            }
+        }
+    }
+    fn code(error: &sqlx::Error) -> Option<String> {
+        error
+            .as_database_error()
+            .and_then(|e| e.code())
+            .map(|s| s.into_owned())
+    }
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let account = owner.expected.account_id;
+    let reservation = upload(space, 1);
+    pg.reserve_fake_space_upload(owner, reservation.clone())
+        .await
+        .unwrap();
+    let t = single_byte_ticket(reservation.objects[0].object_id, 0);
+    pg.issue_fake_write_ticket(owner, t).await.unwrap();
+    let mut c = admin().await;
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(account.as_uuid())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    super::otp_effects::fixture_apply_authority(
+        &mut tx,
+        account,
+        EmailIdentityId::from_uuid(identity).unwrap(),
+        "lock",
+    )
+    .await;
+    tx.commit().await.unwrap();
+    let source: Uuid = sqlx::query_scalar(
+        "SELECT source_operation_id FROM app.account_ticket_cut_obligations WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    let initial: (String, i64) = sqlx::query_as(
+        "SELECT state,generation FROM app.space_fixture_write_tickets WHERE ticket_id=$1",
+    )
+    .bind(t.ticket_id)
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    assert_eq!(initial, ("issued".into(), 1));
+    assert_eq!(
+        code(
+            &receipt(&mut c, account.as_uuid(), source)
+                .await
+                .unwrap_err()
+        )
+        .as_deref(),
+        Some("55000")
+    );
+    let still_pending: bool = sqlx::query_scalar("SELECT app.account_ticket_cut_pending($1)")
+        .bind(account.as_uuid())
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    assert!(still_pending);
+    // Wait for the real database window (the normal fixed ticket deadline
+    // and the independently configured rate window); no timestamp plant.
+    sqlx::query("SELECT pg_sleep(greatest(0,extract(epoch FROM greatest(deadline_at,issued_at+interval '60 seconds')-clock_timestamp()))) FROM app.space_fixture_write_tickets WHERE ticket_id=$1")
+        .bind(t.ticket_id).execute(&mut c).await.unwrap();
+    let elapsed:bool=sqlx::query_scalar("SELECT deadline_at<=date_trunc('second',clock_timestamp()) AND issued_at+interval '60 seconds'<=date_trunc('second',clock_timestamp()) FROM app.space_fixture_write_tickets WHERE ticket_id=$1")
+        .bind(t.ticket_id).fetch_one(&mut c).await.unwrap();
+    assert!(elapsed);
+    // Elapsed is not terminal evidence. The receipt cannot silently
+    // transition the ticket, and the original source remains unresolved.
+    assert_eq!(
+        code(
+            &receipt(&mut c, account.as_uuid(), source)
+                .await
+                .unwrap_err()
+        )
+        .as_deref(),
+        Some("55000")
+    );
+    let state: (String, i64) = sqlx::query_as(
+        "SELECT state,generation FROM app.space_fixture_write_tickets WHERE ticket_id=$1",
+    )
+    .bind(t.ticket_id)
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    assert_eq!(state, initial);
+    // Existing app-role terminal update only; never resumes write authority.
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(account.as_uuid())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let terminal=sqlx::query("UPDATE app.space_fixture_write_tickets SET state='aborted',generation=generation+1 WHERE ticket_id=$1 AND state='issued' AND deadline_at<=clock_timestamp()")
+        .bind(t.ticket_id).execute(&mut *tx).await.unwrap().rows_affected();
+    assert_eq!(terminal, 1);
+    tx.commit().await.unwrap();
+    receipt(&mut c, account.as_uuid(), source).await.unwrap();
+    let before:(String,String,i64,bool,i64)=sqlx::query_as("SELECT (SELECT state_kind FROM app.account_locks WHERE account_id=$1),(SELECT state FROM app.space_fixture_write_tickets WHERE ticket_id=$2),(SELECT cutoff_sequence FROM app.account_ticket_cut_obligations WHERE account_id=$1),app.account_ticket_cut_pending($1),(SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1)")
+        .bind(account.as_uuid()).bind(t.ticket_id).fetch_one(&mut c).await.unwrap();
+    assert_eq!(before, ("locked".into(), "aborted".into(), 0, false, 0));
+    let receipt_at:i64=sqlx::query_scalar("SELECT extract(epoch FROM observed_at)::bigint FROM app.account_ticket_cut_expiry_receipts WHERE account_id=$1").bind(account.as_uuid()).fetch_one(&mut c).await.unwrap();
+    // Separate current account proves replay cannot affect an unrelated,
+    // newer authority. Same-account post-unlock still requires lawful
+    // unlock integration; do not substitute this scope check for it.
+    let (other, other_space) = new_space(&pg).await;
+    let fresh = upload(other_space, 1);
+    pg.reserve_fake_space_upload(other, fresh.clone())
+        .await
+        .unwrap();
+    let fresh_t = single_byte_ticket(fresh.objects[0].object_id, 0);
+    pg.issue_fake_write_ticket(other, fresh_t).await.unwrap();
+    assert_eq!(
+        code(
+            &receipt(&mut c, account.as_uuid(), source)
+                .await
+                .unwrap_err()
+        )
+        .as_deref(),
+        Some("23505")
+    );
+    let after:(String,String,i64,bool,i64)=sqlx::query_as("SELECT (SELECT state_kind FROM app.account_locks WHERE account_id=$1),(SELECT state FROM app.space_fixture_write_tickets WHERE ticket_id=$2),(SELECT cutoff_sequence FROM app.account_ticket_cut_obligations WHERE account_id=$1),app.account_ticket_cut_pending($1),(SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1)")
+        .bind(account.as_uuid()).bind(t.ticket_id).fetch_one(&mut c).await.unwrap();
+    assert_eq!(after, before);
+    let replay_at:i64=sqlx::query_scalar("SELECT extract(epoch FROM observed_at)::bigint FROM app.account_ticket_cut_expiry_receipts WHERE account_id=$1").bind(account.as_uuid()).fetch_one(&mut c).await.unwrap();
+    assert_eq!(receipt_at, replay_at);
+    pg.consume_fake_write_ticket(fresh_t.ticket_id, fresh_t.body_digest, 1)
+        .await
+        .unwrap();
+    pg.finish_fake_write_ticket(fresh_t.ticket_id, fresh_t.body_digest, 1)
+        .await
+        .unwrap();
+}

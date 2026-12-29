@@ -1,0 +1,145 @@
+# Account ticket cut — local checkpoint, not complete Work9A
+
+This candidate is the independent security slice on verified Work8B
+`0ec00ba3a57a92048113be41c79ab6206213b6ef`. Prior account-email and
+account-lock WIP are unchanged. No real lock/unlock HTTP or device proof,
+account closure route or archive compaction is introduced.
+
+- 0061 binds new upload reservations and view sessions to database-derived
+  actor and owner lock epochs and closure generations. The snapshot is
+  immutable, and historical absent snapshots are not inferred. Positive
+  upload paths and view lease use at ticket mint check the pinned current
+  authority; terminal cleanup remains regulated by the preceding guards.
+- 0062 attaches a **pending journal obligation**, not a successful signed
+  ticket mark, to the existing exact source-cut witness. It records the
+  current signed journal sequence watermark under its head lock. Common
+  new signed ticket (all operation kinds), fixture write-ticket and
+  view/lease admissions deny unresolved obligations. Existing signed
+  entry table has mandatory Space ID; no non-Space ticket route exists.
+- Expiry receipts are append-only and source-keyed. A receipt cannot
+  synthesize a mark or change a watermark: it checks the original entries
+  for observed terminal states and expiration/rate boundaries, write
+  tickets, and live permit/challenge evidence. Missing source, duplicate
+  insert, premature receipt deny. An exact empty-journal source can be
+  closed without inventing a mark or changing the locked account.
+- Unlock remains denied while an unresolved obligation exists.
+  This is conservative pending final policy/adapter review. No grant or
+  shortcut for unlock initiation, 24-hour wait, proof, or real clock.
+
+## Evidence and residuals
+
+PG17 synthetic local controls: the old baseline fails the independently
+checked account-authority regression; the same test succeeds with 0061.
+With 0062 both real lock and closure source-cut fixtures prove exact
+watermark, deny early expiry receipt with active signed tickets and deny
+old read authority. Empty-journal closure, wrong source and duplicate
+receipt controls pass. Full migration apply/resume validates eleven
+independent lanes, exact catalog and prior ACL drift controls. Catalog
+fingerprints: 0061 `f53b64d932b22f2f59155123bdedb174675066bbfaa6c623ddcab6864c695ec8`,
+0062 `10fb59fbe2436884619dfbc902f29c461f8c20bf23c3637a14bdc12f6266a964`.
+
+**Not a completed 9A:** the existing code at this base has no authorized
+native account-lock/closure adapter that can actually invoke Account or
+AccountUnlock journal transitions. Thus pending obligations are not
+claimed as classified savepoint debts or completed marks. The real
+account-only journal operation contract, exact named-guard failure
+classification, quarantine/alert and bounded expiry-observation worker,
+large-history escape, actual post-unlock late-receipt versus new ticket,
+owner read runtime extension beyond existing checks, and non-Space
+issuance integration require separate reviewed work/evidence. No 24-hour
+backdate, clock bypass or invented audit was used. No archive, backup,
+receipt retention, overlimit or security-unlock policy changed. Never
+treat this checkpoint as evidence for AC or gate promotion.
+
+Full candidate verification (local Mac): PG17 apply 11/11 + native
+170 PostgreSQL, 27 app, 4 seed (201 exact names, zero failed/ignored),
+137.84 + 645.25 seconds; static 6897 checks and 3006 mutations;
+migration runner 75/75; workspace 4175 passed, zero failed, 62
+opt-in ignored, 121.82 seconds; clippy all-targets locked green
+12.86 seconds; fmt and metadata locked green.
+
+The common admission predicate is specifically unresolved-cut denial,
+not a replacement for all prior raw signed-row/view account authority
+checks. Once an expiry receipt closes the obligation, the existing
+application and binding-state checks still govern. Independent raw
+common signed/lease authority after receipt requires separate review.
+
+## Final 8B base integration and legal receipt ordering (29/12)
+
+Smith policy: **all unresolved account cut debt must be settled before
+unlock**, old receipt replay cannot cut newer tickets, real account
+unlock retains the 24-hour cancellation window. No production security
+unlock was approved.
+
+The original checkpoint is preserved at
+`e24753ece65a063a25300767287aa2a9d989d1f9`. A distinct local integration
+starts from final 8B `ff23249699ac9c7243033be4c7b83595817d176c` and merges
+that checkpoint normally with no conflicts. 8B final prefixes 56–58 are
+preserved. Actual fresh PostgreSQL catalog 60/61/62 remeasured byte-exact
+to their existing pins: 60
+`7f5059d7e72771eea86d87dd906b47be69536eac11646c35c86b5618d3f6bb95`,
+61/62 as listed above. No new migration here.
+
+New legal PG17 test
+`space_upload_fixture::account_cut_receipt_waits_for_actual_write_window_and_terminal`
+passed in 89.97 seconds using the actual database deadline and 60-second
+rate window. A pending obligation rejects the receipt both before expiry
+and after elapsed time if the write ticket is not observed terminal.
+The existing app-role terminal abort then permits the exact expiry
+receipt; its source watermark and locked account remain unchanged,
+with no invented mark. Duplicate receipt rejects, no new timestamp or
+authority effect. A separate account's newer write ticket still
+consumes and finishes successfully. This last control is scope isolation,
+**not** a substitute for same-account post-unlock evidence. Existing
+empty-journal test and 3 account-cut cases also passed, targeted 5/5.
+No fake time, no unlock or reauth shortcut, no new authority route.
+
+## Native adapter and typed debt lifecycle — proposal, not implementation
+
+A future reviewed caller should use the existing bound trusted actor
+(for lock), typed AccountLockAuthority and actual AccountLock::lock_account,
+or typed AccountClosure::confirm_closure for the separately approved
+closure flow. Canonical registry, audit and account head locks then
+session/affected authority and ticket head; real exact typed operation,
+audit/outbox, session revoke and cut witness in the same transaction.
+No ordinary revoked/OTP-only session used as an unlock capability.
+No new account/Space or user-controlled proof source.
+
+The current account access ticket domain mark accepts a SpaceFence even
+for Account/AccountUnlock. Approve an explicit typed AccountCutFence
+(lock_epoch, closure_generation, exact source kind/op/generation,
+cutoff sequence) in the domain/persistence contract before calling it;
+do not invent a Space ID or silently infer a fence. The current
+StoreError::Rejected retains only SQLSTATE and the generic guard_fail()
+has no named diagnostic. Strict named-guard classification cannot be
+truthfully done yet. Review a narrow named diagnostic contract and retain
+that identity at the ticket-only savepoint boundary; the default on
+unknown constraint/timeout/ACL/FK/I/O/other errors remains real error,
+not debt. Do not broaden the existing generic 55000 classifier.
+
+Proposed typed states and transitions:
+* PendingJournal: exact source witness has committed; not a mark/failure.
+* ClassifiedDebt: only exact recognized bounded-history condition or
+  named ticket guard diagnostic on the authorized journal attempt.
+* Quarantined: invalid/CAS discrepancy, alarm with no positive issuance,
+  no silent retry. Exact source mark-kind/generation/epoch retained.
+* SettledByJournal: immediate actual same-source native journal mark,
+  exact authority sequence and no fabricated audit.
+* SettledByExpiry: immutable original-source evidence of terminal rows,
+  expired TTL+rate windows, no live permit/challenge. No new mark;
+  original watermark never advances. Exact historical replay must not
+  mutate a newer ticket or indicate a new successful receipt.
+
+Unresolved states block all signed/write/lease mint, unlock itself.
+Pending/closure/unlock authority is not inferred from a late journal
+event; a late receipt is a historical record, not a new cutoff.
+A bounded expiry-observation/drain worker must be designed to progress
+when the existing loader rejects >4096 historical rows, and classified
+quarantine must produce a real operational alarm. Review separately:
+typed account-only contract, native authority adapter/transaction
+binding and diagnostic identity, bounded expiry drain, full actual
+lock/unlock after the real 24h window, post-unlock new ticket survives
+old exact-receipt replay, every issuance path including any future
+non-Space route. Domain simulated-time tests are independent evidence,
+not real database lock/unlock. No production lock/unlock adapter or
+additional read permit/consume trigger is introduced in this checkpoint.
