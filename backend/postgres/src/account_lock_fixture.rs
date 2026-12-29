@@ -252,6 +252,8 @@ async fn apply(
     let registry_now = db_now(conn).await?;
     let mut registry =
         crate::device_registry_read::load_locked(conn, &actor.expected, registry_now).await?;
+    // Read the optional recovery axis before the final bound-session clock.
+    let key_version:Option<i64>=sqlx::query_scalar("SELECT recovery_key_version FROM app.account_recovery_key_attempts WHERE account_id=$1 FOR SHARE").bind(a.as_uuid()).fetch_optional(&mut *conn).await?;
     // Lock all actual session rows before the cut trigger takes ticket head.
     let _:Vec<Uuid>=sqlx::query_scalar("SELECT session_id FROM app.account_auth_sessions WHERE account_id=$1 AND revoked_at IS NULL ORDER BY session_id FOR UPDATE").bind(a.as_uuid()).fetch_all(&mut *conn).await?;
     let (session, now) = current_bound_session(conn, &registry, actor, identity).await?;
@@ -275,7 +277,6 @@ async fn apply(
         now,
     )
     .map_err(|_| INVALID)?;
-    let key_version:Option<i64>=sqlx::query_scalar("SELECT recovery_key_version FROM app.account_recovery_key_attempts WHERE account_id=$1 FOR SHARE").bind(a.as_uuid()).fetch_optional(&mut *conn).await?;
     let lock_snapshot = AccountLockSnapshot {
         account_id: a,
         account_state: snapshot.account_state,
