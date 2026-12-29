@@ -237,6 +237,7 @@ fn manifest_round_trips_and_reports_hidden_files() {
     let bytes = album.sign(None, &[3, 1, 2]);
     let (manifest, anchor, trust) = album.open(&bytes, None, &[]).unwrap();
     assert_eq!(trust, Trust::FirstSeen);
+    assert_eq!(manifest.anchor(), anchor);
     assert_eq!(anchor.sequence(), 1);
     assert_eq!(manifest.entries().len(), 3);
     let id = |n: u8| FileId::new([n; 16]).unwrap();
@@ -441,4 +442,38 @@ fn two_members_editing_at_once_both_continue() {
     assert_eq!(open(&loser, &at_2).err(), Some(Error::Forked));
     let (_, at_3, trust) = open(&by_member(&at_2), &at_2).unwrap();
     assert_eq!((at_3.sequence(), trust), (3, Trust::Anchored));
+}
+
+/// Khóa KEM hỏng phải lộ ra lúc nhận khóa công khai, không phải lúc cấp khóa space.
+#[test]
+fn public_keys_with_a_broken_kem_part_are_refused() {
+    let good = identity(1).public().to_bytes();
+    assert!(DevicePublicKeys::from_bytes(&good).is_ok());
+    let (mlkem, curve) = (8 + 16 + 32, 8 + 16 + 32 + 1184);
+    assert_eq!(good.len(), curve + 32);
+    // Hệ số ML-KEM 0xFFF, lớn hơn q = 3329.
+    let mut bad = good.clone();
+    bad[mlkem..mlkem + 2].fill(0xFF);
+    assert_eq!(
+        DevicePublicKeys::from_bytes(&bad).err(),
+        Some(Error::Malformed)
+    );
+    // Đúng q cũng không phải dạng chuẩn.
+    let mut bad = good.clone();
+    bad[mlkem] = 0x01;
+    bad[mlkem + 1] = bad[mlkem + 1] & 0xF0 | 0x0D;
+    assert_eq!(
+        DevicePublicKeys::from_bytes(&bad).err(),
+        Some(Error::Malformed)
+    );
+    // Điểm X25519 bậc nhỏ: 0 và 1.
+    for low in [0, 1] {
+        let mut bad = good.clone();
+        bad[curve..].fill(0);
+        bad[curve] = low;
+        assert_eq!(
+            DevicePublicKeys::from_bytes(&bad).err(),
+            Some(Error::Malformed)
+        );
+    }
 }

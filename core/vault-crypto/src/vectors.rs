@@ -309,6 +309,7 @@ fn pairing_and_transfer_match() {
     let file = *received.checklist().remaining().next().unwrap();
     received.verify_object(&file, &object.as_slice()).unwrap();
     let (vault, receipt) = received.finish(&phone).unwrap();
+    let vault = vault.into_vault();
     assert_eq!(receipt, hex(&case["receipt"]));
     assert_vault(&vault, &object);
 }

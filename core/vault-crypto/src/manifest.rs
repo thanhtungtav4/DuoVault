@@ -455,6 +455,13 @@ impl Manifest {
         &self.signed.head
     }
 
+    /// Mốc của chính bản này, để so với mốc đang giữ trước khi ghi đè. Tự nó không
+    /// chứng minh đây là bản mới nhất.
+    #[must_use]
+    pub fn anchor(&self) -> Anchor {
+        Anchor::at(&self.signed)
+    }
+
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
         &self.entries
