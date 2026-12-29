@@ -419,3 +419,31 @@ The existing independent pending/unlock source is processed by receipt
 conditions too, but no new unlock or closure operation/route is implemented
 or tested. No late receipt after a legal same-account unlock can be claimed
 until Smith approves that separate 24-hour lifecycle test.
+
+### D6A — Owner debt admission hardening (Smith-approved fixture scope)
+
+0067 replaces only the existing shared INSERT-only cut-issue function:
+signed and write tickets, view sessions, and leases all reject unresolved
+actor **or owner** account debt. Candidate owner is read before taking
+both registries in ascending account order, followed by ordered lock and
+closure heads; the actual Space owner is re-read under a share lock and a
+changed owner refuses the admission. An earlier view epoch stamp with a
+different owner likewise refuses rather than acquiring a third registry.
+Existing INSERT triggers and all terminal UPDATE/expiry/purge operations
+remain unchanged. No account state is opened or closed.
+
+PG17 red on 0066: member-only current actor with owner-only pending debt
+could insert a new member lease and a new signed ticket; the view already
+refused the owner's locked state. The opposing two-space raw admissions did
+not both wait on the first registry. PG17 green on 0067: all three tests
+passed, including actual opposing blocked transactions and explicit member
+write-ticket refusal, lease terminal cleanup and write abort cleanup.
+We do not simulate an unlocked owner with outstanding debt or claim an
+approved unlock lifecycle; the predicate checks debt independently of state.
+Exact measured PG17 catalog:
+efde00946592a97c8474c6403361eb3e50b796fa844ac66ae929934a3c25605e.
+
+D7 quarantine residual: if a batch commits but its response is lost and a
+transport failure is returned, the conservative unknown-error policy may
+quarantine its still-pending source until reviewed. It cannot claim a
+receipt or resume authority on that uncertainty.

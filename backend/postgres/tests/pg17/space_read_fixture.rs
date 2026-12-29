@@ -1,5 +1,7 @@
 #[path = "space_read_account_cut_fixture.rs"]
 mod account_cut;
+#[path = "space_read_owner_debt_fixture.rs"]
+mod owner_debt;
 #[path = "space_read_purge_fixture.rs"]
 mod purge;
 #[path = "space_read_revocation_fixture.rs"]

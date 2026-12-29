@@ -37267,6 +37267,7 @@ MIGRATION_0063 = MIGRATIONS_DIR / "0063_account_cut_fence.sql"
 MIGRATION_0064 = MIGRATIONS_DIR / "0064_account_cut_alerts.sql"
 MIGRATION_0065 = MIGRATIONS_DIR / "0065_account_lock_pending_cut.sql"
 MIGRATION_0066 = MIGRATIONS_DIR / "0066_account_ticket_cut_drain.sql"
+MIGRATION_0067 = MIGRATIONS_DIR / "0067_owner_account_cut_admission.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37599,6 +37600,27 @@ def mutation_fixtures_0066(sql):
         ('same tx batch', 'b.xmin=pg_current_xact_id()::xid', 'true'),
         ('exact member', 'NEW.ticket_id=ANY(b.ticket_ids)', 'true'),
         ('trace exact', 't.state_at=b.observed_at', 'true'),
+    ])
+
+_EXPECTED_0067_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    'ff48c10bc7683c22dff7f540ddd8dac0fabfe5a369273ffe5814ccf46b291f3a',
+    'e315262717bf85c71d738e997522ed68eada6010944e2c3e90c32ea1cabba271',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0067(sql):
+    return _validate_followup(sql, _EXPECTED_0067_STATEMENTS, "0067 exact owner cut admission")
+
+def mutation_fixtures_0067(sql):
+    return _followup_mutations(sql, "0067", [
+        ('catalog preflight', 'd7d12bca3f065426096a03120a126739f51b3cbaa02c91fa452c624e1ba78582', '0000000000000000000000000000000000000000000000000000000000000000'),
+        ('owner pending', 'OR app.account_ticket_cut_pending(owner_id)', ''),
+        ('actor pending', 'app.account_ticket_cut_pending(NEW.account_id) OR', ''),
+        ('registry ordering', 'ORDER BY account_id FOR UPDATE', 'FOR UPDATE'),
+        ('exact owner recheck', 'current_owner IS DISTINCT FROM owner_id', 'false'),
+        ('view owner recheck', 'NEW.owner_account_id IS DISTINCT FROM owner_id', 'false'),
+        ('insert only', "TG_OP<>'INSERT'", 'false'),
     ])
 
 def _followup_mutations(sql, label, changes):
@@ -37979,6 +38001,7 @@ def main() -> int:
         ("0064_account_cut_alerts", MIGRATION_0064, validate_0064, mutation_fixtures_0064),
         ("0065_account_lock_pending_cut", MIGRATION_0065, validate_0065, mutation_fixtures_0065),
         ("0066_account_ticket_cut_drain", MIGRATION_0066, validate_0066, mutation_fixtures_0066),
+        ("0067_owner_account_cut_admission", MIGRATION_0067, validate_0067, mutation_fixtures_0067),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
