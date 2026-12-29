@@ -361,3 +361,178 @@ fn rotation_rejects_retained_hardware_slot_and_accepts_new_hardware_key() {
     let (store, _) = locked.open_with(key, anchors, &base.old.keys()).unwrap();
     assert_eq!(contents(&store), base.expected);
 }
+
+#[test]
+fn rotation_remaps_thumbnail_reference_and_rejects_missing_mapping() {
+    use duovault_vault_crypto::file::{ContentKind, EncryptedFile};
+    use duovault_vault_store::NewFile;
+    let old = Phone::new(1);
+    let new = Phone::new(2);
+    let disk = ModelDisk::default();
+    let marker = ModelAnchors::new(&disk);
+    let mut store = old.create(disk.clone(), marker.clone()).unwrap();
+
+    let missing = FileId::new([0xab; 16]).unwrap();
+    let mut original = store
+        .start_import(&NewFile {
+            kind: ContentKind::Original,
+            suite: ContentSuite::Aes256Gcm,
+            chunk: ChunkSize::KiB64,
+            content_len: 9,
+            metadata: b"fake name",
+        })
+        .unwrap();
+    original.write(b"fake main").unwrap();
+    let original = original.seal().unwrap();
+    let original_id = original.file();
+    let mut thumbnail = store
+        .start_import(&NewFile {
+            kind: ContentKind::Thumbnail,
+            suite: ContentSuite::Aes256Gcm,
+            chunk: ChunkSize::KiB64,
+            content_len: 9,
+            metadata: missing.as_bytes(),
+        })
+        .unwrap();
+    thumbnail.write(b"fake tiny").unwrap();
+    let thumbnail = thumbnail.seal().unwrap();
+    let thumbnail_id = thumbnail.file();
+    assert!(missing != original_id && missing != thumbnail_id);
+    store
+        .commit_imports(vec![original, thumbnail], old.signing())
+        .unwrap();
+
+    let remap = |file: &FileContext, meta: &[u8], map: &BTreeMap<FileId, FileId>| match file.kind {
+        ContentKind::Original => Ok(Zeroizing::new(meta.to_vec())),
+        ContentKind::Thumbnail => {
+            let id = FileId::new(meta.try_into().map_err(|_| CryptoError::ContextMismatch)?)?;
+            let updated = map.get(&id).ok_or(CryptoError::ContextMismatch)?;
+            Ok(Zeroizing::new(updated.as_bytes().to_vec()))
+        }
+        ContentKind::Optimized => Err(CryptoError::ContextMismatch.into()),
+    };
+    let secrets = Secrets {
+        password: NEW_PASSWORD,
+        cost: PasswordCost::MINIMUM,
+        recovery: &new.recovery,
+        device: None,
+    };
+    let before = marker.load().unwrap();
+    assert_eq!(
+        store
+            .rotate(
+                &secrets,
+                old.signing(),
+                ContentSuite::XChaCha20Poly1305,
+                ChunkSize::KiB64,
+                remap,
+            )
+            .err(),
+        Some(Error::Crypto(CryptoError::ContextMismatch))
+    );
+    assert_eq!(marker.load().unwrap(), before);
+    assert_eq!(
+        store.metadata(&thumbnail_id).unwrap().as_slice(),
+        missing.as_bytes()
+    );
+    assert!(store.is_settled());
+    assert_eq!(store.files().len(), 2);
+    store
+        .set_metadata(&thumbnail_id, original_id.as_bytes(), old.signing())
+        .unwrap();
+    let prior = *store.anchor();
+    drop(store);
+
+    let locked = LockedVault::open(disk.clone(), &marker, &old.keys()).unwrap();
+    let old_key = locked.key_from_password(PASSWORD).unwrap();
+    let unlocked = locked.key_from_password(PASSWORD).unwrap();
+    let (mut store, _) = locked
+        .open_with(unlocked, marker.clone(), &old.keys())
+        .unwrap();
+    let old_main = store
+        .files()
+        .iter()
+        .find(|e| e.file.kind == ContentKind::Original)
+        .unwrap()
+        .clone();
+    let old_tiny = store
+        .files()
+        .iter()
+        .find(|e| e.file.kind == ContentKind::Thumbnail)
+        .unwrap()
+        .clone();
+    let old_main_dek = old_key
+        .unwrap_file_key(&old_main.wrapped_key, &old_main.file)
+        .unwrap();
+    let old_tiny_dek = old_key
+        .unwrap_file_key(&old_tiny.wrapped_key, &old_tiny.file)
+        .unwrap();
+    assert_eq!(
+        store
+            .rotate(
+                &secrets,
+                old.signing(),
+                ContentSuite::XChaCha20Poly1305,
+                ChunkSize::KiB64,
+                remap,
+            )
+            .unwrap()
+            .status,
+        CommitStatus::Settled
+    );
+    assert_eq!(store.anchor().sequence(), prior.sequence() + 1);
+    let main = store
+        .files()
+        .iter()
+        .find(|e| e.file.kind == ContentKind::Original)
+        .unwrap()
+        .clone();
+    let tiny = store
+        .files()
+        .iter()
+        .find(|e| e.file.kind == ContentKind::Thumbnail)
+        .unwrap()
+        .clone();
+    assert_ne!(main.file.file, tiny.file.file);
+    for entry in [&main, &tiny] {
+        assert!(![original_id, thumbnail_id].contains(&entry.file.file));
+        assert_eq!(entry.file.scope.epoch(), prior.scope().epoch() + 1);
+    }
+    assert_eq!(
+        store.metadata(&tiny.file.file).unwrap().as_slice(),
+        main.file.file.as_bytes()
+    );
+    assert_eq!(
+        store.metadata(&main.file.file).unwrap().as_slice(),
+        b"fake name"
+    );
+    assert_ne!(main.digest, old_main.digest);
+    assert_ne!(tiny.digest, old_tiny.digest);
+    let primary_bytes = disk.read(
+        Dir::Objects,
+        &format!("@0000000000000002-{}", support::hex(&main.file.file)),
+    );
+    let thumbnail_bytes = disk.read(
+        Dir::Objects,
+        &format!("@0000000000000002-{}", support::hex(&tiny.file.file)),
+    );
+    assert!(EncryptedFile::open(primary_bytes.as_slice(), &old_main_dek, &main.file).is_err());
+    assert!(EncryptedFile::open(thumbnail_bytes.as_slice(), &old_tiny_dek, &tiny.file).is_err());
+    drop(store);
+
+    let locked = LockedVault::open(disk, &marker, &old.keys()).unwrap();
+    let vmk = locked.key_from_password(NEW_PASSWORD).unwrap();
+    let primary_dek = vmk.unwrap_file_key(&main.wrapped_key, &main.file).unwrap();
+    let thumbnail_dek = vmk.unwrap_file_key(&tiny.wrapped_key, &tiny.file).unwrap();
+    assert!(EncryptedFile::open(primary_bytes.as_slice(), &thumbnail_dek, &main.file).is_err());
+    assert!(EncryptedFile::open(thumbnail_bytes.as_slice(), &primary_dek, &tiny.file).is_err());
+    for (encrypted, key, context, expected) in [
+        (&primary_bytes, &primary_dek, &main.file, b"fake main"),
+        (&thumbnail_bytes, &thumbnail_dek, &tiny.file, b"fake tiny"),
+    ] {
+        let mut opened = EncryptedFile::open(encrypted.as_slice(), key, context).unwrap();
+        let mut content = Zeroizing::new([0u8; 9]);
+        assert_eq!(opened.read_at(0, &mut content[..]).unwrap(), 9);
+        assert_eq!(&content[..], expected);
+    }
+}
