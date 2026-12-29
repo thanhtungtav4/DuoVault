@@ -1634,8 +1634,19 @@ async fn space_direct_sql_consume_and_reissue_two_commit_orders() {
             sid: Uuid,
             owner: Uuid,
             fresh: Uuid,
+            cross_second: bool,
         ) -> Result<(), sqlx::Error> {
-            sqlx::query("INSERT INTO app.space_invites(invite_id,space_id,owner_account_id,generation,state,code_digest,created_at,expires_at,updated_at) VALUES($1,$2,$3,1,'active',$4,date_trunc('second',clock_timestamp()),date_trunc('second',clock_timestamp())+interval '60 seconds',date_trunc('second',clock_timestamp()))").bind(fresh).bind(sid).bind(owner).bind([9_u8;32].as_slice()).execute(&mut *c).await?;
+            // One actual event sample for all genesis timestamp axes. Delay
+            // only the positive branch, so the other order still proves the
+            // real lock wait rather than timing an artificial sleep.
+            sqlx::query("WITH t AS MATERIALIZED (SELECT date_trunc('second',clock_timestamp()) AS at), pause AS MATERIALIZED (SELECT t.at,pg_sleep(CASE WHEN $5 THEN 1.1::double precision ELSE 0::double precision END) FROM t) INSERT INTO app.space_invites(invite_id,space_id,owner_account_id,generation,state,code_digest,created_at,expires_at,updated_at) SELECT $1,$2,$3,1,'active',$4,pause.at,pause.at+interval '60 seconds',pause.at FROM pause").bind(fresh).bind(sid).bind(owner).bind([9_u8;32].as_slice()).bind(cross_second).execute(&mut *c).await?;
+            if cross_second {
+                let exact: bool=sqlx::query_scalar("SELECT created_at=updated_at AND expires_at=created_at+interval '60 seconds' AND date_trunc('second',clock_timestamp())>created_at FROM app.space_invites WHERE invite_id=$1").bind(fresh).fetch_one(&mut *c).await?;
+                assert!(
+                    exact,
+                    "real boundary must retain the one genesis sample and exact expiry"
+                );
+            }
             sqlx::query("UPDATE app.space_invite_slots SET generation=generation+1,current_invite_id=$2,updated_at=date_trunc('second',clock_timestamp()) WHERE space_id=$1").bind(sid).bind(fresh).execute(c).await?;
             Ok(())
         }
@@ -1659,7 +1670,7 @@ async fn space_direct_sql_consume_and_reissue_two_commit_orders() {
                     .execute(&mut *t)
                     .await
                     .unwrap();
-                match reissue(&mut t, sid, owner_id, fresh).await {
+                match reissue(&mut t, sid, owner_id, fresh, false).await {
                     Ok(()) => t.commit().await,
                     Err(e) => {
                         t.rollback().await.unwrap();
@@ -1680,7 +1691,7 @@ async fn space_direct_sql_consume_and_reissue_two_commit_orders() {
             );
         } else {
             sqlx::query("UPDATE app.space_invites SET generation=generation+1,state='superseded',code_digest=NULL,updated_at=date_trunc('second',clock_timestamp()) WHERE invite_id=$1 AND state='active'").bind(old).execute(&mut *tx).await.unwrap();
-            reissue(&mut tx, sid, owner_id, fresh).await.unwrap();
+            reissue(&mut tx, sid, owner_id, fresh, true).await.unwrap();
             let mut other = tokio::spawn(async move {
                 let mut b = admin().await;
                 let mut t = b.begin().await.unwrap();

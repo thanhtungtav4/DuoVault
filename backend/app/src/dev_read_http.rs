@@ -59,7 +59,7 @@ struct App {
     broker_internal: String,
     actors: Vec<(String, FixtureVerifiedDevice)>,
 }
-fn bearer(h: &HeaderMap) -> Option<&str> {
+pub(super) fn bearer(h: &HeaderMap) -> Option<&str> {
     let mut values = h.get_all("authorization").iter();
     let v = values.next()?.to_str().ok()?.strip_prefix("Bearer ")?;
     if values.next().is_some() {
@@ -222,29 +222,29 @@ async fn challenge(State(a): State<Arc<App>>, request: Request) -> Result<Json<V
             .map_err(|_| DENY)?;
     reply(json!({"challenge":c.challenge_id,"proof":c.proof,"expires":c.expires_at}))
 }
-async fn no_store(mut response: Response) -> Response {
+pub(super) async fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
         "cache-control",
         axum::http::HeaderValue::from_static("no-store"),
     );
     response
 }
-async fn listen(router: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+pub(super) async fn listen(router: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (addr, task)
 }
-fn token() -> String {
+pub(super) fn token() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 fn digest(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
-fn encoded<T: serde::Serialize>(v: &T) -> Vec<u8> {
+pub(super) fn encoded<T: serde::Serialize>(v: &T) -> Vec<u8> {
     serde_json::to_vec(v).unwrap()
 }
-fn now() -> UnixSeconds {
+pub(super) fn now() -> UnixSeconds {
     UnixSeconds::new(
         i64::try_from(
             std::time::SystemTime::now()
@@ -335,7 +335,7 @@ async fn finish_wire(mut w: Wire, max: usize) -> (Option<u16>, Vec<u8>) {
     }
     (w.status, w.bytes)
 }
-async fn http(
+pub(super) async fn http(
     addr: SocketAddr,
     method: &str,
     path: &str,
@@ -345,7 +345,7 @@ async fn http(
 ) -> (Option<u16>, Vec<u8>) {
     finish_wire(open(addr, method, path, token, data).await, max).await
 }
-async fn api(addr: SocketAddr, path: &str, token: &str, v: Value) -> Value {
+pub(super) async fn api(addr: SocketAddr, path: &str, token: &str, v: Value) -> Value {
     let (status, bytes) = http(addr, "POST", path, token, &encoded(&v), 4096).await;
     assert_eq!(status, Some(200), "{path}");
     serde_json::from_slice(&bytes).unwrap()
@@ -453,7 +453,7 @@ pub(crate) async fn depart(
         .await
         .unwrap();
 }
-async fn publish(
+pub(super) async fn publish(
     pg: &PgStore,
     actor: FixtureVerifiedDevice,
     space: SpaceId,
@@ -602,26 +602,35 @@ impl Drop for Harness {
 }
 impl Harness {
     async fn start(pg: &PgStore, actors: Vec<(String, FixtureVerifiedDevice)>) -> Self {
-        Self::start_inner(pg, actors, false).await
+        Self::start_inner(pg, actors, false, None).await
     }
     pub(crate) async fn start_peer(
         pg: &PgStore,
         actors: Vec<(String, FixtureVerifiedDevice)>,
     ) -> Self {
-        Self::start_inner(pg, actors, true).await
+        Self::start_inner(pg, actors, true, None).await
+    }
+    // Existing verified transfer read harness uses a caller-owned source
+    // provider. It never acquires write/delete credentials or claims host
+    // capture across an external router.
+    async fn start_on_source(
+        pg: &PgStore,
+        actors: Vec<(String, FixtureVerifiedDevice)>,
+        provider: SocketAddr,
+        read: String,
+    ) -> Self {
+        Self::start_inner(pg, actors, false, Some((provider, read))).await
     }
     async fn start_inner(
         pg: &PgStore,
         actors: Vec<(String, FixtureVerifiedDevice)>,
         peer_capture: bool,
+        external_source: Option<(SocketAddr, String)>,
     ) -> Self {
         let proxy_internal = token();
         let broker_internal = token();
         let client_token = token();
         let proxy_token = token();
-        let write = token();
-        let delete = token();
-        let read = token();
         let app = Router::new()
             .route("/internal/dev/read", post(internal))
             .route("/v1/dev/read/lease", post(lease))
@@ -646,15 +655,25 @@ impl Harness {
             app
         };
         let (app, a) = listen(app).await;
-        let provider =
-            duovault_token_broker::fake_provider::read_capable_router(&write, &delete, &read)
-                .unwrap();
-        let provider = if let Some(obs) = &peer_observations {
-            observe_peer(provider, obs.clone(), 2)
+        let (provider, read, write, delete, provider_task) = if let Some((provider, read)) =
+            external_source
+        {
+            (provider, read, String::new(), String::new(), None)
         } else {
-            provider
+            let write = token();
+            let delete = token();
+            let read = token();
+            let router =
+                duovault_token_broker::fake_provider::read_capable_router(&write, &delete, &read)
+                    .unwrap();
+            let router = if let Some(obs) = &peer_observations {
+                observe_peer(router, obs.clone(), 2)
+            } else {
+                router
+            };
+            let (provider, task) = listen(router).await;
+            (provider, read, write, delete, Some(task))
         };
-        let (provider, p) = listen(provider).await;
         let (broker, _audit) =
             duovault_token_broker::fake_read_broker::loopback_read_routes(BrokerConfig {
                 app,
@@ -680,7 +699,10 @@ impl Harness {
             write,
             delete,
             peer_observations,
-            tasks: vec![a, p, b],
+            tasks: [Some(a), provider_task, Some(b)]
+                .into_iter()
+                .flatten()
+                .collect(),
         }
     }
     pub(crate) async fn proxy(&mut self, delay: Duration) -> SocketAddr {
@@ -819,7 +841,7 @@ impl Drop for ProxyChild {
         }
     }
 }
-fn fixture_bytes(size: usize) -> Vec<u8> {
+pub(super) fn fixture_bytes(size: usize) -> Vec<u8> {
     (0..size).map(|i| u8::try_from(i % 251).unwrap()).collect()
 }
 async fn read_start(h: &Harness, proxy: SocketAddr, id: Uuid, r: &ReadRequest) -> Wire {
@@ -1111,4 +1133,139 @@ async fn fixture_read_tcp_real_proxy_kill_restart_and_slot_deadline() {
     let (status, body) = finish_wire(read_start(&h, restarted.addr, *t, r).await, data.len()).await;
     assert_eq!(status, Some(404));
     assert!(body.is_empty());
+}
+
+/// Actual current owner/member read the existing source through the guarded
+/// TCP proxy; the excluded object must not be an app read object (verified
+/// transfer destination, or unrelated provider filler in cloud-lock tests).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn assert_current_source_read_tcp(
+    pg: &PgStore,
+    owner: FixtureVerifiedDevice,
+    member: FixtureVerifiedDevice,
+    space: SpaceId,
+    source: Uuid,
+    destination: Uuid,
+    provider: SocketAddr,
+    provider_read: &str,
+    expected: &[u8],
+) {
+    let owner_token = token();
+    let member_token = token();
+    let mut h = Harness::start_on_source(
+        pg,
+        vec![(owner_token.clone(), owner), (member_token.clone(), member)],
+        provider,
+        provider_read.to_owned(),
+    )
+    .await;
+    let proxy = h.proxy(Duration::ZERO).await;
+    let mut completed = Vec::new();
+    for actor_token in [&owner_token, &member_token] {
+        let lease = api(
+            h.app,
+            "/v1/dev/read/lease",
+            actor_token,
+            json!({"space":space.as_uuid()}),
+        )
+        .await;
+        let lease = uuid(&lease, "lease");
+        let deny = json!({"space":space.as_uuid(),"lease":lease,"object":destination,"start":0,"len":expected.len(),"prefetch":false});
+        assert_eq!(
+            http(
+                h.app,
+                "POST",
+                "/v1/dev/read/ticket",
+                actor_token,
+                &encoded(&deny),
+                4096
+            )
+            .await
+            .0,
+            Some(404)
+        );
+        let (t, r) = h
+            .read_ticket(actor_token, space, lease, source, expected.len())
+            .await;
+        let (status, body) = finish_wire(read_start(&h, proxy, t, &r).await, expected.len()).await;
+        assert_eq!(status, Some(200));
+        assert_eq!(body, expected);
+        completed.push(t);
+    }
+    wait_finished(&completed).await;
+}
+
+/// No current-epoch key/manifest migration evidence exists in the transfer
+/// fixture. Verify old owner and old-epoch copied object remain denied by the
+/// actual app authority. Never mint a challenge or contact provider via app.
+pub(super) async fn assert_transfer_read_fail_closed(
+    pg: &PgStore,
+    old: FixtureVerifiedDevice,
+    new: FixtureVerifiedDevice,
+    space: SpaceId,
+    old_object: Uuid,
+    current_object: Uuid,
+    size: usize,
+) {
+    let old_token = token();
+    let new_token = token();
+    let (app, a) = listen(
+        Router::new()
+            .route("/v1/dev/read/lease", post(lease))
+            .route("/v1/dev/read/ticket", post(ticket_handler))
+            .layer(axum::middleware::map_response(no_store))
+            .with_state(Arc::new(App {
+                pg: pg.clone(),
+                proxy_internal: token(),
+                broker_internal: token(),
+                actors: vec![(old_token.clone(), old), (new_token.clone(), new)],
+            })),
+    )
+    .await;
+    assert_eq!(
+        http(
+            app,
+            "POST",
+            "/v1/dev/read/lease",
+            &old_token,
+            &encoded(&json!({"space":space.as_uuid()})),
+            4096
+        )
+        .await
+        .0,
+        Some(404)
+    );
+    let (status, body) = http(
+        app,
+        "POST",
+        "/v1/dev/read/lease",
+        &new_token,
+        &encoded(&json!({"space":space.as_uuid()})),
+        4096,
+    )
+    .await;
+    if status == Some(200) {
+        let response: Value = serde_json::from_slice(&body).unwrap();
+        let lease = uuid(&response, "lease");
+        for object in [old_object, current_object] {
+            let request = json!({"space":space.as_uuid(),"lease":lease,"object":object,"start":0,"len":size,"prefetch":false});
+            assert_eq!(
+                http(
+                    app,
+                    "POST",
+                    "/v1/dev/read/ticket",
+                    &new_token,
+                    &encoded(&request),
+                    4096
+                )
+                .await
+                .0,
+                Some(404),
+                "no current-epoch cryptographic authority"
+            );
+        }
+    } else {
+        assert_eq!(status, Some(404))
+    }
+    a.abort();
 }

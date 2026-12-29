@@ -79,6 +79,9 @@ async fn lock_scope(conn: &mut PgConnection, scope: &BoundObject) -> Result<(), 
         return Err(INVALID);
     }
     let row = lock_space(conn, scope.space).await?;
+    crate::space_fixture_security::require_no_security_fence(conn, scope.space).await?;
+    let now = db_now(conn).await?;
+    crate::space_fixture_lifecycle::require_unexpired_space(conn, scope.space, now).await?;
     if row.owner != scope.owner || !(scope.actor == scope.owner || row.member == Some(scope.actor))
     {
         return Err(INVALID);
