@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disposable LOCAL ARM64 Compose + encrypted PostgreSQL restore drill, fake data only.
+"""Disposable LOCAL native Compose + encrypted PostgreSQL restore drill, fake data only.
 
 Uses prebuilt local tags, not registry pull/digest evidence. Never uses staging
 project name, DNS, ACME or real keys. Deletes only its own random project.
@@ -39,23 +39,23 @@ def local_port():
         return sock.getsockname()[1]
 
 
-def main(image_prefix):
+def main(image_prefix, architecture="arm64"):
     # No arbitrary build, pull or live project. Names and credentials are fixture-only.
     project = "duetvault-staging-check-" + secrets.token_hex(6)
-    env = staging.pinned_environment({})
+    env = staging.pinned_environment(staging.profile(architecture))
     values = {key: ("postgres" if key == "PG_IMAGE" else "caddy" if key == "CADDY_IMAGE" else "local/" + key.lower())
               + "@sha256:" + str(i + 1) * 64 for i, key in enumerate(sorted(staging.IMAGES))}
     values.update(POSTGRES_PASSWORD=secrets.token_urlsafe(36), DUETVAULT_APP_PASSWORD=secrets.token_urlsafe(36))
     env.update(values)
     staging.verify_config(env)
     good("production-shaped digest/architecture/feature/memory/network guards")
-    need(staging.run(["docker", "info", "--format", "{{.Architecture}}"], env, True).strip() in {"arm64", "aarch64"}, "ARM64 Docker required")
+    staging.verify_daemon(env)
     local = {"postgres": "postgres:17.12", "caddy": "caddy:2.11.9"}
     local.update({svc: image_prefix + "-" + svc + ":local" for svc in ("app", "token-broker", "proxy", "relay")})
     ids = {}
     for service, image in local.items():
         data = staging.run(["docker", "image", "inspect", "--format", "{{.Os}}|{{.Architecture}}|{{.Id}}", image], env, True).strip()
-        need(data.startswith("linux|arm64|sha256:"), f"{service} image not ARM64")
+        need(re.fullmatch(r"linux\|" + architecture + r"\|sha256:[a-f0-9]{64}", data), f"{service} image architecture mismatch")
         ids[service] = data.split("|")[-1]
         print(f"LOCAL image {service}: {ids[service]}", flush=True)
     # Short Unix-socket path is required by GnuPG on macOS.
@@ -188,17 +188,17 @@ def main(image_prefix):
             broken.write_bytes(data[:len(data)//2]); broken.chmod(0o600)
             for attempted, keyring in ((archive, public), (broken, private)):
                 try:
-                    physical_backup.restore_new(env, attempted, keyring, local["postgres"], hashlib.sha256(attempted.read_bytes()).hexdigest())
+                    physical_backup.restore_new(env, attempted, keyring, local["postgres"], hashlib.sha256(attempted.read_bytes()).hexdigest(), architecture)
                     raise RuntimeError("invalid archive/key accepted")
                 except (ValueError, subprocess.CalledProcessError, tarfile.TarError):
                     pass
             good("wrong key/truncated ciphertext rejected before creating restore target")
             try:
-                physical_backup.restore_new(env, archive, private, local["postgres"], "0" * 64)
+                physical_backup.restore_new(env, archive, private, local["postgres"], "0" * 64, architecture)
                 raise RuntimeError("incorrect trusted digest accepted")
             except ValueError:
                 pass
-            restore_id, restore_volume = physical_backup.restore_new(env, archive, private, local["postgres"], hashlib.sha256(data).hexdigest())
+            restore_id, restore_volume = physical_backup.restore_new(env, archive, private, local["postgres"], hashlib.sha256(data).hexdigest(), architecture)
             for _ in range(90):
                 if subprocess.run(["docker", "exec", restore_id, "pg_isready", "-h", "127.0.0.1", "-U", "duovault", "-d", "duovault"], env=env, capture_output=True).returncode == 0:
                     break
@@ -241,8 +241,9 @@ def main(image_prefix):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image-prefix", required=True, help="locally built ARM64 image tag prefix, no pull")
+    parser.add_argument("--image-prefix", required=True, help="locally built native image tag prefix, no pull")
+    parser.add_argument("--architecture", choices=sorted(staging.ARCHITECTURES), default="arm64")
     args = parser.parse_args()
     if not re.fullmatch(r"duetvault-staging-local-[a-f0-9]{7,40}", args.image_prefix):
         sys.exit("Only explicit local staging fixture image prefix accepted")
-    main(args.image_prefix)
+    main(args.image_prefix, args.architecture)

@@ -8,6 +8,7 @@ No tablespaces, no WAL streaming to separate destination, no online cutover.
 import argparse
 import hashlib
 import hmac
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -27,6 +28,10 @@ def physical_save(container, env, outdir, keyring, recipient):
     # pg_basebackup tar to stdout with WAL fetched into the same archive;
     # no extra tablespaces supported. A failed/missing WAL backup is rejected.
     staging.require(re.fullmatch(r"[0-9a-f]{12,64}", container), "source container must be explicit")
+    staging.verify_daemon(env)
+    image = staging.run(["docker", "inspect", "--format", "{{.Image}}", container], env, True).strip()
+    staging.require(re.fullmatch(r"sha256:[a-f0-9]{64}", image), "source image identity invalid")
+    staging.verify_image(env, image)
     info = staging.run(["docker", "exec", "--user", "postgres", container, "psql", "-XqAtw", "-U", "duovault", "-d", "duovault", "-c",
         "SELECT current_setting('server_version_num')::int / 10000 = 17 AND NOT EXISTS (SELECT 1 FROM pg_tablespace WHERE spcname NOT IN ('pg_default','pg_global'))"], env, True).strip()
     staging.require(info == "t", "physical backup requires PG17 without tablespaces")
@@ -62,9 +67,10 @@ def digest_file(handle):
     return digest.hexdigest()
 
 
-def restore_new(env, archive, keyring, image, expected_sha256):
+def restore_new(env, archive, keyring, image, expected_sha256, backup_architecture="arm64"):
     """Creates its own random, isolated empty volume; never touches an existing database."""
     staging.require(re.fullmatch(r"[a-f0-9]{64}", expected_sha256), "trusted ciphertext SHA-256 required")
+    staging.require(backup_architecture == staging.architecture(env), "backup architecture mismatch")
     archive = Path(archive).absolute()
     backup.private_directory(archive.parent)
     staging.require(archive.name.endswith(".pgbase.tar.gpg"), "physical encrypted archive required")
@@ -87,8 +93,8 @@ def restore_new(env, archive, keyring, image, expected_sha256):
             staging.require(reader.wait() == 0, "ciphertext authentication failed")
         staging.require(unchanged(), "archive changed during authentication")
         handle.seek(0)
-        identity = staging.run(["docker", "image", "inspect", "--format", "{{.Os}}|{{.Architecture}}", image], env, True).strip()
-        staging.require(identity == "linux|arm64", "ARM64 restore image required")
+        staging.verify_daemon(env)
+        staging.verify_image(env, image)
         version = staging.run(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "postgres", image, "--version"], env, True).strip()
         staging.require(re.match(r"^postgres \(PostgreSQL\) 17(?:\.|$)", version), "restore image must use PostgreSQL 17")
         name = "duetvault-physical-drill-" + secrets.token_hex(8)
@@ -114,7 +120,7 @@ def restore_new(env, archive, keyring, image, expected_sha256):
             backup.pipe(decrypt, extract, env, input_file=handle)
             staging.require(unchanged(), "archive changed during restore")
             cid = staging.run(["docker", "run", "-d", "--pull", "never", "--name", name,
-                "--label", label, "--network", "none", "--memory", "1024m", "--cpus", "0.5",
+                "--label", label, "--network", "none", "--memory", staging.profile(staging.architecture(env))["STAGING_MEM_POSTGRES"], "--cpus", "0.5",
                 "--mount", mount, image], env, True).strip()
             staging.require(re.fullmatch(r"[0-9a-f]{12,64}", cid), "restore container identity invalid")
             return cid, name
@@ -130,31 +136,71 @@ def restore_new(env, archive, keyring, image, expected_sha256):
             raise
 
 
+
+def backup_record(archive, image, arch, source, sha):
+    staging.require(staging.IMAGE.fullmatch(image) and image.split("@")[0] in {"postgres", "docker.io/library/postgres"}, "official pinned PG image required")
+    staging.require(arch in staging.ARCHITECTURES and re.fullmatch(r"[a-f0-9]{40}", source) and re.fullmatch(r"[a-f0-9]{64}", sha), "invalid backup metadata")
+    return {"archive": Path(archive).name, "pg_image": image, "architecture": arch, "source_commit": source, "ciphertext_sha256": sha}
+
+
+def verify_backup_record(path, archive, image, arch, sha):
+    import artifact_delivery
+    with artifact_delivery.private_file(path) as handle:
+        staging.require(os.fstat(handle.fileno()).st_size <= 4096, "backup record too large")
+        record = json.load(handle)
+    staging.require(record == backup_record(archive, image, arch, record["source_commit"], sha), "trusted backup record mismatch")
+    return record
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
     save = subs.add_parser("save")
     save.add_argument("--config", required=True)
+    save.add_argument("--artifact-record", type=Path)
+    save.add_argument("--architecture", choices=sorted(staging.ARCHITECTURES), default="arm64")
     save.add_argument("--out", required=True)
     save.add_argument("--keyring", required=True)
     save.add_argument("--recipient", required=True)
     restore = subs.add_parser("restore-drill")
     restore.add_argument("--archive", required=True)
+    restore.add_argument("--architecture", choices=sorted(staging.ARCHITECTURES), default="arm64")
+    restore.add_argument("--trusted-backup-record", type=Path)
+    restore.add_argument("--backup-architecture", choices=sorted(staging.ARCHITECTURES), default="arm64", help="architecture from independently trusted backup record")
     restore.add_argument("--keyring", required=True)
     restore.add_argument("--image", required=True)
     restore.add_argument("--sha256", required=True, help="expected ciphertext SHA-256 from independently trusted operator record")
     args = parser.parse_args()
     if args.action == "save":
-        env = staging.pinned_environment(staging.read_config(args.config))
+        local_images = None
+        if args.architecture == "amd64":
+            import artifact_delivery
+            staging.require(args.artifact_record is not None, "trusted artifact record required")
+            pre = staging.pinned_environment(staging.profile(args.architecture))
+            source = artifact_delivery.checkout_commit(pre)
+            record = artifact_delivery.read_record(args.artifact_record, source, args.architecture)
+            local_images = artifact_delivery.validate_record(record, source, args.architecture)
+        else:
+            staging.require(args.artifact_record is None, "artifact record is AMD64 only")
+        env = staging.pinned_environment(dict(staging.read_config(args.config, local_images), **staging.profile(args.architecture)))
         staging.verify_config(env)
         archive = physical_save(staging.postgres_container(env), env, args.out, args.keyring, args.recipient)
         with archive.open("rb") as handle:
-            print("Ciphertext SHA-256:", digest_file(handle))
+            sha = digest_file(handle)
+        print("Ciphertext SHA-256:", sha)
         print("Archive:", archive)
+        print("Backup architecture:", args.architecture)
+        if args.architecture == "amd64":
+            print("Backup record:", json.dumps(backup_record(archive, env["PG_IMAGE"], args.architecture, source, sha), sort_keys=True))
     else:
         staging.require(staging.IMAGE.fullmatch(args.image) and args.image.split("@")[0] in {"postgres", "docker.io/library/postgres"}, "official pinned PG image required")
-        env = staging.pinned_environment({})
-        cid, volume = restore_new(env, args.archive, args.keyring, args.image, args.sha256)
+        if args.architecture == "amd64":
+            staging.require(args.trusted_backup_record is not None, "trusted backup record required")
+            verify_backup_record(args.trusted_backup_record, args.archive, args.image, args.architecture, args.sha256)
+        else:
+            staging.require(args.trusted_backup_record is None, "trusted backup record is AMD64 only")
+        env = staging.pinned_environment(staging.profile(args.architecture))
+        cid, volume = restore_new(env, args.archive, args.keyring, args.image, args.sha256, args.backup_architecture)
         print("Disposable isolated restore container:", cid)
         print("Owned restore volume:", volume)
         print("Verify migration ledger, fingerprint, data and roles before accepting. No cutover.")
@@ -163,6 +209,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError):
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError, tarfile.TarError):
         print("physical backup/restore refused or failed; no plaintext archive was created", file=sys.stderr)
         sys.exit(1)
