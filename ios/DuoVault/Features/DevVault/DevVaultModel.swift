@@ -1,6 +1,10 @@
 #if DEBUG && targetEnvironment(simulator)
 import SwiftUI
 
+extension ScanProgress {
+    var checking: Bool { checked + unavailable < total }
+}
+
 /// Két thử: ảnh giả được mã hóa thật bằng lõi Rust. Tách khỏi khung demo và không
 /// đổi trạng thái khóa của nó.
 @MainActor
@@ -42,6 +46,8 @@ final class DevVaultModel: ObservableObject {
     @Published private(set) var viewed: Viewed?
     @Published private(set) var isBusy = false
     @Published private(set) var isReadOnly = false
+    @Published private(set) var scan: ScanProgress?
+    @Published private(set) var unreadableAtOpen = false
     @Published private(set) var notice: LocalizedStringKey?
 
     var isVisible: Bool { screen != .closed }
@@ -53,6 +59,8 @@ final class DevVaultModel: ObservableObject {
     /// Phiên của lõi, lấy lúc mở. Việc rời luồng giao diện mà tới lõi sau khi đã
     /// khóa thì mang số cũ và bị từ chối.
     private var vaultSession: UInt64 = 0
+    private(set) var scanning: Task<Void, Never>?
+    private var inventory = 0
 
     init(makeVault: @escaping @MainActor () throws -> any DevVaultProtocol = { try DevVault.onThisDevice() }) {
         self.makeVault = makeVault
@@ -88,6 +96,10 @@ final class DevVaultModel: ObservableObject {
         guard screen != .closed else { return }
         session += 1
         vault?.lock()
+        scanning?.cancel()
+        scanning = nil
+        scan = nil
+        unreadableAtOpen = false
         screen = .closed
         photos = []
         thumbnails = [:]
@@ -126,13 +138,12 @@ final class DevVaultModel: ObservableObject {
         }
         guard let opened else { return }
         isReadOnly = opened.readOnly
+        unreadableAtOpen = opened.unreadableFiles > 0
         let started = session
         await showPhotos()
         guard started == session else { return }
         if opened.readOnly {
             notice = "devvault.readonly"
-        } else if opened.unreadableFiles > 0 {
-            notice = "devvault.error.Damaged"
         }
     }
 
@@ -199,16 +210,51 @@ final class DevVaultModel: ObservableObject {
     private func showPhotos() async {
         guard let photos = await run({ try $0.photos(session: $1) }) else { return }
         self.photos = photos
+        inventory += 1
+        let version = inventory
+        scan = photos.isEmpty ? nil : ScanProgress(total: UInt64(photos.count), checked: 0, damaged: 0, missing: 0, unavailable: 0)
         screen = .photos
+        if scan != nil, scanning == nil {
+            scanning = Task { [weak self] in await self?.scanPhotos() }
+        }
         let missing = photos.map(\.id).filter { thumbnails[$0] == nil }
         for id in missing {
             let started = session
             let small = await background {
                 UIImage(data: try $0.thumbnail(session: $1, id: id))
             }
-            guard started == session else { return }
+            guard started == session, version == inventory else { return }
             // Một ảnh hỏng không được giấu những ảnh còn lại.
             if case .success(let image) = small { thumbnails[id] = image }
+        }
+    }
+
+    /// Không chiếm isBusy và không thay cảnh báo của thao tác khác.
+    private func scanPhotos() async {
+        guard let vault, !Task.isCancelled else { return }
+        let started = session
+        let token = vaultSession
+        defer { if started == session { scanning = nil } }
+        while let previous = scan, previous.checking {
+            let version = inventory
+            let result = await Task.detached(priority: .utility) {
+                Result { try vault.scanStep(session: token) }
+            }.value
+            guard started == session, !Task.isCancelled else { return }
+            // Lõi đã cập nhật hàng đợi. Không hiện số đếm của danh sách cũ.
+            guard version == inventory else { continue }
+            switch result {
+            case .success(let progress):
+                guard progress.total == previous.total else { return }
+                scan = progress
+            case .failure(VaultError.Locked):
+                return
+            case .failure:
+                var partial = previous
+                partial.unavailable = previous.total - previous.checked
+                scan = partial
+                return
+            }
         }
     }
 

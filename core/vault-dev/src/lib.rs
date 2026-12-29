@@ -27,6 +27,7 @@ mod metadata;
 #[cfg(feature = "peer-upload-fixture")]
 mod peer_upload_fixture;
 mod platform;
+mod scan_disk;
 mod vault;
 
 pub use error::VaultError;
@@ -35,7 +36,7 @@ pub use peer_upload_fixture::{
     DevPeerFixtureGrant, DevPeerFixtureImage, DevPeerFixtureOwner, DevPeerFixtureRecipient,
 };
 pub use platform::{Platform, PlatformError, SecretItem};
-pub use vault::{AddedPhoto, DevVault, NewPhoto, OpenedVault, Photo, RemovedPhoto};
+pub use vault::{AddedPhoto, DevVault, NewPhoto, OpenedVault, Photo, RemovedPhoto, ScanProgress};
 
 uniffi::setup_scaffolding!();
 
