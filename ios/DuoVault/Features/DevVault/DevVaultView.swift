@@ -207,6 +207,9 @@ private struct DevVaultGrid: View {
                 .frame(maxHeight: .infinity)
             } else {
                 ScrollView {
+                    if let scan = model.scan {
+                        scanSummary(scan)
+                    }
                     LazyVGrid(columns: columns, spacing: 2) {
                         ForEach(model.photos, id: \.id, content: tile)
                     }
@@ -219,6 +222,31 @@ private struct DevVaultGrid: View {
             picked = []
             Task { await model.add(count: items.count) { try? await items[$0].loadTransferable(type: DevVaultPickedPhoto.self)?.content } }
         }
+    }
+
+    private func scanSummary(_ scan: ScanProgress) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+            Group {
+                if scan.checking {
+                    Text("devvault.scan.checking \(Int(scan.checked)) \(Int(scan.total))")
+                } else {
+                    Text("devvault.scan.checked \(Int(scan.checked)) \(Int(scan.total))")
+                }
+            }
+            .foregroundStyle(Theme.textSecondary)
+            .accessibilityIdentifier("devvault.scan")
+            if scan.checking && model.unreadableAtOpen && scan.damaged + scan.missing == 0 {
+                Text("devvault.scan.open")
+            }
+            if scan.damaged > 0 { Text("devvault.scan.damaged \(Int(scan.damaged))") }
+            if scan.missing > 0 { Text("devvault.scan.missing \(Int(scan.missing))") }
+            if scan.unavailable > 0 { Text("devvault.scan.unavailable \(Int(scan.unavailable))") }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(.subheadline)
+        .foregroundStyle(Theme.warning)
+        .padding(.horizontal, Theme.Spacing.medium)
+        .padding(.bottom, Theme.Spacing.small)
     }
 
     private func tile(_ photo: Photo) -> some View {
