@@ -222,6 +222,30 @@ impl PgStore {
         reauth: VerifiedReauthentication,
         capacity: FixtureTransferCapacityProof,
     ) -> Result<FixtureTransferCopyStarted, StoreError> {
+        self.begin_fake_space_transfer_copy_inner(actor, input, reauth, capacity, false)
+            .await
+    }
+    /// Fixture-only controlled real DB time after first actual reservation.
+    /// # Errors
+    /// Same as begin.
+    pub async fn begin_fake_space_transfer_copy_after_first_real_wait(
+        &self,
+        actor: FixtureVerifiedDevice,
+        input: FixtureTransferOperation,
+        reauth: VerifiedReauthentication,
+        capacity: FixtureTransferCapacityProof,
+    ) -> Result<FixtureTransferCopyStarted, StoreError> {
+        self.begin_fake_space_transfer_copy_inner(actor, input, reauth, capacity, true)
+            .await
+    }
+    async fn begin_fake_space_transfer_copy_inner(
+        &self,
+        actor: FixtureVerifiedDevice,
+        input: FixtureTransferOperation,
+        reauth: VerifiedReauthentication,
+        capacity: FixtureTransferCapacityProof,
+        wait_after_first: bool,
+    ) -> Result<FixtureTransferCopyStarted, StoreError> {
         let mut tx = self.begin().await?;
         let result=tx.run(async|conn|{
             let related:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_memberships WHERE space_id=$1 AND current_account_id=$2)").bind(input.space.as_uuid()).bind(actor.expected.account_id.as_uuid()).fetch_one(&mut *conn).await?;
@@ -289,10 +313,38 @@ impl PgStore {
             let e=ledger.to_record().entries.pop().ok_or(INVALID)?;
             sqlx::query("INSERT INTO app.space_operation_ledger_entries(space_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,$3,$4,'lifecycle','begin_transfer_copy','applied',$5,to_timestamp($6))").bind(s).bind(input.operation.as_uuid()).bind(i(e.sequence)?).bind(e.fingerprint.as_bytes().as_slice()).bind(generation).bind(now.get()).execute(&mut *conn).await?;
             sqlx::query("UPDATE app.space_operation_ledgers SET generation=generation+1,entry_count=entry_count+1,next_sequence=next_sequence+1,updated_at=to_timestamp($2) WHERE space_id=$1").bind(s).bind(now.get()).execute(&mut *conn).await?;
+            if wait_after_first {
+                sqlx::query("SAVEPOINT fixture_run_stamp_negative").execute(&mut *conn).await?;
+                let attempt=sqlx::query("INSERT INTO app.space_fixture_transfer_runs(transfer_id,space_id,from_owner,to_owner,recipient_device,recipient_session,source_cloud,source_storage,source_storage_genesis_operation,destination_cloud,destination_storage,source_epoch,copy_policy,membership_version,manifest_version,state_version,expected_count,expected_bytes,begin_operation,generation,phase,started_at,updated_at,genesis_txid) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,1,'copying',to_timestamp($20),to_timestamp($20),pg_current_xact_id())")
+                .bind(input.transfer.as_uuid()).bind(s).bind(row.owner.as_uuid()).bind(input.recipient.as_uuid()).bind(actor.device_id.as_uuid()).bind(actor.session_id).bind(source.0).bind(source.1).bind(source.2).bind(target.0).bind(target.1).bind(i64::from(l.epoch().get())).bind(policy).bind(live.0).bind(live.1).bind(live.2).bind(expected_count).bind(i(bytes)?).bind(input.operation.as_uuid()).bind(now.get()).execute(&mut *conn).await;
+                let denied=matches!(attempt,Err(sqlx::Error::Database(ref e)) if e.code().as_deref()==Some("55000"));
+                sqlx::query("ROLLBACK TO SAVEPOINT fixture_run_stamp_negative").execute(&mut *conn).await?;
+                sqlx::query("RELEASE SAVEPOINT fixture_run_stamp_negative").execute(&mut *conn).await?;
+                if !denied{return Err(INVALID)}
+            }
             sqlx::query("INSERT INTO app.space_fixture_transfer_runs(transfer_id,space_id,from_owner,to_owner,recipient_device,recipient_session,source_cloud,source_storage,source_storage_genesis_operation,destination_cloud,destination_storage,source_epoch,copy_policy,membership_version,manifest_version,state_version,expected_count,expected_bytes,begin_operation,generation,phase,started_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,1,'copying',to_timestamp($20),to_timestamp($20))")
                 .bind(input.transfer.as_uuid()).bind(s).bind(row.owner.as_uuid()).bind(input.recipient.as_uuid()).bind(actor.device_id.as_uuid()).bind(actor.session_id).bind(source.0).bind(source.1).bind(source.2).bind(target.0).bind(target.1).bind(i64::from(l.epoch().get())).bind(policy).bind(live.0).bind(live.1).bind(live.2).bind(expected_count).bind(i(bytes)?).bind(input.operation.as_uuid()).bind(now.get()).execute(&mut *conn).await?;
-            for object in &objects{
+            // Only the explicit PG fixture clock control exercises malformed
+            // reservation axes in nested savepoints. Every probe rolls back.
+            if wait_after_first {
+                let object=&objects[0];
+                let source:Uuid=object.try_get("object_id")?;
+                let size:i64=object.try_get("ciphertext_size")?;
+                let digest:Vec<u8>=object.try_get("ciphertext_digest")?;
+                for (transfer,stamp) in [(input.transfer.as_uuid(),now.get().checked_sub(1).ok_or(INVALID)?),(input.transfer.as_uuid(),now.get().checked_add(100).ok_or(INVALID)?),(Uuid::new_v4(),now.get())] {
+                    sqlx::query("SAVEPOINT fixture_reservation_negative").execute(&mut *conn).await?;
+                    let attempt=sqlx::query("INSERT INTO app.space_fixture_transfer_objects(transfer_id,source_object,destination_object,ciphertext_size,ciphertext_digest,generation,state,updated_at) VALUES($1,$2,$3,$4,$5,1,'reserved',to_timestamp($6))").bind(transfer).bind(source).bind(Uuid::new_v4()).bind(size).bind(&digest).bind(stamp).execute(&mut *conn).await;
+                    let denied=matches!(attempt,Err(sqlx::Error::Database(ref e)) if e.code().as_deref()==Some("55000"));
+                    sqlx::query("ROLLBACK TO SAVEPOINT fixture_reservation_negative").execute(&mut *conn).await?;
+                    sqlx::query("RELEASE SAVEPOINT fixture_reservation_negative").execute(&mut *conn).await?;
+                    if !denied{return Err(INVALID)}
+                }
+            }
+            for (index,object) in objects.iter().enumerate(){
                 sqlx::query("INSERT INTO app.space_fixture_transfer_objects(transfer_id,source_object,destination_object,ciphertext_size,ciphertext_digest,generation,state,updated_at) VALUES($1,$2,$3,$4,$5,1,'reserved',to_timestamp($6))").bind(input.transfer.as_uuid()).bind(object.try_get::<Uuid,_>("object_id")?).bind(Uuid::new_v4()).bind(object.try_get::<i64,_>("ciphertext_size")?).bind(object.try_get::<Vec<u8>,_>("ciphertext_digest")?).bind(now.get()).execute(&mut *conn).await?;
+                if wait_after_first && index==0 {
+                    while db_now(conn).await?.get()<now.get().checked_add(3).ok_or(INVALID)? {tokio::time::sleep(std::time::Duration::from_millis(20)).await;}
+                }
             }
             let a=rows.audit.to_record();
             let seq=i(a.entries().last().ok_or(INVALID)?.sequence)?;

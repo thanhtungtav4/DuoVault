@@ -37261,6 +37261,7 @@ MIGRATION_0056 = MIGRATIONS_DIR / "0056_space_cloud_migration_fixture.sql"
 MIGRATION_0057 = MIGRATIONS_DIR / "0057_space_provider_failure_fixture.sql"
 MIGRATION_0058 = MIGRATIONS_DIR / "0058_transfer_worker_clock.sql"
 MIGRATION_0059 = MIGRATIONS_DIR / "0059_space_expiry_extension_fixture.sql"
+MIGRATION_0060 = MIGRATIONS_DIR / "0060_transfer_reservation_genesis.sql"
 _EXPECTED_0055_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
     '2f20a95fd2ef580237bd3cda7f87fc2b4220882c187f32bdf99b9dda834c59f9',
@@ -37380,6 +37381,15 @@ _EXPECTED_0059_STATEMENTS = (
     '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
 )
 
+_EXPECTED_0060_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '70c490154708b95c3bb004602c4322b32ff1758e09ace7a681ea277949a5e8c2',
+    'd02b877c260042bde0ac0e21d83d1ae5096dc19f5a435d971c0bc65a63ab1cdc',
+    'cf3cbb76b94da72190f4dcf4bbed1ec062e08a1c4ae4c7a3f53523f6a5049b38',
+    'a4728128269b00eedbae741223a6f90d08521c673b13f162b916d030b2152972',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
 def _validate_followup(sql, expected, label):
     checker = _Checker()
     observed = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
@@ -37400,6 +37410,9 @@ def validate_0058(sql):
 
 def validate_0059(sql):
     return _validate_followup(sql, _EXPECTED_0059_STATEMENTS, "0059 exact native expiry/extension/proof source and canonical effective deadline/read cut")
+
+def validate_0060(sql):
+    return _validate_followup(sql, _EXPECTED_0060_STATEMENTS, "0060 exact DB-owned same-transaction transfer reservation genesis and unchanged worker clock guards")
 
 def _followup_mutations(sql, label, changes):
     result=[]
@@ -37457,6 +37470,18 @@ def mutation_fixtures_0059(sql):
         ("effective lease deadline omitted", "NEW.space_deadline IS NOT DISTINCT FROM e.deadline", "true"),
         ("worker proof insertion", "app.space_fixture_extension_proof_uses TO duetvault_app;", "app.space_fixture_extension_proof_uses TO duetvault_app,duetvault_worker;"),
         ("source transaction omitted", "NEW.source_txid<>pg_current_xact_id()", "false"),
+    ])
+
+
+def mutation_fixtures_0060(sql):
+    return _followup_mutations(sql,"0060",[
+        ("caller genesis stamp", "IF NEW.genesis_txid IS NOT NULL THEN PERFORM app.guard_fail(); END IF;", "IF false THEN PERFORM app.guard_fail(); END IF;"),
+        ("late reservation allowed", "r.genesis_txid IS DISTINCT FROM pg_catalog.pg_current_xact_id()", "false"),
+        ("reservation started_at omitted", "NEW.updated_at IS DISTINCT FROM r.started_at", "false"),
+        ("native source ledger omitted", "AND e.resulting_generation=l.generation AND e.recorded_at=r.started_at", ""),
+        ("future clock allowed", "NEW.updated_at>observed", "false"),
+        ("UPDATE lower bound removed", "TG_OP<>'INSERT' AND NEW.updated_at<observed-interval '2 seconds'", "false"),
+        ("120s lease widened", "NEW.lease_until := observed + interval '120 seconds'", "NEW.lease_until := observed + interval '121 seconds'"),
     ])
 
 
@@ -37728,6 +37753,7 @@ def main() -> int:
         ("0057_space_provider_failure_fixture", MIGRATION_0057, validate_0057, mutation_fixtures_0057),
         ("0058_transfer_worker_clock", MIGRATION_0058, validate_0058, mutation_fixtures_0058),
         ("0059_space_expiry_extension_fixture", MIGRATION_0059, validate_0059, mutation_fixtures_0059),
+        ("0060_transfer_reservation_genesis", MIGRATION_0060, validate_0060, mutation_fixtures_0060),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "

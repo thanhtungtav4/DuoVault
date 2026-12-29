@@ -78,6 +78,19 @@ receipt denied without mutation. Existing native transfer16/16 and TCP4/4
 actual regressions passed on the same clock guard body. No separate old RED
 for retired-source purge, which shares exact stamp branch.
 
+Separate actual batch reservation clock control: exact prefix58 two committed
+objects, native BeginTransferCopy inserts first reservation, then observed DB
+whole-second reaches started_at+3, second INSERT fails55000 and entire run
+rolls back to waiting (old RED). Additive 0060 DB stamps full xid8 immutable
+run genesis, historical NULL/no default, only same-transaction native
+reservation with exact started_at and source/ledger/head may cross 2s.
+Actual new GREEN1/1 plus full clock7/7 including real120s late receipt
+denial. Same-source savepoint probes reject supplied stamp, wrong time,
+future time and wrong run, late transaction INSERT denied, worker role
+42501, immutable stamp mutation denied. No UPDATE clock/lease change.
+Catalog confirms nullable xid8/no default; no inferred historical run.
+No actual persisted old transfer-run upgrade plant claimed.
+
 The historical owner-composite SQL fixture also had a separate stale
 transaction timestamp at invite acceptance. Controlled actual prefix52
 old consumes after actual real second and old acceptance rejects55000;
