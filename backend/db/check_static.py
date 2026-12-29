@@ -35955,8 +35955,8 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
 _RECFIELD_TABLES = 113
-_RECFIELD_TRIGGERS = 270
-_RECFIELD_FUNCTIONS = 194
+_RECFIELD_TRIGGERS = 271
+_RECFIELD_FUNCTIONS = 195
 _RECFIELD_MULTI_TABLE = 37
 
 
@@ -37263,6 +37263,7 @@ MIGRATION_0055 = MIGRATIONS_DIR / "0055_transfer_worker_clock.sql"
 MIGRATION_0059 = MIGRATIONS_DIR / "0059_space_expiry_extension_fixture.sql"
 MIGRATION_0060 = MIGRATIONS_DIR / "0060_transfer_reservation_genesis.sql"
 MIGRATION_0062 = MIGRATIONS_DIR / "0062_account_ticket_cut_obligations.sql"
+MIGRATION_0063 = MIGRATIONS_DIR / "0063_account_cut_fence.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37471,6 +37472,31 @@ _EXPECTED_0062_STATEMENTS = (
 
 def validate_0062(sql):
     return _validate_followup(sql, _EXPECTED_0062_STATEMENTS, '0062 exact account_ticket_cut_obligations')
+
+_EXPECTED_0063_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '642438ab6653318a6ac8d2c6928a412053f8adcf78f3ece7aed5bea54fc33123',
+    '6b5a378e466b34220b70c618a6f39cd7d704fcc8d17b9c134823d6052570619c',
+    '22af2029ca84bc255c6cee16562a4ff9c5fe87fd12ee0d3bd21de6ebd5561232',
+    '724a02693c6fec0290de56636dff03dacde630fd385923e83d586041c8ae54ed',
+    'ab40ca43c3b16c3f9338817b983cbba48d870d34a13dcf10d52f91931dbe6ebf',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0063(sql):
+    return _validate_followup(sql, _EXPECTED_0063_STATEMENTS, '0063 typed account fence exact cutoff/source')
+
+def mutation_fixtures_0063(sql):
+    return _followup_mutations(sql, "0063", [
+        ("catalog preflight", "10fb59fbe2436884619dfbc902f29c461f8c20bf23c3637a14bdc12f6266a964", "0"*64),
+        ("cutoff exact sequence", "AND sequence=account_cut_sequence+1", ""),
+        ("source immutability", "AND o.xmin=pg_current_xact_id()::xid", ""),
+        ("same tx cut", "AND c.xmin=pg_current_xact_id()::xid", ""),
+        ("exact source time", "AND c.recorded_at=NEW.recorded_at", ""),
+        ("exact generation", "AND o.source_generation=NEW.account_cut_source_generation", ""),
+        ("exact cutoff", "AND o.cutoff_sequence=NEW.account_cut_sequence", ""),
+        ("legacy on insert", "IF NEW.account_cut_source_kind IS NULL OR NOT EXISTS", "IF NOT EXISTS"),
+    ])
 
 def _followup_mutations(sql, label, changes):
     result=[]
@@ -37846,6 +37872,7 @@ def main() -> int:
         ("0059_space_expiry_extension_fixture", MIGRATION_0059, validate_0059, mutation_fixtures_0059),
         ("0060_transfer_reservation_genesis", MIGRATION_0060, validate_0060, mutation_fixtures_0060),
         ("0062_account_ticket_cut_obligations", MIGRATION_0062, validate_0062, mutation_fixtures_0062),
+        ("0063_account_cut_fence", MIGRATION_0063, validate_0063, mutation_fixtures_0063),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),

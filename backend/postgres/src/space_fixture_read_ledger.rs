@@ -4,15 +4,18 @@ use crate::StoreError;
 use duovault_domain::{
     access_ticket::{
         AccessTicketEntryRecord, AccessTicketPolicy, AccountAccessTickets,
-        AccountAccessTicketsRecord, AudienceDigest, BodyDigest, ByteRange, ChallengeDigest,
-        CiphertextDigest, ExpectedAccessTicketsBinding, ManifestVersion, MembershipVersion,
-        ObjectVersion, PostRevocationChargeRecord, ProofOfPossessionFingerprint,
-        RevocationMarkRecord, RevocationScope, SpaceFence, SpaceLockCause, StateVersion,
-        TicketAbortCause, TicketBinding, TicketConsumeRecord, TicketFinishEnd, TicketFinishRecord,
-        TicketMethod, TicketObjectKind, TicketOperation, TicketPresentation, TicketPurpose,
-        TicketState,
+        AccountAccessTicketsRecord, AccountCutFence, AudienceDigest, BodyDigest, ByteRange,
+        ChallengeDigest, CiphertextDigest, ExpectedAccessTicketsBinding, ManifestVersion,
+        MembershipVersion, ObjectVersion, PostRevocationChargeRecord, ProofOfPossessionFingerprint,
+        RevocationFence, RevocationMarkRecord, RevocationScope, SpaceFence, SpaceLockCause,
+        StateVersion, TicketAbortCause, TicketBinding, TicketConsumeRecord, TicketFinishEnd,
+        TicketFinishRecord, TicketMethod, TicketObjectKind, TicketOperation, TicketPresentation,
+        TicketPurpose, TicketState,
     },
-    ids::{AccountId, DeviceId, ItemId, LeaseId, SpaceId, TicketId, TicketOperationId},
+    ids::{
+        AccountClosureOperationId, AccountId, AccountLockOperationId, DeviceId, ItemId, LeaseId,
+        SpaceId, TicketId, TicketOperationId,
+    },
     invite::UnixSeconds,
     lease::PolicyVersion,
     pg17_space_fixture::rehydrate_fixture_access_tickets,
@@ -262,11 +265,47 @@ async fn marks(
         let served = served_by_mark.remove(&seq).unwrap_or_default();
         let charges = charges_by_mark.remove(&seq).unwrap_or_default();
         let at = UnixSeconds::new(r.try_get("recorded")?);
+        let typed_kind: Option<String> = r.try_get("account_cut_source_kind")?;
+        let mark_fence = match typed_kind.as_deref() {
+            None => {
+                if matches!(
+                    scope,
+                    RevocationScope::Account | RevocationScope::AccountUnlock
+                ) {
+                    RevocationFence::LegacyAccount(fence(&r)?)
+                } else {
+                    RevocationFence::Space(fence(&r)?)
+                }
+            }
+            Some("lock") => RevocationFence::Account(AccountCutFence::Lock {
+                source: id(
+                    r.try_get("account_cut_source_operation_id")?,
+                    AccountLockOperationId::from_uuid,
+                )?,
+                generation: u(r.try_get("account_cut_source_generation")?)?,
+                epoch: u(r.try_get("account_cut_lock_epoch")?)?,
+                cutoff_sequence: u(r.try_get("account_cut_sequence")?)?,
+            }),
+            Some("closure")
+                if r.try_get::<Option<i64>, _>("account_cut_lock_epoch")?
+                    .is_none() =>
+            {
+                RevocationFence::Account(AccountCutFence::Closure {
+                    source: id(
+                        r.try_get("account_cut_source_operation_id")?,
+                        AccountClosureOperationId::from_uuid,
+                    )?,
+                    generation: u(r.try_get("account_cut_source_generation")?)?,
+                    cutoff_sequence: u(r.try_get("account_cut_sequence")?)?,
+                })
+            }
+            _ => return Err(INVALID),
+        };
         result.push(RevocationMarkRecord {
             sequence: u(seq)?,
             operation_id: id(r.try_get("operation_id")?, TicketOperationId::from_uuid)?,
             scope,
-            fence: fence(&r)?,
+            fence: mark_fence,
             committed_at: at,
             recorded_at: at,
             served,
@@ -458,7 +497,42 @@ pub(crate) async fn mark_revoked(
     fence: SpaceFence,
     now: UnixSeconds,
 ) -> Result<(), StoreError> {
-    let Some(mut ledger) = load_ledger(conn, account, now, false).await? else {
+    if matches!(
+        scope,
+        RevocationScope::Account | RevocationScope::AccountUnlock
+    ) {
+        return Err(INVALID);
+    }
+    persist_mark(conn, account, scope, RevocationFence::Space(fence), now).await
+}
+
+/// Same-transaction native mark only. The database guard proves the source
+/// and exact cutoff; this is not the late worker/expiry-receipt API.
+pub(crate) async fn mark_account_cut(
+    conn: &mut PgConnection,
+    account: AccountId,
+    fence: AccountCutFence,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    persist_mark(
+        conn,
+        account,
+        fence.scope(),
+        RevocationFence::Account(fence),
+        now,
+    )
+    .await
+}
+
+async fn persist_mark(
+    conn: &mut PgConnection,
+    account: AccountId,
+    scope: RevocationScope,
+    fence: RevocationFence,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    let typed = matches!(fence, RevocationFence::Account(_));
+    let Some(mut ledger) = load_ledger(conn, account, now, typed).await? else {
         return Ok(());
     };
     let before = ledger.generation();
@@ -468,17 +542,24 @@ pub(crate) async fn mark_revoked(
         .into_iter()
         .map(|e| (e.binding.ticket_id, e.state))
         .collect();
-    let op = TicketOperationId::new();
-    // Conservative H1 reservation: don't deduct bytes whose egress
-    // authorization may precede the mark but socket transmission may not.
-    let outcome = ledger
-        .mark_revocation(op, scope, fence, now, &[], now)
-        .map_err(|_| INVALID)?;
-    if !matches!(
-        outcome,
-        duovault_domain::access_ticket::AccessTicketOutcome::Applied { .. }
-    ) {
-        return Err(INVALID);
+    let (op, outcome) = match fence {
+        RevocationFence::Space(f) => {
+            let op = TicketOperationId::new();
+            (op, ledger.mark_revocation(op, scope, f, now, &[], now))
+        }
+        RevocationFence::Account(f) => {
+            let op = f.operation_id().ok_or(INVALID)?;
+            (op, ledger.mark_account_cut(f, now, now))
+        }
+        RevocationFence::LegacyAccount(_) => return Err(INVALID),
+    };
+    let outcome = outcome.map_err(|_| INVALID)?;
+    match outcome {
+        duovault_domain::access_ticket::AccessTicketOutcome::Applied { .. } => {}
+        duovault_domain::access_ticket::AccessTicketOutcome::AlreadyApplied { .. } if typed => {
+            return Ok(());
+        }
+        _ => return Err(INVALID),
     }
     let rec = ledger.to_record();
     let mark = rec.marks.last().ok_or(INVALID)?;
@@ -510,8 +591,44 @@ pub(crate) async fn mark_revoked(
             }),
         ),
     };
-    sqlx::query("INSERT INTO app.account_access_ticket_revocation_marks(account_id,sequence,operation_id,scope_kind,scope_space_id,scope_device_id,scope_lock_cause,fence_epoch,fence_policy_version,fence_membership_version,fence_manifest_version,fence_state_version,recorded_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,to_timestamp($13))")
-        .bind(account.as_uuid()).bind(i(mark.sequence)?).bind(op.as_uuid()).bind(kind).bind(space).bind(device).bind(cause).bind(i64::from(fence.epoch.get())).bind(i(fence.policy_version.get())?).bind(i(fence.membership_version.get())?).bind(i(fence.manifest_version.get())?).bind(i(fence.state_version.get())?).bind(now.get()).execute(&mut *conn).await?;
+    let (space_fence, source_kind, source_op, source_generation, lock_epoch, cutoff) = match fence {
+        RevocationFence::Space(f) => (Some(f), None, None, None, None, None),
+        RevocationFence::Account(AccountCutFence::Lock {
+            source,
+            generation,
+            epoch,
+            cutoff_sequence,
+        }) => (
+            None,
+            Some("lock"),
+            Some(source.as_uuid()),
+            Some(i(generation)?),
+            Some(i(epoch)?),
+            Some(i(cutoff_sequence)?),
+        ),
+        RevocationFence::Account(AccountCutFence::Closure {
+            source,
+            generation,
+            cutoff_sequence,
+        }) => (
+            None,
+            Some("closure"),
+            Some(source.as_uuid()),
+            Some(i(generation)?),
+            None,
+            Some(i(cutoff_sequence)?),
+        ),
+        RevocationFence::LegacyAccount(_) => return Err(INVALID),
+    };
+    sqlx::query("INSERT INTO app.account_access_ticket_revocation_marks(account_id,sequence,operation_id,scope_kind,scope_space_id,scope_device_id,scope_lock_cause,fence_epoch,fence_policy_version,fence_membership_version,fence_manifest_version,fence_state_version,recorded_at,account_cut_source_kind,account_cut_source_operation_id,account_cut_source_generation,account_cut_lock_epoch,account_cut_sequence) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,to_timestamp($13),$14,$15,$16,$17,$18)")
+        .bind(account.as_uuid()).bind(i(mark.sequence)?).bind(op.as_uuid()).bind(kind).bind(space).bind(device).bind(cause)
+        .bind(space_fence.map(|f|i64::from(f.epoch.get())))
+        .bind(space_fence.map(|f|i(f.policy_version.get())).transpose()?)
+        .bind(space_fence.map(|f|i(f.membership_version.get())).transpose()?)
+        .bind(space_fence.map(|f|i(f.manifest_version.get())).transpose()?)
+        .bind(space_fence.map(|f|i(f.state_version.get())).transpose()?)
+        .bind(now.get()).bind(source_kind).bind(source_op).bind(source_generation).bind(lock_epoch).bind(cutoff)
+        .execute(&mut *conn).await?;
     for c in &mark.charges {
         charge_row(conn, account, mark.sequence, c).await?;
     }

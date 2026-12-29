@@ -4,7 +4,10 @@
 //! cannot initiate a lock/closure/unlock or mark/modify any ticket. The
 //! existing 0062 receipt guard remains the only expiry evidence authority.
 use crate::{PgStore, StoreError};
-use duovault_domain::ids::{AccountClosureOperationId, AccountId, AccountLockOperationId};
+use duovault_domain::{
+    access_ticket::AccountCutFence,
+    ids::{AccountClosureOperationId, AccountId, AccountLockOperationId},
+};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -26,49 +29,41 @@ impl FixtureAccountCutSource {
     }
 }
 
-// A persisted account-scoped fence, not a SpaceFence and not an
-// authorization token. Lock and closure have different generation axes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AccountCutFence {
-    Lock {
-        generation: i64,
-        epoch: i64,
-        cutoff: i64,
-    },
-    Closure {
-        generation: i64,
-        cutoff: i64,
-    },
-}
-
-impl AccountCutFence {
-    fn decode(
-        source: FixtureAccountCutSource,
-        mark_kind: &str,
-        generation: i64,
-        lock_epoch: Option<i64>,
-        cutoff: i64,
-    ) -> Result<Self, StoreError> {
-        if !(2..=MAX_SEQUENCE).contains(&generation) || !(0..=MAX_SEQUENCE).contains(&cutoff) {
-            return Err(INVALID);
+// Decode the same typed account-source fence used by the signed-ticket
+// journal; a legacy SpaceFence never supplies an account cutoff.
+fn decode_fence(
+    source: FixtureAccountCutSource,
+    mark_kind: &str,
+    generation: i64,
+    lock_epoch: Option<i64>,
+    cutoff: i64,
+) -> Result<AccountCutFence, StoreError> {
+    if !(2..=MAX_SEQUENCE).contains(&generation) || !(0..=MAX_SEQUENCE).contains(&cutoff) {
+        return Err(INVALID);
+    }
+    let generation = u64::try_from(generation).map_err(|_| INVALID)?;
+    let cutoff_sequence = u64::try_from(cutoff).map_err(|_| INVALID)?;
+    match (source, mark_kind, lock_epoch) {
+        (FixtureAccountCutSource::Lock(source), kind, Some(epoch))
+            if (1..=MAX_SEQUENCE).contains(&epoch)
+                && ((kind == "account" && epoch % 2 == 1)
+                    || (kind == "account_unlock" && epoch % 2 == 0)) =>
+        {
+            Ok(AccountCutFence::Lock {
+                source,
+                generation,
+                epoch: u64::try_from(epoch).map_err(|_| INVALID)?,
+                cutoff_sequence,
+            })
         }
-        match (source, mark_kind, lock_epoch) {
-            (FixtureAccountCutSource::Lock(_), kind, Some(epoch))
-                if (1..=MAX_SEQUENCE).contains(&epoch)
-                    && ((kind == "account" && epoch % 2 == 1)
-                        || (kind == "account_unlock" && epoch % 2 == 0)) =>
-            {
-                Ok(Self::Lock {
-                    generation,
-                    epoch,
-                    cutoff,
-                })
-            }
-            (FixtureAccountCutSource::Closure(_), "account", None) if generation == 2 => {
-                Ok(Self::Closure { generation, cutoff })
-            }
-            _ => Err(INVALID),
+        (FixtureAccountCutSource::Closure(source), "account", None) if generation == 2 => {
+            Ok(AccountCutFence::Closure {
+                source,
+                generation,
+                cutoff_sequence,
+            })
         }
+        _ => Err(INVALID),
     }
 }
 
@@ -100,7 +95,7 @@ async fn exact_cut(
     .await?;
     let (mark_kind, generation, epoch, cutoff, observed, receipt) = row.ok_or(INVALID)?;
     Ok((
-        AccountCutFence::decode(source, &mark_kind, generation, epoch, cutoff)?,
+        decode_fence(source, &mark_kind, generation, epoch, cutoff)?,
         observed,
         receipt,
     ))

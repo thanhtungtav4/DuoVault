@@ -310,3 +310,25 @@ có bảng nghĩa vụ/receipt và dữ liệu nguyên vẹn. Ca không bị ả
 hưởng áp 62, kết nối lại 0 pending, fingerprint catalog và owner/ACL
 app/worker/PUBLIC của hai bảng đúng, không suy diễn nghĩa vụ.
 Không mở đường tắt nâng cấp: thiếu cutoff lịch sử vẫn cần review.
+
+### Bước D3 — fence account riêng, không backdate
+
+Domain `RevocationFence` phân biệt `Space`, `LegacyAccount` (giữ đúng
+fingerprint space lịch sử, không suy cutoff) và `Account(AccountCutFence)`
+với loại nguồn, ID operation typed, generation, account lock epoch hoặc
+closure generation, cutoff. Mark thật chỉ khi `sequence=cutoff+1`,
+source operation là ticket-operation fingerprint exact và giờ cam kết
+khớp giờ mark; retry cùng source/time không mutate, mark mới muộn không
+được diễn giải lại cutoff. Migration 0063 nullable hóa năm cột fence
+space chỉ cho typed account, giữ constraint matrix, FK nguồn và chính
+xác same-transaction xmin+source time; guard cũ vẫn chạy. Không nới
+quyền, không triển khai mở khóa/đóng tài khoản.
+PG17 thật: fingerprint 491742feb281f3933a01974a3a6a10ee131bb34a83215239d136883f413e10dd,
+113/207/283/271 (bảng/hàm/index/trigger), test old mark unchanged,
+typed source chính xác được ghi, 5 bundle sai nguồn/generation/cutoff/
+legacy mới/nguồn đã commit đều rollback. Domain test access_ticket 46/46,
+runner 75/75, static exact 0063 + 8 mutation + comment, recfield 592 và
+row-lock 2 đều đạt. Native compile và receipt 2/2, device revocation
+1/1. Full static cần chạy lại ở checkpoint cuối khi chain ổn định.
+Typed source writer chưa wired native lock ở checkpoint này; không
+tuyên bố adapter hoàn chỉnh.
