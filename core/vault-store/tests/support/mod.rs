@@ -67,6 +67,8 @@ struct State {
     dead: bool,
     full: bool,
     free: Option<u64>,
+    corrupt_rotation_stage: bool,
+    rotation_corruption_fired: bool,
     /// Vùng đĩa hỏng: mở được nhưng đọc thì lỗi.
     unreadable: Vec<usize>,
     /// Không mở được, ví dụ khi hệ điều hành đang khóa tệp.
@@ -137,6 +139,16 @@ impl ModelDisk {
 
     pub fn steps(&self) -> u64 {
         self.state().steps
+    }
+
+    /// Corrupt exactly the next durable epoch-qualified incoming ciphertext
+    /// object, after sync but before its real readback.
+    pub fn corrupt_rotation_stage(&self) {
+        self.state().corrupt_rotation_stage = true;
+    }
+
+    pub fn rotation_corruption_fired(&self) -> bool {
+        self.state().rotation_corruption_fired
     }
 
     pub fn set_free(&self, free: Option<u64>) {
@@ -425,7 +437,21 @@ impl Disk for ModelDisk {
                 return Err(error);
             }
         };
+        let corrupt = state.corrupt_rotation_stage
+            && state.live.iter().any(|((dir, name), inode)| {
+                *dir == Dir::Incoming
+                    && name.starts_with('@')
+                    && name.ends_with(".part")
+                    && *inode == file.inode
+            });
+        if corrupt {
+            state.corrupt_rotation_stage = false;
+            state.rotation_corruption_fired = true;
+        }
         let inode = &mut state.inodes[file.inode];
+        if corrupt && let Some(last) = inode.data.last_mut() {
+            *last ^= 1;
+        }
         if !inode.lost {
             inode.synced = inode.data.clone();
         }

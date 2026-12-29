@@ -437,17 +437,14 @@ fn the_anchor_catches_up_before_the_next_change() {
     assert!(!store.is_settled());
     assert_eq!(store.source().err(), Some(Error::ReopenRequired));
     assert_eq!(store.backup(1, 0).err(), Some(Error::ReopenRequired));
-    let sealed = seal(&store, "bốn", b"4").unwrap();
-    assert_eq!(
-        store.commit_imports(vec![sealed], phone.signing()),
-        Err(Error::Io)
-    );
+    assert_eq!(seal(&store, "bốn", b"4").err(), Some(Error::ReopenRequired));
     assert_eq!(store.adopt(phone.signing()), Err(Error::Io));
     let copy = disk.after_power_loss(Survives::Nothing);
     let (reopened, _) = phone.open(copy.clone(), anchors.inner.on(&copy)).unwrap();
     assert_eq!(contents(&reopened).len(), 3);
 
     anchors.mode.store(0, Ordering::SeqCst);
+    store.retry_pending().unwrap();
     import(&mut store, phone.signing(), &[("bốn", b"4")]).unwrap();
     drop(store);
     let (store, report) = phone.open(disk, anchors).unwrap();
@@ -641,7 +638,11 @@ fn space_is_checked_before_and_during_an_import() {
     disk.delete(Dir::Root, "catalog.copy");
     drop(store);
     let (store, report) = phone.open(disk, anchors).unwrap();
-    assert!(report.repaired);
+    assert!(
+        !report.repaired,
+        "repair cannot be reported complete on a full disk"
+    );
+    assert!(!store.is_settled());
     assert_eq!(contents(&store).len(), 3);
 }
 
@@ -783,12 +784,13 @@ fn an_unreadable_copy_never_hides_the_good_one() {
         for name in [main, copy] {
             for broken in [ModelDisk::spoil, ModelDisk::lock] {
                 let disk = disk.fork();
-                // Tệp lạ chỉ được dọn khi bản chính đọc được.
+                // The exact trusted marker and both repaired copies authorize cleanup.
                 disk.overwrite(Dir::Objects, "tệp lạ", vec![1]);
                 broken(&disk, Dir::Root, name);
                 let (store, report) = phone.open(disk.clone(), anchors.on(&disk)).unwrap();
                 assert!(report.repaired, "{name}");
-                assert_eq!(report.removed_orphans, usize::from(name != "catalog"));
+                assert_eq!(report.removed_orphans, 1);
+                assert!(store.is_settled());
                 assert_eq!(contents(&store), expected);
             }
         }

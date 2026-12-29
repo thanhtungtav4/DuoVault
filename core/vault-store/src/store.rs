@@ -20,8 +20,8 @@ use zeroize::Zeroizing;
 use crate::Error;
 use crate::disk::{Dir, Disk, Held};
 use crate::files::{
-    CATALOG, KEYS, Loaded, clear_generation, key_epochs, name_in_epoch, object_name, part_name,
-    scoped_name,
+    CATALOG, KEYS, Loaded, clear_generation, generation_files, key_epochs, name_in_epoch,
+    object_name, part_name, scoped_name,
 };
 use crate::import::{self, Import, KEEP_FREE, NewFile, SealedImport};
 use crate::ring::{KeyRing, MAX_RING_LEN};
@@ -234,7 +234,7 @@ impl<D: Disk> LockedVault<D> {
         let (_, checked, _) = Manifest::open(
             &loaded.bytes,
             &scope,
-            self.selected.map(|state| state.anchor()).as_ref(),
+            self.selected.map(TrustState::anchor).as_ref(),
             &[],
             |head| signers.iter().find(|keys| keys.device() == head.signer),
         )?;
@@ -270,7 +270,8 @@ impl<D: Disk> LockedVault<D> {
             cleanup_pending: false,
             signers: signers.to_vec(),
         };
-        store.cleanup_pending = scope.epoch() > 1;
+        store.cleanup_pending = scope.epoch() > 1
+            || !generation_files(&store.disk, |epoch| epoch != scope.epoch())?.is_empty();
         let needs_repair = !(store.ring_written && store.catalog_written);
         let mut report = Report {
             repaired: false,
@@ -282,7 +283,10 @@ impl<D: Disk> LockedVault<D> {
             return Err(Error::ReopenRequired);
         }
         report.repaired = needs_repair && store.catalog_written && store.ring_written;
-        store.inspect(settled && loaded.from_main, &mut report)?;
+        // The exact secure marker + durable repaired pair now authorizes
+        // cleanup even when recovery originally found the matching copy.
+        // Neither an old copy nor a missing marker can reach this path.
+        store.inspect(settled, &mut report)?;
         if settled {
             CATALOG.at(scope.epoch()).clear_partial(&store.disk);
             KEYS.at(scope.epoch()).clear_partial(&store.disk);
@@ -322,7 +326,7 @@ fn load_candidate<D: Disk>(
             let opened = Manifest::open(
                 bytes,
                 &scope,
-                previous.or(expected.map(|state| state.anchor())).as_ref(),
+                previous.or(expected.map(TrustState::anchor)).as_ref(),
                 &[],
                 |head| signers.iter().find(|keys| keys.device() == head.signer),
             )?;
@@ -882,6 +886,13 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     }
 
     fn settle(&mut self) -> Result<(), Error> {
+        match self.anchors.load() {
+            Ok(actual) if actual == self.trust_bytes => {}
+            _ => {
+                self.uncertain = true;
+                return Err(Error::ReopenRequired);
+            }
+        }
         let epoch = self.key.scope().epoch();
         let pending = self.trust.is_some_and(|trust| trust.next().is_some());
         // A pending state is repaired into BOTH durable copies before changing
@@ -906,7 +917,13 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
             // Never delete older objects before the new marker is durable and
             // the entire selected generation has been authenticated.
             verify_generation(&self.disk, &self.key, &self.metadata_key, &self.catalog)?;
-            clear_generation(&self.disk, |previous| previous < epoch)?;
+            // Recheck the exact secure marker before deleting any abandoned
+            // namespace, whether previous or an uncommitted future staging.
+            if self.anchors.load()? != self.trust_bytes {
+                self.uncertain = true;
+                return Err(Error::ReopenRequired);
+            }
+            clear_generation(&self.disk, |other| other != epoch)?;
             self.cleanup_pending = false;
         }
         Ok(())
@@ -991,6 +1008,9 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     fn inspect(&self, may_remove: bool, report: &mut Report) -> Result<(), Error> {
         let epoch = self.key.scope().epoch();
         if may_remove {
+            if self.anchors.load()? != self.trust_bytes {
+                return Err(Error::ReopenRequired);
+            }
             for (name, _) in self.disk.list(Dir::Incoming)? {
                 if name_in_epoch(epoch, &name) {
                     report.removed_partial +=
@@ -1008,7 +1028,7 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
             match stored.remove(&scoped_name(epoch, &object_name(&entry.file.file))) {
                 None => report.missing.push(entry.file.file),
                 Some(len) if len != entry.digest.encrypted_len => {
-                    report.damaged.push(entry.file.file)
+                    report.damaged.push(entry.file.file);
                 }
                 Some(_) => {}
             }
@@ -1188,7 +1208,7 @@ pub(crate) fn establish<D: Disk, A: AnchorStore>(
         .replace(&store.disk, &store.ring.encode())
         .map_err(|_| Error::ReopenRequired)?;
     store.ring_written = true;
-    sync_moved(&store.disk)?;
+    sync_moved(&store.disk).map_err(|_| Error::ReopenRequired)?;
     if prior.is_some() {
         store.selected = Some(state);
         store.anchored = true;

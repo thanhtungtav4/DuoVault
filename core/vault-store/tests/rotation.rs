@@ -1,4 +1,5 @@
 //! Synthetic personal-vault rotation and trusted-state regression controls.
+#![allow(clippy::unwrap_used)]
 mod support;
 
 use duovault_vault_crypto::backup::Backup;
@@ -238,6 +239,7 @@ fn cut_every_rotation_operation_keeps_only_a_complete_old_or_new_generation() {
     assert_eq!(base.transform(&mut store).unwrap(), CommitStatus::Settled);
     let operations = reference.steps() - before;
     assert!(operations > 30);
+    println!("rotation cut campaign: {operations} operations x 3 faults x 3 survival models");
     drop(store);
     for fault in [Fault::Crash, Fault::LiesAboutFailing, Fault::Full] {
         for step in 0..operations {
@@ -258,4 +260,104 @@ fn cut_every_rotation_operation_keeps_only_a_complete_old_or_new_generation() {
             }
         }
     }
+}
+
+#[test]
+fn abandoned_future_namespace_is_removed_only_with_current_trust() {
+    let base = Base::new();
+    let disk = base.disk.fork();
+    let anchors = base.anchors.on(&disk);
+    for (dir, name) in [
+        (Dir::Root, "@0000000000000002-keys.part"),
+        (Dir::Objects, "@0000000000000002-deadbeef"),
+        (Dir::Incoming, "@0000000000000002-deadbeef.part"),
+    ] {
+        disk.overwrite(dir, name, b"synthetic staging".to_vec());
+    }
+    let missing = ModelAnchors::new(&disk);
+    let locked = LockedVault::open(disk.clone(), &missing, &base.old.keys()).unwrap();
+    let vmk = locked.key_from_password(PASSWORD).unwrap();
+    let (view, _) = locked.open_with(vmk, missing, &base.old.keys()).unwrap();
+    assert!(!view.is_anchored());
+    drop(view);
+    assert!(
+        disk.names(Dir::Objects)
+            .iter()
+            .any(|name| name.starts_with('@'))
+    );
+    let (store, rotated) = base.reopen(&disk, &anchors);
+    assert!(!rotated);
+    assert_eq!(contents(&store), base.expected);
+    for dir in [Dir::Root, Dir::Objects, Dir::Incoming] {
+        assert!(disk.names(dir).iter().all(|name| !name.starts_with('@')));
+    }
+}
+
+#[test]
+fn corrupted_stage_never_prepares_or_commits_marker() {
+    let base = Base::new();
+    let disk = base.disk.fork();
+    let anchors = base.anchors.on(&disk);
+    let before = anchors.load().unwrap();
+    let (mut store, _) = base.old.open(disk.clone(), anchors.clone()).unwrap();
+    disk.corrupt_rotation_stage();
+    assert!(base.transform(&mut store).is_err());
+    assert!(disk.rotation_corruption_fired());
+    assert_eq!(anchors.load().unwrap(), before);
+    drop(store);
+    let (old, rotated) = base.reopen(&disk, &anchors);
+    assert!(!rotated);
+    assert_eq!(contents(&old), base.expected);
+}
+
+#[test]
+fn prepare_refusal_keeps_old_generation_and_marker() {
+    use std::sync::atomic::Ordering;
+    let base = Base::new();
+    let disk = base.disk.fork();
+    let anchors = base.anchors.on(&disk);
+    let before = anchors.load().unwrap();
+    let (mut store, _) = base.old.open(disk.clone(), anchors.clone()).unwrap();
+    anchors.refuse.store(true, Ordering::SeqCst);
+    assert!(base.transform(&mut store).is_err());
+    assert_eq!(anchors.load().unwrap(), before);
+    anchors.refuse.store(false, Ordering::SeqCst);
+    drop(store);
+    let (old, rotated) = base.reopen(&disk, &anchors);
+    assert!(!rotated);
+    assert_eq!(contents(&old), base.expected);
+}
+
+#[test]
+fn rotation_rejects_retained_hardware_slot_and_accepts_new_hardware_key() {
+    let base = Base::new();
+    let disk = base.disk.fork();
+    let anchors = base.anchors.on(&disk);
+    let (mut store, _) = base.old.open(disk.clone(), anchors.clone()).unwrap();
+    let mut secrets = base.credentials();
+    secrets.device = Some(&base.old.wrap);
+    let before = anchors.load().unwrap();
+    let rotate = |store: &mut Vault, secrets: &Secrets<'_>| {
+        store.rotate(
+            secrets,
+            base.old.signing(),
+            ContentSuite::Aes256Gcm,
+            ChunkSize::KiB64,
+            |_, meta, _| Ok(Zeroizing::new(meta.to_vec())),
+        )
+    };
+    assert!(rotate(&mut store, &secrets).is_err());
+    assert_eq!(anchors.load().unwrap(), before);
+    secrets.device = Some(&base.new.wrap);
+    assert_eq!(
+        rotate(&mut store, &secrets).unwrap().status,
+        CommitStatus::Settled
+    );
+    drop(store);
+    let locked = LockedVault::open(disk, &anchors, &base.old.keys()).unwrap();
+    assert!(locked.has_device_slot());
+    assert!(locked.key_from_device(&base.old.wrap).is_err());
+    let key = locked.key_from_device(&base.new.wrap).unwrap();
+    let (store, _) = locked.open_with(key, anchors, &base.old.keys()).unwrap();
+    assert_eq!(contents(&store), base.expected);
 }

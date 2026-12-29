@@ -212,7 +212,7 @@ mod tests {
             epoch,
         )
         .unwrap();
-        let signed = Manifest::sign(
+        let manifest_bytes = Manifest::sign(
             signer,
             prior,
             Change {
@@ -224,9 +224,11 @@ mod tests {
             Vec::new(),
         )
         .unwrap();
-        Manifest::open(&signed, &scope, prior, &[], |_| Some(signer.public()))
-            .unwrap()
-            .1
+        Manifest::open(&manifest_bytes, &scope, prior, &[], |_| {
+            Some(signer.public())
+        })
+        .unwrap()
+        .1
     }
 
     #[test]

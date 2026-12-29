@@ -462,10 +462,19 @@ fn a_restore_refuses_a_key_that_does_not_open_the_files() {
         .unwrap()
         .0;
 
+    // A mixed-epoch catalog is now rejected even before staging ciphertext.
+    let disk = ModelDisk::default();
+    let anchors = ModelAnchors::new(&disk);
+    assert_eq!(
+        Restore::begin(disk.clone(), &epoch.manifest, &anchors).err(),
+        Some(Error::Crypto(CryptoError::ContextMismatch))
+    );
+    assert!(disk.names(Dir::Objects).is_empty() && disk.names(Dir::Incoming).is_empty());
+    assert!(anchors.load().unwrap().is_none());
+
     for (vault, reason) in [
         (key, CryptoError::Authentication),
         (metadata, CryptoError::Authentication),
-        (epoch, CryptoError::ContextMismatch),
     ] {
         let disk = ModelDisk::default();
         let anchors = ModelAnchors::new(&disk);
@@ -765,7 +774,7 @@ fn an_interrupted_restore_resumes_to_the_same_vault() {
                     // Báo xong rồi mới mất điện: không được mất gì.
                     let disk = disk.after_power_loss(Survives::Nothing);
                     let anchors = anchors.on(&disk);
-                    let locked = LockedVault::open(disk, &anchors, &signers).unwrap();
+                    let locked = LockedVault::open(disk, &anchors, signers).unwrap();
                     let key = locked.key_from_device(&new.wrap).unwrap();
                     let (mut store, _) = locked.open_with(key, anchors, signers).unwrap();
                     assert_eq!(&contents(&store), expected, "bước {step} {survives:?}");

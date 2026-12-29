@@ -10,7 +10,7 @@ use crate::ring::KeyRing;
 use crate::{AnchorStore, Secrets, Signing, TrustState};
 use duovault_vault_crypto::file::{
     ChunkSize, ContentSuite, FileContext, Layout,
-    rotation::{RotationDestination, reencrypt},
+    rotation::{RotationDestination, reencrypt, verify_exact},
 };
 use duovault_vault_crypto::keys::{ContainerKey, MetadataKey};
 use duovault_vault_crypto::manifest::{Anchor, Change, Entry, Manifest};
@@ -30,7 +30,10 @@ pub struct RotationReport {
 
 fn reject_reused(result: Result<ContainerKey, CryptoError>) -> Result<(), Error> {
     match result {
-        Ok(_) => Err(CryptoError::ContextMismatch.into()),
+        Ok(key) => {
+            drop(key);
+            Err(CryptoError::ContextMismatch.into())
+        }
         Err(CryptoError::Authentication) => Ok(()),
         Err(error) => Err(error.into()),
     }

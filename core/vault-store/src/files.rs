@@ -40,7 +40,7 @@ impl Pair {
         scoped_name(self.epoch, self.copy)
     }
 
-    /// Write both candidate copies durably. The external TrustRecord CAS,
+    /// Write both candidate copies durably. The external `TrustRecord` CAS,
     /// not a rename, is the commit authority.
     pub(crate) fn replace<D: Disk>(&self, disk: &D, bytes: &[u8]) -> Result<(), Error> {
         write(disk, &self.copy_name(), bytes).map_err(Failed::definite)?;
@@ -69,7 +69,7 @@ impl Pair {
         let copy = read_all(disk, &self.copy_name(), max);
         let same = main.is_ok() && main == copy;
         let mut failure = None;
-        for (from_main, read) in [(true, main), (false, copy)] {
+        for read in [main, copy] {
             let parsed = match read {
                 Ok(None) => continue,
                 Ok(Some(bytes)) => parse(&bytes).map(|value| (value, bytes)),
@@ -77,12 +77,7 @@ impl Pair {
             };
             match parsed {
                 Ok((value, bytes)) => {
-                    return Ok(Loaded {
-                        value,
-                        bytes,
-                        from_main,
-                        same,
-                    });
+                    return Ok(Loaded { value, bytes, same });
                 }
                 Err(Error::Io) => failure = Some(Error::Io),
                 Err(error) => failure = failure.or(Some(error)),
@@ -95,7 +90,6 @@ impl Pair {
 pub(crate) struct Loaded<T> {
     pub value: T,
     pub bytes: Vec<u8>,
-    pub from_main: bool,
     pub same: bool,
 }
 
