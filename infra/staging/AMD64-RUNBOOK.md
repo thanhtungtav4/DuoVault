@@ -15,7 +15,7 @@ python3 infra/staging/artifact_delivery.py assemble \
   > "$CANDIDATE_ARTIFACT_RECORD"
 ```
 
-Lệnh kiểm exact inventory, source/package/architecture của cả bốn receipt, verify archive SHA/manifest/config/layers, metadata Buildx, digest.txt và archive.sha256, từ chối khác biệt hoặc thiếu/thừa file. Kết quả là `{ "source_commit": "<40 hex>", "architecture": "amd64", "artifacts": { ... } }` chứa đủ bốn receipt, không phải tự xác thực nguồn. Sau đối chiếu authenticated workflow, operator giữ record tin cậy riêng (mode 0600, inventory đã xác thực hoặc ký/đối chiếu độc lập), không lấy record chưa kiểm từ thư mục chuyển tar.
+Lệnh kiểm exact inventory, source/package/architecture của cả bốn receipt, verify archive SHA/manifest/config/layers, metadata Buildx, digest.txt và archive.sha256, từ chối khác biệt hoặc thiếu/thừa file. Trần mỗi OCI tar ngoài (không nén) 1 GiB, tối đa 256 header vật lý gồm PAX, mỗi JSON index/manifest/config ≤1 MiB, mỗi PAX header ≤64 KiB, metadata Buildx ≤64 KiB. Đây là biên bảo thủ rộng hơn runtime image dự kiến (không chứa cache Rust), chưa phải số đo image thật; vượt trần thì dừng/đánh giá lại, không bỏ kiểm tra. Load hash SHA theo trusted record trước khi parse tar. Kết quả là `{ "source_commit": "<40 hex>", "architecture": "amd64", "artifacts": { ... } }` chứa đủ bốn receipt, không phải tự xác thực nguồn. Sau đối chiếu authenticated workflow, operator giữ record tin cậy riêng (mode 0600, inventory đã xác thực hoặc ký/đối chiếu độc lập), không lấy record chưa kiểm từ thư mục chuyển tar.
 
 Tại máy staging đã được duyệt, giữ checkout **đúng source commit**; trước chuyển ảnh, chạy preflight chỉ đọc với quyền đủ để đọc Docker/UFW/sshd status:
 
@@ -23,7 +23,7 @@ Tại máy staging đã được duyệt, giữ checkout **đúng source commit*
 python3 infra/staging/staging.py --architecture amd64 preflight
 ```
 
-Không sửa gì khi preflight fail; host đang phục vụ phải làm quy trình downtime bên dưới. Xác nhận host key SSH qua kênh độc lập trước khi dùng SSH/SCP. Operator tạo thư mục nhận riêng 0700 trên đĩa staging đã duyệt, ngoài checkout, không thay khóa hiện có. Đặt biến placeholder `APPROVED_SSH_DEST`, `APPROVED_PRIVATE_INBOX` từ phán quyết Smith, không lưu vào repo; không chấp nhận host key mới tự động:
+Preflight đọc `ufw status verbose`, chỉ chấp nhận profile hiện đã duyệt: incoming/routed deny, outgoing allow và đúng sáu luật inbound TCP 22/80/443 IPv4 + IPv6, không luật lạ, không suy đoán app profile/range/UDP. Không sửa gì khi preflight fail; host đang phục vụ phải làm quy trình downtime bên dưới. Xác nhận host key SSH qua kênh độc lập trước khi dùng SSH/SCP. Operator tạo thư mục nhận riêng 0700 trên đĩa staging đã duyệt, ngoài checkout, không thay khóa hiện có. Đặt biến placeholder `APPROVED_SSH_DEST`, `APPROVED_PRIVATE_INBOX` từ phán quyết Smith, không lưu vào repo; không chấp nhận host key mới tự động:
 
 ```sh
 # Trên máy operator, chỉ sau khi xác thực dest và known_hosts đã ghim.

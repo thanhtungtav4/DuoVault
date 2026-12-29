@@ -34,20 +34,26 @@ class DeliveryTest(unittest.TestCase):
         self.record = {"source_commit": SOURCE, "architecture": "amd64", "artifacts": self.artifacts}
         self.env = staging.profile("amd64")
 
-    def build(self, path, package, arch="amd64", extra=None):
+    def build(self, path, package, arch="amd64", extra=None, large_json=None, pax=False):
         blobs = {}
         def store(payload):
             digest = hashlib.sha256(payload).hexdigest()
             blobs["blobs/sha256/" + digest] = payload
             return {"digest": "sha256:" + digest, "size": len(payload)}
-        config = store(json.dumps({"architecture": arch, "os": "linux", "fixture": package}).encode())
+        def json_data(kind, value):
+            if large_json == kind:
+                value["fixture_padding"] = "x" * 1024
+            return json.dumps(value).encode()
+        config = store(json_data("config", {"architecture": arch, "os": "linux", "fixture": package}))
         layer = store(package.encode())
-        manifest = store(json.dumps({"config": config, "layers": [layer]}).encode())
+        manifest = store(json_data("manifest", {"config": config, "layers": [layer]}))
         manifest["platform"] = {"architecture": arch, "os": "linux"}
-        blobs["index.json"] = json.dumps({"manifests": [manifest]}).encode()
+        blobs["index.json"] = json_data("index", {"manifests": [manifest]})
         with tarfile.open(path, "w") as archive:
             for name, data in blobs.items():
                 item = tarfile.TarInfo(name); item.size = len(data)
+                if pax:
+                    item.pax_headers = {"mtime": "1234.5"}
                 archive.addfile(item, io.BytesIO(data))
             if extra is not None:
                 archive.addfile(extra)
@@ -102,6 +108,54 @@ class DeliveryTest(unittest.TestCase):
             with patch.object(staging, "run") as run, self.assertRaises(ValueError):
                 delivery.load_bundle(self.env, self.root, self.record, SOURCE)
             run.assert_not_called()
+
+    def test_trusted_hash_checked_before_tar_parse_and_docker(self):
+        package = next(iter(delivery.PACKAGES))
+        facts = dict(self.artifacts[package], archive_sha256="0" * 64)
+        changed = dict(self.artifacts, **{package: facts})
+        with patch.object(delivery.verify_oci, "inspect", side_effect=AssertionError("parsed before trusted hash")) as inspect, \
+             patch.object(staging, "run") as docker, self.assertRaises(ValueError):
+            delivery.load_bundle(self.env, self.root, dict(self.record, artifacts=changed), SOURCE)
+        inspect.assert_not_called(); docker.assert_not_called()
+
+    def test_archive_limits_before_docker(self):
+        # Patch only thresholds; tiny valid fixtures exercise refusal without
+        # allocating large files or invoking Docker.
+        for name, limit in (("MAX_ARCHIVE_BYTES", 512), ("MAX_MEMBERS", 3), ("MAX_JSON_BYTES", 16)):
+            with self.subTest(limit=name), patch.object(delivery.verify_oci, name, limit, create=True), \
+                 patch.object(staging, "run") as docker, self.assertRaises(ValueError):
+                delivery.load_bundle(self.env, self.root, self.record, SOURCE)
+            docker.assert_not_called()
+
+    def test_each_json_limit_independently_before_docker(self):
+        package = next(iter(delivery.PACKAGES)); path = self.root / (package + ".oci.tar")
+        for kind in ("index", "manifest", "config"):
+            self.build(path, package, large_json=kind)
+            with path.open("rb") as handle:
+                facts = delivery.receipt(handle, "amd64")
+            record = dict(self.record, artifacts=dict(self.artifacts, **{package: facts}))
+            with self.subTest(kind=kind), patch.object(delivery.verify_oci, "MAX_JSON_BYTES", 512), \
+                 patch.object(staging, "run") as docker, self.assertRaisesRegex(ValueError, "OCI JSON size exceeded"):
+                delivery.load_bundle(self.env, self.root, record, SOURCE)
+            docker.assert_not_called()
+
+    def test_bounded_pax_timestamp_export(self):
+        package = next(iter(delivery.PACKAGES)); path = self.root / (package + ".oci.tar")
+        self.build(path, package, pax=True)
+        with path.open("rb") as handle:
+            facts = delivery.receipt(handle, "amd64")
+        record = dict(self.record, artifacts=dict(self.artifacts, **{package: facts}))
+        with patch.object(delivery.verify_oci, "MAX_PAX_BYTES", 4), patch.object(staging, "run") as docker, \
+             self.assertRaisesRegex(ValueError, "PAX metadata too large"):
+            delivery.load_bundle(self.env, self.root, record, SOURCE)
+        docker.assert_not_called()
+
+    def test_size_bound_before_tar_parser(self):
+        with patch.object(delivery.verify_oci, "MAX_ARCHIVE_BYTES", 512), \
+             patch.object(delivery.verify_oci, "inspect") as inspect, patch.object(staging, "run") as docker, \
+             self.assertRaisesRegex(ValueError, "archive size"):
+            delivery.load_bundle(self.env, self.root, self.record, SOURCE)
+        inspect.assert_not_called(); docker.assert_not_called()
 
     def test_loaded_image_identity_and_daemon_wrong_arch_refused(self):
         with patch.object(staging, "run", return_value="linux|aarch64") as run, self.assertRaises(ValueError):

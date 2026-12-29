@@ -165,6 +165,27 @@ def verify_update_ports(env, listeners):
                 and arg("-container-ip") in ips, "listener is not staging Caddy proxy")
 
 
+
+def verify_ufw_status(text):
+    # The ordinary staging profile has exactly six explicit inbound TCP
+    # allows (both families), deny-by-default incoming/routed. Do not infer
+    # protocols from bare ports, app profiles, ranges or unparsed rows.
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    require(len(lines) >= 6 and lines[0] == "Status: active", "UFW must be active")
+    require(re.fullmatch(r"Logging: (?:off|on \((?:low|medium|high|full)\))", lines[1]) is not None, "unknown UFW logging status")
+    require(lines[2] == "Default: deny (incoming), allow (outgoing), deny (routed)", "UFW incoming default must deny")
+    require(lines[3] == "New profiles: skip" and re.fullmatch(r"To\s+Action\s+From", lines[4])
+            and re.fullmatch(r"-+\s+-+\s+-+", lines[5]), "unknown UFW status layout")
+    seen = set()
+    for line in lines[6:]:
+        match = re.fullmatch(r"(22|80|443)/tcp(\s+\(v6\))?\s+ALLOW\s+IN\s+Anywhere(\s+\(v6\))?", line)
+        require(match is not None and bool(match[2]) == bool(match[3]), "unexpected UFW rule")
+        rule = (int(match[1]), bool(match[2]))
+        require(rule not in seen, "duplicate UFW rule")
+        seen.add(rule)
+    require(seen == {(port, v6) for port in (22, 80, 443) for v6 in (False, True)}, "missing required UFW TCP rule")
+
+
 def preflight(env, update=False):
     """Read-only ordinary Ubuntu host inspection. No sudo, installs or writes.
 
@@ -180,10 +201,7 @@ def preflight(env, update=False):
     verify_daemon(env)
     require(version_tuple(run(["docker", "version", "--format", "{{.Server.Version}}"], env, True).strip()) >= (20, 10, 0), "Docker version unsupported")
     require(version_tuple(run(["docker", "compose", "version", "--short"], env, True).strip())[0] == 2, "Compose v2 required")
-    ufw = run(["ufw", "status"], env, True)
-    require(ufw.splitlines()[:1] == ["Status: active"], "UFW must be active")
-    for port in (22, 80, 443):
-        require(re.search(rf"^\s*{port}(?:/tcp)?\s+ALLOW(?: IN)?\s+", ufw, re.MULTILINE), "missing required UFW TCP rule")
+    verify_ufw_status(run(["ufw", "status", "verbose"], dict(env, LC_ALL="C"), True))
     ssh = dict(line.split(None, 1) for line in run(["sshd", "-T"], env, True).splitlines() if " " in line)
     require(ssh.get("passwordauthentication") == "no" and ssh.get("kbdinteractiveauthentication") == "no"
             and ssh.get("permitrootlogin") in {"no", "prohibit-password", "without-password"}, "password SSH not disabled")

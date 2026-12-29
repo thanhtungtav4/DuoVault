@@ -40,10 +40,16 @@ def private_file(path):
 
 
 def hash_archive(handle):
+    size = verify_oci.archive_size(handle)
     handle.seek(0)
     hashed = hashlib.sha256()
-    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+    remaining = size
+    while remaining:
+        chunk = handle.read(min(remaining, 1024 * 1024))
+        staging.require(bool(chunk), "artifact shortened during hash")
         hashed.update(chunk)
+        remaining -= len(chunk)
+    staging.require(not handle.read(1), "artifact grew during hash")
     handle.seek(0)
     return hashed.hexdigest()
 
@@ -53,9 +59,11 @@ def file_state(handle):
     return info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def receipt(handle, arch):
+def receipt(handle, arch, expected_sha256=None):
     before = file_state(handle)
     sha = hash_archive(handle)
+    staging.require(expected_sha256 is None or sha == expected_sha256, "trusted archive SHA mismatch")
+    staging.require(before == file_state(handle), "artifact changed during hash")
     result = verify_oci.inspect(handle, arch, strict=True)
     handle.seek(0)
     staging.require(before == file_state(handle), "artifact changed during verification")
@@ -78,9 +86,7 @@ def validate_record(record, source, arch):
 
 
 def read_record(path, source, arch):
-    with private_file(path) as handle:
-        staging.require(os.fstat(handle.fileno()).st_size <= 8192, "artifact receipt too large")
-        record = json.load(handle)
+    record = json.loads(read_small(path, 8192))
     validate_record(record, source, arch)
     return record
 
@@ -115,7 +121,7 @@ def assemble_record(directory, source):
                         and raw["source_commit"] == source and raw["architecture"] == "amd64" and raw["package"] == package,
                         "package receipt source, architecture or name mismatch")
         with private_file(parent / (package + ".oci.tar")) as handle:
-            facts = receipt(handle, "amd64")
+            facts = receipt(handle, "amd64", raw["archive_sha256"])
         staging.require(all(raw[key] == value for key, value in facts.items()), "package receipt does not match verified archive")
         metadata = json.loads(read_small(parent / (package + ".metadata.json")))
         staging.require(metadata.get("containerimage.digest") == facts["manifest_digest"]
@@ -176,7 +182,7 @@ def load_bundle(env, directory, record, source):
         handles = {}
         for package in PACKAGES:
             handle = stack.enter_context(private_file(directory / (package + ".oci.tar")))
-            staging.require(receipt(handle, arch) == record["artifacts"][package], "artifact receipt mismatch")
+            staging.require(receipt(handle, arch, record["artifacts"][package]["archive_sha256"]) == record["artifacts"][package], "artifact receipt mismatch")
             handles[package] = (handle, file_state(handle))
         staging.verify_daemon(env)
         for package, (handle, before) in handles.items():
@@ -185,7 +191,7 @@ def load_bundle(env, directory, record, source):
             # Docker load consumes the already-verified open descriptor, not a
             # filename looked up again. No tag, network pull or container run.
             staging.run(["docker", "image", "load"], env, True, stdin=handle)
-            staging.require(before == file_state(handle) and receipt(handle, arch) == record["artifacts"][package], "artifact changed during load")
+            staging.require(before == file_state(handle) and receipt(handle, arch, record["artifacts"][package]["archive_sha256"]) == record["artifacts"][package], "artifact changed during load")
             verify_loaded_image(env, package, record["artifacts"][package])
     return expected
 
@@ -211,7 +217,10 @@ def main():
         # record until operator checks the authenticated workflow/source.
         with args.archive.open("rb") as handle:
             facts = receipt(handle, "amd64")
-        metadata = json.loads(args.metadata.read_text())
+        with args.metadata.open("rb") as metadata_file:
+            size = os.fstat(metadata_file.fileno()).st_size
+            staging.require(0 < size <= 65536, "build metadata too large")
+            metadata = json.loads(verify_oci.bounded_json(metadata_file, size))
         staging.require(metadata.get("containerimage.digest") == facts["manifest_digest"]
                         and metadata.get("containerimage.config.digest") == facts["config_digest"], "build metadata mismatch")
         print(json.dumps({"source_commit": args.source, "architecture": "amd64", "package": args.package, **facts}, sort_keys=True))

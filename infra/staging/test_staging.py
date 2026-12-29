@@ -186,9 +186,13 @@ class ArchitectureTest(unittest.TestCase):
                 staging.verify_update_ports(env, "")
 
     def test_read_only_preflight_and_negative_controls(self):
+        good_ufw = "\n".join(("Status: active", "Logging: on (low)", "Default: deny (incoming), allow (outgoing), deny (routed)",
+                              "New profiles: skip", "", "To Action From", "-- ------ ----",
+                              "22/tcp ALLOW IN Anywhere", "80/tcp ALLOW IN Anywhere", "443/tcp ALLOW IN Anywhere",
+                              "22/tcp (v6) ALLOW IN Anywhere (v6)", "80/tcp (v6) ALLOW IN Anywhere (v6)", "443/tcp (v6) ALLOW IN Anywhere (v6)"))
         responses = {("uname", "-m"): "x86_64", ("docker", "info", "--format", "{{.OSType}}|{{.Architecture}}"): "linux|x86_64",
                      ("docker", "version", "--format", "{{.Server.Version}}"): "29.1.3", ("docker", "compose", "version", "--short"): "2.40.3+ds1-0ubuntu1~24.04.1",
-                     ("ufw", "status"): "Status: active\n22/tcp ALLOW Anywhere\n80/tcp ALLOW Anywhere\n443/tcp ALLOW Anywhere",
+                     ("ufw", "status"): good_ufw, ("ufw", "status", "verbose"): good_ufw,
                      ("sshd", "-T"): "passwordauthentication no\nkbdinteractiveauthentication no\npermitrootlogin prohibit-password",
                      ("ss", "-H", "-ltn", "( sport = :80 or sport = :443 )"): ""}
         files = {"/etc/os-release": 'ID=ubuntu\nVERSION_ID="24.04"\n', "/proc/meminfo": "MemTotal: 2014208 kB\nMemAvailable: 1650000 kB\n"}
@@ -197,7 +201,7 @@ class ArchitectureTest(unittest.TestCase):
              patch.object(Path, "read_text", lambda self: files[str(self)]), \
              patch.object(staging.shutil, "disk_usage", return_value=type("Usage", (), {"free": 35 * 1024**3})()):
             staging.preflight(env)
-            for command, invalid in ((('uname', '-m'), 'aarch64'), (('ufw', 'status'), 'Status: inactive'),
+            for command, invalid in ((('uname', '-m'), 'aarch64'), (('ufw', 'status', 'verbose'), 'Status: inactive'),
                                      (('sshd', '-T'), 'passwordauthentication yes'),
                                      (('docker', 'info', '--format', '{{.OSType}}|{{.Architecture}}'), 'linux|arm64'),
                                      (('docker', 'compose', 'version', '--short'), '1.29.2'),
@@ -207,6 +211,22 @@ class ArchitectureTest(unittest.TestCase):
                 with self.subTest(command=command), self.assertRaises(ValueError):
                     staging.preflight(env)
                 responses[command] = valid
+            for bad in (good_ufw.replace("deny (incoming)", "allow (incoming)"),
+                        good_ufw.replace("443/tcp (v6) ALLOW IN Anywhere (v6)", ""),
+                        good_ufw + "\n8080/tcp ALLOW IN Anywhere",
+                        good_ufw + "\n8080/tcp (v6) ALLOW IN Anywhere (v6)",
+                        good_ufw + "\nAnywhere ALLOW IN Anywhere",
+                        good_ufw + "\n22:443/tcp ALLOW IN Anywhere",
+                        good_ufw + "\n443/udp ALLOW IN Anywhere",
+                        good_ufw + "\nOpenSSH ALLOW IN Anywhere",
+                        good_ufw.replace("22/tcp ALLOW IN Anywhere", "22 ALLOW IN Anywhere"),
+                        good_ufw.replace("22/tcp (v6) ALLOW IN Anywhere (v6)", "22/tcp (v6) ALLOW IN Anywhere"),
+                        good_ufw + "\n22/tcp ALLOW IN Anywhere",
+                        good_ufw + "\nunknown rule"):
+                responses[("ufw", "status")] = responses[("ufw", "status", "verbose")] = bad
+                with self.subTest(ufw=bad.splitlines()[-1]), self.assertRaises(ValueError):
+                    staging.preflight(env)
+            responses[("ufw", "status")] = responses[("ufw", "status", "verbose")] = good_ufw
             files["/proc/meminfo"] = "MemTotal: 2014208 kB\nMemAvailable: 800000 kB\n"
             with self.assertRaisesRegex(ValueError, "memory"):
                 staging.preflight(env)
