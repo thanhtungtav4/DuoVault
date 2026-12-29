@@ -242,3 +242,13 @@ hard device cut vẫn là hai hành trình độc lập.
 
 Swift host trên PG17 mới: 1/1, hai hành trình, 64.38s, 0 failed/ignored;
 feature dylib trong thư mục tạm đã dọn. Đây là host-only, không phải runtime iOS.
+
+Kotlin rerun ban đầu đã tìm ra lỗi fixture qua ranh giới giây: quota genesis
+không cùng `accounts.created_at` bị guard 0006 từ chối đúng (SQLSTATE 55000).
+Không đổi luật/SQL guard: quota genesis đọc đúng instant đã lưu của account,
+cloud creation và assertion/OTP riêng vẫn dùng clock DB mới. Hành trình hard
+revoke cố ý đợi qua ranh giới giây DB trước genesis fixture; readiness và
+fingerprint catalog được kiểm trực tiếp trước mỗi hành trình. Kotlin/JNA
+rerun mới đạt 1/1 (hai hành trình), 66.36s, 0 failed/ignored, cả hai ghi đúng
+`624bd7fcb5aee53b41b8e3e289c4c2bd7a890839ba81f4c9bd04e7ff6296be0d` và thư
+mục dylib feature đã dọn.

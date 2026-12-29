@@ -824,6 +824,13 @@ async fn peer_host_journey(binary: &std::path::Path, two_actor: bool, device_rev
     };
     use std::sync::Mutex;
     let pg = store().await;
+    pg.check_ready().await.unwrap();
+    let observed_fingerprint = pg.schema_fingerprint().await.unwrap();
+    assert_eq!(
+        observed_fingerprint,
+        duovault_postgres::EXPECTED_SCHEMA_SHA256
+    );
+    eprintln!("peer host fixture verified catalog: {observed_fingerprint}");
     let (actor, cloud) = crate::dev_space_http::fixture::seed_actor_with_otp(&pg, true).await;
     pg.bind_fake_verified_device(actor).await.unwrap();
     let input = create_input(cloud);

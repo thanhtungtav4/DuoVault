@@ -408,16 +408,27 @@ pub(crate) async fn seed_actor_with_otp(
     pg: &PgStore,
     actual_otp: bool,
 ) -> (FixtureVerifiedDevice, CloudConnectionId) {
-    let (actor, cloud, _) = seed_actor_with_otp_details(pg, actual_otp).await;
+    let (actor, cloud, _) = seed_actor_with_otp_details(pg, actual_otp, false).await;
     (actor, cloud)
 }
 async fn seed_actor_with_otp_details(
     pg: &PgStore,
     actual_otp: bool,
+    cross_genesis_second: bool,
 ) -> (FixtureVerifiedDevice, CloudConnectionId, String) {
     let fake_email = format!("space-http-{}@example.test", Uuid::new_v4());
     let account = seed(pg, &keys(), &fake_email).await;
     let mut admin = admin().await;
+    if cross_genesis_second {
+        // Force the actual DB clock across the account genesis second. The
+        // quota genesis must remain anchored to that persisted instant, not
+        // freshly dated; independent later events use fresh DB time below.
+        sqlx::query("SELECT pg_sleep(greatest(0,extract(epoch FROM (created_at+interval '1 second')-clock_timestamp()))) FROM app.accounts WHERE account_id=$1")
+            .bind(account.as_uuid()).execute(&mut admin).await.unwrap();
+        let crossed: bool = sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp())) > extract(epoch FROM created_at) FROM app.accounts WHERE account_id=$1")
+            .bind(account.as_uuid()).fetch_one(&mut admin).await.unwrap();
+        assert!(crossed);
+    }
     let identity: Uuid = sqlx::query_scalar(
         "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
     )
@@ -446,7 +457,7 @@ async fn seed_actor_with_otp_details(
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO app.account_quota_ledgers(account_id,phase,max_tracked_entries,terminal_retention_seconds,generation,entries_created,entries_purged,entries_transferred_in,entries_transferred_out,markers_purged,reserve_writes,convert_writes,release_writes,hold_writes,migration_release_writes,space_release_writes,transfer_writes,purge_writes,close_writes,delete_writes,created_at,last_operation_at) VALUES($1,'open',1000,31536000,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,to_timestamp($2),to_timestamp($2))").bind(account.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO app.account_quota_ledgers(account_id,phase,max_tracked_entries,terminal_retention_seconds,generation,entries_created,entries_purged,entries_transferred_in,entries_transferred_out,markers_purged,reserve_writes,convert_writes,release_writes,hold_writes,migration_release_writes,space_release_writes,transfer_writes,purge_writes,close_writes,delete_writes,created_at,last_operation_at) SELECT account_id,'open',1000,31536000,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,created_at,created_at FROM app.accounts WHERE account_id=$1").bind(account.as_uuid()).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO app.account_cloud_connections(cloud_connection_id,owner_account_id,storage_connection_id,provider,provider_account_ref_id,oauth_scope_binding_id,state_kind,created_at,last_event_at,generation,last_operation_id,last_operation_kind,last_operation_outcome,last_operation_recorded_at,last_operation_device_id,last_operation_base_generation,last_operation_resulting_generation,last_operation_resulting_state_kind) VALUES($1,$2,$3,'google_drive',$4,$5,'connected',to_timestamp($6),to_timestamp($6),1,$7,'create','applied',to_timestamp($6),$8,0,1,'connected')").bind(cloud.as_uuid()).bind(account.as_uuid()).bind(storage).bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(at).bind(op).bind(primary.as_uuid()).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,2,$3,'cloud_connection','create','applied',1,to_timestamp($4))").bind(account.as_uuid()).bind(op).bind(random_tag().as_slice()).bind(at).execute(&mut *tx).await.unwrap();
     sqlx::query("UPDATE app.account_operation_ledgers SET generation=3,entry_count=2,next_sequence=3,updated_at=to_timestamp($2) WHERE account_id=$1").bind(account.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
@@ -495,7 +506,7 @@ pub(crate) async fn seed_peer_with_secondary(
         VerifiedPrimaryDeviceApprovalAssertion,
     };
     use duovault_postgres::{FixtureDeviceMutation, FixturePendingResult};
-    let (mut primary, _, email) = seed_actor_with_otp_details(pg, true).await;
+    let (mut primary, _, email) = seed_actor_with_otp_details(pg, true, true).await;
     pg.bind_fake_verified_device(primary).await.unwrap();
     let account = primary.expected.account_id;
     // Actual OTP has a fixed 60-second same-purpose resend window. Wait on
