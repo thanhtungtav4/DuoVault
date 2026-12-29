@@ -443,7 +443,7 @@ approved unlock lifecycle; the predicate checks debt independently of state.
 Exact measured PG17 catalog:
 efde00946592a97c8474c6403361eb3e50b796fa844ac66ae929934a3c25605e.
 
-D7 quarantine residual: if a batch commits but its response is lost and a
+Historical D7 residual (superseded by F1 for closed transient outcomes): if a batch commits but its response is lost and a
 transport failure is returned, the conservative unknown-error policy may
 quarantine its still-pending source until reviewed. It cannot claim a
 receipt or resume authority on that uncertainty.
@@ -457,7 +457,8 @@ committed state, including the receipt if the previous commit response was lost.
 Unclassified failures continue the existing quarantine path, and invalid-source
 or guard errors are not converted to success. The new append-only 0068 retry
 journal is source-specific operational evidence, never a receipt or quarantine;
-three total recorded failures for one source cap automatic scheduling. Attempt
+three total recorded failures for one source cap automatic scheduling after
+those records commit (not a global cap on concurrently preselected calls). Attempt
 3 is a persistent warning; the selector prefers fewer attempts and waits two
 seconds times the previous attempt before selecting again. Waiting or paused
 sources cannot block other runnable sources. An explicitly requested exact-source

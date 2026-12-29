@@ -35954,9 +35954,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 115
-_RECFIELD_TRIGGERS = 275
-_RECFIELD_FUNCTIONS = 199
+_RECFIELD_TABLES = 116
+_RECFIELD_TRIGGERS = 276
+_RECFIELD_FUNCTIONS = 200
 _RECFIELD_MULTI_TABLE = 37
 
 
