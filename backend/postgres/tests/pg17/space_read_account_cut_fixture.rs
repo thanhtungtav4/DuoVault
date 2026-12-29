@@ -1310,3 +1310,256 @@ async fn account_cut_worker_legal_history_4095_4096_4097() {
     let exact:(i64,i64,bool)=sqlx::query_as("SELECT (SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1),(SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1 AND scope_kind IN ('account','account_unlock')),app.account_ticket_cut_pending($1)").bind(a).fetch_one(&mut c).await.unwrap();
     assert_eq!(exact, (4097, 0, false));
 }
+
+async fn f1_pending_cut(
+    pg: &duovault_postgres::PgStore,
+) -> (
+    duovault_domain::ids::AccountId,
+    duovault_postgres::FixtureAccountCutSource,
+) {
+    use duovault_postgres::{FixtureAccountCutSource, FixtureAccountLockOutcome};
+    let actor = bound_candidate(pg).await;
+    let intent = new_lock_intent();
+    assert_eq!(
+        pg.fixture_lock_account(actor, intent, lock_reauth(actor, intent))
+            .await
+            .unwrap(),
+        FixtureAccountLockOutcome::Marked
+    );
+    (
+        actor.expected.account_id,
+        FixtureAccountCutSource::Lock(intent.operation_id),
+    )
+}
+async fn f1_waiter(blocker: i32) {
+    let mut c = admin().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2),async {
+        loop {
+            let blocked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE usename='duetvault_app' AND $1=ANY(pg_blocking_pids(pid)))").bind(blocker).fetch_one(&mut c).await.unwrap();
+            if blocked { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.expect("actual app backend blocked by the identified transaction");
+}
+async fn f1_is_pending_not_quarantined(account: duovault_domain::ids::AccountId) {
+    let mut c = admin().await;
+    let state:(bool,bool)=sqlx::query_as("SELECT app.account_ticket_cut_pending($1),EXISTS(SELECT 1 FROM app.account_ticket_cut_alerts WHERE account_id=$1 AND disposition='quarantine')").bind(account.as_uuid()).fetch_one(&mut c).await.unwrap();
+    assert_eq!(state, (true, false));
+}
+fn f1_assert_state(error: duovault_postgres::StoreError, code: &str) {
+    assert!(
+        matches!(error,duovault_postgres::StoreError::Rejected(s) if s.as_str()==code),
+        "unexpected error {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn f1_transient_registry_lock_timeout_recovers() {
+    use duovault_postgres::FixtureAccountCutDrain as D;
+    let pg = store().await;
+    let (a, source) = f1_pending_cut(&pg).await;
+    let mut c = admin().await;
+    let mut lock = c.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(a.as_uuid())
+    .execute(&mut *lock)
+    .await
+    .unwrap();
+    let worker = pg.clone();
+    let start = std::time::Instant::now();
+    let task = tokio::spawn(async move { worker.fixture_drain_account_cut(a, source).await });
+    f1_waiter(pid).await;
+    tokio::time::sleep(std::time::Duration::from_millis(3300)).await;
+    lock.rollback().await.unwrap();
+    f1_assert_state(task.await.unwrap().unwrap_err(), "55P03");
+    assert!(start.elapsed() >= std::time::Duration::from_secs(3));
+    f1_is_pending_not_quarantined(a).await;
+    assert_eq!(
+        store()
+            .await
+            .fixture_drain_account_cut(a, source)
+            .await
+            .unwrap(),
+        D::Settled
+    );
+}
+
+#[tokio::test]
+async fn f1_transient_real_deadlock_recovers() {
+    use duovault_postgres::FixtureAccountCutDrain as D;
+    let pg = store().await;
+    let (a, source) = f1_pending_cut(&pg).await;
+    let mut c = admin().await;
+    let mut lock = c.begin().await.unwrap();
+    // Deliberately noncanonical test blocker; worker's order is unchanged.
+    sqlx::query("SET LOCAL deadlock_timeout='10s'")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    sqlx::query("SELECT generation FROM app.account_access_tickets WHERE account_id=$1 FOR UPDATE")
+        .bind(a.as_uuid())
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    let worker = pg.clone();
+    let task = tokio::spawn(async move { worker.fixture_drain_account_cut(a, source).await });
+    f1_waiter(pid).await;
+    // Actual cycle: worker owns registry and waits for head; this
+    // transaction owns head and waits registry. Worker detects first.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        sqlx::query(
+            "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+        )
+        .bind(a.as_uuid())
+        .execute(&mut *lock),
+    )
+    .await
+    .expect("deadlock resolves")
+    .unwrap();
+    lock.rollback().await.unwrap();
+    f1_assert_state(task.await.unwrap().unwrap_err(), "40P01");
+    f1_is_pending_not_quarantined(a).await;
+    assert_eq!(
+        store()
+            .await
+            .fixture_drain_account_cut(a, source)
+            .await
+            .unwrap(),
+        D::Settled
+    );
+}
+
+#[tokio::test]
+async fn f1_actual_receipt_guard_still_quarantines() {
+    use duovault_postgres::FixtureAccountCutDrain as D;
+    let pg = store().await;
+    let (a, source) = f1_pending_cut(&pg).await;
+    f1_assert_state(
+        pg.fixture_account_cut_receipt_guard_probe(a, source)
+            .await
+            .unwrap_err(),
+        "55000",
+    );
+    let mut c = admin().await;
+    let state:(bool,bool)=sqlx::query_as("SELECT app.account_ticket_cut_pending($1),EXISTS(SELECT 1 FROM app.account_ticket_cut_alerts WHERE account_id=$1 AND reason='manual_review' AND disposition='quarantine')").bind(a.as_uuid()).fetch_one(&mut c).await.unwrap();
+    assert_eq!(state, (true, true));
+    assert_eq!(
+        pg.fixture_drain_account_cut(a, source).await.unwrap(),
+        D::Quarantined
+    );
+}
+
+#[tokio::test]
+async fn f1_repeated_transient_a_does_not_starve_b() {
+    use duovault_postgres::FixtureAccountCutDrain as D;
+    let pg = store().await;
+    let (a, source) = f1_pending_cut(&pg).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let (b, bsource) = f1_pending_cut(&pg).await;
+    let mut c = admin().await;
+    let mut lock = c.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(a.as_uuid())
+    .execute(&mut *lock)
+    .await
+    .unwrap();
+    let worker = pg.clone();
+    let task = tokio::spawn(async move { worker.fixture_drain_next_due_account_cut().await });
+    f1_waiter(pid).await;
+    f1_assert_state(task.await.unwrap().unwrap_err(), "55P03");
+    // A remains locked; B must settle before any more attempts at A.
+    assert_eq!(
+        store()
+            .await
+            .fixture_drain_next_due_account_cut()
+            .await
+            .unwrap(),
+        Some(D::Settled)
+    );
+    assert_eq!(
+        pg.fixture_drain_account_cut(b, bsource).await.unwrap(),
+        D::AlreadySettled
+    );
+    // Two actual concurrent failures while A's registry is still held;
+    // diagnostics serialize independently and survive new pools/restarts.
+    let w1 = pg.clone();
+    let w2 = pg.clone();
+    let (first, second) = tokio::join!(
+        w1.fixture_drain_account_cut(a, source),
+        w2.fixture_drain_account_cut(a, source)
+    );
+    // The queued second row waiter may encounter the 5s overall
+    // statement timeout before its second individual 3s lock timeout.
+    // Both observed codes are explicitly transient; prove the journal
+    // retains the actual two codes (rather than guessing their order).
+    let timeout_code = |error| match error {
+        duovault_postgres::StoreError::Rejected(state)
+            if matches!(state.as_str(), "55P03" | "57014") =>
+        {
+            state.as_str().to_owned()
+        }
+        other => panic!("unexpected real contention error {other:?}"),
+    };
+    let mut expected_causes = [
+        timeout_code(first.unwrap_err()),
+        timeout_code(second.unwrap_err()),
+    ];
+    expected_causes.sort();
+    let mut observer = admin().await;
+    let journal:Vec<(i32,String,bool)>=sqlx::query_as("SELECT attempt,cause,exhausted FROM app.account_ticket_cut_retry_attempts WHERE account_id=$1 ORDER BY attempt").bind(a.as_uuid()).fetch_all(&mut observer).await.unwrap();
+    assert_eq!(
+        journal
+            .iter()
+            .map(|(attempt, _, warning)| (*attempt, *warning))
+            .collect::<Vec<_>>(),
+        vec![(1, false), (2, false), (3, true)]
+    );
+    assert_eq!(journal[0].1, "55P03");
+    let mut actual_causes = [journal[1].1.clone(), journal[2].1.clone()];
+    actual_causes.sort();
+    assert_eq!(actual_causes, expected_causes);
+    // Explicit failed calls cannot extend the bounded diagnostic history.
+    f1_assert_state(
+        pg.fixture_drain_account_cut(a, source).await.unwrap_err(),
+        "55P03",
+    );
+    assert_eq!(
+        store()
+            .await
+            .fixture_drain_next_due_account_cut()
+            .await
+            .unwrap(),
+        None
+    );
+    f1_is_pending_not_quarantined(a).await;
+    lock.rollback().await.unwrap();
+    // Explicit exact source after contention clears doesn't unquarantine
+    // or reset the durable warnings, but can legally settle.
+    assert_eq!(
+        store()
+            .await
+            .fixture_drain_account_cut(a, source)
+            .await
+            .unwrap(),
+        D::Settled
+    );
+    let after:Vec<(i32,String,bool)>=sqlx::query_as("SELECT attempt,cause,exhausted FROM app.account_ticket_cut_retry_attempts WHERE account_id=$1 ORDER BY attempt").bind(a.as_uuid()).fetch_all(&mut observer).await.unwrap();
+    assert_eq!(after, journal);
+}

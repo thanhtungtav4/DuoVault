@@ -8,6 +8,22 @@ use uuid::Uuid;
 const INVALID: StoreError = StoreError::InvalidStoredState;
 const BATCH: i64 = 64;
 
+// Closed transient set. A lost commit response is not a settled receipt;
+// the next caller must re-read the exact immutable source and committed state.
+fn transient_cause(error: StoreError) -> Option<&'static str> {
+    match error {
+        StoreError::Unavailable => Some("unavailable"),
+        StoreError::Rejected(state) => match state.as_str() {
+            "40P01" => Some("40P01"),
+            "40001" => Some("40001"),
+            "55P03" => Some("55P03"),
+            "57014" => Some("57014"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FixtureAccountCutDrain {
     /// Only one bounded write or signed-ticket batch was committed.
@@ -185,10 +201,40 @@ impl PgStore {
         account: AccountId,
         source: FixtureAccountCutSource,
     ) -> Result<FixtureAccountCutDrain, StoreError> {
+        self.drain_account_cut(account, source, false).await
+    }
+
+    /// Synthetic PG17-only fault probe: exercise the real receipt guard with
+    /// an impossible source. It cannot create evidence for the real source.
+    /// # Errors
+    /// The actual guard must reject the deliberately invalid receipt.
+    pub async fn fixture_account_cut_receipt_guard_probe(
+        &self,
+        account: AccountId,
+        source: FixtureAccountCutSource,
+    ) -> Result<FixtureAccountCutDrain, StoreError> {
+        self.drain_account_cut(account, source, true).await
+    }
+
+    async fn drain_account_cut(
+        &self,
+        account: AccountId,
+        source: FixtureAccountCutSource,
+        guard_probe: bool,
+    ) -> Result<FixtureAccountCutDrain, StoreError> {
         let result = async {
             let mut tx = self.begin().await?;
             let outcome = tx
-                .run(async |conn| batch(conn, account, source).await)
+                .run(async |conn| {
+                    if guard_probe {
+                        locked_source(conn, account).await?;
+                        let (kind, _) = source.key();
+                        sqlx::query("INSERT INTO app.account_ticket_cut_expiry_receipts(account_id,source_kind,source_operation_id,observed_at) VALUES($1,$2,$3,clock_timestamp())")
+                            .bind(account.as_uuid()).bind(kind).bind(Uuid::nil()).execute(conn).await?;
+                        return Err(INVALID);
+                    }
+                    batch(conn, account, source).await
+                })
                 .await?;
             tx.commit().await?;
             Ok(outcome)
@@ -197,6 +243,15 @@ impl PgStore {
         match result {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
+                if let Some(cause) = transient_cause(error) {
+                    // A second transaction records best-effort bounded
+                    // diagnostics without taking the contested registry lock.
+                    // Even an unknown commit outcome returns the original error.
+                    if self.record_cut_retry(account, source, cause).await.is_err() {
+                        tracing::warn!("fixture account cut transient diagnostic unavailable");
+                    }
+                    return Err(error);
+                }
                 // Distinct transaction: a failed batch changes nothing.
                 // Failure to persist the quarantine is itself a real error;
                 // never pretend the source was successfully quarantined.
@@ -206,9 +261,30 @@ impl PgStore {
         }
     }
 
+    async fn record_cut_retry(
+        &self,
+        account: AccountId,
+        source: FixtureAccountCutSource,
+        cause: &str,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.begin().await?;
+        let exhausted: Option<bool> = tx.run(async |conn| {
+            let (kind, operation) = source.key();
+            Ok(sqlx::query_scalar("INSERT INTO app.account_ticket_cut_retry_attempts(account_id,source_kind,source_operation_id,attempt,cause,observed_at,exhausted) VALUES($1,$2,$3,1,$4,clock_timestamp(),false) RETURNING exhausted")
+              .bind(account.as_uuid()).bind(kind).bind(operation).bind(cause).fetch_optional(conn).await?)
+        }).await?;
+        tx.commit().await?;
+        if exhausted == Some(true) {
+            tracing::warn!("fixture account cut automatic retry budget exhausted");
+        }
+        Ok(())
+    }
+
     /// Choose one *runnable* exact source, so waiting/quarantined earlier
-    /// sources do not starve other accounts. No persistent cursor is needed:
-    /// progress is the committed batch/receipt itself.
+    /// sources do not starve other accounts. Transient retries have a
+    /// source-local durable budget of three, short cooldown, and lower
+    /// priority than less-attempted sources. Explicit exact-source calls
+    /// remain available after contention clears; no quarantine is lifted.
     /// # Errors
     /// An invalid source identifier or a real DB/mutation failure.
     pub async fn fixture_drain_next_due_account_cut(
@@ -217,7 +293,12 @@ impl PgStore {
         let mut tx = self.begin().await?;
         let selected:Option<(Uuid,String,Uuid)>=tx.run(async |conn| {
             Ok(sqlx::query_as("SELECT o.account_id,o.source_kind,o.source_operation_id FROM app.account_ticket_cut_obligations o
-                WHERE NOT EXISTS(SELECT 1 FROM app.account_ticket_cut_expiry_receipts r WHERE (r.account_id,r.source_kind,r.source_operation_id)=(o.account_id,o.source_kind,o.source_operation_id))
+                LEFT JOIN LATERAL (SELECT attempt,observed_at FROM app.account_ticket_cut_retry_attempts q
+                    WHERE (q.account_id,q.source_kind,q.source_operation_id)=(o.account_id,o.source_kind,o.source_operation_id)
+                    ORDER BY q.attempt DESC LIMIT 1) retry ON true
+                WHERE COALESCE(retry.attempt,0)<3
+                AND (retry.observed_at IS NULL OR retry.observed_at+retry.attempt*interval '2 seconds'<=date_trunc('second',clock_timestamp()))
+                AND NOT EXISTS(SELECT 1 FROM app.account_ticket_cut_expiry_receipts r WHERE (r.account_id,r.source_kind,r.source_operation_id)=(o.account_id,o.source_kind,o.source_operation_id))
                 AND NOT EXISTS(SELECT 1 FROM app.account_ticket_cut_alerts a WHERE (a.account_id,a.source_kind,a.source_operation_id)=(o.account_id,o.source_kind,o.source_operation_id) AND a.disposition='quarantine')
                 AND (EXISTS(SELECT 1 FROM app.space_fixture_write_tickets t WHERE t.account_id=o.account_id AND t.issued_at<=o.observed_at AND t.state IN ('issued','in_flight') AND t.deadline_at<=date_trunc('second',clock_timestamp()))
                   OR EXISTS(SELECT 1 FROM app.account_access_ticket_entries t WHERE t.account_id=o.account_id AND t.sequence<=o.cutoff_sequence AND t.state_kind IN ('issued','in_flight') AND t.expires_at<=date_trunc('second',clock_timestamp()))
@@ -225,7 +306,7 @@ impl PgStore {
                    AND NOT EXISTS(SELECT 1 FROM app.space_fixture_write_tickets t WHERE t.account_id=o.account_id AND t.issued_at<=o.observed_at AND (t.state IN ('issued','in_flight') OR t.deadline_at>date_trunc('second',clock_timestamp()) OR t.issued_at+interval '60 seconds'>date_trunc('second',clock_timestamp())))
                    AND NOT EXISTS(SELECT 1 FROM app.space_fixture_read_bindings b JOIN app.space_fixture_read_permits p USING(ticket_id) WHERE b.account_id=o.account_id AND b.sequence<=o.cutoff_sequence AND p.state IN ('issued','served') AND p.deadline_at>date_trunc('second',clock_timestamp()))
                    AND NOT EXISTS(SELECT 1 FROM app.space_fixture_read_bindings b JOIN app.space_fixture_read_challenges c USING(ticket_id) WHERE b.account_id=o.account_id AND b.sequence<=o.cutoff_sequence AND c.burned_at IS NULL AND c.expires_at>date_trunc('second',clock_timestamp()))))
-                ORDER BY o.observed_at,o.account_id,o.source_kind,o.source_operation_id LIMIT 1").fetch_optional(conn).await?)
+                ORDER BY COALESCE(retry.attempt,0),o.observed_at,o.account_id,o.source_kind,o.source_operation_id LIMIT 1").fetch_optional(conn).await?)
         }).await?;
         tx.commit().await?;
         let Some((account, kind, op)) = selected else {
@@ -244,5 +325,31 @@ impl PgStore {
         self.fixture_drain_account_cut(account, source)
             .await
             .map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_closed_transient_causes() {
+        for c in ["40P01", "40001", "55P03", "57014"] {
+            assert_eq!(
+                transient_cause(StoreError::Rejected(crate::SqlState::new(Some(c)))),
+                Some(c)
+            );
+        }
+        assert_eq!(
+            transient_cause(StoreError::Unavailable),
+            Some("unavailable")
+        );
+        for c in ["55000", "23503", "23505", "42501", "57P01", "?????"] {
+            assert_eq!(
+                transient_cause(StoreError::Rejected(crate::SqlState::new(Some(c)))),
+                None
+            );
+        }
+        assert_eq!(transient_cause(StoreError::InvalidStoredState), None);
+        assert_eq!(transient_cause(StoreError::TransactionFailed), None);
     }
 }

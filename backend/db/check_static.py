@@ -37268,6 +37268,7 @@ MIGRATION_0064 = MIGRATIONS_DIR / "0064_account_cut_alerts.sql"
 MIGRATION_0065 = MIGRATIONS_DIR / "0065_account_lock_pending_cut.sql"
 MIGRATION_0066 = MIGRATIONS_DIR / "0066_account_ticket_cut_drain.sql"
 MIGRATION_0067 = MIGRATIONS_DIR / "0067_owner_account_cut_admission.sql"
+MIGRATION_0068 = MIGRATIONS_DIR / "0068_account_cut_retry_attempts.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37621,6 +37622,33 @@ def mutation_fixtures_0067(sql):
         ('exact owner recheck', 'current_owner IS DISTINCT FROM owner_id', 'false'),
         ('view owner recheck', 'NEW.owner_account_id IS DISTINCT FROM owner_id', 'false'),
         ('insert only', "TG_OP<>'INSERT'", 'false'),
+    ])
+
+_EXPECTED_0068_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    'cb00f654f1dd35210e56d3fecf7dcff147ed79cb1ad33b4d3108bcd063db2a4a',
+    '722f67392eb0f35748492cedb76f6243ab5ab9df732456d11ca82270267b761f',
+    'afd7c237c6549e7b7936128eae5396232db26a499d3212c9bf5778683cbcc9b6',
+    'a2440c8543699a5d0394627cc71f6ba9fb2d5a7670ef115886234e3680103217',
+    '80fcea1e8dbf527a7ca5cbe59df4238659037567f60bbe24ed8ae6d07aa87785',
+    '42b01d45e39a97d868e542dbf47bbbceb46a8b257cc11fa9527b3239f9f824d8',
+    '81b603421d66a7e8e0075a8c1f033942aba87afbccbb8355fd9528ef6d4810a0',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0068(sql):
+    return _validate_followup(sql, _EXPECTED_0068_STATEMENTS, "0068 exact bounded source retry diagnostic")
+
+def mutation_fixtures_0068(sql):
+    return _followup_mutations(sql, "0068", [
+        ('prior catalog pin', 'efde00946592a97c8474c6403361eb3e50b796fa844ac66ae929934a3c25605e', '0'*64),
+        ('bounded retry', 'attempt BETWEEN 1 AND 3', 'attempt BETWEEN 1 AND 4'),
+        ('immutable event', "TG_OP<>'INSERT'", 'false'),
+        ('committed source', 'o.source_xmin=pg_current_xact_id()::xid', 'false'),
+        ('source serialization', 'pg_advisory_xact_lock', 'pg_try_advisory_xact_lock'),
+        ('closed cause', "'57014','unavailable'", "'57014','unavailable','55000'"),
+        ('warning', 'NEW.exhausted:=(NEW.attempt=3)', 'NEW.exhausted:=false'),
+        ('append only ACL', 'GRANT SELECT,INSERT ON TABLE', 'GRANT SELECT,INSERT,UPDATE ON TABLE'),
     ])
 
 def _followup_mutations(sql, label, changes):
@@ -38002,6 +38030,7 @@ def main() -> int:
         ("0065_account_lock_pending_cut", MIGRATION_0065, validate_0065, mutation_fixtures_0065),
         ("0066_account_ticket_cut_drain", MIGRATION_0066, validate_0066, mutation_fixtures_0066),
         ("0067_owner_account_cut_admission", MIGRATION_0067, validate_0067, mutation_fixtures_0067),
+        ("0068_account_cut_retry_attempts", MIGRATION_0068, validate_0068, mutation_fixtures_0068),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),

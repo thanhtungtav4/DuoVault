@@ -447,3 +447,41 @@ D7 quarantine residual: if a batch commits but its response is lost and a
 transport failure is returned, the conservative unknown-error policy may
 quarantine its still-pending source until reviewed. It cannot claim a
 receipt or resume authority on that uncertainty.
+
+### F1 / F2: transient drain diagnostics
+
+The fixture drain's closed transient failures are SQLSTATE `40P01`, `40001`,
+`55P03`, `57014`, and `StoreError::Unavailable`; none is terminal evidence.
+The failed call returns the original error. A later exact-source call reads
+committed state, including the receipt if the previous commit response was lost.
+Unclassified failures continue the existing quarantine path, and invalid-source
+or guard errors are not converted to success. The new append-only 0068 retry
+journal is source-specific operational evidence, never a receipt or quarantine;
+three total recorded failures for one source cap automatic scheduling. Attempt
+3 is a persistent warning; the selector prefers fewer attempts and waits two
+seconds times the previous attempt before selecting again. Waiting or paused
+sources cannot block other runnable sources. An explicitly requested exact-source
+fixture call may still settle after contention clears, without clearing any
+warning or removing a quarantine. This is a lifetime source budget rather than
+an unbounded consecutive-error reset, intentionally conservative. Diagnostic
+writers serialize on a source-scoped advisory lock without taking the contested
+registry/head. The diagnostic table never enters admission/receipt predicates.
+A database outage may also prevent recording the diagnostic: return the original
+transient error and emit a redacted warning, never invent durable evidence. A
+source already settled/quarantined while the failure was being handled need not
+record another diagnostic. Source operation provenance is checked, but the app
+role asserts the closed error category; it cannot be independently proven by a
+separate transaction. False reports can pause scheduling, not authorize access.
+
+F2: 0064's `source_xmin=pg_current_xact_id()::xid` equality detects an
+outer-transaction source; rows inserted under SAVEPOINT have a subtransaction
+xmin, not the outer xid. The same proof is not valid for such rows. Release the
+mark savepoint before writing the documented diagnostic and keep the original
+source creation in the outer transaction (existing path). A sub-xid does not
+match that equality; do not rely on it as a generic same-transaction witness.
+The same-xid cut-source creation guards in 0062 already refuse a source created
+under a nested savepoint, so the supported adapter cannot produce such an
+obligation. 0064's manual-review rejection of a source from the outer transaction
+is not itself a general subtransaction-proof test; do not extend source creation
+without re-evaluating it. No authorization is derived from these diagnostics.
+The 0064 historical guard is not changed here.

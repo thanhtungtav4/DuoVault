@@ -239,7 +239,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 67
+LAST_MIGRATION = 68
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -438,9 +438,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["115|115|113"], "table inventory or app grants mismatch")
+        require(stats == ["116|116|114"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["212"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["213"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -450,7 +450,7 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["285|275"], "index or user-trigger inventory mismatch")
+            == ["286|276"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
         require(s.send("""SELECT relname,relowner='duetvault_owner'::regrole,
             has_table_privilege('duetvault_app',oid,'SELECT'),
@@ -534,7 +534,7 @@ def run(cid, expected_pending, final=True):
             AND a.attname='genesis_txid' AND NOT a.attisdropped;""")==["xid8|f|f"],
             "0060 historical run genesis provenance nullable and no default")
         projection_checks.check_catalog(DB, s, version=LAST_MIGRATION)
-        print("catalog: 115 app tables; 212 functions; 285 indexes; 275 user triggers; exact ACL/catalog; state schema private",
+        print("catalog: 116 app tables; 213 functions; 286 indexes; 276 user triggers; exact ACL/catalog; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -4867,7 +4867,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 67,
+    require(files[-1].version == LAST_MIGRATION == 68,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5221,6 +5221,8 @@ def fresh_apply():
         check_preflight_plants(cid,66,[("0066 prior lock-source ACL drift","GRANT SELECT ON app.account_lock_operations TO duetvault_worker;")])
         run(cid,[66],final=False)
         check_preflight_plants(cid,67,[("0067 prior cut batch ACL drift","GRANT UPDATE ON app.account_ticket_cut_drain_batches TO duetvault_worker;")])
+        run(cid,[67],final=False)
+        check_preflight_plants(cid,68,[("0068 prior cut batch ACL drift","GRANT UPDATE ON app.account_ticket_cut_drain_batches TO duetvault_worker;")])
         run(cid,[LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
@@ -6526,7 +6528,7 @@ def relay_egress_tests():
                     require(existing.send("SELECT (SELECT count(*) FROM app.space_fixture_transfer_runs),(SELECT count(*) FROM app.space_fixture_transfer_objects),(SELECT count(*) FROM app.space_upload_fence_witnesses),NOT EXISTS((SELECT object_id FROM app.space_upload_object_registry EXCEPT SELECT object_id FROM app.space_fixture_object_ids WHERE origin='upload') UNION ALL (SELECT object_id FROM app.space_fixture_object_ids EXCEPT SELECT object_id FROM app.space_upload_object_registry));")==["0|0|0|t"],"0055 altered historical transfer/object facts")
         with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
             require(existing.send("SELECT (SELECT count(*) FROM app.space_fixture_delete_mode_refs),(SELECT count(*) FROM app.space_fixture_cloud_migration_runs),(SELECT count(*) FROM app.space_fixture_cloud_migration_objects),(SELECT count(*) FROM app.space_fixture_provider_failure_receipts),(SELECT count(*) FROM app.space_fixture_expiry_observations),(SELECT count(*) FROM app.space_fixture_expiry_extensions),(SELECT count(*) FROM app.space_fixture_extension_proof_uses);")==["0|0|0|0|0|0|0"],"followup inferred historical state")
-        print("0045–0067 populated upgrade: exact existing relay rows/counters, refs and directives; historical OTP session/rate limits unchanged, no inferred historical device/read/deletion/security/transfer binding; exact historical object identity backfill; reconnect no pending",flush=True)
+        print("0045–0068 populated upgrade: exact existing relay rows/counters, refs and directives; historical OTP session/rate limits unchanged, no inferred historical device/read/deletion/security/transfer binding; exact historical object identity backfill; reconnect no pending",flush=True)
 
 def relay_allowance_tests():
     """0045 real app grant; every rejected bundle rolls back without spend."""
