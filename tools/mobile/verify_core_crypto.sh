@@ -41,6 +41,15 @@ for name in files_match sealed_boxes_match key_tree_opens_the_boxes password_slo
     exit 1
   }
 done
+# Published Noise and exact-suite Python protocol comparisons must also run.
+for name in noise_matches_published_cacophony_vector noise_rejects_modified_vector \
+  hpke_matches_independent_python_and_rejects_changes \
+  stream_be32_matches_independent_python_and_rejects_changes; do
+  tr -d '\r' < "$log" | grep -qx "test protocol_vectors::$name ... ok" || {
+    echo "Protocol vector test did not pass on $target: $name" >&2
+    exit 1
+  }
+done
 # The host cannot stand in for this: std's file lock is missing on Android only.
 for name in a_real_folder_behaves_like_the_model a_leftover_writer_keeps_the_folder_locked \
   killing_the_process_never_loses_a_reported_import; do
