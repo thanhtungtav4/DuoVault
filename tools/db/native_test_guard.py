@@ -216,6 +216,7 @@ def app_clean_env(env):
 # create cleanup work or revoke devices, and global role setup is not shared
 # with the existing core drift/relay groups.
 WORK8_NATIVE_PREFIXES = {
+    "transfer-clock": "space_transfer_clock_fixture::",
     "item-deletion": "space_item_deletion_fixture::",
     "upload-fence": "space_upload_fence_fixture::",
     "lifecycle": "space_lifecycle_fixture::",
@@ -374,12 +375,14 @@ def run_full(make_env, cwd):
             retention_future = pool.submit(timed, "native/read-retention", isolated, "read-retention")
             read_future = pool.submit(timed, "native/read+http", isolated, "read", "read-http")
             otp_future = pool.submit(timed, "native/otp", isolated, "otp")
+            # Real 120-second transfer lease negative gets an early isolated slot.
+            clock_future = pool.submit(timed, "native/transfer-clock", isolated, "transfer-clock")
             upload_future = pool.submit(timed, "native/upload+http", isolated, "upload", "upload-http")
             relay_future = pool.submit(timed, "native/relay+http", isolated, "relay", "relay-http")
             login_future = pool.submit(timed, "native/login+seed", login_seed)
             device_future = pool.submit(timed, "native/device+http", isolated, "device", "device-http")
             space_future = pool.submit(timed, "native/space+http", isolated, "space", "space-http")
-            work8_futures = {label: pool.submit(timed, "native/" + label, isolated, label) for label in WORK8_NATIVE_PREFIXES}
+            work8_futures = {"transfer-clock": clock_future, **{label: pool.submit(timed, "native/" + label, isolated, label) for label in WORK8_NATIVE_PREFIXES if label != "transfer-clock"}}
             lifecycle_http_future = pool.submit(timed, "native/lifecycle-http", isolated_app, "lifecycle-http")
             transfer_http_future = pool.submit(timed, "native/transfer-http", isolated_app, "transfer-http")
             core_done = core_future.result()

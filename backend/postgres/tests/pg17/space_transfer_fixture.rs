@@ -1150,3 +1150,6 @@ async fn request_and_cancel_in_one_transaction_require_two_distinct_head_advance
 async fn recipient_device_revoke_with_pending_source_preserves_exact_cleanup_and_cuts_content() {
     verified_copy_commit_and_source_cleanup(false, false, false, false, true).await;
 }
+
+#[path = "space_transfer_clock_repair_fixture.rs"]
+mod clock_repair;

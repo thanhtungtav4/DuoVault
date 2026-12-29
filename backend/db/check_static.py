@@ -37255,6 +37255,40 @@ def mutation_fixtures_0054(sql):
     fixtures.append(("0054 comment only",sql+"\n-- reviewed\n",False))
     return fixtures
 
+MIGRATION_0055 = MIGRATIONS_DIR / "0055_transfer_worker_clock.sql"
+_EXPECTED_0055_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '194c5e8e263b3badc04b0aad2667e6c647bb659ec7a43c6f71034d5ebcb0f885',
+    'a74fbee164d59a44946ef3c3fde02da1884aa07a98ed834913e4a8deb87f22b1',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0055(sql):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0055_STATEMENTS, "0055 exact transfer worker clock and unchanged authority/lease guards")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0055(sql):
+    changes = [
+        ("predecessor pin", "6c0b74634df86bc3f0dbd21667a1a07ad3aa935fdd0339e86549f26cbd2fa8c2", "0" * 64),
+        ("wrong proposed lease allowed", "NEW.lease_until IS DISTINCT FROM NEW.updated_at+interval '120 seconds'", "false"),
+        ("actual lease exceeds 120", "NEW.lease_until := observed + interval '120 seconds'", "NEW.lease_until := observed + interval '121 seconds'"),
+        ("old claim expiry omitted", "OLD.lease_until<=observed", "false"),
+        ("verified time caller-controlled", "NEW.verified_at := observed", "NEW.verified_at := NEW.updated_at-interval '1 second'"),
+        ("purge timestamp caller-controlled", "NEW.purged_at := observed", "NEW.purged_at := NEW.updated_at-interval '1 second'"),
+        ("submitted time lower bound omitted", "NEW.updated_at<observed-interval '2 seconds'", "false"),
+        ("future time allowed", "NEW.updated_at>observed", "false"),
+        ("verified time mutable", "NEW.verified_at IS DISTINCT FROM OLD.verified_at", "false"),
+    ]
+    fixtures=[]
+    for label, old, new in changes:
+        mutated=sql.replace(old,new,1)
+        assert mutated != sql, "0055 mutation anchor missing: "+label
+        fixtures.append(("0055 "+label,mutated,True))
+    fixtures.append(("0055 comment only",sql+"\n-- reviewed\n",False))
+    return fixtures
+
 def mutation_fixtures_0043(sql):
     return [
         ("0043 old catalog pin",sql.replace("b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de","0"*64),True),
@@ -37518,6 +37552,7 @@ def main() -> int:
         ("0052_space_read_fixture", MIGRATION_0052, validate_0052, mutation_fixtures_0052),
         ("0053_space_lifecycle_fixture", MIGRATION_0053, validate_0053, mutation_fixtures_0053),
         ("0054_space_transfer_fixture", MIGRATION_0054, validate_0054, mutation_fixtures_0054),
+        ("0055_transfer_worker_clock", MIGRATION_0055, validate_0055, mutation_fixtures_0055),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "

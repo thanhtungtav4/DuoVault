@@ -239,7 +239,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 54
+LAST_MIGRATION = 55
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -4842,7 +4842,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 54,
+    require(files[-1].version == LAST_MIGRATION == 55,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5170,6 +5170,8 @@ def fresh_apply():
         check_preflight_plants(cid,53,[("0053 prior read binding ACL drift","GRANT UPDATE ON app.space_fixture_read_bindings TO duetvault_worker;")])
         run(cid,[53],final=False)
         check_preflight_plants(cid,54,[("0054 prior lifecycle/security ACL drift","GRANT UPDATE ON app.space_fixture_security_fences TO duetvault_worker;")])
+        run(cid,[54],final=False)
+        check_preflight_plants(cid,55,[("0055 prior transfer object ACL drift","GRANT UPDATE ON app.space_fixture_transfer_objects TO duetvault_worker;")])
         run(cid, [LAST_MIGRATION])
         run(cid, ())
         login_checks.check(lambda user: psql(cid, user))
@@ -6217,7 +6219,7 @@ def relay_egress_tests():
         with contextlib.closing(Session(cid)) as migrated:
             migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
             completed=plan(migrated)
-            require(len(completed.applied)==53 and [m.version for m in completed.pending]==[54],"0053 populated reconnect")
+            require(len(completed.applied)==53 and [m.version for m in completed.pending]==[54,55],"0053 populated reconnect")
             projection_checks.check_catalog(DB,migrated,version=53)
         with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
             require(existing.send("SELECT (SELECT count(*) FROM app.space_fixture_lifecycle_refs),(SELECT count(*) FROM app.space_fixture_system_departure_refs),(SELECT count(*) FROM app.space_item_operation_refs),(SELECT count(*) FROM app.space_fixture_deletion_jobs),(SELECT count(*) FROM app.space_fixture_notice_receipts),(SELECT count(*) FROM app.space_fixture_security_fences),(SELECT count(*) FROM app.space_fixture_transfer_refs),(SELECT count(*) FROM app.space_fixture_deletion_episodes),(SELECT count(*) FROM app.space_fixture_deletion_escalations);")==["0|0|0|0|0|0|0|0|0"],"0053 inferred historical state")
@@ -6225,11 +6227,19 @@ def relay_egress_tests():
         with contextlib.closing(Session(cid)) as migrated:
             migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
             completed=plan(migrated)
-            require(len(completed.applied)==54 and not completed.pending,"0054 populated reconnect")
+            require(len(completed.applied)==54 and [m.version for m in completed.pending]==[55],"0054 populated reconnect")
             projection_checks.check_catalog(DB,migrated,version=54)
         with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
             require(existing.send("SELECT (SELECT count(*) FROM app.space_fixture_transfer_runs),(SELECT count(*) FROM app.space_fixture_transfer_objects),(SELECT count(*) FROM app.space_upload_fence_witnesses),NOT EXISTS((SELECT object_id FROM app.space_upload_object_registry EXCEPT SELECT object_id FROM app.space_fixture_object_ids WHERE origin='upload') UNION ALL (SELECT object_id FROM app.space_fixture_object_ids EXCEPT SELECT object_id FROM app.space_upload_object_registry));")==["0|0|0|t"],"0054 inferred transfer state or incorrect historical object identity backfill")
-        print("0045–0054 populated upgrade: exact existing relay rows/counters, refs and directives; historical OTP session/rate limits unchanged, no inferred historical device/read/deletion/security/transfer binding; exact historical object identity backfill; reconnect no pending",flush=True)
+        run(cid,[55],final=False)
+        with contextlib.closing(Session(cid)) as migrated:
+            migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+            completed=plan(migrated)
+            require(len(completed.applied)==55 and not completed.pending,"0055 populated reconnect")
+            projection_checks.check_catalog(DB,migrated,version=55)
+        with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
+            require(existing.send("SELECT (SELECT count(*) FROM app.space_fixture_transfer_runs),(SELECT count(*) FROM app.space_fixture_transfer_objects),(SELECT count(*) FROM app.space_upload_fence_witnesses),NOT EXISTS((SELECT object_id FROM app.space_upload_object_registry EXCEPT SELECT object_id FROM app.space_fixture_object_ids WHERE origin='upload') UNION ALL (SELECT object_id FROM app.space_fixture_object_ids EXCEPT SELECT object_id FROM app.space_upload_object_registry));")==["0|0|0|t"],"0055 altered historical transfer/object facts")
+        print("0045–0055 populated upgrade: exact existing relay rows/counters, refs and directives; historical OTP session/rate limits unchanged, no inferred historical device/read/deletion/security/transfer binding; exact historical object identity backfill; reconnect no pending",flush=True)
 
 def relay_allowance_tests():
     """0045 real app grant; every rejected bundle rolls back without spend."""
