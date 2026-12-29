@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.duovault.app.R
@@ -137,12 +138,25 @@ private fun Form(titleRes: Int, bodyRes: Int, fields: @Composable ColumnScope.()
     }
 }
 
-/** Kiểu ô mật khẩu cũng tắt gợi ý và việc học từ của bàn phím. */
+/**
+ * Kiểu ô mật khẩu cũng tắt gợi ý và việc học từ của bàn phím, kể cả khi đang hiện chữ.
+ * Nút hiện để người dùng thấy bàn phím Telex có đổi chữ mình gõ hay không.
+ */
 @Composable
 private fun SecretField(titleRes: Int, tag: String, value: String, enabled: Boolean, onChange: (String) -> Unit) {
+    var shown by remember(titleRes) { mutableStateOf(false) }
+    val title = stringResource(titleRes)
+    val toggle = stringResource(if (shown) R.string.devvault_hide else R.string.devvault_show)
     OutlinedTextField(
-        value = value, onValueChange = onChange, label = { Text(stringResource(titleRes)) }, singleLine = true,
-        enabled = enabled, visualTransformation = PasswordVisualTransformation(),
+        value = value, onValueChange = onChange, label = { Text(title) }, singleLine = true,
+        enabled = enabled,
+        visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            TextButton(
+                onClick = { shown = !shown }, enabled = enabled,
+                modifier = Modifier.testTag("$tag.toggle").semantics { contentDescription = "$toggle $title" },
+            ) { Text(toggle, color = DuoVaultColors.Accent) }
+        },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         modifier = Modifier.fillMaxWidth().testTag(tag),
     )

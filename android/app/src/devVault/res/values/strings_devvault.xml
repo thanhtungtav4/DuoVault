@@ -32,6 +32,8 @@
     <string name="devvault_error_short">Mật khẩu cần ít nhất 8 ký tự.</string>
     <string name="devvault_error_unreadable">Không đọc được ảnh này.</string>
     <string name="devvault_error_unsettled">Thay đổi đã ghi vào danh mục, nhưng mốc chống quay lui chưa lưu xong. Hãy giữ ảnh gốc, khóa két rồi mở lại để kiểm tra.</string>
+    <string name="devvault_hide">Ẩn</string>
+    <string name="devvault_show">Hiện</string>
     <string name="devvault_password">Mật khẩu két</string>
     <string name="devvault_photo_name">Ảnh %1$d</string>
     <string name="devvault_readonly">Két chỉ xem được: mốc chống quay lui trên máy này đã mất.</string>

@@ -35,6 +35,8 @@
     <string name="devvault_error_short">The password needs at least 8 characters.</string>
     <string name="devvault_error_unreadable">This photo could not be read.</string>
     <string name="devvault_error_unsettled">The change is in the vault catalog, but the rollback marker has not been saved. Keep the original, lock the vault and reopen it to check.</string>
+    <string name="devvault_hide">Hide</string>
+    <string name="devvault_show">Show</string>
     <string name="devvault_password">Vault password</string>
     <string name="devvault_photo_name">Photo %1$d</string>
     <string name="devvault_readonly">This vault is read-only: its rollback marker is missing from this device.</string>
