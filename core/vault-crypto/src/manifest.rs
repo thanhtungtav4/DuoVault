@@ -158,6 +158,11 @@ impl Head {
 }
 
 /// Phần đầu đã kiểm chữ ký; chỉ [`SignedHead::verify`] tạo ra.
+///
+/// Đây là **đề nghị** của một thiết bị, không phải bằng chứng server đã nhận.
+/// Hai phần đầu khác nhau cùng số thứ tự là chuyện thường: ký lại sau khi ghi
+/// lỗi, hoặc hai người sửa cùng lúc. Không dùng chúng để đóng băng space (B5);
+/// việc đó cần hai biên nhận commit do server ký.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedHead {
     head: Head,
@@ -199,15 +204,6 @@ impl SignedHead {
     #[must_use]
     pub const fn hash(&self) -> Hash {
         self.hash
-    }
-
-    /// Hai phần đầu cùng số thứ tự, đều có chữ ký hợp lệ, nhưng khác nhau: bằng
-    /// chứng rẽ nhánh mà bên thứ ba kiểm lại được (B5).
-    #[must_use]
-    pub fn proves_fork_with(&self, other: &Self) -> bool {
-        self.head.scope.same_container(&other.head.scope)
-            && self.head.sequence == other.head.sequence
-            && self.hash != other.hash
     }
 }
 

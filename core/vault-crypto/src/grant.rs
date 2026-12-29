@@ -96,11 +96,16 @@ impl DevicePublicKeys {
     ) -> Result<(), Error> {
         self.signing
             .verify_strict(
-                &[label, message].concat(),
+                &signed_bytes(label, message),
                 &Signature::from_bytes(signature),
             )
             .map_err(|_| Error::Authentication)
     }
+}
+
+/// Tin 3 của ghép cặp mang khóa chuyển dạng rõ, nên bản ghép tạm phải tự xóa.
+fn signed_bytes(label: &[u8], message: &[u8]) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new([label, message].concat())
 }
 
 /// Khóa bí mật của thiết bị này.
@@ -182,7 +187,7 @@ impl DeviceIdentity {
     }
 
     pub(crate) fn sign(&self, label: &[u8], message: &[u8]) -> [u8; SIGNATURE_LEN] {
-        self.signing.sign(&[label, message].concat()).to_bytes()
+        self.signing.sign(&signed_bytes(label, message)).to_bytes()
     }
 
     /// Cấp khóa space cho `recipient`. Lớp gọi phải đã đối chiếu mã băm khóa của

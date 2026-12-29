@@ -36,4 +36,5 @@ Không sửa nội dung một ADR đã Chấp nhận; muốn đổi thì viết 
 | [0013](0013-thanh-toan-trong-ung-dung.md) | Thanh toán trong ứng dụng qua IAP/Play Billing với xác minh biên nhận phía server, chốt trước M4, giá và pháp lý do Smith quyết trước G6 | Đề xuất | Trước M4; giá/pháp lý trước G6 (Smith) |
 | [0014](0014-phien-dang-nhap.md) | Phiên đăng nhập email OTP: token mờ lưu thẻ HMAC, mức OTP-only, server tự cấp `device_id`; phiên 7 ngày, tối đa 5 phiên | Chấp nhận có điều kiện (chỉ dev cục bộ, dữ liệu giả; còn mở Q8, Q10–Q12) | G1 (S11, khóa thiết bị); pepper/entropy G2 (B-S3) |
 | [0015](0015-uniffi-kotlin-jna.md) | Kotlin gọi lõi Rust qua UniFFI và JNA 5.19.1, trước mắt chỉ trong bản Debug của két thử | Đề xuất | Đưa vào Release: ADR mới sau G2 |
-| [0017](0017-coverage-guided-fuzz-tooling.md) | Tooling coverage-guided fuzz test-only, local và dữ liệu giả; dependency/lock cần review | Đề xuất | G2 |
+| [0017](0017-coverage-guided-fuzz-tooling.md) | Fuzz có dẫn hướng độ phủ bằng libFuzzer trên Rust ổn định, workspace riêng, chỉ dữ liệu giả | Đề xuất | G2 |
+| [0018](0018-staging-tam-amd64.md) | Staging tạm AMD64 ngoài OCI, artifact kiểm digest qua SSH; không registry backend | Đề xuất | Smith duyệt sau rehearsal native |

@@ -6,7 +6,7 @@ mod harness;
 #[test]
 fn replay_every_synthetic_seed_and_bounded_mutations() {
     let seeds = harness::seed_cases();
-    assert_eq!(seeds.len(), 28);
+    assert_eq!(seeds.len(), 44);
     if let Some(directory) = std::env::var_os("DUETVAULT_REPLAY_CORPUS") {
         let path = std::path::PathBuf::from(directory);
         for (target, name, seed) in &seeds {
@@ -30,7 +30,7 @@ fn replay_every_synthetic_seed_and_bounded_mutations() {
             count += 1;
         }
     }
-    assert_eq!(count, 112);
+    assert_eq!(count, 176);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 # Deploy through staging.py; it verifies immutable references and pinned local daemon.
 name: duetvault-staging
 x-backend: &backend
-  platform: linux/arm64
+  platform: linux/${STAGING_ARCH:-arm64}
   restart: unless-stopped
   read_only: true
   security_opt: [no-new-privileges:true]
@@ -22,14 +22,14 @@ x-backend: &backend
 services:
   postgres:
     image: ${PG_IMAGE:?immutable PostgreSQL image required}
-    platform: linux/arm64
+    platform: linux/${STAGING_ARCH:-arm64}
     restart: unless-stopped
-    mem_limit: 1024m
+    mem_limit: ${STAGING_MEM_POSTGRES:-1024m}
     cpus: 0.65
     pids_limit: 128
-    shm_size: 256m
+    shm_size: ${STAGING_PG_SHM:-256m}
     security_opt: [no-new-privileges:true]
-    command: [postgres, -c, shared_buffers=256MB, -c, work_mem=4MB, -c, maintenance_work_mem=64MB, -c, max_connections=40]
+    command: [postgres, -c, "shared_buffers=${STAGING_PG_SHARED:-256MB}", -c, work_mem=4MB, -c, "maintenance_work_mem=${STAGING_PG_MAINTENANCE:-64MB}", -c, max_connections=40]
     environment:
       POSTGRES_DB: duovault
       POSTGRES_USER: duovault
@@ -51,7 +51,7 @@ services:
   app:
     <<: *backend
     image: ${APP_IMAGE:?immutable app image required}
-    mem_limit: 512m
+    mem_limit: ${STAGING_MEM_APP:-512m}
     cpus: 0.35
     environment:
       <<: *backend-env
@@ -65,34 +65,37 @@ services:
   token-broker:
     <<: *backend
     image: ${BROKER_IMAGE:?immutable broker image required}
-    mem_limit: 256m
+    mem_limit: ${STAGING_MEM_TOKEN_BROKER:-256m}
     cpus: 0.2
     networks: [broker]
   proxy:
     <<: *backend
     image: ${PROXY_IMAGE:?immutable proxy image required}
-    mem_limit: 384m
+    mem_limit: ${STAGING_MEM_PROXY:-384m}
     cpus: 0.25
     networks: [edge, broker]
   relay:
     <<: *backend
     image: ${RELAY_IMAGE:?immutable relay image required}
-    mem_limit: 384m
+    mem_limit: ${STAGING_MEM_RELAY:-384m}
     cpus: 0.25
     networks: [edge]
   caddy:
     image: ${CADDY_IMAGE:?immutable Caddy image required}
-    platform: linux/arm64
+    platform: linux/${STAGING_ARCH:-arm64}
     restart: unless-stopped
-    mem_limit: 192m
+    mem_limit: ${STAGING_MEM_CADDY:-192m}
     cpus: 0.15
     pids_limit: 128
     security_opt: [no-new-privileges:true]
     ports: ['80:80', '443:443']
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${STAGING_CADDYFILE:-./Caddyfile}:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    environment:
+      STAGING_API_HOST: ${STAGING_API_HOST:-}
+      STAGING_APP_HOST: ${STAGING_APP_HOST:-}
     depends_on: [app, proxy, relay]
     networks: [edge, wan]
     logging: *logs

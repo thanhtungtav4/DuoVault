@@ -287,10 +287,6 @@ fn server_cannot_roll_back_fork_or_skip() {
         album.open(&rival, Some(&at_2), &[]).err(),
         Some(Error::Forked)
     );
-    let (ours, theirs) = (album.link(&second), album.link(&rival));
-    assert!(ours.proves_fork_with(&theirs));
-    assert!(!ours.proves_fork_with(&ours.clone()));
-    assert!(!ours.proves_fork_with(&album.link(&third)));
     // Bản nối tiếp nhánh kia cũng bị từ chối.
     let (_, rival_at_2, _) = album.open(&rival, Some(&at_1), &[]).unwrap();
     let rival_third = album.sign(Some(&rival_at_2), &[9]);
@@ -397,4 +393,52 @@ fn links_without_an_anchor_and_oversized_manifests_are_refused() {
     assert_eq!(open(&bytes, &[link]), Some(Error::ContextMismatch));
     bytes.resize(MAX_MANIFEST_LEN + 1, 0);
     assert_eq!(open(&bytes, &[]), Some(Error::LimitExceeded));
+}
+
+/// Ký lại sau khi ghi lỗi: bản đầu chưa ai nhận, nên người dùng trung thực có hai
+/// phần đầu khác nhau cùng số thứ tự mà space vẫn đi tiếp bình thường.
+#[test]
+fn signing_again_after_a_failed_write_never_locks_the_space() {
+    let album = Album::new();
+    let (_, at_1, _) = album.open(&album.sign(None, &[1]), None, &[]).unwrap();
+    let sign_at = |created_at| {
+        let change = Change {
+            created_at,
+            ..change(space(1), 1)
+        };
+        Manifest::sign(&album.owner, Some(&at_1), change, Vec::new()).unwrap()
+    };
+    let (lost, retried) = (sign_at(10), sign_at(11));
+    let (lost, retried_head) = (album.link(&lost), album.link(&retried));
+    assert_eq!(lost.head().sequence, retried_head.head().sequence);
+    assert_ne!(lost.hash(), retried_head.hash());
+    let (_, at_2, trust) = album.open(&retried, Some(&at_1), &[]).unwrap();
+    assert_eq!((at_2.sequence(), trust), (2, Trust::Anchored));
+}
+
+/// Hai người sửa cùng lúc: chỉ một bản được nhận, người kia ký lại trên bản đó.
+#[test]
+fn two_members_editing_at_once_both_continue() {
+    let album = Album::new();
+    let member = identity(2);
+    let first = album.sign(None, &[1]);
+    let (_, at_1, _) = album.open(&first, None, &[]).unwrap();
+    let open = |bytes: &[u8], anchor: &Anchor| {
+        Manifest::open(bytes, &space(1), Some(anchor), &[], |head| {
+            [album.owner.public(), member.public()]
+                .into_iter()
+                .find(|keys| keys.device() == head.signer)
+        })
+    };
+    let by_member = |anchor: &Anchor| {
+        let change = change(space(1), 1);
+        Manifest::sign(&member, Some(anchor), change, vec![album.entry(3)]).unwrap()
+    };
+    let winner = album.sign(Some(&at_1), &[2]);
+    let loser = by_member(&at_1);
+    let (_, at_2, _) = open(&winner, &at_1).unwrap();
+    // Bản thua không được lẻn vào, nhưng cũng không chặn lần ký lại của chính người đó.
+    assert_eq!(open(&loser, &at_2).err(), Some(Error::Forked));
+    let (_, at_3, trust) = open(&by_member(&at_2), &at_2).unwrap();
+    assert_eq!((at_3.sequence(), trust), (3, Trust::Anchored));
 }

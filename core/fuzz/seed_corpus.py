@@ -32,3 +32,11 @@ emit("manifest","structured",b"\x01\x05\x08")
 emit("manifest","duplicate",b"\x03")
 for name, data in {"first": [4,0,0], "advance":[0,1,0], "replay":[1,1,0], "rollback":[1,0,0], "fork":[1,3,0], "gap":[0,2,0], "through_link":[0,2,0,1], "wrong_scope":[0,1,2], "epoch_floor":[0,1,1],"unanchored_link":[4,2,0,1]}.items():
     emit("rollback",name,bytes(data))
+# Gói có phần ngẫu nhiên: corpus chỉ mang chỉ dẫn sửa (xem `edited` trong src/lib.rs).
+for suffix, edits in [("", b""), ("_one_bit", b"\0\0\0\1")]:
+    emit("grant", "one_bit" if edits else "intact", b"\0" + edits)
+    for tag, name in enumerate(["qr", "first", "reply", "final", "package", "receipt", "incoming"]):
+        emit("transfer", name + suffix, bytes([tag]) + edits)
+# Tệp khóa của két, bỏ mã băm cuối: target tự tính lại.
+for ring in json.loads((root / "test-vectors/vault-store-v1.json").read_text())["key_rings"]:
+    emit("ring", ring["name"], bytes.fromhex(ring["ring"])[:-32])

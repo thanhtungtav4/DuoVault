@@ -1,7 +1,9 @@
 //! Fake public candidate vectors only; no platform or real device access.
+pub mod grant;
 pub mod manifest;
 pub mod parser;
 pub mod rollback;
+pub mod transfer;
 pub mod unseal;
 use duovault_vault_crypto::backup::Backup;
 use duovault_vault_crypto::grant::DeviceIdentity;
@@ -175,6 +177,15 @@ pub fn seed_cases() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     ] {
         cases.push(("rollback", name, data));
     }
+    // Byte đầu chọn loại gói; phần sau rỗng là gói nguyên vẹn, `0, 0, 0, 1` lật một bit.
+    for (name, edits) in [("intact", vec![]), ("one_bit", vec![0, 0, 0, 1])] {
+        cases.push(("grant", name, [vec![0], edits.clone()].concat()));
+        for tag in 0..transfer::KINDS {
+            let name: &'static str =
+                transfer::NAMES[usize::from(tag)][usize::from(name != "intact")];
+            cases.push(("transfer", name, [vec![tag], edits.clone()].concat()));
+        }
+    }
     cases
 }
 pub fn run_target(target: &str, data: &[u8]) {
@@ -183,8 +194,31 @@ pub fn run_target(target: &str, data: &[u8]) {
         "unseal" => unseal::run(data),
         "manifest" => manifest::run(data),
         "rollback" => rollback::run(data),
+        "grant" => grant::run(data),
+        "transfer" => transfer::run(data),
         _ => panic!("unknown synthetic target"),
     }
+}
+
+/// Sửa một gói thật theo chỉ dẫn của fuzzer. Gói ghép cặp và gói cấp khóa có phần
+/// ngẫu nhiên nên không nằm được trong corpus; vị trí sửa thì nằm được.
+/// `cách đổi độ dài | (vị trí u16 | mặt nạ)*`; rỗng là giữ nguyên.
+#[must_use]
+pub fn edited(valid: &[u8], edits: &[u8]) -> Vec<u8> {
+    let mut out = valid.to_vec();
+    let Some((&length, edits)) = edits.split_first() else {
+        return out;
+    };
+    for edit in edits.chunks_exact(3).take(16) {
+        let at = usize::from(u16::from_be_bytes([edit[0], edit[1]])) % out.len();
+        out[at] ^= edit[2];
+    }
+    match length % 4 {
+        1 => out.truncate(out.len().saturating_sub(1 + usize::from(length / 4))),
+        2 => out.extend(std::iter::repeat_n(length, 1 + usize::from(length / 4))),
+        _ => {}
+    }
+    out
 }
 
 /// Only assert rejection for an exact one-bit edit of a known authenticated fake

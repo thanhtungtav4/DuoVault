@@ -99,6 +99,13 @@ engine, sanitizer hay device runtime. [ADR-0017](../adr/0017-coverage-guided-fuz
 là đề xuất test-only; manifest cargo-fuzz chưa kích hoạt, chưa có lock riêng được
 xác minh. Không cài thêm tooling, không đưa dependency vào graph app.
 
+## Fuzz có dẫn hướng độ phủ (29/12/2026)
+
+`bash tools/core/fuzz.sh` thay phần "chưa chạy" ở trên: libFuzzer trên Rust 1.90, 7 target
+gồm cả DVGR, DVQR/DVP1–3, gói chuyển két, DVRC và DVKR mà harness trước chưa có. Kiểm âm: cho bộ
+đọc DVKR nhận byte thừa, hoặc cho hàm kiểm chữ ký luôn đạt, thì target tương ứng đều
+báo lỗi. Phạm vi và giới hạn: [core/fuzz](../../core/fuzz/README.md).
+
 ## Bề mặt parser
 
 Sáu nhóm proptest đã có, mỗi nhóm 2.000 ca, dùng seed cố định

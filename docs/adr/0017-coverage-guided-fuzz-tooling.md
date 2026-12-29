@@ -1,35 +1,34 @@
 # ADR-0017: Tooling coverage-guided fuzz độc lập, chỉ dữ liệu giả
 
-- **Trạng thái:** Đề xuất, chưa phê duyệt dependency/toolchain mới.
-- **Ngày:** 2026-12-28
+- **Trạng thái:** Đề xuất. Smith cho làm fuzz ngày 29/12/2026; chờ review chéo trước khi chấp nhận.
+- **Ngày:** 2026-12-29
 - **Liên quan:** ADR-0006, ADR-0011, spec §4.3a, G2, [kiểm chứng ứng viên](../design-notes/g2-candidate-verification.md).
 
 ## Bối cảnh
 
-Property/corpus và vector Rust đã chạy được; G2 còn yêu cầu fuzz có dẫn hướng độ
-phủ cho mọi trình đọc. Tool fuzz không phải primitive mật mã, không được lọt vào
-app, backend hay artifact phát hành. Mac chưa có nightly/cargo-fuzz/libfuzzer-sys
-trong cache; chủ dự án chỉ cho kiểm cục bộ có giới hạn thời gian/dung lượng, không
-chuyển source sang cloud. Không chốt thuật toán, định dạng hay G2 theo ADR này.
+G2 yêu cầu fuzz mọi trình đọc định dạng. Bài thử property và corpus trong CI không
+có dẫn hướng độ phủ. Công cụ fuzz không được lọt vào app, backend hay bản phát hành.
 
-## Đề xuất cần review
+## Quyết định đề xuất
 
-Dùng cargo-fuzz/libFuzzer với target test-only độc lập (`core/fuzz`), chung hàm
-với seed replay stable Rust. Đề xuất direct pin `libfuzzer-sys = 0.4.10`; phải
-kiểm version engine/toolchain tương thích, nguồn chính thức, checksum và lockfile
-riêng đầy đủ trước khi kích hoạt manifest. Đánh giá ASan trên Mac, chạy ngắn,
-dữ liệu giả, trần RSS/disk và lưu nhận xét, không gửi corpus/crash ra ngoài.
-Không thêm workflow tự cài đặt, dependency production hoặc chạy cloud.
+- Dùng libFuzzer qua `libfuzzer-sys` ghim đúng 0.4.13. `core/fuzz` là workspace riêng nên đồ
+  thị phụ thuộc của app và backend không đổi.
+- Phiên bản thư viện lấy từ `Cargo.lock` chính mỗi lần chạy; script dừng nếu cargo chọn
+  bản khác, để fuzz luôn kiểm đúng mã mà app dùng.
+- Dùng đúng Rust 1.90 của repo. Cờ đo độ phủ (`sancov-module`) chạy được trên bản
+  ổn định, nên không cần nightly hay `cargo-fuzz`.
+- Không chạy ASan: ASan cần nightly, còn lõi cấm `unsafe`. Thứ cần bắt là panic, tràn
+  số, cấp phát quá mức và nhận nhầm dữ liệu bị sửa; bản dựng fuzz bật
+  `debug-assertions` và `overflow-checks`.
+- Chạy bằng tay trên Mac. Không thêm workflow, không gửi corpus hay ca lỗi ra ngoài.
 
-Các lựa chọn: giữ property/corpus hiện tại để CI nhẹ; bổ sung engine local khi
-được review; không đưa engine vào workspace app. Property/replay đã chạy được
-nhưng không thay kỳ vọng coverage-guided. Không dùng tool chưa khóa để tuyên bố
-đạt. Nếu chưa đủ nguồn lực, dừng ở evidence thật và ghi chặn.
+## Phương án khác
+
+- `cargo-fuzz` + nightly: thêm một toolchain chỉ để có ASan. Xem lại khi cần kiểm mã
+  `unsafe` trong thư viện phụ thuộc.
+- Chỉ giữ property test: nhẹ, nhưng không đủ yêu cầu G2.
 
 ## Hệ quả
 
-Giữ `Cargo.toml.candidate` chưa kích hoạt khi thiếu lock/engine và bốn wrapper
-riêng; root lock/gates/AC không đổi. Trước khi chạy engine thật cần review
-phạm vi/versions/lock/SHA, kiểm prefix/target/corpus riêng có thể dọn, đo giới
-hạn nguồn lực trong khoảng được chủ dự án cho phép; test mọi parser và ghi cả
-kết quả incomplete. Xem [harness](../../core/fuzz/README.md).
+Hai gói phụ của libFuzzer (`arbitrary`, `jobserver`) không khóa trong repo; chấp nhận vì
+chỉ chạy bằng tay trên máy phát triển với dữ liệu giả.
