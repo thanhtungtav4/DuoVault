@@ -108,8 +108,8 @@ mod space_fixture_security;
 mod space_fixture_membership;
 #[cfg(pg17_tests)]
 pub use space_fixture_membership::{
-    FixtureConfirmMember, FixtureMemberDeparture, fixture_confirm_member_binding,
-    fixture_departure_binding,
+    FixtureConfirmMember, FixtureMemberDeparture, FixtureMemberWithdrawProof,
+    fixture_confirm_member_binding, fixture_departure_binding, fixture_withdraw_binding,
 };
 
 #[cfg(pg17_tests)]
@@ -143,6 +143,68 @@ mod space_fixture_read;
 pub use space_fixture_read::{
     FixtureReadChallenge, FixtureReadConsume, FixtureReadPermit, FixtureReadPresentation,
     FixtureReadServe, FixtureReadTicket,
+};
+
+#[cfg(pg17_tests)]
+mod space_fixture_item_deletion;
+#[cfg(pg17_tests)]
+pub use space_fixture_item_deletion::{
+    FixtureItemMutation, FixtureItemOperation, FixtureItemRestoreProof, fixture_item_binding,
+};
+#[cfg(pg17_tests)]
+mod space_fixture_cloud_policy;
+#[cfg(pg17_tests)]
+pub use space_fixture_cloud_policy::{FixtureCloudPolicyCapacityProof, FixtureCloudPolicyScope};
+
+#[cfg(pg17_tests)]
+mod space_fixture_lifecycle;
+#[cfg(pg17_tests)]
+mod space_fixture_lifecycle_notice;
+#[cfg(pg17_tests)]
+pub use space_fixture_lifecycle::{
+    FixtureLifecycleMutation, FixtureLifecycleOperation, FixtureLifecycleRestoreProof,
+    fixture_lifecycle_binding,
+};
+#[cfg(pg17_tests)]
+mod space_fixture_deletion_worker;
+#[cfg(pg17_tests)]
+pub use space_fixture_deletion_worker::FixtureDeletionClaim;
+
+#[cfg(pg17_tests)]
+mod space_fixture_system_departure;
+#[cfg(all(unix, pg17_tests))]
+mod space_fixture_transfer_publish_rows;
+
+#[cfg(pg17_tests)]
+mod space_fixture_notice_dispatch;
+
+#[cfg(pg17_tests)]
+mod space_fixture_transfer;
+#[cfg(pg17_tests)]
+pub use space_fixture_transfer::{
+    FixtureTransferMutation, FixtureTransferOperation, FixtureTransferReadiness,
+    fixture_transfer_binding,
+};
+
+#[cfg(pg17_tests)]
+mod space_fixture_transfer_quota;
+
+#[cfg(pg17_tests)]
+mod space_fixture_transfer_copy;
+#[cfg(pg17_tests)]
+pub use space_fixture_transfer_copy::{
+    FixtureTransferCapacityProof, FixtureTransferCopyPlan, FixtureTransferCopyStarted,
+    FixtureTransferEndpoint, FixtureTransferPurgeKind, FixtureTransferPurgePlan,
+    FixtureTransferRequirements, fixture_transfer_begin_binding,
+};
+#[cfg(pg17_tests)]
+pub use space_fixture_transfer_quota::FixtureQuotaTransferPreview;
+
+#[cfg(pg17_tests)]
+mod space_fixture_transfer_commit;
+#[cfg(pg17_tests)]
+pub use space_fixture_transfer_commit::{
+    FixtureTransferCommitOutcome, fixture_transfer_commit_binding,
 };
 
 #[cfg(pg17_tests)]

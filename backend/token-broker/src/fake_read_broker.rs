@@ -110,16 +110,16 @@ fn remaining(deadline: i64) -> Result<Duration, StatusCode> {
         .ok_or(DENY)
 }
 
-struct WireReply {
-    code: u16,
-    content_range: Option<String>,
-    content_type: Option<String>,
-    body: Vec<u8>,
+pub(crate) struct WireReply {
+    pub(crate) code: u16,
+    pub(crate) content_range: Option<String>,
+    pub(crate) content_type: Option<String>,
+    pub(crate) body: Vec<u8>,
 }
 
 /// Both destinations are fixed loopback listeners. Bounded buffered reply
 /// uses exact Content-Length (not chunked, compressed, redirect or EOF-only).
-async fn exchange(
+pub(crate) async fn exchange(
     addr: SocketAddr,
     head: &str,
     body: &[u8],
@@ -188,7 +188,10 @@ async fn exchange(
             }
         }
         let payload = wire.get(cut + 4..).ok_or(DENY)?;
-        if size != Some(payload.len()) || u64::try_from(payload.len()).map_err(|_| DENY)? > max {
+        if (size != Some(payload.len()) && !(code == 204 && payload.is_empty() && size.is_none()))
+            || (code == 204 && !payload.is_empty())
+            || u64::try_from(payload.len()).map_err(|_| DENY)? > max
+        {
             return Err(DENY);
         }
         Ok(WireReply {

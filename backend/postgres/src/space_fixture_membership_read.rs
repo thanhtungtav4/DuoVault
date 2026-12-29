@@ -3,24 +3,30 @@
 use crate::StoreError;
 use duovault_domain::{
     ids::{
-        AccountId, DeviceId, InviteId, ItemId, JoinAttemptId, LifecycleOperationId,
-        MembershipOperationId, SpaceConfigOperationId, SpaceId, UploadOperationId,
-        WatermarkAliasId,
+        AccountId, DeviceId, InviteId, ItemId, ItemOperationId, JoinAttemptId,
+        LifecycleOperationId, MembershipOperationId, SpaceConfigOperationId, SpaceId, TransferId,
+        UploadOperationId, WatermarkAliasId,
     },
     invite::UnixSeconds,
+    item_deletion::ItemAuditKind,
     lease::PolicyVersion,
     lifecycle::{
-        DeleteMode, ExpectedLifecycleBinding, LastOperation, LifecycleEventKind,
-        LifecycleOperationKind, OperationParameters, RecordedOutcome, SpaceLifecycle,
+        DeleteCause, DeleteMode, DeleteRequester, ExpectedLifecycleBinding, ExpiryBehavior,
+        LastOperation, LifecycleEventKind, LifecycleOperationKind, LifecyclePhase,
+        OperationParameters, OverLimit, PendingSourceDeletion, ProviderDeletionOutcome,
+        ProviderProgress, RecipientCloudReadiness, RecordedOutcome, SpaceLifecycle, Transfer,
+        TransferOrigin,
     },
     membership::{
         CurrentMember, DepartureCause, ExpectedMembershipBinding, LastDeparture, LeaveChoice,
         MembershipLastOperation, MembershipOperationFingerprint, MembershipRecordedOutcome,
-        SpaceMembership,
+        SpaceMembership, SystemDepartureCause,
     },
     pg17_space_fixture::{
-        FixtureAuditHead, rehydrate_membership, rehydrate_open_audit, rehydrate_open_lifecycle,
+        FixtureAuditHead, FixtureLifecycleStored, rehydrate_fixture_lifecycle,
+        rehydrate_membership, rehydrate_open_audit,
     },
+    quota::ByteCount,
     sensitive_action::ReauthenticationMethod,
     space::Epoch,
     space_audit_log::{
@@ -103,6 +109,15 @@ pub(crate) async fn load(
                     "revoked" => DepartureCause::Revoked,
                     "left_keep_items" => DepartureCause::LeftKeepItems,
                     "left_withdraw_own_items" => DepartureCause::LeftWithdrawOwnItems,
+                    "system_space_recovered_after_deletion" => {
+                        DepartureCause::System(SystemDepartureCause::SpaceRecoveredAfterDeletion)
+                    }
+                    "system_space_deleted" => {
+                        DepartureCause::System(SystemDepartureCause::SpaceDeleted)
+                    }
+                    "system_ownership_transfer_committed" => {
+                        DepartureCause::System(SystemDepartureCause::OwnershipTransferCommitted)
+                    }
                     _ => return Err(INVALID),
                 },
             })
@@ -199,6 +214,41 @@ pub(crate) async fn load(
                 },
                 MembershipRecordedOutcome::Left,
             ),
+            "system_departure" => (
+                MembershipOperationFingerprint::SystemDeparture {
+                    owner,
+                    member,
+                    member_device_id: device,
+                    invite_id,
+                    join_attempt_id,
+                    alias,
+                    base_epoch,
+                    base_policy_version,
+                    expected_epoch,
+                    expected_policy_version,
+                    cause: match m
+                        .try_get::<String, _>("last_operation_system_cause")?
+                        .as_str()
+                    {
+                        "space_recovered_after_deletion" => {
+                            SystemDepartureCause::SpaceRecoveredAfterDeletion
+                        }
+                        "space_deleted" => SystemDepartureCause::SpaceDeleted,
+                        "ownership_transfer_committed" => {
+                            SystemDepartureCause::OwnershipTransferCommitted
+                        }
+                        _ => return Err(INVALID),
+                    },
+                    choice: match m
+                        .try_get::<String, _>("last_operation_leave_choice")?
+                        .as_str()
+                    {
+                        "keep_items" => LeaveChoice::KeepItems,
+                        _ => return Err(INVALID),
+                    },
+                },
+                MembershipRecordedOutcome::SystemDepartureRecorded,
+            ),
             _ => return Err(INVALID),
         };
         Some(MembershipLastOperation {
@@ -229,7 +279,7 @@ pub(crate) async fn load(
         operation,
     )
     .map_err(|_| INVALID)?;
-    let l=sqlx::query("SELECT *,extract(epoch FROM last_event_at)::bigint AS event FROM app.space_lifecycles WHERE space_id=$1 AND phase_kind='open' AND NOT cloud_quota_policy_lock AND over_limit_since IS NULL AND NOT expired_awaiting_extension AND pending_source_transfer_id IS NULL AND retained_copy_transfer_id IS NULL AND retained_source_transfer_id IS NULL AND retained_provider_until IS NULL AND last_source_deletion_confirmed_transfer_id IS NULL AND provider_failure_kind IS NULL FOR UPDATE")
+    let l=sqlx::query("SELECT *,extract(epoch FROM last_event_at)::bigint AS event,extract(epoch FROM recovery_requested_at)::bigint AS requested,extract(epoch FROM recovery_deadline)::bigint AS deadline,extract(epoch FROM deleted_at)::bigint AS deleted,extract(epoch FROM transfer_requested_at)::bigint AS transfer_requested,extract(epoch FROM last_param_expiry_deadline)::bigint AS expiry_param,extract(epoch FROM copy_started_at)::bigint AS copy_started,extract(epoch FROM over_limit_since)::bigint AS limit_since,extract(epoch FROM over_limit_resolve_by)::bigint AS limit_resolve,required_copy_total_bytes::bigint AS copy_total,last_param_readiness_available_bytes::bigint AS readiness_available,last_param_readiness_required_bytes::bigint AS readiness_required,last_param_commit_total_bytes::bigint AS commit_total,last_param_commit_used_after_bytes::bigint AS commit_used,last_param_commit_limit_bytes::bigint AS commit_limit,provider_progress_total_bytes::bigint AS progress_total,provider_progress_deleted_bytes::bigint AS progress_deleted FROM app.space_lifecycles WHERE space_id=$1 AND phase_kind IN('open','recovery_hold','delete_pending_provider','deleted','transfer_waiting','transfer_copying') AND retained_copy_transfer_id IS NULL AND retained_source_transfer_id IS NULL AND retained_provider_until IS NULL FOR UPDATE")
         .bind(s).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
     if l.try_get::<Uuid, _>("owner_account_id")? != owner.as_uuid()
         || l.try_get::<Option<Uuid>, _>("member_account_id")? != member.map(AccountId::as_uuid)
@@ -244,10 +294,25 @@ pub(crate) async fn load(
             "no_change" if kind == "set_security_lock" => RecordedOutcome::NoChange,
             _ => return Err(INVALID),
         };
-        if l.try_get::<Option<Uuid>, _>("last_operation_actor_account_id")?
-            .is_some()
-        {
-            return Err(INVALID);
+        let actor = l
+            .try_get::<Option<Uuid>, _>("last_operation_actor_account_id")?
+            .map(|v| id(v, AccountId::from_uuid))
+            .transpose()?;
+        let mut member_param = l
+            .try_get::<Option<Uuid>, _>("last_param_member_account_id")?
+            .map(|v| id(v, AccountId::from_uuid))
+            .transpose()?;
+        // Legacy 0017 recover matrix requires the explicit column NULL.
+        // The current domain's removed-member parameter is reconstructed
+        // only from the immutable, paired system-departure receipt.
+        if kind == "recover" {
+            if member_param.is_some() {
+                return Err(INVALID);
+            }
+            let paired:Option<Uuid>=sqlx::query_scalar(
+                "SELECT member_account_id FROM app.space_fixture_system_departure_refs WHERE space_id=$1 AND lifecycle_operation_id=$2 AND cause='space_recovered_after_deletion'"
+            ).bind(s).bind(l.try_get::<Uuid,_>("last_operation_id")?).fetch_optional(&mut *conn).await?;
+            member_param = paired.map(|v| id(v, AccountId::from_uuid)).transpose()?;
         }
         Some(LastOperation {
             id: id(
@@ -258,23 +323,69 @@ pub(crate) async fn load(
                 "member_joined" => LifecycleOperationKind::MemberJoined,
                 "member_departed" => LifecycleOperationKind::MemberDeparted,
                 "set_security_lock" => LifecycleOperationKind::SetSecurityLock,
+                "request_delete" => LifecycleOperationKind::RequestDelete,
+                "recover" => LifecycleOperationKind::Recover,
+                "request_transfer" => LifecycleOperationKind::RequestTransfer,
+                "cancel_transfer" => LifecycleOperationKind::CancelTransfer,
+                "begin_transfer_copy" => LifecycleOperationKind::BeginTransferCopy,
+                "commit_transfer" => LifecycleOperationKind::CommitTransfer,
+                "observe_space_expiry" => LifecycleOperationKind::ObserveSpaceExpiry,
+                "set_cloud_lock" => LifecycleOperationKind::SetCloudLock,
+                "clear_cloud_lock" => LifecycleOperationKind::ClearCloudLock,
                 _ => return Err(INVALID),
             },
-            actor: None,
-            parameters: if kind == "set_security_lock" {
-                if l.try_get::<Option<Uuid>, _>("last_param_member_account_id")?
-                    .is_some()
-                {
-                    return Err(INVALID);
-                }
-                OperationParameters::None
-            } else {
-                OperationParameters::Member {
-                    member: id(
-                        l.try_get("last_param_member_account_id")?,
-                        AccountId::from_uuid,
+            actor,
+            parameters: match kind.as_str() {
+                "request_transfer" => OperationParameters::Transfer {
+                    transfer_id: id(
+                        l.try_get::<Uuid, _>("last_param_transfer_id")?,
+                        TransferId::from_uuid,
                     )?,
-                }
+                },
+                "begin_transfer_copy" => OperationParameters::BeginCopy {
+                    readiness: RecipientCloudReadiness::Ready {
+                        available: ByteCount::new(u(l.try_get("readiness_available")?)?),
+                        required: ByteCount::new(u(l.try_get("readiness_required")?)?),
+                    },
+                },
+                "commit_transfer" => OperationParameters::Commit {
+                    transfer_id: id(l.try_get("last_param_transfer_id")?, TransferId::from_uuid)?,
+                    total: ByteCount::new(u(l.try_get("commit_total")?)?),
+                    used_after: ByteCount::new(u(l.try_get("commit_used")?)?),
+                    limit: ByteCount::new(u(l.try_get("commit_limit")?)?),
+                    owned_spaces_before_transfer: u32::try_from(
+                        l.try_get::<i64, _>("last_param_commit_owned_spaces_before")?,
+                    )
+                    .map_err(|_| INVALID)?,
+                    max_owned_spaces: u32::try_from(
+                        l.try_get::<i64, _>("last_param_commit_max_owned_spaces")?,
+                    )
+                    .map_err(|_| INVALID)?,
+                },
+                "set_cloud_lock" | "clear_cloud_lock" => OperationParameters::CloudPolicy {
+                    state: match l
+                        .try_get::<String, _>("last_param_cloud_policy_state")?
+                        .as_str()
+                    {
+                        "locked" => duovault_domain::lifecycle::CloudPolicyState::Locked,
+                        "restored" => duovault_domain::lifecycle::CloudPolicyState::Restored,
+                        _ => return Err(INVALID),
+                    },
+                },
+                "observe_space_expiry" => OperationParameters::Expiry {
+                    deadline: UnixSeconds::new(l.try_get("expiry_param")?),
+                    behavior: match l
+                        .try_get::<String, _>("last_param_expiry_behavior")?
+                        .as_str()
+                    {
+                        "cease_access" => ExpiryBehavior::CeaseAccess,
+                        "delete_space" => ExpiryBehavior::DeleteSpace,
+                        _ => return Err(INVALID),
+                    },
+                },
+                _ => member_param.map_or(OperationParameters::None, |member| {
+                    OperationParameters::Member { member }
+                }),
             },
             outcome,
             resulting_policy_version: policy(
@@ -284,7 +395,95 @@ pub(crate) async fn load(
     } else {
         None
     };
-    let lifecycle = rehydrate_open_lifecycle(
+    let cause = || -> Result<DeleteCause, StoreError> {
+        match l.try_get::<String, _>("delete_cause")?.as_str() {
+            "requested" => Ok(DeleteCause::Requested),
+            "space_expiry" => Ok(DeleteCause::SpaceExpiry),
+            "account_closure_delete" => Ok(DeleteCause::AccountClosureDelete),
+            "transfer_timeout" => Ok(DeleteCause::TransferTimeout),
+            _ => Err(INVALID),
+        }
+    };
+    let requester = || -> Result<DeleteRequester, StoreError> {
+        match l.try_get::<String, _>("delete_requester")?.as_str() {
+            "owner" => Ok(DeleteRequester::Owner),
+            "member" => Ok(DeleteRequester::Member),
+            "system" => Ok(DeleteRequester::System),
+            _ => Err(INVALID),
+        }
+    };
+    let phase = match l.try_get::<String, _>("phase_kind")?.as_str() {
+        "open" => LifecyclePhase::Open,
+        "transfer_waiting" => LifecyclePhase::TransferWaiting {
+            transfer: Transfer {
+                id: id(l.try_get::<Uuid, _>("transfer_id")?, TransferId::from_uuid)?,
+                from_owner: owner,
+                to_member: id(
+                    l.try_get::<Uuid, _>("transfer_to_member_account_id")?,
+                    AccountId::from_uuid,
+                )?,
+                requested_at: UnixSeconds::new(l.try_get("transfer_requested")?),
+            },
+        },
+        "transfer_copying" => {
+            if l.try_get::<String, _>("transfer_origin")? != "voluntary" {
+                return Err(INVALID);
+            }
+            LifecyclePhase::TransferCopying {
+                transfer: Transfer {
+                    id: id(l.try_get("transfer_id")?, TransferId::from_uuid)?,
+                    from_owner: owner,
+                    to_member: id(
+                        l.try_get("transfer_to_member_account_id")?,
+                        AccountId::from_uuid,
+                    )?,
+                    requested_at: UnixSeconds::new(l.try_get("transfer_requested")?),
+                },
+                origin: TransferOrigin::Voluntary,
+                copy_started_at: UnixSeconds::new(l.try_get("copy_started")?),
+                closure_deadline: None,
+                required_copy_total: ByteCount::new(u(l.try_get("copy_total")?)?),
+            }
+        }
+        "recovery_hold" => LifecyclePhase::RecoveryHold {
+            cause: cause()?,
+            requested_by: requester()?,
+            requested_at: UnixSeconds::new(l.try_get("requested")?),
+            deadline: UnixSeconds::new(l.try_get("deadline")?),
+            member_present_at_request: l.try_get("recovery_member_present")?,
+        },
+        "delete_pending_provider" => LifecyclePhase::DeletePendingProvider {
+            cause: cause()?,
+            requested_by: requester()?,
+            provider_progress: match (
+                l.try_get::<Option<i64>, _>("progress_total")?,
+                l.try_get::<Option<i64>, _>("progress_deleted")?,
+            ) {
+                (None, None) => None,
+                (Some(total), Some(deleted)) => Some(ProviderProgress {
+                    total: ByteCount::new(u(total)?),
+                    deleted: ByteCount::new(u(deleted)?),
+                }),
+                _ => return Err(INVALID),
+            },
+            definitive_failure: l.try_get("provider_definitive_failure")?,
+        },
+        "deleted" => LifecyclePhase::Deleted {
+            cause: cause()?,
+            deleted_at: UnixSeconds::new(l.try_get("deleted")?),
+        },
+        _ => return Err(INVALID),
+    };
+    let provider_failure = match l
+        .try_get::<Option<String>, _>("provider_failure_kind")?
+        .as_deref()
+    {
+        None => None,
+        Some("definitive_failure") => Some(ProviderDeletionOutcome::DefinitiveFailure),
+        Some("temporary_failure") => Some(ProviderDeletionOutcome::TemporaryFailure),
+        _ => return Err(INVALID),
+    };
+    let lifecycle = rehydrate_fixture_lifecycle(
         &ExpectedLifecycleBinding {
             space_id: space,
             owner,
@@ -292,15 +491,48 @@ pub(crate) async fn load(
             epoch: e,
             policy_version: p,
         },
-        match l.try_get::<String, _>("delete_mode")?.as_str() {
-            "immediate" => DeleteMode::Immediate,
-            "recovery_24h" => DeleteMode::Recovery24h,
-            _ => return Err(INVALID),
+        FixtureLifecycleStored {
+            delete_mode: match l.try_get::<String, _>("delete_mode")?.as_str() {
+                "immediate" => DeleteMode::Immediate,
+                "recovery_24h" => DeleteMode::Recovery24h,
+                _ => return Err(INVALID),
+            },
+            phase,
+            security_lock: l.try_get("security_lock")?,
+            cloud_lock: l.try_get("cloud_quota_policy_lock")?,
+            over_limit: l
+                .try_get::<Option<i64>, _>("limit_since")?
+                .map(|since| -> Result<_, StoreError> {
+                    Ok(OverLimit {
+                        since: UnixSeconds::new(since),
+                        resolve_by: UnixSeconds::new(l.try_get("limit_resolve")?),
+                        overdue_noted: l.try_get("over_limit_overdue_noted")?,
+                    })
+                })
+                .transpose()?,
+            pending_source: l
+                .try_get::<Option<Uuid>, _>("pending_source_transfer_id")?
+                .map(|v| -> Result<_, StoreError> {
+                    Ok(PendingSourceDeletion {
+                        transfer_id: id(v, TransferId::from_uuid)?,
+                        former_owner: id(
+                            l.try_get("pending_source_former_owner_account_id")?,
+                            AccountId::from_uuid,
+                        )?,
+                        failure_noted: l.try_get("pending_source_failure_noted")?,
+                    })
+                })
+                .transpose()?,
+            last_confirmed_source: l
+                .try_get::<Option<Uuid>, _>("last_source_deletion_confirmed_transfer_id")?
+                .map(|v| id(v, TransferId::from_uuid))
+                .transpose()?,
+            expired: l.try_get("expired_awaiting_extension")?,
+            generation: u(l.try_get("generation")?)?,
+            last: UnixSeconds::new(l.try_get("event")?),
+            operation: last,
+            provider_failure,
         },
-        l.try_get("security_lock")?,
-        u(l.try_get("generation")?)?,
-        UnixSeconds::new(l.try_get("event")?),
-        last,
         now,
     )
     .map_err(|_| INVALID)?;
@@ -318,8 +550,8 @@ async fn load_audit(
     now: UnixSeconds,
 ) -> Result<SpaceAuditLog, StoreError> {
     let s = space.as_uuid();
-    let h=sqlx::query("SELECT *,extract(epoch FROM created_at)::bigint AS created,extract(epoch FROM last_occurred_at)::bigint AS last_at,extract(epoch FROM last_operation_recorded_at)::bigint AS recorded FROM app.space_audit_logs WHERE space_id=$1 AND phase='open' AND purged_count=0 AND first_sequence=1 AND last_operation_kind='append' FOR UPDATE").bind(s).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
-    let rows=sqlx::query("SELECT *,extract(epoch FROM occurred_at)::bigint AS occurred FROM app.space_audit_log_entries WHERE space_id=$1 ORDER BY sequence").bind(s).fetch_all(&mut *conn).await?;
+    let h=sqlx::query("SELECT *,extract(epoch FROM created_at)::bigint AS created,extract(epoch FROM last_occurred_at)::bigint AS last_at,extract(epoch FROM last_operation_recorded_at)::bigint AS recorded,extract(epoch FROM last_operation_recovery_deadline)::bigint AS recovery FROM app.space_audit_logs WHERE space_id=$1 AND phase='open' AND purged_count=0 AND first_sequence=1 AND last_operation_kind='append' FOR UPDATE").bind(s).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
+    let rows=sqlx::query("SELECT *,extract(epoch FROM occurred_at)::bigint AS occurred,extract(epoch FROM recovery_deadline)::bigint AS recovery FROM app.space_audit_log_entries WHERE space_id=$1 ORDER BY sequence").bind(s).fetch_all(&mut *conn).await?;
     let mut entries = Vec::with_capacity(rows.len());
     for r in rows {
         let op = r.try_get::<Uuid, _>("source_operation_id")?;
@@ -331,17 +563,13 @@ async fn load_audit(
                 SpaceAuditSource::Config(id(op, SpaceConfigOperationId::from_uuid)?),
                 SpaceAuditKind::Config(SpaceConfigAuditKind::SpaceCreated),
             ),
-            ("lifecycle", "member_joined") => (
+            ("lifecycle", kind) => (
                 SpaceAuditSource::Lifecycle(id(op, LifecycleOperationId::from_uuid)?),
-                SpaceAuditKind::Lifecycle(LifecycleEventKind::MemberJoined),
+                SpaceAuditKind::Lifecycle(lifecycle_kind(kind)?),
             ),
-            ("lifecycle", "member_departed") => (
-                SpaceAuditSource::Lifecycle(id(op, LifecycleOperationId::from_uuid)?),
-                SpaceAuditKind::Lifecycle(LifecycleEventKind::MemberDeparted),
-            ),
-            ("lifecycle", "security_lock_set") => (
-                SpaceAuditSource::Lifecycle(id(op, LifecycleOperationId::from_uuid)?),
-                SpaceAuditKind::Lifecycle(LifecycleEventKind::SecurityLockSet),
+            ("item", kind) => (
+                SpaceAuditSource::Item(id(op, ItemOperationId::from_uuid)?),
+                SpaceAuditKind::Item(item_kind(kind)?),
             ),
             ("upload", "item_added") => (
                 SpaceAuditSource::Upload(id(op, UploadOperationId::from_uuid)?),
@@ -360,7 +588,12 @@ async fn load_audit(
             .try_get::<Option<Uuid>, _>("item_id")?
             .map(|v| id(v, ItemId::from_uuid))
             .transpose()?;
-        if item_id.is_some() != matches!(source, SpaceAuditSource::Upload(_)) {
+        if item_id.is_some()
+            != matches!(
+                source,
+                SpaceAuditSource::Upload(_) | SpaceAuditSource::Item(_)
+            )
+        {
             return Err(INVALID);
         }
         entries.push(SpaceAuditEntry {
@@ -369,7 +602,9 @@ async fn load_audit(
             kind,
             actor,
             item_id,
-            recovery_deadline: None,
+            recovery_deadline: r
+                .try_get::<Option<i64>, _>("recovery")?
+                .map(UnixSeconds::new),
             occurred_at: UnixSeconds::new(r.try_get("occurred")?),
         });
     }
@@ -382,18 +617,12 @@ async fn load_audit(
             SpaceAuditSource::Config(id),
             SpaceAuditKind::Config(SpaceConfigAuditKind::SpaceCreated),
         ) => ("config", "space_created", id.as_uuid()),
-        (
-            SpaceAuditSource::Lifecycle(id),
-            SpaceAuditKind::Lifecycle(LifecycleEventKind::MemberJoined),
-        ) => ("lifecycle", "member_joined", id.as_uuid()),
-        (
-            SpaceAuditSource::Lifecycle(id),
-            SpaceAuditKind::Lifecycle(LifecycleEventKind::MemberDeparted),
-        ) => ("lifecycle", "member_departed", id.as_uuid()),
-        (
-            SpaceAuditSource::Lifecycle(id),
-            SpaceAuditKind::Lifecycle(LifecycleEventKind::SecurityLockSet),
-        ) => ("lifecycle", "security_lock_set", id.as_uuid()),
+        (SpaceAuditSource::Lifecycle(id), SpaceAuditKind::Lifecycle(kind)) => {
+            ("lifecycle", lifecycle_label(kind), id.as_uuid())
+        }
+        (SpaceAuditSource::Item(id), SpaceAuditKind::Item(kind)) => {
+            ("item", item_label(kind), id.as_uuid())
+        }
         (SpaceAuditSource::Upload(id), SpaceAuditKind::Upload(UploadAuditKind::ItemAdded)) => {
             ("upload", "item_added", id.as_uuid())
         }
@@ -411,6 +640,9 @@ async fn load_audit(
         || h.try_get::<Option<Uuid>, _>("last_operation_item_id")?
             != last.item_id.map(ItemId::as_uuid)
         || u(h.try_get("last_operation_sequence")?)? != last.sequence
+        || h.try_get::<Option<i64>, _>("recovery")?
+            .map(UnixSeconds::new)
+            != last.recovery_deadline
         || recorded != last.occurred_at
     {
         return Err(INVALID);
@@ -420,7 +652,7 @@ async fn load_audit(
         kind: last.kind,
         actor: last.actor,
         item_id: last.item_id,
-        recovery_deadline: None,
+        recovery_deadline: last.recovery_deadline,
         occurred_at: recorded,
         sequence: last.sequence,
         resulting_generation: generation,
@@ -443,4 +675,77 @@ async fn load_audit(
         now,
     )
     .map_err(|_| INVALID)
+}
+
+fn lifecycle_kind(s: &str) -> Result<LifecycleEventKind, StoreError> {
+    use LifecycleEventKind::*;
+    Ok(match s {
+        "member_joined" => MemberJoined,
+        "member_departed" => MemberDeparted,
+        "security_lock_set" => SecurityLockSet,
+        "delete_requested" => DeleteRequested,
+        "space_recovered" => SpaceRecovered,
+        "transfer_requested" => TransferRequested,
+        "transfer_cancelled" => TransferCancelled,
+        "transfer_copy_started" => TransferCopyStarted,
+        "transfer_committed" => TransferCommitted,
+        "over_limit_started" => OverLimitStarted,
+        "source_deletion_confirmed" => SourceDeletionConfirmed,
+        "source_deletion_failed" => SourceDeletionFailed,
+        "space_expired_access_ceased" => SpaceExpiredAccessCeased,
+        "cloud_lock_set" => CloudLockSet,
+        "cloud_lock_cleared" => CloudLockCleared,
+        "provider_deletion_started" => ProviderDeletionStarted,
+        "provider_deletion_progress" => ProviderDeletionProgress,
+        "provider_deletion_failed" => ProviderDeletionFailed,
+        _ => return Err(INVALID),
+    })
+}
+pub(crate) fn lifecycle_label(k: LifecycleEventKind) -> &'static str {
+    use LifecycleEventKind::*;
+    match k {
+        MemberJoined => "member_joined",
+        MemberDeparted => "member_departed",
+        SecurityLockSet => "security_lock_set",
+        DeleteRequested => "delete_requested",
+        SpaceRecovered => "space_recovered",
+        TransferRequested => "transfer_requested",
+        TransferCancelled => "transfer_cancelled",
+        TransferCopyStarted => "transfer_copy_started",
+        TransferCommitted => "transfer_committed",
+        OverLimitStarted => "over_limit_started",
+        SourceDeletionConfirmed => "source_deletion_confirmed",
+        SourceDeletionFailed => "source_deletion_failed",
+        SpaceExpiredAccessCeased => "space_expired_access_ceased",
+        CloudLockSet => "cloud_lock_set",
+        CloudLockCleared => "cloud_lock_cleared",
+        ProviderDeletionStarted => "provider_deletion_started",
+        ProviderDeletionProgress => "provider_deletion_progress",
+        ProviderDeletionFailed => "provider_deletion_failed",
+        SpaceDeleted => "space_deleted",
+        _ => "unsupported",
+    }
+}
+fn item_kind(s: &str) -> Result<ItemAuditKind, StoreError> {
+    use ItemAuditKind::*;
+    Ok(match s {
+        "item_deletion_requested" => DeletionRequested,
+        "item_restored" => Restored,
+        "item_provider_deletion_started" => ProviderDeletionStarted,
+        "item_provider_deletion_progress" => ProviderDeletionProgress,
+        "item_provider_deletion_failed" => ProviderDeletionFailed,
+        "item_deletion_completed" => DeletionCompleted,
+        _ => return Err(INVALID),
+    })
+}
+fn item_label(k: ItemAuditKind) -> &'static str {
+    use ItemAuditKind::*;
+    match k {
+        DeletionRequested => "item_deletion_requested",
+        Restored => "item_restored",
+        ProviderDeletionStarted => "item_provider_deletion_started",
+        ProviderDeletionProgress => "item_provider_deletion_progress",
+        ProviderDeletionFailed => "item_provider_deletion_failed",
+        DeletionCompleted => "item_deletion_completed",
+    }
 }

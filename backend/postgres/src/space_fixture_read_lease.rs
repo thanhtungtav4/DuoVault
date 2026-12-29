@@ -65,6 +65,7 @@ pub(crate) async fn actor_view(
     }
     owner_eligible(conn, owner).await?;
     let row = lock_space(conn, space).await?;
+    crate::space_fixture_security::require_no_security_fence(conn, space).await?;
     if row.owner != owner {
         return Err(INVALID);
     }

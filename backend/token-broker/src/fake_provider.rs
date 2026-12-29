@@ -97,7 +97,7 @@ fn receipt(size: usize, sha256: &str) -> Json<serde_json::Value> {
 /// credentials, no token is ever returned in a response or logged.
 #[must_use]
 pub fn router(write: &str, delete: &str) -> Option<Router> {
-    build_router(write, delete, None, MAX_TOTAL)
+    build_router(write, delete, None, false, MAX_TOTAL)
 }
 
 /// Separate synthetic read credential, only for the explicit dev-read
@@ -111,16 +111,51 @@ pub fn read_capable_router(write: &str, delete: &str, read: &str) -> Option<Rout
     {
         return None;
     }
-    build_router(write, delete, Some(read), MAX_TOTAL)
+    build_router(write, delete, Some(read), false, MAX_TOTAL)
+}
+
+/// Explicit copy fixture with independently authenticated metadata and capacity.
+#[cfg(feature = "dev-transfer")]
+#[must_use]
+pub fn transfer_capable_router(write: &str, delete: &str, read: &str) -> Option<Router> {
+    transfer_capable_router_with_capacity(write, delete, read, MAX_TOTAL)
+}
+
+/// A smaller explicit synthetic storage budget for actual capacity refusal
+/// and byte accounting tests; every write uses the same enforced bound.
+#[cfg(feature = "dev-transfer")]
+#[must_use]
+pub fn transfer_capable_router_with_capacity(
+    write: &str,
+    delete: &str,
+    read: &str,
+    max_total: usize,
+) -> Option<Router> {
+    if !valid_token(read)
+        || read == write
+        || read == delete
+        || !(1..=MAX_TOTAL).contains(&max_total)
+    {
+        return None;
+    }
+    build_router(write, delete, Some(read), true, max_total)
 }
 
 // Tiny cap for exact retry capacity tests only; public router keeps the fixed cap.
 #[cfg(test)]
 pub(crate) fn router_with_test_total(write: &str, delete: &str, total: usize) -> Option<Router> {
-    build_router(write, delete, None, total)
+    build_router(write, delete, None, false, total)
 }
 
-fn build_router(write: &str, delete: &str, read: Option<&str>, max_total: usize) -> Option<Router> {
+fn build_router(
+    write: &str,
+    delete: &str,
+    read: Option<&str>,
+    transfer: bool,
+    max_total: usize,
+) -> Option<Router> {
+    #[cfg(not(feature = "dev-transfer"))]
+    let _ = transfer;
     #[cfg(not(feature = "dev-read"))]
     let _ = read;
     if !valid_token(write)
@@ -160,6 +195,29 @@ fn build_router(write: &str, delete: &str, read: Option<&str>, max_total: usize)
         "/internal/fake/v1/objects/{connection}/{object}/range",
         get(read_range),
     );
+    #[cfg(feature = "dev-lifecycle-worker")]
+    let routes = routes.route(
+        "/internal/fake/v1/objects/{connection}/{object}/verification",
+        get(verify_exact_deletion),
+    );
+    #[cfg(feature = "dev-transfer")]
+    let routes = if transfer {
+        routes
+            .route(
+                "/internal/fake/v1/capacity/{connection}",
+                get(copy_capacity),
+            )
+            .route(
+                "/internal/fake/v1/objects/{connection}/{object}/copy-status",
+                get(copy_status),
+            )
+            .route(
+                "/internal/fake/v1/objects/{connection}/{object}/parts/{part}/copy-status",
+                get(copy_part_status),
+            )
+    } else {
+        routes
+    };
     Some(routes.with_state(state))
 }
 async fn write_object(
@@ -487,4 +545,135 @@ async fn read_range(
         )
             .into_response(),
     )
+}
+
+// Authenticated, exact-ID status check. A generic 404 cannot prove absence:
+// it might be an authorization failure, route mismatch or opaque provider
+// error. The fixture therefore returns explicit 200 state only under its
+// delete-only token. Unknown rows (including provider crash/restart) are
+// not proof; a fresh successful idempotent DELETE must create the tombstone.
+#[cfg(feature = "dev-lifecycle-worker")]
+async fn verify_exact_deletion(
+    State(s): State<Arc<Provider>>,
+    Path((c, o)): Path<(String, String)>,
+    request: axum::extract::Request,
+) -> Response {
+    let no_store = |mut response: Response| {
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+        response
+    };
+    if request.method() != axum::http::Method::GET || !auth(request.headers(), &s.delete_token) {
+        return no_store(deny());
+    }
+    let Some(key) = key(&c, &o) else {
+        return no_store(deny());
+    };
+    if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), to_bytes(request.into_body(), 0)).await, Ok(Ok(bytes)) if bytes.is_empty())
+    {
+        return no_store(deny());
+    }
+    let store = s.store.lock().await;
+    let state = match store.objects.get(&key) {
+        Some(Object::Purged) => "absent",
+        Some(Object::Complete { .. } | Object::Multipart { .. }) => "present",
+        None => "unknown",
+    };
+    no_store(
+        Json(serde_json::json!({"state":state,"connection":key.0,"object":key.1})).into_response(),
+    )
+}
+
+#[cfg(feature = "dev-transfer")]
+fn copy_no_store(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+#[cfg(feature = "dev-transfer")]
+async fn copy_empty(request: axum::extract::Request, token: &[u8]) -> bool {
+    request.method() == axum::http::Method::GET
+        && auth(request.headers(), token)
+        && matches!(tokio::time::timeout(std::time::Duration::from_secs(2), to_bytes(request.into_body(),0)).await, Ok(Ok(bytes)) if bytes.is_empty())
+}
+
+#[cfg(feature = "dev-transfer")]
+async fn copy_capacity(
+    State(s): State<Arc<Provider>>,
+    Path(connection): Path<String>,
+    request: axum::extract::Request,
+) -> Response {
+    let Some(connection) = Uuid::parse_str(&connection).ok().filter(|v| !v.is_nil()) else {
+        return copy_no_store(deny());
+    };
+    if !copy_empty(request, &s.write_token).await {
+        return copy_no_store(deny());
+    }
+    let store = s.store.lock().await;
+    // Shared in-memory fake storage budget; never claim provider quota.
+    let available = if store.objects.len() >= MAX_ROWS {
+        0
+    } else {
+        s.max_total.saturating_sub(store.bytes)
+    };
+    copy_no_store(
+        Json(serde_json::json!({"connection":connection,"available_bytes":available}))
+            .into_response(),
+    )
+}
+
+#[cfg(feature = "dev-transfer")]
+async fn copy_status(
+    State(s): State<Arc<Provider>>,
+    Path((connection, object)): Path<(String, String)>,
+    request: axum::extract::Request,
+) -> Response {
+    let Some((connection, object)) = key(&connection, &object) else {
+        return copy_no_store(deny());
+    };
+    if !copy_empty(request, &s.write_token).await {
+        return copy_no_store(deny());
+    }
+    let store = s.store.lock().await;
+    let (state, size, sha256, parts) = match store.objects.get(&(connection, object)) {
+        None => ("unknown", None, None, None),
+        Some(Object::Purged) => ("purged", None, None, None),
+        Some(Object::Complete { data: bytes, .. }) => {
+            ("complete", Some(bytes.len()), Some(digest(bytes)), None)
+        }
+        Some(Object::Multipart { parts, bytes }) => {
+            ("multipart", Some(*bytes), None, Some(parts.len()))
+        }
+    };
+    copy_no_store(Json(serde_json::json!({"connection":connection,"object":object,"state":state,"size":size,"sha256":sha256,"parts":parts})).into_response())
+}
+
+#[cfg(feature = "dev-transfer")]
+async fn copy_part_status(
+    State(s): State<Arc<Provider>>,
+    Path((connection, object, part)): Path<(String, String, u32)>,
+    request: axum::extract::Request,
+) -> Response {
+    let Some((connection, object)) = key(&connection, &object) else {
+        return copy_no_store(deny());
+    };
+    if part >= MAX_PARTS || !copy_empty(request, &s.write_token).await {
+        return copy_no_store(deny());
+    }
+    let store = s.store.lock().await;
+    let (state, size, sha256) = match store.objects.get(&(connection, object)) {
+        None => ("missing", None, None),
+        Some(Object::Multipart { parts, .. }) => match parts.get(&part) {
+            Some(bytes) => ("present", Some(bytes.len()), Some(digest(bytes))),
+            None => ("missing", None, None),
+        },
+        Some(Object::Purged) => ("purged", None, None),
+        Some(Object::Complete { .. }) => ("complete", None, None),
+    };
+    copy_no_store(Json(serde_json::json!({"connection":connection,"object":object,"part":part,"state":state,"size":size,"sha256":sha256})).into_response())
 }

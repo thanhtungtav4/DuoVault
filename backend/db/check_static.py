@@ -35954,10 +35954,10 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 91
-_RECFIELD_TRIGGERS = 187
-_RECFIELD_FUNCTIONS = 138
-_RECFIELD_MULTI_TABLE = 30
+_RECFIELD_TABLES = 104
+_RECFIELD_TRIGGERS = 229
+_RECFIELD_FUNCTIONS = 164
+_RECFIELD_MULTI_TABLE = 34
 
 
 def _recfield_chain_text() -> str:
@@ -37040,6 +37040,255 @@ def mutation_fixtures_0052(sql):
         ("0052 comment only", sql+"\n-- reviewed\n",False),
     ]
 
+MIGRATION_0053 = MIGRATIONS_DIR / "0053_space_lifecycle_fixture.sql"
+_EXPECTED_0053_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '030af32a3faba2012fc62c12205bfcd13fce1b39683d4dc3ac2aaa7f244e09b2',
+    'ce6049e2f49e7119a2504f6fccf3b061b1d32e8cd2a469e6950ae7a567fae286',
+    'b889327860ec0031e623a60dff657e32d49fb955ea55e550a7d03926fed997db',
+    '007a068f2aa8d8ec4b4357dec00f016061f6885636b0c08647b38458035d13f0',
+    '566f236b7c590fb27504cdc5905d8935f72927e943ef0a9c303e017ed957ea07',
+    '6d5869f97e21d37a15ea5a62e5e4f2ffd63c546166b72f21c947c3ca70065923',
+    '830c952d6cb49a4485a8391b6ee1c6815394be1060f38beddec7741dfb09d1b2',
+    '1a1c922accc7308f46aac5402439fb66059aecb7b044c56214f7da4d8937d44b',
+    'adc0fdde0697fb9417b26184c1ee09f9d84a207df2594b2ae288dd724295401a',
+    '30fd3c1adf0e72aa9ad970da8491b2d65b3665e43230d759a0e9214be90e6e31',
+    '5f82039377ec5a7cb1a1b774c5a5adff46679b787a26bf5c041a4b28cb85f8f4',
+    '4be9480cae01ac8272201803908d4c06731d1764a75f29b50dfb9eab49d6eb12',
+    '46e73987b6e1fd9cf459473549f1e52a8bc07053cfaa9b181c4d51a606d01f85',
+    '029dae0a5fbe9d5f69c9c4c21ed43c67d84f590c4a49daec1318b71da0ee430f',
+    'bd0d6ee89b549e670875dcc63a42f589cab822ef91ee00a465babbd728a485bb',
+    '6ffc5b09e38bc5547d71740b8c53017b967d3ea8ff8798fe1d9f28f27d41f537',
+    'e04c0dc009c191a0479449a08579cfdb34f0d191c01d3fe656f6bdfa1707437f',
+    '5be74bb07358158ae1bb7ed9f0046b61c1d3c8499605e0e05696da874557760a',
+    'f69dfb67b42136658c679bd929bdeea70114caf0ec942fff89069ae4c2f2f877',
+    '08e01f5e9cf06ee7a201110d113c3487cfd1bc9aa5c6a6e0a056b0121e762d42',
+    '5791f647440d4790990ee81a03c823b5ce0ed4eec1d0d0288c4475cb4416d450',
+    '948aa1637ae720a0d929ccc84aa314b12c93c5c6494a47dc8e20931969260dda',
+    '6b80d16be52eef82deb10dd21002f4c3e6e95a76cc53f18dd29237536410cbf2',
+    'de0cee3f19651c800ccb40377d4c2e661b26cf486fed7423d5826a8c8a3626ce',
+    'd48116118bcdde13a0e4492667660083e5f74ae80517ffe231a6af3b9f7d3800',
+    '8d8093f9eaadd0196a5466de6f6cf56d8339a3a1c53682bd567821feb5d81444',
+    '0990496cc0b5298113399d7bfbe88cac44427c9c86ad448e6b7cab633ab03735',
+    'f10b50f010f83bce4ab69080eb9af00e1580fc4222de72d6c5c488edc5d9122c',
+    '12d4ce491816f107a83b6b53827e830598df726f5a2cc26a2717deea233acf9d',
+    'fb9501e048026f3872d6da8fbf98074d56e24c6c443acbeb8bf35336f7ef6cc7',
+    '7273a976a35e28f06eadea08dd9278825640430629a540f8b6185c5c0bff2a6f',
+    '42b078bd9131cdcf26337ee55e5d1a95d6236aab2abc63d198402445c8cbd8d7',
+    '2891f61fc06681266f6be5d4f4d066f2431cfcc87797d34fa0a56ce004e92179',
+    'f182640a1ad8b86a74ce2d90ddc0d308128bb7d410912f49733ed179c3e4ebae',
+    '182097e15d2e5d1f08d193ad68ceb176fc91d04cf09fde40969f159718299cdc',
+    '07ab16adc0d232b2be62e4853fe980fc16716f4699808122581f7a1d8803f945',
+    '294429efd374fdae28d5be1a648694f64a12afc1d2af1df1a5cea60ffc0b3172',
+    '4c5d22e0fe12d44a819d082f21a911759b3e150c37cb296a7be3e7aba01b074a',
+    '5b4a38f8db80aae27372df7973763abe4afff43bd46085dbbe475cec4b7822a2',
+    'eaa645bde7e8777f7ad6b8401ae77dbd2039a321127cca2c33c71a6da76ecddf',
+    '861683763f5592b5a88aea7554dc83a4e00e122738329a6bdeb3dd8b3243c5f9',
+    '33bf3066a5f3f39ea977b2caddbf0cf4bf56dc7d7a9d58cfc046c46e2faa1998',
+    '1cb3c4e0a835525122a1350458ff485baf856c6e244d321ee2a814d8cfa541da',
+    'dd39e6706c27ea0a2d0a010484813d2ac5993b7348a7dc631cfad2c581091f73',
+    'a0c5b0fa487d8b428a79b123fe96e09522216a17bc1411b5c96019147350015a',
+    'd63c849f928287e666c0e3c8062277a4f20877360ae2264ee28b09f4bd2a869d',
+    '2bc22e535cc2a5c8316667d38837918cc9c95ae0d3dbda7fd1e67ffd084e35f2',
+    'c055012b97df705c95e7f18c494830eaf12339a3f6a6da4e7267b2e02745b39d',
+    '78a28b6b50f0da8891c04f7842073d361e2172c07c2eccba38f8361b1cd0399b',
+    '2049e329c9947e459b1753b4268838aa536f0f3edd3bfaf6349571ff0e2efc93',
+    'ed4e17d13dc2d3c1b7f56014ddecd28e9b226f53345d64b3d604ccfc03989431',
+    '6350b93ed610907028883bc42f426d59295e76df1087c1a7a2f0c91d5664ada6',
+    '4ed42717ac3048db32e5b4f98c070d01640e302e8a0941f7c578dc7ad845c77d',
+    '7a3cde13d99ffdbba94429aadb3a421220e8f5d8bfccfe6bd0d2485ddf694644',
+    '0f50bca1dbc478d59d9f8249dfc0968f7326de0e2843c4d998153cf1bc72c2bb',
+    'b2f03e3dd9f8d79f3db1fbf74164d9708e5070169dad12897432fd73e9a6cfd8',
+    'be001baece6188c8d08f47f73575517de8957f53ab5e2d34954dfb33364118a6',
+    '964f025d7e6204748322057cedf2fb55c2ab28e21fd3ddb993a48122a07e1bf8',
+    'fcf6eb61c29d6282c690c161b295b41b0baaf8f83a44fefa77f66084f9bd36e2',
+    'd0c122d25ec8b7469dceaa2eb4b2397123a69483eedf9bc2df14ffba060d9635',
+    '0f8f82fa0eda0e7046b939af985bd7104e49dbb5b73e0ef5347c03c4a205e0e4',
+    'ba1d7d8351037584e1b7d165d0daa6a1c81cce48d305bfb87b183a08798bf4d2',
+    'ed81b01e7818a68dc53b2d642748f09c65eaad1efb44a7facaca90bd6d7e47d8',
+    'a1c44a1b509380edf8ca4c37fb390d05e56e986a50a48b6d7c47a6a61219a4a4',
+    '5ac9934b80612bf78c4f4fa21014fbf7e951f52007ab58cda399bb1b4bff3825',
+    '89c33d7a3b71229b2cef2bc6738471a67fdb68f8fcc3b3ca7e18b184d8bff9f7',
+    '638ab323fc16bb0c4964f80414b1bde0fc433e5302e1719bdff1d1fe5e3e12d8',
+    '80a8ea608041bd57911ded636b82cdfd2a64db23954b597d9375d4d5595025ec',
+    'a6ed84ed452dc1b3ac8e878ca3d636b4df9558d65d1d049cf6d6e42f4b5ee4f8',
+    'b5ebd8af948f188169e9cb23cf62180cd7e67b3ced6c184d85771e6116391cb7',
+    '5b5a63516098023e5eac97af30450ba1a64c357bc1e286acb0fcbee63c98886f',
+    '7f1a3df88a1ae4f27983a63b7d59262fea5439c815e2edf2c95ea55a94449f7e',
+    '3879d826e2aa0edc7a77ebc77b92ec310d1936c1bc08c976183f4d62069929ac',
+    '89dea7154ea2fb03b42fdb7f859fdab78b00d5c1aefaf94c34c1bdbde82ea1f6',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0053(sql):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0053_STATEMENTS, "0053 exact fixture lifecycle/deletion job/notice audience/security and expiry fence ACL")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0053(sql):
+    changes=[
+        ("prior catalog pin", "624bd7fcb5aee53b41b8e3e289c4c2bd7a890839ba81f4c9bd04e7ff6296be0d", "0"*64),
+        ("security fallback grants widened", "GRANT SELECT,INSERT ON app.space_fixture_security_fences TO duetvault_app;", "GRANT SELECT,INSERT,UPDATE ON app.space_fixture_security_fences TO duetvault_app,duetvault_worker;"),
+        ("security fallback real device event omitted", "d.xmin=pg_catalog.pg_current_xact_id()::pg_catalog.xid", "true"),
+        ("security fallback actual target omitted", "r.last_operation_target_device_id=NEW.device_id", "true"),
+        ("content authority fence bypass", "OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences WHERE space_id=target)", "OR false"),
+        ("exact notice audience omitted", "f.actor_account_id<>s.owner_account_id", "true"),
+        ("notice revocation race lock lost", "ORDER BY account_id FOR UPDATE;", "ORDER BY account_id;"),
+        ("deletion reclaim lease bypass", "observed>=OLD.lease_until", "true"),
+        ("deletion completion fence bypass", "NEW.claim_id=OLD.claim_id AND NEW.worker_id=OLD.worker_id", "true"),
+        ("item generation bypass", "i.generation=NEW.item_generation", "true"),
+        ("system departure ref cause bypass", "m.last_operation_system_cause=NEW.cause", "true"),
+        ("expiry authority bypass", "observed<c.created_at+make_interval(secs=>c.expiry_duration_secs::double precision)", "true"),
+        ("early deletion escalation allowed", "NEW.observed_at>=d.episode_started_at+interval '2592000 seconds'", "true"),
+        ("read lifecycle cut snapshot omitted", "b.lifecycle_read_cut_generation<>app.space_fixture_lifecycle_read_cut_generation(t.space_id,t.account_id)", "false"),
+        ("read lifecycle cut cloud source omitted", "'request_delete','recover','set_cloud_lock'", "'request_delete','recover'"),
+        ("cloud receipt exact lifecycle source omitted", "l.last_operation_kind=NEW.kind AND l.last_operation_actor_account_id IS NULL", "true"),
+        ("past recovered episode escalated", "later.family='lifecycle' AND later.kind='recover'", "true"),
+    ]
+    fixtures=[]
+    for label, old, new in changes:
+        mutated=sql.replace(old,new,1)
+        assert mutated != sql, "0053 mutation anchor missing: "+label
+        fixtures.append(("0053 "+label,mutated,True))
+    fixtures.append(("0053 comment only",sql+"\n-- reviewed\n",False))
+    return fixtures
+
+MIGRATION_0054 = MIGRATIONS_DIR / "0054_space_transfer_fixture.sql"
+_EXPECTED_0054_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '4c97bb1263092d50f8c66285c72f40bf4d02cc18bf129a2b0c3aa0d8a378a811',
+    'd8065c132c5bae497b5c081779a0859506643da21196afad329f353cf7778e6f',
+    '7033f013542a87095ff388dddc077dfbff3f9be6ae35fa83ec18921e476bc182',
+    'b06d762a5d67ec790a427cd3a1354cf498bc66ed0a52cff93e189a1d378be2fa',
+    '92c25d65adb9bf48ebc0ea3ba6848b7724b3e5b3011727b6bf053d4945f8e0b9',
+    'f08126b49c023db2f6582e9b1f91d754392b3a594ec65d3d0db380bf249700b2',
+    '04e802730c62e17fecc05e7c0098b42f0823a9003222f621149187e62fe9bc65',
+    '258a18b9eca65a8576bcf4473f606880aecc1be4de4dac4d9c05fce12e0b2cd9',
+    '2d29902ff031e258a3c215f98407d89d03e6ee4a2143ca9c0fbcd7c3e8a27a8f',
+    '9e306b57e16bce20fefd6021dbf4725453872a7d2d98373c1eefd222703e213d',
+    'ee8e892091cb4c495cc27d3fa3ba3bbbb0861e58731a066537682f04459c1504',
+    '6c977d74790d2123a0fb4d4eccac6e21e2f522be90097eec9c8373ed539dc262',
+    '7efe1e442a2db3aeb08956fd08fdd05a7a8556979eaadc4b971257312d44c6d0',
+    '4d878ff4bf8ee9efe3144e495af3d6c14f4abdae24b2c4d56bd61ab90588992b',
+    '5b0cb975cd090a7244067412d56d66b82f83495bdba1eb87dd184252524ad9d0',
+    '165b6bf1a13753ed93b53bbd1a7e7f6ab4f3f9f3b99ac4abdcced491a9751959',
+    'fb5052929ab7b856d89dd4e0b0327c9d0e078da36ec20bab286525c2a5e3dbbc',
+    'fb305f8256c9c33c2f2377bfae85c77ed9ae79d43c8bffd6cb13c0e46960cd13',
+    'ba664b590273f72290f9b1cc5ff084853916302c153d06a00e76c946aeea3467',
+    '46111f5e11bc8524b6aba242f653ad1be006ef71b79554e289697020ba627328',
+    '301b0d32f7f1ad1d15770c2a2e5087df62d60014e4b9ef8bad03e1bf3bdffc51',
+    'bb7673fb435eccab8d69fc7ac806ddd8df4016b029112de90d0b545863d9c31d',
+    'f179eb4991dd97dcbeddfe241e309f71d22abc4cee647620aad2b49559b0b906',
+    '01f026302b7b391694ae2a6f99d66dafca97782bd7c101997ba1f20ee3501de7',
+    '143f533c29a77977e94ce9259876f1145014d10fe0bf361fbd6d4311188042d9',
+    '32a8e86cfcaab87fdbea6e226e4c068072f889347def1cc945e481e416394657',
+    'a46cd7d4f023ed58473aa6a39cce53b0707253809e094165836d55a997faa421',
+    '2bf4b2b5c263be98dc732f91074b3040fa8ea95c84779b7b7b642b91898f5581',
+    '5d390fd012ceaff4ea04df0815b5d586edc4db2b434346fe17303bb1a2f0fa9d',
+    '6ee45a2c150ed52989721e09e6a3ec3f7c2a1da845a46dad946993ac31d45def',
+    'e29e340504b36fecdd3d02d07624b8af29262a736c5d3090c67a3b44ad435069',
+    '84702c1d1781619974639fa3af00e474cee08fbb20f5727150a11f1860ec58a4',
+    'c1b3c9e489cdae40d912941d994fb87617524c3a1f37d8e9bc1b3538aee914b4',
+    '8d63c39e2e0fd3e081664c67091b8b6cf198e42d6ee28003481fa74071683aa3',
+    'dfe5e5e3dfa5aff2996ca851253fbe54f4ba11824bc891ada68356aed51348b0',
+    '294075b4cc9e5d2353c6a549ce54f8c1365f844b56a32d66c928954292c3e269',
+    '396ae6d6c7edcfaa0b62de8209101b97b342d9b1fccfad8825648a7eefe7ad45',
+    'e67d40637fa37fd825d402af4cb0f4a9b025599689532a865f8a2f1ade6ddb9b',
+    '98b48565b67c11dae7fa0adf20d2f07ed7f0ed927f9edcfa826824818d7cd008',
+    'cdf348d71950acbc891100d88639ca71d0332da06fc10f857353b411a651b3c7',
+    'f19a3887d56832254f660a860ac29c632c179c8c9d0534a80a7e2620f349f684',
+    '70d4a7c5f86f95cc2d980077ff97f38bc6f9fa3e11cf6155ea1a00b03f539cd1',
+    '0dd83cea71e0bf9d3842bb042de915a6eb95b6d14776fd2ece4ac1e4395333c3',
+    'f55ef915fbd6ae2bcf0347271e6ed7a8c3debdefbdecc1ee3e7d013dcff08d93',
+    '0381499f8475ceff3bb472711048e7361950a7d33c1469b60faac30361f2b190',
+    'cb505f1f42f2ee2a18692ce2147315c140cfa7656c6441a13a7f6526c80eb890',
+    '04f204d57490f78b71ee2c38c9783ce0cb6775cc09fefafb9121bfe3aa00cbdd',
+    'f3d3000837bc62fd351d6d7b090ef7d12dc1cfd540b4cbfb92cb2cd021971db3',
+    '40314533db8ae9e1624c197db02b4306a99eb33787a3a78120e8c06b0ea0357e',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0054(sql):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0054_STATEMENTS, "0054 exact immutable object identity, transfer run/object fences, coverage, source purge and audience ACL")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0054(sql):
+    changes = [
+        ("prior catalog pin", "375528eb1dc7776e5627288367997823f9482b791182facaa8d3c9d7a30ed9b3", "0"*64),
+        ("identity minted by arbitrary direct app", "pg_catalog.pg_trigger_depth()<>2", "false"),
+        ("namespace mutation enabled", "BEFORE INSERT OR UPDATE OR DELETE ON app.space_fixture_object_ids", "BEFORE INSERT ON app.space_fixture_object_ids"),
+        ("object namespace worker ACL", "GRANT SELECT,INSERT ON app.space_fixture_object_ids TO duetvault_app;", "GRANT SELECT,INSERT ON app.space_fixture_object_ids TO duetvault_app,duetvault_worker;"),
+        ("multiple unfinished transfer runs", "CREATE UNIQUE INDEX uq_space_fixture_transfer_run_open", "CREATE INDEX uq_space_fixture_transfer_run_open"),
+        ("claim lease expiry bypass", "OLD.lease_until<=observed", "true"),
+        ("destination ID uniqueness lost", "destination_object uuid NOT NULL UNIQUE", "destination_object uuid NOT NULL"),
+        ("coverage removed", "CREATE CONSTRAINT TRIGGER trg_space_fixture_transfer_run_coverage AFTER INSERT OR UPDATE ON app.space_fixture_transfer_runs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.validate_space_fixture_transfer_coverage();", ""),
+        ("former owner audience weakened", "r.from_owner=d.recipient_account_id", "true"),
+        ("notification tenure fence weakened", "t.sequence>e.sequence", "false"),
+        ("system cause owner binding bypass", "lc.owner_account_id=r.to_owner", "true"),
+        ("wrong old source can serve after publish", "x.source_object=o.object_id", "false"),
+        ("run source session bind skipped", "a.session_id=NEW.recipient_session", "true"),
+        ("provider completion source fence bypass", "OLD.state<>'source_purge_claimed'", "false"),
+        ("publication exact membership receipt bypass", "d.lifecycle_operation_id=NEW.commit_operation", "true"),
+        ("publication configuration/invite rebind bypass", "i.current_invite_id IS NULL)", "true)"),
+        ("publication exact ledger generation bypass", "e.resulting_generation=l.generation", "true"),
+        ("publication paired quota operation bypass", "qt.last_operation_id=NEW.quota_operation", "true"),
+        ("publication recipient quota bytes bypass", "q.entry_kind='item' AND q.state='used')=mi.bytes", "q.entry_kind='item' AND q.state='used')>=0"),
+        ("publication old quota retention allowed", "OR EXISTS(SELECT 1 FROM app.account_quota_ledger_entries q WHERE q.account_id=NEW.from_owner AND q.space_id=NEW.space_id AND q.state='used')", "OR false"),
+        ("publication overlimit audit witness bypass", "b.sequence=a.sequence+1", "true"),
+        ("source cleanup actual ledger bypass", "e.kind='confirm_source_deletion'", "true"),
+        ("upload witness same transaction removed", "w.txid=pg_current_xact_id()", "true"),
+        ("upload witness single-use removed", "AND w.consumer IS NULL;", ";"),
+        ("upload witness cleanup omitted", "CREATE CONSTRAINT TRIGGER trg_space_upload_fence_witness_clear", "CREATE TRIGGER trg_space_upload_fence_witness_clear"),
+        ("upload witness raw role guard removed", "IF pg_trigger_depth()<>2 THEN PERFORM app.guard_fail(); END IF;", "IF false THEN PERFORM app.guard_fail(); END IF;"),
+        ("ownership composite exact run omitted", "r.commit_operation=witness.lifecycle_operation", "true"),
+        ("voluntary copy source exact head omitted", "r.state_version=s.generation AND x.source_object=o.object_id", "true"),
+
+    ]
+    fixtures=[]
+    for label, old, new in changes:
+        mutated=sql.replace(old,new,1)
+        assert mutated != sql, "0054 mutation anchor missing: "+label
+        fixtures.append(("0054 "+label,mutated,True))
+    fixtures.append(("0054 comment only",sql+"\n-- reviewed\n",False))
+    return fixtures
+
+MIGRATION_0055 = MIGRATIONS_DIR / "0055_transfer_worker_clock.sql"
+_EXPECTED_0055_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '194c5e8e263b3badc04b0aad2667e6c647bb659ec7a43c6f71034d5ebcb0f885',
+    'a74fbee164d59a44946ef3c3fde02da1884aa07a98ed834913e4a8deb87f22b1',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0055(sql):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0055_STATEMENTS, "0055 exact transfer worker clock and unchanged authority/lease guards")
+    return checker.checks, checker.failures
+
+def mutation_fixtures_0055(sql):
+    changes = [
+        ("predecessor pin", "6c0b74634df86bc3f0dbd21667a1a07ad3aa935fdd0339e86549f26cbd2fa8c2", "0" * 64),
+        ("wrong proposed lease allowed", "NEW.lease_until IS DISTINCT FROM NEW.updated_at+interval '120 seconds'", "false"),
+        ("actual lease exceeds 120", "NEW.lease_until := observed + interval '120 seconds'", "NEW.lease_until := observed + interval '121 seconds'"),
+        ("old claim expiry omitted", "OLD.lease_until<=observed", "false"),
+        ("verified time caller-controlled", "NEW.verified_at := observed", "NEW.verified_at := NEW.updated_at-interval '1 second'"),
+        ("purge timestamp caller-controlled", "NEW.purged_at := observed", "NEW.purged_at := NEW.updated_at-interval '1 second'"),
+        ("submitted time lower bound omitted", "NEW.updated_at<observed-interval '2 seconds'", "false"),
+        ("future time allowed", "NEW.updated_at>observed", "false"),
+        ("verified time mutable", "NEW.verified_at IS DISTINCT FROM OLD.verified_at", "false"),
+    ]
+    fixtures=[]
+    for label, old, new in changes:
+        mutated=sql.replace(old,new,1)
+        assert mutated != sql, "0055 mutation anchor missing: "+label
+        fixtures.append(("0055 "+label,mutated,True))
+    fixtures.append(("0055 comment only",sql+"\n-- reviewed\n",False))
+    return fixtures
+
 def mutation_fixtures_0043(sql):
     return [
         ("0043 old catalog pin",sql.replace("b143114b238371274ec1609d601d416ac2fbe05d8fc5ed57723324da12e3a7de","0"*64),True),
@@ -37301,6 +37550,9 @@ def main() -> int:
         ("0050_space_membership_operation_refs", MIGRATION_0050, validate_0050, mutation_fixtures_0050),
         ("0051_space_upload_object_registry", MIGRATION_0051, validate_0051, mutation_fixtures_0051),
         ("0052_space_read_fixture", MIGRATION_0052, validate_0052, mutation_fixtures_0052),
+        ("0053_space_lifecycle_fixture", MIGRATION_0053, validate_0053, mutation_fixtures_0053),
+        ("0054_space_transfer_fixture", MIGRATION_0054, validate_0054, mutation_fixtures_0054),
+        ("0055_transfer_worker_clock", MIGRATION_0055, validate_0055, mutation_fixtures_0055),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "

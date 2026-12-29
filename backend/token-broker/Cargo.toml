@@ -1,6 +1,7 @@
 [package]
 name = "duovault-token-broker"
 description = "Giữ và dùng refresh token của provider qua OCI Vault"
+default-run = "duovault-token-broker"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +10,19 @@ publish.workspace = true
 [features]
 default = []
 dev-read = ["dev-upload"]
+dev-lifecycle-worker = ["dev-upload"]
+dev-transfer = ["dev-read", "dev-lifecycle-worker"]
 dev-upload = ["dep:axum", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle", "dep:uuid", "uuid/serde", "tokio/io-util"]
+
+[[bin]]
+name = "duovault-dev-lifecycle-worker"
+path = "src/bin/dev_lifecycle_worker.rs"
+required-features = ["dev-lifecycle-worker"]
+
+[[bin]]
+name = "duovault-dev-transfer-worker"
+path = "src/bin/dev_transfer_worker.rs"
+required-features = ["dev-transfer"]
 
 [dependencies]
 duovault-domain.workspace = true
