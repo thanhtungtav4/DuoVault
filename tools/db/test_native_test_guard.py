@@ -125,6 +125,16 @@ class NativeGuardTest(unittest.TestCase):
                 with self.subTest(output=output, code=code), patch("native_test_guard.subprocess.run", return_value=subprocess.CompletedProcess([], code, output)), self.assertRaises(RuntimeError):
                     build_lifecycle_child({}, None)
 
+    def test_peer_host_requires_explicit_ignored_named_case(self):
+        for name in ("dev_peer_native_fixture::actual_host_encrypted_image_upload",
+                     "dev_peer_native_fixture::actual_two_host_encrypted_image_exchange"):
+            self.assertEqual(expected_app_cases({name}, {name}), frozenset())
+            with self.assertRaises(RuntimeError):
+                expected_app_cases({name}, set())
+        with self.assertRaises(RuntimeError):
+            expected_app_cases({"dev_peer_native_fixture::unknown"}, {"dev_peer_native_fixture::unknown"})
+
+
     def test_partition_catches_overlap_even_if_union_matches_and_missing(self):
         for runs in ((self.names, {"groups::one"}), ({"groups::one"}, {"groups::two"}), (self.names, {"unexpected"})):
             with self.subTest(runs=runs), self.assertRaises(RuntimeError):

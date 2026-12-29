@@ -102,7 +102,11 @@ pub struct LoopbackReadConfig {
     pub broker_token: String,
     pub chunk_delay: Duration,
 }
+#[cfg(feature = "dev-read-host-observation")]
+type HostObserver = Box<dyn Fn(&[u8]) + Send + Sync>;
 struct Proxy {
+    #[cfg(feature = "dev-read-host-observation")]
+    host_observer: std::sync::OnceLock<HostObserver>,
     app: SocketAddr,
     broker: SocketAddr,
     internal_token: String,
@@ -358,6 +362,10 @@ async fn read(
         .await
         .map_err(|_| DENY)?
         .map_err(|_| DENY)?;
+    #[cfg(feature = "dev-read-host-observation")]
+    if let Some(observe) = p.host_observer.get() {
+        observe(&body);
+    }
     let want: ReadRequest = serde_json::from_slice(&body).map_err(|_| DENY)?;
     if want.challenge.is_nil()
         || want.len == 0
@@ -460,6 +468,8 @@ impl LoopbackReadServer {
             return None;
         }
         let state = Arc::new(Proxy {
+            #[cfg(feature = "dev-read-host-observation")]
+            host_observer: std::sync::OnceLock::new(),
             app: c.app,
             broker: c.broker,
             internal_token: c.internal_token,
@@ -476,6 +486,17 @@ impl LoopbackReadServer {
             router,
             probe: connection::Probe::default(),
         })
+    }
+    /// Optional host evidence only: observe the already bounded ingress body
+    /// without exposing any router, proof or socket-control capability.
+    #[cfg(feature = "dev-read-host-observation")]
+    #[must_use]
+    pub fn with_host_observation(
+        self,
+        observe: impl Fn(&[u8]) + Send + Sync + 'static,
+    ) -> Option<Self> {
+        self.proxy.host_observer.set(Box::new(observe)).ok()?;
+        Some(self)
     }
     /// Run one guarded HTTP/1 driver per bounded loopback connection.
     /// # Errors

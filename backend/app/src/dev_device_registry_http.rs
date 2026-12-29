@@ -85,10 +85,16 @@ fn denied() -> Response {
         .into_response()
 }
 async fn dispatch(state: Arc<RegistryHttp>, operation: Operation, request: Request) -> Response {
-    let Some(actor) = state.verifier.verify(request.headers(), operation) else {
-        return denied();
+    let mut reply = if let Some(actor) = state.verifier.verify(request.headers(), operation) {
+        state.port.execute(operation, actor, request).await
+    } else {
+        denied()
     };
-    state.port.execute(operation, actor, request).await
+    reply.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    reply
 }
 fn router(state: RegistryHttp) -> Router {
     macro_rules! op {
@@ -165,4 +171,4 @@ mod tests {
 }
 
 #[cfg(all(test, unix, pg17_tests))]
-mod fixture;
+pub(crate) mod fixture;

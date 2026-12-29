@@ -33,7 +33,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 duovault-token-broker = { path = "../token-broker", features = ["dev-read", "dev-lifecycle-worker", "dev-transfer"] }
-duovault-proxy = { path = "../proxy", features = ["dev-read"] }
+duovault-proxy = { path = "../proxy", features = ["dev-read-host-observation"] }
 sha2.workspace = true
 serde.workspace = true
 duovault-relay = { path = "../relay" }

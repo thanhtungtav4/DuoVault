@@ -24,10 +24,16 @@
 
 mod error;
 mod metadata;
+#[cfg(feature = "peer-upload-fixture")]
+mod peer_upload_fixture;
 mod platform;
 mod vault;
 
 pub use error::VaultError;
+#[cfg(feature = "peer-upload-fixture")]
+pub use peer_upload_fixture::{
+    DevPeerFixtureGrant, DevPeerFixtureImage, DevPeerFixtureOwner, DevPeerFixtureRecipient,
+};
 pub use platform::{Platform, PlatformError, SecretItem};
 pub use vault::{AddedPhoto, DevVault, NewPhoto, OpenedVault, Photo, RemovedPhoto};
 

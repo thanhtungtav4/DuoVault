@@ -8,6 +8,8 @@ plugins {
 // The normal connected suite and Release artifact do not contain this fixture.
 val mobileOtpEvidence = providers.gradleProperty("duetvaultMobileOtpEvidence").orNull
 require(mobileOtpEvidence == null || mobileOtpEvidence == "true") { "Invalid OTP evidence property" }
+val mobilePeerEvidence = providers.gradleProperty("duetvaultMobilePeerEvidence").orNull
+require(mobilePeerEvidence == null || mobilePeerEvidence == "true") { "Invalid peer evidence property" }
 
 // Két thử có mã hóa (ADR-0015): cần tools/mobile/build_dev_vault_android.sh chạy trước.
 // Không bật thì src/devVaultOff thế chỗ. Release không bao giờ thấy các thư mục này.
@@ -34,6 +36,9 @@ android {
     }
     if (mobileOtpEvidence == "true") {
         sourceSets.getByName("androidTestDebug").java.srcDir("src/androidTestDevOtpEvidence/java")
+    }
+    if (mobilePeerEvidence == "true") {
+        sourceSets.getByName("androidTestDebug").java.srcDir("src/androidTestDevPeerEvidence/java")
     }
     namespace = "com.duovault.app"
     compileSdk = 35
