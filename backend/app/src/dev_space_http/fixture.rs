@@ -2,7 +2,7 @@
 //! identity, reauth or key assertions parsed from the caller.
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::dev_login_issue::tests::{admin, keys, seed, store};
+use crate::dev_login_issue::tests::{admin, keys, request, seed, store};
 use axum::body::{Body, to_bytes};
 use duovault_domain::{
     device_registry::ExpectedDeviceBinding,
@@ -138,13 +138,13 @@ impl SpacePort for Port {
                     Ok(v) => Json(serde_json::json!({"outcome":outcome(v)})).into_response(), Err(_) => denied(),
                 },
                 Action::Depart(input,revoke) => {
-                    let at = UnixSeconds::new(i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()).unwrap());
+                    let at = fixture_db_now().await;
                     let until = UnixSeconds::new(at.get()+60);
                     let reauth=revoke.then(||VerifiedReauthentication::from_server_verification_with_binding_and_session(actor.expected.account_id,Some(actor.device_id),SensitiveOperationId::from_uuid(input.membership_operation.as_uuid()).unwrap(),SensitiveAction::RevokeMember{space:input.space,member:input.member},ReauthenticationMethod::VaultPassword,at,until,fixture_departure_binding(actor,input,true),GrantSessionBinding::from_server_session(actor.session_id).unwrap()));
                     match pg.depart_fake_space_member(actor,input,reauth).await {Ok(())=>StatusCode::NO_CONTENT.into_response(),Err(_)=>denied()}
                 },
                 Action::Confirm(input) => {
-                    let at = UnixSeconds::new(i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()).unwrap());
+                    let at = fixture_db_now().await;
                     let until = UnixSeconds::new(at.get()+60);
                     let provision=VerifiedMemberKeyProvisionAssertion::from_server_verification(input.space,actor.expected.account_id,actor.device_id,input.candidate,input.invite,input.attempt,input.epoch,input.policy_version,input.membership_operation,at,until);
                     let reauth=VerifiedReauthentication::from_server_verification_with_binding_and_session(actor.expected.account_id,Some(actor.device_id),SensitiveOperationId::from_uuid(input.membership_operation.as_uuid()).unwrap(),SensitiveAction::ConfirmMember{space:input.space,member:input.candidate},ReauthenticationMethod::VaultPassword,at,until,fixture_confirm_member_binding(actor,input),GrantSessionBinding::from_server_session(actor.session_id).unwrap());
@@ -154,6 +154,120 @@ impl SpacePort for Port {
         })
     }
 }
+// Work10 read-only native metadata harness, no mutation or identity chosen by
+// the client. Keep these capabilities inside the test process and never log or
+// return them as production credentials. Normal executable verifier is Deny.
+struct PeerReadVerifier(Vec<(String, FixtureVerifiedDevice)>);
+impl SpaceVerifier for PeerReadVerifier {
+    fn verify(&self, headers: &HeaderMap, op: Operation) -> Option<Verified> {
+        if op != Operation::List {
+            return None;
+        }
+        let mut proofs = headers.get_all("x-test-peer-proof").iter();
+        let presented = proofs.next()?.to_str().ok()?;
+        if proofs.next().is_some() {
+            return None;
+        }
+        let (_, actor) = self.0.iter().find(|(proof, _)| proof == presented)?;
+        Some(VerifiedAction {
+            actor: *actor,
+            action: Action::List,
+        })
+    }
+}
+async fn peer_host_check(
+    pg: &PgStore,
+    binary: &std::path::Path,
+    owner: FixtureVerifiedDevice,
+    candidate: FixtureVerifiedDevice,
+    space: SpaceId,
+    joined: bool,
+) {
+    let opaque = || format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let owner_proof = opaque();
+    let candidate_proof = opaque();
+    let peers = vec![
+        (owner_proof.clone(), owner),
+        (candidate_proof.clone(), candidate),
+    ];
+    let space_routes = router(SpaceHttp {
+        verifier: Box::new(PeerReadVerifier(peers.clone())),
+        port: Box::new(Port(pg.clone())),
+    });
+    let routes = space_routes.merge(crate::dev_device_registry_http::fixture::peer_read_router(
+        pg, peers,
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    // Even the owner's valid read-only capability cannot choose a mutation.
+    for path in ["/v1/dev/devices/revoke", "/v1/dev/spaces/revoke"] {
+        let mut socket = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\nX-Test-Peer-Proof: {owner_proof}\r\n\r\n"
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            socket.take(4096).read_to_end(&mut response),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let head = std::str::from_utf8(&response).unwrap();
+        assert!(
+            !head.starts_with("HTTP/1.1 2"),
+            "read capability authorized a mutation"
+        );
+        assert!(
+            head.lines()
+                .any(|line| line.eq_ignore_ascii_case("cache-control: no-store"))
+        );
+    }
+    let binary = binary.to_path_buf();
+    let status = tokio::task::spawn_blocking(move || {
+        let mut child = std::process::Command::new(binary)
+            .env_clear()
+            .env("DUETVAULT_PEER_HOST_PORT", port.to_string())
+            .env("DUETVAULT_PEER_OWNER_PROOF", owner_proof)
+            .env("DUETVAULT_PEER_MEMBER_PROOF", candidate_proof)
+            .env(
+                "DUETVAULT_PEER_OWNER_DEVICE",
+                owner.device_id.as_uuid().to_string(),
+            )
+            .env(
+                "DUETVAULT_PEER_MEMBER_DEVICE",
+                candidate.device_id.as_uuid().to_string(),
+            )
+            .env("DUETVAULT_PEER_SPACE", space.as_uuid().to_string())
+            .env(
+                "DUETVAULT_PEER_EXPECT_JOINED",
+                if joined { "1" } else { "0" },
+            )
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                let _ = child.wait();
+                panic!("native host fixture timed out");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    })
+    .await
+    .unwrap();
+    server.abort();
+    assert!(status.success(), "native host metadata check failed");
+}
+
 struct TcpFixture {
     addr: SocketAddr,
     action: Arc<Mutex<Option<VerifiedAction>>>,
@@ -233,13 +347,95 @@ fn random_tag() -> [u8; 32] {
     b[16..].copy_from_slice(Uuid::new_v4().as_bytes());
     b
 }
-pub(crate) async fn seed_actor(
-    pg: &duovault_postgres::PgStore,
+// Read the actual PostgreSQL clock after preceding mutations, never reuse a
+// timestamp taken before a different transaction when building assertions.
+pub(crate) async fn fixture_db_now() -> UnixSeconds {
+    UnixSeconds::new(
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap(),
+    )
+}
+async fn actual_fixture_otp_session(pg: &PgStore, email: &str, account: AccountId) -> Uuid {
+    // Real OTP issue/verify service and persisted session, but fake mail code
+    // is captured in the test process. This does NOT claim native OTP HTTP,
+    // Mailpit or real device proof. The separate fixture bind is still required.
+    let cfg = AppConfig::for_test(AppEnv::Dev, Some(keys()));
+    let login_keys = cfg.login_keys().unwrap();
+    let install = Uuid::new_v4();
+    let ip = std::net::Ipv4Addr::new(192, 0, 2, 201);
+    let (accepted, pending) = crate::dev_login_issue::DevLoginIssue::from_config(&cfg)
+        .unwrap()
+        .issue(pg, ip, request(email, install))
+        .await
+        .unwrap()
+        .into_parts();
+    let reference =
+        zeroize::Zeroizing::new(serde_json::to_string(&accepted.login_request).unwrap());
+    let pending = pending.unwrap();
+    let payload = zeroize::Zeroizing::new(format!(
+        r#"{{"login_request":{},"code":"{}","installation_id":"{install}"}}"#,
+        reference.as_str(),
+        std::str::from_utf8(pending.code_for_test()).unwrap()
+    ));
+    let assertion = crate::dev_login_verify::DevLoginVerify::from_config(&cfg)
+        .unwrap()
+        .verify(
+            pg,
+            ip,
+            duovault_contracts::login::OtpVerification::from_json_bytes(payload.as_bytes())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let tag = login_keys
+        .session_token
+        .digest(&[assertion.session_token.as_bytes()]);
+    let session = pg
+        .lookup_otp_session(*tag.as_bytes(), 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.account_id(), account);
+    session.session_id()
+}
+pub(crate) async fn seed_actor(pg: &PgStore) -> (FixtureVerifiedDevice, CloudConnectionId) {
+    seed_actor_with_otp(pg, false).await
+}
+pub(crate) async fn seed_actor_with_otp(
+    pg: &PgStore,
+    actual_otp: bool,
 ) -> (FixtureVerifiedDevice, CloudConnectionId) {
+    let (actor, cloud, _) = seed_actor_with_otp_details(pg, actual_otp, false).await;
+    (actor, cloud)
+}
+async fn seed_actor_with_otp_details(
+    pg: &PgStore,
+    actual_otp: bool,
+    cross_genesis_second: bool,
+) -> (FixtureVerifiedDevice, CloudConnectionId, String) {
     let fake_email = format!("space-http-{}@example.test", Uuid::new_v4());
     let account = seed(pg, &keys(), &fake_email).await;
     let mut admin = admin().await;
-    let (identity,at):(Uuid,i64)=sqlx::query_as("SELECT e.current_identity_id,extract(epoch FROM a.created_at)::bigint FROM app.account_email_changes e JOIN app.accounts a USING(account_id) WHERE e.account_id=$1").bind(account.as_uuid()).fetch_one(&mut admin).await.unwrap();
+    if cross_genesis_second {
+        // Force the actual DB clock across the account genesis second. The
+        // quota genesis must remain anchored to that persisted instant, not
+        // freshly dated; independent later events use fresh DB time below.
+        sqlx::query("SELECT pg_sleep(greatest(0,extract(epoch FROM (created_at+interval '1 second')-clock_timestamp()))) FROM app.accounts WHERE account_id=$1")
+            .bind(account.as_uuid()).execute(&mut admin).await.unwrap();
+        let crossed: bool = sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp())) > extract(epoch FROM created_at) FROM app.accounts WHERE account_id=$1")
+            .bind(account.as_uuid()).fetch_one(&mut admin).await.unwrap();
+        assert!(crossed);
+    }
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut admin)
+    .await
+    .unwrap();
     let email = EmailIdentityId::from_uuid(identity).unwrap();
     let primary: Uuid = sqlx::query_scalar(
         "SELECT primary_device_id FROM app.account_device_registries WHERE account_id=$1",
@@ -257,38 +453,164 @@ pub(crate) async fn seed_actor(
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO app.account_quota_ledgers(account_id,phase,max_tracked_entries,terminal_retention_seconds,generation,entries_created,entries_purged,entries_transferred_in,entries_transferred_out,markers_purged,reserve_writes,convert_writes,release_writes,hold_writes,migration_release_writes,space_release_writes,transfer_writes,purge_writes,close_writes,delete_writes,created_at,last_operation_at) VALUES($1,'open',1000,31536000,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,to_timestamp($2),to_timestamp($2))").bind(account.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
+    let at: i64 = sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO app.account_quota_ledgers(account_id,phase,max_tracked_entries,terminal_retention_seconds,generation,entries_created,entries_purged,entries_transferred_in,entries_transferred_out,markers_purged,reserve_writes,convert_writes,release_writes,hold_writes,migration_release_writes,space_release_writes,transfer_writes,purge_writes,close_writes,delete_writes,created_at,last_operation_at) SELECT account_id,'open',1000,31536000,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,created_at,created_at FROM app.accounts WHERE account_id=$1").bind(account.as_uuid()).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO app.account_cloud_connections(cloud_connection_id,owner_account_id,storage_connection_id,provider,provider_account_ref_id,oauth_scope_binding_id,state_kind,created_at,last_event_at,generation,last_operation_id,last_operation_kind,last_operation_outcome,last_operation_recorded_at,last_operation_device_id,last_operation_base_generation,last_operation_resulting_generation,last_operation_resulting_state_kind) VALUES($1,$2,$3,'google_drive',$4,$5,'connected',to_timestamp($6),to_timestamp($6),1,$7,'create','applied',to_timestamp($6),$8,0,1,'connected')").bind(cloud.as_uuid()).bind(account.as_uuid()).bind(storage).bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(at).bind(op).bind(primary.as_uuid()).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,2,$3,'cloud_connection','create','applied',1,to_timestamp($4))").bind(account.as_uuid()).bind(op).bind(random_tag().as_slice()).bind(at).execute(&mut *tx).await.unwrap();
     sqlx::query("UPDATE app.account_operation_ledgers SET generation=3,entry_count=2,next_sequence=3,updated_at=to_timestamp($2) WHERE account_id=$1").bind(account.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
-    let t = UnixSeconds::new(at);
-    let mut otp = AccountOtpDefence::genesis(account, t);
-    let challenge = OtpChallengeId::new();
-    let attempt = OtpVerificationAttemptId::new();
-    let _ = otp.issue(challenge, OtpPurpose::SignIn, email, t);
-    let _ = otp.begin_verification(challenge, attempt, OtpPurpose::SignIn, email, t);
-    let OtpRecordOutcome::Verified { assertion, .. } =
-        otp.record_outcome(challenge, attempt, OtpVerificationOutcome::CodeMatched, t)
-    else {
-        panic!("fixture OTP")
+    let session_id = if actual_otp {
+        actual_fixture_otp_session(pg, &fake_email, account).await
+    } else {
+        let t = fixture_db_now().await;
+        let mut otp = AccountOtpDefence::genesis(account, t);
+        let challenge = OtpChallengeId::new();
+        let attempt = OtpVerificationAttemptId::new();
+        let _ = otp.issue(challenge, OtpPurpose::SignIn, email, t);
+        let _ = otp.begin_verification(challenge, attempt, OtpPurpose::SignIn, email, t);
+        let OtpRecordOutcome::Verified { assertion, .. } =
+            otp.record_outcome(challenge, attempt, OtpVerificationOutcome::CodeMatched, t)
+        else {
+            panic!("fixture OTP")
+        };
+        let mut tx = pg.begin().await.unwrap();
+        let session = tx
+            .create_otp_session(assertion, random_tag(), 1)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        session.session_id()
     };
-    let mut tx = pg.begin().await.unwrap();
-    let session = tx
-        .create_otp_session(assertion, random_tag(), 1)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
     let actor = FixtureVerifiedDevice {
         expected: ExpectedDeviceBinding {
             account_id: account,
             generation: 1,
             primary_device_id: primary,
         },
-        session_id: session.session_id(),
+        session_id,
         device_id: primary,
     };
-    (actor, cloud)
+    (actor, cloud, fake_email)
+}
+
+/// Separate real OTP sessions, followed by explicit trusted fixture approval.
+/// The test-only authority is never inferred from OTP itself.
+pub(crate) async fn seed_peer_with_secondary(
+    pg: &PgStore,
+) -> (FixtureVerifiedDevice, FixtureVerifiedDevice) {
+    use duovault_domain::device_registry::{
+        PendingDeviceBinding, VerifiedPendingDeviceRequestAssertion,
+        VerifiedPrimaryDeviceApprovalAssertion,
+    };
+    use duovault_postgres::{FixtureDeviceMutation, FixturePendingResult};
+    let (mut primary, _, email) = seed_actor_with_otp_details(pg, true, true).await;
+    pg.bind_fake_verified_device(primary).await.unwrap();
+    let account = primary.expected.account_id;
+    // Actual OTP has a fixed 60-second same-purpose resend window. Wait on
+    // real PostgreSQL time instead of bypassing or backdating that policy.
+    let next = fixture_db_now().await.get() + 61;
+    sqlx::query(
+        "SELECT pg_sleep(greatest(0,extract(epoch FROM to_timestamp($1)-clock_timestamp())))",
+    )
+    .bind(next)
+    .execute(&mut admin().await)
+    .await
+    .unwrap();
+    let session = actual_fixture_otp_session(pg, &email, account).await;
+    let candidate = DeviceId::new();
+    let pending = PendingDeviceEnrollmentId::new();
+    let binding = PendingDeviceBinding {
+        fingerprint_digest: random_tag(),
+        platform_digest: random_tag(),
+        digest_version: 1,
+    };
+    let at = fixture_db_now().await;
+    let begin = VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
+        account,
+        pending,
+        candidate,
+        binding,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        GrantSessionBinding::from_server_session(session).unwrap(),
+    );
+    assert_eq!(
+        pg.begin_fake_device_pending(primary.expected, session, begin)
+            .await
+            .unwrap(),
+        FixturePendingResult::Created
+    );
+    primary.expected.generation += 1;
+    let op = DeviceOperationId::new();
+    let at = fixture_db_now().await;
+    let assertion = VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
+        account,
+        op,
+        primary.device_id,
+        candidate,
+        pending,
+        binding,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        GrantSessionBinding::from_server_session(primary.session_id).unwrap(),
+    );
+    let grant = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        account,
+        Some(primary.device_id),
+        SensitiveOperationId::from_uuid(op.as_uuid()).unwrap(),
+        SensitiveAction::AddDevice {
+            new_device: candidate,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        duovault_postgres::fixture_device_grant_binding(primary, op, candidate, true),
+        GrantSessionBinding::from_server_session(primary.session_id).unwrap(),
+    );
+    assert_eq!(
+        pg.approve_fake_device(primary, session, candidate, op, assertion, grant)
+            .await
+            .unwrap(),
+        FixtureDeviceMutation::Applied
+    );
+    primary.expected.generation += 1;
+    let secondary = FixtureVerifiedDevice {
+        expected: primary.expected,
+        device_id: candidate,
+        session_id: session,
+    };
+    (primary, secondary)
+}
+
+pub(crate) async fn revoke_peer_secondary(
+    pg: &PgStore,
+    primary: FixtureVerifiedDevice,
+    secondary: FixtureVerifiedDevice,
+) {
+    let op = DeviceOperationId::new();
+    let at = fixture_db_now().await;
+    let grant = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        primary.expected.account_id,
+        Some(primary.device_id),
+        SensitiveOperationId::from_uuid(op.as_uuid()).unwrap(),
+        SensitiveAction::RevokeDevice {
+            target_device: secondary.device_id,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        duovault_postgres::fixture_device_grant_binding(primary, op, secondary.device_id, false),
+        GrantSessionBinding::from_server_session(primary.session_id).unwrap(),
+    );
+    assert_eq!(
+        pg.revoke_fake_device(primary, secondary.device_id, op, grant)
+            .await
+            .unwrap(),
+        duovault_postgres::FixtureDeviceMutation::Applied
+    );
 }
 pub(crate) fn create_input(cloud: CloudConnectionId) -> FixtureSpaceCreate {
     let config = SpaceConfig::new(
@@ -318,11 +640,16 @@ pub(crate) fn create_input(cloud: CloudConnectionId) -> FixtureSpaceCreate {
 
 #[tokio::test]
 async fn fixture_space_tcp_create_invite_confirm_depart_and_scoped_list() {
+    run_peer_native_metadata_journey(None).await;
+}
+// Called from the explicit, ignored Work10 test only; Work5's ordinary HTTP
+// test runs the exact same journey without a native executable.
+pub(crate) async fn run_peer_native_metadata_journey(peer_binary: Option<&std::path::Path>) {
     let pg = store().await;
     let tcp = TcpFixture::start(&pg).await;
-    let (owner, cloud) = seed_actor(&pg).await;
-    let (candidate, _) = seed_actor(&pg).await;
-    let (stranger, _) = seed_actor(&pg).await;
+    let (owner, cloud) = seed_actor_with_otp(&pg, peer_binary.is_some()).await;
+    let (candidate, _) = seed_actor_with_otp(&pg, peer_binary.is_some()).await;
+    let (stranger, _) = seed_actor_with_otp(&pg, peer_binary.is_some()).await;
     let create = create_input(cloud);
     assert!(
         !call(&tcp, owner, Action::Create(create), "create", true)
@@ -395,6 +722,9 @@ async fn fixture_space_tcp_create_invite_confirm_depart_and_scoped_list() {
         json(call(&tcp, candidate, Action::List, "list", true).await).await["spaces"],
         serde_json::json!([])
     );
+    if let Some(binary) = peer_binary {
+        peer_host_check(&pg, binary, owner, candidate, s, false).await;
+    }
     let input = FixtureConfirmMember {
         space: s,
         candidate: candidate.expected.account_id,
@@ -422,6 +752,9 @@ async fn fixture_space_tcp_create_invite_confirm_depart_and_scoped_list() {
         json(call(&tcp, candidate, Action::List, "list", true).await).await["spaces"][0]["role"],
         "member"
     );
+    if let Some(binary) = peer_binary {
+        peer_host_check(&pg, binary, owner, candidate, s, true).await;
+    }
     assert_eq!(
         json(call(&tcp, stranger, Action::List, "list", true).await).await["spaces"],
         serde_json::json!([])
@@ -587,6 +920,9 @@ async fn fixture_space_tcp_create_invite_confirm_depart_and_scoped_list() {
         json(call(&tcp, candidate, Action::List, "list", true).await).await["spaces"],
         serde_json::json!([])
     );
+    if let Some(binary) = peer_binary {
+        peer_host_check(&pg, binary, owner, candidate, s, false).await;
+    }
     let retry = FixtureMemberDeparture {
         epoch: Epoch::from_raw(3).unwrap(),
         policy_version: PolicyVersion::new(5),

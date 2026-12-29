@@ -807,3 +807,342 @@ async fn fixture_app_broker_provider_tcp_upload_orphan_journey() {
     }
     b.abort();
 }
+
+/// Opt-in host evidence. Capture the bounded requests at loopback ingress, never
+/// on the normal server. The fixed fake plaintext sentinel must not cross HTTP.
+pub(crate) async fn peer_host_upload(binary: &std::path::Path) {
+    peer_host_journey(binary, false, false).await;
+}
+pub(crate) async fn peer_host_upload_download(binary: &std::path::Path) {
+    peer_host_journey(binary, true, false).await;
+    peer_host_journey(binary, true, true).await;
+}
+async fn peer_host_journey(binary: &std::path::Path, two_actor: bool, device_revoke: bool) {
+    use axum::{
+        body::Body,
+        middleware::{Next, from_fn},
+    };
+    use std::sync::Mutex;
+    let pg = store().await;
+    pg.check_ready().await.unwrap();
+    let observed_fingerprint = pg.schema_fingerprint().await.unwrap();
+    assert_eq!(
+        observed_fingerprint,
+        duovault_postgres::EXPECTED_SCHEMA_SHA256
+    );
+    eprintln!("peer host fixture verified catalog: {observed_fingerprint}");
+    let (actor, cloud) = crate::dev_space_http::fixture::seed_actor_with_otp(&pg, true).await;
+    pg.bind_fake_verified_device(actor).await.unwrap();
+    let input = create_input(cloud);
+    pg.create_fake_space(actor, input).await.unwrap();
+    let space = input.space_id.as_uuid();
+    let upload = Uuid::new_v4();
+    let object = Uuid::new_v4();
+    let client_token = token();
+    let internal_token = token();
+    let cleanup_token = token();
+    let mut member_data = None;
+    let mut reader = None;
+    let mut member_primary = None;
+    if two_actor {
+        let member = if device_revoke {
+            let (primary, member) =
+                crate::dev_space_http::fixture::seed_peer_with_secondary(&pg).await;
+            member_primary = Some(primary);
+            member
+        } else {
+            let (member, _) = crate::dev_space_http::fixture::seed_actor_with_otp(&pg, true).await;
+            pg.bind_fake_verified_device(member).await.unwrap();
+            member
+        };
+        crate::dev_read_http::setup_member(&pg, actor, member, input.space_id).await;
+        let version: i64 =
+            sqlx::query_scalar("SELECT membership_version FROM app.spaces WHERE space_id=$1")
+                .bind(space)
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        assert!(version > 0);
+        let member_token = token();
+        let mut h = crate::dev_read_http::Harness::start_peer(
+            &pg,
+            vec![
+                (client_token.clone(), actor),
+                (member_token.clone(), member),
+            ],
+        )
+        .await;
+        let proxy = h.proxy(Duration::ZERO).await;
+        member_data = Some((
+            member,
+            member_token,
+            version,
+            h.app,
+            proxy,
+            h.client_token.clone(),
+        ));
+        reader = Some(h);
+    }
+    let provider_write = reader.as_ref().map_or_else(token, |h| h.write.clone());
+    let provider_delete = reader.as_ref().map_or_else(token, |h| h.delete.clone());
+    let observed = Arc::new(Mutex::new(Vec::<(bool, usize, [u8; 32])>::new()));
+    let capture = {
+        let observed = observed.clone();
+        move |request: Request, next: Next| {
+            let observed = observed.clone();
+            async move {
+                let (parts, body) = request.into_parts();
+                let bytes = to_bytes(body, 131_072).await.unwrap();
+                assert!(crate::dev_peer_capture::plaintext_free(&bytes));
+                if parts.uri.path().starts_with("/v1/dev/upload/") {
+                    let is_part = parts.method == axum::http::Method::PUT;
+                    if is_part {
+                        assert!(bytes.len() > 822 && bytes.starts_with(b"DVFC"));
+                    } else {
+                        assert!(bytes.len() <= 4096);
+                    }
+                    observed
+                        .lock()
+                        .unwrap()
+                        .push((is_part, bytes.len(), digest(&bytes)));
+                }
+                next.run(Request::from_parts(parts, Body::from(bytes)))
+                    .await
+            }
+        }
+    };
+    let mut routes = Router::new()
+        .route("/internal/dev/upload", post(internal))
+        .route("/v1/dev/upload/reserve", post(reserve))
+        .route("/v1/dev/upload/issue", post(issue))
+        .route("/v1/dev/upload/commit", post(commit))
+        .route("/v1/dev/upload/manifest", post(manifest));
+    if let Some((member, ..)) = &member_data {
+        let member = *member;
+        let peer_pg = pg.clone();
+        let owner_proof = client_token.clone();
+        routes = routes.route(
+            "/v1/dev/upload/peer-depart",
+            post(move |request: Request| {
+                let pg = peer_pg.clone();
+                let proof = owner_proof.clone();
+                async move {
+                    if !auth(request.headers(), &proof)
+                        || !to_bytes(request.into_body(), 1)
+                            .await
+                            .map_err(|_| DENY)?
+                            .is_empty()
+                    {
+                        return Err(DENY);
+                    }
+                    // Client has received its bytes; wait for the real terminal
+                    // report before testing denial after member revocation.
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        loop {
+                            let count:i64=sqlx::query_scalar("SELECT count(*) FROM app.account_access_ticket_entries WHERE space_id=$1 AND account_id=$2 AND state_kind='completed'").bind(space).bind(member.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+                            if count == 1 { break; }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    }).await.map_err(|_| DENY)?;
+                    crate::dev_read_http::depart(&pg, actor, member, input.space_id).await;
+                    Ok(StatusCode::NO_CONTENT)
+                }
+            }),
+        );
+    }
+    if let (Some((secondary, ..)), Some(primary)) = (&member_data, member_primary) {
+        let secondary = *secondary;
+        let peer_pg = pg.clone();
+        let owner_proof = client_token.clone();
+        routes = routes.route(
+            "/v1/dev/upload/peer-revoke",
+            post(move |request: Request| {
+                let pg = peer_pg.clone();
+                let proof = owner_proof.clone();
+                async move {
+                    if !auth(request.headers(), &proof)
+                        || !to_bytes(request.into_body(), 1)
+                            .await
+                            .map_err(|_| DENY)?
+                            .is_empty()
+                    {
+                        return Err(DENY);
+                    }
+                    // The socket owner reports Finish after actual delivery.
+                    // Isolate the previously issued ticket, not a race with
+                    // completing the first successful read.
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        loop {
+                            let count:i64=sqlx::query_scalar("SELECT count(*) FROM app.account_access_ticket_entries WHERE space_id=$1 AND account_id=$2 AND state_kind='completed'").bind(space).bind(secondary.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+                            if count == 1 { break; }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    }).await.map_err(|_| DENY)?;
+                    crate::dev_space_http::fixture::revoke_peer_secondary(&pg, primary, secondary)
+                        .await;
+                    Ok(StatusCode::NO_CONTENT)
+                }
+            }),
+        );
+    }
+    // Explicitly exercise Work7's real post-commit Finish response-loss
+    // retry in this opt-in host fixture, with no precommit injection.
+    let host_finish_ack = Arc::new(AtomicBool::new(false));
+    let routes = routes
+        .layer(axum::middleware::map_response(no_store))
+        .layer(from_fn(capture.clone()))
+        .with_state(Arc::new(Fixture {
+            pg: pg.clone(),
+            actor,
+            internal_token: internal_token.clone(),
+            client_token: client_token.clone(),
+            fail_finish_before: Arc::new(AtomicUsize::new(0)),
+            dropped_finish: Arc::new(Mutex::new(None)),
+            exact_finish_ack: host_finish_ack.clone(),
+            fail_uploaded_once: Arc::new(AtomicBool::new(false)),
+        }));
+    let (app, a) = listen(routes).await;
+    let (provider, p) = if let Some(h) = &reader {
+        (h.provider, None)
+    } else {
+        let (addr, task) = listen(
+            duovault_token_broker::fake_provider::router(&provider_write, &provider_delete)
+                .unwrap(),
+        )
+        .await;
+        (addr, Some(task))
+    };
+    let (broker, _) = duovault_token_broker::fake_upload_broker::loopback_routes(LoopbackConfig {
+        app,
+        provider,
+        internal_token,
+        client_token: client_token.clone(),
+        cleanup_token,
+        provider_write,
+        provider_delete,
+    })
+    .unwrap();
+    let (broker, b) = listen(broker.layer(from_fn(capture))).await;
+    let revoked = if device_revoke {
+        member_data.as_ref().map(|(actor, ..)| *actor)
+    } else {
+        None
+    };
+    let binary = binary.to_path_buf();
+    let status = tokio::task::spawn_blocking(move || {
+        let mut command = std::process::Command::new(binary);
+        command
+            .env_clear()
+            .env("DUETVAULT_PEER_UPLOAD_APP_PORT", app.port().to_string())
+            .env(
+                "DUETVAULT_PEER_UPLOAD_BROKER_PORT",
+                broker.port().to_string(),
+            )
+            .env("DUETVAULT_PEER_UPLOAD_PROOF", client_token)
+            .env("DUETVAULT_PEER_SPACE", space.to_string())
+            .env("DUETVAULT_PEER_UPLOAD_ID", upload.to_string())
+            .env("DUETVAULT_PEER_OBJECT_ID", object.to_string());
+        if let Some((member, member_token, version, read_app, proxy, proxy_proof)) = member_data {
+            command
+                .env(
+                    "DUETVAULT_PEER_OWNER_DEVICE",
+                    actor.device_id.as_uuid().to_string(),
+                )
+                .env(
+                    "DUETVAULT_PEER_MEMBER_DEVICE",
+                    member.device_id.as_uuid().to_string(),
+                )
+                .env("DUETVAULT_PEER_MEMBERSHIP_VERSION", version.to_string())
+                .env("DUETVAULT_PEER_READ_APP_PORT", read_app.port().to_string())
+                .env("DUETVAULT_PEER_READ_PROXY_PORT", proxy.port().to_string())
+                .env(
+                    "DUETVAULT_PEER_DEVICE_REVOKE",
+                    if device_revoke { "1" } else { "0" },
+                )
+                .env("DUETVAULT_PEER_READ_MEMBER_PROOF", member_token)
+                .env("DUETVAULT_PEER_READ_PROXY_PROOF", proxy_proof);
+        }
+        let mut child = command.spawn().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                let _ = child.wait();
+                panic!("native upload host fixture timed out");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    })
+    .await
+    .unwrap();
+    assert!(status.success(), "native upload host failed");
+    assert!(
+        host_finish_ack.load(Ordering::SeqCst),
+        "exact Finish retry ACK must occur"
+    );
+    let mut conn = admin().await;
+    let (u,o,q,size,hash):(String,String,String,i64,Vec<u8>)=sqlx::query_as("SELECT u.state,o.state,q.state,o.ciphertext_size,o.ciphertext_digest FROM app.space_item_uploads u JOIN app.space_upload_object_registry o USING(upload_id) JOIN app.account_quota_ledger_entries q ON q.upload_id=u.upload_id WHERE u.upload_id=$1 AND o.object_id=$2").bind(upload).bind(object).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(
+        (u.as_str(), o.as_str(), q.as_str()),
+        ("committed", "committed", "used")
+    );
+    {
+        let captured = observed.lock().unwrap();
+        assert_eq!(captured.len(), if two_actor { 13 } else { 12 });
+        let parts: Vec<_> = captured.iter().filter(|x| x.0).collect();
+        assert_eq!(parts.len(), 2, "one ciphertext part plus a denied replay");
+        for (_, len, d) in parts {
+            assert_eq!(i64::try_from(*len).unwrap(), size);
+            assert_eq!(d.as_slice(), hash.as_slice());
+        }
+    }
+    if two_actor {
+        if !device_revoke {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let complete:i64=sqlx::query_scalar("SELECT count(*) FROM app.account_access_ticket_entries WHERE space_id=$1 AND state_kind='completed'").bind(space).fetch_one(&mut conn).await.unwrap();
+                    if complete == 2 { break; }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }).await.unwrap();
+        }
+        let complete:i64=sqlx::query_scalar("SELECT count(*) FROM app.account_access_ticket_entries WHERE space_id=$1 AND state_kind='completed'").bind(space).fetch_one(&mut conn).await.unwrap();
+        assert_eq!(
+            complete,
+            if device_revoke { 1 } else { 2 },
+            "H1 grace is distinct from hard device revocation"
+        );
+        // Independent durable evidence prevents a host from silently skipping
+        // revocation between ticket and read. The second ticket was issued but
+        // not consumed: no subsequent ticket or ciphertext egress can appear.
+        let (total, unused, unused_egress): (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*), count(*) FILTER (WHERE t.state_kind <> 'completed'), COALESCE(sum(p.egress_bytes) FILTER (WHERE t.state_kind <> 'completed'),0)::bigint FROM app.account_access_ticket_entries t LEFT JOIN app.space_fixture_read_progress p USING(ticket_id) WHERE t.space_id=$1",
+        ).bind(space).fetch_one(&mut conn).await.unwrap();
+        assert_eq!(
+            (total, unused, unused_egress),
+            if device_revoke { (2, 1, 0) } else { (2, 0, 0) }
+        );
+        let charges:i64 = sqlx::query_scalar("SELECT COALESCE(sum(c.charge_bytes),0)::bigint FROM app.account_access_ticket_mark_charges c JOIN app.account_access_ticket_entries t ON t.ticket_id=c.ticket_id AND t.account_id=c.account_id WHERE t.space_id=$1").bind(space).fetch_one(&mut conn).await.unwrap();
+        assert_eq!(charges, if device_revoke { 0 } else { size });
+        if let Some(revoked) = revoked {
+            let session_revoked: bool = sqlx::query_scalar("SELECT revoked_at IS NOT NULL AND revoke_reason='device_revoked' FROM app.account_auth_sessions WHERE session_id=$1 AND account_id=$2").bind(revoked.session_id).bind(revoked.expected.account_id.as_uuid()).fetch_one(&mut conn).await.unwrap();
+            assert!(session_revoked);
+            let leases:(i64,i64)=sqlx::query_as("SELECT count(*), count(*) FILTER(WHERE state='revoked') FROM app.leases WHERE space_id=$1 AND account_id=$2 AND device_id=$3").bind(space).bind(revoked.expected.account_id.as_uuid()).bind(revoked.device_id.as_uuid()).fetch_one(&mut conn).await.unwrap();
+            assert_eq!(leases, (3, 3));
+            let state: String = sqlx::query_scalar("SELECT state_kind FROM app.account_access_ticket_entries WHERE space_id=$1 AND state_kind <> 'completed'").bind(space).fetch_one(&mut conn).await.unwrap();
+            assert_eq!(state, "revoked");
+        }
+    }
+    a.abort();
+    b.abort();
+    if let Some(p) = p {
+        p.abort();
+    }
+    if let Some(reader) = &reader {
+        reader.assert_peer_observations();
+    }
+    drop(reader);
+}

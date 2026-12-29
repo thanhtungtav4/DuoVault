@@ -11,6 +11,9 @@ publish.workspace = true
 default = []
 dev-read = ["dep:axum", "dep:serde", "dep:serde_json", "dep:subtle", "dep:uuid", "uuid/serde", "dep:futures-util", "dep:hyper", "dep:hyper-util", "dep:tower", "dep:socket2", "tokio/io-util"]
 
+# Host evidence only; never part of the default executable.
+dev-read-host-observation = ["dev-read"]
+
 [[bin]]
 name = "duovault-dev-read-fixture"
 path = "src/bin/dev_read_fixture.rs"

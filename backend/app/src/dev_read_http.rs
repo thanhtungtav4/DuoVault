@@ -353,7 +353,7 @@ pub(super) async fn api(addr: SocketAddr, path: &str, token: &str, v: Value) -> 
 fn uuid(v: &Value, key: &str) -> Uuid {
     Uuid::parse_str(v[key].as_str().unwrap()).unwrap()
 }
-pub(super) async fn setup_member(
+pub(crate) async fn setup_member(
     pg: &PgStore,
     owner: FixtureVerifiedDevice,
     member: FixtureVerifiedDevice,
@@ -386,7 +386,7 @@ pub(super) async fn setup_member(
         epoch: Epoch::from_raw(1).unwrap(),
         policy_version: PolicyVersion::new(1),
     };
-    let at = now();
+    let at = crate::dev_space_http::fixture::fixture_db_now().await;
     let until = UnixSeconds::new(at.get() + 60);
     let provision = VerifiedMemberKeyProvisionAssertion::from_server_verification(
         space,
@@ -419,7 +419,7 @@ pub(super) async fn setup_member(
         .await
         .unwrap();
 }
-async fn depart(
+pub(crate) async fn depart(
     pg: &PgStore,
     owner: FixtureVerifiedDevice,
     member: FixtureVerifiedDevice,
@@ -434,7 +434,7 @@ async fn depart(
         epoch: Epoch::from_raw(1).unwrap(),
         policy_version: PolicyVersion::new(2),
     };
-    let at = now();
+    let at = crate::dev_space_http::fixture::fixture_db_now().await;
     let grant = VerifiedReauthentication::from_server_verification_with_binding_and_session(
         owner.expected.account_id,
         Some(owner.device_id),
@@ -552,14 +552,45 @@ pub(super) async fn publish(
     .unwrap();
     object
 }
-struct Harness {
-    app: SocketAddr,
+// Host exchange evidence only. Captures bodies at every read-side loopback
+// ingress; provider receives precisely one opaque candidate ciphertext PUT.
+struct PeerObservations {
+    calls: [std::sync::atomic::AtomicUsize; 4],
+    provider_writes: std::sync::atomic::AtomicUsize,
+}
+fn observe_peer(router: Router, observations: Arc<PeerObservations>, lane: usize) -> Router {
+    router.layer(axum::middleware::from_fn(
+        move |request: Request, next: axum::middleware::Next| {
+            let observed = observations.clone();
+            async move {
+                use std::sync::atomic::Ordering;
+                let (parts, body) = request.into_parts();
+                let provider = lane == 2;
+                let bytes = to_bytes(body, if provider { 131_072 } else { 4096 })
+                    .await
+                    .unwrap();
+                assert!(crate::dev_peer_capture::plaintext_free(&bytes));
+                if provider && parts.method == axum::http::Method::PUT {
+                    assert!(bytes.len() > 822 && bytes.starts_with(b"DVFC"));
+                    observed.provider_writes.fetch_add(1, Ordering::Relaxed);
+                }
+                observed.calls[lane].fetch_add(1, Ordering::Relaxed);
+                next.run(Request::from_parts(parts, axum::body::Body::from(bytes)))
+                    .await
+            }
+        },
+    ))
+}
+pub(crate) struct Harness {
+    pub(crate) app: SocketAddr,
     broker: SocketAddr,
-    provider: SocketAddr,
+    pub(crate) provider: SocketAddr,
     proxy_internal: String,
     proxy_token: String,
-    client_token: String,
-    write: String,
+    pub(crate) client_token: String,
+    pub(crate) write: String,
+    pub(crate) delete: String,
+    peer_observations: Option<Arc<PeerObservations>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 impl Drop for Harness {
@@ -571,24 +602,30 @@ impl Drop for Harness {
 }
 impl Harness {
     async fn start(pg: &PgStore, actors: Vec<(String, FixtureVerifiedDevice)>) -> Self {
-        let write = token();
-        let delete = token();
-        let read = token();
-        let (provider, p) = listen(
-            duovault_token_broker::fake_provider::read_capable_router(&write, &delete, &read)
-                .unwrap(),
-        )
-        .await;
-        let mut h = Self::start_on_source(pg, actors, provider, read).await;
-        h.write = write;
-        h.tasks.push(p);
-        h
+        Self::start_inner(pg, actors, false, None).await
     }
+    pub(crate) async fn start_peer(
+        pg: &PgStore,
+        actors: Vec<(String, FixtureVerifiedDevice)>,
+    ) -> Self {
+        Self::start_inner(pg, actors, true, None).await
+    }
+    // Existing verified transfer read harness uses a caller-owned source
+    // provider. It never acquires write/delete credentials or claims host
+    // capture across an external router.
     async fn start_on_source(
         pg: &PgStore,
         actors: Vec<(String, FixtureVerifiedDevice)>,
         provider: SocketAddr,
         read: String,
+    ) -> Self {
+        Self::start_inner(pg, actors, false, Some((provider, read))).await
+    }
+    async fn start_inner(
+        pg: &PgStore,
+        actors: Vec<(String, FixtureVerifiedDevice)>,
+        peer_capture: bool,
+        external_source: Option<(SocketAddr, String)>,
     ) -> Self {
         let proxy_internal = token();
         let broker_internal = token();
@@ -606,7 +643,37 @@ impl Harness {
                 broker_internal: broker_internal.clone(),
                 actors,
             }));
+        let peer_observations = peer_capture.then(|| {
+            Arc::new(PeerObservations {
+                calls: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
+                provider_writes: std::sync::atomic::AtomicUsize::new(0),
+            })
+        });
+        let app = if let Some(obs) = &peer_observations {
+            observe_peer(app, obs.clone(), 0)
+        } else {
+            app
+        };
         let (app, a) = listen(app).await;
+        let (provider, read, write, delete, provider_task) = if let Some((provider, read)) =
+            external_source
+        {
+            (provider, read, String::new(), String::new(), None)
+        } else {
+            let write = token();
+            let delete = token();
+            let read = token();
+            let router =
+                duovault_token_broker::fake_provider::read_capable_router(&write, &delete, &read)
+                    .unwrap();
+            let router = if let Some(obs) = &peer_observations {
+                observe_peer(router, obs.clone(), 2)
+            } else {
+                router
+            };
+            let (provider, task) = listen(router).await;
+            (provider, read, write, delete, Some(task))
+        };
         let (broker, _audit) =
             duovault_token_broker::fake_read_broker::loopback_read_routes(BrokerConfig {
                 app,
@@ -616,6 +683,11 @@ impl Harness {
                 provider_read: read,
             })
             .unwrap();
+        let broker = if let Some(obs) = &peer_observations {
+            observe_peer(broker, obs.clone(), 1)
+        } else {
+            broker
+        };
         let (broker, b) = listen(broker).await;
         Self {
             app,
@@ -624,11 +696,16 @@ impl Harness {
             proxy_internal,
             proxy_token,
             client_token,
-            write: String::new(), // external source read harness has no write token
-            tasks: vec![a, b],
+            write,
+            delete,
+            peer_observations,
+            tasks: [Some(a), provider_task, Some(b)]
+                .into_iter()
+                .flatten()
+                .collect(),
         }
     }
-    async fn proxy(&mut self, delay: Duration) -> SocketAddr {
+    pub(crate) async fn proxy(&mut self, delay: Duration) -> SocketAddr {
         let server = duovault_proxy::dev_read_proxy::LoopbackReadServer::new(ProxyConfig {
             app: self.app,
             broker: self.broker,
@@ -638,11 +715,35 @@ impl Harness {
             chunk_delay: delay,
         })
         .unwrap();
+        let server = if let Some(obs) = &self.peer_observations {
+            let obs = obs.clone();
+            server
+                .with_host_observation(move |body| {
+                    assert!(crate::dev_peer_capture::plaintext_free(body));
+                    obs.calls[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                })
+                .unwrap()
+        } else {
+            server
+        };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let t = tokio::spawn(async move { server.serve(listener).await.unwrap() });
         self.tasks.push(t);
         addr
+    }
+    pub(crate) fn assert_peer_observations(&self) {
+        use std::sync::atomic::Ordering;
+        let observed = self.peer_observations.as_ref().unwrap();
+        assert!(
+            observed.calls.iter().all(|n| n.load(Ordering::Relaxed) > 0),
+            "all read-side transport lanes must be exercised"
+        );
+        assert_eq!(
+            observed.provider_writes.load(Ordering::Relaxed),
+            1,
+            "actual provider must receive one ciphertext PUT only"
+        );
     }
     async fn child(&self, delay: Duration) -> ProxyChild {
         let bin = std::env::var_os("DOT_FIXTURE_READ_CHILD_BIN")

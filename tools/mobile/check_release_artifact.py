@@ -12,8 +12,12 @@ DEMO_MARKERS = (
     "DevOtpEmulatorTransport", "http://10.0.2.2:18080", "dev_otp_network_security_config",
     "DevOtpViewModel", "DevOtpView", "devotp.open",
     "DevOtpScreen", "dev_otp_open", "dev_otp_title",
+    # Peer fixtures must not ship even if code shrinking renames classes.
+    "DevPeer", "devpeer.", "/v1/dev/", "devpeer", "duovault-peer-fixture",
+    "DUETVAULT-SYNTHETIC-IMAGE", "peer-depart",
     # Prototype crypto must not ship before G2.
-    "DevVault", "devvault.", "devvault_", "dev-vault", "dev_vault_open", "libduovault_vault_dev.so", "com/sun/jna", "jnidispatch", "vault_dev", "vault_crypto.", "vault_store.",
+    "DevVault", "devvault.", "devvault_", "dev-vault", "dev_vault_open",
+    "libduovault_vault_dev.so", "com/sun/jna", "jnidispatch", "vault_dev", "vault_crypto.", "vault_store.",
 )
 RELEASE_MARKERS = ("release_locked_title", "release.locked.title", "Vault locked", "Két đang khóa")
 
