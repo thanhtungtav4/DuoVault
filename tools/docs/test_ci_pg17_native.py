@@ -18,7 +18,10 @@ class PostgresNativeCI(unittest.TestCase):
 
     def test_real_apply_controls_native_test(self):
         self.assertIn('id: pg17_apply', self.apply)
-        self.assertIn('tools/db/test_pg17.py\n', self.apply)
+        self.assertIn('tools/db/test_pg17.py 2>&1 | tee "$apply_log"', self.apply)
+        self.assertIn('tools/db/native_test_guard.py --apply-receipt "$apply_log"', self.apply)
+        self.assertLess(self.apply.index('tools/db/test_pg17.py 2>&1 | tee'), self.apply.index('--apply-receipt'))
+        self.assertIn('set -euo pipefail', self.apply)
         self.assertIn("if: success() && steps.pg17_apply.outcome == 'success'", self.native)
         self.assertIn('tools/db/test_pg17.py --postgres-tests 2>&1 | tee "$log"', self.native)
         self.assertIn('set -euo pipefail', self.native)

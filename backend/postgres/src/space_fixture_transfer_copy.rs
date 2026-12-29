@@ -451,9 +451,12 @@ impl PgStore {
             lock_lifecycle_participants(conn,space).await?;
             let now=db_now(conn).await?;
             let claim=Uuid::new_v4();
-            let generation:Option<i64>=sqlx::query_scalar("UPDATE app.space_fixture_transfer_objects SET state='copy_claimed',generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND (state='reserved' OR (state='copy_claimed' AND lease_until<=to_timestamp($6))) RETURNING generation").bind(c.try_get::<Uuid,_>("transfer_id")?).bind(c.try_get::<Uuid,_>("source_object")?).bind(worker).bind(claim).bind(now.get().checked_add(TTL).ok_or(INVALID)?).bind(now.get()).fetch_optional(&mut *conn).await?;
-            let Some(generation)=generation else{return Ok(None)};
-            Ok(Some(copy_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,now).await?))
+            let stamped:Option<(i64,i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state='copy_claimed',generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND (state='reserved' OR (state='copy_claimed' AND lease_until<=to_timestamp($6))) RETURNING generation,extract(epoch FROM updated_at)::bigint,extract(epoch FROM lease_until)::bigint").bind(c.try_get::<Uuid,_>("transfer_id")?).bind(c.try_get::<Uuid,_>("source_object")?).bind(worker).bind(claim).bind(now.get().checked_add(TTL).ok_or(INVALID)?).bind(now.get()).fetch_optional(&mut *conn).await?;
+            let Some((generation,recorded,deadline))=stamped else{return Ok(None)};
+            if recorded<now.get()||deadline.checked_sub(recorded)!=Some(TTL){return Err(INVALID)}
+            let plan=copy_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,UnixSeconds::new(recorded)).await?;
+            if plan.deadline!=deadline{return Err(INVALID)}
+            Ok(Some(plan))
         }).await?;
         tx.commit().await?;
         Ok(plan)
@@ -491,11 +494,44 @@ impl PgStore {
         size: u64,
         digest: [u8; 32],
     ) -> Result<(), StoreError> {
+        self.mark_fake_transfer_object_verified_inner(worker, claim, fence, size, digest, false)
+            .await
+    }
+    /// Disposable PG fixture observation seam: wait a real DB second after
+    /// the ordinary authority snapshot, before the exact same receipt CAS.
+    /// # Errors
+    /// Same as mark, or controlled clock boundary unavailable.
+    pub async fn mark_fake_transfer_object_verified_after_real_second(
+        &self,
+        worker: Uuid,
+        claim: Uuid,
+        fence: u64,
+        size: u64,
+        digest: [u8; 32],
+    ) -> Result<(), StoreError> {
+        self.mark_fake_transfer_object_verified_inner(worker, claim, fence, size, digest, true)
+            .await
+    }
+    async fn mark_fake_transfer_object_verified_inner(
+        &self,
+        worker: Uuid,
+        claim: Uuid,
+        fence: u64,
+        size: u64,
+        digest: [u8; 32],
+        wait_second: bool,
+    ) -> Result<(), StoreError> {
         let mut tx = self.begin().await?;
         tx.run(async|conn|{
             let space=scope_space(conn,claim).await?;lock_lifecycle_participants(conn,space).await?;let now=db_now(conn).await?;
             let f=copy_facts(conn,worker,claim,fence,now).await?;if f.size!=size||f.digest!=digest{return Err(INVALID)}
-            let n=sqlx::query("UPDATE app.space_fixture_transfer_objects SET state='verified',generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,verified_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1 AND state='copy_claimed'").bind(claim).bind(now.get()).execute(conn).await?.rows_affected();if n!=1{return Err(INVALID)}
+            if wait_second {
+                let expected=now.get().checked_add(1).ok_or(INVALID)?;
+                loop {let observed=db_now(conn).await?.get();if observed>=expected{if observed!=expected{return Err(INVALID)}break}tokio::time::sleep(std::time::Duration::from_millis(10)).await;}
+            }
+            let receipt:Option<(i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state='verified',generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,verified_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1 AND state='copy_claimed' RETURNING extract(epoch FROM updated_at)::bigint,extract(epoch FROM verified_at)::bigint").bind(claim).bind(now.get()).fetch_optional(conn).await?;
+            let Some((recorded,verified))=receipt else{return Err(INVALID)};
+            if recorded<now.get()||recorded!=verified{return Err(INVALID)}
             Ok(())
         }).await?;
         tx.commit().await
@@ -519,10 +555,13 @@ impl PgStore {
             let transfer=TransferId::from_uuid(c.try_get("transfer_id")?).ok_or(INVALID)?;
             lock_purge_participants(conn,transfer).await?;
             let now=db_now(conn).await?;let claim=Uuid::new_v4();
-            let generation:Option<i64>=sqlx::query_scalar("UPDATE app.space_fixture_transfer_objects SET state=$7,generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND ((state='destination_purge_pending' AND $7='destination_purge_claimed') OR (state='published' AND $7='source_purge_claimed') OR (state=$7 AND lease_until<=to_timestamp($6))) RETURNING generation")
+            let stamped:Option<(i64,i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state=$7,generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND ((state='destination_purge_pending' AND $7='destination_purge_claimed') OR (state='published' AND $7='source_purge_claimed') OR (state=$7 AND lease_until<=to_timestamp($6))) RETURNING generation,extract(epoch FROM updated_at)::bigint,extract(epoch FROM lease_until)::bigint")
                 .bind(c.try_get::<Uuid,_>("transfer_id")?).bind(c.try_get::<Uuid,_>("source_object")?).bind(worker).bind(claim).bind(now.get().checked_add(TTL).ok_or(INVALID)?).bind(now.get()).bind(if c.try_get::<String,_>("phase")?=="cancelled"{"destination_purge_claimed"}else{"source_purge_claimed"}).fetch_optional(&mut *conn).await?;
-            let Some(generation)=generation else{return Ok(None)};
-            Ok(Some(purge_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,now).await?))
+            let Some((generation,recorded,deadline))=stamped else{return Ok(None)};
+            if recorded<now.get()||deadline.checked_sub(recorded)!=Some(TTL){return Err(INVALID)}
+            let plan=purge_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,UnixSeconds::new(recorded)).await?;
+            if plan.deadline!=deadline{return Err(INVALID)}
+            Ok(Some(plan))
         }).await?;
         tx.commit().await?;
         Ok(plan)
@@ -563,9 +602,10 @@ impl PgStore {
         tx.run(async|conn|{
             let transfer=scope_transfer(conn,claim).await?;lock_purge_participants(conn,transfer).await?;let now=db_now(conn).await?;
             let f=purge_facts(conn,worker,claim,fence,now).await?;if f.endpoint.object!=object{return Err(INVALID)}
-            let n=sqlx::query("UPDATE app.space_fixture_transfer_objects SET state=$3,generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,purged_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1").bind(claim).bind(now.get()).bind(match f.kind{FixtureTransferPurgeKind::CancelledDestination=>"destination_purged",FixtureTransferPurgeKind::RetiredSource=>"source_purged"}).execute(&mut *conn).await?.rows_affected();
-            if n!=1{return Err(INVALID)}
-            if f.kind==FixtureTransferPurgeKind::RetiredSource { crate::space_fixture_transfer_commit::finish_verified_transfer_source_in_tx(conn,TransferId::from_uuid(f.transfer).ok_or(INVALID)?,now).await?; }
+            let receipt:Option<(i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state=$3,generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,purged_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1 RETURNING extract(epoch FROM updated_at)::bigint,extract(epoch FROM purged_at)::bigint").bind(claim).bind(now.get()).bind(match f.kind{FixtureTransferPurgeKind::CancelledDestination=>"destination_purged",FixtureTransferPurgeKind::RetiredSource=>"source_purged"}).fetch_optional(&mut *conn).await?;
+            let Some((recorded,purged))=receipt else{return Err(INVALID)};
+            if recorded<now.get()||recorded!=purged{return Err(INVALID)}
+            if f.kind==FixtureTransferPurgeKind::RetiredSource { crate::space_fixture_transfer_commit::finish_verified_transfer_source_in_tx(conn,TransferId::from_uuid(f.transfer).ok_or(INVALID)?,UnixSeconds::new(recorded)).await?; }
             Ok(())
         }).await?;
         tx.commit().await

@@ -69,6 +69,10 @@ mod space_lifecycle_fixture;
 mod space_transfer_fixture;
 
 #[cfg(pg17_tests)]
+#[path = "pg17/space_transfer_clock_fixture.rs"]
+mod space_transfer_clock_fixture;
+
+#[cfg(pg17_tests)]
 #[path = "pg17/space_upload_fence_fixture.rs"]
 mod space_upload_fence_fixture;
 
