@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -63,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import com.duovault.app.R
 import com.duovault.app.ui.theme.DuoVaultColors
 import uniffi.duovault_vault_dev.Photo
+import uniffi.duovault_vault_dev.ScanProgress
 
 /** Két thử trên emulator. Mật khẩu chỉ nằm trong `remember`, không lưu qua lần dựng lại. */
 @Composable
@@ -248,6 +250,9 @@ private fun ColumnScope.Photos(model: DevVaultViewModel, state: DevVaultUiState)
             columns = GridCells.Fixed(3), horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                state.scan?.let { ScanSummary(it, state.unreadableAtOpen) }
+            }
             items(state.photos, key = { it.id }) { photo -> Tile(model, state, photo) }
         }
     }
@@ -257,6 +262,34 @@ private fun ColumnScope.Photos(model: DevVaultViewModel, state: DevVaultUiState)
         TextButton(
             onClick = { model.addSample() }, enabled = canAdd, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) { Text(stringResource(R.string.devvault_sample), color = DuoVaultColors.Accent) }
+    }
+}
+
+@Composable
+private fun ScanSummary(scan: ScanProgress, unreadableAtOpen: Boolean) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag("devvault.scan")) {
+        Text(
+            stringResource(
+                if (scan.checking) R.string.devvault_checking else R.string.devvault_checked,
+                scan.checked.toInt(), scan.total.toInt(),
+            ),
+            style = MaterialTheme.typography.bodyMedium, color = DuoVaultColors.TextSecondary,
+        )
+        if (scan.checking && unreadableAtOpen && scan.damaged + scan.missing == 0uL) {
+            Text(stringResource(R.string.devvault_scan_open), color = DuoVaultColors.Warning)
+        }
+        for ((count, label) in listOf(
+            scan.damaged to R.plurals.devvault_scan_damaged,
+            scan.missing to R.plurals.devvault_scan_missing,
+            scan.unavailable to R.plurals.devvault_scan_unavailable,
+        )) {
+            if (count > 0uL) {
+                Text(
+                    pluralStringResource(label, count.toInt(), count.toInt()),
+                    style = MaterialTheme.typography.bodyMedium, color = DuoVaultColors.Warning,
+                )
+            }
+        }
     }
 }
 

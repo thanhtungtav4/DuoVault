@@ -2,6 +2,21 @@
 <!-- Chữ của két thử, giữ khớp với các khóa devvault.* bên iOS. -->
 <resources>
     <string name="devvault_add">Add photos</string>
+    <string name="devvault_checking">Checking photos · %1$d/%2$d checked</string>
+    <string name="devvault_checked">Photos checked · %1$d/%2$d</string>
+    <string name="devvault_scan_open">Some files could not be read when the vault opened.</string>
+    <plurals name="devvault_scan_damaged">
+        <item quantity="one">%1$d damaged photo</item>
+        <item quantity="other">%1$d damaged photos</item>
+    </plurals>
+    <plurals name="devvault_scan_missing">
+        <item quantity="one">%1$d photo has a missing file</item>
+        <item quantity="other">%1$d photos have missing files</item>
+    </plurals>
+    <plurals name="devvault_scan_unavailable">
+        <item quantity="one">%1$d photo could not be checked. Reopen the vault to retry.</item>
+        <item quantity="other">%1$d photos could not be checked. Reopen the vault to retry.</item>
+    </plurals>
     <string name="devvault_confirm">Repeat the password</string>
     <string name="devvault_create_action">Create vault</string>
     <string name="devvault_create_body">Photos are encrypted on this device. The format is a prototype and may change at any time, so use fake photos only.</string>

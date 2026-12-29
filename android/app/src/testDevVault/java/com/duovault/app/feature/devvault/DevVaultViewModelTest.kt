@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -25,6 +26,7 @@ import uniffi.duovault_vault_dev.NewPhoto
 import uniffi.duovault_vault_dev.OpenedVault
 import uniffi.duovault_vault_dev.Platform
 import uniffi.duovault_vault_dev.PlatformException
+import uniffi.duovault_vault_dev.ScanProgress
 import uniffi.duovault_vault_dev.SecretItem
 
 /** Chạy lõi Rust thật qua JNA trên hệ tệp thật của máy tính. Chỉ Keystore và ảnh là giả. */
@@ -36,7 +38,8 @@ class DevVaultViewModelTest {
 
     private class MemoryPlatform : Platform {
         private val items = ConcurrentHashMap<SecretItem, ByteArray>()
-        @Volatile var refused: SecretItem? = null
+        // Ghi mốc pending trước khi đổi danh mục, rồi mới ghi mốc đã chốt.
+        @Volatile var allowedAnchorWrites: Int? = null
         @Volatile var damagedAnchor = false
         override fun load(item: SecretItem): ByteArray? {
             if (item != SecretItem.ANCHOR || !damagedAnchor) return items[item]
@@ -46,8 +49,11 @@ class DevVaultViewModelTest {
                 throw PlatformException.Unavailable()
             }
         }
-        override fun save(item: SecretItem, value: ByteArray) {
-            if (item == refused) throw PlatformException.Unavailable()
+        @Synchronized override fun save(item: SecretItem, value: ByteArray) {
+            if (item == SecretItem.ANCHOR) allowedAnchorWrites?.let {
+                if (it == 0) throw PlatformException.Unavailable()
+                allowedAnchorWrites = it - 1
+            }
             items[item] = value
         }
         override fun freeBytes(): ULong? = null
@@ -106,6 +112,77 @@ class DevVaultViewModelTest {
         open()!!.join()
         assertEquals(DevVaultPage.Unlock, state.value.page)
         unlock(secret, isRecoveryKey)!!.join()
+    }
+
+    private suspend fun DevVaultViewModel.finishedScan() = withTimeout(15_000) {
+        state.first { it.scan?.checking == false }.scan!!
+    }
+
+    @Test fun scanSeparatesBitFlipMissingAndTemporaryFailureOnReopen() = runBlocking {
+        val (model, _) = modelWithVault()
+        assertNull(model.state.value.scan)
+        model.add(DevVaultImport(4) { FakeImages.sample(it) })!!.join()
+        assertEquals(ScanProgress(4uL, 4uL, 0uL, 0uL, 0uL), model.finishedScan())
+        val files = model.state.value.photos.map { File(root, "objects/${it.id}") }
+        model.close()
+        val bytes = files[0].readBytes()
+        bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
+        files[0].writeBytes(bytes)
+        assertTrue(files[1].delete())
+        assertTrue(files[2].renameTo(File(root, "saved-object")))
+        assertTrue(files[2].mkdir())
+        model.reopen()
+        assertEquals(ScanProgress(4uL, 3uL, 1uL, 1uL, 1uL), model.finishedScan())
+        assertArrayEquals(bytes, files[0].readBytes())
+        assertEquals(4, model.state.value.photos.size)
+        model.remove(model.state.value.photos.single { it.id == files[0].name })!!.join()
+        assertEquals(ScanProgress(3uL, 2uL, 0uL, 1uL, 1uL), model.finishedScan())
+        model.close()
+    }
+
+    @Test fun scanDoesNotBlockViewingOrEditingAndLateResultCannotCrossSessions() = runBlocking {
+        val (first, _) = modelWithVault()
+        first.addSample()!!.join()
+        first.close()
+        val raw = vault()
+        val main = Thread.currentThread()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val slow = object : DevVaultInterface by raw {
+            override fun scanStep(session: ULong): ScanProgress {
+                check(Thread.currentThread() !== main)
+                val result = raw.scanStep(session)
+                if (started.count == 0L) return result
+                started.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
+                return result.copy(damaged = 1uL)
+            }
+        }
+        val model = model(slow)
+        try {
+            model.reopen()
+            withContext(Dispatchers.IO) { assertTrue(started.await(5, TimeUnit.SECONDS)) }
+            assertEquals(ScanProgress(1uL, 0uL, 0uL, 0uL, 0uL), model.state.value.scan)
+            assertTrue(model.state.value.scan!!.checking)
+            assertFalse(model.state.value.busy)
+            val photo = model.state.value.photos.single()
+            model.view(photo)!!.join()
+            assertNotNull(model.state.value.viewed?.image)
+            model.addSample()!!.join()
+            model.remove(photo)!!.join()
+            assertNotEquals(photo.id, model.state.value.photos.single().id)
+            model.close()
+            assertEquals(DevVaultUiState(), model.state.value)
+            assertFalse(raw.isUnlocked())
+            model.reopen()
+            assertEquals(ScanProgress(1uL, 1uL, 0uL, 0uL, 0uL), model.finishedScan())
+        } finally {
+            release.countDown()
+        }
+        // Đợi cả worker cũ, không kiểm ngay sau khi vừa nhả chốt.
+        coroutineContext[kotlinx.coroutines.Job]!!.children.toList().forEach { it.join() }
+        assertEquals(ScanProgress(1uL, 1uL, 0uL, 0uL, 0uL), model.state.value.scan)
+        model.close()
     }
 
     @Test fun photoSurvivesLockingAndANewModel() = runBlocking {
@@ -173,10 +250,23 @@ class DevVaultViewModelTest {
 
     @Test fun unsavedAnchorWarnsAgainstDeletingTheOriginal() = runBlocking {
         val (model, _) = modelWithVault()
-        platform.refused = SecretItem.ANCHOR
+        platform.allowedAnchorWrites = 1
         model.addSample()!!.join()
         assertEquals(1, model.state.value.photos.size)
         assertEquals(R.string.devvault_error_unsettled, model.state.value.notice)
+        assertEquals(ScanProgress(1uL, 1uL, 0uL, 0uL, 0uL), model.finishedScan())
+        assertEquals(R.string.devvault_error_unsettled, model.state.value.notice)
+        model.close()
+    }
+
+    @Test fun refusedPrepareDoesNotEnqueueAnUncommittedPhoto() = runBlocking {
+        val (model, _) = modelWithVault()
+        platform.allowedAnchorWrites = 0
+        model.addSample()!!.join()
+        assertTrue(model.state.value.photos.isEmpty())
+        assertNull(model.state.value.scan)
+        assertEquals(R.string.devvault_error_other, model.state.value.notice)
+        model.close()
     }
 
     @Test fun removingWithAnUnsavedAnchorWarnsAndReflectsTheCommittedCatalog() = runBlocking {
@@ -184,11 +274,12 @@ class DevVaultViewModelTest {
         model.addSample()!!.join()
         val photo = model.state.value.photos.single()
         model.view(photo)!!.join()
-        platform.refused = SecretItem.ANCHOR
+        platform.allowedAnchorWrites = 1
         model.remove(photo)!!.join()
         assertTrue(model.state.value.photos.isEmpty())
         assertNull(model.state.value.viewed)
         assertFalse(photo.id in model.state.value.thumbnails)
+        assertNull(model.state.value.scan)
         assertEquals(R.string.devvault_error_unsettled, model.state.value.notice)
     }
 
