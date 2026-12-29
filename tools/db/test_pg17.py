@@ -935,7 +935,10 @@ def check_0028_catalog(s):
             # account_vault_transfers; fingerprint pins its full predicate.
             # 0052 adds exactly the conditional account lock source-cut
             # trigger; full fingerprint pins its predicate and body.
-            == ["0|0|0|0|0|0|0|182|29|0|0|1|0|0|0|3|20|60"],
+            # 0065 adds precisely two referenced-side internal FK
+            # triggers on account_lock_operations. All other measured
+            # 18-axis counts remain unchanged.
+            == ["0|0|0|0|0|0|0|182|29|0|0|1|0|0|0|3|20|62"],
             "0028 inventory, indirect-access or deep "
             "identity drift present")
     require(s.send("""SELECT count(*),
@@ -1318,9 +1321,10 @@ PLANTS_0025 = [
 ]
 
 def check_0026_catalog(s):
-    """Slice 0026 end state: exact pending slot columns,
-    validated canonical constraints, begin-reference table
-    shape and ACL, nothing left _0026."""
+    """Final catalog retains every slice 0026 pending slot axis
+    and validated constraint, plus the exact 0065 immutable system
+    cancellation source; nothing left _0026. Prefix preflight
+    fingerprints still test the historical unmodified shape."""
     cols = s.send("""SELECT a.attname || ':' || ty.typname
         FROM pg_attribute AS a
         JOIN pg_class AS c ON c.oid = a.attrelid
@@ -1343,7 +1347,8 @@ def check_0026_catalog(s):
         "pending_expires_at:timestamptz",
         "pending_terminal_at:timestamptz",
         "pending_cancelled_by_device_id:uuid",
-    ], "0026 pending slot columns mismatch: " + repr(cols))
+        "pending_cancelled_by_account_lock_operation_id:uuid",
+    ], "0026/0065 final pending slot columns mismatch: " + repr(cols))
     cons = s.send("""SELECT conname FROM pg_constraint AS con
         JOIN pg_class AS c ON c.oid = con.conrelid
         WHERE c.relnamespace = 'app'::regnamespace
@@ -1358,7 +1363,8 @@ def check_0026_catalog(s):
             'uq_account_pending_device_begin_refs_generation',
             'ck_account_pending_device_begin_refs_ids',
             'ck_account_pending_device_begin_refs_generation',
-            'ck_account_pending_device_begin_refs_whole_seconds')
+            'ck_account_pending_device_begin_refs_whole_seconds',
+            'fk_device_registry_pending_lock_source')
         ORDER BY conname COLLATE "C";""")
     require(cons == [
         "ck_account_device_registries_pending_ids",
@@ -1369,9 +1375,23 @@ def check_0026_catalog(s):
         "ck_account_pending_device_begin_refs_ids",
         "ck_account_pending_device_begin_refs_whole_seconds",
         "fk_account_pending_device_begin_refs_head",
+        "fk_device_registry_pending_lock_source",
         "pk_account_pending_device_begin_refs",
         "uq_account_pending_device_begin_refs_generation",
-    ], "0026 validated constraints mismatch: " + repr(cons))
+    ], "0026/0065 final validated constraints mismatch: " + repr(cons))
+    require(s.send("""SELECT convalidated,contype,confdeltype,confupdtype,
+        (SELECT array_agg(a.attname::text ORDER BY k.ord)
+         FROM unnest(conkey) WITH ORDINALITY AS k(attnum,ord)
+         JOIN pg_attribute a ON a.attrelid=conrelid AND a.attnum=k.attnum),
+        (SELECT array_agg(a.attname::text ORDER BY k.ord)
+         FROM unnest(confkey) WITH ORDINALITY AS k(attnum,ord)
+         JOIN pg_attribute a ON a.attrelid=confrelid AND a.attnum=k.attnum)
+        FROM pg_constraint
+        WHERE conrelid='app.account_device_registries'::regclass
+          AND confrelid='app.account_lock_operations'::regclass
+          AND conname='fk_device_registry_pending_lock_source';""") ==
+        ["t|f|r|a|{account_id,pending_cancelled_by_account_lock_operation_id}|{account_id,operation_id}"],
+        "0065 exact validated pending cancellation source FK")
     require(s.send("""SELECT count(*) FROM pg_constraint AS con
         JOIN pg_class AS c ON c.oid = con.conrelid
         WHERE c.relnamespace = 'app'::regnamespace
@@ -4483,8 +4503,9 @@ def check_0032_old_matrix_plant(cid):
 
 
 def check_0032_catalog(s):
-    """Slice 0032 end state: the head at 39 columns with the
-    twelve axis columns nullable and default-free in attnum
+    """Final catalog: the slice 0032 head plus one validated 0065
+    nullable source axis (40 columns), with the original twelve
+    axis columns nullable and default-free in attnum
     order, 14 validated check constraints under their
     canonical names, nothing left _0032, and both replaced
     functions owner-only."""
@@ -4529,8 +4550,8 @@ def check_0032_catalog(s):
         FROM pg_class
         WHERE relnamespace = 'app'::regnamespace
           AND relname = 'account_device_registries';""")
-            == ["39|14"],
-            "0032 head shape is not 39 columns, "
+            == ["40|14"],
+            "0032/0065 final head shape is not exactly 40 columns, "
             "14 check constraints")
     cons = s.send("""SELECT conname FROM pg_constraint AS con
         JOIN pg_class AS c ON c.oid = con.conrelid
