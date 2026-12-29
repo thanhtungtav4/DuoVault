@@ -175,9 +175,9 @@ impl DevVault {
 impl DevVault {
     fn verify_file(&self, session: u64, id: FileId) -> Result<Health, VaultError> {
         let (opened, missing) = self.with(session, |open| {
-            Ok(open
-                .reads
-                .observe(self.epoch.clone(), session, || open.store.open(&id)))
+            Ok(open.reads.observe(self.epoch.clone(), session, || {
+                open.store.prepare_check(&id)
+            }))
         })?;
         self.still(session)?;
         #[cfg(test)]
@@ -189,8 +189,9 @@ impl DevVault {
         {
             hook();
         }
-        // Như Store::check, kiểm cả phần đệm và dùng bộ đệm Zeroizing của lõi.
-        let verified = opened.and_then(|mut file| Ok(file.verify_all()?));
+        // Như Store::check, kiểm digest đã ký trên cùng lần đọc AEAD, kể cả
+        // phần đệm. Reader mang phiên; phần xác thực không giữ khóa Open.
+        let verified = opened.and_then(|check| check.verify());
         self.still(session)?;
         Ok(Health::classify(verified, missing))
     }

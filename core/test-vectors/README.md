@@ -28,3 +28,5 @@ Hàm băm có khóa của server không có trong bản di động (ADR-0014, Q6
 |---|---|
 | `rfc4231-hmac-sha256.json` | Bảy ca HMAC-SHA-256 của RFC 4231 §4; ca 5 cắt còn 128 bit |
 | `server-digest-v1.json` | Cách tách miền và ghép trường của `core/server-digest`, tính độc lập bằng `hmac` của Python. Khóa là mẫu đếm, không dùng ở đâu khác |
+
+Synthetic signed-digest regression: `generate_check_digest_fixture.py --check` checks the separate tiny backup/object files derived from the existing public v1 fixture using its independent generator; the alternate object is authenticated with the same synthetic context/key and distinct salt/prefix but does not match the signed digest. No production data or original vector changes.
