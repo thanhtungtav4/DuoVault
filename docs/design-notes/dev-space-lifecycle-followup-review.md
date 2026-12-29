@@ -1,0 +1,88 @@
+# Dev Space lifecycle followup — local fixture review
+
+Status: local candidate stacked on exact Work8 checkpoint `ac84ab2`; no
+remote, merge, AC or gate claim. All identities, provider bytes and proof
+assertions below are disposable fixtures. Migration 0055–0058 is provisional
+until the actual approved merge order is established. Earlier migrations
+are byte-unchanged. Exact PostgreSQL 17.12 prefix58 catalog:
+`73dd088cdda25a84898b28036abdcb6b21502c45c96c7236c1628d72981a793d`
+(108 tables, 184 functions, 272 indexes, 249 user triggers).
+
+## Authority transition matrix
+
+| Pair / transition | Actual fixture evidence | RED / residual distinction |
+|---|---|---|
+| Request/cancel ownership transfer | Existing actual native `waiting_request_cancel_never_revives_old_upload_fence`, `request_and_cancel_in_one_transaction_require_two_distinct_head_advances`: distinct and same-tx bumps, stale verified upload denied. | Generic old lifecycle-only head control accepted a row and rolled back; not a separate old-code RED for every pair. |
+| Cloud quota lock/clear | Existing actual TCP `fixture_cloud_policy_tcp_lock_clear_old_read_and_upload_never_revive`, same fake drive actual zero→verified restored capacity, stale issued/in-flight read and old upload denied, fresh lawful read/write. | Separate actual authority distinction; no real provider or security unlock. |
+| RecoveryHold/recover | Existing real PG native before-24h recover and stale upload deny, direct deadline tamper deny. | Physical 24h expiry-first not run; native domain simulated boundary only, no clock seam. |
+| Overlimit/resolve | Existing actual verified ownership composite enters overlimit, source verified cleanup, device revoke preserves quota lock. | ResolveOverLimit absent closed sensitive grant mapper, Smith-open; no manufactured clear. |
+| Expiry/extend | Existing actual 110s lawful expiry, 90s ticket naturally expired, stale 7d upload denied. | ExtendSpace explicitly not authorized; no reverse pair claim. |
+| Delete-mode actual pair | `space_delete_mode_fixture::delete_mode_change_cuts_old_verified_upload_and_preserves_manifest_until_fresh_commit`: Recovery24h→Immediate→Recovery24h each exactly +1 nonmanifest fence, old verified upload denied, fresh commit lawful. `delete_mode_member_denied_exact_member_notice_and_raw_source_forgery_denied`: member denied, exact member notice, forged source denied. | Old adapter unsupported; not an independent old-code RED. True mode changes only, same-mode new operation denied rather than fake success. Native grant maps ChangeSpaceConfiguration→ChangeDeleteMode, exact session/mode/operation/fence + paired account and Space ledger/audit. |
+| Manual cloud migration begin/abort/verified cleanup | `dev_cloud_migration_http::fixture_cloud_migration_tcp_begin_abort_verified_cleanup_old_upload_never_revives`: native Begin→Abort before copy bytes→actual fake destination DELETE and independent authenticated verification→native ConfirmCleanup Idle, native quota Held→Released only after proof, exact pending notices, stale write denied/fresh postterminal succeeds. Actual TCP owner/member source bytes in all lawful phases; pre-Begin issued/served source reads remain valid because source authority did not change, destination denied. Native `raw_cloud_migration_axes_witness_and_roles_fail_closed` direct wrong alias/session/member/source/witness/deferred provenance/role negatives, rollback only. | Old storage witness already denied stale writes; old idle-only source-read guard would deny active source (static, not old actual RED). First manual pre-copy abort slice only; no full copy/progress/ownership commit/second migration, no real provider reauth or dispatch. |
+| Account lock/unlock/close | Existing Work7 real PG account cuts; subsequent account API separate Work9. | Lawful unlock waits24h, no short fake unlock. Old upload account epoch binding separate Work9. |
+| Security lock/unlock | Actual native and independent fallback security revoke cuts below. | Real DEK/key reconciliation and G2/clear path not available, no fabricated unlock. |
+| Other one-way phase/owner/member | Existing exact lifecycle/storage one-use witness, actual verified owner publish and system departure, verified deletion and quota release only after confirmed purge. | Generic future Frozen/domain absent not exercised. |
+
+## Device revoke — state independent
+
+Existing Work8 actual native valid full ledger, unsupported history, mixed
+normal+unsupported Space, RecoveryHold, DeletePending, Deleted, lawful
+observed expiry, waiting/copy, actual overlimit and retained source cleanup
+obligation, verified old-source deletion, all content cuts and no fabricated
+audit. New explicit controls:
+
+- `space_security_fallback_fixture::device_revoke_while_cloud_quota_locked_preserves_policy_and_all_content_cuts`:
+  genuine native cloud policy lock via scoped synthetic capacity fixture
+  (separate existing actual fake-provider TCP capacity proof); revoke commits,
+  cloud flag retained, effective security and exact policy/upload fence +1,
+  old permit egress0 and verified upload denied.
+- `dev_lifecycle_http::fixture_lifecycle_tcp_definitive_failure_mixed_space_revoke_zero_new_bytes`:
+  fake provider explicitly configured for actual present registered object and
+  exact episode/claim/fence, independent authenticated verification, native
+  DefinitiveFailure keeps DeletePending/progress and source bytes, quota/slot
+  retained, no DELETE or completion claim. Real device revoke across failed
+  owner Space + normal participant Space: both old permits 0 new bytes, old
+  upload denied, exact retry no extra event. Native direct source forgery and
+  mismatched receipt negative; generic transport/unverified failure is not
+  definitive. Later confirmed cleanup remains separate, no auto terminal.
+- Actual second cloud TCP case revokes real secondary in both Copying and
+  AbortedCleanupPending, preserves exact migration phase/Held quota/source/
+  destination cleanup obligation, effective security and old egress0. No fake
+  unfreeze or security unlock.
+
+Active lawful audit-purged historical fixture remains mandatory BLOCK until
+an approved real historical time seam; no disabled guard or backdating.
+Closure-specific retained provider/retained copy, post-Deleted source receipt
+policy, ExtendSpace, actual security unlock and overlimit sensitive grant
+remain separate decisions. Cloud migration domain explicitly freezes ordinary
+membership/config/file/ownership/delete/closure changes until verified
+cleanup; exact composition policy Smith-open. Device security revocation is
+independent and does not invent an ordinary membership/closure exception.
+
+## Authoritative worker clock
+
+Controlled old exact checkpoint PG17.12: actual app role holds exact object
+row lock, samples DB whole-second, waits to next actual DB second, then makes
+copy claim, copy verification, cancelled destination purge claim or purge
+receipt CAS. Four target statements reject 55000; rollback-only guard
+controls, not proof of provider bytes. New additive 0058 uses one actual
+locked-row trigger time for worker lease/event; proposed timestamp still
+recent and not future, proposed lease exactly +120s, receipt time matches
+proposal; null/wrong input denied. Actual old lease expiry, exact phase,
+source, recipient auth and CAS checks unchanged. Adapter consumes RETURNING
+actual generation/time/deadline and uses actual source-cleanup event.
+
+Actual isolated GREEN6/6: four controlled boundary cases, raw wrong 121s
+lease and wrong receipt time denied, actual 120s expiry late native and raw
+receipt denied without mutation. Existing native transfer16/16 and TCP4/4
+actual regressions passed on the same clock guard body. No separate old RED
+for retired-source purge, which shares exact stamp branch.
+
+The historical owner-composite SQL fixture also had a separate stale
+transaction timestamp at invite acceptance. Controlled actual prefix52
+old consumes after actual real second and old acceptance rejects55000;
+corrected fresh DB acceptance preserves original incomplete transfer
+COMMIT55000/no mutation, complete accepted and same-owner control. Only
+fixture timestamp changed, no old migration or invitation policy change.
+
+Local exact PG17 native guard: 157 PostgreSQL + 24 app + 4 seed, 185/185 listed names exactly once, zero failures or ignored. Docker full, static 6842/2973 controls, PG fixture strict Clippy, broker/proxy all-feature strict Clippy and 82 tests, Docs60, runner103, guard11, fmt and metadata locked all passed. Ordinary strict workspace Clippy passed; all ordinary unit/integration groups completed (3259 passed, 0 failed, 62 PG opt-ins ignored), then ordinary doctests were deliberately paused at the boundary to transfer the shared build target to the higher-priority Work10. Full ordinary doctest receipt remains pending. ExtendSpace was approved later for a separate stacked fixture slice; the current checkpoint does not implement it yet. This note does not claim release readiness or other Smith decisions.

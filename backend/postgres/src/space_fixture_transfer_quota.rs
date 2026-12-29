@@ -353,7 +353,7 @@ fn fingerprint(
     }))
 }
 
-async fn load_quota(
+pub(crate) async fn load_quota(
     conn: &mut PgConnection,
     expected: ExpectedAccountQuotaLedgerBinding,
     now: UnixSeconds,

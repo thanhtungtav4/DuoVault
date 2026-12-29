@@ -1261,7 +1261,7 @@ async fn observe_cloud_policy(
 /// Stage one real reserved upload and its write ticket. Complete the
 /// fixture's provider verification optionally, but never publish the item.
 #[allow(clippy::too_many_arguments)]
-async fn stage_cloud_test_upload(
+pub(super) async fn stage_cloud_test_upload(
     pg: &PgStore,
     actor: FixtureVerifiedDevice,
     space: SpaceId,

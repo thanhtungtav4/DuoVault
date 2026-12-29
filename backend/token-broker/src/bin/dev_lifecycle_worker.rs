@@ -77,6 +77,10 @@ async fn run() -> Option<()> {
                 break;
             }
             StepOutcome::Completed => marker("fixture lifecycle completed"),
+            StepOutcome::DefinitiveFailure => {
+                marker("fixture lifecycle definitive failure recorded");
+                break;
+            }
         }
     }
     // This exit is just completion of a bounded worker round. It is not a

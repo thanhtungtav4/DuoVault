@@ -57,7 +57,7 @@ pub(crate) async fn account_ledger(
     let policy = AccountOperationLedgerPolicy {
         max_tracked_entries: u(cap)?,
     };
-    let rows=sqlx::query("SELECT e.operation_id,e.sequence,e.fingerprint,e.family,e.kind,e.outcome,e.resulting_generation,extract(epoch FROM e.recorded_at)::bigint AS recorded,r.space_id,r.member_account_id,cr.space_id AS created_space_id,c.cloud_connection_id,d.subject_id AS device_id FROM app.account_operation_ledger_entries e LEFT JOIN app.space_membership_operation_refs r USING(account_id,operation_id) LEFT JOIN app.space_creation_operation_refs cr USING(account_id,operation_id) LEFT JOIN app.account_cloud_connections c ON c.owner_account_id=e.account_id AND c.last_operation_id=e.operation_id AND c.generation=1 AND c.last_operation_kind='create' LEFT JOIN app.account_audit_log_entries d ON d.account_id=e.account_id AND d.source_operation_id=e.operation_id AND d.source_kind='device' AND d.subject_kind='device' AND ((e.kind='enroll' AND d.kind='device_enrolled') OR (e.kind='revoke' AND d.kind='device_revoked')) WHERE e.account_id=$1 ORDER BY e.sequence").bind(a).fetch_all(&mut *conn).await?;
+    let rows=sqlx::query("SELECT e.operation_id,e.sequence,e.fingerprint,e.family,e.kind,e.outcome,e.resulting_generation,extract(epoch FROM e.recorded_at)::bigint AS recorded,r.space_id,r.member_account_id,cr.space_id AS created_space_id,c.cloud_connection_id,d.subject_id AS device_id,dm.space_id AS delete_mode_space FROM app.account_operation_ledger_entries e LEFT JOIN app.space_fixture_delete_mode_refs dm ON dm.account_id=e.account_id AND dm.operation_id=e.operation_id LEFT JOIN app.space_membership_operation_refs r ON r.account_id=e.account_id AND r.operation_id=e.operation_id LEFT JOIN app.space_creation_operation_refs cr ON cr.account_id=e.account_id AND cr.operation_id=e.operation_id LEFT JOIN app.account_cloud_connections c ON c.owner_account_id=e.account_id AND c.last_operation_id=e.operation_id AND c.generation=1 AND c.last_operation_kind='create' LEFT JOIN app.account_audit_log_entries d ON d.account_id=e.account_id AND d.source_operation_id=e.operation_id AND d.source_kind='device' AND d.subject_kind='device' AND ((e.kind='enroll' AND d.kind='device_enrolled') OR (e.kind='revoke' AND d.kind='device_revoked')) WHERE e.account_id=$1 ORDER BY e.sequence").bind(a).fetch_all(&mut *conn).await?;
     if u(count)? != rows.len() as u64 {
         return Err(INVALID);
     }
@@ -135,6 +135,23 @@ pub(crate) async fn account_ledger(
                         OperationTarget::Device(device),
                         action,
                         OperationRecordedOutcome::Device(outcome),
+                    )
+                }
+                ("sensitive", "change_space_configuration", "applied") => {
+                    let space = id(
+                        r.try_get::<Option<Uuid>, _>("delete_mode_space")?
+                            .ok_or(INVALID)?,
+                        SpaceId::from_uuid,
+                    )?;
+                    use duovault_domain::operation_ledger::{
+                        SensitiveOperationKind, SensitiveOperationTarget, SensitiveRecordedOutcome,
+                    };
+                    (
+                        OperationFamily::Sensitive,
+                        OperationKind::Sensitive(SensitiveOperationKind::ChangeSpaceConfiguration),
+                        OperationTarget::Sensitive(SensitiveOperationTarget::Space(space)),
+                        Some(SensitiveAction::ChangeSpaceConfiguration { space }),
+                        OperationRecordedOutcome::Sensitive(SensitiveRecordedOutcome::Applied),
                     )
                 }
                 ("membership", kind, result) => {
@@ -229,7 +246,7 @@ pub(crate) async fn space_ledger(
     let policy = SpaceOperationLedgerPolicy {
         max_tracked_entries: u(cap)?,
     };
-    let rows=sqlx::query("SELECT e.operation_id,e.sequence,e.fingerprint,e.family,e.kind,e.outcome,e.resulting_generation,extract(epoch FROM e.recorded_at)::bigint AS recorded,r.member_account_id,st.destination_cloud_connection_id,st.destination_storage_connection_id,ur.upload_id,ur.item_id,ur.actor_account_id AS upload_actor, ir.item_id AS deleted_item_id, ir.actor_account_id AS item_actor, ir.kind AS item_kind,lr.actor_account_id AS lifecycle_actor,lr.kind AS lifecycle_kind,tr.kind AS transfer_kind,tr.recipient_account_id AS transfer_recipient,tr.actor_account_id AS transfer_actor,sr.member_account_id AS system_member,sr.cause AS system_cause,paired.member_account_id AS paired_member,paired.cause AS paired_cause,cr.account_id AS creator,run.from_owner AS run_from,run.to_owner AS run_to,published.source_cloud AS published_source_cloud,published.source_storage AS published_source_storage,published.from_owner AS published_from FROM app.space_operation_ledger_entries e LEFT JOIN app.space_creation_operation_refs cr ON cr.space_id=e.space_id LEFT JOIN app.space_fixture_transfer_runs run ON run.space_id=e.space_id AND e.operation_id IN(run.begin_operation,run.commit_operation,run.storage_observation_operation,run.source_cleanup_operation) LEFT JOIN app.space_fixture_transfer_runs published ON published.space_id=e.space_id AND published.source_storage_genesis_operation=e.operation_id AND published.phase IN('published','complete') LEFT JOIN app.space_membership_operation_refs r ON r.space_id=e.space_id AND r.lifecycle_operation_id=e.operation_id LEFT JOIN app.space_cloud_storages st ON st.space_id=e.space_id AND st.generation=1 AND st.last_operation_id=e.operation_id LEFT JOIN app.space_upload_operation_refs ur ON ur.space_id=e.space_id AND ur.operation_id=e.operation_id LEFT JOIN app.space_fixture_lifecycle_refs lr ON lr.space_id=e.space_id AND lr.operation_id=e.operation_id LEFT JOIN app.space_item_operation_refs ir ON ir.space_id=e.space_id AND ir.operation_id=e.operation_id LEFT JOIN app.space_fixture_transfer_refs tr ON tr.space_id=e.space_id AND tr.operation_id=e.operation_id LEFT JOIN app.space_fixture_system_departure_refs sr ON sr.space_id=e.space_id AND sr.operation_id=e.operation_id LEFT JOIN app.space_fixture_system_departure_refs paired ON paired.space_id=e.space_id AND paired.lifecycle_operation_id=e.operation_id WHERE e.space_id=$1 ORDER BY e.sequence").bind(s).fetch_all(&mut *conn).await?;
+    let rows=sqlx::query("SELECT e.operation_id,e.sequence,e.fingerprint,e.family,e.kind,e.outcome,e.resulting_generation,extract(epoch FROM e.recorded_at)::bigint AS recorded,r.member_account_id,st.destination_cloud_connection_id,st.destination_storage_connection_id,ur.upload_id,ur.item_id,ur.actor_account_id AS upload_actor, ir.item_id AS deleted_item_id, ir.actor_account_id AS item_actor, ir.kind AS item_kind,lr.actor_account_id AS lifecycle_actor,lr.kind AS lifecycle_kind,tr.kind AS transfer_kind,tr.recipient_account_id AS transfer_recipient,tr.actor_account_id AS transfer_actor,sr.member_account_id AS system_member,sr.cause AS system_cause,paired.member_account_id AS paired_member,paired.cause AS paired_cause,cr.account_id AS creator,run.from_owner AS run_from,run.to_owner AS run_to,published.source_cloud AS published_source_cloud,published.source_storage AS published_source_storage,published.from_owner AS published_from,cm.migration_id,cm.owner AS migration_owner,cmg.source_cloud AS migration_genesis_cloud,cmg.source_storage AS migration_genesis_storage FROM app.space_operation_ledger_entries e LEFT JOIN app.space_creation_operation_refs cr ON cr.space_id=e.space_id LEFT JOIN app.space_fixture_transfer_runs run ON run.space_id=e.space_id AND e.operation_id IN(run.begin_operation,run.commit_operation,run.storage_observation_operation,run.source_cleanup_operation) LEFT JOIN app.space_fixture_transfer_runs published ON published.space_id=e.space_id AND published.source_storage_genesis_operation=e.operation_id AND published.phase IN('published','complete') LEFT JOIN app.space_fixture_cloud_migration_runs cm ON cm.space_id=e.space_id AND e.operation_id IN(cm.begin_operation,cm.abort_operation,cm.cleanup_operation) LEFT JOIN app.space_fixture_cloud_migration_runs cmg ON cmg.space_id=e.space_id AND cmg.source_storage_genesis_operation=e.operation_id LEFT JOIN app.space_membership_operation_refs r ON r.space_id=e.space_id AND r.lifecycle_operation_id=e.operation_id LEFT JOIN app.space_cloud_storages st ON st.space_id=e.space_id AND st.generation=1 AND st.last_operation_id=e.operation_id LEFT JOIN app.space_upload_operation_refs ur ON ur.space_id=e.space_id AND ur.operation_id=e.operation_id LEFT JOIN app.space_fixture_lifecycle_refs lr ON lr.space_id=e.space_id AND lr.operation_id=e.operation_id LEFT JOIN app.space_item_operation_refs ir ON ir.space_id=e.space_id AND ir.operation_id=e.operation_id LEFT JOIN app.space_fixture_transfer_refs tr ON tr.space_id=e.space_id AND tr.operation_id=e.operation_id LEFT JOIN app.space_fixture_system_departure_refs sr ON sr.space_id=e.space_id AND sr.operation_id=e.operation_id LEFT JOIN app.space_fixture_system_departure_refs paired ON paired.space_id=e.space_id AND paired.lifecycle_operation_id=e.operation_id WHERE e.space_id=$1 ORDER BY e.sequence").bind(s).fetch_all(&mut *conn).await?;
     if u(count)? != rows.len() as u64 {
         return Err(INVALID);
     }
@@ -256,12 +273,14 @@ pub(crate) async fn space_ledger(
                     let cloud = id(
                         r.try_get::<Option<Uuid>, _>("destination_cloud_connection_id")?
                             .or(r.try_get::<Option<Uuid>, _>("published_source_cloud")?)
+                            .or(r.try_get::<Option<Uuid>, _>("migration_genesis_cloud")?)
                             .ok_or(INVALID)?,
                         CloudConnectionId::from_uuid,
                     )?;
                     let storage = id(
                         r.try_get::<Option<Uuid>, _>("destination_storage_connection_id")?
                             .or(r.try_get::<Option<Uuid>, _>("published_source_storage")?)
+                            .or(r.try_get::<Option<Uuid>, _>("migration_genesis_storage")?)
                             .ok_or(INVALID)?,
                         StorageConnectionId::from_uuid,
                     )?;
@@ -405,6 +424,7 @@ pub(crate) async fn space_ledger(
                     | "observe_space_expiry"
                     | "set_cloud_lock"
                     | "clear_cloud_lock"
+                    | "change_delete_mode"
                     | "confirm_provider_deletion"),
                     "applied",
                 ) => {
@@ -418,6 +438,7 @@ pub(crate) async fn space_ledger(
                             "recover" => LifecycleSpaceOperationKind::Recover,
                             "set_cloud_lock" => LifecycleSpaceOperationKind::SetCloudLock,
                             "clear_cloud_lock" => LifecycleSpaceOperationKind::ClearCloudLock,
+                            "change_delete_mode" => LifecycleSpaceOperationKind::ChangeDeleteMode,
                             "observe_time" => LifecycleSpaceOperationKind::ObserveTime,
                             "observe_space_expiry" => {
                                 LifecycleSpaceOperationKind::ObserveSpaceExpiry
@@ -511,6 +532,37 @@ pub(crate) async fn space_ledger(
                         ),
                     )
                 }
+                (
+                    "space_cloud_migration",
+                    kind @ ("begin" | "abort" | "confirm_cleanup"),
+                    "applied",
+                ) => (
+                    SpaceOperationFamily::SpaceCloudMigration,
+                    SpaceOperationKind::SpaceCloudMigration(match kind {
+                        "begin" => SpaceCloudMigrationOperationKind::Begin,
+                        "abort" => SpaceCloudMigrationOperationKind::Abort,
+                        _ => SpaceCloudMigrationOperationKind::ConfirmCleanup,
+                    }),
+                    SpaceOperationTarget::Migration {
+                        migration_id: id(
+                            r.try_get::<Option<Uuid>, _>("migration_id")?
+                                .ok_or(INVALID)?,
+                            duovault_domain::ids::SpaceCloudMigrationId::from_uuid,
+                        )?,
+                    },
+                    if kind == "confirm_cleanup" {
+                        None
+                    } else {
+                        Some(id(
+                            r.try_get::<Option<Uuid>, _>("migration_owner")?
+                                .ok_or(INVALID)?,
+                            AccountId::from_uuid,
+                        )?)
+                    },
+                    SpaceOperationRecordedOutcome::SpaceCloudMigration(
+                        SpaceCloudMigrationRecordedOutcome::Applied,
+                    ),
+                ),
                 ("space_cloud_migration", "observe_ownership_transfer", "applied") => (
                     SpaceOperationFamily::SpaceCloudMigration,
                     SpaceOperationKind::SpaceCloudMigration(
@@ -583,6 +635,10 @@ pub(crate) async fn space_ledger(
                     ),
                     SpaceOperationTarget::LifecycleTransfer { recipient, .. },
                 ) => Some(SensitiveAction::TransferOwnership { space, recipient }),
+                (
+                    SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::ChangeDeleteMode),
+                    SpaceOperationTarget::Space(_),
+                ) => Some(SensitiveAction::ChangeSpaceConfiguration { space }),
                 (
                     SpaceOperationKind::Lifecycle(LifecycleSpaceOperationKind::RequestDelete),
                     SpaceOperationTarget::Space(_),

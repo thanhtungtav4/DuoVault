@@ -284,7 +284,7 @@ impl PgStore {
             let policy=i(l.policy_version().get())?;
             let generation=i(l.generation())?;
             let live:(i64,i64,i64)=sqlx::query_as("UPDATE app.spaces SET generation=generation+1,policy_version=$2,updated_at=to_timestamp($3) WHERE space_id=$1 AND policy_version=$4 RETURNING membership_version,manifest_version,generation").bind(s).bind(policy).bind(now.get()).bind(i(input.policy_version.get())?).fetch_one(&mut *conn).await?;
-            sqlx::query("UPDATE app.space_lifecycles SET phase_kind='transfer_copying',transfer_origin='voluntary',copy_started_at=to_timestamp($2),required_copy_total_bytes=$3,policy_version=$4,generation=$5,last_event_at=to_timestamp($2),last_operation_id=$6,last_operation_kind='begin_transfer_copy',last_operation_actor_account_id=$7,last_operation_outcome='applied',last_operation_resulting_policy_version=$4,last_param_transfer_id=NULL,last_param_readiness_available_bytes=$8,last_param_readiness_required_bytes=$3 WHERE space_id=$1 AND phase_kind='transfer_waiting' AND transfer_id=$9")
+            sqlx::query("UPDATE app.space_lifecycles SET phase_kind='transfer_copying',transfer_origin='voluntary',copy_started_at=to_timestamp($2),required_copy_total_bytes=$3,policy_version=$4,generation=$5,last_event_at=to_timestamp($2),last_operation_id=$6,last_operation_kind='begin_transfer_copy',last_param_delete_mode=NULL,last_operation_actor_account_id=$7,last_operation_outcome='applied',last_operation_resulting_policy_version=$4,last_param_transfer_id=NULL,last_param_readiness_available_bytes=$8,last_param_readiness_required_bytes=$3 WHERE space_id=$1 AND phase_kind='transfer_waiting' AND transfer_id=$9")
                 .bind(s).bind(now.get()).bind(i(bytes)?).bind(policy).bind(generation).bind(input.operation.as_uuid()).bind(input.recipient.as_uuid()).bind(i(capacity.available)?).bind(input.transfer.as_uuid()).execute(&mut *conn).await?;
             let e=ledger.to_record().entries.pop().ok_or(INVALID)?;
             sqlx::query("INSERT INTO app.space_operation_ledger_entries(space_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,$3,$4,'lifecycle','begin_transfer_copy','applied',$5,to_timestamp($6))").bind(s).bind(input.operation.as_uuid()).bind(i(e.sequence)?).bind(e.fingerprint.as_bytes().as_slice()).bind(generation).bind(now.get()).execute(&mut *conn).await?;
@@ -296,7 +296,7 @@ impl PgStore {
             }
             let a=rows.audit.to_record();
             let seq=i(a.entries().last().ok_or(INVALID)?.sequence)?;
-            sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind='transfer_copy_started',last_operation_item_id=NULL,last_operation_actor_kind='account',last_operation_actor_account_id=$5,last_operation_recovery_deadline=NULL,last_operation_sequence=$2 WHERE space_id=$1").bind(s).bind(seq).bind(now.get()).bind(input.operation.as_uuid()).bind(input.recipient.as_uuid()).execute(&mut *conn).await?;
+            sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind='transfer_copy_started',last_operation_item_id=NULL,last_operation_actor_kind='account',last_operation_actor_account_id=$5,last_operation_recovery_deadline=NULL,last_operation_sequence=$2,last_operation_migration_mode=NULL,last_operation_aborter=NULL,last_operation_cleanup_kind=NULL,last_operation_failure_cause=NULL,last_operation_authorization_lost_side=NULL WHERE space_id=$1").bind(s).bind(seq).bind(now.get()).bind(input.operation.as_uuid()).bind(input.recipient.as_uuid()).execute(&mut *conn).await?;
             sqlx::query("INSERT INTO app.space_audit_log_entries(space_id,sequence,source_kind,source_operation_id,kind,actor_kind,actor_account_id,occurred_at) VALUES($1,$2,'lifecycle',$3,'transfer_copy_started','account',$4,to_timestamp($5))").bind(s).bind(seq).bind(input.operation.as_uuid()).bind(input.recipient.as_uuid()).bind(now.get()).execute(&mut *conn).await?;
             enqueue_space_fixture_notice(conn,input.space,input.operation.as_uuid(),"lifecycle","owner","transfer_copy_started",row.owner,now).await?;
             enqueue_space_fixture_notice(conn,input.space,input.operation.as_uuid(),"lifecycle","member","transfer_copy_started",input.recipient,now).await?;
@@ -451,9 +451,12 @@ impl PgStore {
             lock_lifecycle_participants(conn,space).await?;
             let now=db_now(conn).await?;
             let claim=Uuid::new_v4();
-            let generation:Option<i64>=sqlx::query_scalar("UPDATE app.space_fixture_transfer_objects SET state='copy_claimed',generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND (state='reserved' OR (state='copy_claimed' AND lease_until<=to_timestamp($6))) RETURNING generation").bind(c.try_get::<Uuid,_>("transfer_id")?).bind(c.try_get::<Uuid,_>("source_object")?).bind(worker).bind(claim).bind(now.get().checked_add(TTL).ok_or(INVALID)?).bind(now.get()).fetch_optional(&mut *conn).await?;
-            let Some(generation)=generation else{return Ok(None)};
-            Ok(Some(copy_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,now).await?))
+            let stamped:Option<(i64,i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state='copy_claimed',generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND (state='reserved' OR (state='copy_claimed' AND lease_until<=to_timestamp($6))) RETURNING generation,extract(epoch FROM updated_at)::bigint,extract(epoch FROM lease_until)::bigint").bind(c.try_get::<Uuid,_>("transfer_id")?).bind(c.try_get::<Uuid,_>("source_object")?).bind(worker).bind(claim).bind(now.get().checked_add(TTL).ok_or(INVALID)?).bind(now.get()).fetch_optional(&mut *conn).await?;
+            let Some((generation,recorded,deadline))=stamped else{return Ok(None)};
+            if recorded<now.get()||deadline.checked_sub(recorded)!=Some(TTL){return Err(INVALID)}
+            let plan=copy_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,UnixSeconds::new(recorded)).await?;
+            if plan.deadline!=deadline{return Err(INVALID)}
+            Ok(Some(plan))
         }).await?;
         tx.commit().await?;
         Ok(plan)
@@ -495,7 +498,9 @@ impl PgStore {
         tx.run(async|conn|{
             let space=scope_space(conn,claim).await?;lock_lifecycle_participants(conn,space).await?;let now=db_now(conn).await?;
             let f=copy_facts(conn,worker,claim,fence,now).await?;if f.size!=size||f.digest!=digest{return Err(INVALID)}
-            let n=sqlx::query("UPDATE app.space_fixture_transfer_objects SET state='verified',generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,verified_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1 AND state='copy_claimed'").bind(claim).bind(now.get()).execute(conn).await?.rows_affected();if n!=1{return Err(INVALID)}
+            let receipt:Option<(i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state='verified',generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,verified_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1 AND state='copy_claimed' RETURNING extract(epoch FROM updated_at)::bigint,extract(epoch FROM verified_at)::bigint").bind(claim).bind(now.get()).fetch_optional(conn).await?;
+            let Some((recorded,verified))=receipt else{return Err(INVALID)};
+            if recorded<now.get()||recorded!=verified{return Err(INVALID)}
             Ok(())
         }).await?;
         tx.commit().await
@@ -519,10 +524,13 @@ impl PgStore {
             let transfer=TransferId::from_uuid(c.try_get("transfer_id")?).ok_or(INVALID)?;
             lock_purge_participants(conn,transfer).await?;
             let now=db_now(conn).await?;let claim=Uuid::new_v4();
-            let generation:Option<i64>=sqlx::query_scalar("UPDATE app.space_fixture_transfer_objects SET state=$7,generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND ((state='destination_purge_pending' AND $7='destination_purge_claimed') OR (state='published' AND $7='source_purge_claimed') OR (state=$7 AND lease_until<=to_timestamp($6))) RETURNING generation")
+            let stamped:Option<(i64,i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state=$7,generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND ((state='destination_purge_pending' AND $7='destination_purge_claimed') OR (state='published' AND $7='source_purge_claimed') OR (state=$7 AND lease_until<=to_timestamp($6))) RETURNING generation,extract(epoch FROM updated_at)::bigint,extract(epoch FROM lease_until)::bigint")
                 .bind(c.try_get::<Uuid,_>("transfer_id")?).bind(c.try_get::<Uuid,_>("source_object")?).bind(worker).bind(claim).bind(now.get().checked_add(TTL).ok_or(INVALID)?).bind(now.get()).bind(if c.try_get::<String,_>("phase")?=="cancelled"{"destination_purge_claimed"}else{"source_purge_claimed"}).fetch_optional(&mut *conn).await?;
-            let Some(generation)=generation else{return Ok(None)};
-            Ok(Some(purge_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,now).await?))
+            let Some((generation,recorded,deadline))=stamped else{return Ok(None)};
+            if recorded<now.get()||deadline.checked_sub(recorded)!=Some(TTL){return Err(INVALID)}
+            let plan=purge_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,UnixSeconds::new(recorded)).await?;
+            if plan.deadline!=deadline{return Err(INVALID)}
+            Ok(Some(plan))
         }).await?;
         tx.commit().await?;
         Ok(plan)
@@ -563,9 +571,10 @@ impl PgStore {
         tx.run(async|conn|{
             let transfer=scope_transfer(conn,claim).await?;lock_purge_participants(conn,transfer).await?;let now=db_now(conn).await?;
             let f=purge_facts(conn,worker,claim,fence,now).await?;if f.endpoint.object!=object{return Err(INVALID)}
-            let n=sqlx::query("UPDATE app.space_fixture_transfer_objects SET state=$3,generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,purged_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1").bind(claim).bind(now.get()).bind(match f.kind{FixtureTransferPurgeKind::CancelledDestination=>"destination_purged",FixtureTransferPurgeKind::RetiredSource=>"source_purged"}).execute(&mut *conn).await?.rows_affected();
-            if n!=1{return Err(INVALID)}
-            if f.kind==FixtureTransferPurgeKind::RetiredSource { crate::space_fixture_transfer_commit::finish_verified_transfer_source_in_tx(conn,TransferId::from_uuid(f.transfer).ok_or(INVALID)?,now).await?; }
+            let receipt:Option<(i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state=$3,generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,purged_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1 RETURNING extract(epoch FROM updated_at)::bigint,extract(epoch FROM purged_at)::bigint").bind(claim).bind(now.get()).bind(match f.kind{FixtureTransferPurgeKind::CancelledDestination=>"destination_purged",FixtureTransferPurgeKind::RetiredSource=>"source_purged"}).fetch_optional(&mut *conn).await?;
+            let Some((recorded,purged))=receipt else{return Err(INVALID)};
+            if recorded<now.get()||recorded!=purged{return Err(INVALID)}
+            if f.kind==FixtureTransferPurgeKind::RetiredSource { crate::space_fixture_transfer_commit::finish_verified_transfer_source_in_tx(conn,TransferId::from_uuid(f.transfer).ok_or(INVALID)?,UnixSeconds::new(recorded)).await?; }
             Ok(())
         }).await?;
         tx.commit().await

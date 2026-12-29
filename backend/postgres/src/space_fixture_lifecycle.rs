@@ -540,10 +540,10 @@ pub(crate) async fn persist_transition(
         duovault_domain::lifecycle::LifecycleOperationKind::ClearCloudLock => "clear_cloud_lock",
         _ => "unsupported",
     });
-    sqlx::query("UPDATE app.space_lifecycles SET phase_kind=$2,delete_cause=$3,delete_requester=$4,recovery_requested_at=to_timestamp($5),recovery_deadline=to_timestamp($6),recovery_member_present=$7,provider_progress_total_bytes=$8,provider_progress_deleted_bytes=$9,provider_definitive_failure=$10,deleted_at=to_timestamp($11),epoch=$12,policy_version=$13,generation=$14,last_event_at=to_timestamp($15),last_operation_id=$16,last_operation_kind=$17,last_operation_actor_account_id=$18,last_operation_outcome=$19,last_operation_resulting_policy_version=$20,last_param_member_account_id=$22,security_lock=$21,member_account_id=$23,transfer_id=$24,transfer_to_member_account_id=$25,transfer_requested_at=to_timestamp($26),transfer_origin=$27,copy_started_at=to_timestamp($31),closure_deadline=NULL,required_copy_total_bytes=$32,cloud_quota_policy_lock=$33,last_param_cloud_policy_state=$34,last_param_delete_mode=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_delete_mode END,last_param_new_deadline=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_new_deadline END,last_param_commit_total_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_total_bytes END,last_param_commit_used_after_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_used_after_bytes END,last_param_commit_limit_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_limit_bytes END,last_param_commit_owned_spaces_before=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_owned_spaces_before END,last_param_commit_max_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_max_owned_spaces END,last_param_within_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_owned_spaces END,last_param_within_max_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_max_owned_spaces END,last_param_within_used_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_used_bytes END,last_param_within_limit_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_limit_bytes END,last_param_transfer_id=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,expired_awaiting_extension=$28,last_param_expiry_deadline=to_timestamp($29),last_param_expiry_behavior=$30 WHERE space_id=$1")
+    sqlx::query("UPDATE app.space_lifecycles SET phase_kind=$2,delete_cause=$3,delete_requester=$4,recovery_requested_at=to_timestamp($5),recovery_deadline=to_timestamp($6),recovery_member_present=$7,provider_progress_total_bytes=$8,provider_progress_deleted_bytes=$9,provider_definitive_failure=$10,provider_failure_kind=$35,deleted_at=to_timestamp($11),epoch=$12,policy_version=$13,generation=$14,last_event_at=to_timestamp($15),last_operation_id=$16,last_operation_kind=$17,last_operation_actor_account_id=$18,last_operation_outcome=$19,last_operation_resulting_policy_version=$20,last_param_member_account_id=$22,security_lock=$21,member_account_id=$23,transfer_id=$24,transfer_to_member_account_id=$25,transfer_requested_at=to_timestamp($26),transfer_origin=$27,copy_started_at=to_timestamp($31),closure_deadline=NULL,required_copy_total_bytes=$32,cloud_quota_policy_lock=$33,last_param_cloud_policy_state=$34,last_param_delete_mode=NULL,last_param_new_deadline=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_new_deadline END,last_param_commit_total_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_total_bytes END,last_param_commit_used_after_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_used_after_bytes END,last_param_commit_limit_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_limit_bytes END,last_param_commit_owned_spaces_before=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_owned_spaces_before END,last_param_commit_max_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_max_owned_spaces END,last_param_within_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_owned_spaces END,last_param_within_max_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_max_owned_spaces END,last_param_within_used_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_used_bytes END,last_param_within_limit_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_limit_bytes END,last_param_transfer_id=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,expired_awaiting_extension=$28,last_param_expiry_deadline=to_timestamp($29),last_param_expiry_behavior=$30 WHERE space_id=$1")
         .bind(s).bind(phase_name(l.phase())).bind(dc).bind(dr).bind(requested).bind(deadline).bind(member_present).bind(total).bind(deleted).bind(failure).bind(deleted_at).bind(epoch).bind(policy).bind(generation).bind(at).bind(last.map(|x|x.id.as_uuid())).bind(last_kind).bind(last.and_then(|x|x.actor.map(AccountId::as_uuid))).bind(last.map(|_|"applied")).bind(last.map(|x|i(x.resulting_policy_version.get())).transpose()?).bind(l.security_lock()).bind(last.and_then(|x|match (x.kind,x.parameters){(duovault_domain::lifecycle::LifecycleOperationKind::MemberDeparted|duovault_domain::lifecycle::LifecycleOperationKind::MemberJoined,duovault_domain::lifecycle::OperationParameters::Member{member})=>Some(member.as_uuid()),_=>None})).bind(l.member().map(AccountId::as_uuid))
         .bind(waiting.map(|t|t.id.as_uuid())).bind(waiting.map(|t|t.to_member.as_uuid())).bind(waiting.map(|t|t.requested_at.get())).bind(waiting.map(|_|"voluntary"))
-        .bind(l.expired_awaiting_extension()).bind(expiry_param.map(|(d,_)|d.get())).bind(expiry_param.map(|(_,b)|expiry_behavior_label(b))).bind(copy_started).bind(copy_total).bind(l.cloud_quota_policy_lock()).bind(last.and_then(|x|match x.parameters{duovault_domain::lifecycle::OperationParameters::CloudPolicy{state:duovault_domain::lifecycle::CloudPolicyState::Locked}=>Some("locked"),duovault_domain::lifecycle::OperationParameters::CloudPolicy{state:duovault_domain::lifecycle::CloudPolicyState::Restored}=>Some("restored"),_=>None})).execute(&mut *conn).await?;
+        .bind(l.expired_awaiting_extension()).bind(expiry_param.map(|(d,_)|d.get())).bind(expiry_param.map(|(_,b)|expiry_behavior_label(b))).bind(copy_started).bind(copy_total).bind(l.cloud_quota_policy_lock()).bind(last.and_then(|x|match x.parameters{duovault_domain::lifecycle::OperationParameters::CloudPolicy{state:duovault_domain::lifecycle::CloudPolicyState::Locked}=>Some("locked"),duovault_domain::lifecycle::OperationParameters::CloudPolicy{state:duovault_domain::lifecycle::CloudPolicyState::Restored}=>Some("restored"),_=>None})).bind(match l.provider_failure(){Some(duovault_domain::lifecycle::ProviderDeletionOutcome::DefinitiveFailure)=>Some("definitive_failure"),Some(duovault_domain::lifecycle::ProviderDeletionOutcome::TemporaryFailure)=>Some("temporary_failure"),None=>None,_=>return Err(INVALID)}).execute(&mut *conn).await?;
     let e = ledger.to_record().entries.pop().ok_or(INVALID)?;
     let op_kind = match kind {
         LifecycleSpaceOperationKind::RequestDelete => "request_delete",
@@ -563,7 +563,7 @@ pub(crate) async fn persist_transition(
         let duovault_domain::space_audit_log::SpaceAuditKind::Lifecycle(event)=entry.kind else{return Err(INVALID)};
         let name=lifecycle_label(event);let (actor_kind,actor_id)=match entry.actor{duovault_domain::space_audit_log::SpaceAuditActor::System=>("system",None),duovault_domain::space_audit_log::SpaceAuditActor::Account(a)=>("account",Some(a.as_uuid()))};
         let seq=i(entry.sequence)?;
-        sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind=$5,last_operation_item_id=NULL,last_operation_actor_kind=$6,last_operation_actor_account_id=$7,last_operation_recovery_deadline=NULL,last_operation_sequence=$2 WHERE space_id=$1").bind(s).bind(seq).bind(at).bind(op.as_uuid()).bind(name).bind(actor_kind).bind(actor_id).execute(&mut *conn).await?;
+        sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind=$5,last_operation_item_id=NULL,last_operation_actor_kind=$6,last_operation_actor_account_id=$7,last_operation_recovery_deadline=NULL,last_operation_sequence=$2,last_operation_migration_mode=NULL,last_operation_aborter=NULL,last_operation_cleanup_kind=NULL,last_operation_failure_cause=NULL,last_operation_authorization_lost_side=NULL WHERE space_id=$1").bind(s).bind(seq).bind(at).bind(op.as_uuid()).bind(name).bind(actor_kind).bind(actor_id).execute(&mut *conn).await?;
         sqlx::query("INSERT INTO app.space_audit_log_entries(space_id,sequence,source_kind,source_operation_id,kind,actor_kind,actor_account_id,occurred_at) VALUES($1,$2,'lifecycle',$3,$4,$5,$6,to_timestamp($7))").bind(s).bind(seq).bind(op.as_uuid()).bind(name).bind(actor_kind).bind(actor_id).bind(at).execute(&mut *conn).await?;
     }
     if matches!(
@@ -598,7 +598,7 @@ pub(crate) async fn persist_transition(
         match effect {
             LifecycleEffect::DeleteAuditLog => {
                 let seq = i(a.last_sequence())?;
-                sqlx::query("UPDATE app.space_audit_logs SET phase='deleted',generation=generation+1,first_sequence=$2+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_kind='close',last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind='space_deleted',last_operation_item_id=NULL,last_operation_actor_kind='system',last_operation_actor_account_id=NULL,last_operation_recovery_deadline=NULL,last_operation_sequence=$2,last_operation_entry_count=$2-purged_count WHERE space_id=$1").bind(s).bind(seq).bind(at).bind(op.as_uuid()).execute(&mut *conn).await?;
+                sqlx::query("UPDATE app.space_audit_logs SET phase='deleted',generation=generation+1,first_sequence=$2+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_kind='close',last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind='space_deleted',last_operation_item_id=NULL,last_operation_actor_kind='system',last_operation_actor_account_id=NULL,last_operation_recovery_deadline=NULL,last_operation_sequence=$2,last_operation_entry_count=$2-purged_count,last_operation_migration_mode=NULL,last_operation_aborter=NULL,last_operation_cleanup_kind=NULL,last_operation_failure_cause=NULL,last_operation_authorization_lost_side=NULL WHERE space_id=$1").bind(s).bind(seq).bind(at).bind(op.as_uuid()).execute(&mut *conn).await?;
                 sqlx::query("DELETE FROM app.space_audit_log_entries WHERE space_id=$1")
                     .bind(s)
                     .execute(&mut *conn)
@@ -735,6 +735,83 @@ async fn release_space_quota(
     sqlx::query("INSERT INTO app.account_quota_ledger_markers(account_id,space_id,marker_kind,entry_count,bytes,at) VALUES($1,$2,'space_release',$3,$4,to_timestamp($5))").bind(a).bind(s).bind(count).bind(bytes).bind(at).execute(conn).await?;
     Ok(())
 }
+/// Record an authenticated, independently verified exact-object failure
+/// ONLY after the app's claimed job/episode checks. No delete, quota or
+/// slot effects can originate from this native failure transition.
+pub(crate) async fn record_definitive_lifecycle_failure(
+    conn: &mut PgConnection,
+    space: SpaceId,
+    row: &SpaceRow,
+    receipt_id: Uuid,
+    claim: Uuid,
+    now: UnixSeconds,
+) -> Result<(Option<LifecycleOperationId>, i64, i64), StoreError> {
+    use duovault_domain::{
+        lifecycle::{ProviderDeletionEvidence, ProviderDeletionOutcome},
+        quota::ByteCount,
+    };
+    let mut rows = load(conn, space, row.owner, now).await?;
+    if !matches!(
+        rows.lifecycle.phase(),
+        LifecyclePhase::DeletePendingProvider { .. }
+    ) {
+        return Err(INVALID);
+    }
+    let (total,verified):(i64,i64)=sqlx::query_as("SELECT COALESCE(sum(o.ciphertext_size) FILTER(WHERE o.state='committed'),0)::bigint,COALESCE(sum(o.ciphertext_size) FILTER(WHERE o.state='committed' AND j.state='verified'),0)::bigint FROM app.space_upload_object_registry o LEFT JOIN app.space_fixture_deletion_jobs j USING(object_id) WHERE o.space_id=$1").bind(space.as_uuid()).fetch_one(&mut *conn).await?;
+    if total <= verified {
+        return Err(INVALID);
+    }
+    let evidence = ProviderDeletionEvidence {
+        space_id: space,
+        total: ByteCount::new(u64::try_from(total).map_err(|_| INVALID)?),
+        deleted: ByteCount::new(u64::try_from(verified).map_err(|_| INVALID)?),
+        outcome: ProviderDeletionOutcome::DefinitiveFailure,
+        observed_at: now,
+        valid_until: UnixSeconds::new(now.get().checked_add(1).ok_or(INVALID)?),
+    };
+    let transition = rows
+        .lifecycle
+        .confirm_provider_deletion(&evidence, now)
+        .map_err(|_| INVALID)?;
+    match &transition {
+        TransitionOutcome::NoChange => Ok((None, total, verified)),
+        TransitionOutcome::Applied { effects } => {
+            if effects.iter().any(|e| {
+                matches!(
+                    e,
+                    LifecycleEffect::ReleaseQuota
+                        | LifecycleEffect::DeleteAuditLog
+                        | LifecycleEffect::CancelInvites
+                )
+            }) {
+                return Err(INVALID);
+            }
+            let mut ledger = space_ledger(conn, space, row.owner).await?;
+            let op = LifecycleOperationId::new();
+            let mut hash = Sha256::new();
+            hash.update(b"dev-provider-definitive-failure-v1\0");
+            hash.update(space.as_uuid().as_bytes());
+            hash.update(receipt_id.as_bytes());
+            hash.update(claim.as_bytes());
+            let fp = OperationIntentFingerprint::from_bytes(hash.finalize().into());
+            persist_transition(
+                conn,
+                row,
+                &mut rows,
+                &mut ledger,
+                op,
+                LifecycleSpaceOperationKind::ConfirmProviderDeletion,
+                fp,
+                &transition,
+                now,
+            )
+            .await?;
+            Ok((Some(op), total, verified))
+        }
+        _ => Err(INVALID),
+    }
+}
+
 /// Derive provider progress exclusively from durable verified jobs. All
 /// historical committed objects stay registry-bound; unfinished uploads/orphans
 /// prevent terminalization even when all committed objects were deleted.

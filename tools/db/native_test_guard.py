@@ -165,6 +165,10 @@ WORK8_NATIVE_PREFIXES = {
     "transfer": "space_transfer_fixture::",
     "notice": "space_notice_fixture::",
     "security-fallback": "space_security_fallback_fixture::",
+    "delete-mode": "space_delete_mode_fixture::",
+    "provider-failure": "space_provider_failure_fixture::",
+    "transfer-clock": "space_transfer_clock_fixture::",
+    "cloud-migration": "space_cloud_migration_fixture::",
 }
 
 
@@ -193,7 +197,7 @@ def checked_run(binary, options, expected, total, env, cwd, label):
 def expected_app_cases(app_names, ignored_app):
     require(ignored_app <= app_names, "unknown ignored app test")
     http_prefixes = ("dev_device_registry_http::fixture::", "dev_relay_http::fixture::",
-                     "dev_space_http::fixture::", "dev_upload_http::", "dev_read_http::", "dev_lifecycle_http::", "dev_transfer_http::")
+                     "dev_space_http::fixture::", "dev_upload_http::", "dev_read_http::", "dev_lifecycle_http::", "dev_transfer_http::", "dev_cloud_migration_http::")
     return frozenset(n for n in app_names if n.startswith(http_prefixes)
                      or (n in ignored_app and n.startswith("dev_login_")))
 
@@ -248,6 +252,7 @@ def run_full(make_env, cwd):
             "read-http": ["dev_read_http::"],
             "lifecycle-http": ["dev_lifecycle_http::"],
             "transfer-http": ["dev_transfer_http::"],
+            "cloud-migration-http": ["dev_cloud_migration_http::"],
             "login": ["dev_login_", "--ignored"],
         }
         app_expected = {label: list_tests(app, opts, app_build_env, cwd) for label, opts in app_groups.items()}
@@ -313,6 +318,7 @@ def run_full(make_env, cwd):
             work8_futures = {label: pool.submit(isolated, label) for label in WORK8_NATIVE_PREFIXES}
             lifecycle_http_future = pool.submit(isolated_app, "lifecycle-http")
             transfer_http_future = pool.submit(isolated_app, "transfer-http")
+            cloud_migration_http_future = pool.submit(isolated_app, "cloud-migration-http")
             login_future = pool.submit(login_seed)
             core_done = native_lane("core", build_env)
             expiry_done, _ = expiry_future.result()
@@ -325,10 +331,11 @@ def run_full(make_env, cwd):
             work8_done = [future.result()[0] for future in work8_futures.values()]
             lifecycle_http_done = lifecycle_http_future.result()
             transfer_http_done = transfer_http_future.result()
+            cloud_migration_http_done = cloud_migration_http_future.result()
             retention_done, _ = retention_future.result()
             login_done, seed_done = login_future.result()
         verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done, upload_done, read_done, retention_done, *work8_done], "executed native")
-        verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, upload_http_done, read_http_done, lifecycle_http_done, transfer_http_done, login_done], "executed app")
+        verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, upload_http_done, read_http_done, lifecycle_http_done, transfer_http_done, cloud_migration_http_done, login_done], "executed app")
         verify_partition(seed_names, [seed_done], "executed seed")
         print(f"PG17 NATIVE CHECKED: {len(native_names)} PostgreSQL + {len(expected_app)} app + {len(seed_names)} seed; exact listed names once, zero failed/ignored", flush=True)
     return 0

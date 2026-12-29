@@ -286,7 +286,7 @@ async fn mutate(
             return Err(INVALID);
         }
     }
-    sqlx::query("UPDATE app.space_lifecycles SET phase_kind=$2,transfer_id=$3,transfer_to_member_account_id=$4,transfer_requested_at=to_timestamp($5),transfer_origin=NULL,copy_started_at=NULL,required_copy_total_bytes=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,policy_version=$11,generation=$6,last_event_at=to_timestamp($7),last_operation_id=$8,last_operation_kind=$9,last_operation_actor_account_id=$10,last_operation_outcome='applied',last_operation_resulting_policy_version=$11,last_param_transfer_id=$12,last_param_member_account_id=NULL,last_param_expiry_deadline=NULL,last_param_expiry_behavior=NULL WHERE space_id=$1")
+    sqlx::query("UPDATE app.space_lifecycles SET phase_kind=$2,transfer_id=$3,transfer_to_member_account_id=$4,transfer_requested_at=to_timestamp($5),transfer_origin=NULL,copy_started_at=NULL,required_copy_total_bytes=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,policy_version=$11,generation=$6,last_event_at=to_timestamp($7),last_operation_id=$8,last_operation_kind=$9,last_operation_actor_account_id=$10,last_operation_outcome='applied',last_operation_resulting_policy_version=$11,last_param_transfer_id=$12,last_param_delete_mode=NULL,last_param_member_account_id=NULL,last_param_expiry_deadline=NULL,last_param_expiry_behavior=NULL WHERE space_id=$1")
         .bind(s).bind(phase).bind(transfer).bind(recipient).bind(requested).bind(generation).bind(at).bind(input.operation.as_uuid()).bind(label).bind(actor.expected.account_id.as_uuid()).bind(i(l.policy_version().get())?).bind(last_param).execute(&mut *conn).await?;
     if copying {
         crate::space_fixture_transfer_copy::cancel_copy_rows(conn, input.transfer, now).await?;
@@ -304,7 +304,7 @@ async fn mutate(
     };
     let name = lifecycle_label(event);
     let seq = i(entry.sequence)?;
-    sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind=$5,last_operation_item_id=NULL,last_operation_actor_kind='account',last_operation_actor_account_id=$6,last_operation_recovery_deadline=NULL,last_operation_sequence=$2 WHERE space_id=$1")
+    sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind=$5,last_operation_item_id=NULL,last_operation_actor_kind='account',last_operation_actor_account_id=$6,last_operation_recovery_deadline=NULL,last_operation_sequence=$2,last_operation_migration_mode=NULL,last_operation_aborter=NULL,last_operation_cleanup_kind=NULL,last_operation_failure_cause=NULL,last_operation_authorization_lost_side=NULL WHERE space_id=$1")
         .bind(s).bind(seq).bind(at).bind(input.operation.as_uuid()).bind(name).bind(actor.expected.account_id.as_uuid()).execute(&mut *conn).await?;
     sqlx::query("INSERT INTO app.space_audit_log_entries(space_id,sequence,source_kind,source_operation_id,kind,actor_kind,actor_account_id,occurred_at) VALUES($1,$2,'lifecycle',$3,$4,'account',$5,to_timestamp($6))")
         .bind(s).bind(seq).bind(input.operation.as_uuid()).bind(name).bind(actor.expected.account_id.as_uuid()).bind(at).execute(&mut *conn).await?;

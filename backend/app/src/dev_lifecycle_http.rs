@@ -63,6 +63,7 @@ fn claim(f: FixtureDeletionClaim) -> DeleteClaim {
             connection_owner: f.connection_owner,
         },
         orphan: false,
+        episode: f.episode,
     }
 }
 async fn internal(
@@ -104,6 +105,24 @@ async fn internal(
                 .map_err(|_| DENY)?,
         ))
         .map_err(|_| DENY)?,
+        LifecycleCall::ReportDefinitiveFailure { worker, receipt } => {
+            let at = receipt.attempt;
+            a.pg.report_fake_provider_definitive_failure(
+                worker,
+                duovault_postgres::FixtureDefinitiveFailureReceipt {
+                    receipt_id: receipt.receipt_id,
+                    claim: at.claim,
+                    fence: at.fence,
+                    space: at.space,
+                    episode: at.episode,
+                    connection: at.connection,
+                    object: at.object,
+                },
+            )
+            .await
+            .map_err(|_| DENY)?;
+            Value::Null
+        }
         LifecycleCall::Complete {
             worker,
             claim: cid,
@@ -409,4 +428,463 @@ async fn fixture_lifecycle_tcp_real_worker_kill_restart_verified_absence() {
     );
     a.abort();
     p.abort();
+}
+
+pub(super) async fn secondary_for_failure_test(
+    pg: &PgStore,
+    actor: &mut FixtureVerifiedDevice,
+) -> FixtureVerifiedDevice {
+    use duovault_domain::{
+        device_registry::{
+            PendingDeviceBinding, VerifiedPendingDeviceRequestAssertion,
+            VerifiedPrimaryDeviceApprovalAssertion,
+        },
+        ids::{
+            DeviceId, DeviceOperationId, EmailIdentityId, OtpChallengeId, OtpVerificationAttemptId,
+            PendingDeviceEnrollmentId,
+        },
+        otp_passkey_defence::{
+            AccountOtpDefence, OtpPurpose, OtpRecordOutcome, OtpVerificationOutcome,
+        },
+    };
+    use duovault_postgres::{
+        FixtureDeviceMutation, FixturePendingResult, fixture_device_grant_binding,
+    };
+    use sha2::{Digest, Sha256};
+    let account = actor.expected.account_id;
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    let identity = EmailIdentityId::from_uuid(identity).unwrap();
+    let at = now();
+    let mut otp = AccountOtpDefence::genesis(account, at);
+    let challenge = OtpChallengeId::new();
+    let attempt = OtpVerificationAttemptId::new();
+    let _ = otp.issue(challenge, OtpPurpose::SignIn, identity, at);
+    let _ = otp.begin_verification(challenge, attempt, OtpPurpose::SignIn, identity, at);
+    let OtpRecordOutcome::Verified { assertion, .. } =
+        otp.record_outcome(challenge, attempt, OtpVerificationOutcome::CodeMatched, at)
+    else {
+        panic!("fixture OTP")
+    };
+    let mut tx = pg.begin().await.unwrap();
+    let session = tx
+        .create_otp_session(
+            assertion,
+            Sha256::digest(Uuid::new_v4().as_bytes()).into(),
+            1,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let device = DeviceId::new();
+    let pending = PendingDeviceEnrollmentId::new();
+    let binding = PendingDeviceBinding {
+        fingerprint_digest: Sha256::digest(Uuid::new_v4().as_bytes()).into(),
+        platform_digest: Sha256::digest(Uuid::new_v4().as_bytes()).into(),
+        digest_version: 1,
+    };
+    let at = now();
+    let until = UnixSeconds::new(at.get() + 60);
+    let session_binding =
+        || GrantSessionBinding::from_server_session(session.session_id()).unwrap();
+    let begin = VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
+        account,
+        pending,
+        device,
+        binding,
+        at,
+        until,
+        session_binding(),
+    );
+    assert_eq!(
+        pg.begin_fake_device_pending(actor.expected, session.session_id(), begin)
+            .await
+            .unwrap(),
+        FixturePendingResult::Created
+    );
+    actor.expected.generation += 1;
+    let at = now();
+    let until = UnixSeconds::new(at.get() + 60);
+    let operation = DeviceOperationId::new();
+    let approved = VerifiedPrimaryDeviceApprovalAssertion::from_server_verification_with_session(
+        account,
+        operation,
+        actor.device_id,
+        device,
+        pending,
+        binding,
+        at,
+        until,
+        GrantSessionBinding::from_server_session(actor.session_id).unwrap(),
+    );
+    let reauth = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        account,
+        Some(actor.device_id),
+        SensitiveOperationId::from_uuid(operation.as_uuid()).unwrap(),
+        SensitiveAction::AddDevice { new_device: device },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        until,
+        fixture_device_grant_binding(*actor, operation, device, true),
+        GrantSessionBinding::from_server_session(actor.session_id).unwrap(),
+    );
+    assert_eq!(
+        pg.approve_fake_device(
+            *actor,
+            session.session_id(),
+            device,
+            operation,
+            approved,
+            reauth
+        )
+        .await
+        .unwrap(),
+        FixtureDeviceMutation::Applied
+    );
+    actor.expected.generation += 1;
+    FixtureVerifiedDevice {
+        expected: actor.expected,
+        device_id: device,
+        session_id: session.session_id(),
+    }
+}
+
+/// The fault is actual present ciphertext in the same fake provider. It
+/// is not a timeout/404/503, never a successful deletion or quota refund.
+#[tokio::test]
+async fn fixture_lifecycle_tcp_definitive_failure_mixed_space_revoke_zero_new_bytes() {
+    use crate::{dev_read_http::setup_member, dev_transfer_http::stage_cloud_test_upload};
+    use duovault_domain::ids::{DeviceOperationId, UploadOperationId};
+    use duovault_postgres::{
+        FixtureCommitUpload, FixtureDeviceMutation, FixtureReadPresentation,
+        fixture_device_grant_binding,
+    };
+    use duovault_token_broker::{
+        fake_lifecycle_worker::{
+            DefinitiveFailureReceipt, DeletionAttempt, FailureKind, LoopbackCleanupWorker,
+            LoopbackWorkerConfig, StepOutcome,
+        },
+        fake_provider::lifecycle_failure_router,
+    };
+    use sqlx::Connection;
+    let pg = store().await;
+    let (mut owner, cloud) = seed_actor(&pg).await;
+    pg.bind_fake_verified_device(owner).await.unwrap();
+    let lost = secondary_for_failure_test(&pg, &mut owner).await;
+    let (other, other_cloud) = seed_actor(&pg).await;
+    pg.bind_fake_verified_device(other).await.unwrap();
+    let mut create = create_input(cloud);
+    create.delete_mode = DeleteMode::Immediate;
+    let failed_space = create.space_id;
+    pg.create_fake_space(owner, create).await.unwrap();
+    let active_create = create_input(other_cloud);
+    let active_space = active_create.space_id;
+    pg.create_fake_space(other, active_create).await.unwrap();
+    setup_member(&pg, other, owner, active_space).await;
+    let write = token();
+    let delete_token = token();
+    let read = token();
+    let internal_token = token();
+    let client = token();
+    let (router, fault) = lifecycle_failure_router(&write, &delete_token, &read).unwrap();
+    let (provider, provider_task) = listen(router).await;
+    let data = fixture_bytes(129);
+    let failed_object = publish(&pg, owner, failed_space, cloud, provider, &write, &data).await;
+    let active_object = publish(
+        &pg,
+        other,
+        active_space,
+        other_cloud,
+        provider,
+        &write,
+        &fixture_bytes(100),
+    )
+    .await;
+    // Existing lawfully served member and owner read permits, and verified
+    // old upload, on the second Space where owner is current member.
+    let (old_upload, old_object, _) = stage_cloud_test_upload(
+        &pg,
+        other,
+        active_space,
+        other_cloud,
+        provider,
+        &write,
+        &fixture_bytes(50),
+        true,
+    )
+    .await;
+    let current_manifest = pg
+        .fake_upload_manifest_version(other, old_object)
+        .await
+        .unwrap();
+    let mut permits = Vec::new();
+    for actor in [owner, other] {
+        let lease = pg.issue_fake_read_lease(actor, active_space).await.unwrap();
+        let t = pg
+            .issue_fake_read_ticket(
+                actor,
+                active_space,
+                lease.lease_id,
+                active_object,
+                0,
+                100,
+                false,
+            )
+            .await
+            .unwrap();
+        let c = pg
+            .issue_fake_read_challenge(actor, t.ticket_id)
+            .await
+            .unwrap();
+        pg.consume_fake_read_ticket(FixtureReadPresentation {
+            ticket: t.ticket_id,
+            challenge: c.challenge_id,
+            proof: c.proof,
+            start: 0,
+            len: 100,
+        })
+        .await
+        .unwrap();
+        let permit = pg.permit_fake_read_chunk(t.ticket_id, 100).await.unwrap();
+        pg.serve_fake_read_permit(permit.permit).await.unwrap();
+        permits.push((t.ticket_id, permit.permit));
+    }
+    let (app, app_task) = listen(
+        Router::new()
+            .route("/internal/dev/lifecycle-worker", post(internal))
+            .route("/v1/dev/lifecycle/delete", post(delete))
+            .layer(axum::middleware::map_response(no_store))
+            .with_state(Arc::new(StateData {
+                pg: pg.clone(),
+                actor: owner,
+                client: client.clone(),
+                worker: internal_token.clone(),
+            })),
+    )
+    .await;
+    let episode = Uuid::new_v4();
+    let out = api(
+        app,
+        "/v1/dev/lifecycle/delete",
+        &client,
+        json!({"space":failed_space.as_uuid(),"operation":episode,"epoch":1,"policy_version":1}),
+    )
+    .await;
+    assert_eq!(out["phase"], "delete_pending_provider");
+    assert!(
+        !fault
+            .configure(
+                failed_space.as_uuid(),
+                episode,
+                cloud.as_uuid(),
+                Uuid::new_v4()
+            )
+            .await
+    );
+    assert!(
+        fault
+            .configure(
+                failed_space.as_uuid(),
+                episode,
+                cloud.as_uuid(),
+                failed_object
+            )
+            .await
+    );
+    let worker_id = Uuid::new_v4();
+    let worker = LoopbackCleanupWorker::new(LoopbackWorkerConfig {
+        app,
+        provider,
+        internal_token: internal_token.clone(),
+        provider_delete: delete_token.clone(),
+        worker: worker_id,
+        after_verified_delay: Duration::ZERO,
+    })
+    .unwrap();
+    // Actual TCP DELETE-attempt typed refusal and independent exact receipt
+    // verification reached PG; no absence/Complete signal is emitted.
+    assert_eq!(worker.step().await.unwrap(), StepOutcome::DefinitiveFailure);
+    let (receipt,claim,fence,provider_object,provider_connection,episode_found):(Uuid,Uuid,i64,Uuid,Uuid,Uuid)=sqlx::query_as("SELECT receipt_id,claim_id,fence,provider_object_id,connection_id,episode_operation_id FROM app.space_fixture_provider_failure_receipts WHERE space_id=$1").bind(failed_space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        (provider_object, provider_connection, episode_found),
+        (failed_object, cloud.as_uuid(), episode)
+    );
+    let fence = u64::try_from(fence).unwrap();
+    let snapshot = async || {
+        let state:(String,String,bool,i64,i64,String,i64,i64)=sqlx::query_as("SELECT l.phase_kind,l.provider_failure_kind,l.provider_definitive_failure,l.provider_progress_total_bytes::bigint,l.provider_progress_deleted_bytes::bigint,j.state,(SELECT sum(bytes)::bigint FROM app.account_quota_ledger_entries WHERE space_id=$1 AND state='used'),(SELECT count(*) FROM app.space_audit_log_entries WHERE space_id=$1 AND kind='provider_deletion_failed') FROM app.space_lifecycles l JOIN app.space_fixture_deletion_jobs j USING(space_id) WHERE l.space_id=$1").bind(failed_space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(
+            state,
+            (
+                "delete_pending_provider".into(),
+                "definitive_failure".into(),
+                true,
+                129,
+                0,
+                "claimed".into(),
+                129,
+                1
+            )
+        );
+    };
+    snapshot().await;
+    let path = format!(
+        "/internal/fake/v1/objects/{}/{failed_object}/verification",
+        cloud.as_uuid()
+    );
+    let (status, present) = http(provider, "GET", &path, &delete_token, &[], 4096).await;
+    assert_eq!(status, Some(200));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&present).unwrap()["state"],
+        "present"
+    );
+    let path = format!(
+        "/internal/fake/v1/objects/{}/{failed_object}",
+        cloud.as_uuid()
+    );
+    let (status, meta) = http(provider, "GET", &path, &write, &[], 4096).await;
+    assert_eq!(status, Some(200));
+    assert_eq!(serde_json::from_slice::<Value>(&meta).unwrap()["size"], 129);
+    let mut attempt = DeletionAttempt {
+        space: failed_space.as_uuid(),
+        episode,
+        claim,
+        fence,
+        connection: cloud.as_uuid(),
+        object: failed_object,
+    };
+    let exact = DefinitiveFailureReceipt {
+        receipt_id: receipt,
+        kind: FailureKind::DefinitiveFailure,
+        attempt,
+    };
+    assert_eq!(
+        http(
+            app,
+            "POST",
+            "/internal/dev/lifecycle-worker",
+            &internal_token,
+            &encoded(&LifecycleCall::ReportDefinitiveFailure {
+                worker: worker_id,
+                receipt: exact
+            }),
+            4096
+        )
+        .await
+        .0,
+        Some(200)
+    );
+    attempt.object = Uuid::new_v4();
+    let wrong = DefinitiveFailureReceipt { attempt, ..exact };
+    assert_eq!(
+        http(
+            app,
+            "POST",
+            "/internal/dev/lifecycle-worker",
+            &internal_token,
+            &encoded(&LifecycleCall::ReportDefinitiveFailure {
+                worker: worker_id,
+                receipt: wrong
+            }),
+            4096
+        )
+        .await
+        .0,
+        Some(404)
+    );
+    assert_eq!(
+        http(
+            app,
+            "POST",
+            "/internal/dev/lifecycle-worker",
+            &internal_token,
+            &encoded(&LifecycleCall::Complete {
+                worker: worker_id,
+                claim,
+                fence,
+                object: failed_object
+            }),
+            4096
+        )
+        .await
+        .0,
+        Some(404)
+    );
+    let mut db = admin().await;
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(sqlx::query("UPDATE app.space_fixture_deletion_jobs SET state='verified',generation=generation+1,verified_at=date_trunc('second',clock_timestamp()),updated_at=date_trunc('second',clock_timestamp()) WHERE claim_id=$1").bind(claim).execute(&mut *tx).await.is_err());
+    tx.rollback().await.unwrap();
+    snapshot().await;
+    // Real device revocation across failure-bearing owner Space and active
+    // member Space must commit; no malformed lifecycle loader can roll it back.
+    let op = DeviceOperationId::new();
+    let at = now();
+    let reauth = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        owner.expected.account_id,
+        Some(owner.device_id),
+        SensitiveOperationId::from_uuid(op.as_uuid()).unwrap(),
+        SensitiveAction::RevokeDevice {
+            target_device: lost.device_id,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        fixture_device_grant_binding(owner, op, lost.device_id, false),
+        GrantSessionBinding::from_server_session(owner.session_id).unwrap(),
+    );
+    assert_eq!(
+        pg.revoke_fake_device(owner, lost.device_id, op, reauth)
+            .await
+            .unwrap(),
+        FixtureDeviceMutation::Applied
+    );
+    let revoked:bool=sqlx::query_scalar("SELECT d.status='revoked' AND a.revoked_at IS NOT NULL FROM app.account_devices d JOIN app.account_auth_sessions a ON a.account_id=d.account_id WHERE d.account_id=$1 AND d.device_id=$2 AND a.session_id=$3").bind(owner.expected.account_id.as_uuid()).bind(lost.device_id.as_uuid()).bind(lost.session_id).fetch_one(&mut admin().await).await.unwrap();
+    assert!(revoked);
+    for (ticket, permit) in permits {
+        assert!(pg.egress_fake_read_permit(permit, 100).await.is_err());
+        assert!(pg.permit_fake_read_chunk(ticket, 1).await.is_err());
+        let bytes: i64 = sqlx::query_scalar(
+            "SELECT egress_bytes FROM app.space_fixture_read_progress WHERE ticket_id=$1",
+        )
+        .bind(ticket.as_uuid())
+        .fetch_one(&mut admin().await)
+        .await
+        .unwrap();
+        assert_eq!(bytes, 0);
+    }
+    assert!(
+        pg.commit_fake_space_upload(
+            other,
+            FixtureCommitUpload {
+                space_id: active_space,
+                upload_id: old_upload,
+                operation_id: UploadOperationId::new()
+            },
+            current_manifest
+        )
+        .await
+        .is_err()
+    );
+    let stale: String =
+        sqlx::query_scalar("SELECT state FROM app.space_item_uploads WHERE upload_id=$1")
+            .bind(old_upload.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert_eq!(stale, "reserved");
+    let fenced:bool=sqlx::query_scalar("SELECT l.security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id) FROM app.space_lifecycles l WHERE space_id=$1").bind(active_space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert!(fenced);
+    let fallback:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_fixture_security_fences WHERE space_id=$1 AND device_operation_id=$2)").bind(failed_space.as_uuid()).bind(op.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert!(fallback);
+    snapshot().await;
+    app_task.abort();
+    provider_task.abort();
 }
