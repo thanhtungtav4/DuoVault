@@ -536,3 +536,336 @@ fn rotation_remaps_thumbnail_reference_and_rejects_missing_mapping() {
         assert_eq!(&content[..], expected);
     }
 }
+
+// A signed, committed catalog describes the objects, not their continued
+// physical health. A single broken object must not hold the whole vault hostage.
+#[derive(Clone, Copy, Debug)]
+enum Damage {
+    Healthy,
+    Flipped,
+    Missing,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ChangeKind {
+    Import,
+    Remove,
+    Metadata,
+    Password,
+}
+
+const CHANGED_PASSWORD: &str = "mật khẩu giả khác";
+
+fn name_for(epoch: u64, id: &FileId) -> String {
+    let id = support::hex(id);
+    if epoch == 1 {
+        id
+    } else {
+        format!("@{epoch:016x}-{id}")
+    }
+}
+
+fn change(store: &mut Vault, phone: &Phone, good: FileId, kind: ChangeKind) -> Result<(), Error> {
+    match kind {
+        ChangeKind::Import => import(store, phone.signing(), &[("three", b"fake-c")]).map(drop),
+        ChangeKind::Remove => store.remove(&[good], phone.signing()).map(drop),
+        ChangeKind::Metadata => store
+            .set_metadata(&good, b"changed", phone.signing())
+            .map(drop),
+        ChangeKind::Password => store.set_password(CHANGED_PASSWORD, PasswordCost::MINIMUM),
+    }
+}
+
+fn damage_case(epoch: u64, damage: Damage) -> usize {
+    let base = Base::new();
+    let disk = base.disk.fork();
+    let anchors = base.anchors.on(&disk);
+    let (mut store, _) = base.old.open(disk.clone(), anchors.clone()).unwrap();
+    if epoch == 2 {
+        base.transform(&mut store).unwrap();
+    }
+    let sequence = store.anchor().sequence();
+    let good = store
+        .files()
+        .iter()
+        .find(|entry| &store.metadata(&entry.file.file).unwrap()[..] == b"two")
+        .unwrap()
+        .file
+        .file;
+    let bad = store
+        .files()
+        .iter()
+        .find(|entry| entry.file.file != good)
+        .unwrap()
+        .file
+        .file;
+    drop(store);
+    let name = name_for(epoch, &bad);
+    match damage {
+        Damage::Healthy => {}
+        Damage::Flipped => disk.flip(Dir::Objects, &name, 90),
+        Damage::Missing => disk.delete(Dir::Objects, &name),
+    }
+    let password = if epoch == 1 { PASSWORD } else { NEW_PASSWORD };
+    let reopen = |disk: &ModelDisk, marker: &ModelAnchors, password: &str| {
+        let locked = LockedVault::open(disk.clone(), marker, &base.old.keys()).unwrap();
+        let key = locked.key_from_password(password).unwrap();
+        locked
+            .open_with(key, marker.clone(), &base.old.keys())
+            .unwrap()
+    };
+    let mut cases = 0;
+    for kind in [
+        ChangeKind::Import,
+        ChangeKind::Remove,
+        ChangeKind::Metadata,
+        ChangeKind::Password,
+    ] {
+        let reference = disk.fork();
+        let marker = anchors.on(&reference);
+        let (mut store, _) = reopen(&reference, &marker, password);
+        let before = reference.steps();
+        let good_name = name_for(epoch, &good);
+        let before_good = reference.bytes_read(Dir::Objects, &good_name);
+        let before_bad =
+            (!matches!(damage, Damage::Missing)).then(|| reference.bytes_read(Dir::Objects, &name));
+        change(&mut store, &base.old, good, kind).unwrap();
+        assert!(store.is_settled(), "{epoch} {damage:?} {kind:?}");
+        if !matches!(kind, ChangeKind::Remove) {
+            assert_eq!(
+                reference.bytes_read(Dir::Objects, &good_name),
+                before_good,
+                "ordinary commit reread healthy object"
+            );
+        }
+        if let Some(before_bad) = before_bad {
+            assert_eq!(
+                reference.bytes_read(Dir::Objects, &name),
+                before_bad,
+                "ordinary commit reread retained object"
+            );
+        }
+        let operations = reference.steps() - before;
+        assert!(operations > 0);
+        drop(store);
+        for step in 0..operations {
+            let attempt = disk.fork();
+            let marker = anchors.on(&attempt);
+            let (mut store, _) = reopen(&attempt, &marker, password);
+            attempt.inject(step, Fault::Crash);
+            let _ = change(&mut store, &base.old, good, kind);
+            assert!(attempt.fired(), "{epoch} {damage:?} {kind:?} {step}");
+            drop(store);
+            for survives in [Survives::Nothing, Survives::Everything, Survives::Some(13)] {
+                let after = attempt.after_power_loss(survives);
+                let marker = marker.on(&after);
+                let locked =
+                    LockedVault::open(after, &marker, &base.old.keys()).unwrap_or_else(|e| {
+                        panic!("{epoch} {damage:?} {kind:?} {step} {survives:?}: {e:?}")
+                    });
+                let old = locked.key_from_password(password);
+                let new = locked.key_from_password(CHANGED_PASSWORD);
+                let changed_password = new.is_ok();
+                assert!(old.is_ok() ^ changed_password);
+                assert!(!changed_password || matches!(kind, ChangeKind::Password));
+                let (store, report) = locked
+                    .open_with(old.or(new).unwrap(), marker.clone(), &base.old.keys())
+                    .unwrap();
+                assert!(
+                    store.is_settled(),
+                    "{epoch} {damage:?} {kind:?} {step} {survives:?}"
+                );
+                assert_eq!(store.anchor().scope().epoch(), epoch);
+                let selected = TrustRecord::from_bytes(&marker.load().unwrap().unwrap()).unwrap();
+                assert!(selected.next().is_none());
+                assert_eq!(selected.current().anchor(), *store.anchor());
+                let seq = store.anchor().sequence();
+                assert!(seq == sequence || seq == sequence + 1);
+                assert_eq!(
+                    report.damaged,
+                    if matches!(damage, Damage::Flipped) {
+                        vec![bad]
+                    } else {
+                        vec![]
+                    }
+                );
+                assert_eq!(
+                    report.missing,
+                    if matches!(damage, Damage::Missing) {
+                        vec![bad]
+                    } else {
+                        vec![]
+                    }
+                );
+                assert!(report.unavailable.is_empty());
+                assert_eq!(store.check(&bad).is_ok(), matches!(damage, Damage::Healthy));
+                for entry in store.files() {
+                    if entry.file.file != bad {
+                        store.check(&entry.file.file).unwrap();
+                    }
+                }
+                let next = seq > sequence;
+                assert_eq!(
+                    store.files().len(),
+                    match kind {
+                        ChangeKind::Import if next => 3,
+                        ChangeKind::Remove if next => 1,
+                        _ => 2,
+                    }
+                );
+                if matches!(kind, ChangeKind::Metadata) {
+                    assert_eq!(
+                        &store.metadata(&good).unwrap()[..],
+                        if next { &b"changed"[..] } else { &b"two"[..] }
+                    );
+                }
+                cases += 1;
+            }
+        }
+        println!(
+            "ordinary campaign epoch={epoch} damage={damage:?} operation={kind:?} cuts={operations} x 3 survivals"
+        );
+    }
+    cases
+}
+
+#[test]
+fn ordinary_epoch_one_cuts_preserve_healthy_siblings() {
+    let total: usize = [Damage::Healthy, Damage::Flipped, Damage::Missing]
+        .into_iter()
+        .map(|damage| damage_case(1, damage))
+        .sum();
+    println!("epoch 1: {total} reopen checks");
+}
+
+#[test]
+fn ordinary_epoch_two_cuts_preserve_healthy_siblings() {
+    let total: usize = [Damage::Healthy, Damage::Flipped, Damage::Missing]
+        .into_iter()
+        .map(|damage| damage_case(2, damage))
+        .sum();
+    println!("epoch 2: {total} reopen checks");
+}
+
+#[test]
+fn rotation_refuses_damaged_source_but_removal_allows_retry() {
+    for damage in [Damage::Flipped, Damage::Missing] {
+        let base = Base::new();
+        let disk = base.disk.fork();
+        let marker = base.anchors.on(&disk);
+        let bad = base.ids[0];
+        let name = name_for(1, &bad);
+        match damage {
+            Damage::Flipped => disk.flip(Dir::Objects, &name, 90),
+            Damage::Missing => disk.delete(Dir::Objects, &name),
+            Damage::Healthy => unreachable!(),
+        }
+        let before = marker.load().unwrap();
+        let (mut store, _) = base.old.open(disk.clone(), marker.clone()).unwrap();
+        assert!(base.transform(&mut store).is_err());
+        assert_eq!(marker.load().unwrap(), before);
+        assert!(store.is_settled());
+        assert_eq!(
+            store.remove(&[bad], base.old.signing()).unwrap(),
+            CommitStatus::Settled
+        );
+        let status = store
+            .rotate(
+                &base.credentials(),
+                base.old.signing(),
+                ContentSuite::XChaCha20Poly1305,
+                ChunkSize::KiB64,
+                |_, meta, _| Ok(Zeroizing::new(meta.to_vec())),
+            )
+            .unwrap();
+        assert_eq!(status.status, CommitStatus::Settled);
+        assert_eq!(store.files().len(), 1);
+        store.check(&store.files()[0].file.file).unwrap();
+    }
+}
+
+#[test]
+fn transient_object_read_error_is_reported_separately() {
+    let base = Base::new();
+    let disk = base.disk.fork();
+    let marker = base.anchors.on(&disk);
+    disk.lock(Dir::Objects, &name_for(1, &base.ids[0]));
+    let (mut store, report) = base.old.open(disk.clone(), marker).unwrap();
+    assert_eq!(report.unavailable, [base.ids[0]]);
+    assert!(report.damaged.is_empty() && report.missing.is_empty());
+    assert!(store.is_settled());
+    import(&mut store, base.old.signing(), &[("three", b"fake-c")]).unwrap();
+    disk.unlock();
+    store.check(&base.ids[0]).unwrap();
+}
+
+#[test]
+fn failed_pending_epoch_inventory_selects_old_but_committed_epoch_never_rolls_back() {
+    let base = Base::new();
+    let mut found = false;
+    for step in 0..100 {
+        let disk = base.disk.fork();
+        let marker = base.anchors.on(&disk);
+        let (mut store, _) = base.old.open(disk.clone(), marker.clone()).unwrap();
+        disk.inject(step, Fault::Crash);
+        let _ = base.transform(&mut store);
+        drop(store);
+        let record = TrustRecord::from_bytes(&marker.load().unwrap().unwrap()).unwrap();
+        if record.next().is_none() {
+            continue;
+        }
+        let after = disk.after_power_loss(Survives::Everything);
+        let marker = marker.on(&after);
+        let next_name = after
+            .names(Dir::Objects)
+            .into_iter()
+            .find(|n| n.starts_with('@'))
+            .unwrap();
+        after.flip(Dir::Objects, &next_name, 90);
+        let (old, rotated) = base.reopen(&after, &marker);
+        assert!(!rotated);
+        assert_eq!(contents(&old), base.expected);
+        found = true;
+        break;
+    }
+    assert!(found, "must exercise actual pending epoch");
+
+    let disk = base.disk.fork();
+    let marker = base.anchors.on(&disk);
+    let (mut store, _) = base.old.open(disk.clone(), marker.clone()).unwrap();
+    assert_eq!(base.transform(&mut store).unwrap(), CommitStatus::Settled);
+    let damaged = store.files()[0].file.file;
+    drop(store);
+    // Replay old, unauthorized storage left after a committed transition.
+    for dir in [Dir::Root, Dir::Objects] {
+        for name in base.disk.names(dir) {
+            disk.overwrite(dir, &name, base.disk.read(dir, &name));
+        }
+    }
+    disk.flip(Dir::Objects, &name_for(2, &damaged), 90);
+    let locked = LockedVault::open(disk.clone(), &marker, &base.old.keys()).unwrap();
+    assert!(locked.key_from_password(PASSWORD).is_err());
+    let key = locked.key_from_password(NEW_PASSWORD).unwrap();
+    let (mut store, report) = locked.open_with(key, marker, &base.old.keys()).unwrap();
+    assert_eq!(report.damaged, [damaged]);
+    assert!(store.is_settled());
+    assert!(disk.names(Dir::Objects).iter().all(|n| n.starts_with('@')));
+    import(&mut store, base.old.signing(), &[("new", b"fake")]).unwrap();
+}
+
+#[test]
+fn transient_anchor_read_does_not_poison_open_store() {
+    use std::sync::atomic::Ordering;
+    let base = Base::new();
+    let disk = base.disk.fork();
+    let marker = base.anchors.on(&disk);
+    let (mut store, _) = base.old.open(disk, marker.clone()).unwrap();
+    marker.refuse_read.store(true, Ordering::SeqCst);
+    assert_eq!(store.retry_pending(), Err(Error::Io));
+    assert!(!store.is_settled());
+    assert!(store.source().is_err());
+    marker.refuse_read.store(false, Ordering::SeqCst);
+    store.retry_pending().unwrap();
+    assert!(store.is_settled());
+    import(&mut store, base.old.signing(), &[("new", b"fake")]).unwrap();
+}

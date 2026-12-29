@@ -72,8 +72,10 @@ pub struct Report {
     pub removed_orphans: usize,
     /// Có trong danh mục nhưng không còn trên đĩa.
     pub missing: Vec<FileId>,
-    /// Sai độ dài. Nội dung hỏng mà đúng độ dài chỉ lộ ở [`Store::check`].
+    /// Sai độ dài, chữ xác thực, siêu dữ liệu hoặc digest khi kiểm lúc mở.
     pub damaged: Vec<FileId>,
+    /// Lỗi đọc tạm thời; chưa đủ bằng chứng kết luận tệp hỏng.
+    pub unavailable: Vec<FileId>,
 }
 
 /// Kết quả của thay đổi danh mục đã cam kết trên đĩa. `Unsettled` không
@@ -129,13 +131,20 @@ impl<D: Disk> LockedVault<D> {
                     signers,
                 )
                 .and_then(|(ring, catalog)| {
-                    verify_inventory(&disk, &catalog.value.0)?;
+                    if state.anchor().scope().epoch() != current.anchor().scope().epoch() {
+                        verify_inventory(&disk, &catalog.value.0)?;
+                    }
                     Ok((ring, catalog, Some(state)))
                 })
             });
             match next {
                 Some(Ok(loaded)) => loaded,
-                Some(Err(Error::Io | Error::StorageFull | Error::ReopenRequired)) => {
+                Some(Err(
+                    Error::Io
+                    | Error::StorageFull
+                    | Error::ReopenRequired
+                    | Error::Crypto(CryptoError::Io),
+                )) => {
                     return Err(Error::ReopenRequired);
                 }
                 _ => {
@@ -246,7 +255,12 @@ impl<D: Disk> LockedVault<D> {
         let selected = self.selected;
         // A new epoch is not finalized until all stored ciphertext opens with
         // its actual new keys and metadata, not merely the signed digest.
-        if self.record.is_some_and(|r| r.next().is_some()) {
+        if self.record.is_some_and(|r| {
+            r.next().is_some_and(|next| {
+                self.selected == Some(next)
+                    && next.anchor().scope().epoch() != r.current().anchor().scope().epoch()
+            })
+        }) {
             verify_generation(&self.disk, &key, &metadata_key, &catalog)?;
         }
         let mut store = Store {
@@ -270,8 +284,8 @@ impl<D: Disk> LockedVault<D> {
             cleanup_pending: false,
             signers: signers.to_vec(),
         };
-        store.cleanup_pending = scope.epoch() > 1
-            || !generation_files(&store.disk, |epoch| epoch != scope.epoch())?.is_empty();
+        store.cleanup_pending =
+            !generation_files(&store.disk, |epoch| epoch != scope.epoch())?.is_empty();
         let needs_repair = !(store.ring_written && store.catalog_written);
         let mut report = Report {
             repaired: false,
@@ -390,14 +404,33 @@ fn verify_generation<D: Disk>(
         if entry.file.scope != catalog.head().scope {
             return Err(CryptoError::ContextMismatch.into());
         }
-        let file_key = key.unwrap_file_key(&entry.wrapped_key, &entry.file)?;
-        metadata.open(&entry.file, &entry.sealed_metadata)?;
-        let source = disk.open(
+        verify_object(disk, key, metadata, entry)?;
+    }
+    Ok(())
+}
+
+// Verify a single object without affecting the trust of its siblings.
+fn verify_object<D: Disk>(
+    disk: &D,
+    key: &ContainerKey,
+    metadata: &MetadataKey,
+    entry: &Entry,
+) -> Result<(), Error> {
+    let file_key = key.unwrap_file_key(&entry.wrapped_key, &entry.file)?;
+    metadata.open(&entry.file, &entry.sealed_metadata)?;
+    let source = disk
+        .open(
             Dir::Objects,
             &scoped_name(key.scope().epoch(), &object_name(&entry.file.file)),
-        )?;
-        verify_exact(source, entry.digest, &entry.file, &file_key)?;
-    }
+        )
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::NotFound
+            } else {
+                e.into()
+            }
+        })?;
+    verify_exact(source, entry.digest, &entry.file, &file_key)?;
     Ok(())
 }
 
@@ -437,7 +470,7 @@ fn unreadable(error: Error) -> Error {
     }
 }
 
-// Bốn cờ độc lập: ba thứ còn phải ghi và một lần đổi tên chưa rõ kết quả.
+// Ba bản ghi phải bền (hai cặp tệp, mốc); còn cờ tin cậy, chưa rõ kết quả, dọn epoch.
 #[allow(clippy::struct_excessive_bools)]
 pub struct Store<D: Disk, A> {
     pub(crate) disk: D,
@@ -522,10 +555,9 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         self.anchored
     }
 
-    /// Mọi thứ đã bền, gồm cả bản sao và mốc. Một thay đổi trả `Ok` thì đã bền
-    /// trên đĩa, nhưng nếu Keychain chưa ghi được thì mốc còn chậm một bước: tới
-    /// lúc hàm này trả `true`, ai chép lại thư mục của bước trước vẫn chưa bị
-    /// phát hiện.
+    /// Hai cặp tệp và mốc chính xác đã bền, không còn epoch thừa cần dọn.
+    /// Không đồng nghĩa từng ảnh còn nguyên; kiểm từng ảnh bằng `check`.
+    /// Pending chỉ cho phép khôi phục một trong hai trạng thái đã ghi trong mốc.
     #[must_use]
     pub const fn is_settled(&self) -> bool {
         self.anchored
@@ -539,7 +571,8 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     /// Thử ghi nốt những gì [`Self::is_settled`] còn thiếu.
     ///
     /// # Errors
-    /// Khi vẫn chưa ghi được; két không đổi.
+    /// Khi vẫn chưa ghi được hoặc chưa xác định được mốc. Có thể đã ghi
+    /// một phần; đọc lại khi kết quả chưa rõ.
     pub fn retry_pending(&mut self) -> Result<(), Error> {
         self.ready()
     }
@@ -595,7 +628,9 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     /// bản gốc trong thư viện.
     ///
     /// # Errors
-    /// [`Error::ReopenRequired`] khi không rõ kết quả; lỗi khác thì két không đổi.
+    /// [`Error::ReopenRequired`] khi đã chuẩn bị mốc nhưng ghi cặp danh mục lỗi,
+    /// kể cả hết chỗ: cần mở lại để biết cặp nào có hiệu lực. Lỗi chắc chắn trước
+    /// chuẩn bị không thay danh mục.
     /// [`CryptoError::ContextMismatch`] khi có tệp được nhập từ két khác.
     #[allow(clippy::needless_pass_by_value)] // mỗi tệp chỉ được nhập một lần
     pub fn commit_imports(
@@ -764,7 +799,8 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     /// bản sao lưu cũ thì vẫn còn, phải tạo lại.
     ///
     /// # Errors
-    /// Khi lỗi khác [`Error::ReopenRequired`], mật khẩu cũ vẫn là mật khẩu.
+    /// Khi lỗi trước prepare, mật khẩu cũ vẫn là mật khẩu. [`Error::ReopenRequired`]
+    /// nghĩa là có thể đã ghi khe hoặc mốc pending; mở lại để xác định.
     pub fn set_password(&mut self, password: &str, cost: PasswordCost) -> Result<(), Error> {
         self.replace_ring(|ring, key| ring.set_password(key, password, cost))
     }
@@ -888,9 +924,13 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     fn settle(&mut self) -> Result<(), Error> {
         match self.anchors.load() {
             Ok(actual) if actual == self.trust_bytes => {}
-            _ => {
+            Ok(_) => {
                 self.uncertain = true;
                 return Err(Error::ReopenRequired);
+            }
+            Err(error) => {
+                self.anchor_saved = false;
+                return Err(error);
             }
         }
         let epoch = self.key.scope().epoch();
@@ -906,18 +946,23 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
             self.ring_written = true;
         }
         if pending {
-            verify_generation(&self.disk, &self.key, &self.metadata_key, &self.catalog)?;
-            sync_moved(&self.disk)?;
             let state = self.selected.ok_or(Error::Unanchored)?;
             let record = self.trust.ok_or(Error::Unanchored)?;
+            // Ordinary catalog/credential updates may retain damaged objects.
+            // Only publication of a different generation requires a complete
+            // authenticated inventory. Restore verifies its full inventory
+            // before preparing the marker.
+            if state.anchor().scope().epoch() != record.current().anchor().scope().epoch() {
+                verify_generation(&self.disk, &self.key, &self.metadata_key, &self.catalog)?;
+            }
+            sync_moved(&self.disk)?;
             self.cas(record.select(state)?)?;
         }
         self.anchor_saved = self.trust.is_some_and(|trust| trust.next().is_none());
         if self.anchor_saved && self.cleanup_pending {
-            // Never delete older objects before the new marker is durable and
-            // the entire selected generation has been authenticated.
-            verify_generation(&self.disk, &self.key, &self.metadata_key, &self.catalog)?;
-            // Recheck the exact secure marker before deleting any abandoned
+            // The final exact marker proves publication already verified the
+            // new generation. Later per-object damage cannot roll it back or
+            // authorize obsolete keys. Recheck the marker before deleting any abandoned
             // namespace, whether previous or an uncommitted future staging.
             if self.anchors.load()? != self.trust_bytes {
                 self.uncertain = true;
@@ -1030,7 +1075,14 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
                 Some(len) if len != entry.digest.encrypted_len => {
                     report.damaged.push(entry.file.file);
                 }
-                Some(_) => {}
+                Some(_) => match verify_object(&self.disk, &self.key, &self.metadata_key, entry) {
+                    Ok(()) => {}
+                    Err(Error::NotFound) => report.missing.push(entry.file.file),
+                    Err(Error::Io | Error::StorageFull | Error::Crypto(CryptoError::Io)) => {
+                        report.unavailable.push(entry.file.file);
+                    }
+                    Err(_) => report.damaged.push(entry.file.file),
+                },
             }
         }
         if may_remove {

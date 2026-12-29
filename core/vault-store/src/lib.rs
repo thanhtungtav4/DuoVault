@@ -8,20 +8,20 @@
 //!
 //! # Trật tự ghi
 //!
-//! Danh mục đã ký là nhật ký giao dịch: thay đổi có hiệu lực đúng lúc tệp
-//! `catalog` được đổi tên. Trước đó là chưa có gì, sau đó là đã xong.
+//! Danh mục đã ký và cặp khóa là các ứng viên trên đĩa. Mốc DVTR ngoài
+//! thư mục mới là quyền chọn trạng thái, bằng CAS nguyên tử và bền.
 //!
 //! ```text
-//! incoming/ID.part ── fsync, đọc lại, xác thực ──▶ objects/ID ── fsync hai thư mục
-//!        ──▶ catalog.copy ──▶ catalog  (điểm cam kết) ──▶ mốc ở nơi an toàn
+//! incoming/ID.part → fsync, đọc lại, xác thực → objects/ID → fsync hai thư mục
+//!       → DVTR pending → catalog.copy → catalog → DVTR committed
 //! ```
 //!
-//! - Trả `Ok` nghĩa là thay đổi đã nằm trên đĩa bền.
-//! - Mốc đi sau danh mục nhiều nhất một bước, nên khi mở lại vẫn nối được.
-//! - Bản rõ không bao giờ chạm đĩa; khóa của tệp đang nhập chỉ ở trong bộ nhớ,
-//!   nên lần nhập bị ngắt thì làm lại từ đầu và tệp tạm được dọn khi mở két.
-//! - Tệp lạ chỉ bị dọn khi danh mục đọc được từ bản chính và nối đúng mốc: danh
-//!   mục cũ không được phép làm mất tệp mà bản mới còn giữ.
+//! - Chỉ `Ok` cùng `is_settled()` mới được coi là cam kết hẳn.
+//! - Bản rõ chỉ ở bộ nhớ; tệp tạm được dọn khi mốc chính xác đã settled.
+//! - Tệp hỏng không làm mất quyền đọc hoặc sửa các tệp khác. Khi mở, báo lỗi
+//!   từng tệp; thao tác thông thường không đọc lại toàn két.
+//! - Xoay epoch đòi toàn thế hệ mới nguyên vẹn trước khi chọn nó; sau mốc
+//!   committed, không quay về epoch cũ. Xem ADR-0020.
 //!
 //! Đặc tả: `docs/design-notes/vault-store.md`.
 #![forbid(unsafe_code)]
