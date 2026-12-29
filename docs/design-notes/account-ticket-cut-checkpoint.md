@@ -269,3 +269,31 @@ forcing account-state changes or pretending the old cut was settled.
 No production unlock or alteration of 24h policy. Owner-debt/member
 old-view raw lease remains separate unresolved review; no broad guard
 or test for that previously blocked operation appears in this change.
+
+### Scoped execution evidence (29/12/2026)
+
+The source checkpoint `76fdc7ad4b293d90808214b3404f2950a4d213ff`
+was checked in its approved, dedicated offline Cargo target with actual
+PG17 disposable fixtures. The new regression run against exact parent
+`ad18a34` was RED: the old preflight accepted a committed prefix61
+locked-account legacy cut. Independent observation after the old upgrade
+found one source cut, zero obligations and pending=false, without any
+unlock attempt. The same regression was GREEN on the candidate: exact
+preflight refusal, original source unchanged, ledger61 and both new
+obligation/receipt tables absent. The locked source is the tested
+runtime case; closed/unlock_pending remain static controls, not claimed
+runtime coverage. Fresh 1..62 and reconnect 62 applied/0 pending matched
+actual app-role catalog fingerprint
+`10fb59fbe2436884619dfbc902f29c461f8c20bf23c3637a14bdc12f6266a964`.
+
+The two exact PG17 upload-receipt cases listed and executed (2 passed,
+0 failed/ignored; 90.13 seconds with the actual write-ticket deadline).
+The adapter rejects premature/unterminated evidence and wrong typed
+source, acknowledges exact replay without changing receipt/cut, and
+serializes concurrent receipts to one Recorded and one AlreadyRecorded.
+An unrelated newer account's ticket remains usable; this is not proof
+of same-account behavior after lawful unlock. Cargo metadata/check and
+scoped strict Clippy with `pg17_tests` configured also passed offline.
+No owner-debt raw lease guard change/test, native lock/closure, journal
+mark, quarantine/drain or security-unlock integration was performed.
+No gate or AC is promoted by these scoped checks.
