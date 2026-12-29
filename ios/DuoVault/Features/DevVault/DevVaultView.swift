@@ -106,6 +106,7 @@ private struct DevVaultSecretField: View {
     let titleKey: LocalizedStringKey
     let identifier: String
     @Binding var text: String
+    @State private var isShown = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.small) {
@@ -114,15 +115,33 @@ private struct DevVaultSecretField: View {
                 .font(.footnote)
                 .foregroundStyle(Theme.textSecondary)
                 .accessibilityHidden(true)
-            SecureField("", text: $text)
-                .textContentType(.none)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .foregroundStyle(Theme.text)
-                .padding(Theme.Spacing.medium)
-                .background(Theme.surface2, in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityLabel(Text(titleKey))
-                .accessibilityIdentifier(identifier)
+            HStack(spacing: Theme.Spacing.small) {
+                SecureField("", text: $text)
+                    .textContentType(.none)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .foregroundStyle(Theme.text)
+                    .padding(.vertical, Theme.Spacing.medium)
+                    .accessibilityLabel(Text(titleKey))
+                    .accessibilityIdentifier(identifier)
+                Button { isShown.toggle() } label: {
+                    Text(isShown ? "devvault.hide" : "devvault.show")
+                        .foregroundStyle(Theme.accent)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel(Text(isShown ? "devvault.hide" : "devvault.show") + Text(verbatim: " ") + Text(titleKey))
+                .accessibilityIdentifier(identifier + ".toggle")
+            }
+            .padding(.horizontal, Theme.Spacing.medium)
+            .background(Theme.surface2, in: RoundedRectangle(cornerRadius: 12))
+            // Bàn phím Telex đổi chữ ngay trong ô ("ass" thành "as") mà dấu chấm che mất.
+            // Vẫn gõ qua ô bảo mật để bàn phím của bên thứ ba không đọc được.
+            if isShown, !text.isEmpty {
+                Text(verbatim: text)
+                    .font(.body.monospaced())
+                    .foregroundStyle(Theme.text)
+                    .accessibilityIdentifier(identifier + ".shown")
+            }
         }
     }
 }
@@ -156,6 +175,7 @@ private struct DevVaultUnlockForm: View {
                 titleKey: usesRecoveryKey ? "devvault.recovery.field" : "devvault.password",
                 identifier: "devvault.password", text: $secret
             )
+            .id(usesRecoveryKey)
             DevVaultNotice(model: model)
             PrimaryButton(titleKey: "devvault.unlock.action") {
                 Task { await model.unlock(secret: secret, isRecoveryKey: usesRecoveryKey) }
