@@ -191,7 +191,7 @@ impl DevVault {
         }
         // Như Store::check, kiểm digest đã ký trên cùng lần đọc AEAD, kể cả
         // phần đệm. Reader mang phiên; phần xác thực không giữ khóa Open.
-        let verified = opened.and_then(|check| check.verify());
+        let verified = opened.and_then(duovault_vault_store::PreparedCheck::verify);
         self.still(session)?;
         Ok(Health::classify(verified, missing))
     }
