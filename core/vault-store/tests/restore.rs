@@ -111,6 +111,7 @@ fn a_vault_moves_between_two_real_stores() {
     assert_eq!(LockedVault::open(disk.fork()).err(), Some(Error::NoVault));
 
     let (vault, receipt) = received.finish(&new.identity).unwrap();
+    let vault = vault.into_vault();
     let signers = [new.keys(), old.phone.keys()].concat();
     let mut store = restore
         .finish(vault, &new.secrets(), anchors.clone(), &signers)
@@ -432,6 +433,7 @@ fn a_restore_does_not_finish_while_a_writer_is_open() {
     disk.overwrite(Dir::Objects, &support::hex(&ids[0]), old.object(&ids[0]));
     restore.recheck(&ids[0], &mut received).unwrap();
     let (vault, _) = received.finish(&new.identity).unwrap();
+    let vault = vault.into_vault();
     assert_eq!(
         restore
             .finish(vault, &new.secrets(), ModelAnchors::new(&disk), &signers)
@@ -463,6 +465,7 @@ fn a_restore_that_reports_failure_leaves_no_vault() {
             let mut restore = Restore::begin(disk.clone(), received.manifest()).unwrap();
             old.feed(&mut restore, &mut received).unwrap();
             let (vault, _) = received.finish(&new.identity).unwrap();
+            let vault = vault.into_vault();
             disk.inject(step, fault);
             let result = restore
                 .finish(vault, &new.secrets(), anchors, &signers)
@@ -535,6 +538,7 @@ fn a_retry_after_a_failed_write_is_really_on_the_disk() {
             old.feed(&mut restore, &mut received).unwrap();
         }
         let (vault, _) = received.finish(&new.identity).unwrap();
+        let vault = vault.into_vault();
         let done = restore.finish(vault, &new.secrets(), anchors.clone(), &signers);
         assert!(done.unwrap().is_settled());
 
@@ -609,6 +613,7 @@ fn an_interrupted_restore_resumes_to_the_same_vault() {
         let mut restore = Restore::begin(disk.clone(), received.manifest())?;
         old.feed(&mut restore, &mut received)?;
         let (vault, _) = received.finish(&new.identity)?;
+        let vault = vault.into_vault();
         restore
             .finish(vault, &new.secrets(), anchors.clone(), &signers)
             .map(drop)

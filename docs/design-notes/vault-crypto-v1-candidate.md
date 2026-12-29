@@ -62,7 +62,7 @@ Khúc 0 cho biết độ dài thật, từ đó suy ra đúng một độ dài t
 | 10 bản sao lưu | ID két | phiên bản sao lưu | mọi byte đứng trước hộp |
 
 - Siêu dữ liệu: `độ dài u32 | dữ liệu | byte 0` tới bội số 256, tối đa 64 KiB.
-- Khe mật khẩu: `DVPS mở đầu 8 | KiB u32 | lượt u32 | làn u32 | salt 16`, rồi hộp mục đích 4. Mật khẩu chuẩn hóa NFC trước Argon2id. Trình đọc từ chối tham số dưới 19 MiB/2 lượt và trên 1 GiB/16 lượt/4 làn **trước khi** cấp phát.
+- Khe mật khẩu: `DVPS mở đầu 8 | KiB u32 | lượt u32 | làn u32 | salt 16`, rồi hộp mục đích 4. Mật khẩu chuẩn hóa NFC trước Argon2id. Trình đọc từ chối tham số dưới 19 MiB/2 lượt và trên 256 MiB/4 lượt/4 làn **trước khi** cấp phát.
 - Khóa khôi phục hiển thị: Crockford Base32 của `khóa 32 | 3 byte đầu SHA-256("duetvault/recovery-key/v1/checksum" | khóa)`, 14 nhóm 4 ký tự.
 - Danh tính: `hạt giống Ed25519 32 | hạt giống KEM 32 | khóa công khai KEM 1216`.
 
@@ -166,11 +166,11 @@ Hộp dùng khóa két, bản rõ = `khóa siêu dữ liệu đã bọc | DVPK m
 
 ### Nợ từ review PR 91 (Ember, 27/12)
 
-- **F3:** trần Argon2id khi đọc (1 GiB, 16 lượt) quá cao cho máy yếu; khe bị tráo có thể làm app bị hệ điều hành tắt. Chốt trần theo số đo G3.
+- **F3:** đã hạ trần Argon2id khi đọc từ 1 GiB/16 lượt xuống 256 MiB/4 lượt. Vẫn là số tạm: chốt trần và tham số theo số đo trên máy yếu nhất ở G3.
 - **F4:** ứng viên việc 11 yêu cầu Scope/epoch đúng và mốc membership dương tối thiểu cho `accept_grant`, đồng thời manifest không được thấp hơn epoch floor do caller cung cấp, kể cả FirstSeen. Nguồn snapshot/neo đáng tin, đối chiếu membership hiện hành, replay của khe và wiring app vẫn là nợ; không coi đã có authority thực. Không đổi wire. Xem [kiểm chứng việc 11](g2-candidate-verification.md).
-- **F6:** `DVPK` chưa kiểm hệ số ML-KEM và điểm X25519 bậc nhỏ khi đọc; khóa hỏng chỉ lộ ra lúc cấp.
+- **F6:** đã sửa. `DVPK` được đóng gói thử một lần khi đọc, nên hệ số ML-KEM ngoài khoảng và điểm X25519 bậc nhỏ bị thư viện từ chối ngay. Phép thử không chứng minh bên kia giữ khóa bí mật; việc đó thuộc bước đối chiếu khóa.
 - **F7:** mỗi ID tệp chỉ có một mục, nên bản gốc, bản tối ưu và ảnh thu nhỏ phải mang ID riêng, hoặc đổi khóa sắp xếp.
-- **F8:** CI chưa chạy lại `generate_vault_crypto_v1.py --check`; mới chạy trên máy tác giả.
+- **F8:** đã thêm vào job Rust của CI, gói Python ghim theo mã băm (ADR-0019).
 
 ### Nợ từ review PR 92 (Ember, 27/12)
 
@@ -193,7 +193,7 @@ Hộp dùng khóa két, bản rõ = `khóa siêu dữ liệu đã bọc | DVPK m
 
 ## Kiểm thử
 
-- `core/test-vectors/generate_vault_crypto_v1.py` là bản cài đặt thứ hai, không gọi mã Rust, tự viết cả ML-KEM-768, X-Wing, HPKE và Noise. Hai bên phải ra cùng chuỗi byte; gói cấp khóa, gói chuyển két và bản sao lưu do Python tạo phải mở được bằng Rust. Cùng một tác giả viết cả hai, nên nó bắt lỗi cài đặt chứ **không thay** thẩm định độc lập.
+- `core/test-vectors/generate_vault_crypto_v1.py` là bản cài đặt thứ hai, không gọi mã Rust, tự viết cả ML-KEM-768, X-Wing, HPKE và Noise. Hai bên phải ra cùng chuỗi byte; gói cấp khóa, gói chuyển két và bản sao lưu do Python tạo phải mở được bằng Rust. Cùng một tác giả viết cả hai, nên nó bắt lỗi cài đặt chứ **không thay** thẩm định độc lập. Để giảm rủi ro đó, `external-primitives.json` chạy vector công bố của AES-256-GCM, XChaCha20-Poly1305, HKDF, Argon2id và Ed25519 trên đúng thư viện của lõi, còn bộ sinh kiểm X-Wing với vector của bản nháp IETF trước khi chạy. HPKE, Noise và STREAM chưa có vector ngoài.
 - Workflow `core-crypto-mobile` chạy cùng bộ vector và mọi test trên iOS simulator (arm64) và Android emulator (API 29, x86_64). Chưa chạy trên điện thoại thật.
 - `tests/parsers.rs` đưa byte ngẫu nhiên và mẫu bị sửa vào trình đọc. Việc 11 mở rộng ca seed cố định và parser nội bộ, đồng thời chạy thử mô hình với kết quả INCOMPLETE: xem [kiểm chứng ứng viên G2](g2-candidate-verification.md). Fuzz dài có dẫn hướng độ phủ (`cargo-fuzz`) **chưa có**.
 

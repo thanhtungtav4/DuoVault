@@ -38,3 +38,4 @@ Không sửa nội dung một ADR đã Chấp nhận; muốn đổi thì viết 
 | [0015](0015-uniffi-kotlin-jna.md) | Kotlin gọi lõi Rust qua UniFFI và JNA 5.19.1, trước mắt chỉ trong bản Debug của két thử | Đề xuất | Đưa vào Release: ADR mới sau G2 |
 | [0017](0017-coverage-guided-fuzz-tooling.md) | Fuzz có dẫn hướng độ phủ bằng libFuzzer trên Rust ổn định, workspace riêng, chỉ dữ liệu giả | Đề xuất | G2 |
 | [0018](0018-staging-tam-amd64.md) | Staging tạm AMD64 ngoài OCI, artifact kiểm digest qua SSH; không registry backend | Đề xuất | Smith duyệt sau rehearsal native |
+| [0019](0019-kiem-lai-vector-trong-ci.md) | CI chạy lại bộ sinh vector mật mã bằng gói Python ghim mã băm | Đề xuất | G2 |

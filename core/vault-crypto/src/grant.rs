@@ -57,8 +57,8 @@ impl DevicePublicKeys {
     }
 
     /// # Errors
-    /// [`Error::Malformed`] khi sai độ dài hoặc điểm ký Ed25519 sai/yếu.
-    /// KEM ở ứng viên này mới kiểm độ dài; kiểm đầy đủ public KEM là nợ F6.
+    /// [`Error::Malformed`] khi sai độ dài, điểm ký Ed25519 sai/yếu, hệ số ML-KEM
+    /// ngoài khoảng (FIPS 203 §7.2) hoặc điểm X25519 bậc nhỏ.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         let mut input = Reader::new(bytes);
         if input.begin(PUBLIC_MAGIC)? != SUITE {
@@ -71,6 +71,7 @@ impl DevicePublicKeys {
         }
         let kem = input.take(KEM_PUBLIC_LEN)?.to_vec();
         input.end()?;
+        check_kem(&kem)?;
         Ok(Self {
             device,
             signing,
@@ -349,6 +350,23 @@ pub(crate) fn derive_kem(seed: &Secret) -> Result<(HpkePrivateKey, Vec<u8>), Err
         return Err(Error::Malformed);
     }
     Ok((private, public))
+}
+
+/// Đóng gói thử rồi bỏ kết quả: thư viện tự kiểm khóa khi đóng gói, nên không phải
+/// viết lại phép kiểm ở đây. Khóa hỏng lộ ra lúc nhận, không phải lúc cấp.
+fn check_kem(public: &[u8]) -> Result<(), Error> {
+    hpke()?
+        .send_export(
+            &HpkePublicKey::new(public.to_vec()),
+            &[],
+            None,
+            None,
+            None,
+            &[],
+            32,
+        )
+        .map(|(_, exported)| drop(Zeroizing::new(exported)))
+        .map_err(|_| Error::Malformed)
 }
 
 pub(crate) fn hpke() -> Result<Hpke<HpkeLibcrux>, Error> {

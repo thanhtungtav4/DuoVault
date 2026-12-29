@@ -122,7 +122,7 @@ và từ chối biến đổi. Không bỏ panic bằng `catch_unwind` và khôn
 | DVFC (header, scope/file context, nội dung AEAD và kích thước) | `parsers.rs`, `file.rs`: byte bất kỳ, mẫu biến đổi, cắt và nối, biên khúc |
 | DVSB (bọc khóa tệp/metadata, payload metadata, khe device/recovery, identity và incoming transfer) | Mỗi mục đích dùng seed đúng của chính nó; phần bọc mật khẩu còn ca riêng bên dưới |
 | DVPS / Recovery Kit | `keys.rs`: tham số quá nhỏ/quá lớn, sai mật khẩu/phiên bản; proptest byte bất kỳ không cấp phát theo nội dung khai; seed chuỗi hiển thị và chuẩn hóa |
-| DVPK | Mẫu có dạng đúng, byte bất kỳ, canonical round-trip; kiểm KEM còn F6, không claim đã đóng |
+| DVPK | Mẫu có dạng đúng, byte bất kỳ, canonical round-trip; khóa KEM hỏng bị từ chối khi đọc (F6) |
 | DVGR | Chữ ký/envelope biến đổi; trực tiếp đọc header chưa xác thực, canonical round-trip |
 | DVMF, phần đầu có chữ ký, entry và DVAN | Mẫu ký, phần đầu ký, trường chưa xác thực, canonical round-trip riêng phần đầu/mục/mốc |
 | DVQR, DVPO, DVP1/2/3 | Byte bất kỳ/đổi lời mời; ca mới ghép đúng state one-shot rồi đổi tin; secret QR đổi thì holder không nhận tin |
@@ -255,9 +255,9 @@ store hoặc tốc độ máy thật G3. Không lấy các số này làm giới
 
 | Nợ | Trạng thái của lát này |
 |---|---|
-| PR 91 F3 Argon2id | Giữ ứng viên, chưa chốt trần hay thông số. Cần đo điện thoại thật G3. |
+| PR 91 F3 Argon2id | Trần đọc tạm hạ còn 256 MiB/4 lượt/4 làn; thông số chốt theo điện thoại thật ở G3. |
 | PR 91 F4 / B-S1 | `accept_grant` yêu cầu đúng Scope (ID + epoch), mốc membership dương tối thiểu; từ chối epoch cũ/mới lệch, version cũ và mốc 0 kể cả chữ ký hợp lệ. Manifest từ chối thấp hơn epoch floor kể cả FirstSeen; anchor đã có kiểm sequence/epoch/policy/membership. Không đổi wire, vector độc lập vẫn kiểm. Nguồn snapshot/neo độc lập, kiểm membership hiện hành chính xác, và chính sách replay khe/app trước phát hành vẫn cần review. |
-| PR 91 F6 | Corpus DVPK mở rộng; validation KEM theo thư viện/đặc tả ứng viên chưa xử lý, cần review G2, không tự triển khai primitive. |
+| PR 91 F6 | Đã kiểm khóa KEM khi đọc DVPK bằng cách đóng gói thử qua thư viện, không tự viết phép kiểm. |
 | PR 91 F7 | Giữ layout ID ứng viên; quyết định bản gốc/tối ưu/thumbnail và ID cần review khi nối space thật. |
 | PR 91 F8 + vault-store nợ 7 | Hai generator đã kiểm được bằng một lệnh local. CI chưa cài `cryptography`: đề xuất ADR 0017+ nếu thêm runtime test dependency ghim phiên bản/hash sau phê duyệt; chưa thêm package hoặc workflow cài đặt. |
 | PR 92 so mã, retry, receipt và backup slot | Vẫn cần UI/authority, rate-limit, deadline, receipt sau store settled và thử mở khe lúc tạo; không tự chốt UX hoặc protocol. |
