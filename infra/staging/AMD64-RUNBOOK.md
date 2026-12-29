@@ -46,6 +46,8 @@ Lệnh chỉ load image local sau khi đủ bốn archive được kiểm SHA/ma
 
 ## 2. First deploy / đo đúng native
 
+Xem [helper cài lần đầu Work13](FIRST-INSTALL.md) để tạo config private, smoke, đo sơ bộ và dừng project có xác nhận.
+
 File config riêng 0600 ngoài repo như README, hai mật khẩu ngẫu nhiên khác nhau, PG/Caddy pinned digest chính thức, bốn backend name@manifest digest exact theo trusted record. Không ghi Compose JSON ra log. `validate`/`up`/`plan`/`smoke` đều dùng cùng `--architecture amd64 --artifact-record ... --config ...`. Ví dụ:
 
 ```sh
