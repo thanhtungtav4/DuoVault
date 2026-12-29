@@ -13,7 +13,7 @@ use duovault_vault_crypto::{Error as CryptoError, FileId};
 
 use crate::Error;
 use crate::disk::{Dir, Disk, Held};
-use crate::files::part_name;
+use crate::files::{part_name, scoped_name};
 use crate::store::Store;
 
 /// Chừa lại cho hệ điều hành và cho lần ghi danh mục. Chưa đo trên máy thật.
@@ -92,13 +92,17 @@ impl Drop for Reservation {
 struct Part<D: Disk> {
     disk: D,
     file: FileId,
+    epoch: u64,
     held: Arc<Held>,
 }
 
 impl<D: Disk> Drop for Part<D> {
     fn drop(&mut self) {
         // Đã đổi tên thì không còn gì ở đây; xóa lỗi thì lần mở két sau dọn.
-        let _ = self.disk.remove(Dir::Incoming, &part_name(&self.file));
+        let _ = self.disk.remove(
+            Dir::Incoming,
+            &scoped_name(self.epoch, &part_name(&self.file)),
+        );
     }
 }
 
@@ -197,7 +201,10 @@ impl<D: Disk> Import<D> {
         let disk = &self.part.disk;
         disk.sync(&mut spool.file)?;
         drop(spool);
-        let stored = disk.open(Dir::Incoming, &part_name(&self.context.file))?;
+        let stored = disk.open(
+            Dir::Incoming,
+            &scoped_name(self.context.scope.epoch(), &part_name(&self.context.file)),
+        )?;
         EncryptedFile::open(stored, &self.key, &self.context)?.verify_all()?;
         Ok(SealedImport {
             entry: Entry {
@@ -252,12 +259,14 @@ pub(crate) fn start<D: Disk, A>(
         .held
         .budget
         .reserve(&store.disk, encrypted_len, floor)?;
-    let file = store
-        .disk
-        .create(Dir::Incoming, &part_name(&context.file))?;
+    let file = store.disk.create(
+        Dir::Incoming,
+        &scoped_name(context.scope.epoch(), &part_name(&context.file)),
+    )?;
     let part = Part {
         disk: store.disk.clone(),
         file: context.file,
+        epoch: context.scope.epoch(),
         held: store.held.clone(),
     };
     let reason = Reason::default();

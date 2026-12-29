@@ -28,38 +28,37 @@ Mốc chống quay lui nằm **ngoài** thư mục này, ở Keychain hoặc Key
 
 `keys` là định dạng mới `DVKR`: `mở đầu 8 | ID két 16 | epoch u64 | khóa siêu dữ liệu đã bọc | khe thiết bị | khe mật khẩu | khe khôi phục | SHA-256 32`, khe = `phiên bản u64 | độ dài u32 | hộp kín`. Mã băm chỉ để phân biệt đĩa hỏng với sai mật khẩu. Chống sửa là việc của từng hộp kín: ID két và epoch nằm trong dữ liệu liên kết của mọi hộp, phiên bản khe thì chỉ ở khe mật khẩu và khe khôi phục.
 
-### Danh mục đã ký là nhật ký giao dịch
+### Cam kết qua mốc tin cậy DVTR (đề xuất ADR-0020)
 
-Mỗi thay đổi ký một danh mục mới rồi thay tệp `catalog` bằng một lần đổi tên. Đó là điểm cam kết duy nhất.
+Mốc ngoài thư mục giữ chính xác danh mục đã ký, mã băm toàn bộ ring và số đời
+ring. Bản pending giữ thêm đúng một trạng thái kế tiếp hợp lệ; CAS nguyên tử
+toàn byte là quyền cam kết, không phải tên tệp. Mốc cũ, sai định dạng hoặc mất
+không tự tạo quyền mới, chỉ mở xem.
 
 ```text
-nhập:  mã hóa vào incoming → fsync → đọc lại, xác thực trọn tệp → objects
-       → fsync objects → fsync incoming → catalog.copy → catalog → mốc
-xóa:   catalog.copy → catalog → mốc → xóa tệp
+nhập: mã hóa vào incoming → fsync → đọc lại/xác thực → objects
+      → fsync hai thư mục → DVTR pending → hai bản catalog → DVTR committed
+xóa:  DVTR pending → hai bản catalog → DVTR committed → xóa tệp
+đổi khe: DVTR pending → hai bản keys → DVTR committed
+xoay: ghi namespace epoch+1, fsync, xác thực toàn bộ → DVTR pending
+      → kiểm/chọn thế hệ mới, bền hóa cả cặp → DVTR committed → dọn epoch cũ
 ```
 
 | Bị ngắt ở đâu | Khi mở lại |
 |---|---|
-| Trước khi đổi tên `catalog` | Két như cũ; tệp dở và tệp lạ được dọn |
-| Sau khi đổi tên, trước khi lưu mốc | Két mới; mốc tiến một bước |
-| Giữa lúc đổi tên, không rõ kết quả | API báo `ReopenRequired`; mở lại để đọc từ đĩa, không đoán |
-| Trong lúc tạo hoặc khôi phục | Chưa có `keys` thì chưa có két; làm lại hoặc làm tiếp. Báo lỗi nào khác `ReopenRequired` thì chắc chắn chưa có két |
+| Trước mốc pending | Chọn chính xác trạng thái cũ; chỉ dọn khi có mốc đã xác định |
+| Sau pending nhưng trước committed | Chọn đúng cặp ring/catalog trong mốc; nếu đổi epoch, chỉ chọn next khi toàn bộ inventory mới khớp và xác thực |
+| Trong lúc CAS, kết quả chưa rõ | Đọc lại bản ghi có thẩm quyền; không xóa nếu chưa xác định được |
+| Sau committed | Chỉ chọn trạng thái đã cam kết; tệp hỏng sau đó không cấp lại quyền dùng khe hoặc epoch cũ |
+| Mốc mất/hỏng/legacy | Xem, không ghi hoặc dọn; cần đối chiếu head hash độc lập được xác thực |
 
-Luật rút ra từ trật tự đó:
-
-- `Ok` nghĩa là danh mục mới đã bền trên đĩa. App chỉ được hỏi xóa ảnh gốc khi `Ok` **và** `is_settled()`, tức là mốc cũng đã lưu.
-- **Đổi tên xuyên thư mục phải `fsync` cả hai thư mục**, đích trước. Chỉ `fsync` đích thì sau mất điện tệp có thể còn cả tên cũ, và lần dọn kế tiếp xóa tên cũ kéo theo cả tệp.
-- **Một thư mục có một chủ**, kể cả trong cùng tiến trình (`Lease`). Hai két mở cùng lúc sẽ ghi đè danh mục của nhau. Lần nhập đang chạy cũng giữ quyền này, vì mở lại két sẽ dọn mất tệp nó đang ghi: app khóa két thì phải hủy các lần nhập trước khi mở lại, nếu không sẽ gặp `InUse`. Khóa tệp `lock` cũng nằm trong `Lease`, nên một người ghi bị bỏ quên vẫn chặn được cả tiến trình khác, kể cả khi mọi bản sao của đĩa đã bị hủy. Khóa này là `flock` gọi qua `rustix`, không phải `File::try_lock`: thư viện chuẩn 1.90 không hỗ trợ nó trên Android, nên két không mở được ở đó. Job `core-crypto-mobile` chạy cả `std_disk` trên hai nền tảng để giữ điều này.
-- **Thay đổi đã báo thất bại không được sót trong bản sao.** Bản sao được ghi trước, nên bản chính lỗi thì bản sao phải lùi lại, không lùi được thì bỏ nó. Nếu không, lúc bản chính hỏng vùng đĩa, két sẽ mở ra danh mục nhắc tới tệp đã dọn, hoặc mật khẩu đã báo là không đổi. Không làm được cả hai (đĩa hỏng hẳn) thì giữ tệp vừa nhập lại.
-- Lần mở đầu `fsync` mọi thư mục cha trong cùng ổ đĩa mà app mở được, trước khi có gì bên trong: app có thể vừa tạo cả chuỗi.
-- Lần ghi `keys` đầu tiên đi bản chính trước. Ghi bản sao trước thì một lần tạo báo lỗi vẫn để lại két mở được.
-- Một bản không đọc được thì dùng bản kia, nhưng không dọn tệp lạ. Cả hai chưa đọc được là `Io`, không phải `Damaged`: hệ điều hành có thể chỉ đang khóa tệp.
-- Mốc chậm nhất một bước. Keychain chưa ghi được thì thay đổi kế tiếp bị từ chối, vì chậm hai bước là không nối được chuỗi.
-- **Chỉ dọn tệp lạ khi danh mục đọc từ bản chính và nối đúng mốc.** Với danh mục cũ, mọi ảnh mới hơn đều trông như tệp lạ; dọn lúc đó là xóa ảnh thật.
-- Mất mốc thì két chỉ xem được, tới khi người dùng xác nhận (`trust_current`).
-- Khóa của tệp đang nhập chỉ có trong bộ nhớ, nên lần nhập bị ngắt phải làm lại từ đầu. Đổi lại, không có khóa nào nằm trên đĩa trước khi tệp được kiểm.
-- **`fsync` lỗi thì bỏ tệp và ghi lại, không thử `fsync` lại.** Hệ điều hành có thể đã bỏ phần chưa ghi mà vẫn cho đọc từ bộ nhớ đệm, nên lần sau báo thành công và đọc lại vẫn thấy đúng. Khôi phục đổi `ID.part` thành `ID.sync` **trước** khi `fsync` rồi mới đổi lại: xóa cũng lỗi, hoặc app chết lúc đó, thì tệp ấy vẫn không bao giờ được nối tiếp.
-- Khe mới được mở thử ngay lúc tạo. Đổi mật khẩu báo xong thì không bản nào trên máy còn khe cũ.
+- `Ok` và `is_settled()` mới cho phép app hỏi xóa ảnh gốc. Hết chỗ trong lúc ghi cặp sau pending có thể trả `ReopenRequired`: mở lại để phân biệt trạng thái cũ/mới, không báo đã thành công hoặc chắc chắn thất bại.
+- Hai bản phải được fsync bền trước CAS cuối. Rename xuyên thư mục vẫn fsync đích rồi nguồn. Một thư mục chỉ có một chủ (Lease, flock); không mở lại khi lần nhập còn sống.
+- Mở két chỉ so từng object có trên đĩa và đúng độ dài, không đọc nội dung ảnh, nên thời gian mở không tăng theo dung lượng. `Report` nêu tệp mất hoặc sai độ dài. Nội dung hỏng mà đúng độ dài lộ khi xem hoặc khi gọi `check`; ảnh hỏng không làm mất quyền sửa/xóa ảnh khác và không làm `is_settled` sai. Commit thường cũng không đọc lại ảnh cũ.
+- Xoay và establish/restore phải kiểm toàn bộ inventory trước prepare; xoay pending new kiểm lại trước chọn/commit. Nếu pending new không đủ và chứng minh được lỗi dữ liệu, chọn current; lỗi đọc tạm không chứng minh được thiếu.
+- Sau mốc committed, hỏng ảnh không hồi sinh khóa cũ. Dọn namespace khác chỉ sau recheck exact mốc và cặp bền; không tuyên bố xóa vật lý. Tệp Incoming dở được dọn lúc reopen settled; chưa settled thì giữ cho lần reopen sau.
+- Store thật cần CAS nguyên tử, bền của nền tảng; adapter két thử chỉ mutex cùng tiến trình + lease thư mục, không chứng minh cross-process Keychain/Keystore.
+- Bản rõ không xuống đĩa; khóa tệp nhập chỉ ở RAM. Sau sync tệp lỗi không thử fsync lại; bỏ và ghi lại. Restore dùng tên discard bền để không nối tiếp tệp không chắc chắn.
 
 ### Chỗ trống
 
@@ -77,7 +76,7 @@ Kiểm trước cho cả tệp, tính cả những lần nhập khác đang ch�
 - Lỗi không mang đường dẫn, tên tệp hay ID.
 - Người có quyền đọc thư mục thấy: số tệp, độ dài đã đệm, thời điểm sửa, ID két và ID tệp.
 - Xóa tệp không hứa byte cũ biến mất khỏi chip nhớ. Khóa tệp mất cùng mục danh mục, nhưng danh mục cũ có thể còn trên chip và khóa két vẫn mở được nó.
-- Chép lại `keys` cũ vào máy làm mật khẩu cũ dùng lại được: tệp này không có mốc. Ember đề nghị đưa phiên bản khe vào mốc. Việc đó chặn được trên app, nhưng **không** chặn người có cả tệp `keys` cũ lẫn mật khẩu cũ: họ mở được khóa két ở máy khác, vì đổi mật khẩu không đổi khóa két. Muốn chặn thật phải xoay khóa két (epoch mới). Quyết định gộp hai việc này ở G2.
+- Mốc DVTR khóa đúng byte ring trước suy khóa, chặn app chọn ring cũ. Đổi khe không đổi VMK; người giữ bản sao cũ và mật khẩu cũ vẫn có thể mở bản sao. Xoay epoch tạo VMK, metadata key, DEK và ID mới; các bản sao cũ vẫn phải thay theo chính sách của app.
 
 **App phải lo:** đặt thư mục ở nơi không bị iCloud hoặc Google sao lưu, bật bảo vệ dữ liệu của nền tảng, trả đúng khóa thiết bị của tài khoản, và ký lại danh mục (`adopt`) sau khi chuyển máy, trước khi gỡ máy cũ.
 
@@ -104,5 +103,5 @@ Ghi chú này **không** sửa kế hoạch. Chọn hẳn thì cần ADR.
 4. Đọc lại sau `fsync` có thể lấy từ bộ nhớ đệm của hệ điều hành, nên không chứng minh chip nhớ giữ đúng.
 5. `fsync` **thư mục** lỗi rồi thử lại được coi là thành công. Chưa rõ hệ tệp của iOS và Android có giữ lời ở ca này không; cần kiểm trên máy thật.
 6. Ứng viên việc 11 đã đưa `fsync` thư mục ngay sau đổi `ID.part` thành `ID.sync`, trước `fsync` tệp. Test mô hình `a_failed_file_sync_has_a_durable_discard_marker` kiểm tên discard còn bền khi fsync tệp và cleanup lỗi; thiết bị thật/mất điện vật lý chưa chứng minh. Xem [kiểm chứng việc 11](g2-candidate-verification.md).
-7. CI chưa chạy lại `generate_vault_store_v1.py --check` (cần thư viện `cryptography` của Python), cùng khoản nợ F8 của `vault-crypto`.
+7. App chưa có lượt quét nền gọi `check` để báo sớm ảnh hỏng; xoay khóa sẽ từ chối khi gặp ảnh như vậy.
 8. Luồng xóa ảnh gốc của iOS, Android; cầu nối cho bản thật (két thử mới có bản dùng trên simulator).

@@ -39,3 +39,4 @@ Không sửa nội dung một ADR đã Chấp nhận; muốn đổi thì viết 
 | [0017](0017-coverage-guided-fuzz-tooling.md) | Fuzz có dẫn hướng độ phủ bằng libFuzzer trên Rust ổn định, workspace riêng, chỉ dữ liệu giả | Đề xuất | G2 |
 | [0018](0018-staging-tam-amd64.md) | Staging tạm AMD64 ngoài OCI, artifact kiểm digest qua SSH; không registry backend | Đề xuất | Smith duyệt sau rehearsal native |
 | [0019](0019-kiem-lai-vector-trong-ci.md) | CI chạy lại bộ sinh vector mật mã bằng gói Python ghim mã băm | Đề xuất | G2 |
+| [0020](0020-vault-trust-record.md) | Mốc DVTR và xoay thế hệ két cá nhân | Đề xuất | G2 |

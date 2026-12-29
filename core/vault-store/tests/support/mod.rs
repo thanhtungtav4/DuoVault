@@ -67,8 +67,12 @@ struct State {
     dead: bool,
     full: bool,
     free: Option<u64>,
+    corrupt_rotation_stage: bool,
+    rotation_corruption_fired: bool,
     /// Vùng đĩa hỏng: mở được nhưng đọc thì lỗi.
     unreadable: Vec<usize>,
+    // Count reads of particular object inodes, including failed reads.
+    read_bytes: BTreeMap<usize, u64>,
     /// Không mở được, ví dụ khi hệ điều hành đang khóa tệp.
     locked: Vec<Name>,
 }
@@ -135,8 +139,24 @@ impl ModelDisk {
         state.fault.is_some_and(|(at, _)| state.steps > at)
     }
 
+    pub fn bytes_read(&self, dir: Dir, name: &str) -> u64 {
+        let state = self.state();
+        let inode = state.live[&(dir, name.to_owned())];
+        state.read_bytes.get(&inode).copied().unwrap_or(0)
+    }
+
     pub fn steps(&self) -> u64 {
         self.state().steps
+    }
+
+    /// Corrupt exactly the next durable epoch-qualified incoming ciphertext
+    /// object, after sync but before its real readback.
+    pub fn corrupt_rotation_stage(&self) {
+        self.state().corrupt_rotation_stage = true;
+    }
+
+    pub fn rotation_corruption_fired(&self) -> bool {
+        self.state().rotation_corruption_fired
     }
 
     pub fn set_free(&self, free: Option<u64>) {
@@ -378,7 +398,8 @@ impl ReadAt for ModelReader {
     }
 
     fn read_exact_at(&self, offset: u64, out: &mut [u8]) -> Result<(), CryptoError> {
-        let state = self.disk.state();
+        let mut state = self.disk.state();
+        *state.read_bytes.entry(self.inode).or_default() += out.len() as u64;
         if state.unreadable.contains(&self.inode) {
             return Err(CryptoError::Io);
         }
@@ -425,7 +446,21 @@ impl Disk for ModelDisk {
                 return Err(error);
             }
         };
+        let corrupt = state.corrupt_rotation_stage
+            && state.live.iter().any(|((dir, name), inode)| {
+                *dir == Dir::Incoming
+                    && name.starts_with('@')
+                    && name.ends_with(".part")
+                    && *inode == file.inode
+            });
+        if corrupt {
+            state.corrupt_rotation_stage = false;
+            state.rotation_corruption_fired = true;
+        }
         let inode = &mut state.inodes[file.inode];
+        if corrupt && let Some(last) = inode.data.last_mut() {
+            *last ^= 1;
+        }
         if !inode.lost {
             inode.synced = inode.data.clone();
         }
@@ -500,6 +535,7 @@ pub struct ModelAnchors {
     pub saved: Arc<Mutex<Option<Vec<u8>>>>,
     /// Keychain từ chối ghi, ví dụ khi máy vừa khóa.
     pub refuse: Arc<AtomicBool>,
+    pub refuse_read: Arc<AtomicBool>,
     disk: ModelDisk,
 }
 
@@ -508,6 +544,7 @@ impl ModelAnchors {
         Self {
             saved: Arc::default(),
             refuse: Arc::default(),
+            refuse_read: Arc::default(),
             disk: disk.clone(),
         }
     }
@@ -516,6 +553,7 @@ impl ModelAnchors {
         Self {
             saved: Arc::new(Mutex::new(self.saved.lock().unwrap().clone())),
             refuse: Arc::default(),
+            refuse_read: Arc::default(),
             disk: disk.clone(),
         }
     }
@@ -523,16 +561,24 @@ impl ModelAnchors {
 
 impl AnchorStore for ModelAnchors {
     fn load(&self) -> Result<Option<Vec<u8>>, Error> {
+        if self.refuse_read.load(Ordering::SeqCst) {
+            return Err(Error::Io);
+        }
         Ok(self.saved.lock().unwrap().clone())
     }
 
-    fn save(&self, anchor: &[u8]) -> Result<(), Error> {
+    fn compare_and_swap(&self, expected: Option<&[u8]>, replacement: &[u8]) -> Result<bool, Error> {
         let outcome = self.disk.step()?.1;
         if self.refuse.load(Ordering::SeqCst) {
             return Err(Error::Io);
         }
-        *self.saved.lock().unwrap() = Some(anchor.to_vec());
-        Ok(finish(&outcome)?)
+        let mut saved = self.saved.lock().unwrap();
+        if saved.as_deref() != expected {
+            return Ok(false);
+        }
+        *saved = Some(replacement.to_vec());
+        finish(&outcome)?;
+        Ok(true)
     }
 }
 
@@ -589,7 +635,7 @@ impl Phone {
         disk: D,
         anchors: A,
     ) -> Result<(Store<D, A>, Report), Error> {
-        let locked = LockedVault::open(disk)?;
+        let locked = LockedVault::open(disk, &anchors, &self.keys())?;
         let key = locked.key_from_device(&self.wrap)?;
         locked.open_with(key, anchors, &self.keys())
     }

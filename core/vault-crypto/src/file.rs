@@ -10,6 +10,8 @@
 //! khúc 0 là biết tệp phải dài đúng bao nhiêu byte. [`EncryptedFile::open`] vì
 //! vậy phát hiện cắt cụt hay nối thêm mà không phải đọc hết tệp.
 
+pub mod rotation;
+
 use std::io::Write;
 
 use aead_stream::{NewStream, StreamBE32, StreamPrimitive};
