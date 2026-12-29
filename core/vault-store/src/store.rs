@@ -1238,6 +1238,12 @@ pub(crate) fn establish<D: Disk, A: AnchorStore>(
     }
     let metadata_key = key.unwrap_metadata_key(&ring.metadata_key)?;
     verify_generation(&disk, &key, &metadata_key, &catalog)?;
+    // Restore may retain remnants of earlier epochs even though no committed
+    // key pair exists on the destination. Detect them before publication so
+    // a failed inventory cannot be reported as settled. Only settle(), with
+    // an exact trusted durable marker, may remove them.
+    let cleanup_pending =
+        !generation_files(&disk, |epoch| epoch != key.scope().epoch())?.is_empty();
     let mut store = Store {
         disk,
         held,
@@ -1256,7 +1262,7 @@ pub(crate) fn establish<D: Disk, A: AnchorStore>(
         selected: None,
         anchored: false,
         uncertain: false,
-        cleanup_pending: false,
+        cleanup_pending,
         signers: signers.to_vec(),
     };
     let epoch = store.key.scope().epoch();
