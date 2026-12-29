@@ -1,12 +1,21 @@
 # Runbook staging tạm AMD64 (đề xuất, operator-only)
 
-Dữ liệu giả; theo [ADR đề xuất](../../docs/adr/0018-staging-tam-amd64.md). Không thay SSH/UFW/DNS, không chạy bootstrap OCI, không dùng real user/production keys. **Chưa chạy native AMD64, SSH, workflow hoặc deploy trong Work12.** Mọi lệnh dưới đây dành cho operator trên đúng máy/checkout sau khi Smith duyệt, không chạy tự động. Dừng nếu thiếu bằng chứng. ARM64 mặc định giữ [runbook cũ](README.md).
+Dữ liệu giả; theo [ADR đề xuất](../../docs/adr/0018-staging-tam-amd64.md). Không thay SSH/UFW/DNS, không chạy bootstrap OCI, không dùng real user/production keys. **Dot chưa SSH, chạy workflow, load image thật hoặc deploy.** Claude đã thử preflight và bốn OCI tar tổng hợp nhỏ trên host AMD64, chứng minh Docker 29.1.3/containerd resolve được exact name@manifest và `docker create --pull never` với digest; chưa chạy image backend thật hay đo tải. Mọi lệnh dưới đây dành cho operator trên đúng máy/checkout sau khi Smith duyệt, không chạy tự động. Dừng nếu thiếu bằng chứng. ARM64 mặc định giữ [runbook cũ](README.md).
 
 ## 1. Nhận bốn artifact đúng release
 
-Operator xin duyệt một workflow `staging-amd64-artifacts.yml` thủ công trên exact source commit. Từ GitHub đã xác thực, tải bốn artifact `staging-amd64-duovault-{app,token-broker,proxy,relay}-<SHA>` của cùng một run/SHA. Kiểm tên package, SHA và metadata `containerimage.digest`/`containerimage.config.digest`, SHA-256 archive và file `*.receipt.json`; `verify_oci.py --architecture amd64` kiểm manifest/config/layer. Nếu GitHub artifact thiếu hoặc receipt khác nguồn thì không ghép từ run khác. Không dùng tag latest, không xem checksum nằm cạnh archive là nguồn xác thực độc lập.
+Operator xin duyệt một workflow `staging-amd64-artifacts.yml` thủ công trên exact source commit. Từ GitHub đã xác thực, tải **một** artifact `staging-amd64-<SHA>` của đúng run/SHA. Giải nén ngoài checkout: thư mục gốc có bốn thư mục con `duetvault-app`, `duetvault-token-broker`, `duetvault-proxy`, `duetvault-relay`; mỗi thư mục chứa `<package>.oci.tar`, `.metadata.json`, `.digest.txt`, `.receipt.json`, và `archive.sha256`. Không ghép từ run khác. Kiểm source/receipt qua GitHub đã xác thực; checksum nằm cạnh archive không tự chứng minh nguồn.
 
-Trong inventory riêng mode 0600 lưu một record tin cậy `{ "source_commit": "<40 hex>", "architecture": "amd64", "artifacts": { "duovault-app": { "archive_sha256": "<64 hex>", "manifest_digest": "sha256:<64 hex>", "config_digest": "sha256:<64 hex>" }, ... } }`. `artifacts` phải có đủ bốn package; chép từng receipt verified từ workflow trên, bỏ trường package/source/architecture lặp. Ghim record này riêng với operator (inventory đã xác thực hoặc ký/đối chiếu độc lập), không lấy record chưa kiểm từ thư mục chuyển tar.
+Operator tạo thư mục riêng 0700, file tải mode 0600 và dùng biến `DOWNLOADED_ARTIFACT` trỏ chính xác thư mục đã giải nén. Ghi candidate record riêng, không ghi đè inventory đã tin cậy:
+
+```sh
+umask 077
+python3 infra/staging/artifact_delivery.py assemble \
+  --directory "$DOWNLOADED_ARTIFACT" --source "$APPROVED_SOURCE_SHA" \
+  > "$CANDIDATE_ARTIFACT_RECORD"
+```
+
+Lệnh kiểm exact inventory, source/package/architecture của cả bốn receipt, verify archive SHA/manifest/config/layers, metadata Buildx, digest.txt và archive.sha256, từ chối khác biệt hoặc thiếu/thừa file. Kết quả là `{ "source_commit": "<40 hex>", "architecture": "amd64", "artifacts": { ... } }` chứa đủ bốn receipt, không phải tự xác thực nguồn. Sau đối chiếu authenticated workflow, operator giữ record tin cậy riêng (mode 0600, inventory đã xác thực hoặc ký/đối chiếu độc lập), không lấy record chưa kiểm từ thư mục chuyển tar.
 
 Tại máy staging đã được duyệt, giữ checkout **đúng source commit**; trước chuyển ảnh, chạy preflight chỉ đọc với quyền đủ để đọc Docker/UFW/sshd status:
 
@@ -19,19 +28,21 @@ Không sửa gì khi preflight fail; host đang phục vụ phải làm quy trì
 ```sh
 # Trên máy operator, chỉ sau khi xác thực dest và known_hosts đã ghim.
 scp -o StrictHostKeyChecking=yes -o BatchMode=yes \
-  duovault-app.oci.tar duovault-token-broker.oci.tar \
-  duovault-proxy.oci.tar duovault-relay.oci.tar \
+  "$DOWNLOADED_ARTIFACT/duovault-app/duovault-app.oci.tar" \
+  "$DOWNLOADED_ARTIFACT/duovault-token-broker/duovault-token-broker.oci.tar" \
+  "$DOWNLOADED_ARTIFACT/duovault-proxy/duovault-proxy.oci.tar" \
+  "$DOWNLOADED_ARTIFACT/duovault-relay/duovault-relay.oci.tar" \
   "$APPROVED_SSH_DEST:$APPROVED_PRIVATE_INBOX/"
 ```
 
-Set mode 0600 và owner đúng operator cho bốn tar tại đích; chuyển trusted inventory riêng đã đối chiếu, cũng mode 0600; không đưa private key/mật khẩu vào argv hoặc repo. Trên máy đích, từ checkout exact SHA:
+SCP ở trên chép bốn tar vào inbox phẳng (không `-r`, không chép thư mục con), đúng layout `load --directory`. Set mode 0600 và owner đúng operator cho bốn tar tại đích; chuyển trusted inventory riêng đã đối chiếu, cũng mode 0600; không đưa private key/mật khẩu vào argv hoặc repo. Trên máy đích, từ checkout exact SHA:
 
 ```sh
 python3 infra/staging/artifact_delivery.py load \
   --directory "$PRIVATE_INBOX" --trusted-record "$TRUSTED_ARTIFACT_RECORD"
 ```
 
-Lệnh chỉ load image local sau khi đủ bốn archive được kiểm SHA/manifest/config/layers và bound source/architecture. Nó đọc cùng file descriptor, kiểm lại sau load, kiểm exact `duetvault.invalid/<package>@<manifest digest>` trong RepoDigests, OS/architecture và image ID=OCI config digest. Không pull, tag overwrite do script, chạy container hoặc SSH. Nếu lỗi, dừng; một vài image có thể đã được load nhưng không có service được start, không tự xóa ảnh cũ. **Khả năng containerd image store Docker phiên bản đích nhận OCI tar và tạo exact `name@sha256` chưa được xác minh thật**. Nếu không hỗ trợ, dừng và báo; không đổi sang tar/tag không kiểm chứng hay bỏ digest. `APP_IMAGE`, `BROKER_IMAGE`, `PROXY_IMAGE`, `RELAY_IMAGE` từ output exact name@manifest digest dưới namespace local `.invalid`, không nhầm config ID với manifest digest. Buildx gắn tên tường minh khi tạo OCI; tag chỉ dùng cho import, không đủ làm receipt. Nếu load chỉ ra tag/config ID mà thiếu exact RepoDigest thì từ chối, không tự retag để coi là đạt. Official PG17/Caddy do operator phê duyệt digest AMD64; `staging.py --architecture amd64 --artifact-record ... --config ... pull` chỉ pull riêng hai image chính thức, kiểm architecture sau pull, không backend registry pull.
+Lệnh chỉ load image local sau khi đủ bốn archive được kiểm SHA/manifest/config/layers và bound source/architecture. Nó đọc cùng file descriptor, kiểm lại sau load, kiểm exact `duetvault.invalid/<package>@<manifest digest>` trong RepoDigests, OS/architecture và đúng một trong hai contract: containerd có `Id == Descriptor.digest == OCI manifest digest`; classic không có Descriptor và `Id == OCI config digest`. Manifest đã ràng buộc config digest; không fallback sang classic khi Descriptor hiện diện. Không pull, tag overwrite do script, chạy container hoặc SSH. Nếu lỗi, dừng; một vài image có thể đã được load nhưng không có service được start, không tự xóa ảnh cũ. **Claude đã xác minh bốn OCI tar tổng hợp nhỏ trên Docker 29.1.3/containerd, exact RepoDigests và create digest đạt; script bản sửa còn cần chạy lại và workflow image backend thật vẫn chưa chạy.** Nếu không hỗ trợ, dừng và báo; không đổi sang tar/tag không kiểm chứng hay bỏ digest. `APP_IMAGE`, `BROKER_IMAGE`, `PROXY_IMAGE`, `RELAY_IMAGE` từ output exact name@manifest digest dưới namespace local `.invalid`, không nhầm config ID với manifest digest. Buildx gắn tên tường minh khi tạo OCI; tag chỉ dùng cho import, không đủ làm receipt. Nếu load chỉ ra tag/config ID mà thiếu exact RepoDigest thì từ chối, không tự retag để coi là đạt. Official PG17/Caddy do operator phê duyệt digest AMD64; `staging.py --architecture amd64 --artifact-record ... --config ... pull` chỉ pull riêng hai image chính thức, kiểm architecture sau pull, không backend registry pull.
 
 ## 2. First deploy / đo đúng native
 

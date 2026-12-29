@@ -85,6 +85,51 @@ def read_record(path, source, arch):
     return record
 
 
+
+def read_small(path, limit=65536):
+    with private_file(path) as handle:
+        staging.require(os.fstat(handle.fileno()).st_size <= limit, "receipt metadata too large")
+        data = handle.read(limit + 1)
+        staging.require(len(data) <= limit, "receipt metadata too large")
+    return data
+
+
+def assemble_record(directory, source):
+    """Verify the one workflow artifact's four named subdirectories.
+
+    This is consistency checking, not source authentication. Operator must
+    obtain the artifact through the independently authenticated workflow.
+    """
+    staging.require(COMMIT.fullmatch(source), "exact source commit required")
+    root = Path(directory).absolute()
+    staging.require(root.is_dir() and not root.is_symlink() and set(p.name for p in root.iterdir()) == PACKAGES.keys(),
+                    "unexpected artifact inventory")
+    artifacts = {}
+    for package in PACKAGES:
+        parent = root / package
+        expected_names = {package + suffix for suffix in (".oci.tar", ".metadata.json", ".digest.txt", ".receipt.json")} | {"archive.sha256"}
+        staging.require(parent.is_dir() and not parent.is_symlink() and set(p.name for p in parent.iterdir()) == expected_names,
+                        "unexpected package artifact inventory")
+        raw = json.loads(read_small(parent / (package + ".receipt.json"), 8192))
+        staging.require(set(raw) == {"source_commit", "architecture", "package", "archive_sha256", "manifest_digest", "config_digest"}
+                        and raw["source_commit"] == source and raw["architecture"] == "amd64" and raw["package"] == package,
+                        "package receipt source, architecture or name mismatch")
+        with private_file(parent / (package + ".oci.tar")) as handle:
+            facts = receipt(handle, "amd64")
+        staging.require(all(raw[key] == value for key, value in facts.items()), "package receipt does not match verified archive")
+        metadata = json.loads(read_small(parent / (package + ".metadata.json")))
+        staging.require(metadata.get("containerimage.digest") == facts["manifest_digest"]
+                        and metadata.get("containerimage.config.digest") == facts["config_digest"], "build metadata mismatch")
+        staging.require(read_small(parent / (package + ".digest.txt"), 8192) == (facts["manifest_digest"] + "\n").encode("ascii"),
+                        "manifest digest receipt mismatch")
+        staging.require(read_small(parent / "archive.sha256", 8192) == (facts["archive_sha256"] + "  " + package + ".oci.tar\n").encode("ascii"),
+                        "archive SHA receipt mismatch")
+        artifacts[package] = facts
+    record = {"source_commit": source, "architecture": "amd64", "artifacts": artifacts}
+    validate_record(record, source, "amd64")
+    return record
+
+
 def checkout_commit(env):
     source = staging.run(["git", "-C", str(staging.ROOT), "rev-parse", "HEAD"], env, True).strip()
     staging.require(COMMIT.fullmatch(source), "invalid checkout commit")
@@ -98,8 +143,19 @@ def verify_loaded_image(env, package, facts):
     result = json.loads(staging.run(["docker", "image", "inspect", reference], env, True))
     staging.require(len(result) == 1, "ambiguous loaded image reference")
     image = result[0]
+    descriptor = image.get("Descriptor")
+    if descriptor is None:
+        # Classic image store reports the OCI config digest as Id.
+        identity_ok = image["Id"] == facts["config_digest"]
+    else:
+        # Containerd image store reports the OCI manifest digest as Id.
+        # The verified manifest already binds the config digest. Do not
+        # fall back to the classic form if a descriptor is present.
+        identity_ok = (isinstance(descriptor, dict)
+                       and image["Id"] == descriptor.get("digest") == facts["manifest_digest"])
+    refs = image.get("RepoDigests")
     staging.require(image["Os"] == "linux" and image["Architecture"] == staging.architecture(env)
-                    and image["Id"] == facts["config_digest"] and reference in (image.get("RepoDigests") or []),
+                    and identity_ok and isinstance(refs, list) and reference in refs,
                     "loaded image reference, architecture or digest mismatch")
 
 
@@ -142,6 +198,9 @@ def main():
     make.add_argument("--metadata", required=True, type=Path)
     make.add_argument("--package", choices=sorted(PACKAGES), required=True)
     make.add_argument("--source", required=True)
+    assemble = sub.add_parser("assemble", help="verify four receipts in one authenticated workflow artifact")
+    assemble.add_argument("--directory", required=True, type=Path)
+    assemble.add_argument("--source", required=True)
     receive = sub.add_parser("load", help="operator-only verified local image load")
     receive.add_argument("--directory", required=True, type=Path)
     receive.add_argument("--trusted-record", required=True, type=Path)
@@ -156,6 +215,8 @@ def main():
         staging.require(metadata.get("containerimage.digest") == facts["manifest_digest"]
                         and metadata.get("containerimage.config.digest") == facts["config_digest"], "build metadata mismatch")
         print(json.dumps({"source_commit": args.source, "architecture": "amd64", "package": args.package, **facts}, sort_keys=True))
+    elif args.action == "assemble":
+        print(json.dumps(assemble_record(args.directory, args.source), sort_keys=True))
     else:
         env = staging.pinned_environment(staging.profile("amd64"))
         source = checkout_commit(env)

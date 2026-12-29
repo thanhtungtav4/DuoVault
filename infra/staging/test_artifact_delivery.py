@@ -2,6 +2,9 @@
 import hashlib
 import io
 import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 import tarfile
 import tempfile
@@ -70,6 +73,27 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(calls.count(["docker", "image", "load"]), 4)
         self.assertEqual(len(calls), 9)
 
+    def test_containerd_and_classic_image_inspect_contract(self):
+        package = next(iter(delivery.PACKAGES)); facts = self.artifacts[package]
+        ref = delivery.REPOSITORY + package + "@" + facts["manifest_digest"]
+        base = {"Os": "linux", "Architecture": "amd64", "RepoDigests": [ref]}
+        accepted = [dict(base, Id=facts["manifest_digest"], Descriptor={"digest": facts["manifest_digest"]}),
+                    dict(base, Id=facts["config_digest"]), dict(base, Id=facts["config_digest"], Descriptor=None)]
+        rejected = [dict(base, Id=facts["manifest_digest"]),
+                    dict(base, Id=facts["config_digest"], Descriptor={"digest": facts["manifest_digest"]}),
+                    dict(base, Id=facts["manifest_digest"], Descriptor={"digest": facts["config_digest"]}),
+                    dict(base, Id=facts["manifest_digest"], Descriptor={}),
+                    dict(base, Id=facts["manifest_digest"], Descriptor={"digest": facts["manifest_digest"]}, RepoDigests=[ref + "other"]),
+                    dict(base, Id=facts["manifest_digest"], Descriptor={"digest": facts["manifest_digest"]}, RepoDigests=ref),
+                    dict(base, Id=facts["manifest_digest"], Descriptor={"digest": facts["manifest_digest"]}, Architecture="arm64"),
+                    dict(base, Id="sha256:" + "0" * 64)]
+        for image in accepted:
+            with self.subTest(accepted=image), patch.object(staging, "run", return_value=json.dumps([image])):
+                delivery.verify_loaded_image(self.env, package, facts)
+        for image in rejected:
+            with self.subTest(rejected=image), patch.object(staging, "run", return_value=json.dumps([image])), self.assertRaises(ValueError):
+                delivery.verify_loaded_image(self.env, package, facts)
+
     def test_tamper_wrong_arch_extra_member_before_any_docker(self):
         package = next(reversed(delivery.PACKAGES))
         path = self.root / (package + ".oci.tar")
@@ -115,6 +139,59 @@ class DeliveryTest(unittest.TestCase):
         cfg.write_text("\n".join(f"{key}={value}" for key, value in data.items()))
         with self.assertRaises(ValueError):
             staging.read_config(cfg, local)
+
+    def workflow_artifact(self):
+        root = self.root / "workflow-artifact"; root.mkdir(mode=0o700)
+        for package, facts in self.artifacts.items():
+            parent = root / package; parent.mkdir(mode=0o700)
+            archive = parent / (package + ".oci.tar")
+            shutil.copyfile(self.root / archive.name, archive); archive.chmod(0o600)
+            records = {package + ".receipt.json": json.dumps(dict(facts, source_commit=SOURCE, architecture="amd64", package=package)),
+                       package + ".metadata.json": json.dumps({"containerimage.digest": facts["manifest_digest"], "containerimage.config.digest": facts["config_digest"]}),
+                       package + ".digest.txt": facts["manifest_digest"] + "\n",
+                       "archive.sha256": facts["archive_sha256"] + "  " + archive.name + "\n"}
+            for name, value in records.items():
+                file = parent / name; file.write_text(value); file.chmod(0o600)
+        return root
+
+    def test_assemble_one_workflow_artifact_exact_receipts(self):
+        root = self.workflow_artifact()
+        with patch.object(staging, "run") as docker:
+            self.assertEqual(delivery.assemble_record(root, SOURCE), self.record)
+            docker.assert_not_called()
+        result = subprocess.run([sys.executable, "-B", str(staging.HERE / "artifact_delivery.py"), "assemble",
+                                 "--directory", str(root), "--source", SOURCE], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), self.record)
+
+    def test_assemble_refuses_tampered_receipt_metadata_archive_and_inventory(self):
+        root = self.workflow_artifact()
+        package = next(iter(delivery.PACKAGES)); parent = root / package
+        raw = parent / (package + ".receipt.json")
+        metadata = parent / (package + ".metadata.json")
+        digest = parent / (package + ".digest.txt")
+        sha = parent / "archive.sha256"
+        for path, replacement in ((raw, json.dumps(dict(json.loads(raw.read_text()), source_commit="b" * 40))),
+                                  (raw, json.dumps(dict(json.loads(raw.read_text()), package="duovault-wrong"))),
+                                  (raw, json.dumps(dict(json.loads(raw.read_text()), architecture="arm64"))),
+                                  (metadata, json.dumps(dict(json.loads(metadata.read_text()), **{"containerimage.config.digest": "sha256:" + "0" * 64}))),
+                                  (digest, "sha256:" + "0" * 64 + "\n"),
+                                  (sha, "0" * 64 + "  " + package + ".oci.tar\n")):
+            original = path.read_text(); path.write_text(replacement)
+            with self.subTest(path=path.name), patch.object(staging, "run") as docker, self.assertRaises(ValueError):
+                delivery.assemble_record(root, SOURCE)
+            docker.assert_not_called(); path.write_text(original)
+        archive = parent / (package + ".oci.tar")
+        self.build(archive, package + "tampered")
+        with self.assertRaises(ValueError):
+            delivery.assemble_record(root, SOURCE)
+        shutil.copyfile(self.root / archive.name, archive)
+        extra = parent / "unexpected"; extra.write_text("fake")
+        with self.assertRaises(ValueError):
+            delivery.assemble_record(root, SOURCE)
+        extra.unlink(); digest.unlink()
+        with self.assertRaises(ValueError):
+            delivery.assemble_record(root, SOURCE)
 
     def test_trusted_backup_record_exact_arch_image_digest(self):
         image = "postgres@sha256:" + "a" * 64
