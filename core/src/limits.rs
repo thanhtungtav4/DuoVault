@@ -57,6 +57,24 @@ mod tests {
     }
 
     #[test]
+    fn seeded_declared_lengths_match_the_exact_cap() {
+        let cap = u64::from(MAX_SKELETON_FFI_INPUT_BYTES);
+        for seed in [0_u64, cap - 1, cap, cap + 1, u64::MAX] {
+            for bit in 0..64 {
+                let value = seed ^ (1_u64 << bit);
+                assert_eq!(
+                    validate_input_len(value),
+                    if value <= cap {
+                        Ok(())
+                    } else {
+                        Err(CoreError::InputTooLarge)
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn qa_cap_value_pinned() {
         assert_eq!(MAX_SKELETON_FFI_INPUT_BYTES, 1_048_576);
     }

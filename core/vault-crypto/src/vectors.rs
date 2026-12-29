@@ -223,7 +223,12 @@ fn devices_and_grant_match() {
     let case = &all["grant"];
     let space = scope(&all["space_scope"]);
     let accepted = member
-        .accept_grant(&hex(&case["grant"]), space.id(), &owner)
+        .accept_grant(
+            &hex(&case["grant"]),
+            space,
+            int(&case["membership_version"]),
+            &owner,
+        )
         .unwrap();
     assert_eq!(accepted.key.scope(), space);
     assert_eq!(accepted.key.expose().as_slice(), hex(&case["space_key"]));
