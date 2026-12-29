@@ -307,7 +307,14 @@ mod tests {
                 impersonator.image().ciphertext()
             )
         );
-        for version in [0, 1, 3] {
+        assert_eq!(
+            owner
+                .identity
+                .grant(&owner.container, recipient.identity.public(), 0)
+                .err(),
+            Some(duovault_vault_crypto::Error::ContextMismatch)
+        );
+        for version in [1, 3] {
             let mut bad = grant();
             bad.sealed_grant = owner
                 .identity
