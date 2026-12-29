@@ -87,6 +87,24 @@ async fn worker_role_cannot_read_app_or_migration_tables_or_create_rows() {
     conn.close().await.unwrap();
 }
 
+/// Readiness of the already-open pooled connection while the catalog drifts.
+///
+/// sqlx returns a connection to the pool from a spawned task. A check that
+/// overtakes it opens a new connection, which the guard refuses until the
+/// readiness budget ends: `Unavailable`, still closed but not the existing
+/// connection under test. Only that outcome is retried, a bounded number of
+/// times; `Ok` or any other result is returned at once.
+async fn existing_pool_readiness(worker: &WorkerPgStore) -> Result<(), NotReady> {
+    let mut readiness = worker.check_ready().await;
+    for _ in 0..2 {
+        if readiness != Err(NotReady::Unavailable) {
+            break;
+        }
+        readiness = worker.check_ready().await;
+    }
+    readiness
+}
+
 #[tokio::test]
 #[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
 async fn worker_startup_and_existing_pool_fail_closed_on_role_or_acl_drift() {
@@ -100,7 +118,7 @@ async fn worker_startup_and_existing_pool_fail_closed_on_role_or_acl_drift() {
         .execute(&mut root)
         .await
         .unwrap();
-    let readiness = worker.check_ready().await;
+    let readiness = existing_pool_readiness(&worker).await;
     let startup = WorkerPgStore::connect(&config).await.unwrap_err();
     sqlx::query("ALTER ROLE duetvault_worker NOBYPASSRLS")
         .execute(&mut root)
@@ -114,7 +132,7 @@ async fn worker_startup_and_existing_pool_fail_closed_on_role_or_acl_drift() {
         .execute(&mut root)
         .await
         .unwrap();
-    let projection_drift = worker.check_ready().await;
+    let projection_drift = existing_pool_readiness(&worker).await;
     let projection_startup = WorkerPgStore::connect(&config).await;
     sqlx::query("REVOKE UPDATE(eligible) ON app.notification_eligibility FROM duetvault_worker")
         .execute(&mut root)
@@ -131,7 +149,7 @@ async fn worker_startup_and_existing_pool_fail_closed_on_role_or_acl_drift() {
         .execute(&mut root)
         .await
         .unwrap();
-    let readiness = worker.check_ready().await;
+    let readiness = existing_pool_readiness(&worker).await;
     let startup = WorkerPgStore::connect(&config).await.unwrap_err();
     sqlx::query("REVOKE SELECT ON app.accounts FROM duetvault_worker")
         .execute(&mut root)
@@ -148,7 +166,7 @@ async fn worker_startup_and_existing_pool_fail_closed_on_role_or_acl_drift() {
         .execute(&mut root)
         .await
         .unwrap();
-    let readiness = worker.check_ready().await;
+    let readiness = existing_pool_readiness(&worker).await;
     let startup = WorkerPgStore::connect(&config).await.unwrap_err();
     sqlx::query("REVOKE duetvault_app FROM duetvault_worker")
         .execute(&mut root)

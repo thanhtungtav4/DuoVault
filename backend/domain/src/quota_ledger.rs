@@ -14247,3 +14247,74 @@ mod tests {
         );
     }
 }
+
+/// Test-DB-only bridge. The caller must independently obtain the ledger fence
+/// under the canonical sorted account/quota locks; raw rows never come from a
+/// request. This is absent from ordinary domain and server builds.
+#[cfg(pg17_tests)]
+pub mod pg17_fixture_transfer {
+    use super::*;
+
+    pub struct FixtureQuotaStorage {
+        pub account_id: AccountId,
+        pub policy: AccountQuotaLedgerPolicy,
+        pub phase: QuotaLedgerPhase,
+        pub entries: Vec<QuotaLedgerEntry>,
+        pub markers: Vec<QuotaLedgerMarker>,
+        pub counters: QuotaLedgerCounters,
+        pub created_at: UnixSeconds,
+        pub closed_at: Option<UnixSeconds>,
+        pub last_occurred_at: Option<UnixSeconds>,
+        pub last_operation_at: UnixSeconds,
+        pub generation: u64,
+        pub last_operation: Option<QuotaOperationFingerprint>,
+    }
+
+    /// # Errors
+    /// Rejects inconsistent stored records or independent fences.
+    pub fn rehydrate_fixture_ledger(
+        rows: FixtureQuotaStorage,
+        expected: ExpectedAccountQuotaLedgerBinding,
+        now: UnixSeconds,
+    ) -> Result<AccountQuotaLedger, QuotaLedgerError> {
+        let record = AccountQuotaLedgerRecord::from_storage(
+            rows.account_id,
+            rows.policy,
+            rows.phase,
+            rows.entries,
+            rows.markers,
+            rows.counters,
+            rows.created_at,
+            rows.closed_at,
+            rows.last_occurred_at,
+            rows.last_operation_at,
+            rows.generation,
+            rows.last_operation,
+        );
+        AccountQuotaLedger::rehydrate(record, expected, now)
+    }
+
+    /// Prepare a quota candidate in memory only. Neither resulting record
+    /// grants ownership, verifies provider copy, nor authorizes persistence.
+    /// A caller must consume the actual Applied ownership transition in the
+    /// same database transaction before applying the paired records.
+    /// # Errors
+    /// Rejects inconsistent ledgers and any transfer domain denial.
+    pub fn prepare_fixture_transfer(
+        from: &mut AccountQuotaLedger,
+        to: &mut AccountQuotaLedger,
+        space: SpaceId,
+        transfer: TransferId,
+        operation: QuotaOperationId,
+        now: UnixSeconds,
+    ) -> Result<(QuotaLedgerOutcome, QuotaLedgerOutcome), QuotaLedgerError> {
+        let assertion = VerifiedQuotaTransferAssertion::from_server_verification(
+            space,
+            from.account_id(),
+            to.account_id(),
+            transfer,
+            now,
+        );
+        AccountQuotaLedger::transfer_space_accounting(from, to, assertion, operation, now)
+    }
+}

@@ -10,6 +10,8 @@ publish.workspace = true
 dev-seed = []
 
 [dependencies]
+sha2.workspace = true
+subtle.workspace = true
 duovault-domain.workspace = true
 duovault-relay = { path = "../relay" }
 sqlx.workspace = true

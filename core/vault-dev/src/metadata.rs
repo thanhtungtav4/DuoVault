@@ -13,7 +13,7 @@ pub(crate) const MAX_NAME_BYTES: usize = 255;
 const PHOTO: u8 = 1;
 const THUMBNAIL: u8 = 2;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) enum Metadata {
     Photo {
         added_at: u64,
@@ -21,6 +21,12 @@ pub(crate) enum Metadata {
         name: String,
     },
     ThumbnailOf(FileId),
+}
+
+impl std::fmt::Debug for Metadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Metadata { .. }")
+    }
 }
 
 impl Metadata {
@@ -71,6 +77,18 @@ impl Metadata {
 mod tests {
     use super::*;
 
+    #[test]
+    fn metadata_debug_does_not_expose_names_or_fields() {
+        let data = Metadata::Photo {
+            name: "synthetic-private-name.jpg".into(),
+            added_at: 234_567,
+            byte_count: 456_789,
+        };
+        let text = format!("{data:?}");
+        assert!(!text.contains("synthetic-private-name.jpg"));
+        assert!(!text.contains("234567"));
+        assert!(!text.contains("456789"));
+    }
     #[test]
     fn metadata_round_trips_and_rejects_anything_else() {
         let id = FileId::new([7; 16]).expect("id");

@@ -62,6 +62,15 @@ pub struct Report {
     pub damaged: Vec<FileId>,
 }
 
+/// Kết quả của thay đổi danh mục đã cam kết trên đĩa. `Unsettled` không
+/// nghĩa là chưa thay đổi: mốc/bản sao còn thiếu, phải cảnh báo và thử lại
+/// trước thao tác mới; không báo người dùng rằng bước đã hoàn tất hẳn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitStatus {
+    Settled,
+    Unsettled,
+}
+
 /// Két trên đĩa, chưa có khóa.
 pub struct LockedVault<D: Disk> {
     disk: D,
@@ -382,11 +391,16 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
     }
 
     /// Xóa khỏi két: danh mục trước, tệp sau. Khóa tệp mất cùng mục danh mục.
-    /// Không cam kết byte cũ đã biến mất khỏi chip nhớ.
+    /// Không cam kết byte cũ đã biến mất khỏi chip nhớ. Trả trạng thái mốc/bản sao
+    /// để app phân biệt đã cam kết nhưng chưa settled.
     ///
     /// # Errors
     /// [`Error::NotFound`] khi có ID lạ, và khi đó không xóa gì.
-    pub fn remove(&mut self, files: &[FileId], signing: Signing<'_>) -> Result<(), Error> {
+    pub fn remove(
+        &mut self,
+        files: &[FileId],
+        signing: Signing<'_>,
+    ) -> Result<CommitStatus, Error> {
         self.ready()?;
         let gone: HashSet<_> = files.iter().collect();
         if gone.iter().any(|file| self.catalog.find(file).is_none()) {
@@ -401,10 +415,10 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         }
         // Không thì mất điện có thể làm tệp hiện lại tới lần mở sau.
         let _ = self.disk.sync_dir(Dir::Objects);
-        Ok(())
+        Ok(self.commit_status())
     }
 
-    /// Thay siêu dữ liệu: đổi tên, đổi album.
+    /// Thay siêu dữ liệu: đổi tên, đổi album; trả trạng thái settled của lần cam kết.
     ///
     /// # Errors
     /// [`Error::NotFound`].
@@ -413,7 +427,7 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
         file: &FileId,
         metadata: &[u8],
         signing: Signing<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<CommitStatus, Error> {
         self.ready()?;
         let mut entries = self.catalog.entries().to_vec();
         let entry = entries
@@ -421,17 +435,28 @@ impl<D: Disk, A: AnchorStore> Store<D, A> {
             .find(|entry| entry.file.file == *file)
             .ok_or(Error::NotFound)?;
         entry.sealed_metadata = self.metadata_key.seal(&entry.file, metadata)?;
-        self.commit(entries, signing)
+        self.commit(entries, signing)?;
+        Ok(self.commit_status())
     }
 
     /// Ký lại danh mục bằng khóa máy này. Cần làm sau khi chuyển két, trước khi
     /// máy cũ bị gỡ khỏi tài khoản: danh mục do máy đã gỡ ký thì không mở được.
+    /// Chỉ coi bước hoàn tất khi trạng thái là Settled.
     ///
     /// # Errors
     /// Như mọi thay đổi khác.
-    pub fn adopt(&mut self, signing: Signing<'_>) -> Result<(), Error> {
+    pub fn adopt(&mut self, signing: Signing<'_>) -> Result<CommitStatus, Error> {
         self.ready()?;
-        self.commit(self.catalog.entries().to_vec(), signing)
+        self.commit(self.catalog.entries().to_vec(), signing)?;
+        Ok(self.commit_status())
+    }
+
+    fn commit_status(&self) -> CommitStatus {
+        if self.is_settled() {
+            CommitStatus::Settled
+        } else {
+            CommitStatus::Unsettled
+        }
     }
 
     /// # Errors

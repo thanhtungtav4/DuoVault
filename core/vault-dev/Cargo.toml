@@ -10,6 +10,10 @@ publish.workspace = true
 name = "duovault_vault_dev"
 crate-type = ["lib", "staticlib", "cdylib"]
 
+[features]
+# Explicit host evidence only; normal simulator bindings do not include this.
+peer-upload-fixture = []
+
 [dependencies]
 duovault-vault-crypto = { path = "../vault-crypto" }
 duovault-vault-store = { path = "../vault-store" }

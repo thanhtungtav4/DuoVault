@@ -54,7 +54,9 @@
 //!   `FormerPrimaryDemoted` (máy chính cũ bị hạ vai sau chuyển máy
 //!   chính); nguồn `VaultTransfer`, nguyên nhân
 //!   `ReceivedVaultDestinationRevoked` (máy đích đã nhận két toàn
-//!   vẹn rồi bị thu hồi trước promote).
+//!   vẹn rồi bị thu hồi trước promote), hoặc
+//!   `ReceivedVaultTransferCancelled` / `ReceivedVaultTransferExpired`
+//!   (đã nhận két toàn vẹn nhưng hủy/hết hạn trước promote).
 //! - **`ClearSpaceCache`** (phạm vi một space): nguồn `Lifecycle`,
 //!   nguyên nhân bọc nguyên
 //!   [`crate::lifecycle::LifecycleEventKind`] của thao tác phát
@@ -641,6 +643,10 @@ pub enum DeviceDirectiveCause {
     /// Máy đích đã nhận két toàn vẹn rồi bị thu hồi trước promote
     /// (`RequireVaultWipeOnDevice`).
     ReceivedVaultDestinationRevoked,
+    /// A verified received vault was cancelled before promotion.
+    ReceivedVaultTransferCancelled,
+    /// A verified received vault expired before promotion.
+    ReceivedVaultTransferExpired,
     /// Sự kiện vòng đời phát `ClearDeviceCacheOnNextConnect`, bọc
     /// nguyên kind nguồn.
     Lifecycle(LifecycleEventKind),
@@ -1102,7 +1108,9 @@ fn axes_matrix_valid(axes: DirectiveAxes) -> bool {
             Kind::WipeVault,
             Scope::Vault,
             Source::VaultTransfer,
-            Cause::ReceivedVaultDestinationRevoked,
+            Cause::ReceivedVaultDestinationRevoked
+            | Cause::ReceivedVaultTransferCancelled
+            | Cause::ReceivedVaultTransferExpired,
         )
         | (Kind::ClearSpaceCache, Scope::Space { .. }, Source::SpaceConfig, Cause::CacheDisabled) => {
             true
@@ -4998,6 +5006,8 @@ mod tests {
             Cause::PrimaryRevoked,
             Cause::FormerPrimaryDemoted,
             Cause::ReceivedVaultDestinationRevoked,
+            Cause::ReceivedVaultTransferCancelled,
+            Cause::ReceivedVaultTransferExpired,
             Cause::CacheDisabled,
         ];
         for kind in [
@@ -5056,7 +5066,9 @@ mod tests {
                 Kind::WipeVault,
                 Scope::Vault,
                 Source::VaultTransfer,
-                Cause::ReceivedVaultDestinationRevoked,
+                Cause::ReceivedVaultDestinationRevoked
+                | Cause::ReceivedVaultTransferCancelled
+                | Cause::ReceivedVaultTransferExpired,
             )
             | (
                 Kind::ClearSpaceCache,
@@ -5170,8 +5182,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(total, 3 * 3 * 5 * 37);
-        assert_eq!(valid_count, 17);
+        assert_eq!(total, 3 * 3 * 5 * 39);
+        assert_eq!(valid_count, 19);
     }
 
     #[test]

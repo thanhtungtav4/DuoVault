@@ -17,6 +17,12 @@ use zeroize::Zeroizing;
 pub const APP_ENV_VAR: &str = "APP_ENV";
 /// `true` hoặc `false`; không đặt là `false`.
 pub const LOGIN_ENABLED_VAR: &str = "LOGIN_ENABLED";
+/// Store-and-forward HTTP is opt-in in local development only.
+pub const RELAY_ENABLED_VAR: &str = "RELAY_ENABLED";
+/// Device registry HTTP is opt-in in local development only.
+pub const DEVICE_REGISTRY_ENABLED_VAR: &str = "DEVICE_REGISTRY_ENABLED";
+/// Space HTTP is opt-in in local development only.
+pub const SPACE_ENABLED_VAR: &str = "SPACE_ENABLED";
 /// Optional assertion of the fixed development SMTP address, never a selector.
 pub const DEV_MAILPIT_ADDRESS_VAR: &str = "DEV_MAILPIT_ADDRESS";
 pub(crate) const MAILPIT_ADDRESS: &str = "mailpit:1025";
@@ -58,6 +64,18 @@ pub enum AppConfigError {
     UnknownAppEnv,
     #[error("LOGIN_ENABLED must be true or false")]
     InvalidLoginFlag,
+    #[error("RELAY_ENABLED must be true or false")]
+    InvalidRelayFlag,
+    #[error("RELAY_ENABLED must not be true when APP_ENV is {0}")]
+    RelayNotAllowed(AppEnv),
+    #[error("DEVICE_REGISTRY_ENABLED must be true or false")]
+    InvalidDeviceRegistryFlag,
+    #[error("DEVICE_REGISTRY_ENABLED must not be true when APP_ENV is {0}")]
+    DeviceRegistryNotAllowed(AppEnv),
+    #[error("SPACE_ENABLED must be true or false")]
+    InvalidSpaceFlag,
+    #[error("SPACE_ENABLED must not be true when APP_ENV is {0}")]
+    SpaceNotAllowed(AppEnv),
     #[error("LOGIN_ENABLED must not be true when APP_ENV is {0}")]
     LoginNotAllowed(AppEnv),
     #[error("DEV_MAILPIT_ADDRESS must be the fixed dev Mailpit destination")]
@@ -88,6 +106,9 @@ pub struct AppConfig {
     env: AppEnv,
     /// `None` khi đăng nhập tắt.
     login: Option<LoginKeys>,
+    relay_enabled: bool,
+    device_registry_enabled: bool,
+    space_enabled: bool,
 }
 
 impl AppConfig {
@@ -101,9 +122,30 @@ impl AppConfig {
         self.login.as_ref()
     }
 
+    #[must_use]
+    pub const fn relay_enabled(&self) -> bool {
+        self.relay_enabled
+    }
+
+    #[must_use]
+    pub const fn device_registry_enabled(&self) -> bool {
+        self.device_registry_enabled
+    }
+
+    #[must_use]
+    pub const fn space_enabled(&self) -> bool {
+        self.space_enabled
+    }
+
     #[cfg(test)]
     pub(crate) const fn for_test(env: AppEnv, login: Option<LoginKeys>) -> Self {
-        Self { env, login }
+        Self {
+            env,
+            login,
+            relay_enabled: false,
+            device_registry_enabled: false,
+            space_enabled: false,
+        }
     }
 
     /// Đọc từ môi trường của process.
@@ -124,6 +166,33 @@ impl AppConfig {
             .to_str()
             .and_then(AppEnv::parse)
             .ok_or(AppConfigError::UnknownAppEnv)?;
+        let relay_enabled = match lookup(RELAY_ENABLED_VAR) {
+            None => false,
+            Some(value) if value == "false" => false,
+            Some(value) if value == "true" => true,
+            Some(_) => return Err(AppConfigError::InvalidRelayFlag),
+        };
+        if relay_enabled && env != AppEnv::Dev {
+            return Err(AppConfigError::RelayNotAllowed(env));
+        }
+        let device_registry_enabled = match lookup(DEVICE_REGISTRY_ENABLED_VAR) {
+            None => false,
+            Some(value) if value == "false" => false,
+            Some(value) if value == "true" => true,
+            Some(_) => return Err(AppConfigError::InvalidDeviceRegistryFlag),
+        };
+        if device_registry_enabled && env != AppEnv::Dev {
+            return Err(AppConfigError::DeviceRegistryNotAllowed(env));
+        }
+        let space_enabled = match lookup(SPACE_ENABLED_VAR) {
+            None => false,
+            Some(value) if value == "false" => false,
+            Some(value) if value == "true" => true,
+            Some(_) => return Err(AppConfigError::InvalidSpaceFlag),
+        };
+        if space_enabled && env != AppEnv::Dev {
+            return Err(AppConfigError::SpaceNotAllowed(env));
+        }
         let login_enabled = match lookup(LOGIN_ENABLED_VAR) {
             None => false,
             Some(value) if value == "false" => false,
@@ -143,7 +212,13 @@ impl AppConfig {
                 return Err(AppConfigError::LoginNotAllowed(env));
             }
         };
-        Ok(Self { env, login })
+        Ok(Self {
+            env,
+            login,
+            relay_enabled,
+            device_registry_enabled,
+            space_enabled,
+        })
     }
 }
 
@@ -281,6 +356,84 @@ mod tests {
             assert_eq!((config.env, config.login.is_some()), (env, false));
             vars.insert(LOGIN_ENABLED_VAR, "false".to_owned());
             assert!(load(&vars).unwrap().login.is_none());
+        }
+    }
+
+    #[test]
+    fn relay_is_off_by_default_and_refuses_nondevelopment() {
+        for (value, env) in [
+            ("dev", AppEnv::Dev),
+            ("staging", AppEnv::Staging),
+            ("production", AppEnv::Production),
+        ] {
+            let mut vars = Vars::from([(APP_ENV_VAR, value.to_owned())]);
+            assert!(!load(&vars).unwrap().relay_enabled());
+            vars.insert(RELAY_ENABLED_VAR, "true".to_owned());
+            if env == AppEnv::Dev {
+                assert!(load(&vars).unwrap().relay_enabled());
+            } else {
+                assert_eq!(
+                    load(&vars).unwrap_err(),
+                    AppConfigError::RelayNotAllowed(env)
+                );
+            }
+            for invalid in ["1", "TRUE", "", "true "] {
+                vars.insert(RELAY_ENABLED_VAR, invalid.to_owned());
+                assert_eq!(load(&vars).unwrap_err(), AppConfigError::InvalidRelayFlag);
+            }
+        }
+    }
+
+    #[test]
+    fn device_registry_is_off_by_default_and_refuses_nondevelopment() {
+        for (value, env) in [
+            ("dev", AppEnv::Dev),
+            ("staging", AppEnv::Staging),
+            ("production", AppEnv::Production),
+        ] {
+            let mut vars = Vars::from([(APP_ENV_VAR, value.to_owned())]);
+            assert!(!load(&vars).unwrap().device_registry_enabled());
+            vars.insert(DEVICE_REGISTRY_ENABLED_VAR, "true".to_owned());
+            if env == AppEnv::Dev {
+                assert!(load(&vars).unwrap().device_registry_enabled());
+            } else {
+                assert_eq!(
+                    load(&vars).unwrap_err(),
+                    AppConfigError::DeviceRegistryNotAllowed(env)
+                );
+            }
+            for invalid in ["1", "TRUE", "", "true "] {
+                vars.insert(DEVICE_REGISTRY_ENABLED_VAR, invalid.to_owned());
+                assert_eq!(
+                    load(&vars).unwrap_err(),
+                    AppConfigError::InvalidDeviceRegistryFlag
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn space_is_off_by_default_and_refuses_nondevelopment() {
+        for (value, env) in [
+            ("dev", AppEnv::Dev),
+            ("staging", AppEnv::Staging),
+            ("production", AppEnv::Production),
+        ] {
+            let mut vars = Vars::from([(APP_ENV_VAR, value.to_owned())]);
+            assert!(!load(&vars).unwrap().space_enabled());
+            vars.insert(SPACE_ENABLED_VAR, "true".to_owned());
+            if env == AppEnv::Dev {
+                assert!(load(&vars).unwrap().space_enabled());
+            } else {
+                assert_eq!(
+                    load(&vars).unwrap_err(),
+                    AppConfigError::SpaceNotAllowed(env)
+                );
+            }
+            for invalid in ["1", "TRUE", "", "true "] {
+                vars.insert(SPACE_ENABLED_VAR, invalid.to_owned());
+                assert_eq!(load(&vars).unwrap_err(), AppConfigError::InvalidSpaceFlag);
+            }
         }
     }
 

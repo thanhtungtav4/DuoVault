@@ -42,6 +42,40 @@ mod otp_write;
 #[path = "pg17/relay_admission.rs"]
 mod relay_admission;
 
+#[cfg(pg17_tests)]
+#[path = "pg17/device_registry.rs"]
+mod device_registry;
+
+#[cfg(pg17_tests)]
+#[path = "pg17/space_fixture.rs"]
+mod space_fixture;
+#[cfg(pg17_tests)]
+#[path = "pg17/space_read_fixture.rs"]
+mod space_read_fixture;
+#[cfg(pg17_tests)]
+#[path = "pg17/space_upload_fixture.rs"]
+mod space_upload_fixture;
+
+#[cfg(pg17_tests)]
+#[path = "pg17/space_item_deletion_fixture.rs"]
+mod space_item_deletion_fixture;
+
+#[cfg(pg17_tests)]
+#[path = "pg17/space_lifecycle_fixture.rs"]
+mod space_lifecycle_fixture;
+
+#[cfg(pg17_tests)]
+#[path = "pg17/space_transfer_fixture.rs"]
+mod space_transfer_fixture;
+
+#[cfg(pg17_tests)]
+#[path = "pg17/space_transfer_clock_fixture.rs"]
+mod space_transfer_clock_fixture;
+
+#[cfg(pg17_tests)]
+#[path = "pg17/space_upload_fence_fixture.rs"]
+mod space_upload_fence_fixture;
+
 const ADMIN_URL_VAR: &str = "DUETVAULT_TEST_PG17_ADMIN_URL";
 const APP_URL_VAR: &str = "DUETVAULT_TEST_PG17_APP_URL";
 
@@ -553,3 +587,15 @@ mod session_store;
 
 #[path = "pg17/otp_read.rs"]
 mod otp_read;
+
+#[cfg(pg17_tests)]
+#[path = "pg17/space_system_departure_fixture.rs"]
+mod space_system_departure_fixture;
+
+#[cfg(pg17_tests)]
+#[path = "pg17/space_notice_fixture.rs"]
+mod space_notice_fixture;
+
+#[cfg(pg17_tests)]
+#[path = "pg17/space_security_fallback_fixture.rs"]
+mod space_security_fallback_fixture;

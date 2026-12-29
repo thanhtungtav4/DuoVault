@@ -1,0 +1,36 @@
+# Explicit disposable upload overlay, only together with the dev override.
+# No publicly reachable provider, no real token/provider, no DB access for
+# broker or provider. The fake provider process has its own private network.
+services:
+  token-broker:
+    build:
+      context: ../..
+      dockerfile: infra/docker/dev-upload.Dockerfile
+      args: !reset {}
+    environment:
+      APP_ENV: dev
+      DEV_FAKE_PROVIDER_ENABLED: "false"
+      DEV_FAKE_PROVIDER_WRITE_TOKEN: "${DEV_FAKE_PROVIDER_WRITE_TOKEN:?supply ephemeral fake write token}"
+      DEV_FAKE_PROVIDER_DELETE_TOKEN: "${DEV_FAKE_PROVIDER_DELETE_TOKEN:?supply distinct ephemeral fake delete token}"
+    networks:
+      broker: {}
+      fake-storage: {}
+  fake-provider:
+    build:
+      context: ../..
+      dockerfile: infra/docker/dev-upload.Dockerfile
+    restart: "no"
+    environment:
+      APP_ENV: dev
+      DEV_FAKE_PROVIDER_ENABLED: "true"
+      DEV_FAKE_PROVIDER_WRITE_TOKEN: "${DEV_FAKE_PROVIDER_WRITE_TOKEN:?supply ephemeral fake write token}"
+      DEV_FAKE_PROVIDER_DELETE_TOKEN: "${DEV_FAKE_PROVIDER_DELETE_TOKEN:?supply distinct ephemeral fake delete token}"
+    networks: [fake-storage]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/service", "--healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+networks:
+  fake-storage:
+    internal: true

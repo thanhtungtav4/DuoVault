@@ -10,3 +10,21 @@
 #![forbid(unsafe_code)]
 
 pub mod operation_guard;
+
+#[cfg(feature = "dev-upload")]
+pub mod fake_provider;
+
+#[cfg(feature = "dev-upload")]
+mod fake_provider_client;
+
+#[cfg(feature = "dev-upload")]
+pub mod fake_upload_broker;
+
+#[cfg(feature = "dev-read")]
+pub mod fake_read_broker;
+
+#[cfg(feature = "dev-lifecycle-worker")]
+pub mod fake_lifecycle_worker;
+
+#[cfg(feature = "dev-transfer")]
+pub mod fake_transfer_worker;

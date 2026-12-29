@@ -575,7 +575,9 @@ use crate::ids::{
 };
 use crate::invite::UnixSeconds;
 use crate::lease::{AccountState, PolicyVersion};
-use crate::lifecycle::LifecyclePhase;
+use crate::lifecycle::{
+    LifecycleOperationKind, LifecyclePhase, OperationParameters, RecordedOutcome, SpaceLifecycle,
+};
 use crate::sensitive_action::{
     AccountRestriction, DeviceTrustState, GrantSessionBinding, ReauthenticationMethod,
     SessionAuthentication,
@@ -884,6 +886,12 @@ pub struct SpaceCloudMigrationSnapshot {
     expired_awaiting_extension: bool,
     account_state: AccountState,
     restriction: AccountRestriction,
+    transfer_postcommit: Option<TransferPostcommitEvidence>,
+}
+
+struct TransferPostcommitEvidence {
+    former_owner: AccountId,
+    over_limit_from_commit: bool,
 }
 
 impl SpaceCloudMigrationSnapshot {
@@ -920,7 +928,80 @@ impl SpaceCloudMigrationSnapshot {
             expired_awaiting_extension,
             account_state,
             restriction,
+            transfer_postcommit: None,
         }
+    }
+
+    /// Derive the internal destination observation from an actual lifecycle
+    /// commit, not a caller-declared status. A postcommit Space has no member;
+    /// the only allowed cloud lock is the overlimit created by that commit.
+    /// # Errors
+    /// No current, matching committed transfer, or an ineligible lifecycle.
+    pub fn from_verified_transfer_lifecycle(
+        lifecycle: &SpaceLifecycle,
+        account_state: AccountState,
+        restriction: AccountRestriction,
+    ) -> Result<Self, SpaceCloudMigrationError> {
+        let invalid = SpaceCloudMigrationError::LifecycleNotEligible;
+        let last = lifecycle.to_record().last_operation().ok_or(invalid)?;
+        let pending = lifecycle.pending_source_deletion().ok_or(invalid)?;
+        let OperationParameters::Commit {
+            transfer_id,
+            used_after,
+            limit,
+            owned_spaces_before_transfer,
+            max_owned_spaces,
+            ..
+        } = last.parameters
+        else {
+            return Err(invalid);
+        };
+        let over_limit_from_commit =
+            used_after > limit || owned_spaces_before_transfer >= max_owned_spaces;
+        if last.kind != LifecycleOperationKind::CommitTransfer
+            || last.outcome != RecordedOutcome::Applied
+            || last.actor != Some(lifecycle.owner())
+            || last.resulting_policy_version != lifecycle.policy_version()
+            || transfer_id != pending.transfer_id
+            || pending.former_owner == lifecycle.owner()
+            || lifecycle.member().is_some()
+            || lifecycle.phase() != LifecyclePhase::Open
+            || lifecycle.security_lock()
+            || lifecycle.cloud_quota_policy_lock()
+            || lifecycle.expired_awaiting_extension()
+            || match lifecycle.over_limit() {
+                Some(over) => {
+                    !over_limit_from_commit
+                        || over.since != lifecycle.last_event_at()
+                        || over.overdue_noted
+                }
+                None => over_limit_from_commit,
+            }
+        {
+            return Err(invalid);
+        }
+        let mut snapshot = Self::new(
+            lifecycle.space_id(),
+            lifecycle.owner(),
+            None,
+            None,
+            DeviceTrustState::Untrusted,
+            SessionAuthentication::Unknown,
+            lifecycle.epoch(),
+            lifecycle.policy_version(),
+            SpaceCloudMigrationLifecyclePhase::from_lifecycle_phase(lifecycle.phase()),
+            lifecycle.effective_status(),
+            lifecycle.over_limit().is_some(),
+            lifecycle.expired_awaiting_extension(),
+            account_state,
+            restriction,
+        );
+        snapshot.transfer_postcommit = Some(TransferPostcommitEvidence {
+            former_owner: pending.former_owner,
+            over_limit_from_commit,
+        });
+        SpaceCloudStorage::check_transfer_postcommit_eligible(&snapshot)?;
+        Ok(snapshot)
     }
 
     #[must_use]
@@ -2807,6 +2888,31 @@ impl SpaceCloudStorage {
         }
     }
 
+    /// Separate from ordinary cloud migration begin/commit eligibility.
+    fn check_transfer_postcommit_eligible(
+        snapshot: &SpaceCloudMigrationSnapshot,
+    ) -> Result<(), SpaceCloudMigrationError> {
+        let Some(evidence) = &snapshot.transfer_postcommit else {
+            return Err(SpaceCloudMigrationError::LifecycleNotEligible);
+        };
+        let eligible = snapshot.lifecycle_phase == SpaceCloudMigrationLifecyclePhase::Open
+            && !snapshot.expired_awaiting_extension
+            && match snapshot.effective_status {
+                Some(SpaceStatus::DraftOrInvited) => {
+                    !snapshot.over_limit && !evidence.over_limit_from_commit
+                }
+                Some(SpaceStatus::Locked(LockReason::CloudQuotaOrPolicy)) => {
+                    snapshot.over_limit && evidence.over_limit_from_commit
+                }
+                _ => false,
+            };
+        if eligible {
+            Ok(())
+        } else {
+            Err(SpaceCloudMigrationError::LifecycleNotEligible)
+        }
+    }
+
     /// Nhận diện thử lại/xung đột thao tác cuối theo fingerprint mọi
     /// trục: `Ok(true)` là thử lại exact (kết cục trả sau khi gắn kết
     /// + cửa sổ tươi qua), cùng định danh khác trục là xung đột.
@@ -3774,8 +3880,11 @@ impl SpaceCloudStorage {
     /// khẳng định exact space/chủ cũ/chủ mới/đích mới/epoch/
     /// `policy_version` hậu commit/thao tác, đích thuộc chủ mới,
     /// provider đóng, phục vụ `Usable`/`UsableDegraded`, tài khoản
-    /// chủ mới `Active` + hạn chế `None` + vòng đời `Open` đủ điều
-    /// kiện (đóng fail-closed chờ Smith); đổi chủ +
+    /// chủ mới `Active` + hạn chế `None` + vòng đời hậu commit
+    /// `Open` không thành viên: `DraftOrInvited` hoặc `Locked(Cloud)`
+    /// do vượt quota từ chính lần commit, suy bằng
+    /// [`SpaceCloudMigrationSnapshot::from_verified_transfer_lifecycle`].
+    /// Không dùng điều kiện bắt đầu/commit chuyển cloud thông thường; đổi chủ +
     /// con trỏ, **không** hiệu ứng audit/thông báo trùng vòng đời.
     /// Đang chuyển cloud thì đóng băng ghi đã chặn chuyển chủ, quan
     /// sát ở pha khác `Idle` bị từ chối.
@@ -3796,7 +3905,7 @@ impl SpaceCloudStorage {
         self.check_preamble(snapshot, policy, now)?;
         Self::check_account_authority(snapshot, AuthorityPath::ObserveTransfer)?;
         Self::check_system_actor(snapshot)?;
-        Self::check_lifecycle_eligible(snapshot)?;
+        Self::check_transfer_postcommit_eligible(snapshot)?;
         let new_destination = SpaceCloudDestination::of_connection(new_destination_connection);
         let serving = connection_serving_state(new_destination_connection);
         let kind = SpaceCloudMigrationFingerprintKind::ObserveOwnershipTransfer {
@@ -3813,6 +3922,10 @@ impl SpaceCloudStorage {
         };
         let is_retry = self.identify_retry(operation_id, &kind)?;
         if assertion.space_id != self.space_id
+            || snapshot
+                .transfer_postcommit
+                .as_ref()
+                .is_none_or(|e| e.former_owner != assertion.old_owner)
             || (assertion.old_owner != self.owner
                 && !(is_retry && assertion.new_owner == self.owner))
             || assertion.new_owner != snapshot.owner
@@ -5054,6 +5167,16 @@ mod tests {
             axes.account,
             axes.restriction,
         )
+    }
+
+    fn transfer_snap(mut axes: SnapAxes) -> SpaceCloudMigrationSnapshot {
+        axes.status = Some(SpaceStatus::DraftOrInvited);
+        let mut snapshot = snap(axes);
+        snapshot.transfer_postcommit = Some(TransferPostcommitEvidence {
+            former_owner: owner(),
+            over_limit_from_commit: false,
+        });
+        snapshot
     }
 
     fn manual_snap() -> SpaceCloudMigrationSnapshot {
@@ -7269,6 +7392,172 @@ mod tests {
     }
 
     #[test]
+    fn transfer_storage_postcommit_status_and_evidence_matrix() {
+        let destination = conn(new_owner(), 80, 81, CloudProvider::OneDrive, 82, 900);
+        use SpaceCloudMigrationLifecyclePhase as P;
+        use SpaceStatus as S;
+        let cases = [
+            (P::Open, Some(S::DraftOrInvited), false, false, false, true),
+            (
+                P::Open,
+                Some(S::Locked(LockReason::CloudQuotaOrPolicy)),
+                true,
+                true,
+                false,
+                true,
+            ),
+            (P::Open, Some(S::Active), false, false, false, false),
+            (
+                P::Open,
+                Some(S::Locked(LockReason::CloudQuotaOrPolicy)),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                P::Open,
+                Some(S::Locked(LockReason::CloudQuotaOrPolicy)),
+                true,
+                false,
+                false,
+                false,
+            ),
+            (P::Open, Some(S::DraftOrInvited), true, true, false, false),
+            (
+                P::Open,
+                Some(S::Locked(LockReason::SecurityEvent)),
+                true,
+                true,
+                false,
+                false,
+            ),
+            (P::Open, Some(S::DraftOrInvited), false, false, true, false),
+            (P::Open, None, false, false, false, false),
+            (
+                P::Unknown,
+                Some(S::DraftOrInvited),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                P::TransferWaiting,
+                Some(S::DraftOrInvited),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                P::TransferCopying,
+                Some(S::DraftOrInvited),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                P::TransferPendingClosure,
+                Some(S::DraftOrInvited),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                P::RecoveryHold,
+                Some(S::DraftOrInvited),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                P::DeletePendingProvider,
+                Some(S::DraftOrInvited),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                P::Deleted,
+                Some(S::DraftOrInvited),
+                false,
+                false,
+                false,
+                false,
+            ),
+        ];
+        for (phase, status, over_limit, commit_over, expired, eligible) in cases {
+            let (mut aggregate, _, _) = genesis();
+            let mut snapshot = snap(SnapAxes {
+                owner: new_owner(),
+                phase,
+                status,
+                over_limit,
+                expired,
+                ..system_axes()
+            });
+            let proof = || qa_transfer_assertion(op(1), owner(), new_owner(), &destination, 1010);
+            // Generic caller-declared status (even truthful-looking) cannot authorize this internal path.
+            assert_eq!(
+                aggregate
+                    .observe_ownership_transfer_commit(
+                        op(1),
+                        &snapshot,
+                        proof(),
+                        &destination,
+                        policy(),
+                        at(1010)
+                    )
+                    .unwrap_err(),
+                SpaceCloudMigrationError::LifecycleNotEligible
+            );
+            snapshot.transfer_postcommit = Some(TransferPostcommitEvidence {
+                former_owner: owner(),
+                over_limit_from_commit: commit_over,
+            });
+            let outcome = aggregate.observe_ownership_transfer_commit(
+                op(1),
+                &snapshot,
+                proof(),
+                &destination,
+                policy(),
+                at(1010),
+            );
+            if eligible {
+                assert_eq!(
+                    outcome.unwrap(),
+                    SpaceCloudMigrationOutcome::Applied { effects: vec![] }
+                );
+                assert_eq!(
+                    aggregate
+                        .observe_ownership_transfer_commit(
+                            op(1),
+                            &snapshot,
+                            proof(),
+                            &destination,
+                            policy(),
+                            at(1011)
+                        )
+                        .unwrap(),
+                    SpaceCloudMigrationOutcome::AlreadyApplied
+                );
+                assert_eq!(aggregate.owner(), new_owner());
+            } else {
+                assert_eq!(
+                    outcome.unwrap_err(),
+                    SpaceCloudMigrationError::LifecycleNotEligible
+                );
+                assert_eq!(aggregate.owner(), owner());
+            }
+        }
+    }
+
+    #[test]
     fn observe_ownership_transfer_commit_only_idle_exact() {
         let new_dest = conn(new_owner(), 80, 81, CloudProvider::OneDrive, 82, 900);
         let transfer_assertion = |operation: SpaceCloudMigrationOperationId, now: i64| {
@@ -7298,7 +7587,7 @@ mod tests {
         let outcome = agg
             .observe_ownership_transfer_commit(
                 op(1),
-                &snap(SnapAxes { ..new_owner_axes }),
+                &transfer_snap(SnapAxes { ..new_owner_axes }),
                 transfer_assertion(op(1), 1010),
                 &degraded_new_dest,
                 policy(),
@@ -7321,7 +7610,7 @@ mod tests {
         assert_eq!(
             agg.observe_ownership_transfer_commit(
                 op(1),
-                &snap(axes),
+                &transfer_snap(axes),
                 transfer_assertion(op(1), 1015),
                 &degraded_new_dest,
                 policy(),
@@ -7341,7 +7630,7 @@ mod tests {
         assert_eq!(
             agg.observe_ownership_transfer_commit(
                 op(9),
-                &snap(axes),
+                &transfer_snap(axes),
                 transfer_assertion(op(9), 1020),
                 &new_dest,
                 policy(),
@@ -7373,7 +7662,7 @@ mod tests {
             assert_eq!(
                 agg.observe_ownership_transfer_commit(
                     op(1),
-                    &snap(axes),
+                    &transfer_snap(axes),
                     assertion,
                     &new_dest,
                     policy(),
@@ -7395,7 +7684,7 @@ mod tests {
         assert_eq!(
             agg.observe_ownership_transfer_commit(
                 op(1),
-                &snap(axes),
+                &transfer_snap(axes),
                 transfer_assertion(op(1), 1010),
                 &auth_lost(conn(new_owner(), 80, 81, CloudProvider::OneDrive, 82, 900,)),
                 policy(),
@@ -7416,7 +7705,7 @@ mod tests {
         assert_eq!(
             agg.observe_ownership_transfer_commit(
                 op(1),
-                &snap(axes),
+                &transfer_snap(axes),
                 assertion,
                 &dest,
                 policy(),
@@ -8316,7 +8605,7 @@ mod tests {
         };
         agg.observe_ownership_transfer_commit(
             op(6),
-            &snap(axes),
+            &transfer_snap(axes),
             VerifiedOwnershipTransferCommitAssertion::from_server_verification(
                 space(),
                 owner(),
@@ -8851,7 +9140,7 @@ mod tests {
     }
 
     fn qa_transfer_snap(new: AccountId) -> SpaceCloudMigrationSnapshot {
-        snap(SnapAxes {
+        transfer_snap(SnapAxes {
             owner: new,
             ..system_axes()
         })

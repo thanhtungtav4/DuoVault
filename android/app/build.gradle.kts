@@ -8,10 +8,37 @@ plugins {
 // The normal connected suite and Release artifact do not contain this fixture.
 val mobileOtpEvidence = providers.gradleProperty("duetvaultMobileOtpEvidence").orNull
 require(mobileOtpEvidence == null || mobileOtpEvidence == "true") { "Invalid OTP evidence property" }
+val mobilePeerEvidence = providers.gradleProperty("duetvaultMobilePeerEvidence").orNull
+require(mobilePeerEvidence == null || mobilePeerEvidence == "true") { "Invalid peer evidence property" }
+
+// Két thử có mã hóa (ADR-0015): cần tools/mobile/build_dev_vault_android.sh chạy trước.
+// Không bật thì src/devVaultOff thế chỗ. Release không bao giờ thấy các thư mục này.
+val devVault = providers.gradleProperty("duetvaultDevVault").orNull
+require(devVault == null || devVault == "true") { "Invalid dev vault property" }
+val devVaultBuilt = rootProject.layout.projectDirectory.dir("generated/dev-vault")
 
 android {
+    if (devVault == "true") {
+        sourceSets.getByName("debug") {
+            java.srcDirs("src/devVault/java", devVaultBuilt.dir("java"))
+            res.srcDir("src/devVault/res")
+            jniLibs.srcDir(devVaultBuilt.dir("jniLibs"))
+        }
+        sourceSets.getByName("testDebug").java.srcDir("src/testDevVault/java")
+        sourceSets.getByName("androidTestDebug").java.srcDir("src/androidTestDevVault/java")
+        // Bài kiểm trên máy tính gọi lõi Rust thật, dựng cho chính máy đó.
+        testOptions.unitTests.all {
+            it.systemProperty("jna.library.path", devVaultBuilt.dir("host").asFile.path)
+            it.inputs.dir(devVaultBuilt.dir("host"))
+        }
+    } else {
+        sourceSets.getByName("debug").java.srcDir("src/devVaultOff/java")
+    }
     if (mobileOtpEvidence == "true") {
         sourceSets.getByName("androidTestDebug").java.srcDir("src/androidTestDevOtpEvidence/java")
+    }
+    if (mobilePeerEvidence == "true") {
+        sourceSets.getByName("androidTestDebug").java.srcDir("src/androidTestDevPeerEvidence/java")
     }
     namespace = "com.duovault.app"
     compileSdk = 35
@@ -63,6 +90,11 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    if (devVault == "true") {
+        debugImplementation(variantOf(libs.jna) { artifactType("aar") })
+        testImplementation(libs.jna)
+    }
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

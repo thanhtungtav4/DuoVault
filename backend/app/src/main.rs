@@ -39,6 +39,17 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let config = AppConfig::from_env()?;
     let store = PgStore::connect(&DatabaseConfig::from_env()?).await?;
     let mut routes = build_router();
+    if let Some(relay) = duovault_app::dev_relay_http::build_dev_relay_router(&config) {
+        routes = routes.merge(relay);
+    }
+    if let Some(registry) =
+        duovault_app::dev_device_registry_http::build_dev_device_registry_router(&config)
+    {
+        routes = routes.merge(registry);
+    }
+    if let Some(space) = duovault_app::dev_space_http::build_dev_space_router(&config) {
+        routes = routes.merge(space);
+    }
     if let Some(login) = build_dev_login_router(config, store.clone()) {
         routes = routes.merge(login);
     }

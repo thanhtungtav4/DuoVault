@@ -53,7 +53,7 @@ private final class SlowVault: DevVaultProtocol, @unchecked Sendable {
     func addPhoto(session: UInt64, photo: NewPhoto) throws -> AddedPhoto { throw VaultError.Locked }
     func create(session: UInt64, password: String) throws -> String { throw VaultError.Locked }
     func photo(session: UInt64, id: String) throws -> Data { throw VaultError.Locked }
-    func remove(session: UInt64, id: String) throws {}
+    func remove(session: UInt64, id: String) throws -> RemovedPhoto { throw VaultError.Locked }
     func thumbnail(session: UInt64, id: String) throws -> Data { throw VaultError.Locked }
     func unlockWithRecovery(session: UInt64, recoveryKey: String) throws -> OpenedVault { throw VaultError.Locked }
 }
@@ -182,6 +182,54 @@ final class DevVaultTests: XCTestCase {
         await model.addSample()
         XCTAssertEqual(model.photos.count, 1)
         XCTAssertEqual(model.notice, "devvault.error.unsettled")
+    }
+
+    func testFactoryFailureLeavesOpeningAndCanRetry() async {
+        var attempts = 0
+        let model = DevVaultModel { [folder, platform] in
+            attempts += 1
+            if attempts == 1 { throw VaultError.Unavailable }
+            return DevVault(root: folder.path, platform: platform)
+        }
+        await model.open()
+        XCTAssertEqual(model.screen, .unavailable)
+        XCTAssertNotNil(model.notice)
+        XCTAssertFalse(model.isBusy)
+        await model.open()
+        XCTAssertEqual(model.screen, .create)
+    }
+
+    func testRemoveWithUnsavedAnchorWarnsAndUpdatesInventory() async throws {
+        let (model, _) = try await modelWithVault()
+        await model.addSample()
+        platform.refuse(.anchor)
+        await model.remove(try XCTUnwrap(model.photos.first))
+        XCTAssertTrue(model.photos.isEmpty)
+        XCTAssertEqual(model.notice, "devvault.error.unsettled")
+    }
+
+    func testPickerBoundedReadRejectsOversizeBeforeMaterializing() throws {
+        let file = folder.appendingPathComponent("fake-image")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: UInt64(DevVaultInput.maxPhotoBytes) + 1)
+        try handle.close()
+        XCTAssertThrowsError(try DevVaultInput.readBounded(file)) { error in
+            XCTAssertEqual(error as? DevVaultInput.Failure, .tooLarge)
+        }
+        try Data([1, 2, 3]).write(to: file)
+        XCTAssertEqual(try DevVaultInput.readBounded(file), Data([1, 2, 3]))
+    }
+
+    func testPhotoDescriptionsAreRedacted() {
+        let photo = Photo(id: "fake-id-987", name: "synthetic-private-name.jpg", addedAt: 123456, byteCount: 789012)
+        for text in [String(describing: photo), String(reflecting: photo),
+                     String(describing: AddedPhoto(id: photo.id, settled: true)),
+                     String(reflecting: NewPhoto(name: photo.name, content: Data([1, 2]), thumbnail: Data([3])))] {
+            XCTAssertFalse(text.contains("fake-id-987")); XCTAssertFalse(text.contains("synthetic-private-name.jpg"))
+            XCTAssertFalse(text.contains("123456")); XCTAssertFalse(text.contains("789012"))
+        }
     }
 
     /// Kể cả khi lệnh mở đã rời luồng giao diện mà chưa tới lõi lúc app đóng.

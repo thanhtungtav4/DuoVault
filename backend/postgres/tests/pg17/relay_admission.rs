@@ -4,7 +4,7 @@ use super::*;
 use duovault_domain::{ids::VaultTransferId, vault_transfer::VaultTransferChannel};
 use duovault_relay::persistence::{PresentedRelaySession, StoreForwardAdmissionPlan};
 
-async fn paired_transfer(store: &PgStore, at: i64) -> (AccountId, VaultTransferId) {
+pub(super) async fn paired_transfer(store: &PgStore, at: i64) -> (AccountId, VaultTransferId) {
     let (account, _) = seed_login_account_at(store, 100, at).await;
     let mut conn = PgConnection::connect(url(APP_URL_VAR).as_str())
         .await
@@ -81,7 +81,7 @@ async fn relay_read_existing_bundle_preserves_meter_and_rejects_wrong_account() 
             .unwrap();
         assert!(result.admitted && result.holds_slot);
         assert_eq!(result.used_bytes, Some(321));
-        assert_eq!(result.budget_bytes, Some(1000 + 50 + 16 * 1024 * 1024));
+        assert_eq!(result.budget_bytes, Some(1000 + 50 + 32 * 1024 * 1024));
         tx.commit().await.unwrap();
     }
     let mut tx = reopened.begin().await.unwrap();
@@ -307,7 +307,7 @@ async fn relay_reader_recovery_needs_real_owner_and_exact_expired_fence() {
         .execute(&mut owner)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO app.relay_upload_layout_limits VALUES(true,1000,1,1,1,1,1,1)")
+    sqlx::query("INSERT INTO app.relay_upload_layout_limits VALUES(true,1000,1,1,18,1,1,1,4)")
         .execute(&mut owner)
         .await
         .unwrap();
@@ -353,7 +353,7 @@ async fn relay_reader_recovery_needs_real_owner_and_exact_expired_fence() {
     .execute(&mut *tx)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO app.relay_upload_packages VALUES($1,$2,1000,1,1,1000,1,3,40)")
+    sqlx::query("INSERT INTO app.relay_upload_packages VALUES($1,$2,1000,1,1,1000,18,3,72)")
         .bind(a.as_uuid())
         .bind(t.as_uuid())
         .execute(&mut *tx)
@@ -417,7 +417,7 @@ async fn relay_reader_recovery_needs_real_owner_and_exact_expired_fence() {
     tx.commit().await.unwrap();
     phase(&mut conn, a, t, at, "report_progress", 3, 5).await;
     phase(&mut conn, a, t, at, "mark_stored", 4, 6).await;
-    sqlx::query("INSERT INTO app.relay_egress_allowances VALUES($1,$2,2000,5,2,4)")
+    sqlx::query("INSERT INTO app.relay_egress_allowances VALUES($1,$2,16779216,60,18,4)")
         .bind(a.as_uuid())
         .bind(t.as_uuid())
         .execute(&mut owner)
@@ -526,16 +526,883 @@ async fn relay_reader_recovery_needs_real_owner_and_exact_expired_fence() {
         .await
         .unwrap();
     assert_eq!(snapshot(&mut reopened, a, t).await, (1000, 2, 0));
-    reserve(
-        &mut reopened,
-        (a, t),
-        obj,
-        Uuid::new_v4(),
-        Uuid::new_v4(),
-        2000,
-        3,
+    // After process death and exact fenced reclaim, switch to the real
+    // data-plane adapter. Identities come from the disposable fixture, not
+    // from request metadata. Real disk bytes + PG meter/reader are checked.
+    drop(recovered);
+    let mut disk = DiskPartStore::open(&root.0).unwrap();
+    use duovault_domain::ids::DeviceId;
+    use duovault_postgres::FixtureReaderOutcome;
+    use duovault_relay::egress_plan::{ReaderBinding, ReaderRequest, ReaderState};
+    let (source, destination): (Uuid, Uuid) = sqlx::query_as("SELECT source_device_id,destination_device_id FROM app.account_vault_transfers WHERE account_id=$1 AND transfer_id=$2").bind(a.as_uuid()).bind(t.as_uuid()).fetch_one(&mut reopened).await.unwrap();
+    let source = DeviceId::from_uuid(source).unwrap();
+    let destination = DeviceId::from_uuid(destination).unwrap();
+    let binding = ReaderBinding {
+        account: a,
+        transfer: t,
+    };
+    let request = ReaderRequest {
+        id: Uuid::new_v4(),
+        object: obj,
+        offset: 0,
+        len: 1000,
+    };
+    let fence = Uuid::new_v4();
+    assert!(
+        pg.reserve_fake_relay_reader(binding, source, request, fence, &disk)
+            .await
+            .is_err()
+    );
+    assert!(
+        pg.reserve_fake_relay_reader(
+            ReaderBinding {
+                account: AccountId::from_uuid(Uuid::new_v4()).unwrap(),
+                transfer: t
+            },
+            destination,
+            request,
+            fence,
+            &disk
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        pg.reserve_fake_relay_reader(
+            binding,
+            destination,
+            ReaderRequest { len: 1, ..request },
+            fence,
+            &disk
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(snapshot(&mut reopened, a, t).await, (1000, 2, 0));
+    let FixtureReaderOutcome::Reserved(reader) = pg
+        .reserve_fake_relay_reader(binding, destination, request, fence, &disk)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a real reader");
+    };
+    assert_eq!(snapshot(&mut reopened, a, t).await, (2000, 3, 1));
+    assert_eq!(
+        pg.read_fake_relay_reader(&reader, &mut disk).await.unwrap(),
+        vec![6u8; 1000]
+    );
+    assert!(matches!(
+        pg.reserve_fake_relay_reader(
+            binding,
+            destination,
+            ReaderRequest {
+                id: Uuid::new_v4(),
+                ..request
+            },
+            Uuid::new_v4(),
+            &disk
+        )
+        .await
+        .unwrap(),
+        FixtureReaderOutcome::Busy
+    ));
+    pg.finish_fake_relay_reader(reader, &mut disk, true)
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&mut reopened, a, t).await, (2000, 3, 0));
+    assert!(matches!(
+        pg.reserve_fake_relay_reader(binding, destination, request, Uuid::new_v4(), &disk)
+            .await
+            .unwrap(),
+        FixtureReaderOutcome::ExactStatus(ReaderState::Completed)
+    ));
+    assert_eq!(snapshot(&mut reopened, a, t).await, (2000, 3, 0));
+    let FixtureReaderOutcome::Reserved(reader) = pg
+        .reserve_fake_relay_reader(
+            binding,
+            destination,
+            ReaderRequest {
+                id: Uuid::new_v4(),
+                ..request
+            },
+            Uuid::new_v4(),
+            &disk,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected second reader");
+    };
+    pg.finish_fake_relay_reader(reader, &mut disk, false)
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&mut reopened, a, t).await, (3000, 4, 0));
+}
+
+#[cfg(all(unix, pg17_tests))]
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tests/run_pg17.py")]
+async fn relay_upload_preview_reads_actual_journal_without_spending() {
+    if std::env::var("DOT_FIXTURE_RELAY_CHILD").as_deref() == Ok("publish") {
+        relay_fixture_disk_child();
+    }
+    use duovault_relay::{
+        disk_store::{DiskPartStore, OpaquePartStore, PartKey, PartMetadata},
+        object_integrity::verify_completed_object,
+        part_journal::{PartDescriptor, PartPlan},
+    };
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+    struct FakeDisk(PathBuf);
+    impl Drop for FakeDisk {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = FakeDisk(std::env::temp_dir().join(format!("relay-pg-fixture-{}", Uuid::new_v4())));
+    fs::create_dir(&root.0).unwrap();
+    fs::set_permissions(&root.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut disk = DiskPartStore::open(&root.0).unwrap();
+    let key_sha: [u8; 32] = [
+        103, 140, 238, 5, 163, 165, 245, 30, 50, 91, 60, 65, 200, 25, 115, 213, 8, 134, 150, 255,
+        149, 64, 18, 79, 212, 130, 156, 69, 89, 147, 0, 94,
+    ];
+    let file_sha: [u8; 32] = [
+        61, 98, 248, 158, 149, 126, 27, 159, 164, 144, 73, 30, 33, 230, 172, 98, 91, 67, 11, 161,
+        108, 186, 101, 53, 44, 238, 232, 239, 255, 217, 93, 243,
+    ];
+    let full_part_sha: [u8; 32] = [
+        125, 217, 211, 91, 60, 13, 55, 35, 14, 79, 119, 55, 133, 34, 115, 194, 137, 228, 239, 197,
+        183, 212, 32, 123, 200, 127, 37, 184, 120, 154, 228, 197,
+    ];
+    let tail_sha: [u8; 32] = [
+        19, 53, 81, 240, 12, 130, 245, 22, 183, 112, 120, 112, 93, 18, 52, 252, 11, 204, 162, 207,
+        25, 131, 226, 211, 91, 92, 36, 40, 7, 134, 115, 137,
+    ];
+    let at = now();
+    let store = store().await;
+    let (account, transfer) = paired_transfer(&store, at).await;
+    let (a, t) = (account.as_uuid(), transfer.as_uuid());
+    let actor=duovault_domain::ids::DeviceId::from_uuid(sqlx::query_scalar("SELECT source_device_id FROM app.account_vault_transfers WHERE account_id=$1 AND transfer_id=$2").bind(a).bind(t).fetch_one(&mut admin().await).await.unwrap()).unwrap();
+    let key = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    let part = Uuid::new_v4();
+    let fence = Uuid::new_v4();
+    let operation = Uuid::new_v4();
+    use duovault_postgres::{FixtureAdmissionOutcome, FixtureObjectDeclaration};
+    use duovault_relay::package_layout::{ObjectDeclaration, ObjectKind};
+    let mut declaration = [
+        FixtureObjectDeclaration {
+            declaration: ObjectDeclaration {
+                id: key,
+                kind: ObjectKind::KeyPackage,
+                bytes: 100,
+            },
+            expected_sha256: key_sha,
+        },
+        FixtureObjectDeclaration {
+            declaration: ObjectDeclaration {
+                id: file,
+                kind: ObjectKind::CiphertextFile,
+                bytes: 900,
+            },
+            expected_sha256: file_sha,
+        },
+    ];
+    async fn admission_rows(account: AccountId) -> String {
+        sqlx::query_scalar("SELECT jsonb_build_array(
+            (SELECT to_jsonb(t) FROM app.account_relay_admission_ledgers t WHERE account_id=$1),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY transfer_id) FROM app.account_relay_admissions t WHERE account_id=$1),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY transfer_id) FROM app.account_relay_admission_meters t WHERE account_id=$1),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY transfer_id) FROM app.relay_storage_reservations t WHERE account_id=$1),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY transfer_id) FROM app.relay_upload_packages t WHERE account_id=$1),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY object_id) FROM app.relay_upload_objects t WHERE account_id=$1),
+            (SELECT to_jsonb(t) FROM app.relay_storage_budget t WHERE singleton))::text")
+            .bind(account.as_uuid()).fetch_one(&mut admin().await).await.unwrap()
+    }
+    let before = admission_rows(account).await;
+    assert!(
+        store
+            .admit_fake_relay_package(
+                account,
+                transfer,
+                actor,
+                &presentation(transfer),
+                &declaration,
+                &disk
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(admission_rows(account).await, before);
+    let mut owner = admin().await;
+    sqlx::query("SET ROLE duetvault_owner")
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    // Earlier native reader recovery may already own a durable reservation.
+    // Preserve it rather than resetting the global budget.
+    let old: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT reserved_bytes,generation FROM app.relay_storage_budget WHERE singleton",
+    )
+    .fetch_optional(&mut owner)
+    .await
+    .unwrap();
+    let (baseline, baseline_generation) = match old {
+        Some((reserved, generation)) => {
+            sqlx::query("UPDATE app.relay_storage_budget SET limit_bytes=$1,pg_margin_bytes=100,generation=generation+1 WHERE singleton").bind(reserved+2629).execute(&mut owner).await.unwrap();
+            (reserved, generation + 1)
+        }
+        None => {
+            sqlx::query("INSERT INTO app.relay_storage_budget VALUES(true,2629,100,0,1)")
+                .execute(&mut owner)
+                .await
+                .unwrap();
+            (0, 1)
+        }
+    };
+    sqlx::query("INSERT INTO app.relay_upload_layout_limits(singleton,chunk_bytes,max_objects,max_parts,max_attempts,object_metadata_bytes,part_metadata_bytes,attempt_metadata_bytes,egress_request_metadata_bytes) VALUES(true,256,3,5,26,1,1,1,1) ON CONFLICT(singleton) DO UPDATE SET chunk_bytes=EXCLUDED.chunk_bytes,max_objects=EXCLUDED.max_objects,max_parts=EXCLUDED.max_parts,max_attempts=EXCLUDED.max_attempts,object_metadata_bytes=EXCLUDED.object_metadata_bytes,part_metadata_bytes=EXCLUDED.part_metadata_bytes,attempt_metadata_bytes=EXCLUDED.attempt_metadata_bytes,egress_request_metadata_bytes=EXCLUDED.egress_request_metadata_bytes")
+        .execute(&mut owner).await.unwrap();
+    drop(owner);
+    assert_eq!(
+        store
+            .admit_fake_relay_package(
+                account,
+                transfer,
+                actor,
+                &presentation(transfer),
+                &declaration,
+                &disk
+            )
+            .await
+            .unwrap(),
+        FixtureAdmissionOutcome::Created
+    );
+    let before = admission_rows(account).await;
+    declaration.swap(0, 1);
+    assert_eq!(
+        store
+            .admit_fake_relay_package(
+                account,
+                transfer,
+                actor,
+                &presentation(transfer),
+                &declaration,
+                &disk
+            )
+            .await
+            .unwrap(),
+        FixtureAdmissionOutcome::AlreadyDeclared
+    );
+    assert_eq!(admission_rows(account).await, before);
+    declaration[0].expected_sha256 = [9; 32];
+    assert!(
+        store
+            .admit_fake_relay_package(
+                account,
+                transfer,
+                actor,
+                &presentation(transfer),
+                &declaration,
+                &disk
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(admission_rows(account).await, before);
+    declaration[0].expected_sha256 = file_sha;
+    // 1315-byte conservatively reserved allocation; a second exact geometry
+    // exceeds the remaining fake global limit 2629 by one byte. No committed head,
+    // meter, admission, or budget mutation on denial. A smaller layout fits,
+    // proving that the rejected attempt did not consume the admission slot.
+    let (other_account, other_transfer) = paired_transfer(&store, at).await;
+    let other_actor=duovault_domain::ids::DeviceId::from_uuid(sqlx::query_scalar("SELECT source_device_id FROM app.account_vault_transfers WHERE account_id=$1 AND transfer_id=$2").bind(other_account.as_uuid()).bind(other_transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap()).unwrap();
+    let before_other = admission_rows(other_account).await;
+    let other_objects = [
+        FixtureObjectDeclaration {
+            declaration: ObjectDeclaration {
+                id: Uuid::new_v4(),
+                kind: ObjectKind::KeyPackage,
+                bytes: 100,
+            },
+            expected_sha256: key_sha,
+        },
+        FixtureObjectDeclaration {
+            declaration: ObjectDeclaration {
+                id: Uuid::new_v4(),
+                kind: ObjectKind::CiphertextFile,
+                bytes: 900,
+            },
+            expected_sha256: file_sha,
+        },
+    ];
+    assert!(
+        store
+            .admit_fake_relay_package(
+                other_account,
+                other_transfer,
+                other_actor,
+                &presentation(other_transfer),
+                &other_objects,
+                &disk
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(admission_rows(other_account).await, before_other);
+    let smaller = [FixtureObjectDeclaration {
+        declaration: ObjectDeclaration {
+            id: Uuid::new_v4(),
+            kind: ObjectKind::KeyPackage,
+            bytes: 1000,
+        },
+        expected_sha256: [3; 32],
+    }];
+    assert_eq!(
+        store
+            .admit_fake_relay_package(
+                other_account,
+                other_transfer,
+                other_actor,
+                &presentation(other_transfer),
+                &smaller,
+                &disk
+            )
+            .await
+            .unwrap(),
+        FixtureAdmissionOutcome::Created
+    );
+    let (reserved, generation): (i64, i64) = sqlx::query_as(
+        "SELECT reserved_bytes,generation FROM app.relay_storage_budget WHERE singleton",
+    )
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        (reserved, generation),
+        (baseline + 2624, baseline_generation + 2)
+    );
+    let mut conn = PgConnection::connect(url(APP_URL_VAR).as_str())
+        .await
+        .unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("UPDATE app.account_vault_transfers SET phase='transferring',generation=2,last_event_at=to_timestamp($3),last_operation_id=$4,last_operation_kind='begin_transfer',last_operation_actor_device_id=source_device_id WHERE account_id=$1 AND transfer_id=$2")
+        .bind(a).bind(t).bind(at).bind(operation).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO app.account_vault_transfer_operations VALUES($1,$2,$3,'begin_transfer',2,to_timestamp($4))")
+        .bind(a).bind(operation).bind(t).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,4,$3,'vault_transfer','begin_transfer','applied',2,to_timestamp($4))")
+        .bind(a).bind(operation).bind([6u8;32].as_slice()).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE app.account_operation_ledgers SET generation=5,entry_count=4,next_sequence=5,updated_at=to_timestamp($2) WHERE account_id=$1").bind(a).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO app.relay_upload_progress VALUES($1,$2,$3,0,1,NULL),($1,$2,$4,0,1,NULL)",
+    )
+    .bind(a)
+    .bind(t)
+    .bind(key)
+    .bind(file)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let descriptor = PartDescriptor {
+        id: part,
+        object: key,
+        offset: 0,
+        bytes: 100,
+        sha256: key_sha,
+    };
+    let other = PartDescriptor {
+        id: Uuid::new_v4(),
+        object: file,
+        offset: 0,
+        bytes: 256,
+        sha256: full_part_sha,
+    };
+    async fn journal(account: AccountId) -> String {
+        sqlx::query_scalar("SELECT jsonb_build_array(
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY transfer_id) FROM app.account_relay_admission_meters t WHERE account_id=$1),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY object_id) FROM app.relay_upload_progress t WHERE account_id=$1),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY part_id) FROM app.relay_upload_parts t WHERE account_id=$1),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY attempt_id) FROM app.relay_upload_attempts t WHERE account_id=$1))::text")
+            .bind(account.as_uuid()).fetch_one(&mut admin().await).await.unwrap()
+    }
+    async fn check(
+        store: &PgStore,
+        account: AccountId,
+        transfer: VaultTransferId,
+        shown: &PartDescriptor,
+        expected: Option<PartPlan>,
+    ) {
+        let before = journal(account).await;
+        let mut tx = store.begin().await.unwrap();
+        let actual = tx.preview_relay_part(account, transfer, shown).await;
+        if let Some(expected) = expected {
+            assert_eq!(actual.unwrap(), expected);
+            tx.commit().await.unwrap();
+        } else {
+            assert_eq!(actual.unwrap_err(), StoreError::InvalidStoredState);
+            assert_eq!(
+                tx.commit().await.unwrap_err(),
+                StoreError::TransactionFailed
+            );
+        }
+        assert_eq!(journal(account).await, before);
+    }
+    check(
+        &store,
+        account,
+        transfer,
+        &descriptor,
+        Some(PartPlan::ReserveInitial),
     )
     .await;
-    assert_eq!(snapshot(&mut reopened, a, t).await, (2000, 3, 1));
-    drop(recovered);
+    use duovault_postgres::FixtureReserveOutcome;
+    let key_request = || PartDescriptor {
+        id: part,
+        object: key,
+        offset: 0,
+        bytes: 100,
+        sha256: key_sha,
+    };
+    let reservation = match store
+        .reserve_fake_initial_relay_part(account, transfer, actor, key_request(), fence)
+        .await
+        .unwrap()
+    {
+        FixtureReserveOutcome::Reserved(r) => r,
+        other => panic!("fixture did not reserve: {other:?}"),
+    };
+    check(
+        &store,
+        account,
+        transfer,
+        &descriptor,
+        Some(PartPlan::RecoverOutstanding),
+    )
+    .await;
+    check(&store, account, transfer, &other, None).await;
+    let wrong = PartDescriptor {
+        id: Uuid::new_v4(),
+        object: key,
+        offset: 0,
+        bytes: 100,
+        sha256: key_sha,
+    };
+    check(&store, account, transfer, &wrong, None).await;
+    check(&store, AccountId::new(), transfer, &descriptor, None).await;
+    store
+        .abort_fake_initial_relay_part(reservation, &mut disk)
+        .await
+        .unwrap();
+    let spent:i64=sqlx::query_scalar("SELECT used_bytes::bigint FROM app.account_relay_admission_meters WHERE account_id=$1 AND transfer_id=$2").bind(a).bind(t).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(spent, 100);
+    check(
+        &store,
+        account,
+        transfer,
+        &descriptor,
+        Some(PartPlan::ReserveRetry),
+    )
+    .await;
+    let retry = match store
+        .reserve_fake_initial_relay_part(account, transfer, actor, key_request(), Uuid::new_v4())
+        .await
+        .unwrap()
+    {
+        FixtureReserveOutcome::Reserved(r) => r,
+        other => panic!("expected charged retry: {other:?}"),
+    };
+    let spent:i64=sqlx::query_scalar("SELECT used_bytes::bigint FROM app.account_relay_admission_meters WHERE account_id=$1 AND transfer_id=$2").bind(a).bind(t).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(spent, 200);
+    disk.publish(
+        PartKey::from_ids(account, transfer, part).unwrap(),
+        PartMetadata {
+            len: 100,
+            sha256: key_sha,
+        },
+        &[5; 100],
+    )
+    .unwrap();
+    store
+        .commit_fake_initial_relay_part(retry, &mut disk)
+        .await
+        .unwrap();
+    drop(conn);
+    let reopened = super::store().await;
+    check(
+        &reopened,
+        account,
+        transfer,
+        &descriptor,
+        Some(PartPlan::AlreadyCommitted),
+    )
+    .await;
+    check(
+        &reopened,
+        account,
+        transfer,
+        &other,
+        Some(PartPlan::ReserveInitial),
+    )
+    .await;
+    let mismatch = PartDescriptor {
+        id: part,
+        object: key,
+        offset: 0,
+        bytes: 100,
+        sha256: [9; 32],
+    };
+    check(&reopened, account, transfer, &mismatch, None).await;
+    // Partial journal cannot be called a complete package.
+    let before = journal(account).await;
+    let mut incomplete = reopened.begin().await.unwrap();
+    assert_eq!(
+        incomplete
+            .read_complete_relay_package(account, transfer)
+            .await
+            .unwrap_err(),
+        StoreError::InvalidStoredState
+    );
+    assert_eq!(
+        incomplete.commit().await.unwrap_err(),
+        StoreError::TransactionFailed
+    );
+    assert_eq!(journal(account).await, before);
+    for (offset, len, sha) in [
+        (0u64, 256u64, full_part_sha),
+        (256, 256, full_part_sha),
+        (512, 256, full_part_sha),
+        (768, 132, tail_sha),
+    ] {
+        let part_id = Uuid::new_v4();
+        let descriptor = || PartDescriptor {
+            id: part_id,
+            object: file,
+            offset,
+            bytes: len,
+            sha256: sha,
+        };
+        let reservation = match reopened
+            .reserve_fake_initial_relay_part(account, transfer, actor, descriptor(), Uuid::new_v4())
+            .await
+            .unwrap()
+        {
+            FixtureReserveOutcome::Reserved(reservation) => reservation,
+            other => panic!("fixture did not reserve: {other:?}"),
+        };
+        let before = journal(account).await;
+        assert!(matches!(
+            reopened
+                .reserve_fake_initial_relay_part(
+                    account,
+                    transfer,
+                    actor,
+                    descriptor(),
+                    Uuid::new_v4()
+                )
+                .await
+                .unwrap(),
+            FixtureReserveOutcome::NeedsRecovery
+        ));
+        assert_eq!(journal(account).await, before);
+        if offset == 0 {
+            // Actual subprocess owns the disk, publishes this reserved fake
+            // part, then is killed before PostgreSQL completion. No credential
+            // environment is inherited by the disk-only subprocess.
+            drop(disk);
+            kill_relay_fixture_after_publish(&root.0, account, transfer, part_id);
+            disk = DiskPartStore::open(&root.0).unwrap();
+        } else {
+            disk.publish(
+                PartKey::from_ids(account, transfer, part_id).unwrap(),
+                PartMetadata { len, sha256: sha },
+                &vec![6; usize::try_from(len).unwrap()],
+            )
+            .unwrap();
+        }
+        // Lose the response/in-memory reservation after final publication.
+        // Reacquire the real filesystem owner and reload the exact DB fence.
+        fn lose_response(_reservation: duovault_postgres::FixtureReservation) {}
+        lose_response(reservation);
+        drop(disk);
+        disk = DiskPartStore::open(&root.0).unwrap();
+        let reservation = reopened
+            .reopen_fake_reserved_relay_part(account, transfer, actor, descriptor())
+            .await
+            .unwrap();
+        reopened
+            .commit_fake_initial_relay_part(reservation, &mut disk)
+            .await
+            .unwrap();
+        let before = journal(account).await;
+        assert!(matches!(
+            reopened
+                .reserve_fake_initial_relay_part(
+                    account,
+                    transfer,
+                    actor,
+                    descriptor(),
+                    Uuid::new_v4()
+                )
+                .await
+                .unwrap(),
+            FixtureReserveOutcome::AlreadyCommitted
+        ));
+        assert_eq!(journal(account).await, before);
+    }
+    drop(disk);
+    let mut disk = DiskPartStore::open(&root.0).unwrap();
+    let before = journal(account).await;
+    let mut tx = reopened.begin().await.unwrap();
+    let package = tx
+        .read_complete_relay_package(account, transfer)
+        .await
+        .unwrap();
+    assert_eq!(package.objects.len(), 2);
+    assert_eq!(
+        package.objects.iter().map(|o| o.parts.len()).sum::<usize>(),
+        5
+    );
+    for o in &package.objects {
+        verify_completed_object(
+            &mut disk,
+            account,
+            transfer,
+            &o.declaration,
+            o.expected_sha256,
+            package.limits,
+            &o.parts,
+        )
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(journal(account).await, before);
+    // No cleanup before terminal domain state. The independent physical
+    // bytes still exist after the refusal, and no DB reservation is released.
+    use duovault_postgres::FixtureCleanupOutcome;
+    let before = admission_rows(account).await;
+    assert!(
+        reopened
+            .release_fake_terminal_relay_capacity(account, transfer, &mut disk)
+            .await
+            .is_err()
+    );
+    assert_eq!(admission_rows(account).await, before);
+    for o in &package.objects {
+        verify_completed_object(
+            &mut disk,
+            account,
+            transfer,
+            &o.declaration,
+            o.expected_sha256,
+            package.limits,
+            &o.parts,
+        )
+        .unwrap();
+    }
+    // Actual app-role terminal transition + domain operation refs/ledger.
+    // The test has not recorded domain sent progress; cleanup is not_required
+    // even though local bytes exist. Capacity still cannot be released before
+    // durable absence. Pending domain cleanup is deliberately not minted here.
+    let mut conn = PgConnection::connect(url(APP_URL_VAR).as_str())
+        .await
+        .unwrap();
+    let cancel = Uuid::new_v4();
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("UPDATE app.account_vault_transfers SET phase='cancelled',generation=3,last_event_at=to_timestamp($3),last_operation_id=$4,last_operation_kind='cancel',last_operation_reason='user_cancelled',last_operation_actor_device_id=source_device_id WHERE account_id=$1 AND transfer_id=$2")
+        .bind(a).bind(t).bind(at).bind(cancel).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO app.account_vault_transfer_operations VALUES($1,$2,$3,'cancel',3,to_timestamp($4))")
+        .bind(a).bind(cancel).bind(t).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,5,$3,'vault_transfer','cancel','applied',3,to_timestamp($4))")
+        .bind(a).bind(cancel).bind([8u8;32].as_slice()).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE app.account_operation_ledgers SET generation=6,entry_count=5,next_sequence=6,updated_at=to_timestamp($2) WHERE account_id=$1")
+        .bind(a).bind(at).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE app.account_relay_admission_ledgers SET active_store_forward_transfer_id=NULL,generation=3 WHERE account_id=$1")
+        .bind(a).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(conn);
+    // Actual unsafe filesystem entry causes deletion refusal. All legitimate
+    // parts and unrelated fake sentinel survive because namespace validation
+    // precedes deletion. Remove only the injected symlink and retry.
+    let sentinel = root.0.join("cleanup-sentinel");
+    fs::write(&sentinel, b"unrelated fake").unwrap();
+    let dir = root.0.join(format!("{}-{}", a.simple(), t.simple()));
+    let bad = dir.join(format!("{}.part", Uuid::new_v4().simple()));
+    std::os::unix::fs::symlink(&sentinel, &bad).unwrap();
+    let before = admission_rows(account).await;
+    let journal_before = journal(account).await;
+    assert_eq!(
+        reopened
+            .release_fake_terminal_relay_capacity(account, transfer, &mut disk)
+            .await
+            .unwrap_err(),
+        StoreError::Unavailable
+    );
+    assert_eq!(admission_rows(account).await, before);
+    assert_eq!(journal(account).await, journal_before);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"unrelated fake");
+    for o in &package.objects {
+        verify_completed_object(
+            &mut disk,
+            account,
+            transfer,
+            &o.declaration,
+            o.expected_sha256,
+            package.limits,
+            &o.parts,
+        )
+        .unwrap();
+    }
+    fs::remove_file(&bad).unwrap();
+    assert_eq!(
+        reopened
+            .release_fake_terminal_relay_capacity(account, transfer, &mut disk)
+            .await
+            .unwrap(),
+        FixtureCleanupOutcome::Released
+    );
+    assert!(!dir.exists());
+    assert_eq!(fs::read(&sentinel).unwrap(), b"unrelated fake");
+    assert_eq!(journal(account).await, journal_before); // no ingress refund
+    let (reserved, generation): (i64, i64) = sqlx::query_as(
+        "SELECT reserved_bytes,generation FROM app.relay_storage_budget WHERE singleton",
+    )
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        (reserved, generation),
+        (baseline + 1309, baseline_generation + 3)
+    );
+    drop(disk);
+    let mut disk = DiskPartStore::open(&root.0).unwrap();
+    let reopened = super::store().await;
+    let before = admission_rows(account).await;
+    assert_eq!(
+        reopened
+            .release_fake_terminal_relay_capacity(account, transfer, &mut disk)
+            .await
+            .unwrap(),
+        FixtureCleanupOutcome::AlreadyReleased
+    );
+    assert_eq!(admission_rows(account).await, before);
+    assert_eq!(journal(account).await, journal_before);
+    // Persisted metadata cannot substitute for physical bytes after erase.
+    assert!(
+        verify_completed_object(
+            &mut disk,
+            account,
+            transfer,
+            &package.objects[0].declaration,
+            package.objects[0].expected_sha256,
+            package.limits,
+            &package.objects[0].parts
+        )
+        .is_err()
+    );
+}
+
+// Deliberate child entrypoint, invoked and killed by the actual PG17 parent
+// fixture. It accepts only the generated private fake root convention.
+#[cfg(all(unix, pg17_tests))]
+fn relay_fixture_disk_child() -> ! {
+    use duovault_relay::disk_store::{DiskPartStore, OpaquePartStore, PartKey, PartMetadata};
+    use std::{fs, path::PathBuf, time::Duration};
+    assert_eq!(
+        std::env::var("DOT_FIXTURE_RELAY_CHILD").as_deref(),
+        Ok("publish")
+    );
+    let root = PathBuf::from(std::env::var("DOT_FIXTURE_RELAY_ROOT").unwrap());
+    assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
+    assert!(
+        root.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("relay-pg-fixture-"))
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+    );
+    let a = AccountId::from_uuid(
+        Uuid::parse_str(&std::env::var("DOT_FIXTURE_RELAY_ACCOUNT").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let t = VaultTransferId::from_uuid(
+        Uuid::parse_str(&std::env::var("DOT_FIXTURE_RELAY_TRANSFER").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let p = Uuid::parse_str(&std::env::var("DOT_FIXTURE_RELAY_PART").unwrap()).unwrap();
+    let sha = [
+        125, 217, 211, 91, 60, 13, 55, 35, 14, 79, 119, 55, 133, 34, 115, 194, 137, 228, 239, 197,
+        183, 212, 32, 123, 200, 127, 37, 184, 120, 154, 228, 197,
+    ];
+    let mut disk = DiskPartStore::open(&root).unwrap();
+    disk.publish(
+        PartKey::from_ids(a, t, p).unwrap(),
+        PartMetadata {
+            len: 256,
+            sha256: sha,
+        },
+        &[6; 256],
+    )
+    .unwrap();
+    fs::write(root.join("child-ready"), b"ready").unwrap();
+    // Do not drop the exclusive owner voluntarily.
+    loop {
+        std::thread::park_timeout(Duration::from_secs(1));
+    }
+}
+#[cfg(all(unix, pg17_tests))]
+fn kill_relay_fixture_after_publish(
+    root: &std::path::Path,
+    account: AccountId,
+    transfer: VaultTransferId,
+    part: Uuid,
+) {
+    use duovault_relay::disk_store::{DiskError, DiskPartStore};
+    use std::{
+        fs,
+        process::{Child, Command, Stdio},
+        time::{Duration, Instant},
+    };
+    struct Kill(Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "relay_admission::relay_upload_preview_reads_actual_journal_without_spending",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("TMPDIR", std::env::temp_dir())
+        .env("DOT_FIXTURE_RELAY_CHILD", "publish")
+        .env("DOT_FIXTURE_RELAY_ROOT", root)
+        .env("DOT_FIXTURE_RELAY_ACCOUNT", account.as_uuid().to_string())
+        .env("DOT_FIXTURE_RELAY_TRANSFER", transfer.as_uuid().to_string())
+        .env("DOT_FIXTURE_RELAY_PART", part.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = Kill(command.spawn().unwrap());
+    let until = Instant::now() + Duration::from_secs(5);
+    while !root.join("child-ready").is_file() {
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "fixture child exited early"
+        );
+        assert!(
+            Instant::now() < until,
+            "fixture child did not reach publish boundary"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        DiskPartStore::open(root).unwrap_err(),
+        DiskError::Unavailable
+    );
+    child.0.kill().unwrap();
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(child.0.wait().unwrap().signal(), Some(9));
+    fs::remove_file(root.join("child-ready")).unwrap();
 }

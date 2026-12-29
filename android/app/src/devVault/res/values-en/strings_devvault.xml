@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chữ của két thử, giữ khớp với các khóa devvault.* bên iOS. -->
+<resources>
+    <string name="devvault_add">Add photos</string>
+    <string name="devvault_confirm">Repeat the password</string>
+    <string name="devvault_create_action">Create vault</string>
+    <string name="devvault_create_body">Photos are encrypted on this device. The format is a prototype and may change at any time, so use fake photos only.</string>
+    <string name="devvault_create_title">Create a test vault</string>
+    <string name="devvault_empty_body">Photos are encrypted before they are written to the device. The originals stay in your library.</string>
+    <string name="devvault_empty_title">No photos yet</string>
+    <string name="devvault_error_damaged">Some data in the vault is missing or damaged.</string>
+    <string name="devvault_error_device_keys_missing">This device\'s keys are missing from the Keystore, so the vault cannot be opened.</string>
+    <string name="devvault_error_invalid_input">This cannot be used: it is empty, too long, or too large.</string>
+    <string name="devvault_error_reopen_required">It is not clear whether the last change was saved. Lock the vault and open it again to check.</string>
+    <string name="devvault_error_rolled_back">This vault is older than the last one used here. Someone may have restored an old copy.</string>
+    <string name="devvault_error_storage_full">Not enough space on this device. The vault has not changed.</string>
+    <string name="devvault_error_wrong_password">That did not match. Check it and try again.</string>
+    <string name="devvault_error_mismatch">The two entries do not match.</string>
+    <string name="devvault_error_other">That did not work right now. Try again later.</string>
+    <string name="devvault_error_short">The password needs at least 8 characters.</string>
+    <string name="devvault_error_unreadable">This photo could not be read.</string>
+    <string name="devvault_error_unsettled">The change is in the vault catalog, but the rollback marker has not been saved. Keep the original, lock the vault and reopen it to check.</string>
+    <string name="devvault_password">Vault password</string>
+    <string name="devvault_photo_name">Photo %1$d</string>
+    <string name="devvault_readonly">This vault is read-only: its rollback marker is missing from this device.</string>
+    <string name="devvault_recovery_body">Opens the vault if you forget the password. This key is shown only once.</string>
+    <string name="devvault_recovery_done">I have written it down</string>
+    <string name="devvault_recovery_field">Recovery key</string>
+    <string name="devvault_recovery_title">Recovery key</string>
+    <string name="devvault_remove">Remove from vault</string>
+    <string name="devvault_remove_title">Remove this photo from the vault? This cannot be undone.</string>
+    <string name="devvault_sample">Add a fake photo</string>
+    <string name="devvault_title">Test vault</string>
+    <string name="devvault_unlock_action">Unlock</string>
+    <string name="devvault_unlock_body">Enter the password to decrypt the photos on this device.</string>
+    <string name="devvault_unlock_password">Use the password</string>
+    <string name="devvault_unlock_recovery">Use the recovery key</string>
+    <string name="devvault_unlock_title">The vault is locked</string>
+    <string name="devvault_viewer_detail">%1$s · %2$s</string>
+    <string name="devvault_retry">Try again</string>
+    <string name="devvault_working">Working</string>
+    <plurals name="devvault_pending">
+        <item quantity="one">%1$d photo picked. The vault locked itself while the picker was open; unlock it to encrypt and add the photo.</item>
+        <item quantity="other">%1$d photos picked. The vault locked itself while the picker was open; unlock it to encrypt and add them.</item>
+    </plurals>
+</resources>

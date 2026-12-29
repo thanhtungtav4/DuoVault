@@ -830,6 +830,22 @@ pub const RELAY_PACKAGE_CAP_FIXED_BYTES: u64 = 16 * BYTES_PER_MIB;
 /// (CTO-TRANSFER-01 mục 8): +10%, làm tròn xuống khi tính;
 /// lưu tạm không hưởng phần này.
 pub const RELAY_REALTIME_RETRY_PERCENT: u32 = 10;
+
+/// CTO-RELAY-02: upload deadline from creation, not from begin or resume.
+pub const RELAY_STORE_FORWARD_UPLOAD_SECS: i64 = 24 * SECS_PER_HOUR;
+/// CTO-RELAY-02: separate wire retry percentage for store-and-forward.
+pub const RELAY_STORE_FORWARD_RETRY_PERCENT: u32 = 10;
+/// Minimum retry allowance (wire bytes, not physical allocation).
+pub const RELAY_STORE_FORWARD_RETRY_MIN_BYTES: u64 = 16 * BYTES_PER_MIB;
+/// Maximum data-plane chunk length.
+pub const RELAY_STORE_FORWARD_CHUNK_BYTES: u64 = BYTES_PER_MIB;
+/// Fixed extra download bytes beyond two complete transfers.
+pub const RELAY_STORE_FORWARD_EGRESS_EXTRA_BYTES: u64 = 16 * BYTES_PER_MIB;
+/// Extra requests/attempts beyond two times the immutable package part count.
+pub const RELAY_STORE_FORWARD_EXTRA_ATTEMPTS: u64 = 16;
+/// Maximum lease of a single chunk reader.
+pub const RELAY_STORE_FORWARD_READER_LEASE_SECS: i64 = 60;
+
 /// Mốc xóa nền sau đóng tài khoản: 30 ngày (CTO-CLOSE-01).
 pub const ACCOUNT_CLOSURE_DELETION_SECS: i64 = 30 * SECS_PER_DAY;
 /// Cách ly email của tài khoản đã đóng trước khi tái dùng: 30 ngày

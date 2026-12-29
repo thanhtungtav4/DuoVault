@@ -12,14 +12,27 @@ DEMO_MARKERS = (
     "DevOtpEmulatorTransport", "http://10.0.2.2:18080", "dev_otp_network_security_config",
     "DevOtpViewModel", "DevOtpView", "devotp.open",
     "DevOtpScreen", "dev_otp_open", "dev_otp_title",
+    # Peer fixtures must not ship even if code shrinking renames classes.
+    "DevPeer", "devpeer.", "/v1/dev/", "devpeer", "duovault-peer-fixture",
+    "DUETVAULT-SYNTHETIC-IMAGE", "peer-depart",
     # Prototype crypto must not ship before G2.
-    "DevVault", "devvault.", "vault_dev", "vault_crypto.", "vault_store.",
+    "DevVault", "devvault.", "devvault_", "dev-vault", "dev_vault_open",
+    "libduovault_vault_dev.so", "com/sun/jna", "jnidispatch", "vault_dev", "vault_crypto.", "vault_store.",
 )
 RELEASE_MARKERS = ("release_locked_title", "release.locked.title", "Vault locked", "Két đang khóa")
 
 
 def has_marker(data: bytes, marker: str) -> bool:
     return any(marker.encode(encoding) in data for encoding in ("utf-8", "utf-16-le", "utf-16-be"))
+
+
+def inspect_names(names):
+    # Stripping or empty placeholder files may remove the payload marker, but
+    # cannot make a forbidden resource/library path part of Release.
+    for name in names:
+        for marker in DEMO_MARKERS:
+            if marker in name:
+                raise SystemExit(f"Release artifact unexpectedly contains demo marker {marker!r} in entry path {name}")
 
 
 def inspect_payloads(payloads):
@@ -39,6 +52,7 @@ def check_android(path: Path):
         dex = [name for name in names if name.startswith("classes") and name.endswith(".dex")]
         if not dex or "resources.arsc" not in names or "AndroidManifest.xml" not in names:
             raise SystemExit("Not an Android APK with code, manifest and resources")
+        inspect_names(names)
         # Every entry, native libraries and assets included: code shrinking alone
         # does not ensure the dev network configuration or test vault is absent.
         if any("dev_otp_network_security_config" in name for name in names):
@@ -57,9 +71,11 @@ def check_ios(path: Path):
     if not localized:
         raise SystemExit("Release localizations missing")
     # Every file: a nested framework or dylib could carry what the binary lacks.
+    entries = sorted(path.rglob("*"))
+    inspect_names(str(entry.relative_to(path)) for entry in entries)
     inspect_payloads(
         (str(file.relative_to(path)), file.read_bytes())
-        for file in sorted(path.rglob("*")) if file.is_file()
+        for file in entries if file.is_file()
     )
 
 

@@ -29,7 +29,7 @@ Nhập, xem, xóa, đổi mật khẩu và khôi phục két trên đĩa sao cho
 cargo test -p duovault-vault-store
 ```
 
-## `vault-dev/`: két thử cho simulator
+## `vault-dev/`: két thử cho simulator và emulator
 
 Cầu nối UniFFI để app iOS bản Debug trên simulator thêm ảnh, mã hóa rồi xem lại. Chỉ dữ liệu giả. Đây là thư viện riêng, `duovault-core` không phụ thuộc nó, nên bản phát hành và bản chạy trên máy thật không có mã này. Thiết kế: [`docs/design-notes/dev-vault.md`](../docs/design-notes/dev-vault.md).
 

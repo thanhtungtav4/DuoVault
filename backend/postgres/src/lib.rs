@@ -24,6 +24,17 @@ mod auth_session;
 mod config;
 #[cfg(feature = "dev-seed")]
 mod dev_seed;
+#[cfg(all(unix, pg17_tests))]
+mod device_registry_fixture;
+#[cfg(all(unix, pg17_tests))]
+mod device_registry_read;
+#[cfg(all(unix, pg17_tests))]
+mod device_registry_write;
+#[cfg(all(unix, pg17_tests))]
+pub use device_registry_fixture::{
+    FixtureCandidateStatus, FixtureDeviceMutation, FixturePendingResult, FixtureVerifiedDevice,
+    fixture_device_grant_binding,
+};
 mod error;
 mod otp_cleanup;
 mod otp_effects;
@@ -32,9 +43,27 @@ mod otp_write;
 mod pool;
 mod relay_admission_read;
 #[cfg(all(unix, pg17_tests))]
+mod relay_authority;
+#[cfg(all(unix, pg17_tests))]
+mod relay_egress_write;
+#[cfg(all(unix, pg17_tests))]
+mod relay_lifecycle;
+#[cfg(all(unix, pg17_tests))]
 mod relay_reader_recovery;
 #[cfg(all(unix, pg17_tests))]
+pub use relay_admission_read::{FixtureAdmissionOutcome, FixtureObjectDeclaration};
+#[cfg(all(unix, pg17_tests))]
+pub use relay_egress_write::{FixtureReader, FixtureReaderOutcome};
+#[cfg(all(unix, pg17_tests))]
+pub use relay_lifecycle::fake_relay_crash_checkpoint;
+#[cfg(all(unix, pg17_tests))]
 pub use relay_reader_recovery::FixtureRecoveryOwner;
+#[cfg(unix)]
+mod relay_upload_read;
+#[cfg(unix)]
+pub use relay_upload_read::{CompleteRelayObject, CompleteRelayPackage};
+#[cfg(all(unix, pg17_tests))]
+pub use relay_upload_read::{FixtureCleanupOutcome, FixtureReservation, FixtureReserveOutcome};
 mod role;
 mod schema;
 mod worker;
@@ -55,3 +84,131 @@ pub use worker::{
     NotificationExpiryOutcome, WORKER_DATABASE_URL_VAR, WorkerConfigError, WorkerConnectError,
     WorkerDatabaseConfig, WorkerPgStore,
 };
+
+#[cfg(pg17_tests)]
+mod space_fixture_create;
+#[cfg(pg17_tests)]
+pub use space_fixture_create::{FixtureSpaceCreate, FixtureSpaceCreateOutcome};
+#[cfg(pg17_tests)]
+mod space_fixture_invite;
+#[cfg(pg17_tests)]
+pub use space_fixture_invite::{
+    FixtureInviteIssue, FixtureInviteOutcome, FixtureInviteProof, FixtureIssuedInvite,
+    FixturePendingAction, FixtureSpaceSummary,
+};
+#[cfg(pg17_tests)]
+mod space_fixture_ledger;
+
+#[cfg(pg17_tests)]
+mod space_fixture_membership_read;
+#[cfg(pg17_tests)]
+mod space_fixture_security;
+
+#[cfg(pg17_tests)]
+mod space_fixture_membership;
+#[cfg(pg17_tests)]
+pub use space_fixture_membership::{
+    FixtureConfirmMember, FixtureMemberDeparture, FixtureMemberWithdrawProof,
+    fixture_confirm_member_binding, fixture_departure_binding, fixture_withdraw_binding,
+};
+
+#[cfg(pg17_tests)]
+mod space_fixture_upload;
+#[cfg(pg17_tests)]
+pub use space_fixture_upload::{
+    FixtureCommitUpload, FixtureCommitUploadOutcome, FixtureOrphanClaim, FixtureReserveUpload,
+    FixtureReserveUploadOutcome, FixtureUploadObject,
+};
+
+#[cfg(pg17_tests)]
+mod space_fixture_write_ticket;
+#[cfg(pg17_tests)]
+pub use space_fixture_write_ticket::{
+    FixtureCompletePermit, FixtureWritePermit, FixtureWriteTicket,
+};
+
+#[cfg(pg17_tests)]
+mod space_fixture_read_lease;
+#[cfg(pg17_tests)]
+pub use space_fixture_read_lease::FixtureReadLease;
+
+#[cfg(pg17_tests)]
+mod space_fixture_read_ledger;
+#[cfg(pg17_tests)]
+mod space_fixture_read_purge;
+
+#[cfg(pg17_tests)]
+mod space_fixture_read;
+#[cfg(pg17_tests)]
+pub use space_fixture_read::{
+    FixtureReadChallenge, FixtureReadConsume, FixtureReadPermit, FixtureReadPresentation,
+    FixtureReadServe, FixtureReadTicket,
+};
+
+#[cfg(pg17_tests)]
+mod space_fixture_item_deletion;
+#[cfg(pg17_tests)]
+pub use space_fixture_item_deletion::{
+    FixtureItemMutation, FixtureItemOperation, FixtureItemRestoreProof, fixture_item_binding,
+};
+#[cfg(pg17_tests)]
+mod space_fixture_cloud_policy;
+#[cfg(pg17_tests)]
+pub use space_fixture_cloud_policy::{FixtureCloudPolicyCapacityProof, FixtureCloudPolicyScope};
+
+#[cfg(pg17_tests)]
+mod space_fixture_lifecycle;
+#[cfg(pg17_tests)]
+mod space_fixture_lifecycle_notice;
+#[cfg(pg17_tests)]
+pub use space_fixture_lifecycle::{
+    FixtureLifecycleMutation, FixtureLifecycleOperation, FixtureLifecycleRestoreProof,
+    fixture_lifecycle_binding,
+};
+#[cfg(pg17_tests)]
+mod space_fixture_deletion_worker;
+#[cfg(pg17_tests)]
+pub use space_fixture_deletion_worker::FixtureDeletionClaim;
+
+#[cfg(pg17_tests)]
+mod space_fixture_system_departure;
+#[cfg(all(unix, pg17_tests))]
+mod space_fixture_transfer_publish_rows;
+
+#[cfg(pg17_tests)]
+mod space_fixture_notice_dispatch;
+
+#[cfg(pg17_tests)]
+mod space_fixture_transfer;
+#[cfg(pg17_tests)]
+pub use space_fixture_transfer::{
+    FixtureTransferMutation, FixtureTransferOperation, FixtureTransferReadiness,
+    fixture_transfer_binding,
+};
+
+#[cfg(pg17_tests)]
+mod space_fixture_transfer_quota;
+
+#[cfg(pg17_tests)]
+mod space_fixture_transfer_copy;
+#[cfg(pg17_tests)]
+pub use space_fixture_transfer_copy::{
+    FixtureTransferCapacityProof, FixtureTransferCopyPlan, FixtureTransferCopyStarted,
+    FixtureTransferEndpoint, FixtureTransferPurgeKind, FixtureTransferPurgePlan,
+    FixtureTransferRequirements, fixture_transfer_begin_binding,
+};
+#[cfg(pg17_tests)]
+pub use space_fixture_transfer_quota::FixtureQuotaTransferPreview;
+
+#[cfg(pg17_tests)]
+mod space_fixture_transfer_commit;
+#[cfg(pg17_tests)]
+pub use space_fixture_transfer_commit::{
+    FixtureTransferCommitOutcome, fixture_transfer_commit_binding,
+};
+
+#[cfg(pg17_tests)]
+mod space_fixture_read_revocation_debt;
+
+#[cfg(pg17_tests)]
+pub use space_fixture_security::{FixtureTopologyEvent, FixtureTopologyProbe};

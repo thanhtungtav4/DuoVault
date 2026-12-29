@@ -75,6 +75,7 @@
     <string name="error_body">Đã xảy ra lỗi khi hiển thị bản demo. Trạng thái dữ liệu thật chưa được xác minh.</string>
     <string name="error_action">Thử lại (demo)</string>
     <string name="dev_otp_open">Thử đăng nhập OTP dev</string>
+    <string name="dev_vault_open">Két thử có mã hóa</string>
     <string name="dev_otp_title">Đăng nhập OTP dev</string>
     <string name="dev_otp_close">Đóng và quên phiên trên máy</string>
     <string name="dev_otp_note">Chỉ dữ liệu giả example.test. Phiên OTP không mở két. Đóng màn hình sẽ quên phiên trên máy, không tự đăng xuất máy chủ.</string>

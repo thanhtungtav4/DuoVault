@@ -20,6 +20,8 @@ DerivedData/
 
 # Android
 android/.gradle/
+# Thư viện và binding của két thử (tools/mobile/build_dev_vault_android.sh)
+android/generated/
 android/.kotlin/
 android/build/
 android/app/build/
