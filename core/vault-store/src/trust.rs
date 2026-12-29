@@ -179,7 +179,7 @@ impl TrustRecord {
     /// # Errors
     /// Invalid header, payload, length, or transition.
     pub fn from_bytes(input: &[u8]) -> Result<Self, Error> {
-        if !matches!(input.len(), x if x == HEADER_LEN + STATE_LEN || x == MAX_LEN)
+        if (input.len() != HEADER_LEN + STATE_LEN && input.len() != MAX_LEN)
             || &input[..4] != MAGIC
             || input[4..6] != PROTOTYPE_VERSION.to_be_bytes()
             || input[6..8] != LAYOUT.to_be_bytes()

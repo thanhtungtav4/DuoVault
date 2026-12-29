@@ -526,13 +526,18 @@ impl AnchorStore for ModelAnchors {
         Ok(self.saved.lock().unwrap().clone())
     }
 
-    fn save(&self, anchor: &[u8]) -> Result<(), Error> {
+    fn compare_and_swap(&self, expected: Option<&[u8]>, replacement: &[u8]) -> Result<bool, Error> {
         let outcome = self.disk.step()?.1;
         if self.refuse.load(Ordering::SeqCst) {
             return Err(Error::Io);
         }
-        *self.saved.lock().unwrap() = Some(anchor.to_vec());
-        Ok(finish(&outcome)?)
+        let mut saved = self.saved.lock().unwrap();
+        if saved.as_deref() != expected {
+            return Ok(false);
+        }
+        *saved = Some(replacement.to_vec());
+        finish(&outcome)?;
+        Ok(true)
     }
 }
 
@@ -589,7 +594,7 @@ impl Phone {
         disk: D,
         anchors: A,
     ) -> Result<(Store<D, A>, Report), Error> {
-        let locked = LockedVault::open(disk)?;
+        let locked = LockedVault::open(disk, &anchors, &self.keys())?;
         let key = locked.key_from_device(&self.wrap)?;
         locked.open_with(key, anchors, &self.keys())
     }

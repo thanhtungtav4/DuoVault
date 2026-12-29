@@ -113,6 +113,23 @@ fn validate(source: &FileContext, target: &FileContext) -> Result<(), Error> {
     Ok(())
 }
 
+/// Verify both the entire AEAD object (including canonical padding) and
+/// exact digest over the same sequential ciphertext reads.
+///
+/// # Errors
+/// Wrong digest, key or context, malformed/truncated data or source failure.
+pub fn verify_exact<R: ReadAt>(
+    source: R,
+    expected: EncryptedDigest,
+    context: &FileContext,
+    key: &FileKey,
+) -> Result<(), Error> {
+    let sequential = Sequential::new(source, expected)?;
+    let mut opened = EncryptedFile::open(sequential, key, context)?;
+    opened.verify_all()?;
+    opened.source.verify()
+}
+
 /// Reencrypt a complete authenticated source into a new object of the next
 /// personal-vault epoch, generating a fresh independent DEK internally.
 /// Plaintext stays in bounded zeroizing reader/encryptor buffers; the writer

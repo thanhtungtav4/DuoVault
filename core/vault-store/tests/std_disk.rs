@@ -21,13 +21,32 @@ struct FileAnchors(PathBuf);
 
 impl AnchorStore for FileAnchors {
     fn load(&self) -> Result<Option<Vec<u8>>, Error> {
-        Ok(fs::read(&self.0).ok())
+        match fs::read(&self.0) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
 
-    fn save(&self, anchor: &[u8]) -> Result<(), Error> {
+    fn compare_and_swap(&self, expected: Option<&[u8]>, replacement: &[u8]) -> Result<bool, Error> {
+        use rustix::fs::{FlockOperation, flock};
+        use std::io::Write;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.0.with_extension("lock"))?;
+        flock(&lock, FlockOperation::LockExclusive).map_err(std::io::Error::from)?;
+        if self.load()?.as_deref() != expected {
+            return Ok(false);
+        }
         let next = self.0.with_extension("next");
-        fs::write(&next, anchor)?;
-        Ok(fs::rename(next, &self.0)?)
+        let mut file = fs::File::create(&next)?;
+        file.write_all(replacement)?;
+        file.sync_all()?;
+        fs::rename(next, &self.0)?;
+        fs::File::open(self.0.parent().ok_or(Error::Io)?)?.sync_all()?;
+        Ok(true)
     }
 }
 
@@ -108,13 +127,23 @@ fn a_leftover_writer_keeps_the_folder_locked() {
     let backup = Backup::read(&head, support::vault_id()).unwrap();
     let vault = backup.open_with_password(support::PASSWORD, 0).unwrap();
 
-    let restore = Restore::begin(disk(&folder.0).unwrap(), &vault.manifest).unwrap();
+    let restore = Restore::begin(
+        disk(&folder.0).unwrap(),
+        &vault.manifest,
+        &anchors(&folder.0),
+    )
+    .unwrap();
     let mut writer = restore.receive(&file).unwrap();
     drop(restore);
     assert_eq!(disk(&folder.0).err(), Some(Error::InUse));
     writer.write(b"x").unwrap();
     drop(writer);
-    let restore = Restore::begin(disk(&folder.0).unwrap(), &vault.manifest).unwrap();
+    let restore = Restore::begin(
+        disk(&folder.0).unwrap(),
+        &vault.manifest,
+        &anchors(&folder.0),
+    )
+    .unwrap();
     assert_eq!(restore.progress(&file).unwrap(), Progress::Partial(1));
 }
 
@@ -148,9 +177,12 @@ fn a_planted_link_is_never_followed() {
     // Bản sao của một đĩa là cùng một thư mục, nên vẫn chỉ có một chủ.
     let phone = Phone::new(1);
     let store = phone.create(disk.clone(), anchors(&folder.0)).unwrap();
-    assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::InUse));
+    assert_eq!(
+        LockedVault::open(disk.clone(), &anchors(&folder.0), &phone.keys()).err(),
+        Some(Error::InUse)
+    );
     drop(store);
-    LockedVault::open(disk).unwrap();
+    LockedVault::open(disk, &anchors(&folder.0), &phone.keys()).unwrap();
 }
 
 const CHILD: &str = "DUOVAULT_STORE_TEST_FOLDER";
@@ -231,7 +263,8 @@ fn killing_the_process_never_loses_a_reported_import() {
         reported.extend(std::iter::from_fn(done));
     }
 
-    let locked = LockedVault::open(disk(&folder.0).unwrap()).unwrap();
+    let locked =
+        LockedVault::open(disk(&folder.0).unwrap(), &anchors(&folder.0), &phone.keys()).unwrap();
     let key = locked.key_from_device(&phone.wrap).unwrap();
     let (store, report): (Store<_, _>, _) = locked
         .open_with(key, anchors(&folder.0), &phone.keys())

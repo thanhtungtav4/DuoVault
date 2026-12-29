@@ -2,13 +2,16 @@
 #![allow(clippy::unwrap_used)]
 mod support;
 
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use duovault_vault_crypto::file::EncryptedFile;
 use duovault_vault_crypto::slots::{DeviceWrapKey, PasswordCost, RecoveryKey};
 use duovault_vault_crypto::{DeviceId, Error as CryptoError, FileId};
 use duovault_vault_store::disk::Dir;
-use duovault_vault_store::{CommitStatus, Error, LockedVault, Report, Store};
+use duovault_vault_store::{
+    AnchorStore, CommitStatus, Error, LockedVault, Report, Store, TrustRecord,
+};
 use support::{
     Fault, ModelAnchors, ModelDisk, PASSWORD, Phone, Survives, content, contents, hex, import,
     new_file, seal,
@@ -34,7 +37,7 @@ fn files_come_back_after_reopening_by_every_way_in() {
     assert_eq!(expected["hai"], b"xin chao");
     drop(store);
     let open = |key: &dyn Fn(&LockedVault<ModelDisk>) -> _| {
-        let locked = LockedVault::open(disk.clone()).unwrap();
+        let locked = LockedVault::open(disk.clone(), &anchors, &phone.keys()).unwrap();
         assert_eq!(locked.vault(), support::vault_id());
         let key = key(&locked)?;
         let (store, report) = locked.open_with(key, anchors.clone(), &phone.keys())?;
@@ -223,7 +226,9 @@ fn without_an_anchor_the_vault_is_read_only() {
         let (phone, disk, anchors, mut store, ids) = vault();
         let old = disk.fork();
         import(&mut store, phone.signing(), &[("ba", b"ba")]).unwrap();
+        let trusted_hash = store.anchor().head_hash();
         drop(store);
+        let newest = disk.fork();
         for name in ["catalog", "catalog.copy"] {
             disk.overwrite(Dir::Root, name, old.read(Dir::Root, name));
         }
@@ -247,7 +252,22 @@ fn without_an_anchor_the_vault_is_read_only() {
         );
         assert_eq!(store.source().err(), Some(Error::Unanchored));
         assert_eq!(store.backup(1, 0).err(), Some(Error::Unanchored));
-        store.trust_current().unwrap();
+        let marker_before = anchors.saved.lock().unwrap().clone();
+        assert_eq!(
+            store.trust_current(trusted_hash),
+            Err(Error::Crypto(CryptoError::ContextMismatch))
+        );
+        assert_eq!(*anchors.saved.lock().unwrap(), marker_before);
+        assert!(!store.is_anchored());
+        drop(store);
+
+        // Only the separately retained authenticated latest head may be trusted.
+        for name in ["catalog", "catalog.copy"] {
+            disk.overwrite(Dir::Root, name, newest.read(Dir::Root, name));
+        }
+        let (mut store, _) = phone.open(disk.clone(), anchors.clone()).unwrap();
+        assert!(!store.is_anchored());
+        store.trust_current(trusted_hash).unwrap();
         import(&mut store, phone.signing(), &[("bốn", b"4")]).unwrap();
         drop(store);
         let (store, _) = phone.open(disk, anchors).unwrap();
@@ -317,13 +337,106 @@ fn losing_both_copies_is_reported_not_replaced() {
     }
 }
 
+// Test only: fail exactly the final CAS, after prepare and durable candidate
+// publication. A refusal of prepare must keep the old generation unchanged.
+#[derive(Clone)]
+struct FinalCasAnchors {
+    inner: ModelAnchors,
+    mode: Arc<AtomicU8>,
+}
+
+impl AnchorStore for FinalCasAnchors {
+    fn load(&self) -> Result<Option<Vec<u8>>, Error> {
+        self.inner.load()
+    }
+
+    fn compare_and_swap(&self, expected: Option<&[u8]>, replacement: &[u8]) -> Result<bool, Error> {
+        let finalizing = expected
+            .and_then(|bytes| TrustRecord::from_bytes(bytes).ok())
+            .is_some_and(|record| record.next().is_some())
+            && TrustRecord::from_bytes(replacement)?.next().is_none();
+        if finalizing {
+            match self.mode.load(Ordering::SeqCst) {
+                1 => return Err(Error::Io), // known refusal, pending is intact
+                2 => {
+                    // write succeeded but the response was lost
+                    let wrote = self.inner.compare_and_swap(expected, replacement)?;
+                    assert!(wrote);
+                    return Err(Error::Io);
+                }
+                _ => {}
+            }
+        }
+        self.inner.compare_and_swap(expected, replacement)
+    }
+}
+
+type FinalCasVault = Store<ModelDisk, FinalCasAnchors>;
+
+fn vault_with_final_cas_fault() -> (
+    Phone,
+    ModelDisk,
+    FinalCasAnchors,
+    FinalCasVault,
+    Vec<FileId>,
+) {
+    let phone = Phone::new(1);
+    let disk = ModelDisk::default();
+    let anchors = FinalCasAnchors {
+        inner: ModelAnchors::new(&disk),
+        mode: Arc::default(),
+    };
+    let mut store = phone.create(disk.clone(), anchors.clone()).unwrap();
+    let ids = import(&mut store, phone.signing(), &[("một", b"a"), ("hai", b"b")]).unwrap();
+    (phone, disk, anchors, store, ids)
+}
+
+#[test]
+fn prepare_refusal_never_changes_the_catalog_or_marker() {
+    let (phone, disk, anchors, mut store, ids) = vault();
+    let before = contents(&store);
+    let marker = anchors.saved.lock().unwrap().clone();
+    let files = disk.names(Dir::Objects);
+    anchors.refuse.store(true, Ordering::SeqCst);
+    assert_eq!(store.remove(&ids[..1], phone.signing()), Err(Error::Io));
+    assert_eq!(
+        store.set_metadata(&ids[0], b"new", phone.signing()),
+        Err(Error::Io)
+    );
+    assert_eq!(store.adopt(phone.signing()), Err(Error::Io));
+    assert_eq!(contents(&store), before);
+    assert_eq!(disk.names(Dir::Objects), files);
+    assert_eq!(*anchors.saved.lock().unwrap(), marker);
+    assert!(store.is_settled());
+}
+
+#[test]
+fn final_cas_lost_response_is_resolved_by_reloading_the_exact_record() {
+    let (phone, _, anchors, mut store, ids) = vault_with_final_cas_fault();
+    anchors.mode.store(2, Ordering::SeqCst);
+    assert_eq!(
+        store
+            .set_metadata(&ids[0], b"new", phone.signing())
+            .unwrap(),
+        CommitStatus::Settled
+    );
+    assert!(store.is_settled());
+    let bytes = anchors.load().unwrap().unwrap();
+    let record = TrustRecord::from_bytes(&bytes).unwrap();
+    assert!(record.next().is_none());
+    assert_eq!(record.current().anchor(), *store.anchor());
+}
+
 /// Keychain không ghi được một lúc: thay đổi đầu vẫn tính, thay đổi sau phải chờ,
 /// vì cách mốc hai bước thì lần mở sau không nối được chuỗi nữa.
 #[test]
 fn the_anchor_catches_up_before_the_next_change() {
-    let (phone, disk, anchors, mut store, _) = vault();
-    anchors.refuse.store(true, Ordering::SeqCst);
+    let (phone, disk, anchors, mut store, _) = vault_with_final_cas_fault();
+    anchors.mode.store(1, Ordering::SeqCst);
     import(&mut store, phone.signing(), &[("ba", b"ba")]).unwrap();
+    assert!(!store.is_settled());
+    assert_eq!(store.source().err(), Some(Error::ReopenRequired));
+    assert_eq!(store.backup(1, 0).err(), Some(Error::ReopenRequired));
     let sealed = seal(&store, "bốn", b"4").unwrap();
     assert_eq!(
         store.commit_imports(vec![sealed], phone.signing()),
@@ -331,10 +444,10 @@ fn the_anchor_catches_up_before_the_next_change() {
     );
     assert_eq!(store.adopt(phone.signing()), Err(Error::Io));
     let copy = disk.after_power_loss(Survives::Nothing);
-    let (reopened, _) = phone.open(copy.clone(), anchors.on(&copy)).unwrap();
+    let (reopened, _) = phone.open(copy.clone(), anchors.inner.on(&copy)).unwrap();
     assert_eq!(contents(&reopened).len(), 3);
 
-    anchors.refuse.store(false, Ordering::SeqCst);
+    anchors.mode.store(0, Ordering::SeqCst);
     import(&mut store, phone.signing(), &[("bốn", b"4")]).unwrap();
     drop(store);
     let (store, report) = phone.open(disk, anchors).unwrap();
@@ -346,20 +459,20 @@ fn the_anchor_catches_up_before_the_next_change() {
 // hides precisely the status that the app needs before considering it final.
 #[test]
 fn removal_reports_unsettled_when_anchor_save_fails() {
-    let (phone, _, anchors, mut store, ids) = vault();
-    anchors.refuse.store(true, Ordering::SeqCst);
+    let (phone, _, anchors, mut store, ids) = vault_with_final_cas_fault();
+    anchors.mode.store(1, Ordering::SeqCst);
     let status = store.remove(&ids[..1], phone.signing()).unwrap();
     assert_eq!(status, CommitStatus::Unsettled);
     assert_eq!(store.files().len(), 1);
     assert!(!store.is_settled());
-    anchors.refuse.store(false, Ordering::SeqCst);
+    anchors.mode.store(0, Ordering::SeqCst);
     store.retry_pending().unwrap();
     assert!(store.is_settled());
 }
 #[test]
 fn metadata_reports_unsettled_when_anchor_save_fails() {
-    let (phone, _, anchors, mut store, ids) = vault();
-    anchors.refuse.store(true, Ordering::SeqCst);
+    let (phone, _, anchors, mut store, ids) = vault_with_final_cas_fault();
+    anchors.mode.store(1, Ordering::SeqCst);
     let status = store
         .set_metadata(&ids[0], b"synthetic metadata", phone.signing())
         .unwrap();
@@ -369,20 +482,20 @@ fn metadata_reports_unsettled_when_anchor_save_fails() {
         b"synthetic metadata"
     );
     assert!(!store.is_settled());
-    anchors.refuse.store(false, Ordering::SeqCst);
+    anchors.mode.store(0, Ordering::SeqCst);
     store.retry_pending().unwrap();
     assert!(store.is_settled());
 }
 #[test]
 fn adoption_reports_unsettled_when_anchor_save_fails() {
-    let (phone, _, anchors, mut store, _) = vault();
+    let (phone, _, anchors, mut store, _) = vault_with_final_cas_fault();
     let before = *store.anchor();
-    anchors.refuse.store(true, Ordering::SeqCst);
+    anchors.mode.store(1, Ordering::SeqCst);
     let status = store.adopt(phone.signing()).unwrap();
     assert_eq!(status, CommitStatus::Unsettled);
     assert_ne!(*store.anchor(), before);
     assert!(!store.is_settled());
-    anchors.refuse.store(false, Ordering::SeqCst);
+    anchors.mode.store(0, Ordering::SeqCst);
     store.retry_pending().unwrap();
     assert!(store.is_settled());
 }
@@ -401,7 +514,8 @@ fn a_failed_change_leaves_no_trace_in_the_copies() {
     ] {
         let (phone, base, base_anchors, store, _) = vault();
         drop(store);
-        let mut differed = 0;
+        let mut refused = 0;
+        let mut ambiguous = 0;
         for (fault, step) in [Fault::Fails, Fault::Stuck]
             .into_iter()
             .flat_map(|fault| (0..40).map(move |step| (fault, step)))
@@ -416,20 +530,21 @@ fn a_failed_change_leaves_no_trace_in_the_copies() {
             }
             disk.heal();
             if result == Err(Error::ReopenRequired) {
+                ambiguous += 1;
                 assert_eq!(then(&phone, &mut store), Err(Error::ReopenRequired));
                 assert_eq!(store.source().err(), Some(Error::ReopenRequired));
             } else if result.is_err() {
                 let same =
                     |disk: &ModelDisk| disk.read(Dir::Root, name) == disk.read(Dir::Root, copy);
-                match fault {
-                    Fault::Fails => assert!(same(&disk), "{name} {step}"),
-                    _ => differed += usize::from(!same(&disk)),
-                }
+                refused += 1;
+                // With prepare-first CAS, a definite rejection leaves both
+                // original copies equal even if subsequent disk work is stuck.
+                assert!(same(&disk), "{name} {step}");
                 then(&phone, &mut store).unwrap();
                 assert!(same(&disk), "{name} {step}");
             }
         }
-        assert!(differed > 0, "{name}");
+        assert!(refused > 0 && ambiguous > 0, "{name}");
     }
 }
 
@@ -446,7 +561,11 @@ fn only_an_account_device_may_sign() {
     );
     assert_eq!(disk.names(Dir::Objects).len(), 2);
     drop(store);
-    let locked = LockedVault::open(disk).unwrap();
+    assert_eq!(
+        LockedVault::open(disk.clone(), &anchors, &stranger.keys()).err(),
+        Some(refused)
+    );
+    let locked = LockedVault::open(disk, &anchors, &phone.keys()).unwrap();
     let key = locked.key_from_device(&phone.wrap).unwrap();
     let opened = locked.open_with(key, anchors, &stranger.keys());
     assert_eq!(opened.err(), Some(refused));
@@ -462,7 +581,7 @@ fn a_new_way_in_replaces_the_old_one() {
     drop(store);
     // Cả hai bản đều đã đổi: xóa bản chính không làm mật khẩu cũ sống lại.
     disk.delete(Dir::Root, "keys");
-    let locked = LockedVault::open(disk.clone()).unwrap();
+    let locked = LockedVault::open(disk.clone(), &anchors, &phone.keys()).unwrap();
     assert!(!locked.has_device_slot());
     assert!(locked.key_from_password(PASSWORD).is_err());
     assert!(locked.key_from_recovery(&phone.recovery).is_err());
@@ -472,10 +591,12 @@ fn a_new_way_in_replaces_the_old_one() {
     );
     locked.key_from_recovery(&recovery).unwrap();
     let key = locked.key_from_password("mới").unwrap();
-    let (mut store, _) = locked.open_with(key, anchors, &phone.keys()).unwrap();
+    let (mut store, _) = locked
+        .open_with(key, anchors.clone(), &phone.keys())
+        .unwrap();
     store.set_device(Some(&phone.wrap)).unwrap();
     drop(store);
-    let locked = LockedVault::open(disk).unwrap();
+    let locked = LockedVault::open(disk, &anchors, &phone.keys()).unwrap();
     locked.key_from_device(&phone.wrap).unwrap();
 }
 
@@ -541,15 +662,23 @@ fn leftovers_are_cleared_and_unrelated_vaults_are_refused() {
     let other = ModelDisk::default();
     let other_anchors = ModelAnchors::new(&other);
     let stranger = Phone::new(1);
-    drop(stranger.create(other.clone(), other_anchors).unwrap());
-    let locked = LockedVault::open(disk).unwrap();
-    let wrong = LockedVault::open(other)
+    drop(
+        stranger
+            .create(other.clone(), other_anchors.clone())
+            .unwrap(),
+    );
+    let locked = LockedVault::open(disk, &anchors, &phone.keys()).unwrap();
+    let wrong = LockedVault::open(other, &other_anchors, &stranger.keys())
         .unwrap()
         .key_from_device(&stranger.wrap)
         .unwrap();
-    assert!(locked.open_with(wrong, anchors, &phone.keys()).is_err());
+    assert!(
+        locked
+            .open_with(wrong, anchors.clone(), &phone.keys())
+            .is_err()
+    );
     assert_eq!(
-        LockedVault::open(ModelDisk::default()).err(),
+        LockedVault::open(ModelDisk::default(), &anchors, &phone.keys()).err(),
         Some(Error::NoVault)
     );
 }
@@ -581,25 +710,37 @@ fn one_folder_has_one_owner_even_inside_a_process() {
     let import_running = store
         .start_import(&support::new_file(100_000, b"m"))
         .unwrap();
-    assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::InUse));
+    assert_eq!(
+        LockedVault::open(disk.clone(), &anchors, &phone.keys()).err(),
+        Some(Error::InUse)
+    );
     assert_eq!(
         phone.create(disk.clone(), anchors.clone()).err(),
         Some(Error::InUse)
     );
     // Két đóng rồi mà lần nhập còn chạy: mở lại sẽ dọn mất tệp nó đang ghi.
     drop(store);
-    assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::InUse));
+    assert_eq!(
+        LockedVault::open(disk.clone(), &anchors, &phone.keys()).err(),
+        Some(Error::InUse)
+    );
     let sealed = {
         let mut import = import_running;
         import.write(&content(1, 100_000)).unwrap();
         import.seal().unwrap()
     };
-    assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::InUse));
+    assert_eq!(
+        LockedVault::open(disk.clone(), &anchors, &phone.keys()).err(),
+        Some(Error::InUse)
+    );
     drop(sealed);
     assert_eq!(disk.names(Dir::Incoming), [""; 0]);
     // Một nửa đường mở cũng đã là chủ; mở hỏng thì trả lại quyền.
-    let locked = LockedVault::open(disk.clone()).unwrap();
-    assert_eq!(LockedVault::open(disk.clone()).err(), Some(Error::InUse));
+    let locked = LockedVault::open(disk.clone(), &anchors, &phone.keys()).unwrap();
+    assert_eq!(
+        LockedVault::open(disk.clone(), &anchors, &phone.keys()).err(),
+        Some(Error::InUse)
+    );
     assert!(locked.key_from_password("sai").is_err());
     drop(locked);
     phone.open(disk, anchors).unwrap();
@@ -694,13 +835,13 @@ fn a_leftover_half_written_file_is_cleared() {
 
 #[test]
 fn a_change_is_settled_only_once_the_anchor_is_saved() {
-    let (phone, _, anchors, mut store, ids) = vault();
+    let (phone, _, anchors, mut store, ids) = vault_with_final_cas_fault();
     assert!(store.is_settled());
-    anchors.refuse.store(true, Ordering::SeqCst);
+    anchors.mode.store(1, Ordering::SeqCst);
     store.set_metadata(&ids[0], b"a", phone.signing()).unwrap();
     assert!(!store.is_settled());
     assert_eq!(store.retry_pending(), Err(Error::Io));
-    anchors.refuse.store(false, Ordering::SeqCst);
+    anchors.mode.store(0, Ordering::SeqCst);
     store.retry_pending().unwrap();
     assert!(store.is_settled());
 }
@@ -734,7 +875,7 @@ fn a_creation_that_reports_failure_leaves_no_vault() {
                 Ok(()) => drop(phone.open(disk, anchors).unwrap()),
                 Err(Error::ReopenRequired) => {}
                 Err(_) => {
-                    let opened = LockedVault::open(disk.clone()).err();
+                    let opened = LockedVault::open(disk.clone(), &anchors, &phone.keys()).err();
                     assert_eq!(opened, Some(Error::NoVault), "{fault:?} {step}");
                     drop(phone.create(disk, anchors).unwrap());
                 }
