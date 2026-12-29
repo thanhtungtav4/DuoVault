@@ -35954,9 +35954,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 114
-_RECFIELD_TRIGGERS = 273
-_RECFIELD_FUNCTIONS = 197
+_RECFIELD_TABLES = 115
+_RECFIELD_TRIGGERS = 275
+_RECFIELD_FUNCTIONS = 199
 _RECFIELD_MULTI_TABLE = 37
 
 
@@ -37266,6 +37266,7 @@ MIGRATION_0062 = MIGRATIONS_DIR / "0062_account_ticket_cut_obligations.sql"
 MIGRATION_0063 = MIGRATIONS_DIR / "0063_account_cut_fence.sql"
 MIGRATION_0064 = MIGRATIONS_DIR / "0064_account_cut_alerts.sql"
 MIGRATION_0065 = MIGRATIONS_DIR / "0065_account_lock_pending_cut.sql"
+MIGRATION_0066 = MIGRATIONS_DIR / "0066_account_ticket_cut_drain.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37555,6 +37556,49 @@ def mutation_fixtures_0065(sql):
         ('source time', 'o.occurred_at=NEW.pending_terminal_at', 'true'),
         ('exactly one actor', 'pg_catalog.num_nonnulls(pending_cancelled_by_device_id, pending_cancelled_by_account_lock_operation_id) = 1', 'true'),
         ('system source immutability', "OLD.pending_status = 'cancelled'", 'true'),
+    ])
+
+_EXPECTED_0066_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '25d431a6231d46d28f11186159a24269a907864deb6281c58fc0dc27b35836a1',
+    '10eb5c4c6831f6b123f4305ae3fc5614ecf0e44936f7fe0f59ca1ede0c63aef8',
+    '77dc11776f8bb101ee8dbd27d8905c2e3bf1344fbda9b68c7f86044e3695892e',
+    '3bcad10ebd5b955bd965418516a3d17a04380f377864f21104f60b510a8b88e0',
+    '689d192f702a27fbaa517cbabdbe573fa98849243ff3fb5784afd1ad1af16cf4',
+    'c87830032e10d40ff47e7713b75d8ef394a654fd833f9f822a54331b32dca963',
+    '4fc64df6a959a4841eee14cf59e4f4ecd7b4f9da41dfe12b8964319c5edb7141',
+    '4992061b154d531497dbdbf0147cd8a5d5a6e9989963d87e4ce096e76375a7d2',
+    '365ccc822c7b7464af99d51ac17b2e4a6804f2794cee41ad77b290b236f84564',
+    'd37b58b87268606539f4e7a8e3c8aac85d375bafb69d8eed643c10375dc63022',
+    '8dd23aa198ecc01ee83fac40c88945292a1c1bfe50d21306006142823abe257d',
+    '35d670fdb669146d403a013f11b14d6f66118ad01a90ac133281c3c2999b4d0b',
+    '8cce665493d748e3f9f9724b5609344f123bb00c4c3c94a7c0ec18a9e7fa623e',
+    'deeda13aac1a777fcb42d808c65f36bbb00b6cef200ce9427ba986237e46a514',
+    '6f9842eddcd4d1ec47019666d109d960b15aaae42ca11195c9971120e4c6cbc1',
+    'cdaebf74d3fb69bbbd0879d1966b3cff2d1efc4b5e2fa3df5c4ca92e50729252',
+    '6f314205eb0f2ef8f11bce5f2dc51de7edd7438c4ad1e2df2f9de63a84a6106c',
+    '62208fcff757a75302cfaeabcae07a87505daed7b52ac4bc363b5bb3de222a70',
+    'a3d4e9bbb505097eb8ca27162cac568e574c1780b539b38d27db23f3e9a09760',
+    '7dc3dc06679f133ee1d1b0aa12b8549d3caf3010751e3c89f51211eae65ffd84',
+    'b7f9f19c8ed4a684f2245a1b1a94b445078a2e0bf9aec4fcbe062d5308ba2adf',
+    'f535925bb09073ae9bb380cf26335800287537db2d532d64940dfb209813fdff',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0066(sql):
+    return _validate_followup(sql, _EXPECTED_0066_STATEMENTS, "0066 exact bounded account expiry")
+
+def mutation_fixtures_0066(sql):
+    return _followup_mutations(sql, "0066", [
+        ('catalog preflight', '5ff0bbd856c94b7f2d7bf26f63422497f6da29d637a52fe00b6f791bbc5d1eb2', '0000000000000000000000000000000000000000000000000000000000000000'),
+        ('bounded batch', 'ORDER BY t.sequence LIMIT 64', 'ORDER BY t.sequence'),
+        ('source cutoff', 't.sequence<=o.cutoff_sequence', 'true'),
+        ('actual deadline', 't.expires_at<=observed', 'true'),
+        ('quarantine denied', "AND a.disposition='quarantine'", 'AND false'),
+        ('head CAS', 'NEW.resulting_generation<>h.generation+1', 'false'),
+        ('same tx batch', 'b.xmin=pg_current_xact_id()::xid', 'true'),
+        ('exact member', 'NEW.ticket_id=ANY(b.ticket_ids)', 'true'),
+        ('trace exact', 't.state_at=b.observed_at', 'true'),
     ])
 
 def _followup_mutations(sql, label, changes):
@@ -37934,6 +37978,7 @@ def main() -> int:
         ("0063_account_cut_fence", MIGRATION_0063, validate_0063, mutation_fixtures_0063),
         ("0064_account_cut_alerts", MIGRATION_0064, validate_0064, mutation_fixtures_0064),
         ("0065_account_lock_pending_cut", MIGRATION_0065, validate_0065, mutation_fixtures_0065),
+        ("0066_account_ticket_cut_drain", MIGRATION_0066, validate_0066, mutation_fixtures_0066),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),

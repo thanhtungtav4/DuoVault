@@ -869,3 +869,444 @@ async fn native_account_lock_exact_replay_two_real_waiters_and_forged_pending_so
             .unwrap();
     assert_eq!(count, 1);
 }
+
+#[tokio::test]
+async fn account_cut_worker_drains_actual_due_signed_rows_after_restart() {
+    use duovault_postgres::{
+        FixtureAccountCutDrain as D, FixtureAccountCutSource, FixtureAccountLockOutcome,
+    };
+    let pg = store().await;
+    let (actor, space) = new_space(&pg).await;
+    let object = published(&pg, actor, space).await;
+    let lease = pg.issue_fake_read_lease(actor, space).await.unwrap();
+    let read = pg
+        .issue_fake_read_ticket(actor, space, lease.lease_id, object, 0, 100, false)
+        .await
+        .unwrap();
+    let nonread = super::revocation::seed_legal_nonread_history(actor, read.ticket_id).await;
+    let intent = new_lock_intent();
+    assert_eq!(
+        pg.fixture_lock_account(actor, intent, lock_reauth(actor, intent))
+            .await
+            .unwrap(),
+        FixtureAccountLockOutcome::Deferred
+    );
+    let a = actor.expected.account_id;
+    let source = FixtureAccountCutSource::Lock(intent.operation_id);
+    assert!(matches!(
+        pg.fixture_drain_account_cut(a, source).await.unwrap(),
+        D::Waiting { .. }
+    ));
+    let mut c = admin().await;
+    let cutoff:i64=sqlx::query_scalar("SELECT cutoff_sequence FROM app.account_ticket_cut_obligations WHERE account_id=$1 AND source_operation_id=$2").bind(a.as_uuid()).bind(intent.operation_id.as_uuid()).fetch_one(&mut c).await.unwrap();
+    // Pending batch cannot be invented before real expiry, even if caller
+    // supplies a fake future clock and arbitrary IDs.
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let bad=sqlx::query("INSERT INTO app.account_ticket_cut_drain_batches(account_id,resulting_generation,source_kind,source_operation_id,observed_at,ticket_ids) SELECT account_id,generation+1,'lock',$2,clock_timestamp()+interval '120 seconds',ARRAY[$3] FROM app.account_access_tickets WHERE account_id=$1")
+       .bind(a.as_uuid()).bind(intent.operation_id.as_uuid()).bind(nonread).execute(&mut *tx).await.unwrap_err();
+    assert_eq!(
+        bad.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("55000")
+    );
+    tx.rollback().await.unwrap();
+    sqlx::query("SELECT pg_sleep(greatest(0,extract(epoch FROM max(greatest(expires_at,issued_at+interval '60 seconds'))-clock_timestamp()))+.1) FROM app.account_access_ticket_entries WHERE account_id=$1").bind(a.as_uuid()).execute(&mut c).await.unwrap();
+    assert_eq!(
+        pg.fixture_drain_account_cut(a, source).await.unwrap(),
+        D::Progress {
+            signed: 2,
+            write: 0
+        }
+    );
+    let pg = store().await; // fresh connection/pool, no cursor state
+    assert_eq!(
+        pg.fixture_drain_account_cut(a, source).await.unwrap(),
+        D::Settled
+    );
+    assert_eq!(
+        pg.fixture_drain_account_cut(a, source).await.unwrap(),
+        D::AlreadySettled
+    );
+    let exact:(i64,i64,i64,i64,bool)=sqlx::query_as("SELECT (SELECT count(*) FROM app.account_ticket_cut_drain_batches WHERE account_id=$1),(SELECT count(*) FROM app.account_access_ticket_entries WHERE account_id=$1 AND state_kind='expired'),(SELECT cutoff_sequence FROM app.account_ticket_cut_obligations WHERE account_id=$1 AND source_operation_id=$2),(SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1),app.account_ticket_cut_pending($1)").bind(a.as_uuid()).bind(intent.operation_id.as_uuid()).fetch_one(&mut c).await.unwrap();
+    assert_eq!(exact, (1, 2, cutoff, 0, false));
+}
+
+/// Create a genuinely legal short-TTL historical signed ledger. The app's
+/// normal read fixture uses CTO max TTL; the SQL domain schema intentionally
+/// accepts lower policy bounds. No clock plant, disabled guard, or fake
+/// unlock. Older expired-but-unobserved rows can legally accumulate.
+#[tokio::test]
+async fn account_cut_worker_signed_batch_64_then_1_actual_history() {
+    use duovault_postgres::{
+        FixtureAccountCutDrain as D, FixtureAccountCutSource, FixtureAccountLockOutcome,
+    };
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let actor = bound_candidate(&pg).await;
+    let invitation = issue(&pg, owner, space).await;
+    pg.consume_fake_invite(actor, invitation).await.unwrap();
+    confirm(&pg, owner, confirm_input(invitation, actor))
+        .await
+        .unwrap();
+    let object = published(&pg, owner, space).await;
+    let owner_lease = pg.issue_fake_read_lease(owner, space).await.unwrap();
+    let template = pg
+        .issue_fake_read_ticket(owner, space, owner_lease.lease_id, object, 0, 100, false)
+        .await
+        .unwrap();
+    let lease = pg.issue_fake_read_lease(actor, space).await.unwrap();
+    let a = actor.expected.account_id.as_uuid();
+    let mut c = admin().await;
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(a)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO app.account_access_tickets(account_id,generation,next_sequence,created_at,last_event_at,policy_ttl_secs,policy_max_range_bytes,policy_max_outstanding_per_device_space,policy_max_outstanding_per_account,policy_max_issued_per_minute,policy_post_revocation_max_bytes_per_device_space,policy_post_revocation_max_bytes_per_account) SELECT $1,1,1,at,at,1,67108864,4,20,60,268435456,1342177280 FROM (SELECT date_trunc('second',clock_timestamp()) AS at) q").bind(a).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    for _ in 0..65 {
+        // Respect both actual policy caps. Only sleep until a genuine
+        // eligible boundary, never supply an old timestamp.
+        let wait:Option<f64>=sqlx::query_scalar("WITH live AS (SELECT min(expires_at) AS first_end,count(*) AS n FROM app.account_access_ticket_entries WHERE account_id=$1 AND state_kind='issued' AND expires_at>date_trunc('second',clock_timestamp())), recent AS (SELECT min(issued_at)+interval '60 seconds' AS first_end,count(*) AS n FROM app.account_access_ticket_entries WHERE account_id=$1 AND issued_at>date_trunc('second',clock_timestamp())-interval '60 seconds') SELECT CASE WHEN live.n>=4 OR recent.n>=60 THEN greatest(0,extract(epoch FROM greatest(CASE WHEN live.n>=4 THEN live.first_end END,CASE WHEN recent.n>=60 THEN recent.first_end END)-clock_timestamp()))::float8 END FROM live,recent").bind(a).fetch_one(&mut c).await.unwrap();
+        if let Some(wait) = wait {
+            tokio::time::sleep(std::time::Duration::from_secs_f64(wait + 0.05)).await;
+        }
+        let mut tx = c.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+        )
+        .bind(a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let (seq,at):(i64,i64)=sqlx::query_as("SELECT next_sequence,floor(extract(epoch FROM clock_timestamp()))::bigint FROM app.account_access_tickets WHERE account_id=$1 FOR UPDATE").bind(a).fetch_one(&mut *tx).await.unwrap();
+        let ticket = Uuid::new_v4();
+        let op = Uuid::new_v4();
+        sqlx::query("UPDATE app.account_access_tickets SET generation=generation+1,next_sequence=next_sequence+1,last_event_at=to_timestamp($2),last_mutation_kind='issue',last_mutation_operation_id=$3,last_mutation_ticket_id=$4,last_mutation_sequence=$5 WHERE account_id=$1 AND next_sequence=$5").bind(a).bind(at).bind(op).bind(ticket).bind(seq).execute(&mut *tx).await.unwrap();
+        let rows=sqlx::query("INSERT INTO app.account_access_ticket_entries(account_id,sequence,ticket_id,device_id,lease_id,space_id,item_id,object_kind,object_version,ciphertext_digest,object_ciphertext_size,operation_kind,purpose_kind,range_start,range_len,audience_digest,fence_epoch,fence_policy_version,fence_membership_version,fence_manifest_version,fence_state_version,issued_at,expires_at,state_kind,issue_operation_id) SELECT $1,$2,$3,$4,$5,space_id,item_id,object_kind,object_version,ciphertext_digest,object_ciphertext_size,'write','interactive',range_start,range_len,audience_digest,fence_epoch,fence_policy_version,fence_membership_version,fence_manifest_version,fence_state_version,to_timestamp($6::bigint),to_timestamp($6::bigint+1),'issued',$7 FROM app.account_access_ticket_entries WHERE ticket_id=$8").bind(a).bind(seq).bind(ticket).bind(actor.device_id.as_uuid()).bind(lease.lease_id.as_uuid()).bind(at).bind(op).bind(template.ticket_id.as_uuid()).execute(&mut *tx).await.unwrap().rows_affected();
+        assert_eq!(rows, 1);
+        sqlx::query(
+            "INSERT INTO app.account_access_ticket_refs(account_id,ticket_id) VALUES($1,$2)",
+        )
+        .bind(a)
+        .bind(ticket)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO app.account_access_ticket_refs(account_id,operation_id) VALUES($1,$2)",
+        )
+        .bind(a)
+        .bind(op)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    // Lock freezes actual old cutoff; historic non-read policy is diagnosed
+    // by the synchronous mark path, not treated as a successful mark.
+    let intent = new_lock_intent();
+    assert_eq!(
+        pg.fixture_lock_account(actor, intent, lock_reauth(actor, intent))
+            .await
+            .unwrap(),
+        FixtureAccountLockOutcome::Deferred
+    );
+    let source = FixtureAccountCutSource::Lock(intent.operation_id);
+    sqlx::query("SELECT pg_sleep(greatest(0,extract(epoch FROM max(expires_at)-clock_timestamp()))+.1) FROM app.account_access_ticket_entries WHERE account_id=$1").bind(a).execute(&mut c).await.unwrap();
+    // Both the ordinary global observation and the new typed batch
+    // reject a partial mutation. Nothing commits if even one selected
+    // row is omitted, and no unselected row may be changed.
+    for typed in [false, true] {
+        let mut tx = c.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+        )
+        .bind(a)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let (generation,at):(i64,i64)=sqlx::query_as("SELECT generation+1,floor(extract(epoch FROM clock_timestamp()))::bigint FROM app.account_access_tickets WHERE account_id=$1 FOR UPDATE").bind(a).fetch_one(&mut *tx).await.unwrap();
+        let (at, ticket, kind) = if typed {
+            let (batch_at,ids):(i64,Vec<Uuid>)=sqlx::query_as("INSERT INTO app.account_ticket_cut_drain_batches(account_id,resulting_generation,source_kind,source_operation_id,observed_at,ticket_ids) VALUES($1,$2,'lock',$3,clock_timestamp(),ARRAY[]::uuid[]) RETURNING extract(epoch FROM observed_at)::bigint,ticket_ids").bind(a).bind(generation).bind(intent.operation_id.as_uuid()).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(ids.len(), 64);
+            (batch_at, ids[0], "observe_cut_batch")
+        } else {
+            let ticket:Uuid=sqlx::query_scalar("SELECT ticket_id FROM app.account_access_ticket_entries WHERE account_id=$1 ORDER BY sequence LIMIT 1").bind(a).fetch_one(&mut *tx).await.unwrap();
+            (at, ticket, "observe_time")
+        };
+        sqlx::query("UPDATE app.account_access_tickets SET generation=$2,last_event_at=to_timestamp($3),last_mutation_kind=$4,last_mutation_operation_id=NULL,last_mutation_ticket_id=NULL,last_mutation_sequence=NULL WHERE account_id=$1").bind(a).bind(generation).bind(at).bind(kind).execute(&mut *tx).await.unwrap();
+        sqlx::query("UPDATE app.account_access_ticket_entries SET state_kind='expired',state_at=to_timestamp($2) WHERE ticket_id=$1").bind(ticket).bind(at).execute(&mut *tx).await.unwrap();
+        let error = tx.commit().await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("55000")
+        );
+        let unchanged:i64=sqlx::query_scalar("SELECT count(*) FROM app.account_access_ticket_entries WHERE account_id=$1 AND state_kind='issued'").bind(a).fetch_one(&mut c).await.unwrap();
+        assert_eq!(unchanged, 65);
+    }
+    assert_eq!(
+        pg.fixture_drain_account_cut(actor.expected.account_id, source)
+            .await
+            .unwrap(),
+        D::Progress {
+            signed: 64,
+            write: 0
+        }
+    );
+    let pg = store().await;
+    assert_eq!(
+        pg.fixture_drain_account_cut(actor.expected.account_id, source)
+            .await
+            .unwrap(),
+        D::Progress {
+            signed: 1,
+            write: 0
+        }
+    );
+    let progress:Vec<i32>=sqlx::query_scalar("SELECT cardinality(ticket_ids) FROM app.account_ticket_cut_drain_batches WHERE account_id=$1 ORDER BY resulting_generation").bind(a).fetch_all(&mut c).await.unwrap();
+    assert_eq!(progress, vec![64, 1]);
+    assert!(matches!(
+        pg.fixture_drain_account_cut(actor.expected.account_id, source)
+            .await
+            .unwrap(),
+        D::Waiting { .. }
+    ));
+    let count:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.account_access_ticket_entries WHERE account_id=$1 AND state_kind='expired'),(SELECT cutoff_sequence FROM app.account_ticket_cut_obligations WHERE account_id=$1),(SELECT count(*) FROM app.account_access_ticket_entries WHERE ticket_id=$2 AND state_kind='issued')").bind(a).bind(template.ticket_id.as_uuid()).fetch_one(&mut c).await.unwrap();
+    assert_eq!(count, (65, 65, 1));
+}
+
+#[tokio::test]
+async fn account_cut_worker_skips_quarantine_and_serializes_native_source() {
+    use duovault_postgres::{
+        FixtureAccountCutDrain as D, FixtureAccountCutSource, FixtureAccountLockOutcome,
+    };
+    let pg = store().await;
+    let first = bound_candidate(&pg).await;
+    let first_intent = new_lock_intent();
+    let first_source = FixtureAccountCutSource::Lock(first_intent.operation_id);
+    assert_eq!(
+        pg.fixture_lock_account(first, first_intent, lock_reauth(first, first_intent))
+            .await
+            .unwrap(),
+        FixtureAccountLockOutcome::Marked
+    );
+    pg.fixture_quarantine_account_cut(first.expected.account_id, first_source)
+        .await
+        .unwrap();
+    assert_eq!(
+        pg.fixture_drain_account_cut(first.expected.account_id, first_source)
+            .await
+            .unwrap(),
+        D::Quarantined
+    );
+    let second = bound_candidate(&pg).await;
+    let second_intent = new_lock_intent();
+    let second_source = FixtureAccountCutSource::Lock(second_intent.operation_id);
+    let a = second.expected.account_id;
+    let mut c = admin().await;
+    let mut blocker = c.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(a.as_uuid())
+    .execute(&mut *blocker)
+    .await
+    .unwrap();
+    let actor = pg.clone();
+    let lock = tokio::spawn(async move {
+        actor
+            .fixture_lock_account(second, second_intent, lock_reauth(second, second_intent))
+            .await
+    });
+    let mut observer = admin().await;
+    tokio::time::timeout(std::time::Duration::from_secs(3),async{
+        loop{
+            let direct:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE usename='duetvault_app' AND $1=ANY(pg_blocking_pids(pid)))").bind(pid).fetch_one(&mut observer).await.unwrap();
+            if direct {break;}tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.expect("native lock queued first");
+    let worker = pg.clone();
+    let drain =
+        tokio::spawn(async move { worker.fixture_drain_account_cut(a, second_source).await });
+    tokio::time::timeout(std::time::Duration::from_secs(3),async{
+        loop {
+            let waiters:i64=sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE usename='duetvault_app' AND state='active' AND wait_event_type='Lock' AND query LIKE '%account_device_registries%FOR UPDATE%' AND cardinality(pg_blocking_pids(pid))>0").fetch_one(&mut observer).await.unwrap();
+            if waiters>=2{break;}tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.expect("both native lock and worker actually block");
+    blocker.commit().await.unwrap();
+    assert_eq!(
+        lock.await.unwrap().unwrap(),
+        FixtureAccountLockOutcome::Marked
+    );
+    assert_eq!(drain.await.unwrap().unwrap(), D::Settled);
+    let third = bound_candidate(&pg).await;
+    let intent = new_lock_intent();
+    assert_eq!(
+        pg.fixture_lock_account(third, intent, lock_reauth(third, intent))
+            .await
+            .unwrap(),
+        FixtureAccountLockOutcome::Marked
+    );
+    // The scheduler may find other legitimate sources in the shared PG
+    // container first; each outcome is a bounded step. Quarantine never
+    // becomes a runnable source and cannot starve the third account.
+    let mut settled = false;
+    for _ in 0..32 {
+        let _ = pg.fixture_drain_next_due_account_cut().await.unwrap();
+        settled = sqlx::query_scalar("SELECT NOT app.account_ticket_cut_pending($1)")
+            .bind(third.expected.account_id.as_uuid())
+            .fetch_one(&mut c)
+            .await
+            .unwrap();
+        if settled {
+            break;
+        }
+    }
+    assert!(settled);
+    assert_eq!(
+        pg.fixture_drain_account_cut(first.expected.account_id, first_source)
+            .await
+            .unwrap(),
+        D::Quarantined
+    );
+}
+
+#[tokio::test]
+async fn account_cut_worker_legal_history_4095_4096_4097() {
+    use duovault_domain::ids::DeviceOperationId;
+    use duovault_postgres::{
+        FixtureAccountCutDrain as D, FixtureAccountCutSource, FixtureAccountLockOutcome,
+        FixtureDeviceMutation,
+    };
+    let pg = store().await;
+    let (mut actor, space) = new_space(&pg).await;
+    let secondary = super::super::space_fixture::add_secondary(&pg, &mut actor).await;
+    let op = DeviceOperationId::new();
+    assert_eq!(
+        pg.revoke_fake_device(
+            actor,
+            secondary.device_id,
+            op,
+            super::super::space_fixture::device_reauth(actor, op, secondary.device_id, false)
+        )
+        .await
+        .unwrap(),
+        FixtureDeviceMutation::Applied
+    );
+    actor.expected.generation += 1;
+    let a = actor.expected.account_id.as_uuid();
+    let mut c = admin().await;
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(a)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM app.account_access_tickets WHERE account_id=$1)",
+    )
+    .bind(a)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    if !exists {
+        sqlx::query("INSERT INTO app.account_access_tickets(account_id,generation,next_sequence,created_at,last_event_at,policy_ttl_secs,policy_max_range_bytes,policy_max_outstanding_per_device_space,policy_max_outstanding_per_account,policy_max_issued_per_minute,policy_post_revocation_max_bytes_per_device_space,policy_post_revocation_max_bytes_per_account) SELECT $1,1,1,at,at,90,67108864,4,20,60,268435456,1342177280 FROM (SELECT date_trunc('second',clock_timestamp()) AS at) q").bind(a).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    let mut count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1",
+    )
+    .bind(a)
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    // Retained legacy DEVICE-scope journal rows, with real existing revoked
+    // device, actual valid fence and per-operation trace. Each advances the
+    // legal CAS and immutable ref with the actual database clock. None is
+    // an account-source mark, none can settle the later lock obligation.
+    for target in [4095_i64, 4096, 4097] {
+        while count < target {
+            let n = (target - count).min(256);
+            let mut tx = c.begin().await.unwrap();
+            sqlx::query("SET LOCAL ROLE duetvault_app")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE").bind(a).execute(&mut *tx).await.unwrap();
+            let (epoch,policy,membership,manifest,generation):(i64,i64,i64,i64,i64)=sqlx::query_as("SELECT epoch,policy_version,membership_version,manifest_version,generation FROM app.spaces WHERE space_id=$1 FOR SHARE").bind(space.as_uuid()).fetch_one(&mut *tx).await.unwrap();
+            // Values are synthetic typed UUIDs and integers, not request
+            // input. DO avoids thousands of client round trips; existing
+            // guards and deferred validators run normally for EVERY row.
+            let statement = format!(
+                "DO $$ DECLARE i bigint; seq bigint; at timestamptz; op uuid; BEGIN FOR i IN 1..{n} LOOP SELECT next_sequence INTO seq FROM app.account_access_tickets WHERE account_id='{a}' FOR UPDATE; at:=date_trunc('second',clock_timestamp()); op:=gen_random_uuid(); UPDATE app.account_access_tickets SET generation=generation+1,next_sequence=next_sequence+1,last_event_at=at,last_mutation_kind='mark_revocation',last_mutation_operation_id=op,last_mutation_ticket_id=NULL,last_mutation_sequence=seq WHERE account_id='{a}'; INSERT INTO app.account_access_ticket_revocation_marks(account_id,sequence,operation_id,scope_kind,scope_device_id,fence_epoch,fence_policy_version,fence_membership_version,fence_manifest_version,fence_state_version,recorded_at) VALUES('{a}',seq,op,'device','{device}',{epoch},{policy},{membership},{manifest},{generation},at); INSERT INTO app.account_access_ticket_refs(account_id,operation_id) VALUES('{a}',op); END LOOP; END; $$",
+                device = secondary.device_id.as_uuid()
+            );
+            sqlx::query(&statement).execute(&mut *tx).await.unwrap();
+            tx.commit().await.unwrap();
+            count += n;
+        }
+        let actual:(i64,bool)=sqlx::query_as("SELECT count(*),EXISTS(SELECT 1 FROM app.account_access_ticket_revocation_marks WHERE account_id=$1 OFFSET 4096 LIMIT 1) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1").bind(a).fetch_one(&mut c).await.unwrap();
+        assert_eq!(actual, (target, target > 4096));
+        eprintln!(
+            "legal retained mark history count={target}, over_limit={}",
+            actual.1
+        );
+    }
+    let intent = new_lock_intent();
+    assert_eq!(
+        pg.fixture_lock_account(actor, intent, lock_reauth(actor, intent))
+            .await
+            .unwrap(),
+        FixtureAccountLockOutcome::Deferred
+    );
+    let source = FixtureAccountCutSource::Lock(intent.operation_id);
+    let typed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.account_ticket_cut_alerts WHERE account_id=$1 AND source_operation_id=$2 AND reason='history_too_large' AND disposition='drain')").bind(a).bind(intent.operation_id.as_uuid()).fetch_one(&mut c).await.unwrap();
+    assert!(typed);
+    let fresh = store().await;
+    assert_eq!(
+        fresh
+            .fixture_drain_account_cut(actor.expected.account_id, source)
+            .await
+            .unwrap(),
+        D::Settled
+    );
+    assert_eq!(
+        fresh
+            .fixture_drain_account_cut(actor.expected.account_id, source)
+            .await
+            .unwrap(),
+        D::AlreadySettled
+    );
+    let exact:(i64,i64,bool)=sqlx::query_as("SELECT (SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1),(SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1 AND scope_kind IN ('account','account_unlock')),app.account_ticket_cut_pending($1)").bind(a).fetch_one(&mut c).await.unwrap();
+    assert_eq!(exact, (4097, 0, false));
+}

@@ -69,7 +69,7 @@ fn decode_fence(
 
 type CutRow = (String, i64, Option<i64>, i64, i64, bool);
 
-async fn exact_cut(
+pub(crate) async fn exact_cut(
     conn: &mut PgConnection,
     account: AccountId,
     source: FixtureAccountCutSource,

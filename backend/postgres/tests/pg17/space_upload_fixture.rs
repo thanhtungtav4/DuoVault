@@ -1857,23 +1857,25 @@ async fn account_cut_receipt_waits_for_actual_write_window_and_terminal() {
     .await
     .unwrap();
     assert_eq!(state, initial);
-    // Existing app-role terminal update only; never resumes write authority.
-    let mut tx = c.begin().await.unwrap();
-    sqlx::query("SET LOCAL ROLE duetvault_app")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query(
-        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
-    )
-    .bind(account.as_uuid())
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    let terminal=sqlx::query("UPDATE app.space_fixture_write_tickets SET state='aborted',generation=generation+1 WHERE ticket_id=$1 AND state='issued' AND deadline_at<=clock_timestamp()")
-        .bind(t.ticket_id).execute(&mut *tx).await.unwrap().rows_affected();
-    assert_eq!(terminal, 1);
-    tx.commit().await.unwrap();
+    // Real bounded worker terminalizes the write in a single transaction;
+    // simulate process restart by using a fresh store for settlement.
+    use duovault_postgres::FixtureAccountCutDrain;
+    assert_eq!(
+        pg.fixture_drain_account_cut(account, cut_source)
+            .await
+            .unwrap(),
+        FixtureAccountCutDrain::Progress {
+            signed: 0,
+            write: 1
+        }
+    );
+    let pg = store().await;
+    assert_eq!(
+        pg.fixture_drain_account_cut(account, cut_source)
+            .await
+            .unwrap(),
+        FixtureAccountCutDrain::Settled
+    );
     let (first, second) = tokio::join!(
         pg.fixture_reconcile_account_cut_expiry(account, cut_source),
         pg.fixture_reconcile_account_cut_expiry(account, cut_source)
@@ -1884,14 +1886,14 @@ async fn account_cut_receipt_waits_for_actual_write_window_and_terminal() {
             .iter()
             .filter(|o| **o == FixtureCutReceiptOutcome::Recorded)
             .count(),
-        1
+        0
     );
     assert_eq!(
         outcomes
             .iter()
             .filter(|o| **o == FixtureCutReceiptOutcome::AlreadyRecorded)
             .count(),
-        1
+        2
     );
     let before:(String,String,i64,bool,i64)=sqlx::query_as("SELECT (SELECT state_kind FROM app.account_locks WHERE account_id=$1),(SELECT state FROM app.space_fixture_write_tickets WHERE ticket_id=$2),(SELECT cutoff_sequence FROM app.account_ticket_cut_obligations WHERE account_id=$1),app.account_ticket_cut_pending($1),(SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id=$1)")
         .bind(account.as_uuid()).bind(t.ticket_id).fetch_one(&mut c).await.unwrap();

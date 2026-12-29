@@ -385,3 +385,37 @@ and full rollback after explicit effect-boundary faults or a real full audit.
 A typed journal mark is not itself clearance of all old write/read sidecars:
 the source obligation remains pending until the authorized worker records
 sufficient evidence. No acceptance or gate is claimed.
+
+### D7 — Source-bound bounded expiry worker (fixture only)
+
+A worker invocation handles at most 64 due write rows **or** 64 due signed
+rows, with independently committed units. Write rows are selected under the
+account registry and acquire ordered Space/lifecycle/upload/object locks
+before their terminal update; the signed head is not held in that transaction.
+The next invocation derives progress from terminal rows, not a process cursor.
+
+0066 adds the closed `observe_cut_batch` mutation and immutable
+`account_ticket_cut_drain_batches` proof. The DB selects exactly the first
+64 still-live, actually expired signed entries no later than the original
+source cutoff, using its own clock under registry/lock/closure/head locks.
+The selected rows must all transition to actual expiry (or deadline abort)
+in that transaction, with exact head generation; no other rows may change
+under this mutation. Ordinary `observe_time` still requires **all** due
+account entries, and its old guard is not relaxed. The worker never makes a
+late mark or advances cutoff. Receipt insertion still uses 0062's real
+terminal, TTL, rate-window, permit and challenge checks, and independently
+refuses quarantined sources. A source already settled is read-only replay.
+The waiting deadline is derived from existing records. A runnable-source
+query skips earlier waiting/quarantined sources. An unknown failure returns
+an error and attempts durable quarantine in a separate transaction, never a
+success/receipt; inability to persist quarantine is itself an error.
+
+The new closed mutation retains existing signed-ledger DB validation,
+including its historical scan cost. It avoids unbounded Rust rehydration and
+caps selected/changed rows, but does not claim constant-size DB validation
+or history compaction (9B not authorized). Catalog measured PG17:
+d7d12bca3f065426096a03120a126739f51b3cbaa02c91fa452c624e1ba78582.
+The existing independent pending/unlock source is processed by receipt
+conditions too, but no new unlock or closure operation/route is implemented
+or tested. No late receipt after a legal same-account unlock can be claimed
+until Smith approves that separate 24-hour lifecycle test.

@@ -23,6 +23,10 @@ mod account_cut_journal;
 #[cfg(all(unix, pg17_tests))]
 mod account_cut_reconciliation_fixture;
 #[cfg(all(unix, pg17_tests))]
+mod account_cut_worker;
+#[cfg(all(unix, pg17_tests))]
+pub use account_cut_worker::FixtureAccountCutDrain;
+#[cfg(all(unix, pg17_tests))]
 mod account_lock_fixture;
 #[cfg(all(unix, pg17_tests))]
 pub use account_cut_journal::FixtureCutAlertOutcome;
