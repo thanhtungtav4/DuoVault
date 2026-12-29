@@ -126,7 +126,7 @@ FROM facts ) AS pinned(actual);
 END;
 $preflight$;
 
--- Reordered predecessor 0059; measure actual catalog before executing.
+-- Exact predecessor 0059 catalog verified by preflight.
 -- Historical runs intentionally retain NULL. No default, backfill, or ACL change.
 ALTER TABLE app.space_fixture_transfer_runs ADD COLUMN genesis_txid xid8;
 

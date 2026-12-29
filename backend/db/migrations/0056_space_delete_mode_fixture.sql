@@ -129,8 +129,8 @@ $preflight$;
 -- New immutable paired sensitive account/Space target and old/new mode are
 -- derived by the actual transition trigger, never asserted by a caller.
 ALTER TABLE app.space_fixture_lifecycle_refs DROP CONSTRAINT space_fixture_lifecycle_refs_kind_check, DROP CONSTRAINT space_fixture_lifecycle_refs_check;
-ALTER TABLE app.space_fixture_lifecycle_refs ADD CONSTRAINT ck_fixture_lifecycle_ref_kind_0055 CHECK(kind IN('request_delete','recover','observe_time','confirm_provider_deletion','observe_space_expiry','set_cloud_lock','clear_cloud_lock','change_delete_mode')),
-ADD CONSTRAINT ck_fixture_lifecycle_ref_actor_0055 CHECK((actor_account_id IS NOT NULL)=(kind IN('request_delete','recover','change_delete_mode')));
+ALTER TABLE app.space_fixture_lifecycle_refs ADD CONSTRAINT ck_fixture_lifecycle_ref_kind_0056 CHECK(kind IN('request_delete','recover','observe_time','confirm_provider_deletion','observe_space_expiry','set_cloud_lock','clear_cloud_lock','change_delete_mode')),
+ADD CONSTRAINT ck_fixture_lifecycle_ref_actor_0056 CHECK((actor_account_id IS NOT NULL)=(kind IN('request_delete','recover','change_delete_mode')));
 CREATE TABLE app.space_fixture_delete_mode_refs(
     account_id uuid NOT NULL REFERENCES app.accounts(account_id),
     operation_id uuid NOT NULL,

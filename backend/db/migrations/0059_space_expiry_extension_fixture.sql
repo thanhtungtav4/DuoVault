@@ -120,7 +120,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        '73dd088cdda25a84898b28036abdcb6b21502c45c96c7236c1628d72981a793d' THEN
+        'a961634f45fb2b38a986b2e795df40af4de7723e394999c55e8b00ffaf9ebd62' THEN
         RAISE EXCEPTION 'duetvault expiry extension fixture preflight failed';
     END IF;
 END;
@@ -315,8 +315,8 @@ END;
 $$;
 CREATE TRIGGER trg_space_fixture_extension_proof_use BEFORE INSERT OR UPDATE OR DELETE ON app.space_fixture_extension_proof_uses FOR EACH ROW EXECUTE FUNCTION app.guard_space_fixture_extension_proof_use();
 
-ALTER TABLE app.space_fixture_lifecycle_refs DROP CONSTRAINT ck_fixture_lifecycle_ref_kind_0055;
-ALTER TABLE app.space_fixture_lifecycle_refs DROP CONSTRAINT ck_fixture_lifecycle_ref_actor_0055;
+ALTER TABLE app.space_fixture_lifecycle_refs DROP CONSTRAINT ck_fixture_lifecycle_ref_kind_0056;
+ALTER TABLE app.space_fixture_lifecycle_refs DROP CONSTRAINT ck_fixture_lifecycle_ref_actor_0056;
 ALTER TABLE app.space_fixture_lifecycle_refs ADD CONSTRAINT ck_space_fixture_lifecycle_ref_kind CHECK(kind IN('request_delete','recover','observe_time','confirm_provider_deletion','observe_space_expiry','set_cloud_lock','clear_cloud_lock','change_delete_mode','extend_space'));
 ALTER TABLE app.space_fixture_lifecycle_refs ADD CONSTRAINT ck_space_fixture_lifecycle_ref_actor CHECK((actor_account_id IS NOT NULL)=(kind IN('request_delete','recover','change_delete_mode','extend_space')));
 CREATE OR REPLACE FUNCTION app.guard_space_fixture_lifecycle_refs() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$

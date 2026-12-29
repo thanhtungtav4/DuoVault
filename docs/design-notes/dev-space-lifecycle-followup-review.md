@@ -1,22 +1,23 @@
 # Dev Space lifecycle followup — local fixture review
 
-> **Local renumber candidate — actual catalog pins measured; full verification pending.** Local provisional
-> main-repair `20e8b7f` contributes the exact worker-clock migration 0055; the
+> **Local final candidate — actual catalog pins remeasured; local verification complete.** Merged
+> main `ec97db0` via Claude `2f9b69d` contributes the exact worker-clock migration 0055; the
 > former 8B clock 0058 had a byte-identical function body and is removed.
 > Only unmerged files moved: delete mode 55→56, cloud migration 56→57,
 > provider failure 57→58; expiry 59 and transaction genesis 60 retain numbers.
-> Internal constraint names are intentionally unchanged, since later SQL
-> references them. Main 0001–0055 remains byte-exact. Actual disposable PG17.12
+> Internal delete-mode constraint names now use suffix 0056; later DROP
+> references renamed consistently without changing predicates. Main 0001–0055 remains byte-exact. Actual disposable PG17.12
 > catalog fingerprints measured sequentially on the reordered chain:
 > 55 `a2b72824b32effa245d0474a6ed2d3313772cec7a50f4d8c50512bfc72b6f120`;
-> 56 `f26d0995cd9fa1fe9bbbc589e6018d5d66609eac2c5b8c687caf71ee6674a4ee`;
-> 57 `61936b12522c0cbca912cad7c1c76442dc4985312f9ee6f1b8d2ca1d93927536`;
-> 58 `73dd088cdda25a84898b28036abdcb6b21502c45c96c7236c1628d72981a793d`;
+> 56 `22b29ac5e1b8424ea53dc580291765e367cfab32dca5a059027adc8accecebfe`;
+> 57 `675ebbec1e2e7d0a42bce220cc1a671ecee9362855f6e97cc32610d2665b7e7b`;
+> 58 `a961634f45fb2b38a986b2e795df40af4de7723e394999c55e8b00ffaf9ebd62`;
 > 59 `7a590b6118e122f2aef7adfe12f1e5c9f6911784a12d46902ddb76579ded9899`;
 > 60 `7f5059d7e72771eea86d87dd906b47be69536eac11646c35c86b5618d3f6bb95`
 > (111 tables, 193 functions, 279 indexes, 257 user triggers).
-> Prefixes 58–60 independently match prior observed catalogs; this is not an
-> inference from commutativity. Historical evidence below belongs to the
+> Prefixes 56–58 changed only because the constraint names changed; prefixes
+> 59–60 independently measure identical prior catalog after those constraints
+> are dropped, not an inference from commutativity. Historical evidence below belongs to the
 > prior numbering/tree and does not attest this merge. Original `fa7bb87`
 > and its dirty test remain untouched. No remote, gate, policy or AC claim.
 
@@ -27,6 +28,37 @@ until the actual approved merge order is established. Earlier migrations
 are byte-unchanged. Exact PostgreSQL 17.12 prefix58 catalog:
 `73dd088cdda25a84898b28036abdcb6b21502c45c96c7236c1628d72981a793d`
 (108 tables, 184 functions, 272 indexes, 249 user triggers).
+
+## Final local verification after the actual main merge
+
+Base `2f9b69d78d2b7dafa57e28fc6c15f01d5fdc1ffb` contains main
+`ec97db042386b1610b4ba1e2c609c433a01d4e00` and both main fixture
+clock corrections plus the worker pooled-readiness fixture. Old
+migrations 0001–0055 remain byte-exact. Local final candidate passed
+PG17 apply/resume 11/11 exact lanes (128.10s), native 169 PostgreSQL +
+27 app + 4 seed = 200 exact tests once (642.02s), 0 failed/ignored;
+static 6868 controls, 2992 mutations (399.55s); workspace 4175 passed,
+0 failed, 62 opt-in ignored (121.26s), clippy all targets locked
+13.43s, fmt and metadata locked, runner 75/75 and native guard 16/16,
+docs CI guard 3/3.
+
+**ExtendSpace characterization, not approval:** the new independent
+PG17 test uses real 3-second expiry and an existing real guarded lock
+source transition with a still-live bound fixture session to isolate
+the current restriction mapping. Current fixture accepts extension,
+advances the policy/upload fence, leaves the account locked, and denies
+new read lease. CTO-AUTH-01 §4 specifies that real LockAccount revokes
+ordinary sessions. There is no claim that a production locked actor can
+authenticate or that the current extension interaction is approved;
+Smith decides this policy, and neither domain nor SQL policy changed.
+
+Residuals: one cloud migration per Space in this fixture; a Space with
+that history cannot transfer ownership in this implementation. Cloud
+migration only covers begin/abort/verified purge, not an actual copy;
+the final purge requires both cloud connections. FromJoin deadline
+after member departure remains unknown and fails closed. Existing
+provider/security/overlimit and post-Deleted source receipt open
+decisions remain unchanged. No AC or gate promotion, no push or merge.
 
 ## Authority transition matrix
 

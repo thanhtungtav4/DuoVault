@@ -51,6 +51,9 @@ struct Timed {
     deadline: i64,
 }
 async fn create(pg: &PgStore, joined: bool) -> Timed {
+    create_with_duration(pg, joined, DURATION).await
+}
+async fn create_with_duration(pg: &PgStore, joined: bool, duration: i64) -> Timed {
     let (mut owner, cloud) = seed_actor(pg).await;
     pg.bind_fake_verified_device(owner).await.unwrap();
     let secondary = add_secondary(pg, &mut owner).await;
@@ -65,7 +68,7 @@ async fn create(pg: &PgStore, joined: bool) -> Timed {
         AccessMode::TimeLimited,
         Some(
             SpaceExpiry::new(
-                DURATION,
+                duration,
                 ExpiryStart::FromCreation,
                 ExpiryBehavior::CeaseAccess,
             )
@@ -645,5 +648,89 @@ async fn extension_real_elapsed_authority_and_both_race_orders() {
         pg.issue_fake_read_lease(private.owner, private.space)
             .await
             .is_err()
+    );
+}
+
+/// Characterize current fixture restriction behavior, not an endorsement
+/// of locked-account ExtendSpace. CTO-AUTH-01 section 4 specifies LockAccount
+/// revokes ordinary sessions; this test deliberately isolates the existing
+/// real guarded account-head transition while the independently bound test
+/// session remains live. No production lock/unlock route is exercised.
+#[tokio::test]
+async fn extension_characterizes_locked_owner_with_existing_fixture_session() {
+    use duovault_domain::ids::EmailIdentityId;
+    let pg = store().await;
+    let timed = create_with_duration(&pg, false, 3).await;
+    wait_until(timed.deadline).await;
+    for _ in 0..64 {
+        if observer_candidate().await == Some(timed.space.as_uuid()) {
+            break;
+        }
+        assert!(pg.observe_due_fake_space_expiry().await.unwrap());
+    }
+    assert_eq!(observer_candidate().await, Some(timed.space.as_uuid()));
+    assert!(pg.observe_due_fake_space_expiry().await.unwrap());
+    let before = head(timed.space).await;
+    assert!(before.4);
+    let account = timed.owner.expected.account_id;
+    let mut c = admin().await;
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(account.as_uuid())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    super::otp_effects::fixture_apply_authority(
+        &mut tx,
+        account,
+        EmailIdentityId::from_uuid(identity).unwrap(),
+        "lock",
+    )
+    .await;
+    tx.commit().await.unwrap();
+    let source:(String,i64,bool,i64)=sqlx::query_as("SELECT l.state_kind,l.lock_epoch,a.revoked_at IS NULL AND a.expires_at>clock_timestamp(),(SELECT count(*) FROM app.space_fixture_account_read_cuts r WHERE r.account_id=l.account_id AND r.lock_epoch=l.lock_epoch AND r.mark_kind='account') FROM app.account_locks l JOIN app.account_auth_sessions a USING(account_id) WHERE l.account_id=$1 AND a.session_id=$2")
+        .bind(account.as_uuid()).bind(timed.owner.session_id).fetch_one(&mut c).await.unwrap();
+    assert_eq!(source, ("locked".into(), 1, true, 1));
+    let input = op(timed.space, before);
+    let deadline = UnixSeconds::new(at().await + 120);
+    let proof_id = Uuid::new_v4();
+    // Existing 8B does not map ExtendSpace into the restriction gate.
+    // Record what that implementation does with a retained fixture session.
+    apply(&pg, timed.owner, input, deadline, proof_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        head(timed.space).await,
+        (
+            before.0,
+            before.1 + 1,
+            before.2 + 1,
+            before.3,
+            false,
+            before.5
+        )
+    );
+    assert_eq!(durable_deadline(timed.space).await, deadline.get());
+    let row:(String,i64,i64)=sqlx::query_as("SELECT state_kind,lock_epoch,(SELECT count(*) FROM app.space_fixture_extension_proof_uses WHERE proof_id=$2) FROM app.account_locks WHERE account_id=$1")
+        .bind(account.as_uuid()).bind(proof_id).fetch_one(&mut c).await.unwrap();
+    assert_eq!(row, ("locked".into(), 1, 1));
+    assert!(
+        pg.issue_fake_read_lease(timed.owner, timed.space)
+            .await
+            .is_err(),
+        "extension must not unlock account or grant read authority"
     );
 }
