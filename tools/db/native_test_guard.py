@@ -135,6 +135,14 @@ def checked_run(binary, options, expected, total, env, cwd, label):
 
 def expected_app_cases(app_names, ignored_app):
     require(ignored_app <= app_names, "unknown ignored app test")
+    # Host evidence requires an explicitly built Swift executable; only these
+    # named ignored cases are excluded from normal full-CI receipt.
+    peer_host = {"dev_peer_native_fixture::actual_two_host_metadata_sessions",
+                 "dev_peer_native_fixture::actual_host_encrypted_image_upload",
+                 "dev_peer_native_fixture::actual_two_host_encrypted_image_exchange"}
+    require({n for n in app_names if n.startswith("dev_peer_native_fixture::")} <= peer_host,
+            "unknown native peer host case")
+    require((app_names & peer_host) <= ignored_app, "peer host fixture must be opt-in ignored")
     http_prefixes = ("dev_device_registry_http::fixture::", "dev_relay_http::fixture::",
                      "dev_space_http::fixture::", "dev_upload_http::", "dev_read_http::")
     return frozenset(n for n in app_names if n.startswith(http_prefixes)

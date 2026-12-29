@@ -178,6 +178,41 @@ impl DeviceVerifier for TrustedVerifier {
         })
     }
 }
+// Work10 metadata harness. Each opaque, randomly generated test capability is
+// attached to ONE independently bound fixture actor; no caller-supplied role,
+// ID or body can choose the actor. This verifier can only list devices and
+// cannot perform bind/approve/revoke or be part of the ordinary executable.
+struct PeerReadVerifier(Vec<(String, FixtureVerifiedDevice)>);
+impl DeviceVerifier for PeerReadVerifier {
+    fn verify(&self, headers: &HeaderMap, op: Operation) -> Option<VerifiedCandidate> {
+        if !matches!(op, Operation::List) {
+            return None;
+        }
+        let mut proofs = headers.get_all("x-test-peer-proof").iter();
+        let presented = proofs.next()?.to_str().ok()?;
+        if proofs.next().is_some() {
+            return None;
+        }
+        let (_, actor) = self.0.iter().find(|(proof, _)| proof == presented)?;
+        Some(VerifiedCandidate {
+            expected: actor.expected,
+            session: actor.session_id,
+            candidate: actor.device_id,
+            assertion: None,
+            trusted_action: Some(TrustedAction::List),
+        })
+    }
+}
+pub(crate) fn peer_read_router(
+    store: &PgStore,
+    peers: Vec<(String, FixtureVerifiedDevice)>,
+) -> Router {
+    router(RegistryHttp {
+        verifier: Box::new(PeerReadVerifier(peers)),
+        port: Box::new(FixturePort(store.clone())),
+    })
+}
+
 fn trusted_router(store: &PgStore, proof: TrustedProof) -> Router {
     router(RegistryHttp {
         verifier: Box::new(TrustedVerifier(proof)),
