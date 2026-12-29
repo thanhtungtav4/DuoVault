@@ -32,3 +32,7 @@ android/local.properties
 *.iml
 __pycache__/
 *.pyc
+
+# Fuzz: lockfile được tools/core/fuzz.sh lấy từ Cargo.lock gốc
+core/fuzz/target/
+core/fuzz/Cargo.lock

@@ -11,16 +11,20 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use duovault_vault_crypto::file::{EncryptedDigest, ReadAt};
 use duovault_vault_crypto::grant::DevicePublicKeys;
 use duovault_vault_crypto::manifest::Manifest;
-use duovault_vault_crypto::transfer::ReceivedVault;
+use duovault_vault_crypto::transfer::{PairedVault, ReceivedVault};
 use duovault_vault_crypto::vault::{Checklist, Vault};
 use duovault_vault_crypto::{Error as CryptoError, FileId};
 
 use crate::Error;
 use crate::disk::{Dir, Disk, Held};
-use crate::files::{KEYS, object_name, part_name, remove_if_present, syncing_name};
+use crate::files::{
+    key_epochs, name_in_epoch, object_name, part_name, remove_if_present, scoped_name, syncing_name,
+};
 use crate::import::KEEP_FREE;
 use crate::ring::KeyRing;
-use crate::store::{AnchorStore, Secrets, SignedCatalog, Store, establish, sync_moved};
+use crate::store::{
+    AnchorStore, Establish, Secrets, SignedCatalog, Store, establish, restore_preflight, sync_moved,
+};
 
 mod sealed {
     use super::{Checklist, EncryptedDigest, FileId, ReceivedVault};
@@ -76,6 +80,7 @@ pub struct Restore<D: Disk> {
     disk: D,
     held: Arc<Held>,
     manifest: Manifest,
+    observed: Option<Vec<u8>>,
     expected: BTreeMap<FileId, EncryptedDigest>,
     accepted: HashSet<FileId>,
     writing: Writing,
@@ -96,9 +101,19 @@ impl<D: Disk> Restore<D> {
     /// [`Error::AlreadyExists`] khi máy đã có két; [`Error::StorageFull`];
     /// [`Error::InUse`] khi lần khôi phục khác, hoặc một [`RestoringObject`] của
     /// nó, còn sống.
-    pub fn begin(disk: D, manifest: &Manifest) -> Result<Self, Error> {
+    pub fn begin(disk: D, manifest: &Manifest, anchors: &impl AnchorStore) -> Result<Self, Error> {
         let held = disk.lease().take()?;
-        if KEYS.exists(&disk)? {
+        let observed = anchors.load()?;
+        restore_preflight(observed.as_deref(), manifest.anchor())?;
+        let epoch = manifest.head().scope.epoch();
+        if manifest
+            .entries()
+            .iter()
+            .any(|entry| entry.file.scope != manifest.head().scope)
+        {
+            return Err(CryptoError::ContextMismatch.into());
+        }
+        if !key_epochs(&disk)?.is_empty() {
             return Err(Error::AlreadyExists);
         }
         let expected: BTreeMap<_, _> = manifest
@@ -110,9 +125,9 @@ impl<D: Disk> Restore<D> {
         // này làm hỏng tên kia. Không biết giữ bên nào thì tải lại.
         for file in expected.keys() {
             let names = [
-                (Dir::Incoming, part_name(file)),
-                (Dir::Incoming, syncing_name(file)),
-                (Dir::Objects, object_name(file)),
+                (Dir::Incoming, scoped_name(epoch, &part_name(file))),
+                (Dir::Incoming, scoped_name(epoch, &syncing_name(file))),
+                (Dir::Objects, scoped_name(epoch, &object_name(file))),
             ];
             let mut found = 0;
             for (dir, name) in &names {
@@ -126,15 +141,18 @@ impl<D: Disk> Restore<D> {
         }
         let objects: BTreeMap<_, _> = expected
             .iter()
-            .map(|(file, len)| (object_name(file), len.encrypted_len))
+            .map(|(file, len)| (scoped_name(epoch, &object_name(file)), len.encrypted_len))
             .collect();
         let parts: BTreeMap<_, _> = expected
             .iter()
-            .map(|(file, len)| (part_name(file), len.encrypted_len))
+            .map(|(file, len)| (scoped_name(epoch, &part_name(file)), len.encrypted_len))
             .collect();
         let mut have = 0u64;
         for (dir, wanted) in [(Dir::Objects, &objects), (Dir::Incoming, &parts)] {
             for (name, len) in disk.list(dir)? {
+                if !name_in_epoch(epoch, &name) {
+                    continue;
+                }
                 if wanted.get(&name).is_some_and(|expected| len <= *expected) {
                     have = have.saturating_add(len);
                 } else {
@@ -155,6 +173,7 @@ impl<D: Disk> Restore<D> {
             disk,
             held,
             manifest: manifest.clone(),
+            observed,
             expected,
             accepted: HashSet::new(),
             writing: Writing::default(),
@@ -166,10 +185,13 @@ impl<D: Disk> Restore<D> {
     /// # Errors
     /// [`Error::AlreadyExists`] khi máy đã có két: hàm này không xóa két;
     /// [`Error::InUse`].
-    pub fn discard(disk: &D) -> Result<(), Error> {
+    pub fn discard(disk: &D, anchors: &impl AnchorStore) -> Result<(), Error> {
         let _held = disk.lease().take()?;
-        if KEYS.exists(disk)? {
+        if !key_epochs(disk)?.is_empty() {
             return Err(Error::AlreadyExists);
+        }
+        if anchors.load()?.is_some() {
+            return Err(Error::Unanchored);
         }
         for dir in [Dir::Objects, Dir::Incoming] {
             for (name, _) in disk.list(dir)? {
@@ -191,13 +213,24 @@ impl<D: Disk> Restore<D> {
         if self.accepted.contains(file) {
             return Ok(Progress::Accepted);
         }
-        if length(&self.disk, Dir::Objects, &object_name(file))? == Some(expected.encrypted_len) {
+        if length(
+            &self.disk,
+            Dir::Objects,
+            &scoped_name(self.manifest.head().scope.epoch(), &object_name(file)),
+        )? == Some(expected.encrypted_len)
+        {
             return Ok(Progress::Stored);
         }
-        Ok(match length(&self.disk, Dir::Incoming, &part_name(file))? {
-            None | Some(0) => Progress::Missing,
-            Some(len) => Progress::Partial(len),
-        })
+        Ok(
+            match length(
+                &self.disk,
+                Dir::Incoming,
+                &scoped_name(self.manifest.head().scope.epoch(), &part_name(file)),
+            )? {
+                None | Some(0) => Progress::Missing,
+                Some(len) => Progress::Partial(len),
+            },
+        )
     }
 
     /// Nhận tiếp bản mã của một tệp từ byte [`RestoringObject::written`].
@@ -223,7 +256,7 @@ impl<D: Disk> Restore<D> {
             writing: self.writing.clone(),
             _held: self.held.clone(),
         };
-        let name = part_name(file);
+        let name = scoped_name(self.manifest.head().scope.epoch(), &part_name(file));
         let (writer, written) = match self.disk.append(Dir::Incoming, &name) {
             Ok(found) => found,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -266,12 +299,19 @@ impl<D: Disk> Restore<D> {
         }
         // Giữ lượt tới khi tệp đã rời `incoming`.
         let file = turn.file;
-        let (part, syncing) = (part_name(&file), syncing_name(&file));
+        let epoch = self.manifest.head().scope.epoch();
+        let (part, syncing) = (
+            scoped_name(epoch, &part_name(&file)),
+            scoped_name(epoch, &syncing_name(&file)),
+        );
         // `sync` lỗi thì lần sau có thể báo thành công dù byte đã mất, còn đọc lại
         // thì vẫn thấy đúng từ bộ nhớ đệm. Đổi tên trước, để dù xóa cũng lỗi hay
         // app chết ngay lúc này thì tệp vẫn không được nối tiếp.
         self.disk
             .rename((Dir::Incoming, &part), (Dir::Incoming, &syncing))?;
+        // Persist the discard marker before attempting a file sync which may
+        // fail. Otherwise a power loss can resurrect the earlier .part name.
+        self.disk.sync_dir(Dir::Incoming)?;
         if let Err(error) = self.disk.sync(&mut writer) {
             let _ = self.disk.remove(Dir::Incoming, &syncing);
             return Err(error.into());
@@ -280,8 +320,10 @@ impl<D: Disk> Restore<D> {
         self.disk
             .rename((Dir::Incoming, &syncing), (Dir::Incoming, &part))?;
         self.check(Dir::Incoming, &part, &file, checker)?;
-        self.disk
-            .rename((Dir::Incoming, &part), (Dir::Objects, &object_name(&file)))?;
+        self.disk.rename(
+            (Dir::Incoming, &part),
+            (Dir::Objects, &scoped_name(epoch, &object_name(&file))),
+        )?;
         drop(turn);
         // Tên tệp được đưa xuống đĩa bền một lần, trong `finish`.
         self.accepted.insert(file);
@@ -296,7 +338,12 @@ impl<D: Disk> Restore<D> {
         if self.progress(file)? != Progress::Stored {
             return Err(Error::NotFound);
         }
-        self.check(Dir::Objects, &object_name(file), file, checker)?;
+        self.check(
+            Dir::Objects,
+            &scoped_name(self.manifest.head().scope.epoch(), &object_name(file)),
+            file,
+            checker,
+        )?;
         self.accepted.insert(*file);
         Ok(())
     }
@@ -344,6 +391,33 @@ impl<D: Disk> Restore<D> {
         anchors: A,
         signers: &[DevicePublicKeys],
     ) -> Result<Store<D, A>, Error> {
+        self.finish_inner(vault, secrets, anchors, signers, false)
+    }
+
+    /// Commit an authenticated pairing receipt candidate. Only the sealed
+    /// `PairedVault` produced by a completed authentic pairing can use this
+    /// path; an ordinary restored `Vault` is never silently elevated.
+    ///
+    /// # Errors
+    /// Same as ordinary restore, including a changed/rolled-back trust marker.
+    pub fn finish_paired<A: AnchorStore>(
+        self,
+        paired: PairedVault,
+        secrets: &Secrets<'_>,
+        anchors: A,
+        signers: &[DevicePublicKeys],
+    ) -> Result<Store<D, A>, Error> {
+        self.finish_inner(paired.into_vault(), secrets, anchors, signers, true)
+    }
+
+    fn finish_inner<A: AnchorStore>(
+        self,
+        vault: Vault,
+        secrets: &Secrets<'_>,
+        anchors: A,
+        signers: &[DevicePublicKeys],
+        paired: bool,
+    ) -> Result<Store<D, A>, Error> {
         let scope = vault.key.scope();
         let catalog = SignedCatalog::open(
             vault.signed_manifest,
@@ -360,11 +434,26 @@ impl<D: Disk> Restore<D> {
         if !lock(&self.writing).is_empty() {
             return Err(Error::InUse);
         }
+        if anchors.load()? != self.observed {
+            return Err(Error::ReopenRequired);
+        }
+        restore_preflight(self.observed.as_deref(), catalog.manifest.anchor())?;
         // Gồm cả tệp được đổi tên ở lần chạy trước.
         sync_moved(&self.disk)?;
         let ring = KeyRing::new(scope, vault.wrapped_metadata_key);
         establish(
-            self.disk, self.held, vault.key, ring, catalog, secrets, anchors, signers,
+            self.disk,
+            self.held,
+            vault.key,
+            ring,
+            catalog,
+            secrets,
+            anchors,
+            signers,
+            Establish::Restore {
+                observed: self.observed,
+                paired,
+            },
         )
     }
 }

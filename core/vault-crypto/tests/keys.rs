@@ -142,6 +142,17 @@ fn password_slots_reject_wrong_input_and_tampering() {
         open_with_password(&bomb, "fake-password", vault(), 5).err(),
         Some(Error::LimitExceeded)
     );
+    // Ngay trên trần từng tham số cũng bị chặn, đúng trần thì được nhận.
+    let top = (256 * 1024, 4, 4);
+    assert!(PasswordCost::new(top.0, top.1, top.2).is_ok());
+    for (at, value) in [(8, top.0 + 1), (12, top.1 + 1), (16, top.2 + 1)] {
+        let mut above = slot.clone();
+        above[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        assert_eq!(
+            open_with_password(&above, "fake-password", vault(), 5).err(),
+            Some(Error::LimitExceeded)
+        );
+    }
     let mut weak = slot.clone();
     weak[8..12].copy_from_slice(&8u32.to_be_bytes());
     assert_eq!(

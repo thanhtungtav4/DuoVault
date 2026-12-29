@@ -1,6 +1,9 @@
 use super::*;
 use serde_json::Value;
 
+#[path = "../../test-vectors/parser_cases.rs"]
+mod parser_cases;
+
 const RFC4231: &str = include_str!("../../test-vectors/rfc4231-hmac-sha256.json");
 const OWN: &str = include_str!("../../test-vectors/server-digest-v1.json");
 
@@ -205,4 +208,36 @@ fn dev_otp_os_source_returns_six_ascii_digits() {
         assert_eq!(code.as_bytes().len(), 6);
         assert!(code.as_bytes().iter().all(u8::is_ascii_digit));
     }
+}
+
+#[test]
+fn seeded_digest_inputs_preserve_length_and_authentication_boundaries() {
+    let v = version(1);
+    let digest_key = key(DigestPurpose::SessionToken, 1);
+    let tag = digest_key.digest(&[b"synthetic-token"]);
+    assert!(digest_key.verify(&[b"synthetic-token"], &tag));
+    parser_cases::exercise(tag.as_bytes(), |bytes| {
+        let parsed = DigestTag::from_stored(v, bytes);
+        assert_eq!(parsed.is_some(), bytes.len() == TAG_BYTES);
+        if let Some(parsed) = parsed {
+            assert_eq!(parsed.as_bytes().as_slice(), bytes);
+            assert!(!digest_key.verify(&[b"synthetic-token"], &parsed));
+        }
+    });
+    let fake_material = [42; KEY_BYTES];
+    parser_cases::exercise(&fake_material, |bytes| {
+        assert_eq!(
+            DigestKey::new(DigestPurpose::OtpCode, v, bytes).is_ok(),
+            bytes.len() == KEY_BYTES
+        );
+    });
+    parser_cases::exercise(&1_i32.to_le_bytes(), |bytes| {
+        if let Ok(encoded) = <[u8; 4]>::try_from(bytes) {
+            let raw = i32::from_le_bytes(encoded);
+            assert_eq!(
+                KeyVersion::new(raw).map(KeyVersion::get),
+                (raw > 0).then_some(raw)
+            );
+        }
+    });
 }

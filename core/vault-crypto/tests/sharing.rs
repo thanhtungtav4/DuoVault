@@ -12,14 +12,10 @@ use duovault_vault_crypto::manifest::{
     Anchor, Change, Entry, HEAD_LEN, MAX_MANIFEST_LEN, Manifest, SignedHead, Trust,
 };
 use duovault_vault_crypto::slots::DeviceWrapKey;
-use duovault_vault_crypto::{ContainerId, ContainerKind, Error, FileId, Scope};
+use duovault_vault_crypto::{ContainerKind, Error, FileId, Scope};
 
 fn identity(id: u8) -> DeviceIdentity {
     DeviceIdentity::generate(device(id)).unwrap()
-}
-
-fn space_id() -> ContainerId {
-    space(1).id()
 }
 
 #[test]
@@ -28,7 +24,7 @@ fn a_member_receives_exactly_the_granted_key() {
     let key = ContainerKey::generate(space(6)).unwrap();
     let grant = owner.grant(&key, member.public(), 9).unwrap();
     let accepted = member
-        .accept_grant(&grant, space_id(), owner.public())
+        .accept_grant(&grant, space(6), 9, owner.public())
         .unwrap();
     assert_eq!(accepted.key.scope(), space(6));
     assert_eq!(accepted.membership_version, 9);
@@ -37,12 +33,32 @@ fn a_member_receives_exactly_the_granted_key() {
 }
 
 #[test]
+fn signed_grants_require_the_trusted_epoch_and_membership_floor() {
+    let (owner, member) = (identity(1), identity(2));
+    let old = ContainerKey::generate(space(2)).unwrap();
+    let grant = owner.grant(&old, member.public(), 6).unwrap();
+    let accept = |expected, minimum| member.accept_grant(&grant, expected, minimum, owner.public());
+    assert!(accept(space(2), 6).is_ok());
+    assert!(accept(space(2), 5).is_ok());
+    for (expected, minimum) in [(space(1), 6), (space(3), 6), (space(2), 7), (space(2), 0)] {
+        assert_eq!(
+            accept(expected, minimum).err(),
+            Some(Error::ContextMismatch)
+        );
+    }
+    assert_eq!(
+        owner.grant(&old, member.public(), 0).err(),
+        Some(Error::ContextMismatch)
+    );
+}
+
+#[test]
 fn grants_reject_impostors_wrong_recipients_and_tampering() {
     let (owner, member, other) = (identity(1), identity(2), identity(3));
     let key = ContainerKey::generate(space(1)).unwrap();
     let grant = owner.grant(&key, member.public(), 1).unwrap();
     let accept = |who: &DeviceIdentity, grant: &[u8], from: &DevicePublicKeys| {
-        who.accept_grant(grant, space_id(), from).err()
+        who.accept_grant(grant, space(1), 1, from).err()
     };
 
     // Server tự tạo khóa space và mạo danh chủ: đúng ID, sai khóa ký.
@@ -73,7 +89,7 @@ fn grants_reject_impostors_wrong_recipients_and_tampering() {
     );
     assert_eq!(
         member
-            .accept_grant(&grant, vault().id(), owner.public())
+            .accept_grant(&grant, vault(), 1, owner.public())
             .err(),
         Some(Error::ContextMismatch)
     );
@@ -114,7 +130,7 @@ fn device_identity_survives_storage_on_its_own_device_only() {
         )
         .unwrap();
     reloaded
-        .accept_grant(&grant, space_id(), owner.public())
+        .accept_grant(&grant, space(1), 1, owner.public())
         .unwrap();
 
     let foreign = DeviceWrapKey::generate(device(3)).unwrap();
@@ -207,11 +223,21 @@ fn change(scope: Scope, version: u64) -> Change {
 }
 
 #[test]
+fn first_seen_manifest_cannot_go_below_the_passed_epoch_floor() {
+    let album = Album::new();
+    let bytes = album.sign(None, &[1]);
+    let open = |floor| Manifest::open(&bytes, &floor, None, &[], |_| Some(album.owner.public()));
+    assert_eq!(open(space(1)).unwrap().2, Trust::FirstSeen);
+    assert_eq!(open(space(2)).err(), Some(Error::RolledBack));
+}
+
+#[test]
 fn manifest_round_trips_and_reports_hidden_files() {
     let album = Album::new();
     let bytes = album.sign(None, &[3, 1, 2]);
     let (manifest, anchor, trust) = album.open(&bytes, None, &[]).unwrap();
     assert_eq!(trust, Trust::FirstSeen);
+    assert_eq!(manifest.anchor(), anchor);
     assert_eq!(anchor.sequence(), 1);
     assert_eq!(manifest.entries().len(), 3);
     let id = |n: u8| FileId::new([n; 16]).unwrap();
@@ -262,10 +288,6 @@ fn server_cannot_roll_back_fork_or_skip() {
         album.open(&rival, Some(&at_2), &[]).err(),
         Some(Error::Forked)
     );
-    let (ours, theirs) = (album.link(&second), album.link(&rival));
-    assert!(ours.proves_fork_with(&theirs));
-    assert!(!ours.proves_fork_with(&ours.clone()));
-    assert!(!ours.proves_fork_with(&album.link(&third)));
     // Bản nối tiếp nhánh kia cũng bị từ chối.
     let (_, rival_at_2, _) = album.open(&rival, Some(&at_1), &[]).unwrap();
     let rival_third = album.sign(Some(&rival_at_2), &[9]);
@@ -372,4 +394,86 @@ fn links_without_an_anchor_and_oversized_manifests_are_refused() {
     assert_eq!(open(&bytes, &[link]), Some(Error::ContextMismatch));
     bytes.resize(MAX_MANIFEST_LEN + 1, 0);
     assert_eq!(open(&bytes, &[]), Some(Error::LimitExceeded));
+}
+
+/// Ký lại sau khi ghi lỗi: bản đầu chưa ai nhận, nên người dùng trung thực có hai
+/// phần đầu khác nhau cùng số thứ tự mà space vẫn đi tiếp bình thường.
+#[test]
+fn signing_again_after_a_failed_write_never_locks_the_space() {
+    let album = Album::new();
+    let (_, at_1, _) = album.open(&album.sign(None, &[1]), None, &[]).unwrap();
+    let sign_at = |created_at| {
+        let change = Change {
+            created_at,
+            ..change(space(1), 1)
+        };
+        Manifest::sign(&album.owner, Some(&at_1), change, Vec::new()).unwrap()
+    };
+    let (lost, retried) = (sign_at(10), sign_at(11));
+    let (lost, retried_head) = (album.link(&lost), album.link(&retried));
+    assert_eq!(lost.head().sequence, retried_head.head().sequence);
+    assert_ne!(lost.hash(), retried_head.hash());
+    let (_, at_2, trust) = album.open(&retried, Some(&at_1), &[]).unwrap();
+    assert_eq!((at_2.sequence(), trust), (2, Trust::Anchored));
+}
+
+/// Hai người sửa cùng lúc: chỉ một bản được nhận, người kia ký lại trên bản đó.
+#[test]
+fn two_members_editing_at_once_both_continue() {
+    let album = Album::new();
+    let member = identity(2);
+    let first = album.sign(None, &[1]);
+    let (_, at_1, _) = album.open(&first, None, &[]).unwrap();
+    let open = |bytes: &[u8], anchor: &Anchor| {
+        Manifest::open(bytes, &space(1), Some(anchor), &[], |head| {
+            [album.owner.public(), member.public()]
+                .into_iter()
+                .find(|keys| keys.device() == head.signer)
+        })
+    };
+    let by_member = |anchor: &Anchor| {
+        let change = change(space(1), 1);
+        Manifest::sign(&member, Some(anchor), change, vec![album.entry(3)]).unwrap()
+    };
+    let winner = album.sign(Some(&at_1), &[2]);
+    let loser = by_member(&at_1);
+    let (_, at_2, _) = open(&winner, &at_1).unwrap();
+    // Bản thua không được lẻn vào, nhưng cũng không chặn lần ký lại của chính người đó.
+    assert_eq!(open(&loser, &at_2).err(), Some(Error::Forked));
+    let (_, at_3, trust) = open(&by_member(&at_2), &at_2).unwrap();
+    assert_eq!((at_3.sequence(), trust), (3, Trust::Anchored));
+}
+
+/// Khóa KEM hỏng phải lộ ra lúc nhận khóa công khai, không phải lúc cấp khóa space.
+#[test]
+fn public_keys_with_a_broken_kem_part_are_refused() {
+    let good = identity(1).public().to_bytes();
+    assert!(DevicePublicKeys::from_bytes(&good).is_ok());
+    let (mlkem, curve) = (8 + 16 + 32, 8 + 16 + 32 + 1184);
+    assert_eq!(good.len(), curve + 32);
+    // Hệ số ML-KEM 0xFFF, lớn hơn q = 3329.
+    let mut bad = good.clone();
+    bad[mlkem..mlkem + 2].fill(0xFF);
+    assert_eq!(
+        DevicePublicKeys::from_bytes(&bad).err(),
+        Some(Error::Malformed)
+    );
+    // Đúng q cũng không phải dạng chuẩn.
+    let mut bad = good.clone();
+    bad[mlkem] = 0x01;
+    bad[mlkem + 1] = bad[mlkem + 1] & 0xF0 | 0x0D;
+    assert_eq!(
+        DevicePublicKeys::from_bytes(&bad).err(),
+        Some(Error::Malformed)
+    );
+    // Điểm X25519 bậc nhỏ: 0 và 1.
+    for low in [0, 1] {
+        let mut bad = good.clone();
+        bad[curve..].fill(0);
+        bad[curve] = low;
+        assert_eq!(
+            DevicePublicKeys::from_bytes(&bad).err(),
+            Some(Error::Malformed)
+        );
+    }
 }

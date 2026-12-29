@@ -11,8 +11,8 @@ use duovault_vault_crypto::slots::{PasswordCost, RecoveryKey, validate_password_
 use duovault_vault_crypto::{ContainerId, Error as CryptoError, FileId};
 use duovault_vault_store::disk::StdDisk;
 use duovault_vault_store::{
-    CommitStatus, Error as StoreError, Import, LockedVault, NewFile, SealedImport, Secrets,
-    Signing, Store, ensure_vacant,
+    AnchorStore, CommitStatus, Error as StoreError, Import, LockedVault, NewFile, SealedImport,
+    Secrets, Signing, Store, vault_exists,
 };
 use zeroize::Zeroizing;
 
@@ -124,10 +124,16 @@ impl DevVault {
             return Ok(true);
         }
         let _idle = quiet(&self.importing);
-        match self.disk().and_then(|disk| locked_vault(&disk)) {
-            // Hỏng vẫn là có: không được mời người dùng tạo két đè lên.
-            Ok(_) | Err(StoreError::Damaged | StoreError::InUse) => Ok(true),
-            Err(StoreError::NoVault) => Ok(false),
+        match self.disk().and_then(|disk| {
+            if vault_exists(&disk)? {
+                Ok(true)
+            } else {
+                Ok(Anchors::new(self.platform.clone(), &disk).load()?.is_some())
+            }
+        }) {
+            // Damaged or busy still means occupied; never offer overwrite.
+            Ok(exists) => Ok(exists),
+            Err(StoreError::Damaged | StoreError::InUse) => Ok(true),
             Err(error) => Err(error.into()),
         }
     }
@@ -152,10 +158,12 @@ impl DevVault {
         // Giữ đĩa, tức khóa tệp của thư mục, từ lúc thấy chưa có két tới lúc tạo
         // xong: người khác tạo xen vào thì khóa thiết bị của họ sẽ bị ghi đè.
         let disk = self.disk()?;
-        match locked_vault(&disk) {
-            Err(StoreError::NoVault) => {}
-            Ok(_) => return Err(VaultError::AlreadyExists),
-            Err(error) => return Err(error.into()),
+        if vault_exists(&disk)? {
+            return Err(VaultError::AlreadyExists);
+        }
+        let anchors = Anchors::new(self.platform.clone(), &disk);
+        if anchors.load()?.is_some() {
+            return Err(VaultError::Damaged);
         }
         // A rejected input must not write or replace the device identity.
         validate_password_input(&password)?;
@@ -172,7 +180,7 @@ impl DevVault {
             ContainerId::new(random_id()?)?,
             &secrets,
             signing(&identity),
-            Anchors(self.platform.clone()),
+            anchors,
         )?;
         // Bị khóa giữa chừng thì két vẫn đã có; khóa khôi phục phải tới tay người
         // dùng dù két đóng lại ngay.
@@ -430,16 +438,21 @@ impl DevVault {
     ) -> Result<OpenedVault, VaultError> {
         let _idle = quiet(&self.importing);
         self.enter(|_| self.still(session))?;
-        let vault = locked_vault(&self.disk()?)?;
+        let disk = self.disk()?;
+        if !vault_exists(&disk)? {
+            return Err(VaultError::NoVault);
+        }
+        let anchors = Anchors::new(self.platform.clone(), &disk);
+        let identity = load_identity(&*self.platform)?;
+        let signers = [identity.public().clone()];
+        let vault = LockedVault::open(disk, &anchors, &signers)?;
         let key = key(&vault).map_err(|error| match error {
             StoreError::Crypto(CryptoError::Authentication) => VaultError::WrongPassword,
             other => other.into(),
         })?;
-        let identity = load_identity(&*self.platform)?;
-        let signers = [identity.public().clone()];
-        let (store, report) = vault.open_with(key, Anchors(self.platform.clone()), &signers)?;
+        let (store, report) = vault.open_with(key, anchors, &signers)?;
         let opened = OpenedVault {
-            read_only: !store.is_anchored(),
+            read_only: !store.is_settled(),
             unreadable_files: (report.missing.len() + report.damaged.len()) as u64,
         };
         self.install(Open {
@@ -475,6 +488,9 @@ impl DevVault {
         metadata: &Metadata,
     ) -> Result<SealedImport<StdDisk>, VaultError> {
         let mut import: Import<StdDisk> = self.with(session, |open| {
+            if !open.store.is_settled() {
+                open.store.retry_pending()?;
+            }
             Ok(open.store.start_import(&NewFile {
                 kind,
                 suite: ContentSuite::Aes256Gcm,
@@ -530,18 +546,6 @@ struct SweepOnDrop<'a>(&'a DevVault);
 impl Drop for SweepOnDrop<'_> {
     fn drop(&mut self) {
         self.0.sweep();
-    }
-}
-
-/// Mất cả hai tệp khóa mà còn ảnh là két hỏng, không phải máy chưa có két.
-fn locked_vault(disk: &StdDisk) -> Result<LockedVault<StdDisk>, StoreError> {
-    match LockedVault::open(disk.clone()) {
-        Err(StoreError::NoVault) => Err(match ensure_vacant(disk) {
-            Ok(()) => StoreError::NoVault,
-            Err(StoreError::AlreadyExists) => StoreError::Damaged,
-            Err(error) => error,
-        }),
-        other => other,
     }
 }
 
@@ -601,6 +605,9 @@ fn from_hex(text: &str) -> Result<FileId, VaultError> {
 }
 
 #[cfg(test)]
+use crate::parser_cases;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
@@ -654,6 +661,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(result, Err(VaultError::Locked));
     }
+    #[test]
+    fn seeded_photo_id_reader_roundtrips() {
+        let id = FileId::new([8; 16]).unwrap();
+        let seed = to_hex(&id);
+        assert_eq!(from_hex(&seed), Ok(id));
+        parser_cases::exercise(seed.as_bytes(), |bytes| {
+            if let Ok(text) = std::str::from_utf8(bytes)
+                && let Ok(parsed) = from_hex(text)
+            {
+                assert_eq!(to_hex(&parsed), text);
+            }
+        });
+    }
+
     #[test]
     fn locking_during_any_chunk_even_the_last_returns_nothing() {
         let mut content = vec![0; 2 * CHUNK.bytes() + 1];

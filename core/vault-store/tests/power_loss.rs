@@ -245,7 +245,7 @@ fn a_password_change_never_locks_the_owner_out() {
     for fault in [Fault::Crash, Fault::Fails, Fault::LiesAboutFailing] {
         for step in 0.. {
             let (disk, anchors) = base.fork();
-            let (mut store, _) = base.phone.open(disk.clone(), anchors).unwrap();
+            let (mut store, _) = base.phone.open(disk.clone(), anchors.clone()).unwrap();
             disk.inject(step, fault);
             let result = store.set_password("mới", PasswordCost::MINIMUM);
             if !disk.fired() {
@@ -253,7 +253,9 @@ fn a_password_change_never_locks_the_owner_out() {
                 break;
             }
             for survives in [Survives::Nothing, Survives::Everything, Survives::Some(5)] {
-                let locked = LockedVault::open(disk.after_power_loss(survives)).unwrap();
+                let disk = disk.after_power_loss(survives);
+                let anchors = anchors.on(&disk);
+                let locked = LockedVault::open(disk, &anchors, &base.phone.keys()).unwrap();
                 let old = locked.key_from_password(PASSWORD).is_ok();
                 let new = locked.key_from_password("mới").is_ok();
                 assert_ne!(old, new, "{fault:?} {step} {survives:?}");
@@ -286,7 +288,17 @@ fn an_interrupted_creation_can_be_repeated() {
                 let disk = disk.after_power_loss(survives);
                 let anchors = anchors.on(&disk);
                 match phone.open(disk.clone(), anchors.clone()) {
-                    Ok((store, _)) => assert!(store.files().is_empty() && store.is_anchored()),
+                    Ok((mut store, _)) => {
+                        assert!(store.files().is_empty());
+                        if result.is_ok() {
+                            assert!(store.is_anchored() && store.is_settled());
+                        } else if !store.is_anchored() {
+                            // A complete disk candidate before initial CAS is not
+                            // automatically trusted and cannot mutate or export.
+                            assert_eq!(store.adopt(phone.signing()), Err(Error::Unanchored));
+                            assert_eq!(store.source().err(), Some(Error::Unanchored));
+                        }
+                    }
                     Err(error) => {
                         assert_eq!(error, Error::NoVault, "{fault:?} {step} {survives:?}");
                         assert!(result.is_err());
@@ -350,7 +362,7 @@ fn a_failed_password_change_never_survives_in_the_copy() {
     for fault in [Fault::Fails, Fault::LiesAboutFailing, Fault::Full] {
         for step in 0.. {
             let (disk, anchors) = base.fork();
-            let (mut store, _) = base.phone.open(disk.clone(), anchors).unwrap();
+            let (mut store, _) = base.phone.open(disk.clone(), anchors.clone()).unwrap();
             disk.inject(step, fault);
             let result = store.set_password("mới", PasswordCost::MINIMUM);
             if !disk.fired() {
@@ -361,7 +373,8 @@ fn a_failed_password_change_never_survives_in_the_copy() {
             }
             let disk = disk.after_power_loss(Survives::Nothing);
             disk.lock(Dir::Root, "keys");
-            match LockedVault::open(disk) {
+            let anchors = anchors.on(&disk);
+            match LockedVault::open(disk, &anchors, &base.phone.keys()) {
                 Err(error) => assert_eq!(error, Error::Io, "{fault:?} {step}"),
                 Ok(locked) => {
                     assert!(

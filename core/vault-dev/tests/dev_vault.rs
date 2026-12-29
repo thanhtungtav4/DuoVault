@@ -32,7 +32,11 @@ impl Platform for Fake {
         Ok(self.items.lock().unwrap().get(&item).cloned())
     }
     fn save(&self, item: SecretItem, value: Vec<u8>) -> Result<(), PlatformError> {
-        if item == SecretItem::Anchor && *self.refuse_anchor.lock().unwrap() {
+        if item == SecretItem::Anchor
+            && *self.refuse_anchor.lock().unwrap()
+            && duovault_vault_store::TrustRecord::from_bytes(&value)
+                .is_ok_and(|record| record.next().is_none())
+        {
             return Err(PlatformError::Unavailable);
         }
         if item == SecretItem::DeviceKey {

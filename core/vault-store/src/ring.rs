@@ -214,3 +214,32 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../test-vectors/parser_cases.rs"]
+mod parser_cases;
+
+#[cfg(test)]
+#[test]
+fn seeded_key_ring_reader_roundtrips_with_valid_checksum() {
+    let id = ContainerId::new([9; 16]).unwrap();
+    let mut ring = KeyRing::new(
+        Scope::new(ContainerKind::Vault, id, 3).unwrap(),
+        vec![7; WRAPPED_KEY_LEN],
+    );
+    ring.password = Slot {
+        version: 2,
+        sealed: vec![1; 200],
+    };
+    let encoded = ring.encode();
+    let body = &encoded[..encoded.len() - 32];
+    // Tamper with body and recompute the non-authenticating checksum, so
+    // malformed input reaches the actual field parser, not just SHA-256.
+    parser_cases::exercise(body, |bytes| {
+        let mut candidate = bytes.to_vec();
+        candidate.extend_from_slice(&Sha256::digest(bytes));
+        if let Ok(decoded) = KeyRing::decode(&candidate) {
+            assert_eq!(decoded.encode(), candidate);
+        }
+    });
+}

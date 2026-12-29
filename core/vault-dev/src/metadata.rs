@@ -118,3 +118,26 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+use crate::parser_cases;
+
+#[cfg(test)]
+#[test]
+fn seeded_metadata_reader_roundtrips() {
+    for value in [
+        Metadata::Photo {
+            added_at: 1,
+            byte_count: 7,
+            name: "ảnh giả.jpg".into(),
+        },
+        Metadata::ThumbnailOf(FileId::new([7; 16]).unwrap()),
+    ] {
+        let seed = value.encode();
+        parser_cases::exercise(&seed, |candidate| {
+            if let Ok(decoded) = Metadata::decode(candidate) {
+                assert_eq!(decoded.encode(), candidate);
+            }
+        });
+    }
+}
