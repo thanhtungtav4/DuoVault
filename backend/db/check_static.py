@@ -35954,9 +35954,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 116
-_RECFIELD_TRIGGERS = 276
-_RECFIELD_FUNCTIONS = 200
+_RECFIELD_TABLES = 117
+_RECFIELD_TRIGGERS = 277
+_RECFIELD_FUNCTIONS = 201
 _RECFIELD_MULTI_TABLE = 37
 
 
@@ -37270,6 +37270,7 @@ MIGRATION_0066 = MIGRATIONS_DIR / "0066_account_ticket_cut_drain.sql"
 MIGRATION_0067 = MIGRATIONS_DIR / "0067_owner_account_cut_admission.sql"
 MIGRATION_0068 = MIGRATIONS_DIR / "0068_account_cut_retry_attempts.sql"
 MIGRATION_0069 = MIGRATIONS_DIR / "0069_account_ticket_history_order.sql"
+MIGRATION_0070 = MIGRATIONS_DIR / "0070_account_cut_retry_rest.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37674,6 +37675,31 @@ def mutation_fixtures_0069(sql):
         ('guard fail', 'PERFORM app.guard_fail()', 'RETURN NULL'),
     ])
 
+_EXPECTED_0070_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '0d33a90c452515b3b0302e81cec8091a842a0cefd8509189cf796df9dbb84032',
+    '7870b249f08d89b510bf41cab6c7a70414349081f1ef3dc9693cd8b69fc390d1',
+    '40d4701408a000c8f291b32c56a503a4124013cc86e963be8aa01cae081ebf8d',
+    '135074b62ddc42c2b9fe0ada5fcd3624782ba261f09219a32d02551020540417',
+    '3806f2850fcfe9d6d5b586b8efd989877f208ab62b95eb532399934f53666f7a',
+    '4f16a3e38573da011acce7e160edd1af00b093c90e6781186a4e37560b577ebb',
+    'd3d5dcbfe2ff5b5d4c7f85adb3a2f566690f360cb4172e9ae6947377ae1d3b54',
+    'a9e92d3e54d89fc9813a199a3e75909eae7b9411a3b3a57e2ee3eaa7902af24a',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0070(sql):
+    return _validate_followup(sql, _EXPECTED_0070_STATEMENTS, "0070 bounded retry rest")
+
+def mutation_fixtures_0070(sql):
+    return _followup_mutations(sql, "0070", [
+        ('prior catalog pin', '8b38279baf9c78731915ac523b35d5989fccc6acdd562b73a8139a6503b5fbbb', '0'*64),
+        ('attempt three', 'source_operation_id,3)', 'source_operation_id,2)'),
+        ('database clock', "date_trunc('second',clock_timestamp())", 'NEW.last_failed_at'),
+        ('no delete', "TG_OP NOT IN ('INSERT','UPDATE')", 'false'),
+        ('monotonic clock', 'observed<OLD.last_failed_at', 'false'),
+    ])
+
 def _followup_mutations(sql, label, changes):
     result=[]
     for name, old, new in changes:
@@ -38055,6 +38081,7 @@ def main() -> int:
         ("0067_owner_account_cut_admission", MIGRATION_0067, validate_0067, mutation_fixtures_0067),
         ("0068_account_cut_retry_attempts", MIGRATION_0068, validate_0068, mutation_fixtures_0068),
         ("0069_account_ticket_history_order", MIGRATION_0069, validate_0069, mutation_fixtures_0069),
+        ("0070_account_cut_retry_rest", MIGRATION_0070, validate_0070, mutation_fixtures_0070),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),

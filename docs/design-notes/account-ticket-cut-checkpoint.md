@@ -487,7 +487,11 @@ is not itself a general subtransaction-proof test; do not extend source creation
 without re-evaluating it. No authorization is derived from these diagnostics.
 The 0064 historical guard is not changed here.
 
-### F4 / F5 follow-up
+### Quyết định về dấu và pending
+
+Claude đã quyết định giữ điều kiện pending hiện tại, vốn yêu cầu biên nhận hết hạn ngay cả khi đã ghi dấu thu hồi thật. Điều kiện này giữ chặn bảo thủ đối với các loại bằng chứng liên quan khác. Việc ghi dấu không tự tạo biên nhận, không tự mở quyền và không thay predicate pending trong F6.
+
+### F4 / F5 follow-up (lịch sử, thay thế bởi F6)
 
 The closed transient set also includes SQLSTATE class `08`, `57P01`, `57P02`,
 `57P03`, and `53300`, all recorded as `unavailable` (same journal schema).
@@ -501,6 +505,12 @@ add more rows; subsequent scheduler calls can select it again after the one
 cooldown expires, so this is not a new periodic backoff mechanism. The caller
 must pace repeated polling; the persistent warning is not removed. This is the
 reviewed Rust-only scope; no new diagnostic schema or receipt authority.
+
+### F6 — retry sau khi cạn
+
+0070 lưu tối đa một mốc lỗi gần nhất cho mỗi nguồn đã có ba lần thử. Guard lấy giờ DB, từ chối xóa và không cho thay định danh hay lùi mốc. Ba dòng retry cũ vẫn bất biến. Khi một lần thử tiếp theo lỗi tạm thời, giao dịch chẩn đoán riêng cập nhật mốc mà không khóa registry/head. Selector nghỉ lại 900 giây từ mốc này và ưu tiên nguồn lâu chưa thử trong cùng mức attempt. Mốc là dữ liệu vận hành, không là receipt hay thay đổi pending, quarantine hoặc admission. Nếu không ghi được chẩn đoán, caller vẫn nhận lỗi gốc và có cảnh báo; không thể dựa vào mốc chưa ghi để bảo đảm nghỉ.
+
+Kiểm thử thời gian thực dùng nhánh fixture cooldown 5 giây để quan sát lỗi sau cooldown, nghỉ lại và xoay vòng. Đường mặc định truyền 900 giây; chưa chờ đủ 900 giây thật trong các ca F6 này. Không thay cơ chế mở khóa hoặc đóng tài khoản.
 
 ### G1: equivalent history inversion predicate (0069)
 

@@ -1650,6 +1650,279 @@ async fn f4_terminated_worker_connection_is_transient() {
 }
 
 #[tokio::test]
+async fn f6_two_exhausted_sources_rotate_and_persist_rest() {
+    use duovault_postgres::FixtureAccountCutDrain as D;
+    let pg = store().await;
+    let (a, source_a) = f1_pending_cut(&pg).await;
+    // Deterministically give A the older source time; UUID ordering is not evidence of fairness.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let (b, source_b) = f1_pending_cut(&pg).await;
+    let mut ca = admin().await;
+    let mut cb = admin().await;
+    let mut la = ca.begin().await.unwrap();
+    let mut lb = cb.begin().await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *la)
+        .await
+        .unwrap();
+    for (tx, account) in [(&mut la, a), (&mut lb, b)] {
+        sqlx::query(
+            "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+        )
+        .bind(account.as_uuid())
+        .execute(&mut **tx)
+        .await
+        .unwrap();
+    }
+    for _ in 0..3 {
+        f1_assert_state(
+            pg.fixture_drain_account_cut(a, source_a).await.unwrap_err(),
+            "55P03",
+        );
+        f1_assert_state(
+            pg.fixture_drain_account_cut(b, source_b).await.unwrap_err(),
+            "55P03",
+        );
+    }
+    lb.rollback().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5200)).await;
+    f1_assert_state(
+        pg.fixture_drain_next_due_account_cut_short_cooldown()
+            .await
+            .unwrap_err(),
+        "55P03",
+    );
+    assert_eq!(
+        store()
+            .await
+            .fixture_drain_next_due_account_cut_short_cooldown()
+            .await
+            .unwrap(),
+        Some(D::Settled)
+    );
+    assert_eq!(
+        pg.fixture_drain_account_cut(b, source_b).await.unwrap(),
+        D::AlreadySettled
+    );
+    let mut observer = admin().await;
+    let before: i64 = sqlx::query_scalar("SELECT extract(epoch FROM last_failed_at)::bigint FROM app.account_ticket_cut_retry_rest WHERE account_id=$1")
+        .bind(a.as_uuid()).fetch_one(&mut observer).await.unwrap();
+    let mut role = observer.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *role)
+        .await
+        .unwrap();
+    let after:i64 = sqlx::query_scalar("UPDATE app.account_ticket_cut_retry_rest SET last_failed_at=to_timestamp(0) WHERE account_id=$1 RETURNING extract(epoch FROM last_failed_at)::bigint")
+        .bind(a.as_uuid()).fetch_one(&mut *role).await.unwrap();
+    assert!(after >= before);
+    role.commit().await.unwrap();
+    let mut role = observer.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *role)
+        .await
+        .unwrap();
+    let denied = sqlx::query("DELETE FROM app.account_ticket_cut_retry_rest WHERE account_id=$1")
+        .bind(a.as_uuid())
+        .execute(&mut *role)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        denied.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("42501")
+    );
+    role.rollback().await.unwrap();
+    let w1 = store().await;
+    let w2 = store().await;
+    let one = tokio::spawn(async move { w1.fixture_drain_account_cut(a, source_a).await });
+    let two = tokio::spawn(async move { w2.fixture_drain_account_cut(a, source_a).await });
+    // Both real backend sessions must be waiting on the locked registry (the
+    // second may wait behind the first). A join alone is not contention evidence.
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE usename='duetvault_app' AND wait_event_type='Lock' AND query LIKE '%account_device_registries%FOR UPDATE%' AND cardinality(pg_blocking_pids(pid))>0").fetch_one(&mut observer).await.unwrap();
+            let direct: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE usename='duetvault_app' AND $1=ANY(pg_blocking_pids(pid)))").bind(blocker).fetch_one(&mut observer).await.unwrap();
+            if count >= 2 && direct { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.expect("two actual registry waiters");
+    let (one, two) = (one.await.unwrap(), two.await.unwrap());
+    for result in [one, two] {
+        assert!(
+            matches!(result,Err(duovault_postgres::StoreError::Rejected(s)) if matches!(s.as_str(),"55P03"|"57014"))
+        );
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.account_ticket_cut_retry_rest WHERE account_id=$1",
+    )
+    .bind(a.as_uuid())
+    .fetch_one(&mut observer)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    // An operational diagnostic can fail too; the initial registry timeout
+    // must still reach the caller and no receipt/quarantine may appear.
+    let mut diagnostic = observer.begin().await.unwrap();
+    let before: i64 = sqlx::query_scalar("SELECT extract(epoch FROM last_failed_at)::bigint FROM app.account_ticket_cut_retry_rest WHERE account_id=$1 FOR UPDATE")
+        .bind(a.as_uuid()).fetch_one(&mut *diagnostic).await.unwrap();
+    f1_assert_state(
+        pg.fixture_drain_account_cut(a, source_a).await.unwrap_err(),
+        "55P03",
+    );
+    diagnostic.rollback().await.unwrap();
+    let after: i64 = sqlx::query_scalar("SELECT extract(epoch FROM last_failed_at)::bigint FROM app.account_ticket_cut_retry_rest WHERE account_id=$1")
+        .bind(a.as_uuid()).fetch_one(&mut observer).await.unwrap();
+    assert_eq!(after, before);
+    f1_is_pending_not_quarantined(a).await;
+    la.rollback().await.unwrap();
+    assert_eq!(
+        store()
+            .await
+            .fixture_drain_account_cut(a, source_a)
+            .await
+            .unwrap(),
+        D::Settled
+    );
+}
+
+#[tokio::test]
+async fn f6_exhausted_failure_restarts_cooldown() {
+    use duovault_postgres::FixtureAccountCutDrain as D;
+    let pg = store().await;
+    let (account, source) = f1_pending_cut(&pg).await;
+    let mut c = admin().await;
+    let mut lock = c.begin().await.unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(account.as_uuid())
+    .execute(&mut *lock)
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        f1_assert_state(
+            pg.fixture_drain_account_cut(account, source)
+                .await
+                .unwrap_err(),
+            "55P03",
+        );
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(5200)).await;
+    f1_assert_state(
+        pg.fixture_drain_next_due_account_cut_short_cooldown()
+            .await
+            .unwrap_err(),
+        "55P03",
+    );
+    assert_eq!(
+        store()
+            .await
+            .fixture_drain_next_due_account_cut_short_cooldown()
+            .await
+            .unwrap(),
+        None,
+        "a failed exhausted source must rest after its latest attempt"
+    );
+    lock.rollback().await.unwrap();
+    assert_eq!(
+        pg.fixture_drain_account_cut(account, source).await.unwrap(),
+        D::Settled
+    );
+}
+
+#[tokio::test]
+async fn f6_rest_ignores_settled_and_quarantined_sources() {
+    use duovault_postgres::{FixtureAccountCutDrain as D, FixtureAccountCutSource};
+    let pg = store().await;
+    let mut c = admin().await;
+    for quarantine in [false, true] {
+        let (account, source) = f1_pending_cut(&pg).await;
+        let FixtureAccountCutSource::Lock(operation) = source else {
+            panic!("fixture source kind")
+        };
+        let a = account.as_uuid();
+        let op = operation.as_uuid();
+        // Structural diagnostic fixture only: create three allowed immutable
+        // attempts through the actual 0068 guard, not a simulated real error.
+        let mut tx = c.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for attempt in 1..=3 {
+            let recorded: i32 = sqlx::query_scalar("INSERT INTO app.account_ticket_cut_retry_attempts(account_id,source_kind,source_operation_id,attempt,cause,observed_at,exhausted) VALUES($1,'lock',$2,1,'55P03',clock_timestamp(),false) RETURNING attempt")
+                .bind(a).bind(op).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(recorded, attempt);
+        }
+        let upsert = "INSERT INTO app.account_ticket_cut_retry_rest(account_id,source_kind,source_operation_id,last_failed_at) VALUES($1,'lock',$2,to_timestamp(0)) ON CONFLICT(account_id,source_kind,source_operation_id) DO UPDATE SET last_failed_at=EXCLUDED.last_failed_at";
+        assert_eq!(
+            sqlx::query(upsert)
+                .bind(a)
+                .bind(op)
+                .execute(&mut *tx)
+                .await
+                .unwrap()
+                .rows_affected(),
+            1
+        );
+        let before: i64 = sqlx::query_scalar("SELECT extract(epoch FROM last_failed_at)::bigint FROM app.account_ticket_cut_retry_rest WHERE account_id=$1 AND source_operation_id=$2")
+            .bind(a).bind(op).fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        if quarantine {
+            f1_assert_state(
+                pg.fixture_account_cut_receipt_guard_probe(account, source)
+                    .await
+                    .unwrap_err(),
+                "55000",
+            );
+            assert_eq!(
+                pg.fixture_drain_account_cut(account, source).await.unwrap(),
+                D::Quarantined
+            );
+        } else {
+            assert_eq!(
+                pg.fixture_drain_account_cut(account, source).await.unwrap(),
+                D::Settled
+            );
+        }
+        // Actual app role: a terminal source cannot advance its rest, even
+        // after the real DB clock has advanced. The row stays diagnostic only.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let mut tx = c.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query(upsert)
+                .bind(a)
+                .bind(op)
+                .execute(&mut *tx)
+                .await
+                .unwrap()
+                .rows_affected(),
+            0
+        );
+        assert_eq!(sqlx::query("UPDATE app.account_ticket_cut_retry_rest SET last_failed_at=clock_timestamp() WHERE account_id=$1 AND source_operation_id=$2").bind(a).bind(op).execute(&mut *tx).await.unwrap().rows_affected(),0);
+        let after: i64 = sqlx::query_scalar("SELECT extract(epoch FROM last_failed_at)::bigint FROM app.account_ticket_cut_retry_rest WHERE account_id=$1 AND source_operation_id=$2")
+            .bind(a).bind(op).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(after, before);
+        tx.commit().await.unwrap();
+        // Update permission is restricted to last_failed_at even for a no-op identity change.
+        let mut tx = c.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let denied = sqlx::query("UPDATE app.account_ticket_cut_retry_rest SET source_operation_id=source_operation_id WHERE account_id=$1").bind(a).execute(&mut *tx).await.unwrap_err();
+        assert_eq!(
+            denied.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("42501")
+        );
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn f5_exhausted_source_cooldown_then_new_source_first() {
     use duovault_postgres::FixtureAccountCutDrain as D;
     let pg = store().await;

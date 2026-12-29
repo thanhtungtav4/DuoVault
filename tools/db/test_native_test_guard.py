@@ -98,6 +98,26 @@ class NativeGuardTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             verify_partition(expected, [cases for label, (_, cases) in groups.items() if label != "notice"], "work8")
 
+    def test_retry_rest_selector_has_own_exact_read_partition(self):
+        retry = frozenset(guard.F6_RETRY_PREFIX + suffix for suffix in (
+            "exhausted_failure_restarts_cooldown",
+            "two_exhausted_sources_rotate_and_persist_rest",
+            "rest_ignores_settled_and_quarantined_sources"))
+        ordinary = frozenset({guard.READ_NATIVE_PREFIX + "account_cut::existing",
+                              guard.READ_NATIVE_PREFIX + "purge::ordinary"})
+        expected = retry | ordinary | {guard.READ_RETENTION}
+        groups = guard.read_native_groups(expected | {"unrelated::test"})
+        self.assertEqual(groups["read-retention"], ([guard.READ_RETENTION, "--exact"], {guard.READ_RETENTION}))
+        self.assertEqual(groups["read"], ([guard.READ_NATIVE_PREFIX, "--skip", guard.READ_RETENTION,
+                                          "--skip", guard.F6_RETRY_PREFIX], ordinary))
+        self.assertEqual(groups["retry-rest"], ([guard.F6_RETRY_PREFIX], retry))
+        cases = [names for _, names in groups.values()]
+        verify_partition(expected, cases, "read")
+        with self.assertRaises(RuntimeError):
+            verify_partition(expected, cases[:-1], "missing retry-rest")
+        with self.assertRaises(RuntimeError):
+            verify_partition(expected, [*cases, retry], "duplicated retry-rest")
+
     def test_lifecycle_child_exact_artifact_and_env_scrub(self):
         dirty = {"DOT_FIXTURE_LIFECYCLE_CHILD_BIN": "bad", "DOT_FIXTURE_LIFECYCLE_DELETE_TOKEN": "bad", "DOT_FIXTURE_TRANSFER_CHILD_BIN": "bad", "DOT_FIXTURE_TRANSFER_SOURCE_READ": "bad",
                  "DOT_FIXTURE_READ_CHILD_BIN": "bad", "DOT_FIXTURE_UPLOAD_TEST": "bad",

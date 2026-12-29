@@ -240,7 +240,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 69
+LAST_MIGRATION = 70
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -439,9 +439,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["116|116|114"], "table inventory or app grants mismatch")
+        require(stats == ["117|117|115"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["213"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["214"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -451,7 +451,7 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["286|276"], "index or user-trigger inventory mismatch")
+            == ["287|277"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
         require(s.send("""SELECT relname,relowner='duetvault_owner'::regrole,
             has_table_privilege('duetvault_app',oid,'SELECT'),
@@ -4868,7 +4868,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 69,
+    require(files[-1].version == LAST_MIGRATION == 70,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5226,7 +5226,9 @@ def fresh_apply():
         check_preflight_plants(cid,68,[("0068 prior cut batch ACL drift","GRANT UPDATE ON app.account_ticket_cut_drain_batches TO duetvault_worker;")])
         run(cid,[68],final=False)
         check_preflight_plants(cid,69,[("0069 prior retry journal ACL drift","GRANT UPDATE ON app.account_ticket_cut_retry_attempts TO duetvault_worker;")])
-        run(cid,[LAST_MIGRATION])
+        run(cid,[69],final=False)
+        check_preflight_plants(cid,70,[("0070 prior retry ACL drift","GRANT UPDATE ON app.account_ticket_cut_retry_attempts TO duetvault_worker;")])
+        run(cid,[70])
         run(cid, ())
         with contextlib.closing(Session(cid,user="duetvault_app")) as history_session:
             account_ticket_history_order_checks.check(DB / "migrations", history_session)

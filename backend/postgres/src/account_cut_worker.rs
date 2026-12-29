@@ -275,6 +275,14 @@ impl PgStore {
             Ok(sqlx::query_scalar("INSERT INTO app.account_ticket_cut_retry_attempts(account_id,source_kind,source_operation_id,attempt,cause,observed_at,exhausted) VALUES($1,$2,$3,1,$4,clock_timestamp(),false) RETURNING exhausted")
               .bind(account.as_uuid()).bind(kind).bind(operation).bind(cause).fetch_optional(conn).await?)
         }).await?;
+        if exhausted.is_none() {
+            tx.run(async |conn| {
+                let (kind, operation) = source.key();
+                sqlx::query("INSERT INTO app.account_ticket_cut_retry_rest(account_id,source_kind,source_operation_id,last_failed_at) SELECT $1,$2,$3,clock_timestamp() WHERE EXISTS(SELECT 1 FROM app.account_ticket_cut_retry_attempts WHERE account_id=$1 AND source_kind=$2 AND source_operation_id=$3 AND attempt=3) ON CONFLICT(account_id,source_kind,source_operation_id) DO UPDATE SET last_failed_at=EXCLUDED.last_failed_at")
+                    .bind(account.as_uuid()).bind(kind).bind(operation).execute(conn).await?;
+                Ok(())
+            }).await?;
+        }
         tx.commit().await?;
         if exhausted == Some(true) {
             tracing::warn!("fixture account cut automatic retry budget exhausted");
@@ -286,7 +294,8 @@ impl PgStore {
     /// sources do not starve other accounts. Transient retries have a
     /// source-local durable budget of three recording attempts, short
     /// cooldown, and lower priority than less-attempted sources. The third
-    /// warning imposes a fifteen-minute cooldown, not permanent abandonment.
+    /// warning imposes a fifteen-minute cooldown, restarted by each later
+    /// recorded failure, not permanent abandonment.
     /// Explicit exact-source calls remain available; no quarantine is lifted.
     /// # Errors
     /// An invalid source identifier or a real DB/mutation failure.
@@ -315,7 +324,8 @@ impl PgStore {
                 LEFT JOIN LATERAL (SELECT attempt,observed_at FROM app.account_ticket_cut_retry_attempts q
                     WHERE (q.account_id,q.source_kind,q.source_operation_id)=(o.account_id,o.source_kind,o.source_operation_id)
                     ORDER BY q.attempt DESC LIMIT 1) retry ON true
-                WHERE (retry.observed_at IS NULL OR retry.observed_at+(CASE WHEN retry.attempt=3 THEN $1 ELSE retry.attempt*2 END)*interval '1 second'<=date_trunc('second',clock_timestamp()))
+                LEFT JOIN app.account_ticket_cut_retry_rest rest ON (rest.account_id,rest.source_kind,rest.source_operation_id)=(o.account_id,o.source_kind,o.source_operation_id)
+                WHERE (retry.observed_at IS NULL OR COALESCE(rest.last_failed_at,retry.observed_at)+(CASE WHEN retry.attempt=3 THEN $1 ELSE retry.attempt*2 END)*interval '1 second'<=date_trunc('second',clock_timestamp()))
                 AND NOT EXISTS(SELECT 1 FROM app.account_ticket_cut_expiry_receipts r WHERE (r.account_id,r.source_kind,r.source_operation_id)=(o.account_id,o.source_kind,o.source_operation_id))
                 AND NOT EXISTS(SELECT 1 FROM app.account_ticket_cut_alerts a WHERE (a.account_id,a.source_kind,a.source_operation_id)=(o.account_id,o.source_kind,o.source_operation_id) AND a.disposition='quarantine')
                 AND (EXISTS(SELECT 1 FROM app.space_fixture_write_tickets t WHERE t.account_id=o.account_id AND t.issued_at<=o.observed_at AND t.state IN ('issued','in_flight') AND t.deadline_at<=date_trunc('second',clock_timestamp()))
@@ -324,7 +334,7 @@ impl PgStore {
                    AND NOT EXISTS(SELECT 1 FROM app.space_fixture_write_tickets t WHERE t.account_id=o.account_id AND t.issued_at<=o.observed_at AND (t.state IN ('issued','in_flight') OR t.deadline_at>date_trunc('second',clock_timestamp()) OR t.issued_at+interval '60 seconds'>date_trunc('second',clock_timestamp())))
                    AND NOT EXISTS(SELECT 1 FROM app.space_fixture_read_bindings b JOIN app.space_fixture_read_permits p USING(ticket_id) WHERE b.account_id=o.account_id AND b.sequence<=o.cutoff_sequence AND p.state IN ('issued','served') AND p.deadline_at>date_trunc('second',clock_timestamp()))
                    AND NOT EXISTS(SELECT 1 FROM app.space_fixture_read_bindings b JOIN app.space_fixture_read_challenges c USING(ticket_id) WHERE b.account_id=o.account_id AND b.sequence<=o.cutoff_sequence AND c.burned_at IS NULL AND c.expires_at>date_trunc('second',clock_timestamp()))))
-                ORDER BY COALESCE(retry.attempt,0),o.observed_at,o.account_id,o.source_kind,o.source_operation_id LIMIT 1").bind(exhausted_cooldown_seconds).fetch_optional(conn).await?)
+                ORDER BY COALESCE(retry.attempt,0),COALESCE(rest.last_failed_at,retry.observed_at,o.observed_at),o.account_id,o.source_kind,o.source_operation_id LIMIT 1").bind(exhausted_cooldown_seconds).fetch_optional(conn).await?)
         }).await?;
         tx.commit().await?;
         let Some((account, kind, op)) = selected else {
