@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Verify/receive staging OCI artifacts on the local machine; never uses SSH."""
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tarfile
+
+import staging
+import verify_oci
+
+PACKAGES = {"duovault-app": "APP_IMAGE", "duovault-token-broker": "BROKER_IMAGE",
+            "duovault-proxy": "PROXY_IMAGE", "duovault-relay": "RELAY_IMAGE"}
+DIGEST = re.compile(r"sha256:[a-f0-9]{64}\Z")
+SHA = re.compile(r"[a-f0-9]{64}\Z")
+COMMIT = re.compile(r"[a-f0-9]{40}\Z")
+# Reserved non-resolving name: a local receipt namespace, never a registry.
+REPOSITORY = "duetvault.invalid/"
+
+
+def private_file(path):
+    path = Path(path).absolute()
+    staging.require(not path.resolve().is_relative_to(staging.ROOT), "artifact file must be outside checkout")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    handle = os.fdopen(fd, "rb")
+    try:
+        info = os.fstat(handle.fileno())
+        staging.require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                        and not info.st_mode & 0o077 and info.st_size > 0, "private regular artifact required")
+        return handle
+    except BaseException:
+        handle.close()
+        raise
+
+
+def hash_archive(handle):
+    handle.seek(0)
+    hashed = hashlib.sha256()
+    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+        hashed.update(chunk)
+    handle.seek(0)
+    return hashed.hexdigest()
+
+
+def file_state(handle):
+    info = os.fstat(handle.fileno())
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def receipt(handle, arch):
+    before = file_state(handle)
+    sha = hash_archive(handle)
+    result = verify_oci.inspect(handle, arch, strict=True)
+    handle.seek(0)
+    staging.require(before == file_state(handle), "artifact changed during verification")
+    return dict(result, archive_sha256=sha)
+
+
+def validate_record(record, source, arch):
+    staging.require(COMMIT.fullmatch(source) and arch == "amd64", "explicit amd64 source commit required")
+    staging.require(set(record) == {"source_commit", "architecture", "artifacts"}
+                    and record["source_commit"] == source and record["architecture"] == arch, "artifact record source or arch mismatch")
+    artifacts = record["artifacts"]
+    staging.require(set(artifacts) == PACKAGES.keys(), "incomplete artifact inventory")
+    for facts in artifacts.values():
+        staging.require(set(facts) == {"archive_sha256", "manifest_digest", "config_digest"}
+                        and SHA.fullmatch(facts["archive_sha256"]) and DIGEST.fullmatch(facts["manifest_digest"])
+                        and DIGEST.fullmatch(facts["config_digest"]), "invalid artifact receipt")
+    for key in ("archive_sha256", "manifest_digest", "config_digest"):
+        staging.require(len({facts[key] for facts in artifacts.values()}) == len(PACKAGES), "duplicate image receipt")
+    return {PACKAGES[pkg]: REPOSITORY + pkg + "@" + facts["manifest_digest"] for pkg, facts in artifacts.items()}
+
+
+def read_record(path, source, arch):
+    with private_file(path) as handle:
+        staging.require(os.fstat(handle.fileno()).st_size <= 8192, "artifact receipt too large")
+        record = json.load(handle)
+    validate_record(record, source, arch)
+    return record
+
+
+def checkout_commit(env):
+    source = staging.run(["git", "-C", str(staging.ROOT), "rev-parse", "HEAD"], env, True).strip()
+    staging.require(COMMIT.fullmatch(source), "invalid checkout commit")
+    return source
+
+
+
+def verify_loaded_image(env, package, facts):
+    reference = REPOSITORY + package + "@" + facts["manifest_digest"]
+    # Inspect the exact digest reference, not a mutable tag or config ID.
+    result = json.loads(staging.run(["docker", "image", "inspect", reference], env, True))
+    staging.require(len(result) == 1, "ambiguous loaded image reference")
+    image = result[0]
+    staging.require(image["Os"] == "linux" and image["Architecture"] == staging.architecture(env)
+                    and image["Id"] == facts["config_digest"] and reference in (image.get("RepoDigests") or []),
+                    "loaded image reference, architecture or digest mismatch")
+
+
+def verify_loaded_bundle(env, record):
+    for package, facts in record["artifacts"].items():
+        verify_loaded_image(env, package, facts)
+
+
+def load_bundle(env, directory, record, source):
+    arch = staging.architecture(env)
+    expected = validate_record(record, source, arch)
+    directory = Path(directory).absolute()
+    info = directory.stat()
+    staging.require(not directory.is_symlink() and info.st_uid == os.geteuid() and stat.S_ISDIR(info.st_mode)
+                    and not info.st_mode & 0o077, "private artifact directory required")
+    # Complete verification of ALL artifacts before the first image mutation.
+    with ExitStack() as stack:
+        handles = {}
+        for package in PACKAGES:
+            handle = stack.enter_context(private_file(directory / (package + ".oci.tar")))
+            staging.require(receipt(handle, arch) == record["artifacts"][package], "artifact receipt mismatch")
+            handles[package] = (handle, file_state(handle))
+        staging.verify_daemon(env)
+        for package, (handle, before) in handles.items():
+            staging.require(before == file_state(handle), "artifact changed before load")
+            handle.seek(0)
+            # Docker load consumes the already-verified open descriptor, not a
+            # filename looked up again. No tag, network pull or container run.
+            staging.run(["docker", "image", "load"], env, True, stdin=handle)
+            staging.require(before == file_state(handle) and receipt(handle, arch) == record["artifacts"][package], "artifact changed during load")
+            verify_loaded_image(env, package, record["artifacts"][package])
+    return expected
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    make = sub.add_parser("receipt", help="derive one CI artifact receipt, not a trust decision")
+    make.add_argument("--archive", required=True, type=Path)
+    make.add_argument("--metadata", required=True, type=Path)
+    make.add_argument("--package", choices=sorted(PACKAGES), required=True)
+    make.add_argument("--source", required=True)
+    receive = sub.add_parser("load", help="operator-only verified local image load")
+    receive.add_argument("--directory", required=True, type=Path)
+    receive.add_argument("--trusted-record", required=True, type=Path)
+    args = parser.parse_args()
+    if args.action == "receipt":
+        staging.require(COMMIT.fullmatch(args.source), "exact source commit required")
+        # CI artifact source is generated in checkout; output is not a trusted
+        # record until operator checks the authenticated workflow/source.
+        with args.archive.open("rb") as handle:
+            facts = receipt(handle, "amd64")
+        metadata = json.loads(args.metadata.read_text())
+        staging.require(metadata.get("containerimage.digest") == facts["manifest_digest"]
+                        and metadata.get("containerimage.config.digest") == facts["config_digest"], "build metadata mismatch")
+        print(json.dumps({"source_commit": args.source, "architecture": "amd64", "package": args.package, **facts}, sort_keys=True))
+    else:
+        env = staging.pinned_environment(staging.profile("amd64"))
+        source = checkout_commit(env)
+        record = read_record(args.trusted_record, source, "amd64")
+        images = load_bundle(env, args.directory, record, source)
+        for key, image in sorted(images.items()):
+            print(f"{key}={image}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError, tarfile.TarError):
+        sys.exit("artifact receipt/load refused or failed; no deployment performed")

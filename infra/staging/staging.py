@@ -32,7 +32,7 @@ def require(condition, detail):
         raise ValueError(detail)
 
 
-def read_config(path):
+def read_config(path, local_images=None):
     path = Path(path).absolute()
     require(not path.resolve().is_relative_to(ROOT), "configuration must be outside the checkout")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -52,6 +52,9 @@ def read_config(path):
         values[key] = value
     require(values.keys() == IMAGES | PASSWORDS, "configuration incomplete")
     for key in IMAGES:
+        if local_images is not None and key in local_images:
+            require(IMAGE.fullmatch(values[key]) and values[key] == local_images[key], f"{key} does not match trusted artifact receipt")
+            continue
         require(IMAGE.fullmatch(values[key]) and len(values[key]) <= 256,
                 f"{key} must name an immutable image digest")
     require(values["PG_IMAGE"].split("@")[0] in {"postgres", "docker.io/library/postgres"},
@@ -108,7 +111,7 @@ def verify_daemon(env):
 
 def verify_image(env, image):
     identity = run(["docker", "image", "inspect", "--format", "{{.Os}}|{{.Architecture}}", image], env, True).strip()
-    require(identity == "linux|" + architecture(env), "image architecture mismatch")
+    require(identity == "linux|" + architecture(env), "image architecture or identity mismatch")
 
 
 def verify_images(env):
@@ -116,7 +119,53 @@ def verify_images(env):
         verify_image(env, env[key])
 
 
-def preflight(env):
+
+def version_tuple(value):
+    # Debian/Ubuntu package revisions include internal '-' and '~'; accept
+    # only structured tokens, not arbitrary whitespace or command fragments.
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:[-+][A-Za-z0-9]+(?:[.+~-][A-Za-z0-9]+)*)?", value)
+    require(match is not None, "invalid Docker/Compose version")
+    return tuple(int(part) for part in match.groups())
+
+
+def verify_update_ports(env, listeners):
+    # The only acceptable occupied public ports belong to the currently
+    # running staging Caddy. Fail closed if ownership cannot be proven.
+    ids = set()
+    for port in (80, 443):
+        published = run(["docker", "ps", "-q", "--filter", f"publish={port}/tcp"], env, True).splitlines()
+        require(len(published) == 1 and re.fullmatch(r"[0-9a-f]{12,64}", published[0]), "update needs exact Caddy publication")
+        ids.add(published[0])
+    require(len(ids) == 1, "update ports belong to different containers")
+    inspected = json.loads(run(["docker", "inspect", next(iter(ids))], env, True))
+    require(len(inspected) == 1, "ambiguous update Caddy identity")
+    container = inspected[0]
+    labels = container["Config"]["Labels"]
+    require(labels.get("com.docker.compose.project") == PROJECT and labels.get("com.docker.compose.service") == "caddy"
+            and container["State"]["Running"], "update port owner is not running staging Caddy")
+    ports = container["NetworkSettings"]["Ports"]
+    require(set(ports) == {"80/tcp", "443/tcp"} and all(ports[f"{port}/tcp"] and
+            all(p["HostPort"] == str(port) for p in ports[f"{port}/tcp"]) for port in (80, 443)), "unexpected Caddy port binding")
+    ips = {net[key] for net in container["NetworkSettings"]["Networks"].values()
+           for key in ("IPAddress", "GlobalIPv6Address") if net.get(key)}
+    # NAT-only publication can have no listening process. Where docker-proxy
+    # listens, inspect its exact per-port/container endpoint, not merely name.
+    for line in listeners.splitlines():
+        fields = line.split()
+        require(len(fields) >= 6, "unparseable listener ownership")
+        port = fields[3].rsplit(":", 1)[-1]
+        found = re.findall(r'\("docker-proxy",pid=(\d+),fd=\d+\)', line)
+        require(port in {"80", "443"} and len(found) == 1, "foreign or unproven port listener")
+        argv = Path(f"/proc/{found[0]}/cmdline").read_bytes().decode("ascii").rstrip("\0").split("\0")
+        def arg(name):
+            at = argv.index(name) if name in argv else len(argv)
+            return argv[at + 1] if at + 1 < len(argv) else None
+        require(Path(argv[0]).name == "docker-proxy" and arg("-proto") == "tcp"
+                and arg("-host-port") == port and arg("-container-port") == port
+                and arg("-container-ip") in ips, "listener is not staging Caddy proxy")
+
+
+def preflight(env, update=False):
     """Read-only ordinary Ubuntu host inspection. No sudo, installs or writes.
 
     Run as an operator with access to the local daemon and read-only sshd/UFW
@@ -129,8 +178,8 @@ def preflight(env):
     require(os_release.get("ID", "").strip('"') == "ubuntu" and os_release.get("VERSION_ID", "").strip('"') == "24.04", "Ubuntu 24.04 required")
     require(run(["uname", "-m"], env, True).strip() in ARCH_ALIASES[arch], "host architecture mismatch")
     verify_daemon(env)
-    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.]+)?", run(["docker", "version", "--format", "{{.Server.Version}}"], env, True).strip()), "Docker version unavailable")
-    require(re.fullmatch(r"v?2\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.]+)?", run(["docker", "compose", "version", "--short"], env, True).strip()), "Compose v2 required")
+    require(version_tuple(run(["docker", "version", "--format", "{{.Server.Version}}"], env, True).strip()) >= (20, 10, 0), "Docker version unsupported")
+    require(version_tuple(run(["docker", "compose", "version", "--short"], env, True).strip())[0] == 2, "Compose v2 required")
     ufw = run(["ufw", "status"], env, True)
     require(ufw.splitlines()[:1] == ["Status: active"], "UFW must be active")
     for port in (22, 80, 443):
@@ -142,9 +191,13 @@ def preflight(env):
     total = re.search(r"^MemTotal:\s+(\d+) kB$", meminfo, re.MULTILINE)
     available = re.search(r"^MemAvailable:\s+(\d+) kB$", meminfo, re.MULTILINE)
     require(total is not None and available is not None and int(total[1]) >= 1800 * 1024
-            and int(available[1]) >= sum(MEMORY_MIB[arch].values()) * 1024, "insufficient staging memory")
+            and (update or int(available[1]) >= sum(MEMORY_MIB[arch].values()) * 1024), "insufficient staging memory")
     require(shutil.disk_usage("/var/lib/docker").free >= 20 * 1024**3, "insufficient staging disk")
-    require(not run(["ss", "-H", "-ltn", "( sport = :80 or sport = :443 )"], env, True).strip(), "staging TCP ports occupied")
+    if update:
+        listeners = run(["ss", "-H", "-ltnp", "( sport = :80 or sport = :443 )"], env, True)
+        verify_update_ports(env, listeners)
+    else:
+        require(not run(["ss", "-H", "-ltn", "( sport = :80 or sport = :443 )"], env, True).strip(), "staging TCP ports occupied")
     print("ordinary staging host read-only prerequisites valid; resource sizing remains unmeasured")
 
 
@@ -190,6 +243,8 @@ def postgres_container(env):
     image = run(["docker", "inspect", "--format", "{{.Image}}", identity], env, True).strip()
     require(re.fullmatch(r"sha256:[a-f0-9]{64}", image), "PostgreSQL image identity invalid")
     verify_image(env, image)
+    configured = run(["docker", "image", "inspect", "--format", "{{.Id}}", env["PG_IMAGE"]], env, True).strip()
+    require(configured == image, "PostgreSQL container does not match configured pinned image")
     return identity
 
 
@@ -224,27 +279,49 @@ def smoke():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--artifact-record", type=Path, help="independently trusted AMD64 artifact record")
     parser.add_argument("--architecture", choices=sorted(ARCHITECTURES), default="arm64")
+    parser.add_argument("--update", action="store_true", help="preflight/up existing running staging instance only")
     parser.add_argument("--confirm-backup", action="store_true", help="operator confirmation of verified pre-change backup when reusing an existing volume")
     parser.add_argument("action", choices=("validate", "preflight", "pull", "plan", "up", "smoke", "down"), default="validate", nargs="?")
     args = parser.parse_args()
-    env = pinned_environment(dict(read_config(args.config), **profile(args.architecture)))
+    if args.action == "preflight":
+        preflight(pinned_environment(profile(args.architecture)), args.update)
+        return
+    require(args.config is not None, "external configuration required")
+    local_images = None
+    if args.architecture == "amd64":
+        import artifact_delivery
+        require(args.artifact_record is not None, "trusted artifact record required")
+        env = pinned_environment(profile(args.architecture))
+        source = artifact_delivery.checkout_commit(env)
+        record = artifact_delivery.read_record(args.artifact_record, source, args.architecture)
+        local_images = artifact_delivery.validate_record(record, source, args.architecture)
+    else:
+        require(args.artifact_record is None, "artifact record is AMD64 only")
+    env = pinned_environment(dict(read_config(args.config, local_images), **profile(args.architecture)))
     verify_config(env)
     if args.action == "validate":
         print("staging configuration valid; no services started")
-    elif args.action == "preflight":
-        preflight(env)
     elif args.action == "pull":
-        require(args.architecture == "arm64", "amd64 uses verified local artifact delivery; no backend registry pull")
-        verify_daemon(env)
-        compose(env, "pull")
-        verify_images(env)
-    elif args.action == "up":
         verify_daemon(env)
         if args.architecture == "amd64":
-            preflight(env)
+            # Only the two official, separately pinned bases may be pulled.
+            compose(env, "pull", "postgres", "caddy")
+            for key in ("PG_IMAGE", "CADDY_IMAGE"):
+                verify_image(env, env[key])
+        else:
+            compose(env, "pull")
+            verify_images(env)
+    elif args.action == "up":
+        verify_daemon(env)
+        require(not args.update or (args.architecture == "amd64" and args.confirm_backup), "update requires confirmed backup")
+        if args.architecture == "amd64":
+            preflight(env, args.update)
         verify_images(env)
+        if args.architecture == "amd64":
+            artifact_delivery.verify_loaded_bundle(env, record)
         volume = PROJECT + "_pgdata"
         volumes = run(["docker", "volume", "ls", "--format", "{{.Name}}"], env, True).splitlines()
         if volume in volumes:
@@ -253,6 +330,11 @@ def main():
             require(args.confirm_backup, "existing volume requires operator-confirmed pre-change backup")
             # Never migrate while an old or incompatible app is serving.
             compose(env, "stop", "caddy", "app", "token-broker", "proxy", "relay")
+            if args.architecture == "amd64" and args.update:
+                compose(env, "stop", "postgres")
+                preflight(env)  # all public ports free and full headroom before restart
+        else:
+            require(not args.update, "update requires existing staging volume")
         # Never build or pull implicitly. Initial bootstrap before app readiness.
         compose(env, "up", "-d", "--no-build", "--pull", "never", "--wait", "postgres")
         migrate(env, "apply")

@@ -9,14 +9,22 @@ import sys
 import tarfile
 
 
-def verify(path, architecture="arm64"):
+def inspect(path, architecture="arm64", *, strict=False):
     if architecture not in {"arm64", "amd64"}:
         raise ValueError("unsupported architecture")
-    with tarfile.open(path, 'r:*') as archive:
+    options = {'fileobj': path} if hasattr(path, 'read') else {'name': path}
+    with tarfile.open(mode='r:*', **options) as archive:
         members = archive.getmembers()
         by_name = {m.name.removeprefix('./'): m for m in members}
         if len(by_name) != len(members):
             raise ValueError('duplicate tar members')
+        if strict:
+            for name, member in by_name.items():
+                clean = name.rstrip('/')
+                if member.isdir() and clean in ('', '.', 'blobs', 'blobs/sha256'):
+                    continue
+                if not member.isfile() or not (clean in ('index.json', 'oci-layout') or re.fullmatch(r'blobs/sha256/[a-f0-9]{64}', clean)):
+                    raise ValueError('unsupported OCI archive member')
 
         def read(name):
             member = by_name[name]
@@ -56,7 +64,11 @@ def verify(path, architecture="arm64"):
             raise ValueError('empty image')
         for layer in payload['layers']:
             blob(layer)
-        return manifest['digest']
+        return {'manifest_digest': manifest['digest'], 'config_digest': payload['config']['digest']}
+
+
+def verify(path, architecture="arm64"):
+    return inspect(path, architecture)['manifest_digest']
 
 
 if __name__ == '__main__':

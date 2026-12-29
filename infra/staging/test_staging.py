@@ -142,7 +142,7 @@ class ArchitectureTest(unittest.TestCase):
                 with patch.object(physical_backup.subprocess, "Popen", return_value=reader), \
                      patch.object(physical_backup, "validate_tar"), \
                      patch.object(staging, "run", side_effect=["linux|" + machine, "linux|" + other]) as run:
-                    with self.assertRaisesRegex(ValueError, "image architecture mismatch"):
+                    with self.assertRaisesRegex(ValueError, "image architecture or identity mismatch"):
                         physical_backup.restore_new(staging.profile(arch), archive, root, "fixture", hashlib.sha256(data).hexdigest(), arch)
                     self.assertEqual([call.args[0][:3] for call in run.call_args_list],
                                      [["docker", "info", "--format"], ["docker", "image", "inspect"]])
@@ -150,14 +150,44 @@ class ArchitectureTest(unittest.TestCase):
     def test_amd64_workflow_is_manual_native_archive_only(self):
         workflow = (staging.ROOT / ".github/workflows/staging-amd64-artifacts.yml").read_text()
         for required in ("workflow_dispatch:", "runs-on: ubuntu-24.04\n", 'test "$(uname -m)" = x86_64',
-                         "--platform linux/amd64", "type=oci,dest=", "verify_oci.py --architecture amd64", "actions/upload-artifact@"):
+                         "--platform linux/amd64", "type=oci,name=duetvault.invalid/$PACKAGE:$GITHUB_SHA,dest=", "verify_oci.py --architecture amd64", "actions/upload-artifact@"):
             self.assertIn(required, workflow)
         for forbidden in ("packages: write", "--push", "docker login", "push:", "pull_request:", "workflow_run:"):
             self.assertNotIn(forbidden, workflow)
 
+    def test_version_ubuntu_suffix_and_malformed(self):
+        self.assertEqual(staging.version_tuple("2.40.3+ds1-0ubuntu1~24.04.1"), (2, 40, 3))
+        self.assertEqual(staging.version_tuple("29.1.3+ds1-0ubuntu1~24.04.1"), (29, 1, 3))
+        for invalid in ("", "2.40", "2.40.3+", "2.40.3+ds1~~24", "2.40.3;echo", "2.40.3 garbage"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                staging.version_tuple(invalid)
+
+    def test_update_ports_exact_caddy_and_proxy_ownership(self):
+        env = staging.profile("amd64")
+        cid = "a" * 12
+        container = {"Config": {"Labels": {"com.docker.compose.project": staging.PROJECT, "com.docker.compose.service": "caddy"}},
+                     "State": {"Running": True}, "NetworkSettings": {"Ports": {"80/tcp": [{"HostPort": "80"}], "443/tcp": [{"HostPort": "443"}]},
+                     "Networks": {"edge": {"IPAddress": "fixture-ip"}}}}
+        def run(cmd, *args):
+            if cmd[:2] == ["docker", "ps"]:
+                return cid
+            if cmd == ["docker", "inspect", cid]:
+                return json.dumps([container])
+            self.fail("unexpected read-only command")
+        line = 'LISTEN 0 4096 fixture:80 fixture:* users:(("docker-proxy",pid=7,fd=4))'
+        argv = b"/usr/bin/docker-proxy\0-proto\0tcp\0-host-port\080\0-container-port\080\0-container-ip\0fixture-ip\0"
+        with patch.object(staging, "run", side_effect=run), patch.object(Path, "read_bytes", return_value=argv):
+            staging.verify_update_ports(env, "")  # Docker NAT without listening proxy
+            staging.verify_update_ports(env, line)
+            with self.assertRaisesRegex(ValueError, "foreign"):
+                staging.verify_update_ports(env, line.replace("docker-proxy", "foreign"))
+            container["Config"]["Labels"]["com.docker.compose.project"] = "foreign"
+            with self.assertRaisesRegex(ValueError, "not running staging Caddy"):
+                staging.verify_update_ports(env, "")
+
     def test_read_only_preflight_and_negative_controls(self):
         responses = {("uname", "-m"): "x86_64", ("docker", "info", "--format", "{{.OSType}}|{{.Architecture}}"): "linux|x86_64",
-                     ("docker", "version", "--format", "{{.Server.Version}}"): "29.1.3", ("docker", "compose", "version", "--short"): "2.40.3",
+                     ("docker", "version", "--format", "{{.Server.Version}}"): "29.1.3", ("docker", "compose", "version", "--short"): "2.40.3+ds1-0ubuntu1~24.04.1",
                      ("ufw", "status"): "Status: active\n22/tcp ALLOW Anywhere\n80/tcp ALLOW Anywhere\n443/tcp ALLOW Anywhere",
                      ("sshd", "-T"): "passwordauthentication no\nkbdinteractiveauthentication no\npermitrootlogin prohibit-password",
                      ("ss", "-H", "-ltn", "( sport = :80 or sport = :443 )"): ""}
@@ -180,6 +210,12 @@ class ArchitectureTest(unittest.TestCase):
             files["/proc/meminfo"] = "MemTotal: 2014208 kB\nMemAvailable: 800000 kB\n"
             with self.assertRaisesRegex(ValueError, "memory"):
                 staging.preflight(env)
+            responses[("ss", "-H", "-ltnp", "( sport = :80 or sport = :443 )")] = "synthetic owned listener"
+            with patch.object(staging, "verify_update_ports") as owner_check:
+                staging.preflight(env, update=True)
+                owner_check.assert_called_once_with(env, "synthetic owned listener")
+            with self.assertRaisesRegex(ValueError, "memory"):
+                staging.preflight(env)  # cold post-stop recheck remains necessary
 
 
 class ArchiveTest(unittest.TestCase):
