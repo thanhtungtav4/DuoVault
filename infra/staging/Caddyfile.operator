@@ -1,0 +1,20 @@
+# No access logs with request paths/identifiers; application logs are redacted.
+# Only this edge joins the WAN network for TLS/ACME. No broker route.
+{
+    admin off
+}
+{$STAGING_API_HOST} {
+    handle_path /proxy/* {
+        reverse_proxy proxy:8080
+    }
+    handle_path /relay/* {
+        reverse_proxy relay:8080
+    }
+    handle {
+        reverse_proxy app:8080
+    }
+}
+{$STAGING_APP_HOST} {
+    # Native app/web UI is not deployed yet. Preserve distinct RP origin.
+    reverse_proxy app:8080
+}
