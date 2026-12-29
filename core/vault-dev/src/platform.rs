@@ -112,3 +112,59 @@ fn save(platform: &dyn Platform, item: SecretItem, value: Vec<u8>) -> Result<(),
         .save(item, value)
         .map_err(|_| VaultError::Unavailable)
 }
+
+#[cfg(test)]
+use crate::parser_cases;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In-memory only; never reads any OS key store.
+    struct Fake {
+        device_key: Vec<u8>,
+        identity: Vec<u8>,
+    }
+    impl Platform for Fake {
+        fn load(&self, item: SecretItem) -> Result<Option<Vec<u8>>, PlatformError> {
+            Ok(match item {
+                SecretItem::DeviceKey => Some(self.device_key.clone()),
+                SecretItem::Identity => Some(self.identity.clone()),
+                SecretItem::Anchor => None,
+            })
+        }
+        fn save(&self, _: SecretItem, _: Vec<u8>) -> Result<(), PlatformError> {
+            Err(PlatformError::Unavailable)
+        }
+        fn free_bytes(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    #[test]
+    fn seeded_device_key_record_rejects_mutations() {
+        let device = DeviceId::new([9; 16]).unwrap();
+        let wrap = DeviceWrapKey::from_hardware(device, &[7; 32]).unwrap();
+        let identity = DeviceIdentity::generate(device).unwrap();
+        let record = [&device.as_bytes()[..], &[7; 32]].concat();
+        let sealed = identity.seal(&wrap).unwrap();
+        assert_eq!(
+            load_identity(&Fake {
+                device_key: record.clone(),
+                identity: sealed.clone()
+            })
+            .unwrap()
+            .public(),
+            identity.public()
+        );
+        parser_cases::exercise(&record, |candidate| {
+            assert!(
+                load_identity(&Fake {
+                    device_key: candidate.to_vec(),
+                    identity: sealed.clone(),
+                })
+                .is_err()
+            );
+        });
+    }
+}

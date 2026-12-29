@@ -12,7 +12,8 @@ use axum::{
 };
 use duovault_token_broker::{
     fake_lifecycle_worker::{
-        DeleteClaim, LifecycleCall, LoopbackCleanupWorker, LoopbackWorkerConfig, StepOutcome,
+        DefinitiveFailureReceipt, DeleteClaim, DeletionAttempt, FailureKind, LifecycleCall,
+        LoopbackCleanupWorker, LoopbackWorkerConfig, StepOutcome,
     },
     fake_provider,
     fake_upload_broker::Scope,
@@ -114,6 +115,7 @@ struct Job {
     object: Uuid,
     scope: Scope,
     orphan: bool,
+    episode: Option<Uuid>,
     assigned: Option<(Uuid, DeleteClaim)>,
     fence: u64,
     done: bool,
@@ -124,6 +126,7 @@ impl Job {
             object,
             scope,
             orphan,
+            episode: None,
             assigned: None,
             fence: 0,
             done: false,
@@ -192,9 +195,14 @@ async fn app_call(
                 object: job.object,
                 scope: job.scope,
                 orphan: job.orphan,
+                episode: job.episode,
             };
             job.assigned = Some((worker, claim));
             Ok(Json(serde_json::to_value(claim).unwrap()))
+        }
+        LifecycleCall::ReportDefinitiveFailure { .. } => {
+            state.events.push("failure");
+            Err(StatusCode::NOT_FOUND)
         }
         LifecycleCall::Resolve {
             worker,
@@ -632,4 +640,113 @@ async fn real_child_sigkill_after_verified_absence_then_restart_after_mock_expir
     drop(state);
     a.abort();
     p.abort();
+}
+
+#[derive(Clone, Copy)]
+enum FailureAmbiguity {
+    Missing,
+    Unavailable,
+    Malformed,
+    WrongAttempt,
+    VerifyMissing,
+    VerifyWrong,
+}
+#[derive(Clone)]
+struct FailureMock {
+    mode: FailureAmbiguity,
+    receipt: Arc<Mutex<Option<DefinitiveFailureReceipt>>>,
+}
+async fn failure_attempt(
+    State(p): State<FailureMock>,
+    Json(mut attempt): Json<DeletionAttempt>,
+) -> Response {
+    match p.mode {
+        FailureAmbiguity::Missing => StatusCode::NOT_FOUND.into_response(),
+        FailureAmbiguity::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        FailureAmbiguity::Malformed => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"kind":"definitive_failure"})),
+        )
+            .into_response(),
+        _ => {
+            if matches!(p.mode, FailureAmbiguity::WrongAttempt) {
+                attempt.claim = Uuid::new_v4()
+            }
+            let receipt = DefinitiveFailureReceipt {
+                receipt_id: Uuid::new_v4(),
+                kind: FailureKind::DefinitiveFailure,
+                attempt,
+            };
+            *p.receipt.lock().unwrap() = Some(receipt);
+            (StatusCode::UNPROCESSABLE_ENTITY, Json(receipt)).into_response()
+        }
+    }
+}
+async fn failure_verify(State(p): State<FailureMock>) -> Response {
+    match p.mode {
+        FailureAmbiguity::VerifyWrong => {
+            let mut receipt = p.receipt.lock().unwrap().unwrap();
+            receipt.attempt.object = Uuid::new_v4();
+            Json(receipt).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+#[tokio::test]
+async fn generic_or_unverified_explicit_failure_never_reports_definitive_or_complete() {
+    for mode in [
+        FailureAmbiguity::Missing,
+        FailureAmbiguity::Unavailable,
+        FailureAmbiguity::Malformed,
+        FailureAmbiguity::WrongAttempt,
+        FailureAmbiguity::VerifyMissing,
+        FailureAmbiguity::VerifyWrong,
+    ] {
+        let scope = scope();
+        let mut job = Job::new(Uuid::new_v4(), scope, false);
+        job.episode = Some(Uuid::new_v4());
+        let app = App::new(vec![job], 120, Mode::Normal);
+        let (addr, a) = fixture_app(app.clone()).await;
+        let provider = Router::new()
+            .route(
+                "/internal/fake/v1/objects/{connection}/{object}/lifecycle-attempt",
+                post(failure_attempt),
+            )
+            .route(
+                "/internal/fake/v1/objects/{connection}/{object}/lifecycle-failure/{receipt}",
+                get(failure_verify),
+            )
+            .with_state(FailureMock {
+                mode,
+                receipt: Arc::new(Mutex::new(None)),
+            });
+        let (p, pt) = listen(provider).await;
+        assert!(
+            worker(addr, p, Uuid::new_v4(), token("22"))
+                .step()
+                .await
+                .is_err()
+        );
+        assert_eq!(app.state.lock().unwrap().events, ["claim", "resolve"]);
+        assert_eq!(app.completed(), 0);
+        a.abort();
+        pt.abort();
+    }
+    // Real refused loopback connection is ambiguous too, never definitive.
+    let scope = scope();
+    let mut job = Job::new(Uuid::new_v4(), scope, false);
+    job.episode = Some(Uuid::new_v4());
+    let app = App::new(vec![job], 120, Mode::Normal);
+    let (addr, a) = fixture_app(app.clone()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let absent = listener.local_addr().unwrap();
+    drop(listener);
+    assert!(
+        worker(addr, absent, Uuid::new_v4(), token("22"))
+            .step()
+            .await
+            .is_err()
+    );
+    assert_eq!(app.state.lock().unwrap().events, ["claim", "resolve"]);
+    a.abort();
 }

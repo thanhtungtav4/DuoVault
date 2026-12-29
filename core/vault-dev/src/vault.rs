@@ -601,6 +601,9 @@ fn from_hex(text: &str) -> Result<FileId, VaultError> {
 }
 
 #[cfg(test)]
+use crate::parser_cases;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
@@ -654,6 +657,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(result, Err(VaultError::Locked));
     }
+    #[test]
+    fn seeded_photo_id_reader_roundtrips() {
+        let id = FileId::new([8; 16]).unwrap();
+        let seed = to_hex(&id);
+        assert_eq!(from_hex(&seed), Ok(id));
+        parser_cases::exercise(seed.as_bytes(), |bytes| {
+            if let Ok(text) = std::str::from_utf8(bytes)
+                && let Ok(parsed) = from_hex(text)
+            {
+                assert_eq!(to_hex(&parsed), text);
+            }
+        });
+    }
+
     #[test]
     fn locking_during_any_chunk_even_the_last_returns_nothing() {
         let mut content = vec![0; 2 * CHUNK.bytes() + 1];

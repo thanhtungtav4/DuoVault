@@ -238,14 +238,17 @@ impl DevPeerFixtureRecipient {
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // UniFFI owned bytes/record
     pub fn authenticate_download(&self, grant: DevPeerFixtureGrant, ciphertext: Vec<u8>) -> bool {
-        let Ok(accepted) =
-            self.identity
-                .accept_grant(&grant.sealed_grant, self.context.scope.id(), &self.owner)
-        else {
+        let Ok(accepted) = self.identity.accept_grant(
+            &grant.sealed_grant,
+            self.context.scope,
+            self.membership_version,
+            &self.owner,
+        ) else {
             return false;
         };
-        // Work7 predates Work11's tightened signature; enforce exact same
-        // scope/version contract here, before unwrapping/using any key.
+        // The core checks the expected scope and minimum membership version.
+        // This fixture also requires the exact current membership version
+        // before unwrapping any key.
         if accepted.key.scope() != self.context.scope
             || accepted.membership_version != self.membership_version
         {
@@ -304,7 +307,14 @@ mod tests {
                 impersonator.image().ciphertext()
             )
         );
-        for version in [0, 1, 3] {
+        assert_eq!(
+            owner
+                .identity
+                .grant(&owner.container, recipient.identity.public(), 0)
+                .err(),
+            Some(duovault_vault_crypto::Error::ContextMismatch)
+        );
+        for version in [1, 3] {
             let mut bad = grant();
             bad.sealed_grant = owner
                 .identity

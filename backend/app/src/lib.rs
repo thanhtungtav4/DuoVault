@@ -349,3 +349,6 @@ mod dev_lifecycle_http;
 
 #[cfg(all(test, unix, pg17_tests))]
 mod dev_transfer_http;
+
+#[cfg(all(test, unix, pg17_tests))]
+mod dev_cloud_migration_http;

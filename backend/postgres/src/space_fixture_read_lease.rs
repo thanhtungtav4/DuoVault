@@ -141,34 +141,19 @@ pub(crate) async fn derive_access(
     conn: &mut PgConnection,
     space: SpaceId,
 ) -> Result<(AccessMode, Option<UnixSeconds>), StoreError> {
-    let r = sqlx::query("SELECT c.access_mode,c.expiry_duration_secs,c.expiry_start,extract(epoch FROM c.created_at)::bigint AS created,extract(epoch FROM m.current_joined_at)::bigint AS joined,m.last_departure_account_id FROM app.space_configurations c JOIN app.space_memberships m USING(space_id) WHERE c.space_id=$1")
+    let r = sqlx::query("SELECT c.access_mode,e.known,extract(epoch FROM e.deadline)::bigint AS deadline FROM app.space_configurations c CROSS JOIN LATERAL app.space_fixture_expiry_deadline(c.space_id) e WHERE c.space_id=$1")
         .bind(space.as_uuid()).fetch_one(conn).await?;
+    if !r.try_get::<bool, _>("known")? {
+        return Err(INVALID);
+    }
     let mode = match r.try_get::<String, _>("access_mode")?.as_str() {
         "free" => AccessMode::Free,
         "time_limited" => AccessMode::TimeLimited,
         _ => return Err(INVALID),
     };
-    let duration: Option<i64> = r.try_get("expiry_duration_secs")?;
-    let start: Option<String> = r.try_get("expiry_start")?;
-    let deadline = match (duration, start.as_deref()) {
-        (None, None) => None,
-        (Some(d), Some("from_creation")) => Some(UnixSeconds::new(
-            r.try_get::<i64, _>("created")?
-                .checked_add(d)
-                .ok_or(INVALID)?,
-        )),
-        (Some(d), Some("from_join")) => {
-            if r.try_get::<Option<Uuid>, _>("last_departure_account_id")?
-                .is_some()
-            {
-                return Err(INVALID);
-            }
-            r.try_get::<Option<i64>, _>("joined")?
-                .map(|j| j.checked_add(d).map(UnixSeconds::new).ok_or(INVALID))
-                .transpose()?
-        }
-        _ => return Err(INVALID),
-    };
+    let deadline = r
+        .try_get::<Option<i64>, _>("deadline")?
+        .map(UnixSeconds::new);
     if mode == AccessMode::TimeLimited && deadline.is_none() {
         return Err(INVALID);
     }

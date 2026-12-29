@@ -272,6 +272,9 @@ impl<D: Disk> Restore<D> {
         // app chết ngay lúc này thì tệp vẫn không được nối tiếp.
         self.disk
             .rename((Dir::Incoming, &part), (Dir::Incoming, &syncing))?;
+        // Persist the discard marker before attempting a file sync which may
+        // fail. Otherwise a power loss can resurrect the earlier .part name.
+        self.disk.sync_dir(Dir::Incoming)?;
         if let Err(error) = self.disk.sync(&mut writer) {
             let _ = self.disk.remove(Dir::Incoming, &syncing);
             return Err(error.into());
