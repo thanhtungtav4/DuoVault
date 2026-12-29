@@ -1480,6 +1480,13 @@ async fn copying_cloud_lock_clear_never_revives_old_claim_and_owner_can_cancel()
         );
     }
     async fn cancel(pg: &PgStore, owner: FixtureVerifiedDevice, run: FixtureTransferOperation) {
+        let was_cloud_locked: bool = sqlx::query_scalar(
+            "SELECT cloud_quota_policy_lock FROM app.space_lifecycles WHERE space_id=$1",
+        )
+        .bind(run.space.as_uuid())
+        .fetch_one(&mut admin().await)
+        .await
+        .unwrap();
         let (epoch, policy): (i64, i64) =
             sqlx::query_as("SELECT epoch,policy_version FROM app.spaces WHERE space_id=$1")
                 .bind(run.space.as_uuid())
@@ -1496,6 +1503,8 @@ async fn copying_cloud_lock_clear_never_revives_old_claim_and_owner_can_cancel()
             pg.cancel_fake_space_transfer(owner, cancel).await.unwrap(),
             FixtureTransferMutation::Cancelled
         );
+        let state: (String, bool, bool) = sqlx::query_as("SELECT phase_kind,cloud_quota_policy_lock,last_param_cloud_policy_state IS NULL FROM app.space_lifecycles WHERE space_id=$1").bind(run.space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(state, ("open".into(), was_cloud_locked, true));
     }
     async fn purge(pg: &PgStore, worker: Uuid, expected: FixtureTransferCopyPlan) {
         let plan = pg.claim_fake_transfer_purge(worker).await.unwrap().unwrap();
@@ -1537,7 +1546,7 @@ async fn copying_cloud_lock_clear_never_revives_old_claim_and_owner_can_cancel()
         let worker = Uuid::new_v4();
         let old = pg.claim_fake_transfer_copy(worker).await.unwrap().unwrap();
         assert_eq!(old.transfer, run.transfer.as_uuid());
-        let source_before:(String,i64,Uuid)=sqlx::query_as("SELECT o.state,q.bytes,s.owner_account_id FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.account_quota_ledger_entries q ON q.space_id=u.space_id AND q.entry_id=u.item_id JOIN app.spaces s ON s.space_id=u.space_id WHERE o.object_id=$1 AND q.state='used'").bind(old.source.object).fetch_one(&mut admin().await).await.unwrap();
+        let source_before:(String,i64,Uuid)=sqlx::query_as("SELECT o.state,q.bytes::bigint,s.owner_account_id FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.account_quota_ledger_entries q ON q.space_id=u.space_id AND q.entry_id=u.item_id JOIN app.spaces s ON s.space_id=u.space_id WHERE o.object_id=$1 AND q.state='used'").bind(old.source.object).fetch_one(&mut admin().await).await.unwrap();
         assert_eq!(source_before.0, "committed");
         capacity(&pg, space, 0).await;
         deny(&pg, worker, old).await;
@@ -1547,7 +1556,7 @@ async fn copying_cloud_lock_clear_never_revives_old_claim_and_owner_can_cancel()
         }
         capacity(&pg, space, 1024).await;
         deny(&pg, worker, old).await;
-        let (stale,locked):(bool,bool)=sqlx::query_as("SELECT (r.copy_policy,r.state_version)<>(s.policy_version,s.generation),l.cloud_quota_policy_lock FROM app.space_fixture_transfer_runs r JOIN app.spaces s USING(space_id) JOIN app.space_lifecycles l USING(space_id) WHERE transfer_id=$1").bind(run.transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        let (stale,locked):(bool,bool)=sqlx::query_as("SELECT (r.copy_policy,r.state_version)<>(s.policy_version,s.generation),l.cloud_quota_policy_lock FROM app.space_fixture_transfer_runs r JOIN app.spaces s USING(space_id) JOIN app.space_lifecycles l USING(space_id) WHERE r.transfer_id=$1").bind(run.transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
         assert_eq!((stale, locked), (true, false));
         if !cancel_while_locked {
             let old_state:(String,i64,Uuid)=sqlx::query_as("SELECT state,generation,claim_id FROM app.space_fixture_transfer_objects WHERE transfer_id=$1").bind(run.transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
@@ -1568,7 +1577,7 @@ async fn copying_cloud_lock_clear_never_revives_old_claim_and_owner_can_cancel()
         );
         cancel(&pg, owner, fresh).await;
         purge(&pg, worker, new).await;
-        let source_after:(String,i64,Uuid)=sqlx::query_as("SELECT o.state,q.bytes,s.owner_account_id FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.account_quota_ledger_entries q ON q.space_id=u.space_id AND q.entry_id=u.item_id JOIN app.spaces s ON s.space_id=u.space_id WHERE o.object_id=$1 AND q.state='used'").bind(old.source.object).fetch_one(&mut admin().await).await.unwrap();
+        let source_after:(String,i64,Uuid)=sqlx::query_as("SELECT o.state,q.bytes::bigint,s.owner_account_id FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.account_quota_ledger_entries q ON q.space_id=u.space_id AND q.entry_id=u.item_id JOIN app.spaces s ON s.space_id=u.space_id WHERE o.object_id=$1 AND q.state='used'").bind(old.source.object).fetch_one(&mut admin().await).await.unwrap();
         assert_eq!(source_before, source_after);
     }
 }

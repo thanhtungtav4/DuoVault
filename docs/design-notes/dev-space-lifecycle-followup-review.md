@@ -1,22 +1,24 @@
 # Dev Space lifecycle followup — local fixture review
 
-> **WIP renumber checkpoint — not executable or review-ready.** Local provisional
+> **Local renumber candidate — actual catalog pins measured; full verification pending.** Local provisional
 > main-repair `20e8b7f` contributes the exact worker-clock migration 0055; the
 > former 8B clock 0058 had a byte-identical function body and is removed.
 > Only unmerged files moved: delete mode 55→56, cloud migration 56→57,
 > provider failure 57→58; expiry 59 and transaction genesis 60 retain numbers.
 > Internal constraint names are intentionally unchanged, since later SQL
-> references them. Main 0001–0055 remains byte-exact. Prefix55 was measured
-> independently (`a2b72824b32effa245d0474a6ed2d3313772cec7a50f4d8c50512bfc72b6f120`),
-> so only the predecessor of 0056 is pinned. Prefixes56,57,58,59,60 require
-> fresh disposable PG17 catalog measurements sequentially; subsequent SQL
-> preflights and runtime readiness deliberately reject with explicit pending
-> sentinels/null expected values until repinned. Recompute normalized statement
-> hashes after each real pin and rerun historical controls, exact native
-> inventory, worker queue, cloud-lock/cancel and extension tests, then full
-> workspace. Historical evidence below belongs to the prior numbering/tree;
-> it does not attest this merge. Original `fa7bb87` and its dirty test remain
-> untouched. No remote, gate, policy or AC claim.
+> references them. Main 0001–0055 remains byte-exact. Actual disposable PG17.12
+> catalog fingerprints measured sequentially on the reordered chain:
+> 55 `a2b72824b32effa245d0474a6ed2d3313772cec7a50f4d8c50512bfc72b6f120`;
+> 56 `f26d0995cd9fa1fe9bbbc589e6018d5d66609eac2c5b8c687caf71ee6674a4ee`;
+> 57 `61936b12522c0cbca912cad7c1c76442dc4985312f9ee6f1b8d2ca1d93927536`;
+> 58 `73dd088cdda25a84898b28036abdcb6b21502c45c96c7236c1628d72981a793d`;
+> 59 `7a590b6118e122f2aef7adfe12f1e5c9f6911784a12d46902ddb76579ded9899`;
+> 60 `7f5059d7e72771eea86d87dd906b47be69536eac11646c35c86b5618d3f6bb95`
+> (111 tables, 193 functions, 279 indexes, 257 user triggers).
+> Prefixes 58–60 independently match prior observed catalogs; this is not an
+> inference from commutativity. Historical evidence below belongs to the
+> prior numbering/tree and does not attest this merge. Original `fa7bb87`
+> and its dirty test remain untouched. No remote, gate, policy or AC claim.
 
 Status: local candidate stacked on exact Work8 checkpoint `ac84ab2`; no
 remote, merge, AC or gate claim. All identities, provider bytes and proof
@@ -117,3 +119,35 @@ COMMIT55000/no mutation, complete accepted and same-owner control. Only
 fixture timestamp changed, no old migration or invitation policy change.
 
 Local exact PG17 native guard: 157 PostgreSQL + 24 app + 4 seed, 185/185 listed names exactly once, zero failures or ignored. Docker full, static 6842/2973 controls, PG fixture strict Clippy, broker/proxy all-feature strict Clippy and 82 tests, Docs60, runner103, guard11, fmt and metadata locked all passed. Ordinary strict workspace Clippy passed; all ordinary unit/integration groups completed (3259 passed, 0 failed, 62 PG opt-ins ignored), then ordinary doctests were deliberately paused at the boundary to transfer the shared build target to the higher-priority Work10. Full ordinary doctest receipt remains pending. ExtendSpace later approved and tested in separate local slice; only exact owner-primary synthetic server-verified one-use proof, no normal route. Current trusted owner may lawfully obtain metadata lease during SecurityEvent lock, but exact committed-object challenge/permit byte path stays denied, revoked secondary denied, and fresh upload denied. Final full suite will be rerun after remaining approved slices. This note does not claim release readiness or other Smith decisions.
+
+## Reordered queue and voluntary copy cloud-lock controls
+
+On the reordered prefix60 catalog, the first native transfer run passed 19/20;
+`copying_cloud_lock_clear_never_revives_old_claim_and_owner_can_cancel`
+reproduced actual SQLSTATE23514 at the native cancel, with a separate isolated
+PG log identifying `space_lifecycles.ck_space_lifecycles_last_operation_matrix`.
+Only the obsolete `last_param_cloud_policy_state` field is reset when replacing
+the operation record with request/cancel; actual cloud policy lock, generation,
+authority, fences, and all SQL constraints are unchanged. The final targeted
+actual test passed both cancel-while-locked and cancel-after-clear branches:
+old copy claim permanently denied, cancel preserves existing cloud lock flag,
+verified destination-only purge, source registry/quota/ownership unchanged,
+then a fresh lawful request uses a different destination object. No old-run
+automatic resume or reauthorization. Test-only corrections decode numeric
+quota bytes exactly and qualify the transfer run identity in a joined query.
+
+`bounded_copy_queue_cursor_crosses_batch_and_wraps_distinct_runs` was green on
+actual reordered PG17. Five stale runs cross the four-run traversal bound;
+a replacement worker UUID with a shared app store makes progress, while two
+fresh app-store instances each restart the in-memory cursor and cannot reach
+the healthy run in that first bounded call. This is an explicit process restart
+residual, not a durable scheduler guarantee. Holding the first lawful object
+lease allows later object progress; an invalid object mapping within one Space
+cannot be manufactured through legitimate fixture authority, so no claim that
+all per-object invalid mappings are skipped. A production durable per-object
+next-attempt mechanism remains a design decision; no new authority or generic
+exception swallowing added.
+
+The expanded prefix60 clock lane passed 10/10 on actual PG17 (129.83s),
+including A's six boundary controls (both purge directions) and B's same-tx
+batch genesis control. Full final suite and ordinary checks still pending.

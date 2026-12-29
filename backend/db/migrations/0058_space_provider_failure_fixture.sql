@@ -121,7 +121,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        'PENDING_CATALOG_0057' THEN
+        '61936b12522c0cbca912cad7c1c76442dc4985312f9ee6f1b8d2ca1d93927536' THEN
         RAISE EXCEPTION 'duetvault transfer fixture preflight failed';
     END IF;
 END;

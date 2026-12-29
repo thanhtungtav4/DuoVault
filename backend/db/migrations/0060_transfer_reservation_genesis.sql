@@ -120,7 +120,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        'PENDING_CATALOG_0059' THEN
+        '7a590b6118e122f2aef7adfe12f1e5c9f6911784a12d46902ddb76579ded9899' THEN
         RAISE EXCEPTION 'duetvault transfer reservation provenance preflight failed';
     END IF;
 END;
