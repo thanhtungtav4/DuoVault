@@ -1150,3 +1150,201 @@ async fn request_and_cancel_in_one_transaction_require_two_distinct_head_advance
 async fn recipient_device_revoke_with_pending_source_preserves_exact_cleanup_and_cuts_content() {
     verified_copy_commit_and_source_cleanup(false, false, false, false, true).await;
 }
+
+/// The cursor is a bounded scheduling hint shared by clones of one store,
+/// not a proof of authority. Five distinct stale runs span the four-run
+/// scan budget; the first also has five objects so object-count pagination
+/// would starve the healthy run on the second call. No real provider I/O.
+#[tokio::test]
+async fn bounded_copy_queue_cursor_crosses_batch_and_wraps_distinct_runs() {
+    use duovault_postgres::{
+        FixtureTransferCapacityProof, FixtureTransferPurgeKind, fixture_transfer_begin_binding,
+    };
+    use uuid::Uuid;
+    let pg = store().await;
+    let mut spaces = Vec::new();
+    for _ in 0..6 {
+        spaces.push(joined(&pg).await);
+    }
+    spaces.sort_by_key(|(_, _, space)| space.as_uuid());
+    let mut runs = Vec::new();
+    for (index, (owner, member, space)) in spaces.into_iter().enumerate() {
+        let objects = match index {
+            0 => 5,
+            5 => 2,
+            _ => 1,
+        };
+        for _ in 0..objects {
+            let upload = reserve_and_fake_verify(&pg, owner, space).await;
+            let manifest: i64 =
+                sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+                    .bind(space.as_uuid())
+                    .fetch_one(&mut admin().await)
+                    .await
+                    .unwrap();
+            pg.commit_fake_space_upload(
+                owner,
+                FixtureCommitUpload {
+                    space_id: space,
+                    upload_id: upload.upload_id,
+                    operation_id: UploadOperationId::new(),
+                },
+                u64::try_from(manifest).unwrap(),
+            )
+            .await
+            .unwrap();
+        }
+        let request = intent(space, member).await;
+        pg.request_fake_space_transfer(owner, request, proof(owner, request))
+            .await
+            .unwrap();
+        let begin = FixtureTransferOperation {
+            operation: LifecycleOperationId::new(),
+            ..request
+        };
+        let req = pg
+            .observe_fake_transfer_requirements(member, begin)
+            .await
+            .unwrap();
+        let at = UnixSeconds::new(now());
+        let capacity = FixtureTransferCapacityProof::from_server_verification(
+            member,
+            begin,
+            req.destination_cloud,
+            req.destination_storage,
+            req.required,
+            req.required,
+            at,
+            UnixSeconds::new(at.get() + 60),
+        );
+        let reauth = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+            member.expected.account_id,
+            Some(member.device_id),
+            SensitiveOperationId::from_uuid(begin.operation.as_uuid()).unwrap(),
+            SensitiveAction::TransferOwnership {
+                space,
+                recipient: member.expected.account_id,
+            },
+            ReauthenticationMethod::VaultPassword,
+            at,
+            UnixSeconds::new(at.get() + 60),
+            fixture_transfer_begin_binding(member, begin, capacity),
+            GrantSessionBinding::from_server_session(member.session_id).unwrap(),
+        );
+        assert_eq!(
+            pg.begin_fake_space_transfer_copy(member, begin, reauth, capacity)
+                .await
+                .unwrap()
+                .object_count,
+            objects
+        );
+        if index < 5 {
+            let (tag,key):(Vec<u8>,i32)=sqlx::query_as("SELECT token_tag,tag_key_version FROM app.account_auth_sessions WHERE session_id=$1 AND account_id=$2 AND revoked_at IS NULL").bind(member.session_id).bind(member.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+            pg.logout_otp_session(tag.try_into().unwrap(), key)
+                .await
+                .unwrap();
+        }
+        runs.push((owner, begin, objects));
+    }
+    let healthy = runs.last().unwrap().1.transfer.as_uuid();
+    let worker = Uuid::new_v4();
+    // One bounded scan cannot reach the fifth denial. A clone shares the
+    // cursor, so the next poll must continue, not restart at the first key.
+    assert!(pg.claim_fake_transfer_copy(worker).await.unwrap().is_none());
+    let next = pg.clone();
+    let first = next
+        .claim_fake_transfer_copy(worker)
+        .await
+        .unwrap()
+        .expect("second poll crosses bounded scan");
+    assert_eq!(first.transfer, healthy);
+    assert_eq!(first.fence, 1);
+    pg.mark_fake_transfer_object_verified(
+        worker,
+        first.claim,
+        first.fence,
+        first.size,
+        first.digest,
+    )
+    .await
+    .unwrap();
+    // Reaching the final Space wraps fairly to the beginning. Healthy's
+    // second object is still reserved, so two more polls reach it again.
+    assert!(
+        next.claim_fake_transfer_copy(worker)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let second = pg
+        .claim_fake_transfer_copy(worker)
+        .await
+        .unwrap()
+        .expect("cursor wraps and continues");
+    assert_eq!(second.transfer, healthy);
+    assert_ne!(second.source.object, first.source.object);
+    assert_eq!(second.fence, 1);
+    pg.mark_fake_transfer_object_verified(
+        worker,
+        second.claim,
+        second.fence,
+        second.size,
+        second.digest,
+    )
+    .await
+    .unwrap();
+    for (_, run, objects) in &runs[..5] {
+        let rows:(i64,i64)=sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE state='reserved' AND generation=1 AND claim_id IS NULL AND worker_id IS NULL AND lease_until IS NULL AND verified_at IS NULL) FROM app.space_fixture_transfer_objects WHERE transfer_id=$1").bind(run.transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(
+            rows,
+            (
+                i64::try_from(*objects).unwrap(),
+                i64::try_from(*objects).unwrap()
+            )
+        );
+    }
+    // Cancel via current owner even for logged-out recipient. Existing
+    // scoped synthetic verifier cleanup (no provider byte claim) closes all
+    // destination obligations so this shared native lane stays isolated.
+    let total: u64 = runs.iter().map(|(_, _, objects)| *objects).sum();
+    for (owner, run, _) in &runs {
+        let (epoch, policy): (i64, i64) =
+            sqlx::query_as("SELECT epoch,policy_version FROM app.spaces WHERE space_id=$1")
+                .bind(run.space.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        let cancel = FixtureTransferOperation {
+            operation: LifecycleOperationId::new(),
+            epoch: Epoch::from_raw(u32::try_from(epoch).unwrap()).unwrap(),
+            policy_version: PolicyVersion::new(u64::try_from(policy).unwrap()),
+            ..*run
+        };
+        pg.cancel_fake_space_transfer(*owner, cancel).await.unwrap();
+    }
+    for _ in 0..total {
+        let purge = pg
+            .claim_fake_transfer_purge(worker)
+            .await
+            .unwrap()
+            .expect("lawful cancelled destination cleanup");
+        assert!(
+            runs.iter()
+                .any(|(_, run, _)| run.transfer.as_uuid() == purge.transfer)
+        );
+        assert_eq!(purge.kind, FixtureTransferPurgeKind::CancelledDestination);
+        pg.complete_fake_transfer_purge(worker, purge.claim, purge.fence, purge.endpoint.object)
+            .await
+            .unwrap();
+    }
+    for (_, run, objects) in runs {
+        let rows:(i64,i64)=sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE state='destination_purged') FROM app.space_fixture_transfer_objects WHERE transfer_id=$1").bind(run.transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(
+            rows,
+            (
+                i64::try_from(objects).unwrap(),
+                i64::try_from(objects).unwrap()
+            )
+        );
+    }
+}

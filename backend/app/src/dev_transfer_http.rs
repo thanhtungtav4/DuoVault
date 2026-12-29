@@ -805,6 +805,344 @@ async fn fixture_transfer_tcp_nonempty_copy_and_cancel_both_verified_orders() {
     }
 }
 
+/// A stale recipient session is a real authority cut, not a malformed
+/// registry row. A worker globally claims plans; a stalled first run must
+/// not starve a distinct healthy Space or gain any destination bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fixture_transfer_tcp_queue_skips_logged_out_recipient() {
+    let h1 = Harness::new().await;
+    let h2 = Harness::new().await;
+    let (blocked, healthy) = if h1.space.as_uuid() < h2.space.as_uuid() {
+        (h1, h2)
+    } else {
+        (h2, h1)
+    };
+    let blocked_transfer = Uuid::new_v4();
+    let healthy_transfer = Uuid::new_v4();
+    for (h, transfer) in [(&blocked, blocked_transfer), (&healthy, healthy_transfer)] {
+        assert_eq!(
+            api(
+                h.app,
+                "/v1/dev/transfers/request",
+                &h.owner_token,
+                h.operation(transfer).await
+            )
+            .await["phase"],
+            "transfer_waiting"
+        );
+        assert_eq!(
+            api(
+                h.app,
+                "/v1/dev/transfers/begin",
+                &h.member_token,
+                h.operation(transfer).await
+            )
+            .await["object_count"],
+            1
+        );
+    }
+    let blocked_destination = blocked.state(blocked_transfer).await.2;
+    let healthy_destination = healthy.state(healthy_transfer).await.2;
+    let (tag, key): (Vec<u8>, i32) = sqlx::query_as("SELECT token_tag,tag_key_version FROM app.account_auth_sessions WHERE session_id=$1 AND account_id=$2 AND revoked_at IS NULL")
+        .bind(blocked.member.session_id).bind(blocked.member.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    blocked
+        .pg
+        .logout_otp_session(tag.try_into().unwrap(), key)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT revoke_reason FROM app.account_auth_sessions WHERE session_id=$1"
+        )
+        .bind(blocked.member.session_id)
+        .fetch_one(&mut admin().await)
+        .await
+        .unwrap(),
+        "signed_out"
+    );
+    async fn assert_unknown(h: &Harness, destination: Uuid) {
+        let (status, body) = http(
+            h.destination,
+            "GET",
+            &format!(
+                "/internal/fake/v1/objects/{}/{destination}/copy-status",
+                h.destination_cloud.as_uuid()
+            ),
+            &h.destination_write,
+            &[],
+            4096,
+        )
+        .await;
+        assert_eq!(status, Some(200));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["state"],
+            "unknown"
+        );
+    }
+    assert_unknown(&blocked, blocked_destination).await;
+    assert_unknown(&healthy, healthy_destination).await;
+    // Capture the exact old-red outcome *after* verifying preserved state;
+    // child success alone can also mean Idle, so verify healthy DB + bytes.
+    let completed = finish(healthy.child("copy", 0)).await;
+    let blocked_row: (String, i64, bool, bool, bool, bool) = sqlx::query_as("SELECT state,generation,claim_id IS NULL,worker_id IS NULL,lease_until IS NULL,verified_at IS NULL FROM app.space_fixture_transfer_objects WHERE transfer_id=$1 AND source_object=$2")
+        .bind(blocked_transfer).bind(blocked.object).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(blocked_row, ("reserved".into(), 1, true, true, true, true));
+    assert_unknown(&blocked, blocked_destination).await;
+    blocked.assert_source().await;
+    healthy.assert_source().await;
+    assert!(
+        completed,
+        "stale first recipient must not block healthy transfer copy"
+    );
+    assert_eq!(healthy.state(healthy_transfer).await.1, "verified");
+    assert_eq!(
+        read_bytes(
+            healthy.destination,
+            healthy.destination_cloud.as_uuid(),
+            healthy_destination,
+            &healthy.destination_read,
+            healthy.bytes.len()
+        )
+        .await,
+        healthy.bytes
+    );
+    // Clean both runs using their still-current owners. Historical recipient
+    // logout must not become a new requirement for destination-only purge.
+    for (h, transfer) in [(&blocked, blocked_transfer), (&healthy, healthy_transfer)] {
+        assert_eq!(
+            api(
+                h.app,
+                "/v1/dev/transfers/cancel",
+                &h.owner_token,
+                h.operation(transfer).await
+            )
+            .await["phase"],
+            "open"
+        );
+        assert!(finish(h.child("purge", 0)).await);
+        assert_eq!(h.state(transfer).await.1, "destination_purged");
+        h.assert_source().await;
+    }
+}
+
+/// A cancelled copy's recipient may depart and a new candidate may arrive.
+/// The provider purge retains both historical participants, but may not take
+/// a newly discovered registry out of order. Exercise real topology drift
+/// between discovery and locks and ensure another Space progresses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fixture_transfer_tcp_purge_queue_skips_topology_drift() {
+    use duovault_domain::ids::{InviteId, JoinAttemptId, MembershipOperationId};
+    use duovault_postgres::{
+        FixtureInviteIssue, FixtureInviteProof, FixtureMemberDeparture, FixtureTopologyEvent,
+        FixtureTopologyProbe,
+    };
+    use sha2::{Digest, Sha256};
+    let h1 = Harness::new().await;
+    let h2 = Harness::new().await;
+    let (blocked, healthy) = if h1.space.as_uuid() < h2.space.as_uuid() {
+        (h1, h2)
+    } else {
+        (h2, h1)
+    };
+    let blocked_transfer = Uuid::new_v4();
+    let healthy_transfer = Uuid::new_v4();
+    // Each run is copied before introducing the other pending run, so the
+    // real worker uses the correct provider's scoped credentials.
+    for (h, transfer) in [(&blocked, blocked_transfer), (&healthy, healthy_transfer)] {
+        assert_eq!(
+            api(
+                h.app,
+                "/v1/dev/transfers/request",
+                &h.owner_token,
+                h.operation(transfer).await
+            )
+            .await["phase"],
+            "transfer_waiting"
+        );
+        assert_eq!(
+            api(
+                h.app,
+                "/v1/dev/transfers/begin",
+                &h.member_token,
+                h.operation(transfer).await
+            )
+            .await["object_count"],
+            1
+        );
+        assert!(finish(h.child("copy", 0)).await);
+        assert_eq!(h.state(transfer).await.1, "verified");
+        assert_eq!(
+            api(
+                h.app,
+                "/v1/dev/transfers/cancel",
+                &h.owner_token,
+                h.operation(transfer).await
+            )
+            .await["phase"],
+            "open"
+        );
+    }
+    let blocked_destination = blocked.state(blocked_transfer).await.2;
+    let healthy_destination = healthy.state(healthy_transfer).await.2;
+    let (epoch, policy): (i64, i64) =
+        sqlx::query_as("SELECT epoch,policy_version FROM app.spaces WHERE space_id=$1")
+            .bind(blocked.space.as_uuid())
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    blocked
+        .pg
+        .depart_fake_space_member(
+            blocked.member,
+            FixtureMemberDeparture {
+                space: blocked.space,
+                owner: blocked.owner.expected.account_id,
+                member: blocked.member.expected.account_id,
+                membership_operation: MembershipOperationId::new(),
+                lifecycle_operation: LifecycleOperationId::new(),
+                epoch: Epoch::from_raw(u32::try_from(epoch).unwrap()).unwrap(),
+                policy_version: PolicyVersion::new(u64::try_from(policy).unwrap()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let (candidate, _) = seed_actor(&blocked.pg).await;
+    blocked
+        .pg
+        .bind_fake_verified_device(candidate)
+        .await
+        .unwrap();
+    let invite = FixtureInviteIssue {
+        space: blocked.space,
+        invite: InviteId::new(),
+        expected_generation: blocked
+            .pg
+            .fake_invite_generation(blocked.owner, blocked.space)
+            .await
+            .unwrap(),
+        digest: Sha256::digest(Uuid::new_v4().as_bytes()).into(),
+    };
+    blocked
+        .pg
+        .issue_fake_invite(blocked.owner, invite)
+        .await
+        .unwrap();
+    let (events, mut seen) = tokio::sync::mpsc::channel(1);
+    let (resume, go) = tokio::sync::mpsc::channel(1);
+    let worker = Uuid::new_v4();
+    let pg = healthy.pg.clone();
+    let claim_task = tokio::spawn(async move {
+        let mut probe = FixtureTopologyProbe::new(events, go);
+        pg.claim_fake_transfer_purge_with_probe(worker, &mut probe)
+            .await
+    });
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), seen.recv())
+            .await
+            .unwrap(),
+        Some(FixtureTopologyEvent::Discovered(1))
+    );
+    // Third account is now newly pending; historical old member remains in
+    // immutable transfer obligations. Exact participant set changed.
+    let presentation = FixtureInviteProof {
+        space: blocked.space,
+        owner: blocked.owner.expected.account_id,
+        invite: invite.invite,
+        attempt: JoinAttemptId::new(),
+        digest: invite.digest,
+        ip_tag: Sha256::digest(Uuid::new_v4().as_bytes()).into(),
+    };
+    blocked
+        .pg
+        .consume_fake_invite(candidate, presentation)
+        .await
+        .unwrap();
+    resume.send(()).await.unwrap();
+    // New implementation may report discovery/lock for the next candidate;
+    // old implementation returns Err immediately on first stale topology.
+    let mut claim_task = claim_task;
+    let result=tokio::time::timeout(Duration::from_secs(10),async {loop{tokio::select!{r=&mut claim_task=>break r.unwrap(),event=seen.recv()=>{match event{Some(e)=>{assert_ne!(e,FixtureTopologyEvent::Locked(1));resume.send(()).await.unwrap();},None=>break claim_task.await.unwrap()}}}}}).await.unwrap();
+    assert_eq!(
+        blocked.state(blocked_transfer).await.1,
+        "destination_purge_pending"
+    );
+    assert_eq!(
+        read_bytes(
+            blocked.destination,
+            blocked.destination_cloud.as_uuid(),
+            blocked_destination,
+            &blocked.destination_read,
+            blocked.bytes.len()
+        )
+        .await,
+        blocked.bytes
+    );
+    let plan = result
+        .expect("stale first topology must not starve healthy purge")
+        .expect("healthy purge candidate");
+    assert_eq!(plan.transfer, healthy_transfer);
+    assert_eq!(plan.endpoint.object, healthy_destination);
+    assert_eq!(plan.kind, FixtureTransferPurgeKind::CancelledDestination);
+    let path = format!(
+        "/internal/fake/v1/objects/{}/{healthy_destination}",
+        healthy.destination_cloud.as_uuid()
+    );
+    assert_eq!(
+        healthy
+            .pg
+            .resolve_fake_transfer_purge(worker, plan.claim, plan.fence)
+            .await
+            .unwrap()
+            .endpoint
+            .object,
+        healthy_destination
+    );
+    assert_eq!(
+        http(
+            healthy.destination,
+            "DELETE",
+            &path,
+            &healthy.destination_delete,
+            &[],
+            4096
+        )
+        .await
+        .0,
+        Some(204)
+    );
+    let (code, b) = http(
+        healthy.destination,
+        "GET",
+        &format!("{path}/verification"),
+        &healthy.destination_delete,
+        &[],
+        4096,
+    )
+    .await;
+    assert_eq!(code, Some(200));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b).unwrap()["state"],
+        "absent"
+    );
+    healthy
+        .pg
+        .complete_fake_transfer_purge(worker, plan.claim, plan.fence, healthy_destination)
+        .await
+        .unwrap();
+    assert_eq!(
+        healthy.state(healthy_transfer).await.1,
+        "destination_purged"
+    );
+    assert!(finish(blocked.child("purge", 0)).await);
+    assert_eq!(
+        blocked.state(blocked_transfer).await.1,
+        "destination_purged"
+    );
+    blocked.assert_source().await;
+    healthy.assert_source().await;
+}
+
 #[tokio::test]
 async fn fixture_transfer_tcp_insufficient_actual_capacity_never_plans_bytes() {
     let h = Harness::with_capacity(Some(MIB)).await;

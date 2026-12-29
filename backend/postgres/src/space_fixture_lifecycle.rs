@@ -166,22 +166,36 @@ pub(crate) async fn lock_lifecycle_participants(
     conn: &mut PgConnection,
     space: SpaceId,
 ) -> Result<SpaceRow, StoreError> {
+    try_lock_lifecycle_participants_for_queue(conn, space, None, 1)
+        .await?
+        .ok_or(INVALID)
+}
+/// Queue caller may retry only a typed participant topology change in a
+/// fresh transaction; malformed rows or database failure still propagate.
+pub(crate) async fn try_lock_lifecycle_participants_for_queue(
+    conn: &mut PgConnection,
+    space: SpaceId,
+    probe: Option<&mut crate::FixtureTopologyProbe>,
+    attempt: u8,
+) -> Result<Option<SpaceRow>, StoreError> {
     // Include already pending invite participant; deterministic lock order
     // and recheck prevents new participants appearing while waiting.
     let owner = find_owner(conn, space).await?;
-    if !matches!(
-        crate::space_fixture_security::lock_revocation_participants(conn, owner, None, 1).await?,
-        crate::space_fixture_security::ParticipantLock::Stable
+    if matches!(
+        crate::space_fixture_security::lock_revocation_participants(conn, owner, probe, attempt)
+            .await?,
+        crate::space_fixture_security::ParticipantLock::TopologyChanged
     ) {
-        return Err(INVALID);
+        return Ok(None);
     }
     crate::space_fixture_invite::lock_quota(conn, owner).await?;
     let row = lock_space(conn, space).await?;
     if row.owner != owner {
-        return Err(INVALID);
+        return Ok(None);
     }
-    Ok(row)
+    Ok(Some(row))
 }
+
 async fn mutate(
     conn: &mut PgConnection,
     actor: FixtureVerifiedDevice,

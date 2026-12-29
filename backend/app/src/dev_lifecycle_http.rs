@@ -277,6 +277,250 @@ async fn exited(mut child: ChildGuard) -> String {
     .await
     .unwrap()
 }
+/// Item-only deletion leaves the Space open for a real new invite. The
+/// first candidate's registry topology can therefore change while the
+/// worker discovers its lock set; it must not block an unrelated Space.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fixture_lifecycle_tcp_deletion_queue_skips_topology_drift() {
+    use duovault_domain::ids::{InviteId, ItemId, ItemOperationId, JoinAttemptId};
+    use duovault_postgres::{
+        FixtureInviteIssue, FixtureInviteProof, FixtureItemMutation, FixtureItemOperation,
+        FixtureTopologyEvent, FixtureTopologyProbe, fixture_item_binding,
+    };
+    use sha2::{Digest, Sha256};
+    let pg = store().await;
+    let (a, ac) = seed_actor(&pg).await;
+    let (b, bc) = seed_actor(&pg).await;
+    pg.bind_fake_verified_device(a).await.unwrap();
+    pg.bind_fake_verified_device(b).await.unwrap();
+    let mut c1 = create_input(ac);
+    c1.delete_mode = DeleteMode::Immediate;
+    let mut c2 = create_input(bc);
+    c2.delete_mode = DeleteMode::Immediate;
+    let s1 = c1.space_id;
+    let s2 = c2.space_id;
+    pg.create_fake_space(a, c1).await.unwrap();
+    pg.create_fake_space(b, c2).await.unwrap();
+    let ((blocked, blocked_cloud, blocked_space), (healthy, healthy_cloud, healthy_space)) =
+        if s1.as_uuid() < s2.as_uuid() {
+            ((a, ac, s1), (b, bc, s2))
+        } else {
+            ((b, bc, s2), (a, ac, s1))
+        };
+    let write = token();
+    let delete_token = token();
+    let read = token();
+    let (provider, _provider_task) = listen(
+        duovault_token_broker::fake_provider::read_capable_router(&write, &delete_token, &read)
+            .unwrap(),
+    )
+    .await;
+    let blocked_object = publish(
+        &pg,
+        blocked,
+        blocked_space,
+        blocked_cloud,
+        provider,
+        &write,
+        &fixture_bytes(129),
+    )
+    .await;
+    let healthy_object = publish(
+        &pg,
+        healthy,
+        healthy_space,
+        healthy_cloud,
+        provider,
+        &write,
+        &fixture_bytes(141),
+    )
+    .await;
+    for (actor, space, object) in [
+        (blocked, blocked_space, blocked_object),
+        (healthy, healthy_space, healthy_object),
+    ] {
+        let (item,epoch,policy,generation):(Uuid,i64,i64,i64)=sqlx::query_as("SELECT i.item_id,s.epoch,s.policy_version,i.generation FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.space_item_deletions i ON i.space_id=u.space_id AND i.item_id=u.item_id JOIN app.spaces s ON s.space_id=u.space_id WHERE o.object_id=$1").bind(object).fetch_one(&mut admin().await).await.unwrap();
+        let input = FixtureItemOperation {
+            space_id: space,
+            item_id: ItemId::from_uuid(item).unwrap(),
+            operation_id: ItemOperationId::new(),
+            item_generation: u64::try_from(generation).unwrap(),
+            epoch: Epoch::from_raw(u32::try_from(epoch).unwrap()).unwrap(),
+            policy_version: PolicyVersion::new(u64::try_from(policy).unwrap()),
+        };
+        let at = now();
+        let proof = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+            actor.expected.account_id,
+            Some(actor.device_id),
+            SensitiveOperationId::from_uuid(input.operation_id.as_uuid()).unwrap(),
+            SensitiveAction::DeleteItem {
+                space,
+                item: input.item_id,
+            },
+            ReauthenticationMethod::VaultPassword,
+            at,
+            UnixSeconds::new(at.get() + 60),
+            fixture_item_binding(actor, input, false),
+            GrantSessionBinding::from_server_session(actor.session_id).unwrap(),
+        );
+        assert_eq!(
+            pg.request_fake_item_delete(actor, input, proof)
+                .await
+                .unwrap(),
+            FixtureItemMutation::Applied
+        );
+    }
+    let (candidate, _) = seed_actor(&pg).await;
+    pg.bind_fake_verified_device(candidate).await.unwrap();
+    let invite = FixtureInviteIssue {
+        space: blocked_space,
+        invite: InviteId::new(),
+        expected_generation: pg
+            .fake_invite_generation(blocked, blocked_space)
+            .await
+            .unwrap(),
+        digest: Sha256::digest(Uuid::new_v4().as_bytes()).into(),
+    };
+    pg.issue_fake_invite(blocked, invite).await.unwrap();
+    let (events, mut seen) = tokio::sync::mpsc::channel(1);
+    let (resume, go) = tokio::sync::mpsc::channel(1);
+    let worker = Uuid::new_v4();
+    let claim_pg = pg.clone();
+    let mut task = tokio::spawn(async move {
+        let mut probe = FixtureTopologyProbe::new(events, go);
+        claim_pg
+            .claim_fake_deletion_with_probe(worker, &mut probe)
+            .await
+    });
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), seen.recv())
+            .await
+            .unwrap(),
+        Some(FixtureTopologyEvent::Discovered(1))
+    );
+    pg.consume_fake_invite(
+        candidate,
+        FixtureInviteProof {
+            space: blocked_space,
+            owner: blocked.expected.account_id,
+            invite: invite.invite,
+            attempt: JoinAttemptId::new(),
+            digest: invite.digest,
+            ip_tag: Sha256::digest(Uuid::new_v4().as_bytes()).into(),
+        },
+    )
+    .await
+    .unwrap();
+    resume.send(()).await.unwrap();
+    let result=tokio::time::timeout(Duration::from_secs(10),async {loop{tokio::select!{r=&mut task=>break r.unwrap(),event=seen.recv()=>{match event{Some(e)=>{assert_ne!(e,FixtureTopologyEvent::Locked(1));resume.send(()).await.unwrap();},None=>break task.await.unwrap()}}}}}).await.unwrap();
+    let unchanged:(String,String,i64)=sqlx::query_as("SELECT i.state,q.state,(SELECT count(*) FROM app.space_fixture_deletion_jobs j WHERE j.object_id=o.object_id AND j.state<>'pending') FROM app.space_upload_object_registry o JOIN app.space_item_uploads u USING(upload_id) JOIN app.space_item_deletions i ON i.space_id=u.space_id AND i.item_id=u.item_id JOIN app.account_quota_ledger_entries q ON q.space_id=u.space_id AND q.entry_id=u.item_id WHERE o.object_id=$1").bind(blocked_object).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        unchanged,
+        ("delete_pending_provider".into(), "used".into(), 0)
+    );
+    let check = |connection: Uuid, object: Uuid| {
+        format!("/internal/fake/v1/objects/{connection}/{object}/verification")
+    };
+    let (status, body) = http(
+        provider,
+        "GET",
+        &check(blocked_cloud.as_uuid(), blocked_object),
+        &delete_token,
+        &[],
+        4096,
+    )
+    .await;
+    assert_eq!(status, Some(200));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["state"],
+        "present"
+    );
+    let plan = result
+        .expect("stale first topology must not starve healthy deletion")
+        .expect("healthy deletion candidate");
+    assert_eq!(plan.space, healthy_space.as_uuid());
+    assert_eq!(plan.object, healthy_object);
+    assert_eq!(plan.episode, None);
+    async fn erase(
+        pg: &PgStore,
+        worker: Uuid,
+        plan: FixtureDeletionClaim,
+        provider: SocketAddr,
+        token: &str,
+    ) {
+        assert_eq!(
+            pg.resolve_fake_deletion(worker, plan.claim, plan.fence)
+                .await
+                .unwrap(),
+            plan
+        );
+        // Wrong registered object cannot acknowledge or spend this claim.
+        assert!(
+            pg.complete_fake_deletion(worker, plan.claim, plan.fence, Uuid::new_v4())
+                .await
+                .is_err()
+        );
+        let unchanged: (String, i64) = sqlx::query_as(
+            "SELECT state,generation FROM app.space_fixture_deletion_jobs WHERE claim_id=$1",
+        )
+        .bind(plan.claim)
+        .fetch_one(&mut admin().await)
+        .await
+        .unwrap();
+        assert_eq!(
+            unchanged,
+            ("claimed".to_owned(), i64::try_from(plan.fence).unwrap())
+        );
+        let path = format!(
+            "/internal/fake/v1/objects/{}/{}",
+            plan.connection, plan.object
+        );
+        assert_eq!(
+            http(provider, "DELETE", &path, token, &[], 4096).await.0,
+            Some(204)
+        );
+        let (status, body) = http(
+            provider,
+            "GET",
+            &format!("{path}/verification"),
+            token,
+            &[],
+            4096,
+        )
+        .await;
+        assert_eq!(status, Some(200));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["state"],
+            "absent"
+        );
+        pg.complete_fake_deletion(worker, plan.claim, plan.fence, plan.object)
+            .await
+            .unwrap();
+    }
+    erase(&pg, worker, plan, provider, &delete_token).await;
+    let complete: String =
+        sqlx::query_scalar("SELECT state FROM app.space_fixture_deletion_jobs WHERE object_id=$1")
+            .bind(healthy_object)
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap();
+    assert_eq!(complete, "verified");
+    let exact:(String,Uuid,Uuid,String)=sqlx::query_as("SELECT q.last_operation_kind,q.last_operation_space_id,q.last_operation_added_by_account_id,e.state FROM app.account_quota_ledgers q JOIN app.account_quota_ledger_entries e ON e.account_id=q.account_id AND e.entry_id=q.last_operation_item_id JOIN app.space_item_uploads u ON u.space_id=e.space_id AND u.item_id=e.entry_id JOIN app.space_upload_object_registry o ON o.upload_id=u.upload_id WHERE o.object_id=$1").bind(healthy_object).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        exact,
+        (
+            "release_item".to_owned(),
+            healthy_space.as_uuid(),
+            healthy.expected.account_id.as_uuid(),
+            "released".to_owned()
+        )
+    );
+    let worker = Uuid::new_v4();
+    let first = pg.claim_fake_deletion(worker).await.unwrap().unwrap();
+    assert_eq!(first.object, blocked_object);
+    erase(&pg, worker, first, provider, &delete_token).await;
+}
+
 #[tokio::test]
 async fn fixture_lifecycle_tcp_real_worker_kill_restart_verified_absence() {
     use std::os::unix::process::ExitStatusExt;

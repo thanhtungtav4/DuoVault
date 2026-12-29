@@ -47,7 +47,7 @@ impl FixtureTopologyProbe {
     ) -> Self {
         Self { observed, resume }
     }
-    async fn pause(&mut self, event: FixtureTopologyEvent) -> Result<(), StoreError> {
+    pub(crate) async fn pause(&mut self, event: FixtureTopologyEvent) -> Result<(), StoreError> {
         self.observed.send(event).await.map_err(|_| INVALID)?;
         self.resume.recv().await.ok_or(INVALID)?;
         Ok(())
