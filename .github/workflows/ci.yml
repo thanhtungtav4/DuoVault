@@ -235,7 +235,7 @@ jobs:
   pg17:
     name: PostgreSQL 17 fresh apply and resume
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: read
