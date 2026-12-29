@@ -120,7 +120,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        '6fef03a74db3a6930fbee43757c57df57410c32a6691ed15790bdc1f8fa19b39' THEN
+        'PENDING_CATALOG_0056' THEN
         RAISE EXCEPTION 'duetvault cloud migration fixture preflight failed';
     END IF;
 END;

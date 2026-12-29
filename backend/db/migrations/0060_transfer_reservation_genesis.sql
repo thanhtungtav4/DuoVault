@@ -120,13 +120,13 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        '7a590b6118e122f2aef7adfe12f1e5c9f6911784a12d46902ddb76579ded9899' THEN
+        'PENDING_CATALOG_0059' THEN
         RAISE EXCEPTION 'duetvault transfer reservation provenance preflight failed';
     END IF;
 END;
 $preflight$;
 
--- Provisional exact predecessor 0059 r5; repin if A2 changes.
+-- Reordered predecessor 0059; measure actual catalog before executing.
 -- Historical runs intentionally retain NULL. No default, backfill, or ACL change.
 ALTER TABLE app.space_fixture_transfer_runs ADD COLUMN genesis_txid xid8;
 

@@ -15,11 +15,19 @@ use duovault_domain::{
 use duovault_postgres::{
     FixtureCommitUpload, FixtureTransferCapacityProof, FixtureTransferOperation,
     FixtureVerifiedDevice, PgStore, fixture_transfer_begin_binding,
+    fixture_transfer_commit_binding,
 };
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
-async fn copying(pg: &PgStore) -> (FixtureVerifiedDevice, FixtureTransferOperation, Uuid) {
+async fn copying_with_member(
+    pg: &PgStore,
+) -> (
+    FixtureVerifiedDevice,
+    FixtureVerifiedDevice,
+    FixtureTransferOperation,
+    Uuid,
+) {
     let (owner, member, space) = joined(pg).await;
     let upload = reserve_and_fake_verify(pg, owner, space).await;
     let mv: i64 = sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
@@ -78,7 +86,11 @@ async fn copying(pg: &PgStore) -> (FixtureVerifiedDevice, FixtureTransferOperati
     pg.begin_fake_space_transfer_copy(member, begin, reauth, capacity)
         .await
         .unwrap();
-    (owner, begin, upload.objects[0].object_id)
+    (owner, member, begin, upload.objects[0].object_id)
+}
+async fn copying(pg: &PgStore) -> (FixtureVerifiedDevice, FixtureTransferOperation, Uuid) {
+    let (owner, _, begin, object) = copying_with_member(pg).await;
+    (owner, begin, object)
 }
 async fn next_second(conn: &mut PgConnection) -> i64 {
     let at: i64 = sqlx::query_scalar(
@@ -248,12 +260,14 @@ async fn expired_copy_claim_receipt_denies_after_actual_120_seconds() {
         .await
         .unwrap();
         if actual >= deadline {
+            assert_eq!(actual, deadline, "must observe exact half-open boundary");
             break;
         }
         tokio::time::sleep(std::time::Duration::from_secs(
-            u64::try_from(deadline - actual).unwrap(),
+            u64::try_from((deadline - actual - 1).max(0)).unwrap(),
         ))
         .await;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert!(
         pg.mark_fake_transfer_object_verified(
@@ -268,7 +282,7 @@ async fn expired_copy_claim_receipt_denies_after_actual_120_seconds() {
     );
     let mut tx = db.begin().await.unwrap();
     locked_role(&mut tx, begin.transfer.as_uuid(), object).await;
-    let bad=sqlx::query("WITH t AS MATERIALIZED(SELECT date_trunc('second',clock_timestamp()) AS at) UPDATE app.space_fixture_transfer_objects SET state='verified',generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,verified_at=t.at,updated_at=t.at FROM t WHERE claim_id=$1").bind(claim).execute(&mut *tx).await.unwrap_err();
+    let bad=sqlx::query("UPDATE app.space_fixture_transfer_objects SET state='verified',generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,verified_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1").bind(claim).bind(deadline-1).execute(&mut *tx).await.unwrap_err();
     assert_eq!(
         bad.as_database_error().and_then(|e| e.code()).as_deref(),
         Some("55000")
@@ -276,6 +290,115 @@ async fn expired_copy_claim_receipt_denies_after_actual_120_seconds() {
     tx.rollback().await.unwrap();
     let state:(String,i64,bool)=sqlx::query_as("SELECT state,generation,verified_at IS NULL FROM app.space_fixture_transfer_objects WHERE claim_id=$1").bind(claim).fetch_one(&mut db).await.unwrap();
     assert_eq!(state, ("copy_claimed".into(), generation, true));
+}
+
+// Produce a real native published ownership composite, without global worker
+// selection; only the raw claim/receipt controls below are rolled back.
+async fn published(pg: &PgStore) -> (FixtureTransferOperation, Uuid) {
+    let (_, member, begin, object) = copying_with_member(pg).await;
+    let mut db = admin().await;
+    let mut tx = db.begin().await.unwrap();
+    locked_role(&mut tx, begin.transfer.as_uuid(), object).await;
+    let claim = initial_raw_claim(&mut tx, begin.transfer.as_uuid(), object, "copy_claimed").await;
+    let n=sqlx::query("WITH t AS MATERIALIZED(SELECT date_trunc('second',clock_timestamp()) AS at) UPDATE app.space_fixture_transfer_objects SET state='verified',generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,verified_at=t.at,updated_at=t.at FROM t WHERE claim_id=$1").bind(claim).execute(&mut *tx).await.unwrap().rows_affected();
+    assert_eq!(n, 1);
+    tx.commit().await.unwrap();
+    let commit = FixtureTransferOperation {
+        transfer: begin.transfer,
+        ..intent(begin.space, member).await
+    };
+    let at = UnixSeconds::new(now());
+    let grant = VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        member.expected.account_id,
+        Some(member.device_id),
+        SensitiveOperationId::from_uuid(commit.operation.as_uuid()).unwrap(),
+        SensitiveAction::TransferOwnership {
+            space: begin.space,
+            recipient: member.expected.account_id,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        fixture_transfer_commit_binding(member, commit),
+        GrantSessionBinding::from_server_session(member.session_id).unwrap(),
+    );
+    pg.commit_fake_space_transfer(member, commit, grant)
+        .await
+        .unwrap();
+    (begin, object)
+}
+#[tokio::test]
+async fn source_purge_claim_real_second_crossing_uses_authoritative_clock() {
+    let pg = store().await;
+    let (begin, object) = published(&pg).await;
+    let mut db = admin().await;
+    let mut tx = db.begin().await.unwrap();
+    locked_role(&mut tx, begin.transfer.as_uuid(), object).await;
+    let at = next_second(&mut tx).await;
+    let (event,lease):(i64,i64)=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state='source_purge_claimed',generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5+120),updated_at=to_timestamp($5) WHERE transfer_id=$1 AND source_object=$2 RETURNING extract(epoch FROM updated_at)::bigint,extract(epoch FROM lease_until)::bigint").bind(begin.transfer.as_uuid()).bind(object).bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(at).fetch_one(&mut *tx).await.unwrap();
+    assert!(event > at);
+    assert_eq!(lease - event, 120);
+    tx.rollback().await.unwrap();
+}
+#[tokio::test]
+async fn source_purge_receipt_real_second_crossing_uses_authoritative_clock() {
+    let pg = store().await;
+    let (begin, object) = published(&pg).await;
+    let mut db = admin().await;
+    let mut tx = db.begin().await.unwrap();
+    locked_role(&mut tx, begin.transfer.as_uuid(), object).await;
+    let claim = initial_raw_claim(
+        &mut tx,
+        begin.transfer.as_uuid(),
+        object,
+        "source_purge_claimed",
+    )
+    .await;
+    let at = next_second(&mut tx).await;
+    let (event,purged):(i64,i64)=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state='source_purged',generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,purged_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1 RETURNING extract(epoch FROM updated_at)::bigint,extract(epoch FROM purged_at)::bigint").bind(claim).bind(at).fetch_one(&mut *tx).await.unwrap();
+    assert!(event > at);
+    assert_eq!(purged, event);
+    tx.rollback().await.unwrap();
+}
+#[tokio::test]
+async fn null_future_stale_and_mutated_verified_times_remain_denied() {
+    let pg = store().await;
+    let (_, begin, object) = copying(&pg).await;
+    let mut db = admin().await;
+    for timestamp in [None, Some(3_i64), Some(-3_i64)] {
+        let mut tx = db.begin().await.unwrap();
+        locked_role(&mut tx, begin.transfer.as_uuid(), object).await;
+        let bad=sqlx::query("WITH t AS MATERIALIZED(SELECT date_trunc('second',clock_timestamp())+make_interval(secs=>$5::bigint::double precision) AS at) UPDATE app.space_fixture_transfer_objects SET state='copy_claimed',generation=generation+1,worker_id=$3,claim_id=$4,lease_until=t.at+interval '120 seconds',updated_at=t.at FROM t WHERE transfer_id=$1 AND source_object=$2").bind(begin.transfer.as_uuid()).bind(object).bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(timestamp).execute(&mut *tx).await.unwrap_err();
+        assert_eq!(
+            bad.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("55000")
+        );
+        tx.rollback().await.unwrap();
+    }
+    let (begin, object) = published(&pg).await;
+    let mut tx = db.begin().await.unwrap();
+    locked_role(&mut tx, begin.transfer.as_uuid(), object).await;
+    let bad=sqlx::query("WITH t AS MATERIALIZED(SELECT date_trunc('second',clock_timestamp()) AS at) UPDATE app.space_fixture_transfer_objects SET state='source_purge_claimed',generation=generation+1,worker_id=$3,claim_id=$4,lease_until=t.at+interval '120 seconds',updated_at=t.at,verified_at=verified_at-interval '1 second' FROM t WHERE transfer_id=$1 AND source_object=$2").bind(begin.transfer.as_uuid()).bind(object).bind(Uuid::new_v4()).bind(Uuid::new_v4()).execute(&mut *tx).await.unwrap_err();
+    assert_eq!(
+        bad.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("55000")
+    );
+    tx.rollback().await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    locked_role(&mut tx, begin.transfer.as_uuid(), object).await;
+    let claim = initial_raw_claim(
+        &mut tx,
+        begin.transfer.as_uuid(),
+        object,
+        "source_purge_claimed",
+    )
+    .await;
+    let bad=sqlx::query("WITH t AS MATERIALIZED(SELECT date_trunc('second',clock_timestamp()) AS at) UPDATE app.space_fixture_transfer_objects SET state='source_purged',generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,purged_at=t.at,updated_at=t.at,verified_at=verified_at-interval '1 second' FROM t WHERE claim_id=$1").bind(claim).execute(&mut *tx).await.unwrap_err();
+    assert_eq!(
+        bad.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("55000")
+    );
+    tx.rollback().await.unwrap();
 }
 
 #[tokio::test]

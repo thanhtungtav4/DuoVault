@@ -1572,3 +1572,6 @@ async fn copying_cloud_lock_clear_never_revives_old_claim_and_owner_can_cancel()
         assert_eq!(source_before, source_after);
     }
 }
+
+#[path = "space_transfer_clock_repair_fixture.rs"]
+mod clock_repair;

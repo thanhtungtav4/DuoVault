@@ -22,8 +22,7 @@ pub const EXPECTED_MIGRATION_VERSION: u32 = 60;
 /// SHA-256 của danh sách sự kiện catalog sau [`EXPECTED_MIGRATION_VERSION`]
 /// trên PostgreSQL 17. Thêm migration thì đổi cả hai hằng cùng lúc; cách lấy
 /// giá trị mới ở `backend/README.md`.
-pub const EXPECTED_SCHEMA_SHA256: &str =
-    "7f5059d7e72771eea86d87dd906b47be69536eac11646c35c86b5618d3f6bb95";
+pub const EXPECTED_SCHEMA_SHA256: &str = "PENDING_WORK8B_CATALOG_REPIN";
 
 /// Lý do chưa sẵn sàng, chỉ cho log nội bộ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

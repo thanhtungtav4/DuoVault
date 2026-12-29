@@ -37256,15 +37256,15 @@ def mutation_fixtures_0054(sql):
     return fixtures
 
 # Exact additive Work8 followup statements, pinned after actual PG17 review.
-MIGRATION_0055 = MIGRATIONS_DIR / "0055_space_delete_mode_fixture.sql"
-MIGRATION_0056 = MIGRATIONS_DIR / "0056_space_cloud_migration_fixture.sql"
-MIGRATION_0057 = MIGRATIONS_DIR / "0057_space_provider_failure_fixture.sql"
-MIGRATION_0058 = MIGRATIONS_DIR / "0058_transfer_worker_clock.sql"
+MIGRATION_0056 = MIGRATIONS_DIR / "0056_space_delete_mode_fixture.sql"
+MIGRATION_0057 = MIGRATIONS_DIR / "0057_space_cloud_migration_fixture.sql"
+MIGRATION_0058 = MIGRATIONS_DIR / "0058_space_provider_failure_fixture.sql"
+MIGRATION_0055 = MIGRATIONS_DIR / "0055_transfer_worker_clock.sql"
 MIGRATION_0059 = MIGRATIONS_DIR / "0059_space_expiry_extension_fixture.sql"
 MIGRATION_0060 = MIGRATIONS_DIR / "0060_transfer_reservation_genesis.sql"
-_EXPECTED_0055_STATEMENTS = (
+_EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
-    '2f20a95fd2ef580237bd3cda7f87fc2b4220882c187f32bdf99b9dda834c59f9',
+    '0c4b57e93fe3f86e6122935d577ba4142d83cbb4a631c80fbb274b6e9509e30e',
     '9755e8902b684b74cca4e8636eaefbdf71f755acbfca01fb4a04caeb7a0900f2',
     '8331e437ba1e654eb70b2a1df36ffe328005dda6681f70f531f6f84d596f987b',
     'e61ef3c79d430ac2ac97706da2b144147904017b0e9be0cdc63c6cd34436e73e',
@@ -37281,9 +37281,9 @@ _EXPECTED_0055_STATEMENTS = (
     'df8589bb0e2f52e777eb8cd73791cc60d2f97e41fc59c4e3451a51201902a82e',
     '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
 )
-_EXPECTED_0056_STATEMENTS = (
+_EXPECTED_0057_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
-    '24f199450df71ac3b1bac81c8238fbbb1f9bd9d948fd371c6f38fe7fee2a7de4',
+    'a537d1aea38becb9c3f5197ae1d57ffb647b0bab31781be8af5f2303827fdcfe',
     '3f0ec7a1f83b4cf8204ae7741dedecf92b15707dd796231362c6f475046a6e2f',
     '3acc95baf0c6ae2f376a580f069197658eca7a73d5160ea8a38f8a92f46c0068',
     'c6b79fcf72ce08a790aab92863378c5391eab40cb047c97f46fdd9441dde1c6b',
@@ -37317,9 +37317,9 @@ _EXPECTED_0056_STATEMENTS = (
     '5a6da7b6c0994a339fc3b34b848e08342b0db588d3a08a313c9ec114ddfe5989',
     '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
 )
-_EXPECTED_0057_STATEMENTS = (
+_EXPECTED_0058_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
-    '5a4686815f50f8ed51eb6f2f8dfa8d05b247009704f3fbb23d925838c5682552',
+    '675418eb1b769b41ba8ef63746a0876a3dc288027055fd8ec1fbde871d23bb09',
     '2cf4435152a7d481ff6359bd890a4f8f43f5b43e30ceaae732cb6e6b5fadf038',
     '8fbbedeb036718a821af111159bdfc82567b28fb63e4493bc16d3fdbc9ac4214',
     '22dedaa5e6b08322f178cbb83be9215530121deff604ef0a805fd3bc576b4265',
@@ -37332,16 +37332,15 @@ _EXPECTED_0057_STATEMENTS = (
     '4870a0582affef237baddbc8077ed8c56f62c03be124a13e63a7bb54c096c87b',
     '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
 )
-_EXPECTED_0058_STATEMENTS = (
+_EXPECTED_0055_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
-    '063b939fd6c90f15923659530eeabc7127abcfdd6a8dccc2bc7d00cd5d30ac19',
+    '194c5e8e263b3badc04b0aad2667e6c647bb659ec7a43c6f71034d5ebcb0f885',
     'a74fbee164d59a44946ef3c3fde02da1884aa07a98ed834913e4a8deb87f22b1',
     '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
 )
-
 _EXPECTED_0059_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
-    'fa74cd1fc49d6662ec9a4bfe4e7accb8f1897ab3549c53a63db2e2a288e054f3',
+    '7f73739a1826d17f6bf47b67e6449e1c093fff6327cccf99985810eb9dc8906b',
     'af6fd9e34bc0d84324b0adbe1db3450f03b9d4626fdf8a6fcf466340825558f1',
     'da2104046f2aa4127b3b68ab6b632dd908a0921b7a1fcb7f64a60384e69d24ba',
     'e41c71e80de78696e7bb8dda5dee2817d40d7b592bd78b6cd546c515c26fd10b',
@@ -37383,7 +37382,7 @@ _EXPECTED_0059_STATEMENTS = (
 
 _EXPECTED_0060_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
-    '70c490154708b95c3bb004602c4322b32ff1758e09ace7a681ea277949a5e8c2',
+    '771129b22581ec8d5f68fbc4fbb8e2a19e0c0f44e7c955122d01ca57e9e95de9',
     'd02b877c260042bde0ac0e21d83d1ae5096dc19f5a435d971c0bc65a63ab1cdc',
     'cf3cbb76b94da72190f4dcf4bbed1ec062e08a1c4ae4c7a3f53523f6a5049b38',
     'a4728128269b00eedbae741223a6f90d08521c673b13f162b916d030b2152972',
@@ -37396,18 +37395,20 @@ def _validate_followup(sql, expected, label):
     checker.check(observed == expected, label)
     return checker.checks, checker.failures
 
-def validate_0055(sql):
-    return _validate_followup(sql, _EXPECTED_0055_STATEMENTS, "0055 exact delete-mode source, dual operation refs, audit and audience")
-
 def validate_0056(sql):
-    return _validate_followup(sql, _EXPECTED_0056_STATEMENTS, "0056 exact cloud migration inventory, quota hold/release, source read and cleanup")
+    return _validate_followup(sql, _EXPECTED_0056_STATEMENTS, "0056 exact delete-mode source, dual operation refs, audit and audience")
 
 def validate_0057(sql):
-    return _validate_followup(sql, _EXPECTED_0057_STATEMENTS, "0057 exact provider failure receipt, native event and noncompletion fence")
+    return _validate_followup(sql, _EXPECTED_0057_STATEMENTS, "0057 exact cloud migration inventory, quota hold/release, source read and cleanup")
 
 def validate_0058(sql):
-    return _validate_followup(sql, _EXPECTED_0058_STATEMENTS, "0058 exact authoritative worker clock and existing phase/lease guards")
+    return _validate_followup(sql, _EXPECTED_0058_STATEMENTS, "0058 exact provider failure receipt, native event and noncompletion fence")
 
+def validate_0055(sql):
+    checker = _Checker()
+    actual = tuple(hashlib.sha256(stmt.encode()).hexdigest() for stmt in _grant_statements(sql))
+    checker.check(actual == _EXPECTED_0055_STATEMENTS, "0055 exact transfer worker clock and unchanged authority/lease guards")
+    return checker.checks, checker.failures
 def validate_0059(sql):
     return _validate_followup(sql, _EXPECTED_0059_STATEMENTS, "0059 exact native expiry/extension/proof source and canonical effective deadline/read cut")
 
@@ -37423,8 +37424,8 @@ def _followup_mutations(sql, label, changes):
     result.append((label+" comment only",sql+"\n-- reviewed\n",False))
     return result
 
-def mutation_fixtures_0055(sql):
-    return _followup_mutations(sql,"0055",[
+def mutation_fixtures_0056(sql):
+    return _followup_mutations(sql,"0056",[
         ("distinct modes", "CHECK(old_mode<>new_mode)", "CHECK(true)"),
         ("same transaction provenance", "NEW.source_txid<>pg_current_xact_id()", "false"),
         ("actual mode binding", "l.delete_mode=NEW.new_mode AND l.last_param_delete_mode=NEW.new_mode", "true"),
@@ -37432,8 +37433,8 @@ def mutation_fixtures_0055(sql):
         ("worker sidecar write", "GRANT SELECT,INSERT ON app.space_fixture_delete_mode_refs TO duetvault_app;", "GRANT SELECT,INSERT ON app.space_fixture_delete_mode_refs TO duetvault_app,duetvault_worker;"),
     ])
 
-def mutation_fixtures_0056(sql):
-    return _followup_mutations(sql,"0056",[
+def mutation_fixtures_0057(sql):
+    return _followup_mutations(sql,"0057",[
         ("source storage identity creation", "VALUES(NEW.destination_object,'cloud_migration_destination')", "VALUES(NEW.source_object,'cloud_migration_destination')"),
         ("native hold operation omitted", "h.last_operation_id=r.hold_quota_operation", "true"),
         ("native release operation omitted", "h.last_operation_id=r.release_quota_operation", "true"),
@@ -37441,8 +37442,8 @@ def mutation_fixtures_0056(sql):
         ("worker mutation grant", "TO duetvault_app;", "TO duetvault_app,duetvault_worker;"),
     ])
 
-def mutation_fixtures_0057(sql):
-    return _followup_mutations(sql,"0057",[
+def mutation_fixtures_0058(sql):
+    return _followup_mutations(sql,"0058",[
         ("same receipt transaction omitted", "NEW.source_txid<>pg_catalog.pg_current_xact_id()", "false"),
         ("worker claim mismatch allowed", "j.claim_id=NEW.claim_id", "true"),
         ("late failure accepted", "j.lease_until>observed", "true"),
@@ -37450,17 +37451,25 @@ def mutation_fixtures_0057(sql):
         ("same claim can verify", "IF NEW.state='verified' AND EXISTS", "IF false AND EXISTS"),
     ])
 
-def mutation_fixtures_0058(sql):
-    return _followup_mutations(sql,"0058",[
+def mutation_fixtures_0055(sql):
+    changes = [
+        ("predecessor pin", "6c0b74634df86bc3f0dbd21667a1a07ad3aa935fdd0339e86549f26cbd2fa8c2", "0" * 64),
         ("wrong proposed lease allowed", "NEW.lease_until IS DISTINCT FROM NEW.updated_at+interval '120 seconds'", "false"),
         ("actual lease exceeds 120", "NEW.lease_until := observed + interval '120 seconds'", "NEW.lease_until := observed + interval '121 seconds'"),
         ("old claim expiry omitted", "OLD.lease_until<=observed", "false"),
         ("verified time caller-controlled", "NEW.verified_at := observed", "NEW.verified_at := NEW.updated_at-interval '1 second'"),
         ("purge timestamp caller-controlled", "NEW.purged_at := observed", "NEW.purged_at := NEW.updated_at-interval '1 second'"),
         ("submitted time lower bound omitted", "NEW.updated_at<observed-interval '2 seconds'", "false"),
-    ])
-
-
+        ("future time allowed", "NEW.updated_at>observed", "false"),
+        ("verified time mutable", "NEW.verified_at IS DISTINCT FROM OLD.verified_at", "false"),
+    ]
+    fixtures=[]
+    for label, old, new in changes:
+        mutated=sql.replace(old,new,1)
+        assert mutated != sql, "0055 mutation anchor missing: "+label
+        fixtures.append(("0055 "+label,mutated,True))
+    fixtures.append(("0055 comment only",sql+"\n-- reviewed\n",False))
+    return fixtures
 def mutation_fixtures_0059(sql):
     return _followup_mutations(sql,"0059",[
         ("proof old event omitted", "NEW.observed_at<extension.prior_lifecycle_event_at", "false"),
@@ -37748,10 +37757,10 @@ def main() -> int:
         ("0052_space_read_fixture", MIGRATION_0052, validate_0052, mutation_fixtures_0052),
         ("0053_space_lifecycle_fixture", MIGRATION_0053, validate_0053, mutation_fixtures_0053),
         ("0054_space_transfer_fixture", MIGRATION_0054, validate_0054, mutation_fixtures_0054),
-        ("0055_space_delete_mode_fixture", MIGRATION_0055, validate_0055, mutation_fixtures_0055),
-        ("0056_space_cloud_migration_fixture", MIGRATION_0056, validate_0056, mutation_fixtures_0056),
-        ("0057_space_provider_failure_fixture", MIGRATION_0057, validate_0057, mutation_fixtures_0057),
-        ("0058_transfer_worker_clock", MIGRATION_0058, validate_0058, mutation_fixtures_0058),
+        ("0055_transfer_worker_clock", MIGRATION_0055, validate_0055, mutation_fixtures_0055),
+        ("0056_space_delete_mode_fixture", MIGRATION_0056, validate_0056, mutation_fixtures_0056),
+        ("0057_space_cloud_migration_fixture", MIGRATION_0057, validate_0057, mutation_fixtures_0057),
+        ("0058_space_provider_failure_fixture", MIGRATION_0058, validate_0058, mutation_fixtures_0058),
         ("0059_space_expiry_extension_fixture", MIGRATION_0059, validate_0059, mutation_fixtures_0059),
         ("0060_transfer_reservation_genesis", MIGRATION_0060, validate_0060, mutation_fixtures_0060),
         ("row-lock role privilege chain", MIGRATIONS_DIR,

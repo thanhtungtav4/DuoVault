@@ -663,10 +663,41 @@ impl PgStore {
         size: u64,
         digest: [u8; 32],
     ) -> Result<(), StoreError> {
+        self.mark_fake_transfer_object_verified_inner(worker, claim, fence, size, digest, false)
+            .await
+    }
+    /// Disposable PG fixture observation seam: wait a real DB second after
+    /// the ordinary authority snapshot, before the exact same receipt CAS.
+    /// # Errors
+    /// Same as mark, or controlled clock boundary unavailable.
+    pub async fn mark_fake_transfer_object_verified_after_real_second(
+        &self,
+        worker: Uuid,
+        claim: Uuid,
+        fence: u64,
+        size: u64,
+        digest: [u8; 32],
+    ) -> Result<(), StoreError> {
+        self.mark_fake_transfer_object_verified_inner(worker, claim, fence, size, digest, true)
+            .await
+    }
+    async fn mark_fake_transfer_object_verified_inner(
+        &self,
+        worker: Uuid,
+        claim: Uuid,
+        fence: u64,
+        size: u64,
+        digest: [u8; 32],
+        wait_second: bool,
+    ) -> Result<(), StoreError> {
         let mut tx = self.begin().await?;
         tx.run(async|conn|{
             let space=scope_space(conn,claim).await?;lock_lifecycle_participants(conn,space).await?;let now=db_now(conn).await?;
             let f=copy_facts(conn,worker,claim,fence,now).await?;if f.size!=size||f.digest!=digest{return Err(INVALID)}
+            if wait_second {
+                let expected=now.get().checked_add(1).ok_or(INVALID)?;
+                loop {let observed=db_now(conn).await?.get();if observed>=expected{if observed!=expected{return Err(INVALID)}break}tokio::time::sleep(std::time::Duration::from_millis(10)).await;}
+            }
             let receipt:Option<(i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state='verified',generation=generation+1,worker_id=NULL,claim_id=NULL,lease_until=NULL,verified_at=to_timestamp($2),updated_at=to_timestamp($2) WHERE claim_id=$1 AND state='copy_claimed' RETURNING extract(epoch FROM updated_at)::bigint,extract(epoch FROM verified_at)::bigint").bind(claim).bind(now.get()).fetch_optional(conn).await?;
             let Some((recorded,verified))=receipt else{return Err(INVALID)};
             if recorded<now.get()||recorded!=verified{return Err(INVALID)}

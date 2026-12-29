@@ -1,5 +1,23 @@
 # Dev Space lifecycle followup — local fixture review
 
+> **WIP renumber checkpoint — not executable or review-ready.** Local provisional
+> main-repair `20e8b7f` contributes the exact worker-clock migration 0055; the
+> former 8B clock 0058 had a byte-identical function body and is removed.
+> Only unmerged files moved: delete mode 55→56, cloud migration 56→57,
+> provider failure 57→58; expiry 59 and transaction genesis 60 retain numbers.
+> Internal constraint names are intentionally unchanged, since later SQL
+> references them. Main 0001–0055 remains byte-exact. Prefix55 was measured
+> independently (`a2b72824b32effa245d0474a6ed2d3313772cec7a50f4d8c50512bfc72b6f120`),
+> so only the predecessor of 0056 is pinned. Prefixes56,57,58,59,60 require
+> fresh disposable PG17 catalog measurements sequentially; subsequent SQL
+> preflights and runtime readiness deliberately reject with explicit pending
+> sentinels/null expected values until repinned. Recompute normalized statement
+> hashes after each real pin and rerun historical controls, exact native
+> inventory, worker queue, cloud-lock/cancel and extension tests, then full
+> workspace. Historical evidence below belongs to the prior numbering/tree;
+> it does not attest this merge. Original `fa7bb87` and its dirty test remain
+> untouched. No remote, gate, policy or AC claim.
+
 Status: local candidate stacked on exact Work8 checkpoint `ac84ab2`; no
 remote, merge, AC or gate claim. All identities, provider bytes and proof
 assertions below are disposable fixtures. Migration 0055–0058 is provisional

@@ -76,6 +76,10 @@ mod space_extension_fixture;
 #[path = "pg17/space_transfer_fixture.rs"]
 mod space_transfer_fixture;
 
+#[cfg(all(unix, pg17_tests))]
+#[path = "pg17/space_transfer_clock_fixture.rs"]
+mod space_transfer_clock_fixture;
+
 #[cfg(pg17_tests)]
 #[path = "pg17/space_upload_fence_fixture.rs"]
 mod space_upload_fence_fixture;
@@ -603,10 +607,6 @@ mod space_notice_fixture;
 #[cfg(pg17_tests)]
 #[path = "pg17/space_security_fallback_fixture.rs"]
 mod space_security_fallback_fixture;
-
-#[cfg(all(unix, pg17_tests))]
-#[path = "pg17/space_transfer_clock_fixture.rs"]
-mod space_transfer_clock_fixture;
 
 #[cfg(all(unix, pg17_tests))]
 #[path = "pg17/space_delete_mode_fixture.rs"]

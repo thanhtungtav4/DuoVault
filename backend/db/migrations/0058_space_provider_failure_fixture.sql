@@ -1,5 +1,5 @@
 -- Explicit definitive provider-failure receipt, fixture only.
--- PROVISIONAL prior 0056 catalog pin; replace before executing.
+-- PROVISIONAL reordered prior 0057 catalog pin; measure before executing.
 BEGIN;
 
 -- Exact prior catalog/ACL fingerprint; ignores ledger contents.
@@ -121,7 +121,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        '8f18a15c6dddf441c1927c813137c0421668ff7bf30875f9cc897f5bbeb9aff6' THEN
+        'PENDING_CATALOG_0057' THEN
         RAISE EXCEPTION 'duetvault transfer fixture preflight failed';
     END IF;
 END;

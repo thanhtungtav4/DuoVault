@@ -5,12 +5,14 @@ compiled executable for listing and every execution; capture per-run output so
 parallel shards cannot mix or accidentally count a different target's cases.
 """
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
+import threading
 
 
 LIST_TEST = re.compile(r"^([^\n]+): test$")
@@ -75,6 +77,62 @@ def verify_receipt(output):
     postgres, app, seed = map(int, match.groups())
     require(postgres >= 10 and app > 0 and seed > 0, "empty or too-small checked suite receipt")
     return postgres, app, seed
+
+
+# Independent historical SQL fixtures, in measured-cost priority order. The
+# dispatcher in test_pg17.py is checked against this independent inventory.
+APPLY_LANES = ("fresh-chain", "executor", "relay-egress", "historical-owner",
+               "historical-claims", "relay-capacity", "relay-layout", "relay-attempt",
+               "relay-allowance", "relay-wipe", "db-roles")
+APPLY_WORKERS = 3
+NATIVE_WORKERS = 4
+APPLY_LANE_PREFIX = "PG17 APPLY LANE CHECKED: "
+APPLY_RECEIPT = "PG17 APPLY CHECKED: eleven independent fixture groups, exact lanes once"
+LOG_LOCK = threading.Lock()
+
+
+def verify_apply_lane(label, output):
+    require(label in APPLY_LANES, "unknown migration fixture lane")
+    found = [line for line in output.splitlines() if line.startswith(APPLY_LANE_PREFIX)]
+    require(found == [APPLY_LANE_PREFIX + label], f"{label}: missing, duplicate or wrong migration fixture receipt")
+    return label
+
+
+def verify_apply_receipt(output):
+    lanes = [line.removeprefix(APPLY_LANE_PREFIX) for line in output.splitlines() if line.startswith(APPLY_LANE_PREFIX)]
+    require(Counter(lanes) == Counter(APPLY_LANES), "missing, duplicate or unexpected migration fixture lane")
+    found = [line for line in output.splitlines() if line.startswith("PG17 APPLY CHECKED:")]
+    require(found == [APPLY_RECEIPT], "missing or duplicate final migration fixture receipt")
+
+
+def timed(label, function, *args):
+    start = time.monotonic()
+    with LOG_LOCK:
+        print(f"PG17 lane start: {label}", flush=True)
+    try:
+        return function(*args)
+    finally:
+        with LOG_LOCK:
+            print(f"PG17 lane elapsed: {label} {time.monotonic() - start:.2f}s (includes setup/cleanup)", flush=True)
+
+
+def run_apply_lanes(script, registered):
+    require(Counter(registered) == Counter(APPLY_LANES), "migration fixture registration mismatch")
+    def run_lane(label):
+        # Separate processes keep the legacy fixture globals and role drift
+        # isolated, not merely separate sessions. Each function retains its
+        # original disposable Docker fixture and finally cleanup.
+        result = subprocess.run([sys.executable, "-Bu", str(script), "--apply-lane", label],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        with LOG_LOCK:
+            print(f"\n--- migration fixture group: {label} ---\n{result.stdout}", flush=True)
+        require(result.returncode == 0, f"{label}: migration fixture exited nonzero")
+        return verify_apply_lane(label, result.stdout)
+    with ThreadPoolExecutor(max_workers=APPLY_WORKERS) as pool:
+        pending = [pool.submit(timed, "apply/" + label, run_lane, label) for label in APPLY_LANES]
+        finished = [future.result() for future in as_completed(pending)]
+    require(Counter(finished) == Counter(APPLY_LANES), "migration fixture execution mismatch")
+    print(APPLY_RECEIPT, flush=True)
 
 
 def build_binary(cargo_args, target, env, cwd):
@@ -158,6 +216,7 @@ def app_clean_env(env):
 # create cleanup work or revoke devices, and global role setup is not shared
 # with the existing core drift/relay groups.
 WORK8_NATIVE_PREFIXES = {
+    "transfer-clock": "space_transfer_clock_fixture::",
     "item-deletion": "space_item_deletion_fixture::",
     "upload-fence": "space_upload_fence_fixture::",
     "lifecycle": "space_lifecycle_fixture::",
@@ -167,7 +226,6 @@ WORK8_NATIVE_PREFIXES = {
     "security-fallback": "space_security_fallback_fixture::",
     "delete-mode": "space_delete_mode_fixture::",
     "provider-failure": "space_provider_failure_fixture::",
-    "transfer-clock": "space_transfer_clock_fixture::",
     "cloud-migration": "space_cloud_migration_fixture::",
     "extension": "space_extension_fixture::",
     "extension-guard": "space_expiry_extension_guard_fixture::",
@@ -191,7 +249,8 @@ def checked_run(binary, options, expected, total, env, cwd, label):
                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     # The fixture tests use captured output, not --nocapture (which could
     # interleave arbitrary prints with the libtest result for a case).
-    print(f"\n--- native group: {label} ---\n{result.stdout}", flush=True)
+    with LOG_LOCK:
+        print(f"\n--- native group: {label} ---\n{result.stdout}", flush=True)
     require(result.returncode == 0, f"{label}: executable exited nonzero")
     return verify_run(result.stdout, expected, total)
 
@@ -312,25 +371,28 @@ def run_full(make_env, cwd):
         # relay runs preserve the original native -> HTTP ordering. Space
         # and upload touch relay setup during device revocation; each has
         # its own separate disposable cluster.
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            expiry_future = pool.submit(isolated, "otp-expiry")
-            # Real 301-issue retention waits actual 60s windows. Do not
-            # shorten policy or let a long shard delay the other read cases.
-            retention_future = pool.submit(isolated, "read-retention")
-            # Start the real deadline/retention lanes first (mostly waiting
-            # on their own PG clocks); keep the same exact isolated partition.
-            read_future = pool.submit(isolated, "read", "read-http")
-            otp_future = pool.submit(isolated, "otp")
-            upload_future = pool.submit(isolated, "upload", "upload-http")
-            relay_future = pool.submit(isolated, "relay", "relay-http")
-            device_future = pool.submit(isolated, "device", "device-http")
-            space_future = pool.submit(isolated, "space", "space-http")
-            work8_futures = {label: pool.submit(isolated, label) for label in WORK8_NATIVE_PREFIXES}
-            lifecycle_http_future = pool.submit(isolated_app, "lifecycle-http")
-            transfer_http_future = pool.submit(isolated_app, "transfer-http")
-            cloud_migration_http_future = pool.submit(isolated_app, "cloud-migration-http")
-            login_future = pool.submit(login_seed)
-            core_done = native_lane("core", build_env)
+        # Queue long real-wall-clock lanes first; unlike a main-thread core
+        # plus three workers, all four slots can be reused after core ends.
+        # Only one lane uses the prebuilt drift fixture; all others own
+        # separate disposable clusters. No Cargo compilation is concurrent.
+        with ThreadPoolExecutor(max_workers=NATIVE_WORKERS) as pool:
+            core_future = pool.submit(timed, "native/core", native_lane, "core", build_env)
+            expiry_future = pool.submit(timed, "native/otp-expiry", isolated, "otp-expiry")
+            retention_future = pool.submit(timed, "native/read-retention", isolated, "read-retention")
+            read_future = pool.submit(timed, "native/read+http", isolated, "read", "read-http")
+            otp_future = pool.submit(timed, "native/otp", isolated, "otp")
+            # Real 120-second transfer lease negative gets an early isolated slot.
+            clock_future = pool.submit(timed, "native/transfer-clock", isolated, "transfer-clock")
+            upload_future = pool.submit(timed, "native/upload+http", isolated, "upload", "upload-http")
+            relay_future = pool.submit(timed, "native/relay+http", isolated, "relay", "relay-http")
+            login_future = pool.submit(timed, "native/login+seed", login_seed)
+            device_future = pool.submit(timed, "native/device+http", isolated, "device", "device-http")
+            space_future = pool.submit(timed, "native/space+http", isolated, "space", "space-http")
+            work8_futures = {"transfer-clock": clock_future, **{label: pool.submit(timed, "native/" + label, isolated, label) for label in WORK8_NATIVE_PREFIXES if label != "transfer-clock"}}
+            lifecycle_http_future = pool.submit(timed, "native/lifecycle-http", isolated_app, "lifecycle-http")
+            transfer_http_future = pool.submit(timed, "native/transfer-http", isolated_app, "transfer-http")
+            cloud_migration_http_future = pool.submit(timed, "native/cloud-migration-http", isolated_app, "cloud-migration-http")
+            core_done = core_future.result()
             expiry_done, _ = expiry_future.result()
             otp_done, _ = otp_future.result()
             relay_done, relay_http_done = relay_future.result()
@@ -352,6 +414,7 @@ def run_full(make_env, cwd):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "--receipt":
-        raise SystemExit("usage: native_test_guard.py --receipt LOG")
-    verify_receipt(Path(sys.argv[2]).read_text(encoding="utf-8"))
+    if len(sys.argv) != 3 or sys.argv[1] not in {"--receipt", "--apply-receipt"}:
+        raise SystemExit("usage: native_test_guard.py (--receipt|--apply-receipt) LOG")
+    verifier = verify_receipt if sys.argv[1] == "--receipt" else verify_apply_receipt
+    verifier(Path(sys.argv[2]).read_text(encoding="utf-8"))

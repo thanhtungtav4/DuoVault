@@ -120,7 +120,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        '6c0b74634df86bc3f0dbd21667a1a07ad3aa935fdd0339e86549f26cbd2fa8c2' THEN
+        'a2b72824b32effa245d0474a6ed2d3313772cec7a50f4d8c50512bfc72b6f120' THEN
         RAISE EXCEPTION 'duetvault delete-mode fixture preflight failed';
     END IF;
 END;

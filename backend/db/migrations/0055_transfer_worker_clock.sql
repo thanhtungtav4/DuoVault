@@ -1,4 +1,4 @@
--- Durable fixture transfer identities and verified copy/purge lifecycle.
+-- Authoritative locked-row clock for transfer copy/purge worker CAS.
 BEGIN;
 
 -- Exact prior catalog/ACL fingerprint; ignores ledger contents.
@@ -120,13 +120,13 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
         'UTF8')), 'hex')
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
-        'ff4e26674d761ad3478a47976ee8ee1e1d5e719954bfc17ba9593263d5d96cd5' THEN
+        '6c0b74634df86bc3f0dbd21667a1a07ad3aa935fdd0339e86549f26cbd2fa8c2' THEN
         RAISE EXCEPTION 'duetvault transfer worker clock preflight failed';
     END IF;
 END;
 $preflight$;
 
--- Exact predecessor 0057 measured on PostgreSQL 17.12.
+-- Exact predecessor 0054 measured on PostgreSQL 17.12.
 CREATE OR REPLACE FUNCTION app.guard_space_fixture_transfer_objects() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
 DECLARE r record; source record; l record; s record; observed timestamptz;
 BEGIN
