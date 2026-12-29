@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read an OCI archive without extracting files; verify manifest and blob digests."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -8,7 +9,9 @@ import sys
 import tarfile
 
 
-def verify(path):
+def verify(path, architecture="arm64"):
+    if architecture not in {"arm64", "amd64"}:
+        raise ValueError("unsupported architecture")
     with tarfile.open(path, 'r:*') as archive:
         members = archive.getmembers()
         by_name = {m.name.removeprefix('./'): m for m in members}
@@ -42,10 +45,13 @@ def verify(path):
 
         index = json.loads(read('index.json'))
         manifest, = index['manifests']
+        platform = manifest.get('platform')
+        if platform is not None and (platform.get('architecture') != architecture or platform.get('os') != 'linux'):
+            raise ValueError('manifest platform mismatch')
         payload = blob(manifest, True)
         config = blob(payload['config'], True)
-        if config['architecture'] != 'arm64' or config['os'] != 'linux':
-            raise ValueError('not linux/arm64')
+        if config['architecture'] != architecture or config['os'] != 'linux':
+            raise ValueError('image architecture mismatch')
         if not payload['layers']:
             raise ValueError('empty image')
         for layer in payload['layers']:
@@ -54,14 +60,17 @@ def verify(path):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) not in (2, 3):
-        sys.exit('usage: verify_oci.py archive.oci.tar [buildx.metadata.json]')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--architecture', choices=('arm64', 'amd64'), default='arm64')
+    parser.add_argument('archive', type=Path)
+    parser.add_argument('metadata', nargs='?', type=Path)
+    args = parser.parse_args()
     try:
-        digest = verify(Path(sys.argv[1]))
-        if len(sys.argv) == 3:
-            metadata = json.loads(Path(sys.argv[2]).read_text())
+        digest = verify(args.archive, args.architecture)
+        if args.metadata is not None:
+            metadata = json.loads(args.metadata.read_text())
             if metadata.get('containerimage.digest') != digest:
                 raise ValueError('buildx metadata and verified manifest differ')
         print(digest)
-    except (ValueError, KeyError, OSError, tarfile.TarError):
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, tarfile.TarError):
         sys.exit('OCI verification refused')
