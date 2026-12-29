@@ -52,6 +52,12 @@ class DevVaultUiSmokeTest {
             waitFor("devvault.confirm")
             compose.onNodeWithTag("devvault.password").performTextInput(password)
             compose.onNodeWithTag("devvault.confirm").performTextInput(password)
+            assertNotEquals(password, fieldText("devvault.password"))
+            compose.onNodeWithTag("devvault.password.toggle").performClick()
+            assertEquals(password, fieldText("devvault.password"))
+            assertNotEquals(password, fieldText("devvault.confirm"))
+            compose.onNodeWithTag("devvault.password.toggle").performClick()
+            assertNotEquals(password, fieldText("devvault.password"))
             tap(R.string.devvault_create_action)
             waitFor("devvault.recovery.key")
             val recovery = compose.onNodeWithTag("devvault.recovery.key").fetchSemanticsNode()
@@ -101,6 +107,9 @@ class DevVaultUiSmokeTest {
         compose.onNodeWithTag("devvault.photo").performClick()
         waitFor("devvault.viewer.image")
     }
+
+    private fun fieldText(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode()
+        .config.getOrNull(SemanticsProperties.EditableText)?.text
 
     private fun tap(id: Int) {
         val label = hasText(context.getString(id)) and hasClickAction() and isEnabled()

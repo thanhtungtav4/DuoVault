@@ -687,3 +687,156 @@ fn photo_debug_redacts_private_facts() {
         assert!(!value.contains("456789"));
     }
 }
+
+fn scan(phone: &Phone) -> duovault_vault_dev::ScanProgress {
+    phone.vault.scan_step(phone.vault.session()).unwrap()
+}
+
+fn add_for_scan(phone: &Phone, len: usize) -> String {
+    phone
+        .vault
+        .add_photo(phone.vault.session(), photo("fake", len))
+        .unwrap()
+        .id
+}
+
+#[test]
+fn scan_authenticates_the_last_chunk_even_when_unlock_reports_no_length_problem() {
+    let (phone, _) = Phone::with_vault();
+    let id = add_for_scan(&phone, 600_001);
+    phone.vault.lock();
+    let path = phone.root.join("objects").join(id);
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(phone.unlock().unwrap().unreadable_files, 0);
+    assert_eq!(
+        scan(&phone),
+        duovault_vault_dev::ScanProgress {
+            total: 1,
+            checked: 1,
+            damaged: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn scan_separates_missing_truncated_and_damaged_thumbnail_counting_each_photo_once() {
+    let (phone, _) = Phone::with_vault();
+    let objects = phone.root.join("objects");
+    let first = add_for_scan(&phone, 8);
+    let thumb = fs::read_dir(&objects)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| *p != objects.join(&first))
+        .unwrap();
+    let mut bytes = fs::read(&thumb).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(thumb, bytes).unwrap();
+    let missing = objects.join(add_for_scan(&phone, 8));
+    let short = objects.join(add_for_scan(&phone, 8));
+    fs::remove_file(&missing).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&short)
+        .unwrap()
+        .set_len(9)
+        .unwrap();
+    let _ = scan(&phone);
+    let _ = scan(&phone);
+    assert_eq!(
+        scan(&phone),
+        duovault_vault_dev::ScanProgress {
+            total: 3,
+            checked: 3,
+            damaged: 2,
+            missing: 1,
+            unavailable: 0
+        }
+    );
+    assert!(!missing.exists());
+    assert_eq!(fs::metadata(short).unwrap().len(), 9);
+    assert_eq!(phone.vault.photos(phone.vault.session()).unwrap().len(), 3);
+}
+
+#[test]
+fn scan_temporary_read_error_is_not_damage_and_reopen_retries() {
+    let (phone, _) = Phone::with_vault();
+    let path = phone.root.join("objects").join(add_for_scan(&phone, 8));
+    let saved = phone.root.join("saved-object");
+    fs::rename(&path, &saved).unwrap();
+    // StdDisk từ chối mở thư mục như tệp, kể cả khi chạy với quyền cao.
+    fs::create_dir(&path).unwrap();
+    assert_eq!(
+        scan(&phone),
+        duovault_vault_dev::ScanProgress {
+            total: 1,
+            unavailable: 1,
+            ..Default::default()
+        }
+    );
+    fs::remove_dir(&path).unwrap();
+    fs::rename(saved, path).unwrap();
+    phone.vault.lock();
+    phone.unlock().unwrap();
+    assert_eq!(
+        scan(&phone),
+        duovault_vault_dev::ScanProgress {
+            total: 1,
+            checked: 1,
+            ..Default::default()
+        }
+    );
+}
+
+#[test]
+fn scan_empty_then_many_one_at_a_time_resuming_only_the_same_session() {
+    let (phone, _) = Phone::with_vault();
+    assert_eq!(scan(&phone), Default::default());
+    for _ in 0..24 {
+        add_for_scan(&phone, 10);
+    }
+    let old = phone.vault.session();
+    assert_eq!(scan(&phone).checked, 1);
+    phone.vault.lock();
+    assert_eq!(phone.vault.scan_step(old), Err(Error::Locked));
+    phone.unlock().unwrap();
+    assert_eq!(phone.vault.scan_step(old), Err(Error::Locked));
+    for checked in 1..=24 {
+        assert_eq!(
+            scan(&phone),
+            duovault_vault_dev::ScanProgress {
+                total: 24,
+                checked,
+                ..Default::default()
+            }
+        );
+    }
+    assert_eq!(scan(&phone).checked, 24);
+}
+
+#[test]
+fn scan_follows_add_and_remove_without_recounting_or_retaining_old_failures() {
+    let (phone, _) = Phone::with_vault();
+    let old = add_for_scan(&phone, 8);
+    fs::remove_file(phone.root.join("objects").join(&old)).unwrap();
+    assert_eq!(scan(&phone).missing, 1);
+    let deleted = add_for_scan(&phone, 9);
+    let kept = add_for_scan(&phone, 11);
+    let session = phone.vault.session();
+    phone.vault.remove(session, deleted).unwrap();
+    phone.vault.remove(session, old).unwrap();
+    assert_eq!(phone.vault.photo(session, kept).unwrap().len(), 11);
+    assert_eq!(
+        scan(&phone),
+        duovault_vault_dev::ScanProgress {
+            total: 1,
+            checked: 1,
+            ..Default::default()
+        }
+    );
+    add_for_scan(&phone, 10);
+    assert_eq!(scan(&phone).checked, 2);
+}

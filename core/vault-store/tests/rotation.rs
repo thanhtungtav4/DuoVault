@@ -889,3 +889,227 @@ fn transient_anchor_read_does_not_poison_open_store() {
     assert!(store.is_settled());
     import(&mut store, base.old.signing(), &[("new", b"fake")]).unwrap();
 }
+
+/// Restore a real epoch-2 backup onto a destination with durable remnants of
+/// epoch 1 (old ciphertext, old ring part, and old catalog copy).
+struct RestoreEpoch {
+    base: Base,
+    source: Vault,
+    marker: ModelAnchors,
+    backup: Vec<u8>,
+    remnants: Vec<(Dir, String, Vec<u8>)>,
+}
+
+impl RestoreEpoch {
+    fn new() -> Self {
+        let base = Base::new();
+        let disk = base.disk.fork();
+        let marker = base.anchors.on(&disk);
+        let (mut source, _) = base.old.open(disk.clone(), marker.clone()).unwrap();
+        let mut remnants = vec![
+            (
+                Dir::Root,
+                "keys.part".to_owned(),
+                disk.read(Dir::Root, "keys"),
+            ),
+            (
+                Dir::Root,
+                "catalog.copy".to_owned(),
+                disk.read(Dir::Root, "catalog"),
+            ),
+        ];
+        for id in &base.ids {
+            let name = name_for(1, id);
+            remnants.push((Dir::Objects, name.clone(), disk.read(Dir::Objects, &name)));
+        }
+        assert_eq!(base.transform(&mut source).unwrap(), CommitStatus::Settled);
+        let backup = source.backup(1, support::NOW).unwrap();
+        Self {
+            base,
+            source,
+            marker,
+            backup,
+            remnants,
+        }
+    }
+
+    fn staged(
+        &self,
+        retained: bool,
+    ) -> (
+        ModelDisk,
+        ModelAnchors,
+        Restore<ModelDisk>,
+        duovault_vault_crypto::vault::Vault,
+    ) {
+        let disk = ModelDisk::default();
+        for (dir, name, bytes) in &self.remnants {
+            disk.overwrite(*dir, name, bytes.clone());
+        }
+        let marker = if retained {
+            self.marker.on(&disk)
+        } else {
+            ModelAnchors::new(&disk)
+        };
+        let backup = Backup::read(&self.backup, support::vault_id()).unwrap();
+        let vault = backup.open_with_password(NEW_PASSWORD, 0).unwrap();
+        let mut restore = Restore::begin(disk.clone(), &vault.manifest, &marker).unwrap();
+        let mut checklist = vault.checklist();
+        for entry in self.source.files() {
+            use duovault_vault_crypto::file::ReadAt;
+            let id = entry.file.file;
+            let source = self.source.encrypted_object(&id).unwrap();
+            let mut bytes = vec![0; source.len().unwrap() as usize];
+            source.read_exact_at(0, &mut bytes).unwrap();
+            let mut object = restore.receive(&id).unwrap();
+            object.write(&bytes).unwrap();
+            restore.accept(object, &mut checklist).unwrap();
+        }
+        checklist.finish().unwrap();
+        (disk, marker, restore, vault)
+    }
+
+    fn assert_remnants(&self, disk: &ModelDisk, present: bool) {
+        for (dir, name, bytes) in &self.remnants {
+            assert_eq!(disk.names(*dir).contains(name), present, "{name}");
+            if present {
+                assert_eq!(&disk.read(*dir, name), bytes);
+            }
+        }
+    }
+
+    fn finish(
+        &self,
+        restore: Restore<ModelDisk>,
+        vault: duovault_vault_crypto::vault::Vault,
+        marker: ModelAnchors,
+    ) -> Result<Vault, Error> {
+        restore.finish(
+            vault,
+            &self.base.credentials(),
+            marker,
+            &self.base.old.keys(),
+        )
+    }
+}
+
+#[test]
+fn restore_epoch_two_cleans_old_generation_only_with_retained_marker() {
+    let case = RestoreEpoch::new();
+    for retained in [true, false] {
+        let (disk, marker, restore, vault) = case.staged(retained);
+        case.assert_remnants(&disk, true);
+        let store = case.finish(restore, vault, marker.clone()).unwrap();
+        assert_eq!(store.anchor().scope().epoch(), 2);
+        assert_eq!(contents(&store), case.base.expected);
+        assert_eq!(store.is_settled(), retained);
+        assert_eq!(store.is_anchored(), retained);
+        case.assert_remnants(&disk, !retained);
+        if !retained {
+            assert!(marker.load().unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn restore_epoch_two_restarts_after_every_cleanup_fault() {
+    let case = RestoreEpoch::new();
+    let (disk, marker, restore, vault) = case.staged(true);
+    let before = disk.steps();
+    let store = case.finish(restore, vault, marker).unwrap();
+    assert!(store.is_settled());
+    case.assert_remnants(&disk, false);
+    let operations = disk.steps() - before;
+    // clear_generation removes each known old file then fsyncs all three
+    // directories. These final operations are AFTER publication of the marker.
+    let cleanup_operations = case.remnants.len() as u64 + 3;
+    let first = operations.checked_sub(cleanup_operations).unwrap();
+    drop(store);
+    for fault in [
+        Fault::Crash,
+        Fault::Fails,
+        Fault::LiesAboutFailing,
+        Fault::Stuck,
+    ] {
+        for step in first..operations {
+            let (disk, marker, restore, vault) = case.staged(true);
+            disk.inject(step, fault);
+            let result = case.finish(restore, vault, marker.clone());
+            assert!(disk.fired(), "unreached cleanup step {step}");
+            assert_eq!(
+                result.err(),
+                Some(Error::ReopenRequired),
+                "{fault:?} {step}"
+            );
+            let record = TrustRecord::from_bytes(&marker.load().unwrap().unwrap()).unwrap();
+            assert!(record.next().is_none());
+            assert_eq!(record.current().anchor().scope().epoch(), 2);
+            for survives in [Survives::Nothing, Survives::Everything, Survives::Some(2)] {
+                let restarted = disk.after_power_loss(survives);
+                let marker = marker.on(&restarted);
+                let (store, rotated) = case.base.reopen(&restarted, &marker);
+                assert!(rotated);
+                assert_eq!(contents(&store), case.base.expected);
+                case.assert_remnants(&restarted, false);
+            }
+        }
+    }
+    println!("restore cleanup: {cleanup_operations} steps x 4 faults x 3 survival models");
+}
+
+#[test]
+fn restore_epoch_two_refuses_cleanup_when_final_marker_cannot_be_rechecked() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct FailFinalRead {
+        real: ModelAnchors,
+        final_written: AtomicBool,
+    }
+    impl AnchorStore for FailFinalRead {
+        fn load(&self) -> Result<Option<Vec<u8>>, Error> {
+            if self.final_written.load(Ordering::SeqCst) {
+                Err(Error::Io)
+            } else {
+                self.real.load()
+            }
+        }
+        fn compare_and_swap(
+            &self,
+            expected: Option<&[u8]>,
+            replacement: &[u8],
+        ) -> Result<bool, Error> {
+            let applied = self.real.compare_and_swap(expected, replacement)?;
+            if applied
+                && TrustRecord::from_bytes(replacement)
+                    .unwrap()
+                    .next()
+                    .is_none()
+            {
+                self.final_written.store(true, Ordering::SeqCst);
+            }
+            Ok(applied)
+        }
+    }
+
+    let case = RestoreEpoch::new();
+    let (disk, marker, restore, vault) = case.staged(true);
+    let blocked = FailFinalRead {
+        real: marker.clone(),
+        final_written: AtomicBool::new(false),
+    };
+    let result = restore.finish(
+        vault,
+        &case.base.credentials(),
+        blocked,
+        &case.base.old.keys(),
+    );
+    assert_eq!(result.err(), Some(Error::ReopenRequired));
+    case.assert_remnants(&disk, true);
+    let record = TrustRecord::from_bytes(&marker.load().unwrap().unwrap()).unwrap();
+    assert!(record.next().is_none());
+    assert_eq!(record.current().anchor().scope().epoch(), 2);
+    // Keychain readable again; exact durable marker permits cleanup only now.
+    let (store, rotated) = case.base.reopen(&disk, &marker);
+    assert!(rotated);
+    assert_eq!(contents(&store), case.base.expected);
+    case.assert_remnants(&disk, false);
+}

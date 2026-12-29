@@ -2,6 +2,21 @@
 <!-- Chữ của két thử, giữ khớp với các khóa devvault.* bên iOS. -->
 <resources>
     <string name="devvault_add">Add photos</string>
+    <string name="devvault_checking">Checking photos · %1$d/%2$d checked</string>
+    <string name="devvault_checked">Photos checked · %1$d/%2$d</string>
+    <string name="devvault_scan_open">Some files could not be read when the vault opened.</string>
+    <plurals name="devvault_scan_damaged">
+        <item quantity="one">%1$d damaged photo</item>
+        <item quantity="other">%1$d damaged photos</item>
+    </plurals>
+    <plurals name="devvault_scan_missing">
+        <item quantity="one">%1$d photo has a missing file</item>
+        <item quantity="other">%1$d photos have missing files</item>
+    </plurals>
+    <plurals name="devvault_scan_unavailable">
+        <item quantity="one">%1$d photo could not be checked. Reopen the vault to retry.</item>
+        <item quantity="other">%1$d photos could not be checked. Reopen the vault to retry.</item>
+    </plurals>
     <string name="devvault_confirm">Repeat the password</string>
     <string name="devvault_create_action">Create vault</string>
     <string name="devvault_create_body">Photos are encrypted on this device. The format is a prototype and may change at any time, so use fake photos only.</string>
@@ -20,6 +35,8 @@
     <string name="devvault_error_short">The password needs at least 8 characters.</string>
     <string name="devvault_error_unreadable">This photo could not be read.</string>
     <string name="devvault_error_unsettled">The change is in the vault catalog, but the rollback marker has not been saved. Keep the original, lock the vault and reopen it to check.</string>
+    <string name="devvault_hide">Hide</string>
+    <string name="devvault_show">Show</string>
     <string name="devvault_password">Vault password</string>
     <string name="devvault_photo_name">Photo %1$d</string>
     <string name="devvault_readonly">This vault is read-only: its rollback marker is missing from this device.</string>

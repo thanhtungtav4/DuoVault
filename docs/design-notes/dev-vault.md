@@ -57,8 +57,21 @@ bản gốc:      1 | lúc thêm u64 | số byte u64 | tên UTF-8, tối đa 255
 
 Ảnh gốc và ảnh thu nhỏ vào danh mục trong cùng một lần cam kết.
 
+### Kiểm tra ảnh trong phiên mở
+
+Khi mở két, `unreadable_files` chỉ báo số **tệp** mất hoặc sai độ dài. Hai app hiện tiến độ riêng ngay khi có danh sách ảnh. Một tác vụ nền gọi `DevVault::scan_step(session)` từng lần. Ngừng gọi là tạm dừng, gọi lại trong cùng phiên là tiếp tục. Két rỗng không cần tác vụ. Khóa két bỏ cả hàng đợi lẫn kết quả. Mở lại bắt đầu lượt mới, kể cả với ảnh lần trước chưa đọc được.
+
+Mỗi bước kiểm tối đa một ảnh gốc và ảnh thu nhỏ của nó. Khi bản gốc có vấn đề, dùng kết quả đó cho cả cặp. Khi bản gốc lành, kiểm tiếp ảnh thu nhỏ. Mỗi ảnh chỉ được tính một lần.
+
+- `checked` gồm ảnh lành, hỏng (`damaged`) và thiếu tệp (`missing`). Lỗi đọc tạm (`unavailable`) được đếm riêng. Lượt quét kết thúc khi `checked + unavailable == total`. Nếu chưa đọc được một ảnh trong bốn ảnh, màn hình ghi đã kiểm 3/4.
+- Lõi dùng `Store::prepare_check` để ghim trình đọc, khóa và digest đã ký trong lúc giữ két, rồi nhả két trước khi gọi `verify_exact` như `Store::check`. Digest và AEAD được xác thực trên cùng một lượt đọc, không giải mã khúc nào khi giữ két. Bộ đệm `Zeroizing` của trình đọc bị bỏ khi bước đó kết thúc. Không trả nội dung, tên hay ID qua API quét. Lớp đọc của két thử ghi nhận lỗi không tìm thấy tệp trước khi kho gộp lỗi này với sai độ dài, và kiểm phiên trước và sau mỗi lần đọc. Lệnh I/O đã vào hệ điều hành có thể phải chạy xong.
+- Thêm và xóa thành công cập nhật hàng đợi cùng lúc với danh mục. Kết quả đến muộn của ảnh đã xóa bị bỏ. App bỏ cả số đếm của danh sách cũ và phiên cũ. Quét không sửa hay xóa tệp, không khóa các nút xem, thêm, xóa và không thay cảnh báo mốc chưa lưu.
+
+Kết quả phản ánh lần xác thực nội dung mã hóa trong phiên, gồm cả phần đệm. Lõi không giải mã định dạng đồ họa, không theo dõi thay đổi trên đĩa sau khi kiểm xong một ảnh. Xem ảnh vẫn phải xác thực lại.
+
 ## Bảo mật và riêng tư
 
+- Ô mật khẩu có nút hiện chữ, mặc định che. Bàn phím Telex của iOS đổi chữ ngay trong ô bảo mật ("ass" thành "as"), nên người dùng có thể tạo mật khẩu khác với chữ mình nghĩ. iOS vẫn nhận chữ qua `SecureField` và hiện ở dòng dưới, vì ô thường cho bàn phím của bên thứ ba đọc mật khẩu. Android giữ kiểu bàn phím mật khẩu khi hiện.
 - Bản rõ không được app hay lõi ghi xuống đĩa. Có bài kiểm quét mọi tệp của két, tìm nội dung, tên ảnh, mật khẩu, khóa khôi phục và khóa thiết bị.
 - **Bản rõ trong bộ nhớ chưa được xóa sạch.** Phía Rust xóa bản sao của mình; bộ đệm UniFFI, `String`, `Data` và `UIImage` của Swift, cũng như JNA, `String`, `ByteArray` và `Bitmap` của Kotlin thì không. Không gỡ được bằng cách sửa crate này.
 - `PhotosPicker` trao ảnh qua bộ nhớ, nhưng hệ điều hành có tạo tệp tạm hay không thì **chưa kiểm**.
