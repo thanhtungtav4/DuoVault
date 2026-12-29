@@ -896,12 +896,16 @@ pub fn record_fixture_lifecycle(
         return Err(invalid);
     };
     let actor = match kind {
-        Kind::RequestDelete | Kind::Recover => {
+        Kind::RequestDelete | Kind::Recover | Kind::ChangeDeleteMode | Kind::ExtendSpace => {
             let last = lifecycle.to_record().last_operation().ok_or(invalid)?;
             let expected = if kind == Kind::RequestDelete {
                 LifecycleOperationKind::RequestDelete
-            } else {
+            } else if kind == Kind::Recover {
                 LifecycleOperationKind::Recover
+            } else if kind == Kind::ChangeDeleteMode {
+                LifecycleOperationKind::ChangeDeleteMode
+            } else {
+                LifecycleOperationKind::ExtendSpace
             };
             if last.id != operation
                 || last.kind != expected
@@ -954,11 +958,17 @@ pub fn record_fixture_lifecycle(
         SpaceOperationKind::Lifecycle(kind),
         SpaceOperationTarget::Space(lifecycle.space_id()),
         actor,
-        (kind == Kind::RequestDelete).then_some(
-            crate::sensitive_action::SensitiveAction::DeleteSpace {
+        match kind {
+            Kind::RequestDelete => Some(crate::sensitive_action::SensitiveAction::DeleteSpace {
                 space: lifecycle.space_id(),
-            },
-        ),
+            }),
+            Kind::ChangeDeleteMode => Some(
+                crate::sensitive_action::SensitiveAction::ChangeSpaceConfiguration {
+                    space: lifecycle.space_id(),
+                },
+            ),
+            _ => None,
+        },
         fingerprint,
         SpaceOperationRecordedOutcome::Lifecycle(LifecycleSpaceRecordedOutcome::Applied),
         lifecycle.generation(),
@@ -1005,3 +1015,6 @@ pub mod transfer;
 
 #[path = "pg17_transfer_commit_fixture.rs"]
 pub mod transfer_commit;
+
+#[path = "pg17_cloud_migration_fixture.rs"]
+pub mod cloud_migration;

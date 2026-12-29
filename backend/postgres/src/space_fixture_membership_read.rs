@@ -279,7 +279,7 @@ pub(crate) async fn load(
         operation,
     )
     .map_err(|_| INVALID)?;
-    let l=sqlx::query("SELECT *,extract(epoch FROM last_event_at)::bigint AS event,extract(epoch FROM recovery_requested_at)::bigint AS requested,extract(epoch FROM recovery_deadline)::bigint AS deadline,extract(epoch FROM deleted_at)::bigint AS deleted,extract(epoch FROM transfer_requested_at)::bigint AS transfer_requested,extract(epoch FROM last_param_expiry_deadline)::bigint AS expiry_param,extract(epoch FROM copy_started_at)::bigint AS copy_started,extract(epoch FROM over_limit_since)::bigint AS limit_since,extract(epoch FROM over_limit_resolve_by)::bigint AS limit_resolve,required_copy_total_bytes::bigint AS copy_total,last_param_readiness_available_bytes::bigint AS readiness_available,last_param_readiness_required_bytes::bigint AS readiness_required,last_param_commit_total_bytes::bigint AS commit_total,last_param_commit_used_after_bytes::bigint AS commit_used,last_param_commit_limit_bytes::bigint AS commit_limit,provider_progress_total_bytes::bigint AS progress_total,provider_progress_deleted_bytes::bigint AS progress_deleted FROM app.space_lifecycles WHERE space_id=$1 AND phase_kind IN('open','recovery_hold','delete_pending_provider','deleted','transfer_waiting','transfer_copying') AND retained_copy_transfer_id IS NULL AND retained_source_transfer_id IS NULL AND retained_provider_until IS NULL FOR UPDATE")
+    let l=sqlx::query("SELECT *,extract(epoch FROM last_event_at)::bigint AS event,extract(epoch FROM recovery_requested_at)::bigint AS requested,extract(epoch FROM recovery_deadline)::bigint AS deadline,extract(epoch FROM deleted_at)::bigint AS deleted,extract(epoch FROM transfer_requested_at)::bigint AS transfer_requested,extract(epoch FROM last_param_expiry_deadline)::bigint AS expiry_param,extract(epoch FROM last_param_new_deadline)::bigint AS extension_param,extract(epoch FROM copy_started_at)::bigint AS copy_started,extract(epoch FROM over_limit_since)::bigint AS limit_since,extract(epoch FROM over_limit_resolve_by)::bigint AS limit_resolve,required_copy_total_bytes::bigint AS copy_total,last_param_readiness_available_bytes::bigint AS readiness_available,last_param_readiness_required_bytes::bigint AS readiness_required,last_param_commit_total_bytes::bigint AS commit_total,last_param_commit_used_after_bytes::bigint AS commit_used,last_param_commit_limit_bytes::bigint AS commit_limit,provider_progress_total_bytes::bigint AS progress_total,provider_progress_deleted_bytes::bigint AS progress_deleted FROM app.space_lifecycles WHERE space_id=$1 AND phase_kind IN('open','recovery_hold','delete_pending_provider','deleted','transfer_waiting','transfer_copying') AND retained_copy_transfer_id IS NULL AND retained_source_transfer_id IS NULL AND retained_provider_until IS NULL FOR UPDATE")
         .bind(s).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
     if l.try_get::<Uuid, _>("owner_account_id")? != owner.as_uuid()
         || l.try_get::<Option<Uuid>, _>("member_account_id")? != member.map(AccountId::as_uuid)
@@ -332,6 +332,8 @@ pub(crate) async fn load(
                 "observe_space_expiry" => LifecycleOperationKind::ObserveSpaceExpiry,
                 "set_cloud_lock" => LifecycleOperationKind::SetCloudLock,
                 "clear_cloud_lock" => LifecycleOperationKind::ClearCloudLock,
+                "change_delete_mode" => LifecycleOperationKind::ChangeDeleteMode,
+                "extend_space" => LifecycleOperationKind::ExtendSpace,
                 _ => return Err(INVALID),
             },
             actor,
@@ -362,6 +364,13 @@ pub(crate) async fn load(
                     )
                     .map_err(|_| INVALID)?,
                 },
+                "change_delete_mode" => OperationParameters::DeleteMode {
+                    mode: match l.try_get::<String, _>("last_param_delete_mode")?.as_str() {
+                        "immediate" => DeleteMode::Immediate,
+                        "recovery_24h" => DeleteMode::Recovery24h,
+                        _ => return Err(INVALID),
+                    },
+                },
                 "set_cloud_lock" | "clear_cloud_lock" => OperationParameters::CloudPolicy {
                     state: match l
                         .try_get::<String, _>("last_param_cloud_policy_state")?
@@ -371,6 +380,9 @@ pub(crate) async fn load(
                         "restored" => duovault_domain::lifecycle::CloudPolicyState::Restored,
                         _ => return Err(INVALID),
                     },
+                },
+                "extend_space" => OperationParameters::Extend {
+                    new_deadline: UnixSeconds::new(l.try_get("extension_param")?),
                 },
                 "observe_space_expiry" => OperationParameters::Expiry {
                     deadline: UnixSeconds::new(l.try_get("expiry_param")?),
@@ -544,6 +556,31 @@ pub(crate) async fn load(
     })
 }
 
+fn migration_audit_kind(
+    kind: &str,
+    mode: Option<&str>,
+    aborter: Option<&str>,
+    cleanup: Option<&str>,
+) -> Result<duovault_domain::space_cloud_migration::SpaceCloudMigrationAuditKind, StoreError> {
+    use duovault_domain::space_cloud_migration::{
+        MigrationAborter, MigrationCleanupKind, SpaceCloudMigrationAuditKind as K,
+        SpaceCloudMigrationMode,
+    };
+    match (kind, mode, aborter, cleanup) {
+        ("migration_begun", Some("manual"), None, None) => Ok(K::Begun {
+            mode: SpaceCloudMigrationMode::Manual,
+        }),
+        ("migration_aborted", None, Some("owner"), None) => Ok(K::Aborted {
+            by: MigrationAborter::Owner,
+        }),
+        ("migration_cleanup_confirmed", None, None, Some("partial_destination_copy")) => {
+            Ok(K::CleanupConfirmed {
+                kind: MigrationCleanupKind::PartialDestinationCopy,
+            })
+        }
+        _ => Err(INVALID),
+    }
+}
 async fn load_audit(
     conn: &mut PgConnection,
     space: SpaceId,
@@ -571,6 +608,30 @@ async fn load_audit(
                 SpaceAuditSource::Item(id(op, ItemOperationId::from_uuid)?),
                 SpaceAuditKind::Item(item_kind(kind)?),
             ),
+            ("migration", kind) => {
+                let mode = r.try_get::<Option<String>, _>("migration_mode")?;
+                let aborter = r.try_get::<Option<String>, _>("aborter")?;
+                let cleanup = r.try_get::<Option<String>, _>("cleanup_kind")?;
+                if r.try_get::<Option<String>, _>("failure_cause")?.is_some()
+                    || r.try_get::<Option<String>, _>("authorization_lost_side")?
+                        .is_some()
+                {
+                    return Err(INVALID);
+                }
+                let k = migration_audit_kind(
+                    kind,
+                    mode.as_deref(),
+                    aborter.as_deref(),
+                    cleanup.as_deref(),
+                )?;
+                (
+                    SpaceAuditSource::Migration(id(
+                        op,
+                        duovault_domain::ids::SpaceCloudMigrationOperationId::from_uuid,
+                    )?),
+                    SpaceAuditKind::Migration(k),
+                )
+            }
             ("upload", "item_added") => (
                 SpaceAuditSource::Upload(id(op, UploadOperationId::from_uuid)?),
                 SpaceAuditKind::Upload(UploadAuditKind::ItemAdded),
@@ -622,6 +683,32 @@ async fn load_audit(
         }
         (SpaceAuditSource::Item(id), SpaceAuditKind::Item(kind)) => {
             ("item", item_label(kind), id.as_uuid())
+        }
+        (SpaceAuditSource::Migration(id), SpaceAuditKind::Migration(kind)) => {
+            use duovault_domain::space_cloud_migration::SpaceCloudMigrationAuditKind as K;
+            let name = match kind {
+                K::Begun { .. } => "migration_begun",
+                K::Aborted { .. } => "migration_aborted",
+                K::CleanupConfirmed { .. } => "migration_cleanup_confirmed",
+                _ => return Err(INVALID),
+            };
+            let mode = h.try_get::<Option<String>, _>("last_operation_migration_mode")?;
+            let aborter = h.try_get::<Option<String>, _>("last_operation_aborter")?;
+            let cleanup = h.try_get::<Option<String>, _>("last_operation_cleanup_kind")?;
+            if migration_audit_kind(
+                name,
+                mode.as_deref(),
+                aborter.as_deref(),
+                cleanup.as_deref(),
+            )? != kind
+                || h.try_get::<Option<String>, _>("last_operation_failure_cause")?
+                    .is_some()
+                || h.try_get::<Option<String>, _>("last_operation_authorization_lost_side")?
+                    .is_some()
+            {
+                return Err(INVALID);
+            }
+            ("migration", name, id.as_uuid())
         }
         (SpaceAuditSource::Upload(id), SpaceAuditKind::Upload(UploadAuditKind::ItemAdded)) => {
             ("upload", "item_added", id.as_uuid())
@@ -695,6 +782,8 @@ fn lifecycle_kind(s: &str) -> Result<LifecycleEventKind, StoreError> {
         "space_expired_access_ceased" => SpaceExpiredAccessCeased,
         "cloud_lock_set" => CloudLockSet,
         "cloud_lock_cleared" => CloudLockCleared,
+        "delete_mode_changed" => DeleteModeChanged,
+        "space_extended" => SpaceExtended,
         "provider_deletion_started" => ProviderDeletionStarted,
         "provider_deletion_progress" => ProviderDeletionProgress,
         "provider_deletion_failed" => ProviderDeletionFailed,
@@ -719,6 +808,8 @@ pub(crate) fn lifecycle_label(k: LifecycleEventKind) -> &'static str {
         SpaceExpiredAccessCeased => "space_expired_access_ceased",
         CloudLockSet => "cloud_lock_set",
         CloudLockCleared => "cloud_lock_cleared",
+        DeleteModeChanged => "delete_mode_changed",
+        SpaceExtended => "space_extended",
         ProviderDeletionStarted => "provider_deletion_started",
         ProviderDeletionProgress => "provider_deletion_progress",
         ProviderDeletionFailed => "provider_deletion_failed",

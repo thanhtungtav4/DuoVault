@@ -91,7 +91,7 @@ async fn dispatch(conn: &mut PgConnection, delivery: Uuid) -> Result<bool, Store
                 WHERE a.account_id=$3 AND a.device_id=d.recipient_device_id AND a.status='active'))
             OR (d.recipient_kind='email_identity' AND EXISTS(SELECT 1 FROM app.account_email_changes e
                 WHERE e.account_id=$3 AND e.current_identity_id=d.recipient_identity_id)))
-          AND ((d.source_kind='lifecycle' AND d.subkind IN ('delete_requested','space_recovered',
+          AND ((d.source_kind='lifecycle' AND d.subkind IN ('delete_requested','delete_mode_changed','space_extended','space_recovered',
                 'provider_deletion_started','provider_deletion_progress','provider_deletion_failed','space_deleted','member_departed',
                 'transfer_requested','transfer_cancelled','transfer_copy_started','space_expired_access_ceased',
                 'transfer_committed','over_limit_started','source_deletion_confirmed'))
@@ -123,6 +123,8 @@ async fn dispatch(conn: &mut PgConnection, delivery: Uuid) -> Result<bool, Store
                 OR (d.subkind='delete_requested' AND EXISTS(SELECT 1 FROM app.space_fixture_lifecycle_refs f
                     WHERE f.space_id=s.space_id AND f.operation_id=d.source_operation_id
                       AND f.kind='observe_space_expiry' AND f.actor_account_id IS NULL))
+                OR (d.subkind='space_extended' AND d.notify_target='member' AND EXISTS(SELECT 1 FROM app.space_fixture_expiry_extensions f WHERE f.space_id=s.space_id AND f.operation_id=d.source_operation_id AND f.actor_account_id=s.owner_account_id AND f.member_account_id=d.recipient_account_id AND f.recorded_at=d.occurred_at))
+                OR (d.subkind='delete_mode_changed' AND d.notify_target='member' AND EXISTS(SELECT 1 FROM app.space_fixture_delete_mode_refs f WHERE f.space_id=s.space_id AND f.operation_id=d.source_operation_id AND f.account_id=s.owner_account_id))
                 OR (d.subkind='space_recovered' AND d.notify_target='member' AND EXISTS(SELECT 1 FROM app.space_fixture_lifecycle_refs f
                     WHERE f.space_id=s.space_id AND f.operation_id=d.source_operation_id
                       AND f.kind='recover' AND f.actor_account_id=s.owner_account_id))

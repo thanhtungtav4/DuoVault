@@ -157,18 +157,22 @@ mod space_fixture_cloud_policy;
 pub use space_fixture_cloud_policy::{FixtureCloudPolicyCapacityProof, FixtureCloudPolicyScope};
 
 #[cfg(pg17_tests)]
+mod space_fixture_delete_mode;
+#[cfg(pg17_tests)]
+pub use space_fixture_delete_mode::fixture_delete_mode_binding;
+#[cfg(pg17_tests)]
 mod space_fixture_lifecycle;
 #[cfg(pg17_tests)]
 mod space_fixture_lifecycle_notice;
 #[cfg(pg17_tests)]
 pub use space_fixture_lifecycle::{
-    FixtureLifecycleMutation, FixtureLifecycleOperation, FixtureLifecycleRestoreProof,
-    fixture_lifecycle_binding,
+    FixtureLifecycleExtendProof, FixtureLifecycleMutation, FixtureLifecycleOperation,
+    FixtureLifecycleRestoreProof, fixture_lifecycle_binding,
 };
 #[cfg(pg17_tests)]
 mod space_fixture_deletion_worker;
 #[cfg(pg17_tests)]
-pub use space_fixture_deletion_worker::FixtureDeletionClaim;
+pub use space_fixture_deletion_worker::{FixtureDefinitiveFailureReceipt, FixtureDeletionClaim};
 
 #[cfg(pg17_tests)]
 mod space_fixture_system_departure;
@@ -205,6 +209,16 @@ mod space_fixture_transfer_commit;
 #[cfg(pg17_tests)]
 pub use space_fixture_transfer_commit::{
     FixtureTransferCommitOutcome, fixture_transfer_commit_binding,
+};
+
+#[cfg(pg17_tests)]
+mod space_fixture_cloud_migration;
+#[cfg(pg17_tests)]
+mod space_fixture_cloud_migration_storage;
+#[cfg(pg17_tests)]
+pub use space_fixture_cloud_migration::{
+    FixtureCloudMigrationInput, FixtureCloudMigrationObject, FixtureCloudMigrationProof,
+    FixtureCloudMigrationPurgeClaim, FixtureCloudMigrationPurgeProof,
 };
 
 #[cfg(pg17_tests)]

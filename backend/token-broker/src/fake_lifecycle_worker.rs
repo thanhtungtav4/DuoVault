@@ -54,6 +54,10 @@ pub enum LifecycleCall {
         fence: u64,
         object: Uuid,
     },
+    ReportDefinitiveFailure {
+        worker: Uuid,
+        receipt: DefinitiveFailureReceipt,
+    },
 }
 
 /// The app chooses this exact durable job and object scope. `orphan=false`
@@ -69,6 +73,45 @@ pub struct DeleteClaim {
     pub object: Uuid,
     pub scope: Scope,
     pub orphan: bool,
+    /// Exact whole-Space deletion episode; item-only jobs have no episode.
+    #[serde(default)]
+    pub episode: Option<Uuid>,
+}
+/// Server-derived attempt binding; never accepted from a public client.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeletionAttempt {
+    pub space: Uuid,
+    pub episode: Uuid,
+    pub claim: Uuid,
+    pub fence: u64,
+    pub connection: Uuid,
+    pub object: Uuid,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    DefinitiveFailure,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefinitiveFailureReceipt {
+    pub receipt_id: Uuid,
+    pub kind: FailureKind,
+    pub attempt: DeletionAttempt,
+}
+impl DeletionAttempt {
+    #[must_use]
+    pub fn from_claim(c: DeleteClaim) -> Option<Self> {
+        Some(Self {
+            space: c.scope.space,
+            episode: c.episode?,
+            claim: c.claim,
+            fence: c.fence,
+            connection: c.scope.connection,
+            object: c.object,
+        })
+    }
 }
 
 pub struct LoopbackWorkerConfig {
@@ -86,6 +129,8 @@ pub struct LoopbackWorkerConfig {
 pub enum StepOutcome {
     Idle,
     Completed,
+    /// Exact provider failure verified; no object absence/completion claim.
+    DefinitiveFailure,
 }
 
 /// All worker errors are opaque. No provider URL, claim IDs, tokens, scope
@@ -352,12 +397,53 @@ impl LoopbackCleanupWorker {
         &self,
         c: DeleteClaim,
         budget: &ClaimBudget,
-    ) -> Result<(), WorkerError> {
-        let head = format!(
-            "DELETE /internal/fake/v1/objects/{}/{} HTTP/1.1\r\nHost: fixture-provider\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            c.scope.connection, c.object, self.provider_delete
-        );
-        let reply = exchange(self.provider, &head, &[], budget.remaining()?).await?;
+    ) -> Result<Option<DefinitiveFailureReceipt>, WorkerError> {
+        // Whole-space claims have an exact immutable deletion episode. A
+        // separate fixture route binds a genuine explicit failure to that
+        // episode and this claim, not to generic HTTP/network errors.
+        let reply = if let Some(attempt) = DeletionAttempt::from_claim(c) {
+            let body = serde_json::to_vec(&attempt).map_err(|_| WorkerError)?;
+            let head = format!(
+                "POST /internal/fake/v1/objects/{}/{}/lifecycle-attempt HTTP/1.1\r\nHost: fixture-provider\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                c.scope.connection,
+                c.object,
+                self.provider_delete,
+                body.len()
+            );
+            let reply = exchange(self.provider, &head, &body, budget.remaining()?).await?;
+            if reply.code == 422 && reply.content_type.as_deref() == Some("application/json") {
+                let receipt: DefinitiveFailureReceipt =
+                    serde_json::from_slice(&reply.body).map_err(|_| WorkerError)?;
+                if receipt.receipt_id.is_nil()
+                    || receipt.kind != FailureKind::DefinitiveFailure
+                    || receipt.attempt != attempt
+                {
+                    return Err(WorkerError);
+                }
+                let head = format!(
+                    "GET /internal/fake/v1/objects/{}/{}/lifecycle-failure/{} HTTP/1.1\r\nHost: fixture-provider\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    c.scope.connection, c.object, receipt.receipt_id, self.provider_delete
+                );
+                let proof = exchange(self.provider, &head, &[], budget.remaining()?).await?;
+                if proof.code != 200 || proof.content_type.as_deref() != Some("application/json") {
+                    return Err(WorkerError);
+                }
+                let verified: DefinitiveFailureReceipt =
+                    serde_json::from_slice(&proof.body).map_err(|_| WorkerError)?;
+                if verified != receipt {
+                    return Err(WorkerError);
+                }
+                budget.remaining()?;
+                return Ok(Some(verified));
+            }
+            reply
+        } else {
+            let head = format!(
+                "DELETE /internal/fake/v1/objects/{}/{} HTTP/1.1\r\nHost: fixture-provider\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                c.scope.connection, c.object, self.provider_delete
+            );
+            exchange(self.provider, &head, &[], budget.remaining()?).await?
+        };
         if reply.code != 204 || !reply.body.is_empty() {
             return Err(WorkerError);
         }
@@ -380,7 +466,7 @@ impl LoopbackCleanupWorker {
             return Err(WorkerError);
         }
         budget.remaining()?;
-        Ok(())
+        Ok(None)
     }
     /// Process at most one app-claimed object. Never retries within this
     /// step or returns Completed on ambiguous provider/app outcome. The
@@ -432,7 +518,17 @@ impl LoopbackCleanupWorker {
             return Err(WorkerError);
         }
         Self::authorize_claim(current)?;
-        self.delete_and_verify(current, &budget).await?;
+        if let Some(receipt) = self.delete_and_verify(current, &budget).await? {
+            self.call::<()>(
+                LifecycleCall::ReportDefinitiveFailure {
+                    worker: self.worker,
+                    receipt,
+                },
+                budget.remaining()?,
+            )
+            .await?;
+            return Ok(StepOutcome::DefinitiveFailure);
+        }
         on_verified();
         if !self.after_verified_delay.is_zero() {
             tokio::time::timeout(

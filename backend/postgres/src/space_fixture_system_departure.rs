@@ -331,7 +331,7 @@ pub(crate) async fn depart_member_before_space_delete(
     if changed != 1 {
         return Err(INVALID);
     }
-    let changed=sqlx::query("UPDATE app.space_lifecycles SET member_account_id=NULL,epoch=$2,policy_version=$3,generation=$4,last_event_at=to_timestamp($5),last_operation_id=$6,last_operation_kind='member_departed',last_operation_actor_account_id=NULL,last_operation_outcome='applied',last_operation_resulting_policy_version=$3,last_param_member_account_id=$7 WHERE space_id=$1 AND member_account_id=$7 AND phase_kind='delete_pending_provider'")
+    let changed=sqlx::query("UPDATE app.space_lifecycles SET member_account_id=NULL,epoch=$2,policy_version=$3,generation=$4,last_event_at=to_timestamp($5),last_operation_id=$6,last_operation_kind='member_departed',last_param_delete_mode=NULL,last_param_new_deadline=NULL,last_operation_actor_account_id=NULL,last_operation_outcome='applied',last_operation_resulting_policy_version=$3,last_param_member_account_id=$7 WHERE space_id=$1 AND member_account_id=$7 AND phase_kind='delete_pending_provider'")
         .bind(s).bind(epoch).bind(policy).bind(i(rows.lifecycle.generation())?).bind(at).bind(op.as_uuid()).bind(member.as_uuid()).execute(&mut *conn).await?.rows_affected();
     if changed != 1 {
         return Err(INVALID);
@@ -339,7 +339,7 @@ pub(crate) async fn depart_member_before_space_delete(
     let record = rows.audit.to_record();
     let last = record.entries().last().ok_or(INVALID)?;
     let seq = i(last.sequence)?;
-    sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind='member_departed',last_operation_item_id=NULL,last_operation_actor_kind='system',last_operation_actor_account_id=NULL,last_operation_recovery_deadline=NULL,last_operation_sequence=$2 WHERE space_id=$1")
+    sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind='member_departed',last_operation_item_id=NULL,last_operation_actor_kind='system',last_operation_actor_account_id=NULL,last_operation_recovery_deadline=NULL,last_operation_sequence=$2,last_operation_migration_mode=NULL,last_operation_aborter=NULL,last_operation_cleanup_kind=NULL,last_operation_failure_cause=NULL,last_operation_authorization_lost_side=NULL WHERE space_id=$1")
         .bind(s).bind(seq).bind(at).bind(op.as_uuid()).execute(&mut *conn).await?;
     sqlx::query("INSERT INTO app.space_audit_log_entries(space_id,sequence,source_kind,source_operation_id,kind,actor_kind,occurred_at) VALUES($1,$2,'lifecycle',$3,'member_departed','system',to_timestamp($4))")
         .bind(s).bind(seq).bind(op.as_uuid()).bind(at).execute(&mut *conn).await?;

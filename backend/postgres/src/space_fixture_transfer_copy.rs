@@ -222,6 +222,30 @@ impl PgStore {
         reauth: VerifiedReauthentication,
         capacity: FixtureTransferCapacityProof,
     ) -> Result<FixtureTransferCopyStarted, StoreError> {
+        self.begin_fake_space_transfer_copy_inner(actor, input, reauth, capacity, false)
+            .await
+    }
+    /// Fixture-only controlled real DB time after first actual reservation.
+    /// # Errors
+    /// Same as begin.
+    pub async fn begin_fake_space_transfer_copy_after_first_real_wait(
+        &self,
+        actor: FixtureVerifiedDevice,
+        input: FixtureTransferOperation,
+        reauth: VerifiedReauthentication,
+        capacity: FixtureTransferCapacityProof,
+    ) -> Result<FixtureTransferCopyStarted, StoreError> {
+        self.begin_fake_space_transfer_copy_inner(actor, input, reauth, capacity, true)
+            .await
+    }
+    async fn begin_fake_space_transfer_copy_inner(
+        &self,
+        actor: FixtureVerifiedDevice,
+        input: FixtureTransferOperation,
+        reauth: VerifiedReauthentication,
+        capacity: FixtureTransferCapacityProof,
+        wait_after_first: bool,
+    ) -> Result<FixtureTransferCopyStarted, StoreError> {
         let mut tx = self.begin().await?;
         let result=tx.run(async|conn|{
             let related:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_memberships WHERE space_id=$1 AND current_account_id=$2)").bind(input.space.as_uuid()).bind(actor.expected.account_id.as_uuid()).fetch_one(&mut *conn).await?;
@@ -284,19 +308,47 @@ impl PgStore {
             let policy=i(l.policy_version().get())?;
             let generation=i(l.generation())?;
             let live:(i64,i64,i64)=sqlx::query_as("UPDATE app.spaces SET generation=generation+1,policy_version=$2,updated_at=to_timestamp($3) WHERE space_id=$1 AND policy_version=$4 RETURNING membership_version,manifest_version,generation").bind(s).bind(policy).bind(now.get()).bind(i(input.policy_version.get())?).fetch_one(&mut *conn).await?;
-            sqlx::query("UPDATE app.space_lifecycles SET phase_kind='transfer_copying',transfer_origin='voluntary',copy_started_at=to_timestamp($2),required_copy_total_bytes=$3,policy_version=$4,generation=$5,last_event_at=to_timestamp($2),last_operation_id=$6,last_operation_kind='begin_transfer_copy',last_operation_actor_account_id=$7,last_operation_outcome='applied',last_operation_resulting_policy_version=$4,last_param_transfer_id=NULL,last_param_readiness_available_bytes=$8,last_param_readiness_required_bytes=$3 WHERE space_id=$1 AND phase_kind='transfer_waiting' AND transfer_id=$9")
+            sqlx::query("UPDATE app.space_lifecycles SET phase_kind='transfer_copying',transfer_origin='voluntary',copy_started_at=to_timestamp($2),required_copy_total_bytes=$3,policy_version=$4,generation=$5,last_event_at=to_timestamp($2),last_operation_id=$6,last_operation_kind='begin_transfer_copy',last_param_delete_mode=NULL,last_param_new_deadline=NULL,last_operation_actor_account_id=$7,last_operation_outcome='applied',last_operation_resulting_policy_version=$4,last_param_transfer_id=NULL,last_param_readiness_available_bytes=$8,last_param_readiness_required_bytes=$3 WHERE space_id=$1 AND phase_kind='transfer_waiting' AND transfer_id=$9")
                 .bind(s).bind(now.get()).bind(i(bytes)?).bind(policy).bind(generation).bind(input.operation.as_uuid()).bind(input.recipient.as_uuid()).bind(i(capacity.available)?).bind(input.transfer.as_uuid()).execute(&mut *conn).await?;
             let e=ledger.to_record().entries.pop().ok_or(INVALID)?;
             sqlx::query("INSERT INTO app.space_operation_ledger_entries(space_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,$3,$4,'lifecycle','begin_transfer_copy','applied',$5,to_timestamp($6))").bind(s).bind(input.operation.as_uuid()).bind(i(e.sequence)?).bind(e.fingerprint.as_bytes().as_slice()).bind(generation).bind(now.get()).execute(&mut *conn).await?;
             sqlx::query("UPDATE app.space_operation_ledgers SET generation=generation+1,entry_count=entry_count+1,next_sequence=next_sequence+1,updated_at=to_timestamp($2) WHERE space_id=$1").bind(s).bind(now.get()).execute(&mut *conn).await?;
+            if wait_after_first {
+                sqlx::query("SAVEPOINT fixture_run_stamp_negative").execute(&mut *conn).await?;
+                let attempt=sqlx::query("INSERT INTO app.space_fixture_transfer_runs(transfer_id,space_id,from_owner,to_owner,recipient_device,recipient_session,source_cloud,source_storage,source_storage_genesis_operation,destination_cloud,destination_storage,source_epoch,copy_policy,membership_version,manifest_version,state_version,expected_count,expected_bytes,begin_operation,generation,phase,started_at,updated_at,genesis_txid) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,1,'copying',to_timestamp($20),to_timestamp($20),pg_current_xact_id())")
+                .bind(input.transfer.as_uuid()).bind(s).bind(row.owner.as_uuid()).bind(input.recipient.as_uuid()).bind(actor.device_id.as_uuid()).bind(actor.session_id).bind(source.0).bind(source.1).bind(source.2).bind(target.0).bind(target.1).bind(i64::from(l.epoch().get())).bind(policy).bind(live.0).bind(live.1).bind(live.2).bind(expected_count).bind(i(bytes)?).bind(input.operation.as_uuid()).bind(now.get()).execute(&mut *conn).await;
+                let denied=matches!(attempt,Err(sqlx::Error::Database(ref e)) if e.code().as_deref()==Some("55000"));
+                sqlx::query("ROLLBACK TO SAVEPOINT fixture_run_stamp_negative").execute(&mut *conn).await?;
+                sqlx::query("RELEASE SAVEPOINT fixture_run_stamp_negative").execute(&mut *conn).await?;
+                if !denied{return Err(INVALID)}
+            }
             sqlx::query("INSERT INTO app.space_fixture_transfer_runs(transfer_id,space_id,from_owner,to_owner,recipient_device,recipient_session,source_cloud,source_storage,source_storage_genesis_operation,destination_cloud,destination_storage,source_epoch,copy_policy,membership_version,manifest_version,state_version,expected_count,expected_bytes,begin_operation,generation,phase,started_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,1,'copying',to_timestamp($20),to_timestamp($20))")
                 .bind(input.transfer.as_uuid()).bind(s).bind(row.owner.as_uuid()).bind(input.recipient.as_uuid()).bind(actor.device_id.as_uuid()).bind(actor.session_id).bind(source.0).bind(source.1).bind(source.2).bind(target.0).bind(target.1).bind(i64::from(l.epoch().get())).bind(policy).bind(live.0).bind(live.1).bind(live.2).bind(expected_count).bind(i(bytes)?).bind(input.operation.as_uuid()).bind(now.get()).execute(&mut *conn).await?;
-            for object in &objects{
+            // Only the explicit PG fixture clock control exercises malformed
+            // reservation axes in nested savepoints. Every probe rolls back.
+            if wait_after_first {
+                let object=&objects[0];
+                let source:Uuid=object.try_get("object_id")?;
+                let size:i64=object.try_get("ciphertext_size")?;
+                let digest:Vec<u8>=object.try_get("ciphertext_digest")?;
+                for (transfer,stamp) in [(input.transfer.as_uuid(),now.get().checked_sub(1).ok_or(INVALID)?),(input.transfer.as_uuid(),now.get().checked_add(100).ok_or(INVALID)?),(Uuid::new_v4(),now.get())] {
+                    sqlx::query("SAVEPOINT fixture_reservation_negative").execute(&mut *conn).await?;
+                    let attempt=sqlx::query("INSERT INTO app.space_fixture_transfer_objects(transfer_id,source_object,destination_object,ciphertext_size,ciphertext_digest,generation,state,updated_at) VALUES($1,$2,$3,$4,$5,1,'reserved',to_timestamp($6))").bind(transfer).bind(source).bind(Uuid::new_v4()).bind(size).bind(&digest).bind(stamp).execute(&mut *conn).await;
+                    let denied=matches!(attempt,Err(sqlx::Error::Database(ref e)) if e.code().as_deref()==Some("55000"));
+                    sqlx::query("ROLLBACK TO SAVEPOINT fixture_reservation_negative").execute(&mut *conn).await?;
+                    sqlx::query("RELEASE SAVEPOINT fixture_reservation_negative").execute(&mut *conn).await?;
+                    if !denied{return Err(INVALID)}
+                }
+            }
+            for (index,object) in objects.iter().enumerate(){
                 sqlx::query("INSERT INTO app.space_fixture_transfer_objects(transfer_id,source_object,destination_object,ciphertext_size,ciphertext_digest,generation,state,updated_at) VALUES($1,$2,$3,$4,$5,1,'reserved',to_timestamp($6))").bind(input.transfer.as_uuid()).bind(object.try_get::<Uuid,_>("object_id")?).bind(Uuid::new_v4()).bind(object.try_get::<i64,_>("ciphertext_size")?).bind(object.try_get::<Vec<u8>,_>("ciphertext_digest")?).bind(now.get()).execute(&mut *conn).await?;
+                if wait_after_first && index==0 {
+                    while db_now(conn).await?.get()<now.get().checked_add(3).ok_or(INVALID)? {tokio::time::sleep(std::time::Duration::from_millis(20)).await;}
+                }
             }
             let a=rows.audit.to_record();
             let seq=i(a.entries().last().ok_or(INVALID)?.sequence)?;
-            sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind='transfer_copy_started',last_operation_item_id=NULL,last_operation_actor_kind='account',last_operation_actor_account_id=$5,last_operation_recovery_deadline=NULL,last_operation_sequence=$2 WHERE space_id=$1").bind(s).bind(seq).bind(now.get()).bind(input.operation.as_uuid()).bind(input.recipient.as_uuid()).execute(&mut *conn).await?;
+            sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind='transfer_copy_started',last_operation_item_id=NULL,last_operation_actor_kind='account',last_operation_actor_account_id=$5,last_operation_recovery_deadline=NULL,last_operation_sequence=$2,last_operation_migration_mode=NULL,last_operation_aborter=NULL,last_operation_cleanup_kind=NULL,last_operation_failure_cause=NULL,last_operation_authorization_lost_side=NULL WHERE space_id=$1").bind(s).bind(seq).bind(now.get()).bind(input.operation.as_uuid()).bind(input.recipient.as_uuid()).execute(&mut *conn).await?;
             sqlx::query("INSERT INTO app.space_audit_log_entries(space_id,sequence,source_kind,source_operation_id,kind,actor_kind,actor_account_id,occurred_at) VALUES($1,$2,'lifecycle',$3,'transfer_copy_started','account',$4,to_timestamp($5))").bind(s).bind(seq).bind(input.operation.as_uuid()).bind(input.recipient.as_uuid()).bind(now.get()).execute(&mut *conn).await?;
             enqueue_space_fixture_notice(conn,input.space,input.operation.as_uuid(),"lifecycle","owner","transfer_copy_started",row.owner,now).await?;
             enqueue_space_fixture_notice(conn,input.space,input.operation.as_uuid(),"lifecycle","member","transfer_copy_started",input.recipient,now).await?;
@@ -326,20 +378,28 @@ async fn scope_transfer(conn: &mut PgConnection, claim: Uuid) -> Result<Transfer
 /// its final notice must serialize with both historical participants, not
 /// only the new owner. Discover the exact union, lock in canonical order,
 /// and refuse a stale topology rather than taking an out-of-order lock.
-async fn lock_purge_participants(
+async fn try_lock_purge_participants(
     conn: &mut PgConnection,
     transfer: TransferId,
-) -> Result<(), StoreError> {
+    probe: Option<&mut crate::FixtureTopologyProbe>,
+) -> Result<bool, StoreError> {
     async fn participants(
         conn: &mut PgConnection,
         transfer: TransferId,
-    ) -> Result<(Uuid, Uuid, Vec<Uuid>), StoreError> {
-        sqlx::query_as("SELECT r.space_id,s.owner_account_id,ARRAY(SELECT DISTINCT x FROM unnest(ARRAY[r.from_owner,r.to_owner,s.owner_account_id,m.current_account_id,i.consumed_by_account_id]) AS x WHERE x IS NOT NULL ORDER BY x) FROM app.space_fixture_transfer_runs r JOIN app.spaces s USING(space_id) JOIN app.space_memberships m USING(space_id) LEFT JOIN app.space_invites i ON i.space_id=s.space_id AND i.state='consumed' AND i.join_outcome='pending' WHERE r.transfer_id=$1 AND r.phase IN ('cancelled','published')").bind(transfer.as_uuid()).fetch_optional(conn).await?.ok_or(INVALID)
+    ) -> Result<Option<(Uuid, Uuid, Vec<Uuid>)>, StoreError> {
+        Ok(sqlx::query_as("SELECT r.space_id,s.owner_account_id,ARRAY(SELECT DISTINCT x FROM unnest(ARRAY[r.from_owner,r.to_owner,s.owner_account_id,m.current_account_id,i.consumed_by_account_id]) AS x WHERE x IS NOT NULL ORDER BY x) FROM app.space_fixture_transfer_runs r JOIN app.spaces s USING(space_id) JOIN app.space_memberships m USING(space_id) LEFT JOIN app.space_invites i ON i.space_id=s.space_id AND i.state='consumed' AND i.join_outcome='pending' WHERE r.transfer_id=$1 AND r.phase IN ('cancelled','published')").bind(transfer.as_uuid()).fetch_optional(conn).await?)
     }
-    let initial = participants(conn, transfer).await?;
+    let Some(initial) = participants(conn, transfer).await? else {
+        return Ok(false);
+    };
+    if let Some(probe) = probe {
+        probe
+            .pause(crate::FixtureTopologyEvent::Discovered(1))
+            .await?;
+    }
     let locked:Vec<Uuid>=sqlx::query_scalar("SELECT account_id FROM app.account_device_registries WHERE account_id=ANY($1) ORDER BY account_id FOR UPDATE").bind(&initial.2).fetch_all(&mut *conn).await?;
-    if initial.2 != locked || participants(conn, transfer).await? != initial {
-        return Err(INVALID);
+    if initial.2 != locked || participants(conn, transfer).await? != Some(initial.clone()) {
+        return Ok(false);
     }
     // Existing receipt dispatcher uses registry -> closure -> identity ->
     // Space. Hold the same contact heads before any Space row is locked.
@@ -351,26 +411,80 @@ async fn lock_purge_participants(
     crate::space_fixture_invite::lock_quota(conn, owner).await?;
     let row = crate::space_fixture_invite::lock_space(conn, space).await?;
     if row.owner != owner {
-        return Err(INVALID);
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
-async fn copy_facts(
+async fn lock_purge_participants(
+    conn: &mut PgConnection,
+    transfer: TransferId,
+) -> Result<(), StoreError> {
+    if try_lock_purge_participants(conn, transfer, None).await? {
+        Ok(())
+    } else {
+        Err(INVALID)
+    }
+}
+// Shared exact authority predicate: preflight before an UPDATE that would
+// reject revoked/expired recipient under the SQL guard, and independently
+// re-evaluate after the real claim stamp. No authority from the queue cursor.
+const COPY_AUTHORITY: &str = "FROM app.space_fixture_transfer_objects o JOIN app.space_fixture_transfer_runs r USING(transfer_id) JOIN app.spaces s ON s.space_id=r.space_id JOIN app.space_lifecycles l ON l.space_id=r.space_id JOIN app.account_cloud_connections src ON src.cloud_connection_id=r.source_cloud AND src.owner_account_id=r.from_owner AND src.storage_connection_id=r.source_storage AND src.state_kind='connected' JOIN app.account_cloud_connections dst ON dst.cloud_connection_id=r.destination_cloud AND dst.owner_account_id=r.to_owner AND dst.storage_connection_id=r.destination_storage AND dst.state_kind='connected' WHERE r.phase='copying' AND l.phase_kind='transfer_copying' AND l.transfer_id=r.transfer_id AND l.owner_account_id=r.from_owner AND l.member_account_id=r.to_owner AND NOT l.security_lock AND NOT l.cloud_quota_policy_lock AND NOT l.expired_awaiting_extension AND l.over_limit_since IS NULL AND (r.source_epoch,r.copy_policy,r.membership_version,r.manifest_version,r.state_version)=(s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.generation) AND NOT EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=r.space_id) AND NOT EXISTS(SELECT 1 FROM app.account_locks a WHERE a.account_id IN(r.from_owner,r.to_owner) AND a.state_kind<>'unlocked') AND NOT EXISTS(SELECT 1 FROM app.account_closures a WHERE a.account_id IN(r.from_owner,r.to_owner) AND a.state_kind<>'active') AND NOT EXISTS(SELECT 1 FROM app.account_email_changes a WHERE a.account_id IN(r.from_owner,r.to_owner) AND a.state_kind<>'idle') AND EXISTS(SELECT 1 FROM app.account_auth_sessions a JOIN app.account_auth_session_device_bindings b USING(account_id,session_id) JOIN app.account_devices d ON d.account_id=a.account_id AND d.device_id=b.device_id JOIN app.account_device_registries dr ON dr.account_id=a.account_id WHERE a.account_id=r.to_owner AND a.session_id=r.recipient_session AND b.device_id=r.recipient_device AND dr.primary_device_id=r.recipient_device AND d.status='active' AND a.revoked_at IS NULL AND a.issued_at<=to_timestamp($1) AND a.expires_at>to_timestamp($1))";
+async fn copy_candidate_available(
+    conn: &mut PgConnection,
+    transfer: Uuid,
+    object: Uuid,
+    space: SpaceId,
+    now: UnixSeconds,
+) -> Result<bool, StoreError> {
+    let query = format!(
+        "SELECT 1 {COPY_AUTHORITY} AND o.transfer_id=$2 AND o.source_object=$3 AND (o.state='reserved' OR (o.state='copy_claimed' AND o.lease_until<=to_timestamp($1))) FOR UPDATE OF o FOR SHARE OF src,dst"
+    );
+    if sqlx::query_scalar::<_, i32>(&query)
+        .bind(now.get())
+        .bind(transfer)
+        .bind(object)
+        .fetch_optional(&mut *conn)
+        .await?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    Ok(
+        crate::space_fixture_lifecycle::fixture_expiry_deadline(conn, space)
+            .await?
+            .is_none_or(|(deadline, _)| now < deadline),
+    )
+}
+async fn try_copy_facts(
     conn: &mut PgConnection,
     worker: Uuid,
     claim: Uuid,
     fence: u64,
     now: UnixSeconds,
-) -> Result<FixtureTransferCopyPlan, StoreError> {
-    let r=sqlx::query("SELECT o.transfer_id,o.source_object,o.destination_object,o.ciphertext_size,o.ciphertext_digest,extract(epoch FROM o.lease_until)::bigint AS deadline,r.space_id,r.from_owner,r.to_owner,r.source_cloud,r.destination_cloud FROM app.space_fixture_transfer_objects o JOIN app.space_fixture_transfer_runs r USING(transfer_id) JOIN app.spaces s ON s.space_id=r.space_id JOIN app.space_lifecycles l ON l.space_id=r.space_id JOIN app.account_cloud_connections src ON src.cloud_connection_id=r.source_cloud AND src.owner_account_id=r.from_owner AND src.storage_connection_id=r.source_storage AND src.state_kind='connected' JOIN app.account_cloud_connections dst ON dst.cloud_connection_id=r.destination_cloud AND dst.owner_account_id=r.to_owner AND dst.storage_connection_id=r.destination_storage AND dst.state_kind='connected' WHERE o.claim_id=$1 AND o.worker_id=$2 AND o.generation=$3 AND o.state='copy_claimed' AND o.lease_until>to_timestamp($4) AND r.phase='copying' AND l.phase_kind='transfer_copying' AND l.transfer_id=r.transfer_id AND l.owner_account_id=r.from_owner AND l.member_account_id=r.to_owner AND NOT l.security_lock AND NOT l.cloud_quota_policy_lock AND NOT l.expired_awaiting_extension AND l.over_limit_since IS NULL AND (r.source_epoch,r.copy_policy,r.membership_version,r.manifest_version,r.state_version)=(s.epoch,s.policy_version,s.membership_version,s.manifest_version,s.generation) AND NOT EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=r.space_id) AND NOT EXISTS(SELECT 1 FROM app.account_locks a WHERE a.account_id IN(r.from_owner,r.to_owner) AND a.state_kind<>'unlocked') AND NOT EXISTS(SELECT 1 FROM app.account_closures a WHERE a.account_id IN(r.from_owner,r.to_owner) AND a.state_kind<>'active') AND NOT EXISTS(SELECT 1 FROM app.account_email_changes a WHERE a.account_id IN(r.from_owner,r.to_owner) AND a.state_kind<>'idle') AND EXISTS(SELECT 1 FROM app.account_auth_sessions a JOIN app.account_auth_session_device_bindings b USING(account_id,session_id) JOIN app.account_devices d ON d.account_id=a.account_id AND d.device_id=b.device_id JOIN app.account_device_registries dr ON dr.account_id=a.account_id WHERE a.account_id=r.to_owner AND a.session_id=r.recipient_session AND b.device_id=r.recipient_device AND dr.primary_device_id=r.recipient_device AND d.status='active' AND a.revoked_at IS NULL AND a.expires_at>to_timestamp($4)) FOR UPDATE OF o FOR SHARE OF src,dst")
-        .bind(claim).bind(worker).bind(i(fence.checked_add(1).ok_or(INVALID)?)?).bind(now.get()).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
-    crate::space_fixture_lifecycle::require_unexpired_space(
+) -> Result<Option<FixtureTransferCopyPlan>, StoreError> {
+    let query = format!(
+        "SELECT o.transfer_id,o.source_object,o.destination_object,o.ciphertext_size,o.ciphertext_digest,extract(epoch FROM o.lease_until)::bigint AS deadline,r.space_id,r.from_owner,r.to_owner,r.source_cloud,r.destination_cloud {COPY_AUTHORITY} AND o.claim_id=$2 AND o.worker_id=$3 AND o.generation=$4 AND o.state='copy_claimed' AND o.lease_until>to_timestamp($1) FOR UPDATE OF o FOR SHARE OF src,dst"
+    );
+    let Some(r) = sqlx::query(&query)
+        .bind(now.get())
+        .bind(claim)
+        .bind(worker)
+        .bind(i(fence.checked_add(1).ok_or(INVALID)?)?)
+        .fetch_optional(&mut *conn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    if crate::space_fixture_lifecycle::fixture_expiry_deadline(
         conn,
         SpaceId::from_uuid(r.try_get("space_id")?).ok_or(INVALID)?,
-        now,
     )
-    .await?;
-    Ok(FixtureTransferCopyPlan {
+    .await?
+    .is_some_and(|(deadline, _)| now >= deadline)
+    {
+        return Ok(None);
+    }
+    Ok(Some(FixtureTransferCopyPlan {
         claim,
         fence,
         deadline: r.try_get("deadline")?,
@@ -391,16 +505,27 @@ async fn copy_facts(
             .try_get::<Vec<u8>, _>("ciphertext_digest")?
             .try_into()
             .map_err(|_| INVALID)?,
-    })
+    }))
 }
-async fn purge_facts(
+async fn copy_facts(
     conn: &mut PgConnection,
     worker: Uuid,
     claim: Uuid,
     fence: u64,
     now: UnixSeconds,
-) -> Result<FixtureTransferPurgePlan, StoreError> {
-    let r=sqlx::query("SELECT r.space_id,r.transfer_id,r.from_owner,r.to_owner,r.source_cloud,r.destination_cloud,o.source_object,o.destination_object,o.state,extract(epoch FROM o.lease_until)::bigint AS deadline FROM app.space_fixture_transfer_objects o JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE o.claim_id=$1 AND o.worker_id=$2 AND o.generation=$3 AND o.lease_until>to_timestamp($4) AND ((r.phase='cancelled' AND o.state='destination_purge_claimed') OR (r.phase='published' AND o.state='source_purge_claimed')) FOR UPDATE OF o").bind(claim).bind(worker).bind(i(fence.checked_add(1).ok_or(INVALID)?)?).bind(now.get()).fetch_optional(conn).await?.ok_or(INVALID)?;
+) -> Result<FixtureTransferCopyPlan, StoreError> {
+    try_copy_facts(conn, worker, claim, fence, now)
+        .await?
+        .ok_or(INVALID)
+}
+async fn try_purge_facts(
+    conn: &mut PgConnection,
+    worker: Uuid,
+    claim: Uuid,
+    fence: u64,
+    now: UnixSeconds,
+) -> Result<Option<FixtureTransferPurgePlan>, StoreError> {
+    let Some(r)=sqlx::query("SELECT r.space_id,r.transfer_id,r.from_owner,r.to_owner,r.source_cloud,r.destination_cloud,o.source_object,o.destination_object,o.state,extract(epoch FROM o.lease_until)::bigint AS deadline FROM app.space_fixture_transfer_objects o JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE o.claim_id=$1 AND o.worker_id=$2 AND o.generation=$3 AND o.lease_until>to_timestamp($4) AND ((r.phase='cancelled' AND o.state='destination_purge_claimed') OR (r.phase='published' AND o.state='source_purge_claimed')) FOR UPDATE OF o").bind(claim).bind(worker).bind(i(fence.checked_add(1).ok_or(INVALID)?)?).bind(now.get()).fetch_optional(conn).await? else{return Ok(None)};
     let (endpoint, kind) = match r.try_get::<String, _>("state")?.as_str() {
         "destination_purge_claimed" => (
             FixtureTransferEndpoint {
@@ -420,7 +545,7 @@ async fn purge_facts(
         ),
         _ => return Err(INVALID),
     };
-    Ok(FixtureTransferPurgePlan {
+    Ok(Some(FixtureTransferPurgePlan {
         claim,
         fence,
         deadline: r.try_get("deadline")?,
@@ -428,8 +553,20 @@ async fn purge_facts(
         space: r.try_get("space_id")?,
         endpoint,
         kind,
-    })
+    }))
 }
+async fn purge_facts(
+    conn: &mut PgConnection,
+    worker: Uuid,
+    claim: Uuid,
+    fence: u64,
+    now: UnixSeconds,
+) -> Result<FixtureTransferPurgePlan, StoreError> {
+    try_purge_facts(conn, worker, claim, fence, now)
+        .await?
+        .ok_or(INVALID)
+}
+
 impl PgStore {
     /// Claim one scoped destination copy with a one-use DB lease. Only
     /// registered plans are visible to the bound internal worker.
@@ -442,24 +579,56 @@ impl PgStore {
         if worker.is_nil() {
             return Err(INVALID);
         }
-        let mut tx = self.begin().await?;
-        let plan=tx.run(async|conn|{
-            let now=db_now(conn).await?;
-            let candidate=sqlx::query("SELECT o.transfer_id,o.source_object,r.space_id FROM app.space_fixture_transfer_objects o JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE r.phase='copying' AND (o.state='reserved' OR (o.state='copy_claimed' AND o.lease_until<=to_timestamp($1))) ORDER BY r.space_id,o.source_object LIMIT 1").bind(now.get()).fetch_optional(&mut *conn).await?;
-            let Some(c)=candidate else{return Ok(None)};
-            let space=SpaceId::from_uuid(c.try_get("space_id")?).ok_or(INVALID)?;
-            lock_lifecycle_participants(conn,space).await?;
-            let now=db_now(conn).await?;
-            let claim=Uuid::new_v4();
-            let stamped:Option<(i64,i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state='copy_claimed',generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND (state='reserved' OR (state='copy_claimed' AND lease_until<=to_timestamp($6))) RETURNING generation,extract(epoch FROM updated_at)::bigint,extract(epoch FROM lease_until)::bigint").bind(c.try_get::<Uuid,_>("transfer_id")?).bind(c.try_get::<Uuid,_>("source_object")?).bind(worker).bind(claim).bind(now.get().checked_add(TTL).ok_or(INVALID)?).bind(now.get()).fetch_optional(&mut *conn).await?;
-            let Some((generation,recorded,deadline))=stamped else{return Ok(None)};
-            if recorded<now.get()||deadline.checked_sub(recorded)!=Some(TTL){return Err(INVALID)}
-            let plan=copy_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,UnixSeconds::new(recorded)).await?;
-            if plan.deadline!=deadline{return Err(INVALID)}
-            Ok(Some(plan))
-        }).await?;
-        tx.commit().await?;
-        Ok(plan)
+        let mut cursor = self.fixture_claim_cursors.copy.lock().await;
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..crate::pool::FIXTURE_CLAIM_SCAN_LIMIT {
+            let mut tx = self.begin().await?;
+            let after = *cursor;
+            let candidate=tx.run(async|conn|{
+                let now=db_now(conn).await?;
+                let c:Option<(Uuid,Uuid,Uuid)>=sqlx::query_as("SELECT r.space_id,r.transfer_id,o.source_object FROM app.space_fixture_transfer_runs r JOIN LATERAL (SELECT source_object FROM app.space_fixture_transfer_objects WHERE transfer_id=r.transfer_id AND (state='reserved' OR (state='copy_claimed' AND lease_until<=to_timestamp($1))) ORDER BY source_object LIMIT 1) o ON true WHERE r.phase='copying' ORDER BY CASE WHEN $2::uuid IS NULL OR (r.space_id,r.transfer_id)>($2,$3) THEN 0 ELSE 1 END,r.space_id,r.transfer_id LIMIT 1").bind(now.get()).bind(after.map(|x|x.0)).bind(after.map(|x|x.1)).fetch_optional(conn).await?;
+                Ok(c)
+            }).await?;
+            let Some((sid, transfer, object)) = candidate else {
+                tx.rollback().await?;
+                *cursor = None;
+                return Ok(None);
+            };
+            if !seen.insert((sid, transfer)) {
+                tx.rollback().await?;
+                return Ok(None);
+            }
+            *cursor = Some((sid, transfer));
+            let plan=tx.run(async|conn|{
+                let space=SpaceId::from_uuid(sid).ok_or(INVALID)?;
+                if crate::space_fixture_lifecycle::try_lock_lifecycle_participants_for_queue(conn,space,None,1).await?.is_none(){return Ok(None)}
+                let now=db_now(conn).await?;
+                if !copy_candidate_available(conn,transfer,object,space,now).await?{return Ok(None)}
+                let claim=Uuid::new_v4();
+                let stamped:Option<(i64,i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state='copy_claimed',generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND (state='reserved' OR (state='copy_claimed' AND lease_until<=to_timestamp($6))) RETURNING generation,extract(epoch FROM updated_at)::bigint,extract(epoch FROM lease_until)::bigint").bind(transfer).bind(object).bind(worker).bind(claim).bind(now.get().checked_add(TTL).ok_or(INVALID)?).bind(now.get()).fetch_optional(&mut *conn).await?;
+                let Some((generation,recorded,deadline))=stamped else{return Ok(None)};
+                if recorded<now.get()||deadline.checked_sub(recorded)!=Some(TTL){return Err(INVALID)}
+                let plan=try_copy_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,UnixSeconds::new(recorded)).await?;
+                if plan.as_ref().is_some_and(|p|p.deadline!=deadline){return Err(INVALID)}
+                Ok(plan)
+            }).await;
+            match plan {
+                Ok(Some(plan)) => {
+                    tx.commit().await?;
+                    return Ok(Some(plan));
+                }
+                Ok(None) => {
+                    tx.rollback().await?;
+                    tracing::warn!("fixture copy candidate unavailable");
+                }
+                Err(err) => {
+                    tx.rollback().await?;
+                    return Err(err);
+                }
+            }
+        }
+        tracing::warn!("fixture copy candidate scan budget reached");
+        Ok(None)
     }
     /// Revalidate exact copy scope immediately before each external I/O.
     /// # Errors
@@ -544,27 +713,80 @@ impl PgStore {
         &self,
         worker: Uuid,
     ) -> Result<Option<FixtureTransferPurgePlan>, StoreError> {
+        self.claim_fake_transfer_purge_inner(worker, None).await
+    }
+    /// Fixture observer for a real participant-topology race. No authority override.
+    /// # Errors
+    /// Same as claim.
+    pub async fn claim_fake_transfer_purge_with_probe(
+        &self,
+        worker: Uuid,
+        probe: &mut crate::FixtureTopologyProbe,
+    ) -> Result<Option<FixtureTransferPurgePlan>, StoreError> {
+        self.claim_fake_transfer_purge_inner(worker, Some(probe))
+            .await
+    }
+    async fn claim_fake_transfer_purge_inner(
+        &self,
+        worker: Uuid,
+        mut probe: Option<&mut crate::FixtureTopologyProbe>,
+    ) -> Result<Option<FixtureTransferPurgePlan>, StoreError> {
         if worker.is_nil() {
             return Err(INVALID);
         }
-        let mut tx = self.begin().await?;
-        let plan=tx.run(async|conn|{
-            let now=db_now(conn).await?;
-            let c=sqlx::query("SELECT r.space_id,r.phase,o.transfer_id,o.source_object FROM app.space_fixture_transfer_objects o JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE (r.phase='cancelled' AND (o.state='destination_purge_pending' OR (o.state='destination_purge_claimed' AND o.lease_until<=to_timestamp($1)))) OR (r.phase='published' AND (o.state='published' OR (o.state='source_purge_claimed' AND o.lease_until<=to_timestamp($1)))) ORDER BY r.space_id,o.source_object LIMIT 1").bind(now.get()).fetch_optional(&mut *conn).await?;
-            let Some(c)=c else{return Ok(None)};
-            let transfer=TransferId::from_uuid(c.try_get("transfer_id")?).ok_or(INVALID)?;
-            lock_purge_participants(conn,transfer).await?;
-            let now=db_now(conn).await?;let claim=Uuid::new_v4();
-            let stamped:Option<(i64,i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state=$7,generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND ((state='destination_purge_pending' AND $7='destination_purge_claimed') OR (state='published' AND $7='source_purge_claimed') OR (state=$7 AND lease_until<=to_timestamp($6))) RETURNING generation,extract(epoch FROM updated_at)::bigint,extract(epoch FROM lease_until)::bigint")
-                .bind(c.try_get::<Uuid,_>("transfer_id")?).bind(c.try_get::<Uuid,_>("source_object")?).bind(worker).bind(claim).bind(now.get().checked_add(TTL).ok_or(INVALID)?).bind(now.get()).bind(if c.try_get::<String,_>("phase")?=="cancelled"{"destination_purge_claimed"}else{"source_purge_claimed"}).fetch_optional(&mut *conn).await?;
-            let Some((generation,recorded,deadline))=stamped else{return Ok(None)};
-            if recorded<now.get()||deadline.checked_sub(recorded)!=Some(TTL){return Err(INVALID)}
-            let plan=purge_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,UnixSeconds::new(recorded)).await?;
-            if plan.deadline!=deadline{return Err(INVALID)}
-            Ok(Some(plan))
-        }).await?;
-        tx.commit().await?;
-        Ok(plan)
+        let mut cursor = self.fixture_claim_cursors.purge.lock().await;
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..crate::pool::FIXTURE_CLAIM_SCAN_LIMIT {
+            let mut tx = self.begin().await?;
+            let after = *cursor;
+            let candidate=tx.run(async|conn|{
+                let now=db_now(conn).await?;
+                let c:Option<(Uuid,Uuid,Uuid,String)>=sqlx::query_as("SELECT r.space_id,r.transfer_id,o.source_object,r.phase FROM app.space_fixture_transfer_runs r JOIN LATERAL (SELECT source_object FROM app.space_fixture_transfer_objects WHERE transfer_id=r.transfer_id AND ((r.phase='cancelled' AND (state='destination_purge_pending' OR (state='destination_purge_claimed' AND lease_until<=to_timestamp($1)))) OR (r.phase='published' AND (state='published' OR (state='source_purge_claimed' AND lease_until<=to_timestamp($1))))) ORDER BY source_object LIMIT 1) o ON true WHERE r.phase IN ('cancelled','published') ORDER BY CASE WHEN $2::uuid IS NULL OR (r.space_id,r.transfer_id)>($2,$3) THEN 0 ELSE 1 END,r.space_id,r.transfer_id LIMIT 1").bind(now.get()).bind(after.map(|x|x.0)).bind(after.map(|x|x.1)).fetch_optional(conn).await?;
+                Ok(c)
+            }).await?;
+            let Some((sid, tid, object, phase)) = candidate else {
+                tx.rollback().await?;
+                *cursor = None;
+                return Ok(None);
+            };
+            if !seen.insert((sid, tid)) {
+                tx.rollback().await?;
+                return Ok(None);
+            }
+            *cursor = Some((sid, tid));
+            let probe = probe.take();
+            let plan=tx.run(async|conn|{
+                let transfer=TransferId::from_uuid(tid).ok_or(INVALID)?;
+                if !try_lock_purge_participants(conn,transfer,probe).await?{return Ok(None)}
+                let actual:Option<String>=sqlx::query_scalar("SELECT phase FROM app.space_fixture_transfer_runs WHERE transfer_id=$1").bind(tid).fetch_optional(&mut *conn).await?;
+                if actual.as_deref()!=Some(phase.as_str()){return Ok(None)}
+                let kind=match phase.as_str(){"cancelled"=>"destination_purge_claimed","published"=>"source_purge_claimed",_=>return Err(INVALID)};
+                let now=db_now(conn).await?;let claim=Uuid::new_v4();
+                let stamped:Option<(i64,i64,i64)>=sqlx::query_as("UPDATE app.space_fixture_transfer_objects SET state=$7,generation=generation+1,worker_id=$3,claim_id=$4,lease_until=to_timestamp($5),updated_at=to_timestamp($6) WHERE transfer_id=$1 AND source_object=$2 AND ((state='destination_purge_pending' AND $7='destination_purge_claimed') OR (state='published' AND $7='source_purge_claimed') OR (state=$7 AND lease_until<=to_timestamp($6))) RETURNING generation,extract(epoch FROM updated_at)::bigint,extract(epoch FROM lease_until)::bigint")
+                    .bind(tid).bind(object).bind(worker).bind(claim).bind(now.get().checked_add(TTL).ok_or(INVALID)?).bind(now.get()).bind(kind).fetch_optional(&mut *conn).await?;
+                let Some((generation,recorded,deadline))=stamped else{return Ok(None)};
+                if recorded<now.get()||deadline.checked_sub(recorded)!=Some(TTL){return Err(INVALID)}
+                let plan=try_purge_facts(conn,worker,claim,u(generation.checked_sub(1).ok_or(INVALID)?)?,UnixSeconds::new(recorded)).await?;
+                if plan.as_ref().is_some_and(|p|p.deadline!=deadline){return Err(INVALID)}
+                Ok(plan)
+            }).await;
+            match plan {
+                Ok(Some(plan)) => {
+                    tx.commit().await?;
+                    return Ok(Some(plan));
+                }
+                Ok(None) => {
+                    tx.rollback().await?;
+                    tracing::warn!("fixture purge candidate unavailable");
+                }
+                Err(err) => {
+                    tx.rollback().await?;
+                    return Err(err);
+                }
+            }
+        }
+        tracing::warn!("fixture purge candidate scan budget reached");
+        Ok(None)
     }
     /// Worker revalidates exact purge claim before external DELETE.
     /// # Errors

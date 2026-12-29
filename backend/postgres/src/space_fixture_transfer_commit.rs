@@ -106,7 +106,7 @@ pub fn fixture_transfer_commit_binding(
         digest_version: SensitiveGrantBinding::SUPPORTED_DIGEST_VERSION,
     }
 }
-async fn connected_cloud(
+pub(crate) async fn connected_cloud(
     conn: &mut PgConnection,
     owner: AccountId,
     cloud: Uuid,
@@ -219,7 +219,7 @@ async fn persist_audit(
         };
         let name = lifecycle_label(kind);
         let seq = i(e.sequence)?;
-        sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind=$5,last_operation_item_id=NULL,last_operation_actor_kind=$6,last_operation_actor_account_id=$7,last_operation_recovery_deadline=NULL,last_operation_sequence=$2 WHERE space_id=$1").bind(space.as_uuid()).bind(seq).bind(now.get()).bind(op.as_uuid()).bind(name).bind(actor_kind).bind(actor_id).execute(&mut *conn).await?;
+        sqlx::query("UPDATE app.space_audit_logs SET generation=generation+1,last_sequence=$2,last_occurred_at=to_timestamp($3),last_operation_id=$4,last_operation_recorded_at=to_timestamp($3),last_operation_source_kind='lifecycle',last_operation_entry_kind=$5,last_operation_item_id=NULL,last_operation_actor_kind=$6,last_operation_actor_account_id=$7,last_operation_recovery_deadline=NULL,last_operation_sequence=$2,last_operation_migration_mode=NULL,last_operation_aborter=NULL,last_operation_cleanup_kind=NULL,last_operation_failure_cause=NULL,last_operation_authorization_lost_side=NULL WHERE space_id=$1").bind(space.as_uuid()).bind(seq).bind(now.get()).bind(op.as_uuid()).bind(name).bind(actor_kind).bind(actor_id).execute(&mut *conn).await?;
         sqlx::query("INSERT INTO app.space_audit_log_entries(space_id,sequence,source_kind,source_operation_id,kind,actor_kind,actor_account_id,occurred_at) VALUES($1,$2,'lifecycle',$3,$4,$5,$6,to_timestamp($7))").bind(space.as_uuid()).bind(seq).bind(op.as_uuid()).bind(name).bind(actor_kind).bind(actor_id).bind(now.get()).execute(&mut *conn).await?;
     }
     Ok(())
