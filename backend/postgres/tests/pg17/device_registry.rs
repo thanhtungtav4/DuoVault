@@ -906,3 +906,250 @@ async fn device_registry_revoke_destination_during_upload_and_source_after_store
         assert_eq!(spent, 1000);
     }
 }
+
+// Mix independent writers on the same native heads, rather than obtaining
+// all predecessors from SQL or testing one writer on an empty journal.
+#[tokio::test]
+async fn n_last_operation_device_otp_lock_transition_cycle() {
+    use super::space_fixture::{add_secondary, device_reauth, seed_actor};
+    use duovault_domain::{
+        account_lock::AccountLockReason,
+        device_registry::DeviceStatus,
+        ids::{
+            AccountLockId, AccountLockOperationId, DeviceOperationId, EmailIdentityId,
+            SensitiveOperationId,
+        },
+        sensitive_action::{ReauthenticationMethod, SensitiveAction, VerifiedReauthentication},
+    };
+    use duovault_postgres::{
+        FixtureAccountLockIntent, FixtureAccountLockOutcome, FixtureDeviceMutation,
+        OtpIssueWriteOutcome, OtpRequestTags, OtpVerificationWriteOutcome,
+    };
+
+    async fn audit(account: AccountId, kind: &str, expected: &[&str]) {
+        let (actual, keys, same): (String, Vec<String>, bool) = sqlx::query_as(
+            "SELECT h.last_operation_entry_kind, ARRAY(SELECT key FROM jsonb_each(to_jsonb(h)) WHERE key LIKE 'last_operation_%' AND value <> 'null'::jsonb ORDER BY key), h.last_operation_id=e.source_operation_id AND h.last_operation_recorded_at=e.occurred_at AND h.last_operation_sequence=e.sequence AND h.last_operation_source_kind=e.source_kind AND h.last_operation_actor_kind=e.actor_kind AND h.last_operation_actor_device_id IS NOT DISTINCT FROM e.actor_device_id AND h.last_operation_subject_kind=e.subject_kind AND h.last_operation_subject_id IS NOT DISTINCT FROM e.subject_id FROM app.account_audit_logs h JOIN app.account_audit_log_entries e ON e.account_id=h.account_id AND e.sequence=h.last_sequence WHERE h.account_id=$1",
+        ).bind(account.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        let mut want = vec![
+            "actor_kind",
+            "entry_kind",
+            "id",
+            "kind",
+            "recorded_at",
+            "sequence",
+            "source_kind",
+            "subject_kind",
+        ];
+        want.extend_from_slice(expected);
+        let mut want: Vec<String> = want
+            .into_iter()
+            .map(|s| format!("last_operation_{s}"))
+            .collect();
+        want.sort();
+        assert_eq!(actual, kind);
+        assert!(same, "audit head must match durable entry");
+        assert_eq!(keys, want);
+    }
+
+    async fn registry(account: AccountId, kind: &str, expected: &[&str], target: DeviceId) {
+        let (actual, keys, device): (String, Vec<String>, Uuid) = sqlx::query_as(
+            "SELECT r.last_operation_kind, ARRAY(SELECT key FROM jsonb_each(to_jsonb(r)) WHERE key LIKE 'last_operation_%' AND value <> 'null'::jsonb ORDER BY key), r.last_operation_target_device_id FROM app.account_device_registries r WHERE r.account_id=$1",
+        ).bind(account.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        let mut want = vec![
+            "id",
+            "kind",
+            "recorded_at",
+            "resulting_primary_device_id",
+            "target_device_id",
+            "actor_device_id",
+            "reauth_method",
+        ];
+        want.extend_from_slice(expected);
+        let mut want: Vec<String> = want
+            .into_iter()
+            .map(|s| format!("last_operation_{s}"))
+            .collect();
+        want.sort();
+        assert_eq!(actual, kind);
+        assert_eq!(device, target.as_uuid());
+        assert_eq!(keys, want);
+    }
+
+    let pg = store().await;
+    let (mut actor, _) = seed_actor(&pg).await;
+    pg.bind_fake_verified_device(actor).await.unwrap();
+    let account = actor.expected.account_id;
+    let enrollment = [
+        "enrollment_method",
+        "pending_id",
+        "pending_fingerprint_digest",
+        "pending_platform_digest",
+        "pending_digest_version",
+    ];
+    let device_audit = ["actor_device_id", "subject_id", "enrollment_method"];
+    let first = add_secondary(&pg, &mut actor).await;
+    registry(account, "enroll", &enrollment, first.device_id).await;
+    audit(account, "device_enrolled", &device_audit).await;
+    assert!(
+        pg.list_fake_devices(actor)
+            .await
+            .unwrap()
+            .iter()
+            .any(|d| d.device_id == first.device_id && d.status == DeviceStatus::Active)
+    );
+
+    // Real OTP Tx1/Tx2, not a planted audit row, after device-enrollment data.
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    let identity = EmailIdentityId::from_uuid(identity).unwrap();
+    let challenge = OtpChallengeId::new();
+    let tag = random_tag();
+    let code = random_tag();
+    let mut tx = pg.begin().await.unwrap();
+    assert_eq!(
+        tx.issue_sign_in_otp(
+            account,
+            identity,
+            challenge,
+            OtpRequestTags::new(&tag, &code, 1)
+        )
+        .await
+        .unwrap(),
+        OtpIssueWriteOutcome::Issued
+    );
+    tx.commit().await.unwrap();
+    let ticket = pg.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+    let mut tx = pg.begin().await.unwrap();
+    assert!(matches!(
+        tx.complete_otp_login(ticket, |_, _| Ok(false))
+            .await
+            .unwrap(),
+        OtpVerificationWriteOutcome::Failed
+    ));
+    tx.commit().await.unwrap();
+    let ticket = pg.begin_otp_login_attempt(&tag).await.unwrap().unwrap();
+    let mut tx = pg.begin().await.unwrap();
+    assert!(matches!(
+        tx.complete_otp_login(ticket, |stored, version| {
+            assert_eq!(stored, &code);
+            assert_eq!(version, 1);
+            Ok(true)
+        })
+        .await
+        .unwrap(),
+        OtpVerificationWriteOutcome::Verified { .. }
+    ));
+    tx.commit().await.unwrap();
+    audit(
+        account,
+        "otp_verified_after_failures",
+        &["otp_purpose", "otp_previous_failed_attempts"],
+    )
+    .await;
+
+    let revoke = DeviceOperationId::new();
+    assert_eq!(
+        pg.revoke_fake_device(
+            actor,
+            first.device_id,
+            revoke,
+            device_reauth(actor, revoke, first.device_id, false)
+        )
+        .await
+        .unwrap(),
+        FixtureDeviceMutation::Applied
+    );
+    actor.expected.generation += 1;
+    registry(account, "revoke", &["was_primary"], first.device_id).await;
+    audit(
+        account,
+        "device_revoked",
+        &["actor_device_id", "subject_id", "was_primary"],
+    )
+    .await;
+    let devices = pg.list_fake_devices(actor).await.unwrap();
+    assert!(
+        devices
+            .iter()
+            .any(|d| d.device_id == first.device_id && d.status == DeviceStatus::Revoked)
+    );
+
+    // A second independent verified pending request must replace revoke
+    // parameters, while the revoked entry itself remains a domain tombstone.
+    let second = add_secondary(&pg, &mut actor).await;
+    registry(account, "enroll", &enrollment, second.device_id).await;
+    audit(account, "device_enrolled", &device_audit).await;
+    let devices = pg.list_fake_devices(actor).await.unwrap();
+    assert!(
+        devices
+            .iter()
+            .any(|d| d.device_id == first.device_id && d.status == DeviceStatus::Revoked)
+    );
+    assert!(
+        devices
+            .iter()
+            .any(|d| d.device_id == second.device_id && d.status == DeviceStatus::Active)
+    );
+
+    let intent = FixtureAccountLockIntent {
+        operation_id: AccountLockOperationId::new(),
+        lock_id: AccountLockId::new(),
+        reason: AccountLockReason::Precautionary,
+        expected_generation: 1,
+        expected_epoch: 0,
+    };
+    let proof = || {
+        let at = UnixSeconds::new(super::now());
+        VerifiedReauthentication::from_server_verification_with_binding_and_session(
+            account,
+            Some(actor.device_id),
+            SensitiveOperationId::from_uuid(intent.operation_id.as_uuid()).unwrap(),
+            SensitiveAction::LockAccount,
+            ReauthenticationMethod::VaultPassword,
+            at,
+            UnixSeconds::new(at.get() + 60),
+            duovault_postgres::fixture_lock_grant_binding(actor, intent),
+            GrantSessionBinding::from_server_session(actor.session_id).unwrap(),
+        )
+    };
+    assert_eq!(
+        pg.fixture_lock_account(actor, intent, proof())
+            .await
+            .unwrap(),
+        FixtureAccountLockOutcome::Marked
+    );
+    audit(
+        account,
+        "account_locked",
+        &[
+            "actor_device_id",
+            "account_lock_reason",
+            "account_lock_authority",
+        ],
+    )
+    .await;
+    let lock: (String, Uuid, String, String, Uuid) = sqlx::query_as("SELECT last_operation_kind,last_operation_lock_id,last_operation_reason,last_operation_authority,last_operation_actor_device_id FROM app.account_locks WHERE account_id=$1 AND last_operation_id=$2")
+        .bind(account.as_uuid()).bind(intent.operation_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        lock,
+        (
+            "locked".into(),
+            intent.lock_id.as_uuid(),
+            "precautionary".into(),
+            "trusted_device".into(),
+            actor.device_id.as_uuid()
+        )
+    );
+    assert_eq!(
+        pg.fixture_lock_account(actor, intent, proof())
+            .await
+            .unwrap(),
+        FixtureAccountLockOutcome::AlreadyApplied
+    );
+    assert!(pg.list_fake_devices(actor).await.is_err());
+}

@@ -1753,3 +1753,111 @@ async fn secondary_enrollment_positive_proof_uses_db_clock_despite_future_host_h
     assert_ne!(secondary.device_id, actor.device_id);
     assert_eq!(actor.expected.generation, old + 2);
 }
+
+#[tokio::test]
+async fn n_last_operation_membership_leave_revoke_rejoin() {
+    use duovault_domain::{
+        ids::{LifecycleOperationId, MembershipOperationId, SensitiveOperationId},
+        lease::PolicyVersion,
+        sensitive_action::{
+            GrantSessionBinding, ReauthenticationMethod, SensitiveAction, VerifiedReauthentication,
+        },
+        space::Epoch,
+    };
+    use duovault_postgres::{FixtureMemberDeparture, fixture_departure_binding};
+    async fn fences(space: SpaceId) -> (Epoch, PolicyVersion) {
+        let (e, p): (i64, i64) =
+            sqlx::query_as("SELECT epoch,policy_version FROM app.spaces WHERE space_id=$1")
+                .bind(space.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        (
+            Epoch::from_raw(u32::try_from(e).unwrap()).unwrap(),
+            PolicyVersion::new(u64::try_from(p).unwrap()),
+        )
+    }
+    async fn check(
+        space: SpaceId,
+        kind: &str,
+        member: FixtureVerifiedDevice,
+        method: Option<&str>,
+        choice: Option<&str>,
+    ) {
+        let row: (String, uuid::Uuid, Option<String>, Option<String>, Option<String>) = sqlx::query_as("SELECT last_operation_kind,last_operation_member_account_id,last_operation_reauth_method,last_operation_leave_choice,last_operation_system_cause FROM app.space_memberships WHERE space_id=$1")
+            .bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(
+            row,
+            (
+                kind.into(),
+                member.expected.account_id.as_uuid(),
+                method.map(str::to_owned),
+                choice.map(str::to_owned),
+                None
+            )
+        );
+    }
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let first = bound_candidate(&pg).await;
+    let second = bound_candidate(&pg).await;
+    for (candidate, mode) in [(first, Some(false)), (second, Some(true)), (first, None)] {
+        let invite = issue(&pg, owner, space).await;
+        pg.consume_fake_invite(candidate, invite).await.unwrap();
+        let (epoch, policy_version) = fences(space).await;
+        let input = duovault_postgres::FixtureConfirmMember {
+            epoch,
+            policy_version,
+            ..confirm_input(invite, candidate)
+        };
+        confirm(&pg, owner, input).await.unwrap();
+        check(space, "join", candidate, None, None).await;
+        assert_eq!(pg.list_fake_spaces(candidate).await.unwrap().len(), 1);
+        let Some(revoke) = mode else { break };
+        let (epoch, policy_version) = fences(space).await;
+        let departure = FixtureMemberDeparture {
+            space,
+            owner: owner.expected.account_id,
+            member: candidate.expected.account_id,
+            membership_operation: MembershipOperationId::new(),
+            lifecycle_operation: LifecycleOperationId::new(),
+            epoch,
+            policy_version,
+        };
+        let proof = if revoke {
+            let at = super::fixture_positive_proof_at(None).await;
+            Some(
+                VerifiedReauthentication::from_server_verification_with_binding_and_session(
+                    owner.expected.account_id,
+                    Some(owner.device_id),
+                    SensitiveOperationId::from_uuid(departure.membership_operation.as_uuid())
+                        .unwrap(),
+                    SensitiveAction::RevokeMember {
+                        space,
+                        member: departure.member,
+                    },
+                    ReauthenticationMethod::VaultPassword,
+                    at,
+                    UnixSeconds::new(at.get() + 60),
+                    fixture_departure_binding(owner, departure, true),
+                    GrantSessionBinding::from_server_session(owner.session_id).unwrap(),
+                ),
+            )
+        } else {
+            None
+        };
+        pg.depart_fake_space_member(if revoke { owner } else { candidate }, departure, proof)
+            .await
+            .unwrap();
+        check(
+            space,
+            if revoke { "revoke" } else { "leave" },
+            candidate,
+            revoke.then_some("vault_password"),
+            (!revoke).then_some("keep_items"),
+        )
+        .await;
+        assert!(pg.list_fake_spaces(candidate).await.unwrap().is_empty());
+    }
+    assert!(pg.list_fake_spaces(second).await.unwrap().is_empty());
+}
