@@ -154,8 +154,20 @@ async fn try_domain_security_lock(
         sqlx::query("UPDATE app.spaces SET generation=generation+1,policy_version=$2,updated_at=to_timestamp($3) WHERE space_id=$1")
                 .bind(raw).bind(policy).bind(now.get()).execute(&mut *conn).await?;
     }
-    sqlx::query("UPDATE app.space_lifecycles SET security_lock=true,policy_version=$2,generation=$3,last_event_at=to_timestamp($4),last_operation_id=$5,last_operation_kind='set_security_lock',last_operation_actor_account_id=NULL,last_operation_outcome=$6,last_operation_resulting_policy_version=$2,last_param_transfer_id=NULL,last_param_member_account_id=NULL,last_param_delete_mode=NULL,last_param_new_deadline=NULL,last_param_expiry_deadline=NULL,last_param_expiry_behavior=NULL,last_param_cloud_policy_state=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,last_param_commit_total_bytes=NULL,last_param_commit_used_after_bytes=NULL,last_param_commit_limit_bytes=NULL,last_param_commit_owned_spaces_before=NULL,last_param_commit_max_owned_spaces=NULL,last_param_within_owned_spaces=NULL,last_param_within_max_owned_spaces=NULL,last_param_within_used_bytes=NULL,last_param_within_limit_bytes=NULL WHERE space_id=$1")
-            .bind(raw).bind(policy).bind(state).bind(now.get()).bind(op.as_uuid()).bind(outcome).execute(&mut *conn).await?;
+    let lifecycle_sql = format!(
+        "UPDATE app.space_lifecycles SET security_lock=true,policy_version=$2,generation=$3,last_event_at=to_timestamp($4),{} WHERE space_id=$1",
+        crate::space_fixture_lifecycle_last::assignments(5)
+    );
+    crate::space_fixture_lifecycle_last::bind(
+        sqlx::query(&lifecycle_sql)
+            .bind(raw)
+            .bind(policy)
+            .bind(state)
+            .bind(now.get()),
+        rows.lifecycle.to_record().last_operation(),
+    )?
+    .execute(&mut *conn)
+    .await?;
     let recorded = ledger.to_record();
     let entry = recorded.entries.last().ok_or(INVALID)?;
     sqlx::query("INSERT INTO app.space_operation_ledger_entries(space_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,$3,$4,'lifecycle','set_security_lock',$5,$6,to_timestamp($7))")

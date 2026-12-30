@@ -39,15 +39,7 @@ pub(crate) async fn persist_transfer_publish_rows(
     let space = lifecycle.space_id();
     let last = lifecycle.to_record().last_operation().ok_or(INVALID)?;
     let pending = lifecycle.pending_source_deletion().ok_or(INVALID)?;
-    let OperationParameters::Commit {
-        transfer_id,
-        total,
-        used_after,
-        limit,
-        owned_spaces_before_transfer,
-        max_owned_spaces,
-    } = last.parameters
-    else {
+    let OperationParameters::Commit { transfer_id, .. } = last.parameters else {
         return Err(INVALID);
     };
     if old_owner == new_owner
@@ -131,8 +123,30 @@ pub(crate) async fn persist_transfer_publish_rows(
     // run deferred after the compound system departure writes its row.
     changed(sqlx::query("UPDATE app.spaces SET owner_account_id=$3,generation=generation+1,epoch=$4,policy_version=$5,membership_version=$6,updated_at=to_timestamp($7) WHERE space_id=$1 AND owner_account_id=$2 AND epoch=$4-1 AND policy_version=$5-1 AND membership_version=$6-1 AND EXISTS(SELECT 1 FROM app.space_fixture_transfer_runs r WHERE r.transfer_id=$8 AND r.space_id=app.spaces.space_id AND r.phase='copying' AND r.from_owner=$2 AND r.to_owner=$3 AND (r.source_epoch,r.copy_policy,r.membership_version,r.manifest_version,r.state_version)=(app.spaces.epoch,app.spaces.policy_version,app.spaces.membership_version,app.spaces.manifest_version,app.spaces.generation))")
         .bind(s).bind(old).bind(new).bind(e).bind(p).bind(mg).bind(at).bind(transfer_id.as_uuid()).execute(&mut *conn).await?.rows_affected())?;
-    changed(sqlx::query("UPDATE app.space_lifecycles SET owner_account_id=$3,member_account_id=NULL,phase_kind='open',transfer_id=NULL,transfer_to_member_account_id=NULL,transfer_requested_at=NULL,transfer_origin=NULL,copy_started_at=NULL,closure_deadline=NULL,required_copy_total_bytes=NULL,security_lock=false,cloud_quota_policy_lock=false,expired_awaiting_extension=false,over_limit_since=CASE WHEN $10::bigint IS NULL THEN NULL ELSE to_timestamp($10) END,over_limit_resolve_by=CASE WHEN $11::bigint IS NULL THEN NULL ELSE to_timestamp($11) END,over_limit_overdue_noted=$12,epoch=$4,policy_version=$5,generation=$6,last_event_at=to_timestamp($7),pending_source_transfer_id=$8,pending_source_former_owner_account_id=$2,pending_source_failure_noted=false,last_operation_id=$9,last_operation_kind='commit_transfer',last_operation_actor_account_id=$3,last_operation_outcome='applied',last_operation_resulting_policy_version=$5,last_param_transfer_id=$8,last_param_member_account_id=NULL,last_param_delete_mode=NULL,last_param_new_deadline=NULL,last_param_expiry_deadline=NULL,last_param_expiry_behavior=NULL,last_param_cloud_policy_state=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,last_param_commit_total_bytes=$13,last_param_commit_used_after_bytes=$14,last_param_commit_limit_bytes=$15,last_param_commit_owned_spaces_before=$16,last_param_commit_max_owned_spaces=$17,last_param_within_owned_spaces=NULL,last_param_within_max_owned_spaces=NULL,last_param_within_used_bytes=NULL,last_param_within_limit_bytes=NULL WHERE space_id=$1 AND owner_account_id=$2 AND member_account_id=$3 AND phase_kind='transfer_copying' AND transfer_id=$8 AND epoch=$4-1 AND policy_version=$5-1 AND generation=$6-1 AND pending_source_transfer_id IS NULL AND NOT security_lock")
-        .bind(s).bind(old).bind(new).bind(e).bind(p).bind(lifecycle_generation).bind(at).bind(transfer_id.as_uuid()).bind(last.id.as_uuid()).bind(over.map(|o|o.since.get())).bind(over.map(|o|o.resolve_by.get())).bind(over.map(|o|o.overdue_noted)).bind(n(total.get())?).bind(n(used_after.get())?).bind(n(limit.get())?).bind(i64::from(owned_spaces_before_transfer)).bind(i64::from(max_owned_spaces)).execute(&mut *conn).await?.rows_affected())?;
+    let lifecycle_sql = format!(
+        "UPDATE app.space_lifecycles SET owner_account_id=$3,member_account_id=NULL,phase_kind='open',transfer_id=NULL,transfer_to_member_account_id=NULL,transfer_requested_at=NULL,transfer_origin=NULL,copy_started_at=NULL,closure_deadline=NULL,required_copy_total_bytes=NULL,security_lock=false,cloud_quota_policy_lock=false,expired_awaiting_extension=false,over_limit_since=CASE WHEN $9::bigint IS NULL THEN NULL ELSE to_timestamp($9) END,over_limit_resolve_by=CASE WHEN $10::bigint IS NULL THEN NULL ELSE to_timestamp($10) END,over_limit_overdue_noted=$11,epoch=$4,policy_version=$5,generation=$6,last_event_at=to_timestamp($7),pending_source_transfer_id=$8,pending_source_former_owner_account_id=$2,pending_source_failure_noted=false,{} WHERE space_id=$1 AND owner_account_id=$2 AND member_account_id=$3 AND phase_kind='transfer_copying' AND transfer_id=$8 AND epoch=$4-1 AND policy_version=$5-1 AND generation=$6-1 AND pending_source_transfer_id IS NULL AND NOT security_lock",
+        crate::space_fixture_lifecycle_last::assignments(12)
+    );
+    changed(
+        crate::space_fixture_lifecycle_last::bind(
+            sqlx::query(&lifecycle_sql)
+                .bind(s)
+                .bind(old)
+                .bind(new)
+                .bind(e)
+                .bind(p)
+                .bind(lifecycle_generation)
+                .bind(at)
+                .bind(transfer_id.as_uuid())
+                .bind(over.map(|o| o.since.get()))
+                .bind(over.map(|o| o.resolve_by.get()))
+                .bind(over.map(|o| o.overdue_noted)),
+            Some(last),
+        )?
+        .execute(&mut *conn)
+        .await?
+        .rows_affected(),
+    )?;
     // Pure ownership binding: do not rewrite old config's last operation or
     // event timestamp. Existing SQL validates unchanged configuration axes.
     changed(sqlx::query("UPDATE app.space_configurations SET owner_account_id=$3,generation=generation+1 WHERE space_id=$1 AND owner_account_id=$2")

@@ -264,15 +264,14 @@ async fn mutate(
     {
         return Err(INVALID);
     }
-    let (phase, transfer, recipient, requested, last_param) = match l.phase() {
+    let (phase, transfer, recipient, requested) = match l.phase() {
         LifecyclePhase::TransferWaiting { transfer } => (
             "transfer_waiting",
             Some(transfer.id.as_uuid()),
             Some(transfer.to_member.as_uuid()),
             Some(transfer.requested_at.get()),
-            Some(transfer.id.as_uuid()),
         ),
-        LifecyclePhase::Open => ("open", None, None, None, None),
+        LifecyclePhase::Open => ("open", None, None, None),
         _ => return Err(INVALID),
     };
     let at = now.get();
@@ -286,8 +285,24 @@ async fn mutate(
             return Err(INVALID);
         }
     }
-    sqlx::query("UPDATE app.space_lifecycles SET phase_kind=$2,transfer_id=$3,transfer_to_member_account_id=$4,transfer_requested_at=to_timestamp($5),transfer_origin=NULL,copy_started_at=NULL,required_copy_total_bytes=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,policy_version=$11,generation=$6,last_event_at=to_timestamp($7),last_operation_id=$8,last_operation_kind=$9,last_operation_actor_account_id=$10,last_operation_outcome='applied',last_operation_resulting_policy_version=$11,last_param_transfer_id=$12,last_param_delete_mode=NULL,last_param_new_deadline=NULL,last_param_member_account_id=NULL,last_param_expiry_deadline=NULL,last_param_expiry_behavior=NULL,last_param_cloud_policy_state=NULL WHERE space_id=$1")
-        .bind(s).bind(phase).bind(transfer).bind(recipient).bind(requested).bind(generation).bind(at).bind(input.operation.as_uuid()).bind(label).bind(actor.expected.account_id.as_uuid()).bind(i(l.policy_version().get())?).bind(last_param).execute(&mut *conn).await?;
+    let lifecycle_sql = format!(
+        "UPDATE app.space_lifecycles SET phase_kind=$2,transfer_id=$3,transfer_to_member_account_id=$4,transfer_requested_at=to_timestamp($5),transfer_origin=NULL,copy_started_at=NULL,required_copy_total_bytes=NULL,policy_version=$8,generation=$6,last_event_at=to_timestamp($7),{} WHERE space_id=$1",
+        crate::space_fixture_lifecycle_last::assignments(9)
+    );
+    crate::space_fixture_lifecycle_last::bind(
+        sqlx::query(&lifecycle_sql)
+            .bind(s)
+            .bind(phase)
+            .bind(transfer)
+            .bind(recipient)
+            .bind(requested)
+            .bind(generation)
+            .bind(at)
+            .bind(i(l.policy_version().get())?),
+        l.last_operation(),
+    )?
+    .execute(&mut *conn)
+    .await?;
     if copying {
         crate::space_fixture_transfer_copy::cancel_copy_rows(conn, input.transfer, now).await?;
     }

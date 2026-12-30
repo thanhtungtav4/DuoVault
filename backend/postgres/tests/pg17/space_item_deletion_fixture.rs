@@ -487,3 +487,146 @@ async fn member_withdraw_and_owner_commit_both_commit_orders() {
         let _ = published(&pg, owner, space).await;
     }
 }
+
+#[tokio::test]
+async fn n_last_operation_item_audit_quota_cross_family() {
+    use duovault_domain::ids::TransferId;
+    use duovault_postgres::FixtureQuotaTransferPreview;
+
+    async fn audit(space: SpaceId, kind: &str, item: ItemId, hold: bool) {
+        let (actual, target, has_deadline, same, unused): (String, Option<uuid::Uuid>, bool, bool, i64) =
+            sqlx::query_as("SELECT h.last_operation_entry_kind,h.last_operation_item_id,h.last_operation_recovery_deadline IS NOT NULL,h.last_operation_id=e.source_operation_id AND h.last_operation_source_kind=e.source_kind AND h.last_operation_actor_kind=e.actor_kind AND h.last_operation_actor_account_id IS NOT DISTINCT FROM e.actor_account_id AND h.last_operation_item_id IS NOT DISTINCT FROM e.item_id AND h.last_operation_recovery_deadline IS NOT DISTINCT FROM e.recovery_deadline AND h.last_operation_recorded_at=e.occurred_at AND h.last_operation_sequence=e.sequence, num_nonnulls(h.last_operation_changed_fields_bits,h.last_operation_migration_mode,h.last_operation_failure_cause,h.last_operation_authorization_lost_side,h.last_operation_aborter,h.last_operation_cleanup_kind,h.last_operation_purged_count,h.last_operation_through_sequence,h.last_operation_entry_count)::bigint FROM app.space_audit_logs h JOIN app.space_audit_log_entries e ON e.space_id=h.space_id AND e.sequence=h.last_sequence WHERE h.space_id=$1 AND h.last_operation_kind='append'")
+                .bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(
+            (actual.as_str(), target, has_deadline, same, unused),
+            (kind, Some(item.as_uuid()), hold, true, 0)
+        );
+    }
+    async fn deletion(
+        space: SpaceId,
+        item: ItemId,
+        op: FixtureItemOperation,
+        actor: FixtureVerifiedDevice,
+        kind: &str,
+        has_cause: bool,
+    ) {
+        let actual: (uuid::Uuid, String, bool, uuid::Uuid) = sqlx::query_as("SELECT last_operation_id,last_operation_kind,last_operation_cause IS NOT NULL,last_operation_actor_account_id FROM app.space_item_deletions WHERE space_id=$1 AND item_id=$2")
+            .bind(space.as_uuid()).bind(item.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(
+            actual,
+            (
+                op.operation_id.as_uuid(),
+                kind.into(),
+                has_cause,
+                actor.expected.account_id.as_uuid()
+            )
+        );
+    }
+
+    let pg = store().await;
+    let (owner, member, space) = two_people(&pg, true).await;
+    let first = published(&pg, member, space).await;
+    audit(space, "item_added", first.item_id, false).await;
+    let cut = operation(space, first.item_id).await;
+    assert_eq!(
+        pg.request_fake_item_delete(member, cut, delete_proof(member, cut))
+            .await
+            .unwrap(),
+        FixtureItemMutation::Applied
+    );
+    deletion(space, first.item_id, cut, member, "request_deletion", true).await;
+    audit(space, "item_deletion_requested", first.item_id, true).await;
+
+    // Another item publishes while the first is in recovery hold. This is
+    // a real append by a different writer after a non-null recovery deadline.
+    let pending = reserve_and_fake_verify(&pg, owner, space).await;
+    let (kind, item, upload, actor): (String, uuid::Uuid, uuid::Uuid, uuid::Uuid) = sqlx::query_as(
+        "SELECT last_operation_kind,last_operation_item_id,last_operation_upload_id,last_operation_actor_account_id FROM app.account_quota_ledgers WHERE account_id=$1")
+        .bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        (kind.as_str(), item, upload, actor),
+        (
+            "reserve",
+            pending.item_id.as_uuid(),
+            pending.upload_id.as_uuid(),
+            owner.expected.account_id.as_uuid()
+        )
+    );
+    let commit = FixtureCommitUpload {
+        space_id: space,
+        upload_id: pending.upload_id,
+        operation_id: UploadOperationId::new(),
+    };
+    assert_eq!(
+        pg.commit_fake_space_upload(owner, commit, manifest(space).await)
+            .await
+            .unwrap(),
+        FixtureCommitUploadOutcome::Committed
+    );
+    audit(space, "item_added", pending.item_id, false).await;
+    let upload: (String, uuid::Uuid, uuid::Uuid, bool) = sqlx::query_as("SELECT last_operation_kind,last_operation_id,last_operation_actor_account_id,last_operation_abort_cause IS NULL FROM app.space_item_uploads WHERE upload_id=$1")
+        .bind(pending.upload_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        upload,
+        (
+            "commit".into(),
+            commit.operation_id.as_uuid(),
+            owner.expected.account_id.as_uuid(),
+            true
+        )
+    );
+    let (kind, item, bytes, unused): (String, uuid::Uuid, i64, i64) = sqlx::query_as(
+        "SELECT last_operation_kind,last_operation_item_id,last_operation_bytes::bigint,num_nonnulls(last_operation_upload_id,last_operation_reserve_operation_id,last_operation_actor_account_id,last_operation_device_id,last_operation_owner_at_reserve_account_id,last_operation_destination_connection_id,last_operation_epoch,last_operation_policy_version,last_operation_bundle_original_bytes,last_operation_bundle_optimized_bytes,last_operation_bundle_preview_bytes,last_operation_provider_reserved,last_operation_deadline_at,last_operation_max_evidence_window_secs,last_operation_limit_bytes,last_operation_provider_available_bytes)::bigint FROM app.account_quota_ledgers WHERE account_id=$1")
+        .bind(owner.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        (kind.as_str(), item, bytes, unused),
+        ("convert", pending.item_id.as_uuid(), 100, 0)
+    );
+    // Independent loader reconstructs the complete actual quota record and
+    // performs a domain-only preview (rollback, no ownership mutation).
+    assert_eq!(
+        pg.test_preview_fixture_transfer_quota(
+            owner.expected.account_id,
+            member.expected.account_id,
+            space,
+            TransferId::new()
+        )
+        .await
+        .unwrap(),
+        FixtureQuotaTransferPreview {
+            moved_count: 2,
+            moved_bytes: 200,
+            used_after_bytes: 200,
+            committed_after_bytes: 200
+        }
+    );
+
+    let restore = operation(space, first.item_id).await;
+    assert_eq!(
+        pg.restore_fake_item(owner, restore, restore_proof(owner, restore))
+            .await
+            .unwrap(),
+        FixtureItemMutation::Applied
+    );
+    deletion(space, first.item_id, restore, owner, "restore", false).await;
+    audit(space, "item_restored", first.item_id, false).await;
+    assert_eq!(
+        pg.restore_fake_item(owner, restore, restore_proof(owner, restore))
+            .await
+            .unwrap(),
+        FixtureItemMutation::AlreadyApplied
+    );
+    let next = operation(space, first.item_id).await;
+    assert_eq!(
+        pg.request_fake_item_delete(owner, next, delete_proof(owner, next))
+            .await
+            .unwrap(),
+        FixtureItemMutation::Applied
+    );
+    deletion(space, first.item_id, next, owner, "request_deletion", true).await;
+    audit(space, "item_deletion_requested", first.item_id, true).await;
+    assert_eq!(
+        state(space, first.item_id).await,
+        ("recovery_hold".into(), 3, "used".into())
+    );
+}

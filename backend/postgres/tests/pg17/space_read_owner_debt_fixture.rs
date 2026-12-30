@@ -554,7 +554,7 @@ async fn k_raw_consume(
     let (seq,at):(i64,i64)=sqlx::query_as("SELECT next_sequence,extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint FROM app.account_access_tickets WHERE account_id=$1 FOR UPDATE").bind(account).fetch_one(&mut *tx).await?;
     let op = Uuid::new_v4();
     sqlx::query("UPDATE app.account_access_tickets SET generation=generation+1,next_sequence=next_sequence+1,last_event_at=to_timestamp($2),last_mutation_kind='consume',last_mutation_operation_id=$3,last_mutation_ticket_id=$4,last_mutation_sequence=$5 WHERE account_id=$1").bind(account).bind(at).bind(op).bind(ticket).bind(seq).execute(&mut *tx).await?;
-    let outcome=sqlx::query("UPDATE app.account_access_ticket_entries SET state_kind='in_flight',consume_sequence=$3,consume_operation_id=$4,consume_body_digest=$5,consume_challenge_digest=$6,consume_observed_at=to_timestamp($7),consume_valid_until=to_timestamp($7+1),consumed_at=to_timestamp($7),state_at=to_timestamp($7) WHERE account_id=$1 AND ticket_id=$2 AND state_kind='issued'").bind(account).bind(ticket).bind(seq).bind(op).bind([71_u8;32].as_slice()).bind([72_u8;32].as_slice()).bind(at).execute(&mut *tx).await;
+    let outcome=sqlx::query("UPDATE app.account_access_ticket_entries SET state_kind='in_flight',consume_sequence=$3,consume_operation_id=$4,consume_body_digest=$5,consume_challenge_digest=$6,consume_observed_at=to_timestamp($7),consume_valid_until=to_timestamp($7+1),consumed_at=to_timestamp($7),state_at=to_timestamp($7) WHERE account_id=$1 AND ticket_id=$2 AND state_kind='issued'").bind(account).bind(ticket).bind(seq).bind(op).bind([71_u8;32].as_slice()).bind(super::super::otp_write::random_tag().as_slice()).bind(at).execute(&mut *tx).await;
     if let Err(e) = outcome {
         tx.rollback().await?;
         return Err(e);
@@ -824,4 +824,936 @@ async fn k1_owner_wait_predicate_each_window_independently() {
         assert!(waiting, "isolated {kind} must block the owner receipt");
         tx.rollback().await.unwrap();
     }
+}
+
+// L: no change to 0071. Each scenario reuses the guarded fixture, with
+// committed fake state and positive controls before the cut.
+async fn l_served(
+    pg: &duovault_postgres::PgStore,
+    actor: FixtureVerifiedDevice,
+    space: SpaceId,
+    lease: duovault_domain::ids::LeaseId,
+    object: Uuid,
+) -> (TicketId, duovault_postgres::FixtureReadPermit) {
+    let flying = super::ticket_and_consume(pg, actor, space, lease, object).await;
+    let permit = pg.permit_fake_read_chunk(flying, 40).await.unwrap();
+    pg.serve_fake_read_permit(permit.permit).await.unwrap();
+    (flying, permit)
+}
+
+async fn l_view(c: &mut PgConnection, ticket: TicketId) -> Uuid {
+    sqlx::query_scalar(
+        "SELECT view_session_id FROM app.space_fixture_read_bindings WHERE ticket_id=$1",
+    )
+    .bind(ticket.as_uuid())
+    .fetch_one(c)
+    .await
+    .unwrap()
+}
+
+async fn l_view_current(c: &mut PgConnection, view: Uuid) -> bool {
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let current = sqlx::query_scalar("SELECT app.space_fixture_view_account_current($1)")
+        .bind(view)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    current
+}
+
+async fn l_read_sql(
+    c: &mut PgConnection,
+    ticket: TicketId,
+    permit: duovault_postgres::FixtureReadPermit,
+) -> Result<(), sqlx::Error> {
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let result = k_sql_egress(&mut tx, ticket, permit.permit, 40).await;
+    tx.rollback().await.unwrap();
+    result
+}
+
+async fn l_zero(
+    pg: &duovault_postgres::PgStore,
+    c: &mut PgConnection,
+    ticket: TicketId,
+    permit: duovault_postgres::FixtureReadPermit,
+) {
+    assert!(pg.egress_fake_read_permit(permit.permit, 40).await.is_err());
+    assert!(denied(l_read_sql(c, ticket, permit).await));
+    let progress: i64 = sqlx::query_scalar(
+        "SELECT egress_bytes FROM app.space_fixture_read_progress WHERE ticket_id=$1",
+    )
+    .bind(ticket.as_uuid())
+    .fetch_one(c)
+    .await
+    .unwrap();
+    assert_eq!(progress, 0);
+}
+
+async fn l_transfer(
+    pg: &duovault_postgres::PgStore,
+    owner: FixtureVerifiedDevice,
+    recipient: FixtureVerifiedDevice,
+    space: SpaceId,
+    object: Uuid,
+) -> Uuid {
+    use super::super::space_transfer_fixture::{intent, proof as transfer_proof};
+    use duovault_domain::ids::LifecycleOperationId;
+    use duovault_postgres::{
+        FixtureTransferCapacityProof, FixtureTransferOperation, FixtureTransferPurgeKind,
+        fixture_transfer_begin_binding, fixture_transfer_commit_binding,
+    };
+    let request = intent(space, recipient).await;
+    pg.request_fake_space_transfer(owner, request, transfer_proof(owner, request))
+        .await
+        .unwrap();
+    let begin = FixtureTransferOperation {
+        operation: LifecycleOperationId::new(),
+        ..request
+    };
+    let req = pg
+        .observe_fake_transfer_requirements(recipient, begin)
+        .await
+        .unwrap();
+    let at = UnixSeconds::new(now());
+    let capacity = FixtureTransferCapacityProof::from_server_verification(
+        recipient,
+        begin,
+        req.destination_cloud,
+        req.destination_storage,
+        req.required,
+        req.required,
+        at,
+        UnixSeconds::new(at.get() + 60),
+    );
+    let started = pg
+        .begin_fake_space_transfer_copy(
+            recipient,
+            begin,
+            l_transfer_proof(
+                recipient,
+                begin,
+                fixture_transfer_begin_binding(recipient, begin, capacity),
+            ),
+            capacity,
+        )
+        .await
+        .unwrap();
+    let worker = Uuid::new_v4();
+    let mut new_object = None;
+    for _ in 0..started.object_count {
+        let plan = pg.claim_fake_transfer_copy(worker).await.unwrap().unwrap();
+        assert_eq!(plan.transfer, request.transfer.as_uuid());
+        if plan.source.object == object {
+            new_object = Some(plan.destination.object);
+        }
+        pg.mark_fake_transfer_object_verified(
+            worker,
+            plan.claim,
+            plan.fence,
+            plan.size,
+            plan.digest,
+        )
+        .await
+        .unwrap();
+    }
+    let commit = FixtureTransferOperation {
+        transfer: request.transfer,
+        ..intent(space, recipient).await
+    };
+    let outcome = pg
+        .commit_fake_space_transfer(
+            recipient,
+            commit,
+            l_transfer_proof(
+                recipient,
+                commit,
+                fixture_transfer_commit_binding(recipient, commit),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(outcome.source_cleanup_pending);
+    assert!(!outcome.over_limit);
+    // Confirm exact synthetic source cleanup through the existing fixture,
+    // not an invented owner switch or silent epoch reset.
+    for _ in 0..started.object_count {
+        let purge = pg.claim_fake_transfer_purge(worker).await.unwrap().unwrap();
+        assert_eq!(purge.kind, FixtureTransferPurgeKind::RetiredSource);
+        pg.complete_fake_transfer_purge(worker, purge.claim, purge.fence, purge.endpoint.object)
+            .await
+            .unwrap();
+    }
+    let complete: bool = sqlx::query_scalar(
+        "SELECT pending_source_transfer_id IS NULL FROM app.space_lifecycles WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert!(complete);
+    new_object.unwrap()
+}
+
+fn l_transfer_proof(
+    actor: FixtureVerifiedDevice,
+    input: duovault_postgres::FixtureTransferOperation,
+    binding: duovault_domain::sensitive_action::SensitiveGrantBinding,
+) -> VerifiedReauthentication {
+    let at = UnixSeconds::new(now());
+    VerifiedReauthentication::from_server_verification_with_binding_and_session(
+        actor.expected.account_id,
+        Some(actor.device_id),
+        SensitiveOperationId::from_uuid(input.operation.as_uuid()).unwrap(),
+        SensitiveAction::TransferOwnership {
+            space: input.space,
+            recipient: input.recipient,
+        },
+        ReauthenticationMethod::VaultPassword,
+        at,
+        UnixSeconds::new(at.get() + 60),
+        binding,
+        GrantSessionBinding::from_server_session(actor.session_id).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn k3_l_transfer_owner_change_and_same_epoch_return_denied() {
+    let pg = store().await;
+    let (a, b, space, object, lease) = k_space(&pg).await;
+    let (old, permit) = l_served(&pg, b, space, lease, object).await;
+    let (control, cp) = l_served(&pg, b, space, lease, object).await;
+    let mut c = admin().await;
+    assert!(l_read_sql(&mut c, control, cp).await.is_ok());
+    pg.egress_fake_read_permit(cp.permit, 40).await.unwrap();
+    let view = l_view(&mut c, old).await;
+    assert!(l_view_current(&mut c, view).await);
+    let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM app.spaces WHERE space_id=$1")
+        .bind(space.as_uuid())
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    let object_b = l_transfer(&pg, a, b, space, object).await;
+    assert_ne!(object, object_b);
+    let owner_epoch: (Uuid, i64) =
+        sqlx::query_as("SELECT owner_account_id,epoch FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut c)
+            .await
+            .unwrap();
+    assert_eq!(owner_epoch, (b.expected.account_id.as_uuid(), epoch + 1));
+    // Independent owner-stamp oracle: both accounts retain original heads.
+    // Actual egress also has independent transfer/lease/content fences.
+    assert!(!l_view_current(&mut c, view).await);
+    l_zero(&pg, &mut c, old, permit).await;
+    // A same-epoch owner switch is refused even if the caller-controlled
+    // head fields are advanced. 0051 generates upload_state_version itself;
+    // assigning it here would mask the independent owner-epoch guard.
+    // No commit or bypass of transfer/lifecycle constraints.
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let r=sqlx::query("UPDATE app.spaces SET owner_account_id=$2,generation=generation+1,policy_version=policy_version+1,updated_at=date_trunc('second',clock_timestamp()) WHERE space_id=$1").bind(space.as_uuid()).bind(a.expected.account_id.as_uuid()).execute(&mut *tx).await;
+    assert!(denied(r));
+    tx.rollback().await.unwrap();
+    // Also prove the original epoch cannot be restored on attempted
+    // return. Both owner updates are normal app-role SQL, never committed.
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let r=sqlx::query("UPDATE app.spaces SET owner_account_id=$2,epoch=$3,generation=generation+1,policy_version=policy_version+1,updated_at=date_trunc('second',clock_timestamp()) WHERE space_id=$1").bind(space.as_uuid()).bind(a.expected.account_id.as_uuid()).bind(epoch).execute(&mut *tx).await;
+    assert!(denied(r));
+    tx.rollback().await.unwrap();
+    let actual: (Uuid, i64) =
+        sqlx::query_as("SELECT owner_account_id,epoch FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut c)
+            .await
+            .unwrap();
+    assert_eq!(actual, owner_epoch);
+    // Read-only projection of a hypothetical original-owner return:
+    // the account-only stamp DOES match its original pair. The legal
+    // transfer guard prevents same-epoch return; no fake ownership update.
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let projected:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_fixture_view_sessions v CROSS JOIN LATERAL app.space_fixture_account_pair_snapshot(v.account_id,v.owner_account_id) stamp WHERE v.view_session_id=$1 AND v.owner_account_id=$2 AND (v.actor_lock_epoch,v.actor_closure_generation,v.owner_lock_epoch,v.owner_closure_generation) IS NOT DISTINCT FROM (stamp.actor_epoch,stamp.actor_closure,stamp.owner_epoch,stamp.owner_closure))").bind(view).bind(a.expected.account_id.as_uuid()).fetch_one(&mut *tx).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert!(
+        projected,
+        "account-only tuple would match original owner again"
+    );
+    let ttl:bool=sqlx::query_scalar("SELECT t.expires_at>clock_timestamp() AND p.deadline_at>clock_timestamp() FROM app.account_access_ticket_entries t JOIN app.space_fixture_read_permits p USING(ticket_id) WHERE t.ticket_id=$1 AND p.permit_id=$2").bind(old.as_uuid()).bind(permit.permit).fetch_one(&mut c).await.unwrap();
+    assert!(
+        ttl,
+        "attempt must be inside actual signed and permit deadlines"
+    );
+    l_zero(&pg, &mut c, old, permit).await;
+    // The current owner can issue a new view. A transferred ciphertext
+    // object is not silently promoted into the new epoch/read registry.
+    let lease = pg.issue_fake_read_lease(b, space).await.unwrap();
+    let new_view: Uuid = sqlx::query_scalar("SELECT session_id FROM app.leases WHERE lease_id=$1")
+        .bind(lease.lease_id.as_uuid())
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    assert!(l_view_current(&mut c, new_view).await);
+    assert!(
+        pg.issue_fake_read_ticket(b, space, lease.lease_id, object_b, 0, 100, false)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn k3_l_owner_closure_denies_member_windows() {
+    use duovault_postgres::{FixtureReadPresentation, StoreError};
+    let pg = store().await;
+    let (owner, member, space, object, lease) = k_space(&pg).await;
+    let (flying, permit) = l_served(&pg, member, space, lease, object).await;
+    let (control, cp) = l_served(&pg, member, space, lease, object).await;
+    let mut c = admin().await;
+    assert!(l_read_sql(&mut c, control, cp).await.is_ok());
+    pg.egress_fake_read_permit(cp.permit, 40).await.unwrap();
+    let issued = pg
+        .issue_fake_read_ticket(member, space, lease, object, 0, 100, false)
+        .await
+        .unwrap();
+    let challenge = pg
+        .issue_fake_read_challenge(member, issued.ticket_id)
+        .await
+        .unwrap();
+    let a = owner.expected.account_id.as_uuid();
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(a)
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(a)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    super::account_cut::fixture_close_account_with_history(&mut tx, owner, identity).await;
+    tx.commit().await.unwrap();
+    let states:(String,String,bool)=sqlx::query_as("SELECT c.state_kind,l.state_kind,app.account_ticket_cut_pending(c.account_id) FROM app.account_closures c JOIN app.account_locks l USING(account_id) WHERE c.account_id=$1").bind(a).fetch_one(&mut c).await.unwrap();
+    assert_eq!(states, ("closed".into(), "unlocked".into(), true));
+    let member_live:bool=sqlx::query_scalar("SELECT revoked_at IS NULL AND expires_at>clock_timestamp() FROM app.account_auth_sessions WHERE session_id=$1").bind(member.session_id).fetch_one(&mut c).await.unwrap();
+    assert!(member_live);
+    assert!(!l_view_current(&mut c, l_view(&mut admin().await, flying).await).await);
+    assert!(matches!(
+        pg.egress_fake_read_permit(permit.permit, 40).await,
+        Err(StoreError::InvalidStoredState)
+    ));
+    assert!(matches!(
+        pg.consume_fake_read_ticket(FixtureReadPresentation {
+            ticket: issued.ticket_id,
+            challenge: challenge.challenge_id,
+            proof: challenge.proof,
+            start: 0,
+            len: 100
+        })
+        .await,
+        Err(StoreError::InvalidStoredState)
+    ));
+    l_zero(&pg, &mut c, flying, permit).await;
+    pg.finish_fake_read_ticket(flying, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn k3_l_member_nonread_owner_lock_blocks_positive_not_abort() {
+    let pg = store().await;
+    let (owner, member, space, object, lease) = k_space(&pg).await;
+    let template = pg
+        .issue_fake_read_ticket(member, space, lease, object, 0, 100, false)
+        .await
+        .unwrap();
+    let first = super::revocation::seed_legal_nonread_history(member, template.ticket_id).await;
+    let second = super::revocation::seed_legal_nonread_history(member, template.ticket_id).await;
+    let control = super::revocation::seed_legal_nonread_history(member, template.ticket_id).await;
+    let a = member.expected.account_id.as_uuid();
+    let mut c = admin().await;
+    k_raw_consume(&mut c, a, control).await.unwrap();
+    k_raw_finish(&mut c, a, control, true).await.unwrap();
+    k_raw_consume(&mut c, a, first).await.unwrap();
+    k_lock(&pg, owner).await;
+    let states: (bool, bool) = sqlx::query_as(
+        "SELECT app.account_ticket_cut_pending($1),app.account_ticket_cut_pending($2)",
+    )
+    .bind(owner.expected.account_id.as_uuid())
+    .bind(a)
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    assert_eq!(states, (true, false));
+    // Independent assertions for removal of either transition guard.
+    assert!(denied(k_raw_consume(&mut c, a, second).await));
+    assert!(denied(k_raw_finish(&mut c, a, first, true).await));
+    k_raw_finish(&mut c, a, first, false).await.unwrap();
+    let actual:(String,String,String)=sqlx::query_as("SELECT (SELECT state_kind FROM app.account_access_ticket_entries WHERE ticket_id=$1),(SELECT state_kind FROM app.account_access_ticket_entries WHERE ticket_id=$2),(SELECT state_kind FROM app.account_access_ticket_entries WHERE ticket_id=$3)").bind(first).bind(second).bind(control).fetch_one(&mut c).await.unwrap();
+    assert_eq!(
+        actual,
+        ("aborted".into(), "issued".into(), "completed".into())
+    );
+}
+
+async fn l_wait_owner_windows(c: &mut PgConnection, owner: Uuid) {
+    sqlx::query("SELECT pg_sleep(greatest(0,COALESCE(extract(epoch FROM max(greatest(deadline_at,issued_at+interval '60 seconds'))-clock_timestamp()),0))+.1) FROM app.space_fixture_write_tickets WHERE account_id=$1").bind(owner).execute(&mut *c).await.unwrap();
+    let (writes,signed):(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM app.space_fixture_write_tickets WHERE account_id=$1 AND (state IN ('issued','in_flight') OR deadline_at>date_trunc('second',clock_timestamp()) OR issued_at+interval '60 seconds'>date_trunc('second',clock_timestamp()))),(SELECT count(*) FROM app.account_access_ticket_entries WHERE account_id=$1 AND (state_kind IN ('issued','in_flight') OR expires_at>date_trunc('second',clock_timestamp()) OR issued_at+interval '60 seconds'>date_trunc('second',clock_timestamp())))").bind(owner).fetch_one(c).await.unwrap();
+    assert_eq!((writes, signed), (0, 0));
+}
+
+async fn l_receipt_insert(tx: &mut PgConnection, a: Uuid, op: Uuid) -> Result<u64, sqlx::Error> {
+    // Explicit VALUES: INSERT SELECT could silently affect zero rows under
+    // a stale snapshot, which is NOT evidence of a rejected receipt.
+    sqlx::query("INSERT INTO app.account_ticket_cut_expiry_receipts(account_id,source_kind,source_operation_id,observed_at) VALUES($1,'lock',$2,clock_timestamp())")
+        .bind(a).bind(op).execute(tx).await.map(|r|r.rows_affected())
+}
+
+async fn l_receipt_racer(
+    a: Uuid,
+    isolation: &'static str,
+    ready: tokio::sync::oneshot::Sender<i32>,
+    go: tokio::sync::oneshot::Receiver<Uuid>,
+) -> Option<String> {
+    let mut c = admin().await;
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query(isolation).execute(&mut *tx).await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // Establish the old MVCC snapshot before member issue and account cut.
+    let empty: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM app.account_ticket_cut_obligations WHERE account_id=$1)",
+    )
+    .bind(a)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(empty);
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    ready.send(pid).unwrap();
+    let op = go.await.unwrap();
+    let code = match l_receipt_insert(&mut tx, a, op).await {
+        Err(e) => Some(
+            e.as_database_error()
+                .and_then(|e| e.code())
+                .expect("SQLSTATE")
+                .into_owned(),
+        ),
+        Ok(n) => {
+            assert_eq!(n, 1);
+            None
+        }
+    };
+    tx.rollback().await.unwrap();
+    code
+}
+
+#[tokio::test]
+async fn k3_l_receipt_isolation_race_never_attests_early() {
+    let pg = store().await;
+    let (owner, member, space, object, lease) = k_space(&pg).await;
+    let a = owner.expected.account_id.as_uuid();
+    let mut c = admin().await;
+    l_wait_owner_windows(&mut c, a).await;
+    let modes = [
+        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+    ];
+    let mut racers = Vec::new();
+    let mut pids = Vec::new();
+    for mode in modes {
+        let (ready, rx) = tokio::sync::oneshot::channel();
+        let (go, proceed) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(l_receipt_racer(a, mode, ready, proceed));
+        pids.push(rx.await.unwrap());
+        racers.push((go, task));
+    }
+    let (flying, permit) = l_served(&pg, member, space, lease, object).await;
+    assert!(l_read_sql(&mut c, flying, permit).await.is_ok());
+    let mut blocker = c.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_app")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT account_id FROM app.account_device_registries WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(a)
+    .execute(&mut *blocker)
+    .await
+    .unwrap();
+    let identity: Uuid = sqlx::query_scalar(
+        "SELECT current_identity_id FROM app.account_email_changes WHERE account_id=$1",
+    )
+    .bind(a)
+    .fetch_one(&mut *blocker)
+    .await
+    .unwrap();
+    super::super::otp_effects::fixture_apply_authority(
+        &mut blocker,
+        owner.expected.account_id,
+        duovault_domain::ids::EmailIdentityId::from_uuid(identity).unwrap(),
+        "lock",
+    )
+    .await;
+    let op:Uuid=sqlx::query_scalar("SELECT source_operation_id FROM app.account_ticket_cut_obligations WHERE account_id=$1 AND source_kind='lock'").bind(a).fetch_one(&mut *blocker).await.unwrap();
+    let workers: Vec<_> = racers
+        .into_iter()
+        .map(|(go, worker)| {
+            go.send(op).unwrap();
+            worker
+        })
+        .collect();
+    let mut observer = admin().await;
+    let blocked=tokio::time::timeout(std::time::Duration::from_millis(1500),async {
+        loop {
+            let waiting:i64=sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE pid=ANY($1) AND wait_event_type='Lock' AND cardinality(pg_blocking_pids(pid))>0").bind(&pids).fetch_one(&mut observer).await.unwrap();
+            let direct:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=ANY($1) AND $2=ANY(pg_blocking_pids(pid)))").bind(&pids).bind(pid).fetch_one(&mut observer).await.unwrap();
+            if waiting==3 && direct { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.is_ok();
+    blocker.commit().await.unwrap();
+    let mut codes = Vec::new();
+    for worker in workers {
+        codes.push(worker.await.unwrap());
+    }
+    eprintln!("receipt isolation codes RC/RR/SERIALIZABLE: {codes:?}");
+    assert!(blocked, "three actual waiting receipt transactions");
+    assert_eq!(
+        codes[0].as_deref(),
+        Some("55000"),
+        "RC must see committed member window"
+    );
+    for code in &codes[1..] {
+        assert!(
+            matches!(code.as_deref(), Some("55000" | "40001")),
+            "stale snapshot cannot attest early: {code:?}"
+        );
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.account_ticket_cut_expiry_receipts WHERE account_id=$1",
+    )
+    .bind(a)
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
+    let before: i64 = sqlx::query_scalar(
+        "SELECT egress_bytes FROM app.space_fixture_read_progress WHERE ticket_id=$1",
+    )
+    .bind(flying.as_uuid())
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    assert_eq!(before, 0);
+    // Fresh snapshots after the real signed window ends can insert exactly
+    // one receipt at all three isolations. Roll back each positive control.
+    sqlx::query("SELECT pg_sleep(greatest(0,extract(epoch FROM expires_at-clock_timestamp()))+.1) FROM app.account_access_ticket_entries WHERE ticket_id=$1").bind(flying.as_uuid()).execute(&mut c).await.unwrap();
+    for mode in modes {
+        let mut tx = c.begin().await.unwrap();
+        sqlx::query(mode).execute(&mut *tx).await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(l_receipt_insert(&mut tx, a, op).await.unwrap(), 1);
+        tx.rollback().await.unwrap();
+    }
+}
+
+// M: actual consecutive operations, through existing authenticated fixture
+// adapters and the unmodified 0017 CHECKs. The new joining proof is always
+// based on the current epoch/policy, not the genesis defaults.
+async fn m_join(
+    pg: &duovault_postgres::PgStore,
+    owner: FixtureVerifiedDevice,
+    member: FixtureVerifiedDevice,
+    space: SpaceId,
+) -> duovault_postgres::FixtureConfirmMember {
+    let invite = issue(pg, owner, space).await;
+    pg.consume_fake_invite(member, invite).await.unwrap();
+    let fence = super::super::space_transfer_fixture::intent(space, member).await;
+    let mut input = confirm_input(invite, member);
+    input.epoch = fence.epoch;
+    input.policy_version = fence.policy_version;
+    confirm(pg, owner, input).await.unwrap();
+    input
+}
+
+async fn m_assert_join(
+    pg: &duovault_postgres::PgStore,
+    owner: FixtureVerifiedDevice,
+    member: FixtureVerifiedDevice,
+    space: SpaceId,
+) {
+    let mut input = m_join(pg, owner, member, space).await;
+    let stored:(String,Option<Uuid>,Option<Uuid>,i32)=sqlx::query_as("SELECT last_operation_kind,last_param_member_account_id,last_operation_actor_account_id,num_nonnulls(last_param_transfer_id,last_param_delete_mode,last_param_new_deadline,last_param_expiry_deadline,last_param_expiry_behavior,last_param_cloud_policy_state,last_param_readiness_available_bytes,last_param_readiness_required_bytes,last_param_commit_total_bytes,last_param_commit_used_after_bytes,last_param_commit_limit_bytes,last_param_commit_owned_spaces_before,last_param_commit_max_owned_spaces,last_param_within_owned_spaces,last_param_within_max_owned_spaces,last_param_within_used_bytes,last_param_within_limit_bytes) FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        stored,
+        (
+            "member_joined".into(),
+            Some(member.expected.account_id.as_uuid()),
+            None,
+            0
+        )
+    );
+    let fence = super::super::space_transfer_fixture::intent(space, member).await;
+    input.epoch = fence.epoch;
+    input.policy_version = fence.policy_version;
+    // Exact retry rehydrates and checks the immutable ledger/ref.
+    confirm(pg, owner, input).await.unwrap();
+    pg.issue_fake_read_lease(member, space).await.unwrap();
+}
+
+#[tokio::test]
+async fn k4_m_transfer_then_third_member_joins() {
+    let pg = store().await;
+    let (a, b, space, object, _) = k_space(&pg).await;
+    l_transfer(&pg, a, b, space, object).await;
+    let third = bound_candidate(&pg).await;
+    m_assert_join(&pg, b, third, space).await;
+}
+
+#[tokio::test]
+async fn k4_m_transfer_then_former_owner_joins() {
+    let pg = store().await;
+    let (a, b, space, object, lease) = k_space(&pg).await;
+    let (old, permit) = l_served(&pg, b, space, lease, object).await;
+    l_transfer(&pg, a, b, space, object).await;
+    m_assert_join(&pg, b, a, space).await;
+    let request = super::super::space_transfer_fixture::intent(space, a).await;
+    pg.request_fake_space_transfer(
+        b,
+        request,
+        super::super::space_transfer_fixture::proof(b, request),
+    )
+    .await
+    .unwrap();
+    // The reverse request is legal but the current adapter/storage schema
+    // admits copy from genesis only. Do not bypass that separate guard.
+    let storage: (String, i64) = sqlx::query_as(
+        "SELECT last_operation_kind,generation FROM app.space_cloud_storages WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(storage.0, "observe_ownership_transfer");
+    assert!(storage.1 > 1);
+    let begin = duovault_postgres::FixtureTransferOperation {
+        operation: duovault_domain::ids::LifecycleOperationId::new(),
+        ..request
+    };
+    // Observe requirements is itself subject to the genesis/current-object
+    // prerequisites. If it succeeds, attempt the real guarded begin.
+    let reverse = pg.observe_fake_transfer_requirements(a, begin).await;
+    if let Ok(req) = reverse {
+        let at = UnixSeconds::new(now());
+        let capacity = duovault_postgres::FixtureTransferCapacityProof::from_server_verification(
+            a,
+            begin,
+            req.destination_cloud,
+            req.destination_storage,
+            req.required,
+            req.required,
+            at,
+            UnixSeconds::new(at.get() + 60),
+        );
+        let auth = l_transfer_proof(
+            a,
+            begin,
+            duovault_postgres::fixture_transfer_begin_binding(a, begin, capacity),
+        );
+        assert!(
+            pg.begin_fake_space_transfer_copy(a, begin, auth, capacity)
+                .await
+                .is_err()
+        );
+    } else {
+        assert!(matches!(
+            reverse,
+            Err(duovault_postgres::StoreError::InvalidStoredState)
+        ));
+    }
+    let cancel = duovault_postgres::FixtureTransferOperation {
+        transfer: request.transfer,
+        ..super::super::space_transfer_fixture::intent(space, a).await
+    };
+    pg.cancel_fake_space_transfer(b, cancel).await.unwrap();
+    let mut c = admin().await;
+    l_zero(&pg, &mut c, old, permit).await;
+    let head: Uuid =
+        sqlx::query_scalar("SELECT owner_account_id FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut c)
+            .await
+            .unwrap();
+    assert_eq!(head, b.expected.account_id.as_uuid());
+}
+
+#[tokio::test]
+async fn k4_m_transfer_then_delete_and_recover() {
+    use super::super::space_lifecycle_fixture::{delete_proof, operation, recover_proof};
+    let pg = store().await;
+    let (a, b, space, object, _) = k_space(&pg).await;
+    l_transfer(&pg, a, b, space, object).await;
+    let op = operation(space).await;
+    let result = pg
+        .request_fake_space_delete(b, op, delete_proof(b, op))
+        .await
+        .unwrap();
+    assert_eq!(result.phase, "recovery_hold");
+    let recover = operation(space).await;
+    assert_eq!(
+        pg.recover_fake_space(b, recover, recover_proof(b, recover))
+            .await
+            .unwrap()
+            .phase,
+        "open"
+    );
+    pg.issue_fake_read_lease(b, space).await.unwrap();
+}
+
+async fn m_cloud_restore(pg: &duovault_postgres::PgStore, space: SpaceId) {
+    use duovault_domain::ids::LifecycleOperationId;
+    use duovault_postgres::FixtureCloudPolicyCapacityProof;
+    for available in [0, 1024] {
+        let at = UnixSeconds::new(now());
+        let scope = pg.fake_cloud_policy_scope(space).await.unwrap();
+        pg.apply_fake_cloud_policy_capacity(
+            FixtureCloudPolicyCapacityProof::from_server_verification(
+                scope,
+                LifecycleOperationId::new(),
+                available,
+                at,
+                UnixSeconds::new(at.get() + 60),
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    let state:(String,bool)=sqlx::query_as("SELECT last_operation_kind,cloud_quota_policy_lock FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(state, ("clear_cloud_lock".into(), false));
+}
+
+#[tokio::test]
+async fn k4_m_cloud_restore_then_join() {
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let member = bound_candidate(&pg).await;
+    m_cloud_restore(&pg, space).await;
+    m_assert_join(&pg, owner, member, space).await;
+}
+
+#[tokio::test]
+async fn k4_m_waiting_cloud_restore_then_begin_copy() {
+    let pg = store().await;
+    let (owner, member, space, _, _) = k_space(&pg).await;
+    let request = super::super::space_transfer_fixture::intent(space, member).await;
+    pg.request_fake_space_transfer(
+        owner,
+        request,
+        super::super::space_transfer_fixture::proof(owner, request),
+    )
+    .await
+    .unwrap();
+    m_cloud_restore(&pg, space).await;
+    let begin = duovault_postgres::FixtureTransferOperation {
+        transfer: request.transfer,
+        ..super::super::space_transfer_fixture::intent(space, member).await
+    };
+    let req = pg
+        .observe_fake_transfer_requirements(member, begin)
+        .await
+        .unwrap();
+    let at = UnixSeconds::new(now());
+    let capacity = duovault_postgres::FixtureTransferCapacityProof::from_server_verification(
+        member,
+        begin,
+        req.destination_cloud,
+        req.destination_storage,
+        req.required,
+        req.required,
+        at,
+        UnixSeconds::new(at.get() + 60),
+    );
+    let auth = l_transfer_proof(
+        member,
+        begin,
+        duovault_postgres::fixture_transfer_begin_binding(member, begin, capacity),
+    );
+    let started = pg
+        .begin_fake_space_transfer_copy(member, begin, auth, capacity)
+        .await
+        .unwrap();
+    assert_eq!(started.object_count, 1);
+    let cancel = duovault_postgres::FixtureTransferOperation {
+        transfer: request.transfer,
+        ..super::super::space_transfer_fixture::intent(space, member).await
+    };
+    pg.cancel_fake_space_transfer(owner, cancel).await.unwrap();
+    let w = Uuid::new_v4();
+    for _ in 0..started.object_count {
+        let claim = pg.claim_fake_transfer_purge(w).await.unwrap().unwrap();
+        pg.complete_fake_transfer_purge(w, claim.claim, claim.fence, claim.endpoint.object)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn k4_m_expiry_then_terminal_system_departure() {
+    use duovault_domain::lifecycle::{DeleteMode, ExpiryBehavior};
+    let pg = store().await;
+    let (owner, space, deadline) = super::super::space_lifecycle_fixture::timed_space(
+        &pg,
+        ExpiryBehavior::DeleteSpace,
+        DeleteMode::Immediate,
+        8,
+    )
+    .await;
+    let member = bound_candidate(&pg).await;
+    m_join(&pg, owner, member, space).await;
+    tokio::time::sleep(std::time::Duration::from_secs(
+        u64::try_from((deadline - now()).max(0) + 1).unwrap(),
+    ))
+    .await;
+    assert!(pg.observe_due_fake_space_expiry().await.unwrap());
+    let before: (String, String) = sqlx::query_as(
+        "SELECT phase_kind,last_operation_kind FROM app.space_lifecycles WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        before,
+        (
+            "delete_pending_provider".into(),
+            "observe_space_expiry".into()
+        )
+    );
+    assert!(
+        pg.claim_fake_deletion(Uuid::new_v4())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let result:(String,String,Option<Uuid>)=sqlx::query_as("SELECT phase_kind,last_operation_kind,member_account_id FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(result, ("deleted".into(), "member_departed".into(), None));
+}
+
+// A transferred time-limited Space retains its original real deadline.
+// Test both expiry dispositions with the last operation still commit_transfer.
+async fn m_transfer_then_expiry(behavior: duovault_domain::lifecycle::ExpiryBehavior) {
+    use duovault_domain::lifecycle::{DeleteMode, ExpiryBehavior};
+    let pg = store().await;
+    let (a, space, deadline) = super::super::space_lifecycle_fixture::timed_space(
+        &pg,
+        behavior,
+        DeleteMode::Recovery24h,
+        8,
+    )
+    .await;
+    let b = bound_candidate(&pg).await;
+    m_join(&pg, a, b, space).await;
+    let object = published(&pg, a, space).await;
+    l_transfer(&pg, a, b, space, object).await;
+    let before: (String, Uuid) = sqlx::query_as(
+        "SELECT last_operation_kind,owner_account_id FROM app.space_lifecycles WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        before,
+        ("commit_transfer".into(), b.expected.account_id.as_uuid())
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(
+        u64::try_from((deadline - now()).max(0) + 1).unwrap(),
+    ))
+    .await;
+    assert!(pg.observe_due_fake_space_expiry().await.unwrap());
+    let result:(String,String,bool,i32)=sqlx::query_as("SELECT last_operation_kind,phase_kind,expired_awaiting_extension,num_nonnulls(last_param_transfer_id,last_param_commit_total_bytes,last_param_commit_used_after_bytes,last_param_commit_limit_bytes,last_param_commit_owned_spaces_before,last_param_commit_max_owned_spaces) FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    let (phase, expired) = match behavior {
+        ExpiryBehavior::CeaseAccess => ("open", true),
+        ExpiryBehavior::DeleteSpace => ("recovery_hold", false),
+    };
+    assert_eq!(
+        result,
+        ("observe_space_expiry".into(), phase.into(), expired, 0)
+    );
+    assert!(pg.issue_fake_read_lease(b, space).await.is_err());
+}
+
+#[tokio::test]
+async fn k4_m_transfer_then_expiry_cease() {
+    m_transfer_then_expiry(duovault_domain::lifecycle::ExpiryBehavior::CeaseAccess).await;
+}
+
+#[tokio::test]
+async fn k4_m_transfer_then_expiry_delete() {
+    m_transfer_then_expiry(duovault_domain::lifecycle::ExpiryBehavior::DeleteSpace).await;
+}
+
+// Compare to the fully migrated real PG17 catalog, not an independently
+// copied list or just the original 0017 declaration. The normal native
+// runner picks this up; a future migration adding a last_* column must
+// update the common UPDATE projection before CI can be green.
+#[tokio::test]
+async fn k4_m_projection_inventory_matches_pg17_catalog() {
+    use std::collections::BTreeSet;
+    let mut c = admin().await;
+    let catalog:Vec<String>=sqlx::query_scalar(
+        "SELECT a.attname::text FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class r ON r.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname='app' AND r.relname='space_lifecycles' AND a.attnum>0 AND NOT a.attisdropped AND (left(a.attname::text,15)='last_operation_' OR left(a.attname::text,11)='last_param_') ORDER BY a.attnum"
+    ).fetch_all(&mut c).await.unwrap();
+    let expected = duovault_postgres::fixture_lifecycle_last_operation_columns();
+    assert_eq!(expected.len(), 23);
+    assert_eq!(
+        expected.iter().copied().collect::<BTreeSet<_>>().len(),
+        expected.len()
+    );
+    assert_eq!(
+        catalog.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        expected.iter().copied().collect::<BTreeSet<_>>(),
+        "all last-operation and last_param columns in applied catalog must be assigned exactly once"
+    );
+    assert_eq!(catalog.len(), expected.len());
 }
