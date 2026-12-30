@@ -570,7 +570,21 @@ async fn extend_space_in_tx(
             if changed != 1 {
                 return Err(INVALID);
             }
-            let changed=sqlx::query("UPDATE app.space_lifecycles SET expired_awaiting_extension=false,policy_version=$2,generation=$3,last_event_at=to_timestamp($4),last_operation_id=$5,last_operation_kind='extend_space',last_operation_actor_account_id=$6,last_operation_outcome='applied',last_operation_resulting_policy_version=$2,last_param_new_deadline=to_timestamp($7),last_param_member_account_id=NULL,last_param_transfer_id=NULL,last_param_delete_mode=NULL,last_param_expiry_deadline=NULL,last_param_expiry_behavior=NULL,last_param_cloud_policy_state=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,last_param_commit_total_bytes=NULL,last_param_commit_used_after_bytes=NULL,last_param_commit_limit_bytes=NULL,last_param_commit_owned_spaces_before=NULL,last_param_commit_max_owned_spaces=NULL,last_param_within_owned_spaces=NULL,last_param_within_max_owned_spaces=NULL,last_param_within_used_bytes=NULL,last_param_within_limit_bytes=NULL WHERE space_id=$1 AND generation=$3-1 AND expired_awaiting_extension").bind(s).bind(policy).bind(generation).bind(at).bind(op).bind(row.owner.as_uuid()).bind(new_deadline.get()).execute(&mut *conn).await?.rows_affected();
+            let lifecycle_sql = format!(
+                "UPDATE app.space_lifecycles SET expired_awaiting_extension=false,policy_version=$2,generation=$3,last_event_at=to_timestamp($4),{} WHERE space_id=$1 AND generation=$3-1 AND expired_awaiting_extension",
+                crate::space_fixture_lifecycle_last::assignments(5)
+            );
+            let changed = crate::space_fixture_lifecycle_last::bind(
+                sqlx::query(&lifecycle_sql)
+                    .bind(s)
+                    .bind(policy)
+                    .bind(generation)
+                    .bind(at),
+                l.last_operation(),
+            )?
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
             if changed != 1 {
                 return Err(INVALID);
             }
@@ -798,29 +812,51 @@ pub(crate) async fn persist_transition(
         _ => (None, None, None),
     };
     let last = l.last_operation();
-    let expiry_param = last.and_then(|x| match x.parameters {
-        duovault_domain::lifecycle::OperationParameters::Expiry { deadline, behavior } => {
-            Some((deadline, behavior))
-        }
-        _ => None,
-    });
-    let last_kind = last.map(|x| match x.kind {
-        duovault_domain::lifecycle::LifecycleOperationKind::RequestDelete => "request_delete",
-        duovault_domain::lifecycle::LifecycleOperationKind::Recover => "recover",
-        duovault_domain::lifecycle::LifecycleOperationKind::MemberDeparted => "member_departed",
-        duovault_domain::lifecycle::LifecycleOperationKind::MemberJoined => "member_joined",
-        duovault_domain::lifecycle::LifecycleOperationKind::SetSecurityLock => "set_security_lock",
-        duovault_domain::lifecycle::LifecycleOperationKind::ObserveSpaceExpiry => {
-            "observe_space_expiry"
-        }
-        duovault_domain::lifecycle::LifecycleOperationKind::SetCloudLock => "set_cloud_lock",
-        duovault_domain::lifecycle::LifecycleOperationKind::ClearCloudLock => "clear_cloud_lock",
-        _ => "unsupported",
-    });
-    sqlx::query("UPDATE app.space_lifecycles SET phase_kind=$2,delete_cause=$3,delete_requester=$4,recovery_requested_at=to_timestamp($5),recovery_deadline=to_timestamp($6),recovery_member_present=$7,provider_progress_total_bytes=$8,provider_progress_deleted_bytes=$9,provider_definitive_failure=$10,provider_failure_kind=$35,deleted_at=to_timestamp($11),epoch=$12,policy_version=$13,generation=$14,last_event_at=to_timestamp($15),last_operation_id=$16,last_operation_kind=$17,last_operation_actor_account_id=$18,last_operation_outcome=$19,last_operation_resulting_policy_version=$20,last_param_member_account_id=$22,security_lock=$21,member_account_id=$23,transfer_id=$24,transfer_to_member_account_id=$25,transfer_requested_at=to_timestamp($26),transfer_origin=$27,copy_started_at=to_timestamp($31),closure_deadline=NULL,required_copy_total_bytes=$32,cloud_quota_policy_lock=$33,last_param_cloud_policy_state=$34,last_param_delete_mode=NULL,last_param_new_deadline=NULL,last_param_commit_total_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_total_bytes END,last_param_commit_used_after_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_used_after_bytes END,last_param_commit_limit_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_limit_bytes END,last_param_commit_owned_spaces_before=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_owned_spaces_before END,last_param_commit_max_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_commit_max_owned_spaces END,last_param_within_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_owned_spaces END,last_param_within_max_owned_spaces=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_max_owned_spaces END,last_param_within_used_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_used_bytes END,last_param_within_limit_bytes=CASE WHEN $34::text IS NOT NULL THEN NULL ELSE last_param_within_limit_bytes END,last_param_transfer_id=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,expired_awaiting_extension=$28,last_param_expiry_deadline=to_timestamp($29),last_param_expiry_behavior=$30 WHERE space_id=$1")
-        .bind(s).bind(phase_name(l.phase())).bind(dc).bind(dr).bind(requested).bind(deadline).bind(member_present).bind(total).bind(deleted).bind(failure).bind(deleted_at).bind(epoch).bind(policy).bind(generation).bind(at).bind(last.map(|x|x.id.as_uuid())).bind(last_kind).bind(last.and_then(|x|x.actor.map(AccountId::as_uuid))).bind(last.map(|_|"applied")).bind(last.map(|x|i(x.resulting_policy_version.get())).transpose()?).bind(l.security_lock()).bind(last.and_then(|x|match (x.kind,x.parameters){(duovault_domain::lifecycle::LifecycleOperationKind::MemberDeparted|duovault_domain::lifecycle::LifecycleOperationKind::MemberJoined,duovault_domain::lifecycle::OperationParameters::Member{member})=>Some(member.as_uuid()),_=>None})).bind(l.member().map(AccountId::as_uuid))
-        .bind(waiting.map(|t|t.id.as_uuid())).bind(waiting.map(|t|t.to_member.as_uuid())).bind(waiting.map(|t|t.requested_at.get())).bind(waiting.map(|_|"voluntary"))
-        .bind(l.expired_awaiting_extension()).bind(expiry_param.map(|(d,_)|d.get())).bind(expiry_param.map(|(_,b)|expiry_behavior_label(b))).bind(copy_started).bind(copy_total).bind(l.cloud_quota_policy_lock()).bind(last.and_then(|x|match x.parameters{duovault_domain::lifecycle::OperationParameters::CloudPolicy{state:duovault_domain::lifecycle::CloudPolicyState::Locked}=>Some("locked"),duovault_domain::lifecycle::OperationParameters::CloudPolicy{state:duovault_domain::lifecycle::CloudPolicyState::Restored}=>Some("restored"),_=>None})).bind(match l.provider_failure(){Some(duovault_domain::lifecycle::ProviderDeletionOutcome::DefinitiveFailure)=>Some("definitive_failure"),Some(duovault_domain::lifecycle::ProviderDeletionOutcome::TemporaryFailure)=>Some("temporary_failure"),None=>None,_=>return Err(INVALID)}).execute(&mut *conn).await?;
+    let lifecycle_sql = format!(
+        "UPDATE app.space_lifecycles SET phase_kind=$2,delete_cause=$3,delete_requester=$4,recovery_requested_at=to_timestamp($5),recovery_deadline=to_timestamp($6),recovery_member_present=$7,provider_progress_total_bytes=$8,provider_progress_deleted_bytes=$9,provider_definitive_failure=$10,provider_failure_kind=$26,deleted_at=to_timestamp($11),epoch=$12,policy_version=$13,generation=$14,last_event_at=to_timestamp($15),security_lock=$16,member_account_id=$17,transfer_id=$18,transfer_to_member_account_id=$19,transfer_requested_at=to_timestamp($20),transfer_origin=$21,copy_started_at=to_timestamp($23),closure_deadline=NULL,required_copy_total_bytes=$24,cloud_quota_policy_lock=$25,expired_awaiting_extension=$22,{} WHERE space_id=$1",
+        crate::space_fixture_lifecycle_last::assignments(27)
+    );
+    crate::space_fixture_lifecycle_last::bind(
+        sqlx::query(&lifecycle_sql)
+            .bind(s)
+            .bind(phase_name(l.phase()))
+            .bind(dc)
+            .bind(dr)
+            .bind(requested)
+            .bind(deadline)
+            .bind(member_present)
+            .bind(total)
+            .bind(deleted)
+            .bind(failure)
+            .bind(deleted_at)
+            .bind(epoch)
+            .bind(policy)
+            .bind(generation)
+            .bind(at)
+            .bind(l.security_lock())
+            .bind(l.member().map(AccountId::as_uuid))
+            .bind(waiting.map(|t| t.id.as_uuid()))
+            .bind(waiting.map(|t| t.to_member.as_uuid()))
+            .bind(waiting.map(|t| t.requested_at.get()))
+            .bind(copy_started.map(|_| "voluntary"))
+            .bind(l.expired_awaiting_extension())
+            .bind(copy_started)
+            .bind(copy_total)
+            .bind(l.cloud_quota_policy_lock())
+            .bind(match l.provider_failure() {
+                Some(duovault_domain::lifecycle::ProviderDeletionOutcome::DefinitiveFailure) => {
+                    Some("definitive_failure")
+                }
+                Some(duovault_domain::lifecycle::ProviderDeletionOutcome::TemporaryFailure) => {
+                    Some("temporary_failure")
+                }
+                None => None,
+                _ => return Err(INVALID),
+            }),
+        last,
+    )?
+    .execute(&mut *conn)
+    .await?;
     let e = ledger.to_record().entries.pop().ok_or(INVALID)?;
     let op_kind = match kind {
         LifecycleSpaceOperationKind::RequestDelete => "request_delete",

@@ -28,7 +28,7 @@ async fn manifest(space: duovault_domain::ids::SpaceId) -> u64 {
     u64::try_from(n).unwrap()
 }
 
-async fn operation(space: SpaceId) -> FixtureLifecycleOperation {
+pub(super) async fn operation(space: SpaceId) -> FixtureLifecycleOperation {
     let (e, p): (i64, i64) =
         sqlx::query_as("SELECT epoch,policy_version FROM app.spaces WHERE space_id=$1")
             .bind(space.as_uuid())
@@ -42,7 +42,7 @@ async fn operation(space: SpaceId) -> FixtureLifecycleOperation {
         policy_version: PolicyVersion::new(u64::try_from(p).unwrap()),
     }
 }
-fn delete_proof(
+pub(super) fn delete_proof(
     actor: FixtureVerifiedDevice,
     input: FixtureLifecycleOperation,
 ) -> VerifiedReauthentication {
@@ -59,7 +59,7 @@ fn delete_proof(
         GrantSessionBinding::from_server_session(actor.session_id).unwrap(),
     )
 }
-fn recover_proof(
+pub(super) fn recover_proof(
     actor: FixtureVerifiedDevice,
     input: FixtureLifecycleOperation,
 ) -> FixtureLifecycleRestoreProof {
@@ -238,7 +238,7 @@ async fn lifecycle_immediate_verified_worker_cas_terminal_quota_audit() {
     assert!(pg.issue_fake_read_lease(owner, space).await.is_err());
 }
 
-async fn timed_space(
+pub(super) async fn timed_space(
     pg: &duovault_postgres::PgStore,
     behavior: duovault_domain::lifecycle::ExpiryBehavior,
     mode: DeleteMode,

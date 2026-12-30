@@ -182,6 +182,10 @@ pub use space_fixture_delete_mode::fixture_delete_mode_binding;
 #[cfg(pg17_tests)]
 mod space_fixture_lifecycle;
 #[cfg(pg17_tests)]
+mod space_fixture_lifecycle_last;
+#[cfg(pg17_tests)]
+pub use space_fixture_lifecycle_last::fixture_lifecycle_last_operation_columns;
+#[cfg(pg17_tests)]
 mod space_fixture_lifecycle_notice;
 #[cfg(pg17_tests)]
 pub use space_fixture_lifecycle::{

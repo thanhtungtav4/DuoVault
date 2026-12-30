@@ -647,3 +647,26 @@ production deployment evidence.
   that adapter was therefore not exercised. This is a separate functional
   residual, not a security guarantee to rely on or permission to change
   the lifecycle matrix in this test-only follow-up.
+
+### M — complete lifecycle last-operation projection
+
+The L rejoin failure above is historical evidence on the L snapshot, not
+an intended prohibition. M replaces partial last-operation assignments in
+the fixture adapters with a single projection of the domain's typed last
+operation. Each existing guarded UPDATE writes all five operation columns
+and all eighteen parameter columns atomically with the lifecycle state;
+inapplicable parameters are NULL. Observations retain the domain's exact
+last operation, including its recorded outcome. The legacy recovery
+member reference remains in the paired immutable system-departure
+record, not the last-param member column. A native catalog contract
+compares this inventory to the fully applied PG17 schema. No CHECK,
+migration, authority rule or production route changes.
+
+Actual post-transfer third-party join and former-owner rejoin both
+succeed and rehydrate for an exact retry on the M fixture. The former
+owner can submit the reverse-transfer request, but a successful second
+copy/publication is outside this fixture's first-storage-genesis scope;
+the guarded reverse attempt does not move ownership, can be cancelled,
+and the original read authorization remains cut. This is not evidence
+of a completed round-trip transfer or a change to the proof/authority
+requirements for future transfer support.

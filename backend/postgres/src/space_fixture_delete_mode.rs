@@ -250,7 +250,23 @@ async fn mutate(
     if n != 1 {
         return Err(INVALID);
     }
-    let n=sqlx::query("UPDATE app.space_lifecycles SET delete_mode=$2,policy_version=$3,generation=$4,last_event_at=to_timestamp($5),last_operation_id=$6,last_operation_kind='change_delete_mode',last_operation_actor_account_id=$7,last_operation_outcome='applied',last_operation_resulting_policy_version=$3,last_param_delete_mode=$2,last_param_transfer_id=NULL,last_param_member_account_id=NULL,last_param_new_deadline=NULL,last_param_expiry_deadline=NULL,last_param_expiry_behavior=NULL,last_param_cloud_policy_state=NULL,last_param_readiness_available_bytes=NULL,last_param_readiness_required_bytes=NULL,last_param_commit_total_bytes=NULL,last_param_commit_used_after_bytes=NULL,last_param_commit_limit_bytes=NULL,last_param_commit_owned_spaces_before=NULL,last_param_commit_max_owned_spaces=NULL,last_param_within_owned_spaces=NULL,last_param_within_max_owned_spaces=NULL,last_param_within_used_bytes=NULL,last_param_within_limit_bytes=NULL WHERE space_id=$1 AND generation=$4-1 AND delete_mode=$8").bind(s).bind(mode_label(mode)).bind(policy).bind(generation).bind(at).bind(op).bind(owner.as_uuid()).bind(mode_label(old_mode)).execute(&mut *conn).await?.rows_affected();
+    let lifecycle_sql = format!(
+        "UPDATE app.space_lifecycles SET delete_mode=$2,policy_version=$3,generation=$4,last_event_at=to_timestamp($5),{} WHERE space_id=$1 AND generation=$4-1 AND delete_mode=$6",
+        crate::space_fixture_lifecycle_last::assignments(7)
+    );
+    let n = crate::space_fixture_lifecycle_last::bind(
+        sqlx::query(&lifecycle_sql)
+            .bind(s)
+            .bind(mode_label(mode))
+            .bind(policy)
+            .bind(generation)
+            .bind(at)
+            .bind(mode_label(old_mode)),
+        l.last_operation(),
+    )?
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
     if n != 1 {
         return Err(INVALID);
     }

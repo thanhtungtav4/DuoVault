@@ -331,8 +331,23 @@ pub(crate) async fn depart_member_before_space_delete(
     if changed != 1 {
         return Err(INVALID);
     }
-    let changed=sqlx::query("UPDATE app.space_lifecycles SET member_account_id=NULL,epoch=$2,policy_version=$3,generation=$4,last_event_at=to_timestamp($5),last_operation_id=$6,last_operation_kind='member_departed',last_param_delete_mode=NULL,last_param_new_deadline=NULL,last_operation_actor_account_id=NULL,last_operation_outcome='applied',last_operation_resulting_policy_version=$3,last_param_member_account_id=$7 WHERE space_id=$1 AND member_account_id=$7 AND phase_kind='delete_pending_provider'")
-        .bind(s).bind(epoch).bind(policy).bind(i(rows.lifecycle.generation())?).bind(at).bind(op.as_uuid()).bind(member.as_uuid()).execute(&mut *conn).await?.rows_affected();
+    let lifecycle_sql = format!(
+        "UPDATE app.space_lifecycles SET member_account_id=NULL,epoch=$2,policy_version=$3,generation=$4,last_event_at=to_timestamp($5),{} WHERE space_id=$1 AND member_account_id=$6 AND phase_kind='delete_pending_provider'",
+        crate::space_fixture_lifecycle_last::assignments(7)
+    );
+    let changed = crate::space_fixture_lifecycle_last::bind(
+        sqlx::query(&lifecycle_sql)
+            .bind(s)
+            .bind(epoch)
+            .bind(policy)
+            .bind(i(rows.lifecycle.generation())?)
+            .bind(at)
+            .bind(member.as_uuid()),
+        rows.lifecycle.to_record().last_operation(),
+    )?
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
     if changed != 1 {
         return Err(INVALID);
     }

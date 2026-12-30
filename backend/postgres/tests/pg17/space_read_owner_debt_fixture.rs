@@ -1396,3 +1396,364 @@ async fn k3_l_receipt_isolation_race_never_attests_early() {
         tx.rollback().await.unwrap();
     }
 }
+
+// M: actual consecutive operations, through existing authenticated fixture
+// adapters and the unmodified 0017 CHECKs. The new joining proof is always
+// based on the current epoch/policy, not the genesis defaults.
+async fn m_join(
+    pg: &duovault_postgres::PgStore,
+    owner: FixtureVerifiedDevice,
+    member: FixtureVerifiedDevice,
+    space: SpaceId,
+) -> duovault_postgres::FixtureConfirmMember {
+    let invite = issue(pg, owner, space).await;
+    pg.consume_fake_invite(member, invite).await.unwrap();
+    let fence = super::super::space_transfer_fixture::intent(space, member).await;
+    let mut input = confirm_input(invite, member);
+    input.epoch = fence.epoch;
+    input.policy_version = fence.policy_version;
+    confirm(pg, owner, input).await.unwrap();
+    input
+}
+
+async fn m_assert_join(
+    pg: &duovault_postgres::PgStore,
+    owner: FixtureVerifiedDevice,
+    member: FixtureVerifiedDevice,
+    space: SpaceId,
+) {
+    let mut input = m_join(pg, owner, member, space).await;
+    let stored:(String,Option<Uuid>,Option<Uuid>,i32)=sqlx::query_as("SELECT last_operation_kind,last_param_member_account_id,last_operation_actor_account_id,num_nonnulls(last_param_transfer_id,last_param_delete_mode,last_param_new_deadline,last_param_expiry_deadline,last_param_expiry_behavior,last_param_cloud_policy_state,last_param_readiness_available_bytes,last_param_readiness_required_bytes,last_param_commit_total_bytes,last_param_commit_used_after_bytes,last_param_commit_limit_bytes,last_param_commit_owned_spaces_before,last_param_commit_max_owned_spaces,last_param_within_owned_spaces,last_param_within_max_owned_spaces,last_param_within_used_bytes,last_param_within_limit_bytes) FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        stored,
+        (
+            "member_joined".into(),
+            Some(member.expected.account_id.as_uuid()),
+            None,
+            0
+        )
+    );
+    let fence = super::super::space_transfer_fixture::intent(space, member).await;
+    input.epoch = fence.epoch;
+    input.policy_version = fence.policy_version;
+    // Exact retry rehydrates and checks the immutable ledger/ref.
+    confirm(pg, owner, input).await.unwrap();
+    pg.issue_fake_read_lease(member, space).await.unwrap();
+}
+
+#[tokio::test]
+async fn k4_m_transfer_then_third_member_joins() {
+    let pg = store().await;
+    let (a, b, space, object, _) = k_space(&pg).await;
+    l_transfer(&pg, a, b, space, object).await;
+    let third = bound_candidate(&pg).await;
+    m_assert_join(&pg, b, third, space).await;
+}
+
+#[tokio::test]
+async fn k4_m_transfer_then_former_owner_joins() {
+    let pg = store().await;
+    let (a, b, space, object, lease) = k_space(&pg).await;
+    let (old, permit) = l_served(&pg, b, space, lease, object).await;
+    l_transfer(&pg, a, b, space, object).await;
+    m_assert_join(&pg, b, a, space).await;
+    let request = super::super::space_transfer_fixture::intent(space, a).await;
+    pg.request_fake_space_transfer(
+        b,
+        request,
+        super::super::space_transfer_fixture::proof(b, request),
+    )
+    .await
+    .unwrap();
+    // The reverse request is legal but the current adapter/storage schema
+    // admits copy from genesis only. Do not bypass that separate guard.
+    let storage: (String, i64) = sqlx::query_as(
+        "SELECT last_operation_kind,generation FROM app.space_cloud_storages WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(storage.0, "observe_ownership_transfer");
+    assert!(storage.1 > 1);
+    let begin = duovault_postgres::FixtureTransferOperation {
+        operation: duovault_domain::ids::LifecycleOperationId::new(),
+        ..request
+    };
+    // Observe requirements is itself subject to the genesis/current-object
+    // prerequisites. If it succeeds, attempt the real guarded begin.
+    let reverse = pg.observe_fake_transfer_requirements(a, begin).await;
+    if let Ok(req) = reverse {
+        let at = UnixSeconds::new(now());
+        let capacity = duovault_postgres::FixtureTransferCapacityProof::from_server_verification(
+            a,
+            begin,
+            req.destination_cloud,
+            req.destination_storage,
+            req.required,
+            req.required,
+            at,
+            UnixSeconds::new(at.get() + 60),
+        );
+        let auth = l_transfer_proof(
+            a,
+            begin,
+            duovault_postgres::fixture_transfer_begin_binding(a, begin, capacity),
+        );
+        assert!(
+            pg.begin_fake_space_transfer_copy(a, begin, auth, capacity)
+                .await
+                .is_err()
+        );
+    } else {
+        assert!(matches!(
+            reverse,
+            Err(duovault_postgres::StoreError::InvalidStoredState)
+        ));
+    }
+    let cancel = duovault_postgres::FixtureTransferOperation {
+        transfer: request.transfer,
+        ..super::super::space_transfer_fixture::intent(space, a).await
+    };
+    pg.cancel_fake_space_transfer(b, cancel).await.unwrap();
+    let mut c = admin().await;
+    l_zero(&pg, &mut c, old, permit).await;
+    let head: Uuid =
+        sqlx::query_scalar("SELECT owner_account_id FROM app.spaces WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .fetch_one(&mut c)
+            .await
+            .unwrap();
+    assert_eq!(head, b.expected.account_id.as_uuid());
+}
+
+#[tokio::test]
+async fn k4_m_transfer_then_delete_and_recover() {
+    use super::super::space_lifecycle_fixture::{delete_proof, operation, recover_proof};
+    let pg = store().await;
+    let (a, b, space, object, _) = k_space(&pg).await;
+    l_transfer(&pg, a, b, space, object).await;
+    let op = operation(space).await;
+    let result = pg
+        .request_fake_space_delete(b, op, delete_proof(b, op))
+        .await
+        .unwrap();
+    assert_eq!(result.phase, "recovery_hold");
+    let recover = operation(space).await;
+    assert_eq!(
+        pg.recover_fake_space(b, recover, recover_proof(b, recover))
+            .await
+            .unwrap()
+            .phase,
+        "open"
+    );
+    pg.issue_fake_read_lease(b, space).await.unwrap();
+}
+
+async fn m_cloud_restore(pg: &duovault_postgres::PgStore, space: SpaceId) {
+    use duovault_domain::ids::LifecycleOperationId;
+    use duovault_postgres::FixtureCloudPolicyCapacityProof;
+    for available in [0, 1024] {
+        let at = UnixSeconds::new(now());
+        let scope = pg.fake_cloud_policy_scope(space).await.unwrap();
+        pg.apply_fake_cloud_policy_capacity(
+            FixtureCloudPolicyCapacityProof::from_server_verification(
+                scope,
+                LifecycleOperationId::new(),
+                available,
+                at,
+                UnixSeconds::new(at.get() + 60),
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    let state:(String,bool)=sqlx::query_as("SELECT last_operation_kind,cloud_quota_policy_lock FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(state, ("clear_cloud_lock".into(), false));
+}
+
+#[tokio::test]
+async fn k4_m_cloud_restore_then_join() {
+    let pg = store().await;
+    let (owner, space) = new_space(&pg).await;
+    let member = bound_candidate(&pg).await;
+    m_cloud_restore(&pg, space).await;
+    m_assert_join(&pg, owner, member, space).await;
+}
+
+#[tokio::test]
+async fn k4_m_waiting_cloud_restore_then_begin_copy() {
+    let pg = store().await;
+    let (owner, member, space, _, _) = k_space(&pg).await;
+    let request = super::super::space_transfer_fixture::intent(space, member).await;
+    pg.request_fake_space_transfer(
+        owner,
+        request,
+        super::super::space_transfer_fixture::proof(owner, request),
+    )
+    .await
+    .unwrap();
+    m_cloud_restore(&pg, space).await;
+    let begin = duovault_postgres::FixtureTransferOperation {
+        transfer: request.transfer,
+        ..super::super::space_transfer_fixture::intent(space, member).await
+    };
+    let req = pg
+        .observe_fake_transfer_requirements(member, begin)
+        .await
+        .unwrap();
+    let at = UnixSeconds::new(now());
+    let capacity = duovault_postgres::FixtureTransferCapacityProof::from_server_verification(
+        member,
+        begin,
+        req.destination_cloud,
+        req.destination_storage,
+        req.required,
+        req.required,
+        at,
+        UnixSeconds::new(at.get() + 60),
+    );
+    let auth = l_transfer_proof(
+        member,
+        begin,
+        duovault_postgres::fixture_transfer_begin_binding(member, begin, capacity),
+    );
+    let started = pg
+        .begin_fake_space_transfer_copy(member, begin, auth, capacity)
+        .await
+        .unwrap();
+    assert_eq!(started.object_count, 1);
+    let cancel = duovault_postgres::FixtureTransferOperation {
+        transfer: request.transfer,
+        ..super::super::space_transfer_fixture::intent(space, member).await
+    };
+    pg.cancel_fake_space_transfer(owner, cancel).await.unwrap();
+    let w = Uuid::new_v4();
+    for _ in 0..started.object_count {
+        let claim = pg.claim_fake_transfer_purge(w).await.unwrap().unwrap();
+        pg.complete_fake_transfer_purge(w, claim.claim, claim.fence, claim.endpoint.object)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn k4_m_expiry_then_terminal_system_departure() {
+    use duovault_domain::lifecycle::{DeleteMode, ExpiryBehavior};
+    let pg = store().await;
+    let (owner, space, deadline) = super::super::space_lifecycle_fixture::timed_space(
+        &pg,
+        ExpiryBehavior::DeleteSpace,
+        DeleteMode::Immediate,
+        8,
+    )
+    .await;
+    let member = bound_candidate(&pg).await;
+    m_join(&pg, owner, member, space).await;
+    tokio::time::sleep(std::time::Duration::from_secs(
+        u64::try_from((deadline - now()).max(0) + 1).unwrap(),
+    ))
+    .await;
+    assert!(pg.observe_due_fake_space_expiry().await.unwrap());
+    let before: (String, String) = sqlx::query_as(
+        "SELECT phase_kind,last_operation_kind FROM app.space_lifecycles WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        before,
+        (
+            "delete_pending_provider".into(),
+            "observe_space_expiry".into()
+        )
+    );
+    assert!(
+        pg.claim_fake_deletion(Uuid::new_v4())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let result:(String,String,Option<Uuid>)=sqlx::query_as("SELECT phase_kind,last_operation_kind,member_account_id FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(result, ("deleted".into(), "member_departed".into(), None));
+}
+
+// A transferred time-limited Space retains its original real deadline.
+// Test both expiry dispositions with the last operation still commit_transfer.
+async fn m_transfer_then_expiry(behavior: duovault_domain::lifecycle::ExpiryBehavior) {
+    use duovault_domain::lifecycle::{DeleteMode, ExpiryBehavior};
+    let pg = store().await;
+    let (a, space, deadline) = super::super::space_lifecycle_fixture::timed_space(
+        &pg,
+        behavior,
+        DeleteMode::Recovery24h,
+        8,
+    )
+    .await;
+    let b = bound_candidate(&pg).await;
+    m_join(&pg, a, b, space).await;
+    let object = published(&pg, a, space).await;
+    l_transfer(&pg, a, b, space, object).await;
+    let before: (String, Uuid) = sqlx::query_as(
+        "SELECT last_operation_kind,owner_account_id FROM app.space_lifecycles WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        before,
+        ("commit_transfer".into(), b.expected.account_id.as_uuid())
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(
+        u64::try_from((deadline - now()).max(0) + 1).unwrap(),
+    ))
+    .await;
+    assert!(pg.observe_due_fake_space_expiry().await.unwrap());
+    let result:(String,String,bool,i32)=sqlx::query_as("SELECT last_operation_kind,phase_kind,expired_awaiting_extension,num_nonnulls(last_param_transfer_id,last_param_commit_total_bytes,last_param_commit_used_after_bytes,last_param_commit_limit_bytes,last_param_commit_owned_spaces_before,last_param_commit_max_owned_spaces) FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    let (phase, expired) = match behavior {
+        ExpiryBehavior::CeaseAccess => ("open", true),
+        ExpiryBehavior::DeleteSpace => ("recovery_hold", false),
+    };
+    assert_eq!(
+        result,
+        ("observe_space_expiry".into(), phase.into(), expired, 0)
+    );
+    assert!(pg.issue_fake_read_lease(b, space).await.is_err());
+}
+
+#[tokio::test]
+async fn k4_m_transfer_then_expiry_cease() {
+    m_transfer_then_expiry(duovault_domain::lifecycle::ExpiryBehavior::CeaseAccess).await;
+}
+
+#[tokio::test]
+async fn k4_m_transfer_then_expiry_delete() {
+    m_transfer_then_expiry(duovault_domain::lifecycle::ExpiryBehavior::DeleteSpace).await;
+}
+
+// Compare to the fully migrated real PG17 catalog, not an independently
+// copied list or just the original 0017 declaration. The normal native
+// runner picks this up; a future migration adding a last_* column must
+// update the common UPDATE projection before CI can be green.
+#[tokio::test]
+async fn k4_m_projection_inventory_matches_pg17_catalog() {
+    use std::collections::BTreeSet;
+    let mut c = admin().await;
+    let catalog:Vec<String>=sqlx::query_scalar(
+        "SELECT a.attname::text FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class r ON r.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname='app' AND r.relname='space_lifecycles' AND a.attnum>0 AND NOT a.attisdropped AND (left(a.attname::text,15)='last_operation_' OR left(a.attname::text,11)='last_param_') ORDER BY a.attnum"
+    ).fetch_all(&mut c).await.unwrap();
+    let expected = duovault_postgres::fixture_lifecycle_last_operation_columns();
+    assert_eq!(expected.len(), 23);
+    assert_eq!(
+        expected.iter().copied().collect::<BTreeSet<_>>().len(),
+        expected.len()
+    );
+    assert_eq!(
+        catalog.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        expected.iter().copied().collect::<BTreeSet<_>>(),
+        "all last-operation and last_param columns in applied catalog must be assigned exactly once"
+    );
+    assert_eq!(catalog.len(), expected.len());
+}
