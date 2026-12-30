@@ -1,0 +1,115 @@
+theory DuetVault_Candidate_Membership_Revocation
+begin
+
+// Supplemental symbolic authorization-state abstraction, NOT a proof of
+// actual cryptographic implementation, server persistence, transport,
+// clocks or independent account/device enrollment authority. No numeric
+// version arithmetic: fresh epochs and membership versions identify each
+// rights-changing transition. Published historical snapshots remain
+// available to a request. The two published axes can be recombined
+// independently (including mixed current/old values), not only replayed
+// as a pair, so both stale-context guards matter.
+// Each old device record persists after revoke and re-add.
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Space_Setup:
+  [ Fr(~space), Fr(~epoch), Fr(~membership) ]
+  --[ SpaceCreated(~space,~epoch,~membership) ]->
+  [ SpaceEpoch(~space,~epoch,~membership),
+    !PublishedEpoch(~space,~epoch), !PublishedMembership(~space,~membership) ]
+
+// Multiple fresh logical members can be admitted into the same space.
+rule Add_Member:
+  [ SpaceEpoch(s,e,m), Fr(~member), Fr(~device),
+    Fr(~epoch), Fr(~membership) ]
+  --[ MemberAdded(s,~member,~device,~epoch,~membership) ]->
+  [ SpaceEpoch(s,~epoch,~membership), !PublishedEpoch(s,~epoch), !PublishedMembership(s,~membership),
+    MemberHead(s,~member,~device), MemberDevice(s,~member,~device,'active') ]
+
+// Keep the same device fact, now explicitly revoked. Neither grant nor
+// repeat-revocation is prevented merely by deletion of that fact.
+rule Revoke_Device:
+  [ SpaceEpoch(s,e,m), MemberHead(s,u,d), MemberDevice(s,u,d,status),
+    Fr(~epoch), Fr(~membership) ]
+  --[ Eq(status,'active'), MemberRevoked(s,u,d,~epoch,~membership) ]-> // MUT_REVOKE_STATUS
+  [ SpaceEpoch(s,~epoch,~membership), !PublishedEpoch(s,~epoch), !PublishedMembership(s,~membership),
+    MemberHead(s,u,d), MemberDevice(s,u,d,'revoked') ]
+
+// The same logical member can receive a new device AFTER revocation;
+// old identity stays in the roster as a revoked device record.
+rule Readd_Member:
+  [ SpaceEpoch(s,e,m), MemberHead(s,u,old), MemberDevice(s,u,old,status),
+    Fr(~epoch), Fr(~membership), Fr(~device) ] // MUT_READD_FRESH
+  --[ Eq(status,'revoked'), MemberReadded(s,u,old,~device,~epoch,~membership) ]-> // MUT_READD_STATUS
+  [ SpaceEpoch(s,~epoch,~membership), !PublishedEpoch(s,~epoch), !PublishedMembership(s,~membership),
+    MemberHead(s,u,~device), MemberDevice(s,u,old,status),
+    MemberDevice(s,u,~device,'active') ]
+
+// A request selects independently from all epoch and membership values
+// ever published in the space, including mixed old/current pairs. Both
+// identity state and current epoch/membership
+// must be checked; a historical device exists and is matched by this rule.
+// The fresh grant ID just identifies an issuance event, not a cryptographic key.
+rule Issue_Grant:
+  [ SpaceEpoch(s,e,m), MemberDevice(s,u,d,status),
+    !PublishedEpoch(s,request_epoch), !PublishedMembership(s,request_membership), Fr(~grant) ]
+  --[ Eq(status,'active'), // MUT_GRANT_STATUS
+      Eq(request_epoch,e), // MUT_GRANT_EPOCH
+      Eq(request_membership,m), // MUT_GRANT_MEMBERSHIP
+      GrantIssued(s,u,d,request_epoch,request_membership,~grant),
+      GrantChecked(s,u,d,request_epoch,request_membership,e,m) ]->
+  [ SpaceEpoch(s,e,m), MemberDevice(s,u,d,status) ]
+
+lemma multiple_members_revoked_reachable: exists-trace
+  "Ex s u v d f e1 e2 m1 m2 #i #j.
+     MemberRevoked(s,u,d,e1,m1) @ i
+     & MemberRevoked(s,v,f,e2,m2) @ j & #i < #j
+     & not (u = v) & not (d = f) & not (e1 = e2) & not (m1 = m2)"
+
+lemma readd_grant_revoke_again_reachable: exists-trace
+  "Ex s u old new e0 e1 e2 e3 m0 m1 m2 m3 g0 g2 #i #j #k #l #n.
+     GrantIssued(s,u,old,e0,m0,g0) @ i
+     & MemberRevoked(s,u,old,e1,m1) @ j
+     & MemberReadded(s,u,old,new,e2,m2) @ k
+     & GrantIssued(s,u,new,e2,m2,g2) @ l
+     & MemberRevoked(s,u,new,e3,m3) @ n
+     & #i < #j & #j < #k & #k < #l & #l < #n
+     & not (old = new) & not (e1 = e2) & not (e2 = e3)
+     & not (m1 = m2) & not (m2 = m3)"
+
+lemma multiple_former_and_readd_reachable: exists-trace
+  "Ex s u v old former new e1 e2 e3 m1 m2 m3 g #i #j #k #l.
+     MemberRevoked(s,u,old,e1,m1) @ i
+     & MemberRevoked(s,v,former,e2,m2) @ j
+     & MemberReadded(s,u,old,new,e3,m3) @ k
+     & GrantIssued(s,u,new,e3,m3,g) @ l
+     & #i < #j & #j < #k & #k < #l
+     & not (u = v) & not (old = former) & not (old = new)"
+
+lemma grant_uses_active_device:
+  "All s u d e m e2 m2 g #i #j.
+     MemberRevoked(s,u,d,e,m) @ i & GrantIssued(s,u,d,e2,m2,g) @ j
+     ==> not (#i < #j)"
+
+lemma device_revoked_once:
+  "All s u d e1 e2 m1 m2 #i #j.
+     MemberRevoked(s,u,d,e1,m1) @ i & MemberRevoked(s,u,d,e2,m2) @ j
+     ==> #i = #j"
+
+lemma readd_requires_prior_revocation:
+  "All s u old new e m #i. MemberReadded(s,u,old,new,e,m) @ i
+     ==> (Ex e0 m0 #j. MemberRevoked(s,u,old,e0,m0) @ j & #j < #i)"
+
+lemma readd_changes_device:
+  "All s u old new e m #i. MemberReadded(s,u,old,new,e,m) @ i
+     ==> not (old = new)"
+
+lemma grant_checks_current_epoch:
+  "All s u d wire_e wire_m e m #i.
+     GrantChecked(s,u,d,wire_e,wire_m,e,m) @ i ==> wire_e = e"
+
+lemma grant_checks_current_membership:
+  "All s u d wire_e wire_m e m #i.
+     GrantChecked(s,u,d,wire_e,wire_m,e,m) @ i ==> wire_m = m"
+end

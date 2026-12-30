@@ -2,11 +2,16 @@ theory DuetVault_Candidate_Manifest
 begin
 
 // Candidate review draft (verification explicitly incomplete). A symbolic, one-container linked-head model.
-// The network may replay or replace every message. The owner is trusted
-// (except the explicitly modeled case of two genuinely signed fork heads).
-// A formerly authorized endpoint retains its signing key. The current-
-// membership snapshot and external anchor path are trusted assumptions.
+// The network may replay or replace every message. A device signature is
+// a proposal, not an authoritative server commit. Honest retries and
+// concurrent device proposals can differ at the same manifest version.
+// The server key is secret except the explicit equivocation rule signs
+// two contradictory receipts. A formerly authorized endpoint retains
+// its own signing key. The current membership, sequence-authorized server
+// verification key and independent anchor path are trusted assumptions.
 // successor() denotes one step, not a numeric sequence implementation.
+// Manifest version and independently allocated server commit sequence
+// are separate state axes; the symbolic receipt does not fix G2 wire bytes.
 builtins: signing, hashing
 functions: successor/1
 
@@ -16,13 +21,21 @@ restriction Equality:
 restriction Inequality:
   "All x y #i. Neq(x,y) @ i ==> not (x = y)"
 
+// One server key may be authorized for more than one scope. Do not make
+// scope separation vacuous by giving every space a distinct signing key.
+rule Server_Setup:
+  [ Fr(~server) ]
+  --> [ !ServerSigner(~server), Out(pk(~server)) ]
+
 rule Space_Start:
   let root = h(<'root',~space>)
   in
-  [ Fr(~space), Fr(~epoch), Fr(~membership), Fr(~owner),
-    Fr(~former), Fr(~new_client) ]
+  [ !ServerSigner(server), Fr(~account), Fr(~space), Fr(~epoch), Fr(~membership),
+    Fr(~owner), Fr(~former), Fr(~new_client), Fr(~policy), Fr(~state) ]
   --[ SpaceStarted(~space,~epoch,~membership,pk(~former)) ]->
   [ Authority(~space,~epoch,~membership,~owner,pk(~former)),
+    ServerActive(~account,~space,server),
+    ServerHead(~space,'commit-zero',h(<'commit-root',~account,~space>),~policy,~state,'zero',root),
     Latest(~space,'zero',root),
     Anchor(~space,'zero',root),
     FormerMaySign(~space,pk(~former)),
@@ -45,12 +58,12 @@ rule Issue_Head:
   [ Authority(s,e,m,owner,former), Latest(s,previous_seq,prev), Fr(~entry) ]
   --[ OwnerSignedHead(s,e,m,seq,prev,digest,body) ]->
   [ Authority(s,e,m,owner,former), Latest(s,seq,digest),
-    !TrustedWitness(s,seq,digest),
+    !OwnerProposal(s,e,m,seq,prev,digest),
     Out(<head,sign(head,owner),body>) ]
 
-// Model two valid signatures at one sequence, not a fabricated report or
-// network-only signature forgery. The attacker decides which head to deliver.
-rule Issue_Fork:
+// Two genuine device signatures at one manifest sequence are normal proposals
+// (e.g. re-signing after failure). They are not two committed receipts.
+rule Issue_Conflicting_Proposals:
   let seq = successor(previous_seq)
       a = <'entry',~entry_a>
       b = <'entry',~entry_b>
@@ -62,9 +75,84 @@ rule Issue_Fork:
   --[ OwnerSignedHead(s,e,m,seq,prev,h(head_a),a),
       OwnerSignedHead(s,e,m,seq,prev,h(head_b),b) ]->
   [ Authority(s,e,m,owner,former), Latest(s,seq,h(head_a)),
-    !TrustedWitness(s,seq,h(head_a)), !TrustedWitness(s,seq,h(head_b)),
+    !OwnerProposal(s,e,m,seq,prev,h(head_a)),
+    !OwnerProposal(s,e,m,seq,prev,h(head_b)),
     Out(<head_a,sign(head_a,owner),a>),
     Out(<head_b,sign(head_b,owner),b>) ]
+
+// Ordinary server commit allocates a sequence under linear server authority.
+// It binds the exact manifest digest and all modeled fence axes; a retry of
+// the same receipt is simply network replay. The immutable scoped key fact
+// models the authority at that sequence, not arbitrary public-key trust.
+rule Server_Commit:
+  let seq = successor(previous_seq)
+      version = successor(previous_version)
+      fence = <e,policy,m,version,successor(state)>
+      hash = h(<previous_hash,digest,fence>)
+      receipt = <'commit-receipt',account,s,seq,hash,digest,fence>
+  in
+  [ Authority(s,e,m,owner,former), ServerActive(account,s,server),
+    ServerHead(s,previous_seq,previous_hash,policy,state,previous_version,prev),
+    !OwnerProposal(s,e,m,version,prev,digest) ]
+  --[ ServerReceiptIssued(account,s,seq,hash,digest,fence,pk(server)) ]->
+  [ Authority(s,e,m,owner,former), ServerActive(account,s,server),
+    ServerHead(s,seq,hash,policy,successor(state),version,digest),
+    !ReceiptKey(account,s,seq,pk(server)),
+    !TrustedWitness(s,version,digest),
+    Out(<receipt,sign(receipt,server)>) ]
+
+// The only exceptional server behavior: it truly signs two conflicting
+// commit receipts at one server sequence. Both carry an authorized key and
+// full context; the server head retains one branch in this symbolic model.
+rule Server_Equivocate:
+  let seq = successor(previous_seq)
+      version = successor(previous_version)
+      fence = <e,policy,m,version,successor(state)>
+      hash_a = h(<previous_hash,a,fence>)
+      hash_b = h(<previous_hash,b,fence>)
+      receipt_a = <'commit-receipt',account,s,seq,hash_a,a,fence>
+      receipt_b = <'commit-receipt',account,s,seq,hash_b,b,fence>
+  in
+  [ Authority(s,e,m,owner,former), ServerActive(account,s,server),
+    ServerHead(s,previous_seq,previous_hash,policy,state,previous_version,prev),
+    !OwnerProposal(s,e,m,version,prev,a), !OwnerProposal(s,e,m,version,prev,b) ]
+  --[ Neq(a,b), ServerReceiptIssued(account,s,seq,hash_a,a,fence,pk(server)),
+      ServerReceiptIssued(account,s,seq,hash_b,b,fence,pk(server)) ]->
+  [ Authority(s,e,m,owner,former), ServerActive(account,s,server),
+    ServerHead(s,seq,hash_a,policy,successor(state),version,a),
+    !ReceiptKey(account,s,seq,pk(server)),
+    !TrustedWitness(s,version,a), !TrustedWitness(s,version,b),
+    Out(<receipt_a,sign(receipt_a,server)>),
+    Out(<receipt_b,sign(receipt_b,server)>) ]
+
+// A pair of valid device proposals may be reported, but does not change
+// server authority, fence or anchor. This is an ordinary retry, not B5.
+rule Report_Device_Proposals:
+  let head_a = <s,e,m,version,prev_a,bh_a>
+      head_b = <s,e,m,version,prev_b,bh_b>
+  in
+  [ Authority(s,e,m,owner,former), ServerActive(account,s,server),
+    In(<head_a,sig_a,body_a,head_b,sig_b,body_b>) ]
+  --[ Eq(verify(sig_a,head_a,pk(owner)),true), Eq(bh_a,h(body_a)),
+      Eq(verify(sig_b,head_b,pk(owner)),true), Eq(bh_b,h(body_b)),
+      Neq(h(head_a),h(head_b)), DeviceProposalsReported(s,version) ]->
+  [ Authority(s,e,m,owner,former), ServerActive(account,s,server) ]
+
+// Two currently authorized devices can also propose distinct heads at
+// the same manifest version. The former endpoint's key is deliberately
+// known to the network in this model; no claim that its content is honest.
+rule Report_Concurrent_Device_Proposals:
+  let head_a = <s,e,m,version,prev_a,bh_a>
+      head_b = <s,e,m,version,prev_b,bh_b>
+  in
+  [ Authority(s,e,m,owner,former), FormerMaySign(s,former),
+    ServerActive(account,s,server),
+    In(<head_a,sig_a,body_a,head_b,sig_b,body_b>) ]
+  --[ Eq(verify(sig_a,head_a,pk(owner)),true), Eq(bh_a,h(body_a)),
+      Eq(verify(sig_b,head_b,former),true), Eq(bh_b,h(body_b)),
+      Neq(h(head_a),h(head_b)), ConcurrentDeviceProposalsReported(s,version) ]->
+  [ Authority(s,e,m,owner,former), FormerMaySign(s,former),
+    ServerActive(account,s,server) ]
 
 rule Accept_Owner:
   let head = <s,wire_epoch,wire_membership,seq,wire_prev,bh>
@@ -95,18 +183,30 @@ rule Accept_Former:
   [ Authority(s,e,m,owner,former), Anchor(s,seq,digest),
     FormerMaySign(s,former) ]
 
-// The client has received a conflicting *verified* head at the exact
-// anchored sequence. The linear anchor is consumed: it cannot continue
-// ordinary writes. Attacker may hide the second head; no fairness assumed.
+// B5: only two authenticated server commit receipts, same account/space
+// and exact commit sequence, with a conflicting commitment. A device
+// proposal or the reporter's signature alone cannot be accepted here.
+// Server freeze consumes active authority and the existing client anchor;
+// ordinary commits cannot continue and the fence/sequence is advanced.
 rule Freeze_Fork:
-  let head = <s,e,m,seq,wire_prev,bh>
-      digest = h(head)
+  let receipt_a = <'commit-receipt',account,s,seq,hash_a,digest_a,fence_a>
+      receipt_b = <'commit-receipt',account,s,seq,hash_b,digest_b,fence_b>
+      commitment_a = h(<hash_a,digest_a,fence_a>)
+      commitment_b = h(<hash_b,digest_b,fence_b>)
   in
-  [ Authority(s,e,m,owner,former), Anchor(s,seq,first),
-    In(<head,sig,body>) ]
-  --[ Eq(verify(sig,head,pk(owner)),true), Eq(bh,h(body)),
-      Neq(first,digest), ForkObserved(s,seq,first,digest), Frozen(s) ]->
-  [ Authority(s,e,m,owner,former), FrozenAnchor(s,seq,first,digest) ]
+  [ Authority(s,e,m,owner,former), Anchor(s,anchor_seq,first),
+    ServerActive(account,s,server), ServerHead(s,last_seq,last_hash,policy,state,last_version,last_manifest),
+    !ReceiptKey(account,s,seq,authorized),
+    In(<receipt_a,sig_a,receipt_b,sig_b>) ]
+  --[ Eq(verify(sig_a,receipt_a,authorized),true),
+      Eq(verify(sig_b,receipt_b,authorized),true),
+      Neq(commitment_a,commitment_b),
+      FreezeEvidence(account,s,seq,hash_a,digest_a,fence_a,hash_b,digest_b,fence_b,authorized),
+      ForkObserved(s,seq,commitment_a,commitment_b), Frozen(s),
+      ServerFenceBumped(s,last_seq,successor(last_seq),state,successor(state)) ]->
+  [ Authority(s,e,m,owner,former),
+    FrozenServer(account,s,successor(last_seq),last_hash,policy,successor(state),last_version,last_manifest),
+    FrozenAnchor(s,anchor_seq,first,commitment_b) ]
 
 rule First_Seen:
   let head = <s,e,m,seq,prev,bh>
@@ -118,18 +218,23 @@ rule First_Seen:
       FirstSeen(s,client,seq,digest) ]->
   [ Authority(s,e,m,owner,former), FirstSeenOnly(s,client,seq,digest) ]
 
-// Witness is an ideal independent authenticated channel. How the user
-// verifies this witness, and persistence/rollback of the secure device
-// anchor itself, are outside this model.
+// Witness is an ideal independent authenticated channel for a committed
+// head, not simply the receipt from the network. How the user establishes
+// the independent observation, handles conflicting witnesses and persists
+// the secure device anchor are outside this model.
 rule Confirm_Independent_Anchor:
   [ FirstSeenOnly(s,client,seq,digest), !TrustedWitness(s,seq,digest) ]
   --[ IndependentAnchor(s,client,seq,digest) ]->
   [ NewAnchored(s,client,seq,digest) ]
 
+// An independently confirmed anchor is necessary, not sufficient for
+// an ordinary destructive commit. Frozen consumes ServerActive; a client
+// with an older authorized anchor cannot carry that authority past it.
+// Emergency destructive actions are outside this model.
 rule Destructive_New_Client:
-  [ NewAnchored(s,client,seq,digest) ]
+  [ NewAnchored(s,client,seq,digest), ServerActive(account,s,server) ]
   --[ Destructive(s,client,seq,digest) ]->
-  [ NewAnchored(s,client,seq,digest) ]
+  [ NewAnchored(s,client,seq,digest), ServerActive(account,s,server) ]
 
 lemma owner_head_reachable: exists-trace
   "Ex s e seq d signer #i. ObservedHead(s,e,seq,d,signer) @ i"
@@ -140,6 +245,26 @@ lemma former_before_revoke_reachable: exists-trace
 
 lemma fork_reachable: exists-trace
   "Ex s seq a b #i. ForkObserved(s,seq,a,b) @ i"
+
+// Explicit receipt non-vacuity: two real server receipts conflict and
+// the verifier reaches Frozen, rather than merely observing proposals.
+lemma receipt_pair_reachable: exists-trace
+  "Ex a s seq ha da fa hb db fb p #i #j #k.
+     ServerReceiptIssued(a,s,seq,ha,da,fa,p) @ j
+     & ServerReceiptIssued(a,s,seq,hb,db,fb,p) @ k
+     & FreezeEvidence(a,s,seq,ha,da,fa,hb,db,fb,p) @ i
+     & Frozen(s) @ i & #j < #i & #k < #i
+     & not (ha = hb & da = db & fa = fb)"
+
+lemma device_proposal_report_reachable: exists-trace
+  "Ex a s version seq h d f p #i #j.
+     DeviceProposalsReported(s,version) @ i
+     & ServerReceiptIssued(a,s,seq,h,d,f,p) @ j & #i < #j"
+
+lemma concurrent_device_report_reachable: exists-trace
+  "Ex a s version seq h d f p #i #j.
+     ConcurrentDeviceProposalsReported(s,version) @ i
+     & ServerReceiptIssued(a,s,seq,h,d,f,p) @ j & #i < #j"
 
 lemma destructive_reachable: exists-trace
   "Ex s c seq d #i. Destructive(s,c,seq,d) @ i"
@@ -163,6 +288,25 @@ lemma no_silent_fork:
   "All s e1 e2 seq a b p1 p2 #i #j.
      ObservedHead(s,e1,seq,a,p1) @ i & ObservedHead(s,e2,seq,b,p2) @ j
      ==> a = b"
+
+lemma frozen_requires_conflicting_server_receipts:
+  "All s #i. Frozen(s) @ i ==>
+     (Ex a seq ha da fa hb db fb p #j #k.
+       FreezeEvidence(a,s,seq,ha,da,fa,hb,db,fb,p) @ i
+       & ServerReceiptIssued(a,s,seq,ha,da,fa,p) @ j
+       & ServerReceiptIssued(a,s,seq,hb,db,fb,p) @ k
+       & #j < #i & #k < #i
+       & not (ha = hb & da = db & fa = fb))"
+
+lemma freeze_stops_server_commits:
+  "All a s seq h d f p #i #j.
+     Frozen(s) @ i & ServerReceiptIssued(a,s,seq,h,d,f,p) @ j
+     ==> not (#i < #j)"
+
+lemma freeze_stops_destructive_new_client:
+  "All s c seq d #i #j.
+     Frozen(s) @ i & Destructive(s,c,seq,d) @ j
+     ==> not (#i < #j)"
 
 lemma freeze_stops_anchored_observations:
   "All s e seq d signer #i #j. Frozen(s) @ i & ObservedHead(s,e,seq,d,signer) @ j

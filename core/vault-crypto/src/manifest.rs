@@ -566,3 +566,8 @@ fn seeded_unsigned_manifest_fields_roundtrip() {
         }
     });
 }
+
+// Design-only receipt model. Nothing here is built for production.
+#[cfg(test)]
+#[path = "manifest_receipt_probe.rs"]
+mod receipt_probe;
