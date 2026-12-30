@@ -19,6 +19,11 @@ use zeroize::Zeroizing;
 use crate::VaultError;
 use crate::metadata::{MAX_NAME_BYTES, Metadata};
 use crate::platform::{Anchors, Platform, create_identity, load_identity};
+use crate::scan_disk::{DevDisk, ScanReads};
+
+mod scan;
+use scan::Scan;
+pub use scan::ScanProgress;
 
 /// Cả ảnh nằm trong bộ nhớ khi qua cầu nối; video cần đường nhập theo khúc.
 const MAX_PHOTO_BYTES: usize = 64 * 1024 * 1024;
@@ -78,7 +83,9 @@ pub struct OpenedVault {
 struct Open {
     /// Phiên đã mở nó. Lệch với phiên hiện tại là đã bị khóa, chờ dọn.
     session: u64,
-    store: Store<StdDisk, Anchors>,
+    store: Store<DevDisk, Anchors>,
+    reads: ScanReads,
+    scan: Scan,
     identity: DeviceIdentity,
 }
 
@@ -89,11 +96,13 @@ pub struct DevVault {
     platform: Arc<dyn Platform>,
     open: Mutex<Option<Open>>,
     /// Số phiên, tăng mỗi lần khóa. Việc của phiên trước không được dùng két.
-    epoch: AtomicU64,
+    epoch: Arc<AtomicU64>,
     /// Lần nhập đang chạy giữ quyền làm chủ thư mục, nên mở lại phải đợi nó hủy xong.
     importing: Mutex<()>,
     #[cfg(test)]
     after_unlock_install: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    after_scan_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 // `UniFFI` chỉ nhận chuỗi từ app theo giá trị.
@@ -108,10 +117,12 @@ impl DevVault {
             root: root.into(),
             platform,
             open: Mutex::new(None),
-            epoch: AtomicU64::new(0),
+            epoch: Arc::new(AtomicU64::new(0)),
             importing: Mutex::new(()),
             #[cfg(test)]
             after_unlock_install: Mutex::new(None),
+            #[cfg(test)]
+            after_scan_open: Mutex::new(None),
         }
     }
 
@@ -175,6 +186,8 @@ impl DevVault {
             recovery: &recovery,
             device: None,
         };
+        let disk = DevDisk::new(disk);
+        let reads = disk.reads.clone();
         let store = Store::create(
             disk,
             ContainerId::new(random_id()?)?,
@@ -186,6 +199,8 @@ impl DevVault {
         // dùng dù két đóng lại ngay.
         let _ = self.install(Open {
             session,
+            reads,
+            scan: Scan::default(),
             store,
             identity,
         });
@@ -259,7 +274,9 @@ impl DevVault {
         )?;
         self.with(session, |open| {
             let signing = signing(&open.identity);
+            let thumbnail = small.file();
             open.store.commit_imports(vec![original, small], signing)?;
+            open.scan.add(id, thumbnail);
             Ok(AddedPhoto {
                 id: to_hex(&id),
                 settled: open.store.is_settled(),
@@ -337,6 +354,7 @@ impl DevVault {
             gone.extend(thumbnails(open)?.get(&id));
             let signing = signing(&open.identity);
             let status = open.store.remove(&gone, signing)?;
+            open.scan.remove(id, &gone);
             Ok(RemovedPhoto {
                 settled: status == CommitStatus::Settled,
             })
@@ -434,7 +452,7 @@ impl DevVault {
     fn unlock_with(
         &self,
         session: u64,
-        key: impl FnOnce(&LockedVault<StdDisk>) -> Result<ContainerKey, StoreError>,
+        key: impl FnOnce(&LockedVault<DevDisk>) -> Result<ContainerKey, StoreError>,
     ) -> Result<OpenedVault, VaultError> {
         let _idle = quiet(&self.importing);
         self.enter(|_| self.still(session))?;
@@ -445,6 +463,8 @@ impl DevVault {
         let anchors = Anchors::new(self.platform.clone(), &disk);
         let identity = load_identity(&*self.platform)?;
         let signers = [identity.public().clone()];
+        let disk = DevDisk::new(disk);
+        let reads = disk.reads.clone();
         let vault = LockedVault::open(disk, &anchors, &signers)?;
         let key = key(&vault).map_err(|error| match error {
             StoreError::Crypto(CryptoError::Authentication) => VaultError::WrongPassword,
@@ -457,6 +477,8 @@ impl DevVault {
         };
         self.install(Open {
             session,
+            reads,
+            scan: Scan::new(&store),
             store,
             identity,
         })?;
@@ -486,8 +508,8 @@ impl DevVault {
         kind: ContentKind,
         content: &[u8],
         metadata: &Metadata,
-    ) -> Result<SealedImport<StdDisk>, VaultError> {
-        let mut import: Import<StdDisk> = self.with(session, |open| {
+    ) -> Result<SealedImport<DevDisk>, VaultError> {
+        let mut import: Import<DevDisk> = self.with(session, |open| {
             if !open.store.is_settled() {
                 open.store.retry_pending()?;
             }
@@ -640,6 +662,118 @@ mod tests {
             None
         }
     }
+    #[test]
+    fn scan_rejects_valid_alternate_ciphertext() {
+        use duovault_vault_crypto::backup::Backup;
+        use duovault_vault_store::Restore;
+
+        let root =
+            std::env::temp_dir().join(format!("duovault-scan-digest-{:x?}", random_id().unwrap()));
+        let platform = Arc::new(Memory::default());
+        let vault = DevVault::new(root.to_str().unwrap().into(), platform.clone());
+        let session = vault.session();
+        let disk = vault.disk().unwrap();
+        let anchors = Anchors::new(platform.clone(), &disk);
+        let disk = DevDisk::new(disk);
+        let reads = disk.reads.clone();
+        let id = FileId::new([0x12; 16]).unwrap();
+        let raw = include_bytes!("../../test-vectors/check-digest-backup.bin");
+        let good = include_bytes!("../../test-vectors/check-digest-good.bin");
+        let other = include_bytes!("../../test-vectors/check-digest-other.bin");
+        let backup = Backup::read(raw, ContainerId::new([9; 16]).unwrap()).unwrap();
+        let saved = backup.open_with_password("tiếng Việt giả", 0).unwrap();
+        let signers = [saved.signer.clone()];
+        let identity = create_identity(&*platform).unwrap();
+        let recovery = RecoveryKey::generate().unwrap();
+        let secrets = Secrets {
+            password: "synthetic password",
+            cost: PasswordCost::MINIMUM,
+            recovery: &recovery,
+            device: None,
+        };
+        let mut restore = Restore::begin(disk, &saved.manifest, &anchors).unwrap();
+        let mut checker = saved.checklist();
+        let mut object = restore.receive(&id).unwrap();
+        object.write(good).unwrap();
+        restore.accept(object, &mut checker).unwrap();
+        checker.finish().unwrap();
+        let store = restore.finish(saved, &secrets, anchors, &signers).unwrap();
+        vault
+            .install(Open {
+                session,
+                reads,
+                scan: Scan::new(&store),
+                store,
+                identity,
+            })
+            .unwrap();
+        // The existing public vector contains one original and no thumbnail:
+        // good original -> missing pair. Valid alternate -> damaged, not missing.
+        assert_eq!(
+            vault.scan_step(session).unwrap(),
+            ScanProgress {
+                total: 1,
+                checked: 1,
+                missing: 1,
+                ..Default::default()
+            }
+        );
+        let path = root.join("objects").join(to_hex(&id));
+        std::fs::write(&path, other).unwrap();
+        vault
+            .with(session, |open| {
+                open.scan = Scan::new(&open.store);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            vault.scan_step(session).unwrap(),
+            ScanProgress {
+                total: 1,
+                checked: 1,
+                damaged: 1,
+                ..Default::default()
+            }
+        );
+        vault.lock();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scan_releases_the_vault_and_discards_the_in_flight_result() {
+        let root = std::env::temp_dir().join(format!("duovault-scan-{:x?}", random_id().unwrap()));
+        let vault = Arc::new(DevVault::new(
+            root.to_str().unwrap().into(),
+            Arc::new(Memory::default()),
+        ));
+        let session = vault.session();
+        vault.create(session, "synthetic password".into()).unwrap();
+        let sample = || NewPhoto {
+            name: "fake".into(),
+            content: vec![8; 600_000],
+            thumbnail: vec![1],
+        };
+        let old = vault.add_photo(session, sample()).unwrap().id;
+        let other = vault.clone();
+        *vault.after_scan_open.lock().unwrap() = Some(Box::new(move || {
+            assert_eq!(other.photo(session, old.clone()).unwrap().len(), 600_000);
+            other.remove(session, old).unwrap();
+            other.add_photo(session, sample()).unwrap();
+        }));
+        assert_eq!(
+            vault.scan_step(session).unwrap(),
+            ScanProgress {
+                total: 1,
+                ..Default::default()
+            }
+        );
+        let other = vault.clone();
+        *vault.after_scan_open.lock().unwrap() = Some(Box::new(move || other.lock()));
+        assert_eq!(vault.scan_step(session), Err(VaultError::Locked));
+        assert!(!vault.is_unlocked());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn unlock_does_not_report_success_after_lock_wins() {
         let root = std::env::temp_dir().join(format!(

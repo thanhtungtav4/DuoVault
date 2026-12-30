@@ -2,6 +2,18 @@
 <!-- Chữ của két thử, giữ khớp với các khóa devvault.* bên iOS. -->
 <resources>
     <string name="devvault_add">Thêm ảnh</string>
+    <string name="devvault_checking">Đang kiểm tra ảnh · Đã kiểm %1$d/%2$d</string>
+    <string name="devvault_checked">Đã kiểm %1$d/%2$d ảnh</string>
+    <string name="devvault_scan_open">Có tệp chưa đọc được khi mở két.</string>
+    <plurals name="devvault_scan_damaged">
+        <item quantity="other">Có %1$d ảnh hỏng</item>
+    </plurals>
+    <plurals name="devvault_scan_missing">
+        <item quantity="other">%1$d ảnh bị mất tệp</item>
+    </plurals>
+    <plurals name="devvault_scan_unavailable">
+        <item quantity="other">%1$d ảnh chưa kiểm được. Mở lại két để thử lại.</item>
+    </plurals>
     <string name="devvault_confirm">Nhập lại mật khẩu</string>
     <string name="devvault_create_action">Tạo két</string>
     <string name="devvault_create_body">Ảnh được mã hóa trên máy này. Định dạng còn là bản thử và có thể đổi bất cứ lúc nào, nên chỉ dùng ảnh giả.</string>
@@ -20,6 +32,8 @@
     <string name="devvault_error_short">Mật khẩu cần ít nhất 8 ký tự.</string>
     <string name="devvault_error_unreadable">Không đọc được ảnh này.</string>
     <string name="devvault_error_unsettled">Thay đổi đã ghi vào danh mục, nhưng mốc chống quay lui chưa lưu xong. Hãy giữ ảnh gốc, khóa két rồi mở lại để kiểm tra.</string>
+    <string name="devvault_hide">Ẩn</string>
+    <string name="devvault_show">Hiện</string>
     <string name="devvault_password">Mật khẩu két</string>
     <string name="devvault_photo_name">Ảnh %1$d</string>
     <string name="devvault_readonly">Két chỉ xem được: mốc chống quay lui trên máy này đã mất.</string>

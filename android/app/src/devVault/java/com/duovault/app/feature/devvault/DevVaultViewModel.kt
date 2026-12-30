@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import uniffi.duovault_vault_dev.DevVaultInterface
 import uniffi.duovault_vault_dev.OpenedVault
 import uniffi.duovault_vault_dev.Photo
+import uniffi.duovault_vault_dev.ScanProgress
 import uniffi.duovault_vault_dev.VaultException
 
 internal sealed interface DevVaultPage {
@@ -59,12 +60,16 @@ internal data class DevVaultUiState(
     val viewed: DevVaultViewed? = null,
     val busy: Boolean = false,
     val readOnly: Boolean = false,
+    val scan: ScanProgress? = null,
+    val unreadableAtOpen: Boolean = false,
     @StringRes val notice: Int? = null,
     /** Số ảnh đã chọn, đợi mở két để thêm. */
     val pending: Int = 0,
 ) {
     override fun toString() = "DevVaultUiState(<redacted>)"
 }
+
+internal val ScanProgress.checking get() = checked + unavailable < total
 
 /** Đọc từng ảnh một để không giữ cả loạt ảnh gốc trong bộ nhớ. */
 internal class DevVaultImport(val count: Int, val load: suspend (Int) -> ByteArray?)
@@ -100,6 +105,8 @@ internal class DevVaultViewModel(
      * thì mang số cũ và bị từ chối.
      */
     private var vaultSession = 0uL
+    private var scanning: Job? = null
+    private var inventory = 0
     private var pending: DevVaultImport? = null
 
     @MainThread fun canOpen() = available()
@@ -159,6 +166,8 @@ internal class DevVaultViewModel(
         if (page == DevVaultPage.Closed) return
         generation += 1
         vault?.lock()
+        scanning?.cancel()
+        scanning = null
         pending = null
         _state.value = DevVaultUiState()
     }
@@ -190,7 +199,7 @@ internal class DevVaultViewModel(
             val opened: OpenedVault = run { vault, session ->
                 if (isRecoveryKey) vault.unlockWithRecovery(session, secret) else vault.unlock(session, secret)
             } ?: return@start
-            _state.update { it.copy(readOnly = opened.readOnly) }
+            _state.update { it.copy(readOnly = opened.readOnly, unreadableAtOpen = opened.unreadableFiles > 0uL) }
             val started = generation
             showPhotos()
             if (started != generation) return@start
@@ -199,8 +208,6 @@ internal class DevVaultViewModel(
             _state.update { it.copy(pending = 0) }
             if (opened.readOnly) {
                 notify(R.string.devvault_readonly)
-            } else if (opened.unreadableFiles > 0uL) {
-                notify(R.string.devvault_error_damaged)
             }
             if (waiting != null) import(waiting)
         }
@@ -285,13 +292,37 @@ internal class DevVaultViewModel(
 
     private suspend fun showPhotos() {
         val photos = run { vault, session -> vault.photos(session) } ?: return
-        _state.update { it.copy(photos = photos, page = DevVaultPage.Photos) }
+        inventory += 1
+        val initial = if (photos.isEmpty()) null else ScanProgress(photos.size.toULong(), 0uL, 0uL, 0uL, 0uL)
+        _state.update { it.copy(photos = photos, page = DevVaultPage.Photos, scan = initial) }
+        if (initial != null && scanning?.isActive != true) scanning = start { scanPhotos() }
         val started = generation
+        val version = inventory
         for (photo in photos.filter { it.id !in _state.value.thumbnails }) {
             // Một ảnh hỏng không được giấu những ảnh còn lại.
             val small = background { vault, session -> images.decode(vault.thumbnail(session, photo.id), THUMBNAIL_PIXELS) }
-            if (started != generation) return
+            if (started != generation || version != inventory) return
             small.getOrNull()?.let { image -> _state.update { it.copy(thumbnails = it.thumbnails + (photo.id to image)) } }
+        }
+    }
+
+    /** Một worker mỗi phiên. Quét không chiếm busy và không ghi đè cảnh báo của thao tác khác. */
+    private suspend fun scanPhotos() {
+        val started = generation
+        while (started == generation) {
+            val previous = _state.value.scan ?: return
+            val version = inventory
+            val step = background { vault, session -> vault.scanStep(session) }
+            if (started != generation) return
+            // Lõi đã cập nhật hàng đợi theo lần thêm/xóa. Bỏ số đếm trả về trước lúc đó.
+            if (version != inventory) continue
+            val progress = step.getOrElse {
+                if (it is VaultException.Locked) return
+                previous.copy(unavailable = previous.total - previous.checked)
+            }
+            if (progress.total != previous.total) return
+            _state.update { it.copy(scan = progress, unreadableAtOpen = it.unreadableAtOpen && progress.checking) }
+            if (!progress.checking) return
         }
     }
 
