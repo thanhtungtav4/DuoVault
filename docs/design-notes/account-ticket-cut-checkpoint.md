@@ -670,3 +670,15 @@ the guarded reverse attempt does not move ownership, can be cancelled,
 and the original read authorization remains cut. This is not evidence
 of a completed round-trip transfer or a change to the proof/authority
 requirements for future transfer support.
+
+### L/M follow-up — projection boundary
+
+The four last_param_within_* columns are in the assignment inventory so
+supported writes clear them, not because the fixture implements
+ResolveOverLimit. That operation (and its WithinLimit fingerprint) is
+not supported by the native fixture projection; no new authority to
+resolve over-limit is inferred. Closure evidence in L is synthetic
+fixture evidence only, not a production account-closure path or a
+claim that unlock/closure has been implemented. The transfer tests check
+both readiness amounts and every persisted commit parameter individually;
+unsupported kind/parameter combinations fail closed.
