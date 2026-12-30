@@ -535,3 +535,61 @@ four mutations are distinguished. Isolated native history ran all three
 statement and deferred COMMIT under explicit statement_timeout=5s and
 lock_timeout=3s measured 2/8 ms and 2/9 ms respectively. These are specific
 Mac/PG17 local measurements, not a general latency bound or CI receipt.
+
+### K — Immediate account cut across existing Space read views (fixture only, 0071)
+
+The relevant-account predicate now includes the reader **and** the current
+Space owner. The immutable view stamp binds the owner at view issuance plus
+both accounts' lock/closure generations. Every positive chunk/egress reads the
+current Space owner under the same transaction's canonical registry/account
+head locks and compares the exact view stamp with a fresh pair snapshot.
+Either account not unlocked/active, an unresolved account cut, missing
+stamp, moved owner, or unknown state is fail-closed. Ordinary member
+departure is not an account cut; existing member/device charge and grace
+rules remain unchanged.
+
+The database replaces the existing live-read guard in the new migration,
+not any historical file. Positive binding/challenge/consume/permit/progress
+mutations use the same view gate; no-binding signed read and signed
+non-read consume additionally require the live account pair. Non-read
+successful completion is also denied during a cut because this historical
+journal has no independent evidence of zero-byte completion. Exact abort,
+deadline observation, challenge burn and terminal purge remain cleanup,
+not authority. The direct trigger path may already hold its target row;
+canonical registry/head/Space acquisition uses NOWAIT rather than a
+reverse-order wait. The Rust path takes the sorted pair and both heads
+before the dependent cloud/Space/session/ticket rows. On a changed owner
+candidate, deny instead of extending the lock set after obtaining
+dependent rows. Normal same-pair access remains supported.
+
+The owner's immutable expiry source does not certify terminal member
+authority while a pre-source member binding, unburned challenge or
+issued/served permit is still within its real deadline. One shared
+read-only deadline predicate is used by the receipt guard, worker Waiting
+and due selector; it does not mutate the member's journal or manufacture
+closure/burn/egress evidence. Wait is bounded by the actual ticket/sidecar
+deadline (terminal parent does not keep the binding alive; unburned or
+unsettled sidecars conservatively wait for their own deadline). A current
+owner may conservatively wait for old views on that Space; a former owner
+still retains its original stamped pre-source views until the deadline.
+No post-source new grant is included. The receipt holds the affected
+registry/head; all positive operations serialize on that registry, and the
+receipt/worker never takes a member row lock to inspect these deadlines.
+
+**Byte/authority path inventory (fixture scope):**
+
+| Path | Gate or reason outside this cut |
+| --- | --- |
+| Lease issue / renewal / new read ticket; preview and prefetch | Rust actor_view checks owner eligibility; lease load checks exact view/account stamp; 0061/0067 guard view and admission, 0071 strengthens current view and read-binding gate. Preview/optimized/original ticket object kinds share the same gate, prefetch is not a bypass. An isolated signed lease row is not byte authority without a valid view and binding. |
+| Challenge, consume, permit, broker serve, egress, including after restart | space_fixture_read::lock_scope/fresh_authority and 0071 DB positive triggers; app dev_read_http maps denial before grant, fake_read_broker claims one use before provider range, dev_read_proxy requests Egress immediately before yielding one bounded chunk. Restart reads durable scope, does not restore cached authority. Challenge burn/finish/abort/expiry can still clean. |
+| Space ownership/cloud migration member reads | Same current view/binding gate; old owner view and old transfer source/object/connection fail current scope after publish; existing lifecycle/transfer/source guard retained. |
+| Internal provider-to-provider transfer copy and purge worker | Worker-only ciphertext movement, no member read ticket or client plaintext route. Copy authority already requires live source/destination account state, lifecycle/fence and recipient session; purge is cleanup. Not a substitute for member read authority or proof of production key custody. |
+| Vault relay transfer / preview | Separate account/transfer/destination binding and relay reader/lease/fence guards, no Space owner or member-read view. Relay upload preview is non-authorizing; this migration does not change vault relay policy or claim a new relay security gate. |
+
+The egress linearization point is the guarded DB commit, before yielding
+a chunk. A commit of the owner cut first denies the next authorization; a
+chunk authorization committed first is counted as already authorized.
+The fixture does not claim it can recall bytes previously delivered or
+prove deployed socket timing from a store test. Proxy deadline and
+per-chunk online authorization remain separate from provider IO and
+production deployment evidence.

@@ -105,12 +105,15 @@ class NativeGuardTest(unittest.TestCase):
             "rest_ignores_settled_and_quarantined_sources"))
         ordinary = frozenset({guard.READ_NATIVE_PREFIX + "account_cut::existing",
                               guard.READ_NATIVE_PREFIX + "purge::ordinary"})
-        expected = retry | ordinary | {guard.READ_RETENTION}
+        owner = frozenset({guard.K_OWNER_PREFIX + "1_owner_locked", guard.K_OWNER_PREFIX + "2_nonread"})
+        expected = retry | ordinary | owner | {guard.READ_RETENTION, guard.K_RECEIPT}
         groups = guard.read_native_groups(expected | {"unrelated::test"})
         self.assertEqual(groups["read-retention"], ([guard.READ_RETENTION, "--exact"], {guard.READ_RETENTION}))
         self.assertEqual(groups["read"], ([guard.READ_NATIVE_PREFIX, "--skip", guard.READ_RETENTION,
-                                          "--skip", guard.F6_RETRY_PREFIX], ordinary))
+                                          "--skip", guard.F6_RETRY_PREFIX, "--skip", guard.K_OWNER_PREFIX], ordinary))
         self.assertEqual(groups["retry-rest"], ([guard.F6_RETRY_PREFIX], retry))
+        self.assertEqual(groups["owner-cut-receipt"], ([guard.K_RECEIPT, "--exact"], {guard.K_RECEIPT}))
+        self.assertEqual(groups["owner-cut"], ([guard.K_OWNER_PREFIX, "--skip", guard.K_RECEIPT], owner))
         cases = [names for _, names in groups.values()]
         verify_partition(expected, cases, "read")
         with self.assertRaises(RuntimeError):

@@ -168,6 +168,7 @@ async fn batch(
         UNION ALL SELECT greatest(deadline_at,issued_at+interval '60 seconds') FROM app.space_fixture_write_tickets WHERE account_id=$1 AND issued_at<=to_timestamp($3)
         UNION ALL SELECT p.deadline_at FROM app.space_fixture_read_bindings b JOIN app.space_fixture_read_permits p USING(ticket_id) WHERE b.account_id=$1 AND b.sequence<=$2 AND p.state IN ('issued','served')
         UNION ALL SELECT c.expires_at FROM app.space_fixture_read_bindings b JOIN app.space_fixture_read_challenges c USING(ticket_id) WHERE b.account_id=$1 AND b.sequence<=$2 AND c.burned_at IS NULL
+        UNION ALL SELECT app.space_fixture_owner_read_wait_until($1,to_timestamp($3),to_timestamp($4))
     ) deadlines WHERE until_at>to_timestamp($4)").bind(a).bind(cutoff).bind(observed).bind(now).fetch_one(&mut *conn).await?;
     if let Some(until) = waiting {
         return Ok(FixtureAccountCutDrain::Waiting {
@@ -333,7 +334,8 @@ impl PgStore {
                   OR (NOT EXISTS(SELECT 1 FROM app.account_access_ticket_entries t WHERE t.account_id=o.account_id AND t.sequence<=o.cutoff_sequence AND (t.state_kind IN ('issued','in_flight') OR t.expires_at>date_trunc('second',clock_timestamp()) OR t.issued_at+interval '60 seconds'>date_trunc('second',clock_timestamp())))
                    AND NOT EXISTS(SELECT 1 FROM app.space_fixture_write_tickets t WHERE t.account_id=o.account_id AND t.issued_at<=o.observed_at AND (t.state IN ('issued','in_flight') OR t.deadline_at>date_trunc('second',clock_timestamp()) OR t.issued_at+interval '60 seconds'>date_trunc('second',clock_timestamp())))
                    AND NOT EXISTS(SELECT 1 FROM app.space_fixture_read_bindings b JOIN app.space_fixture_read_permits p USING(ticket_id) WHERE b.account_id=o.account_id AND b.sequence<=o.cutoff_sequence AND p.state IN ('issued','served') AND p.deadline_at>date_trunc('second',clock_timestamp()))
-                   AND NOT EXISTS(SELECT 1 FROM app.space_fixture_read_bindings b JOIN app.space_fixture_read_challenges c USING(ticket_id) WHERE b.account_id=o.account_id AND b.sequence<=o.cutoff_sequence AND c.burned_at IS NULL AND c.expires_at>date_trunc('second',clock_timestamp()))))
+                   AND NOT EXISTS(SELECT 1 FROM app.space_fixture_read_bindings b JOIN app.space_fixture_read_challenges c USING(ticket_id) WHERE b.account_id=o.account_id AND b.sequence<=o.cutoff_sequence AND c.burned_at IS NULL AND c.expires_at>date_trunc('second',clock_timestamp()))
+                   AND app.space_fixture_owner_read_wait_until(o.account_id,o.observed_at,date_trunc('second',clock_timestamp())) IS NULL))
                 ORDER BY COALESCE(retry.attempt,0),COALESCE(rest.last_failed_at,retry.observed_at,o.observed_at),o.account_id,o.source_kind,o.source_operation_id LIMIT 1").bind(exhausted_cooldown_seconds).fetch_optional(conn).await?)
         }).await?;
         tx.commit().await?;

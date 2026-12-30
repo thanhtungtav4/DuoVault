@@ -35955,8 +35955,8 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
 _RECFIELD_TABLES = 117
-_RECFIELD_TRIGGERS = 277
-_RECFIELD_FUNCTIONS = 201
+_RECFIELD_TRIGGERS = 278
+_RECFIELD_FUNCTIONS = 202
 _RECFIELD_MULTI_TABLE = 37
 
 
@@ -37271,6 +37271,7 @@ MIGRATION_0067 = MIGRATIONS_DIR / "0067_owner_account_cut_admission.sql"
 MIGRATION_0068 = MIGRATIONS_DIR / "0068_account_cut_retry_attempts.sql"
 MIGRATION_0069 = MIGRATIONS_DIR / "0069_account_ticket_history_order.sql"
 MIGRATION_0070 = MIGRATIONS_DIR / "0070_account_cut_retry_rest.sql"
+MIGRATION_0071 = MIGRATIONS_DIR / "0071_owner_live_read_cut.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37700,6 +37701,41 @@ def mutation_fixtures_0070(sql):
         ('monotonic clock', 'observed<OLD.last_failed_at', 'false'),
     ])
 
+_EXPECTED_0071_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    'edb3be30811d0fdf1e890a441cb2d87d2edb00e3dd7602dc5a33d31c9d4a35b1',
+    '862d2c1e3923faea48daf4dcbd2bc4ca0f10aea9d5ca41c4e73b4a10cc4352eb',
+    'e8eee7d2bf2df63fa85f5047c3329563affa5a393798f9417ea4d45caa72d338',
+    '49d79bf1a34dd336a1ce3825e8f2425af1a4ef5a167335acc0edfcb9371e5f0b',
+    '50b9e28b87d25eff07e2d96fdef11527817059553e41368f184b75db0c727dd2',
+    'bd63411122d690ab69eff068b20b3b4f78b2f38ab29c0d2693ee06484743b66e',
+    'a55612a803928fc90e700a77e9d7b5571124ec6e24022ad7f68166749a13c8b4',
+    '1e7b6eb3aae79f059c7295127539fe1367e9608c48f7923f0898b4c543d4d43c',
+    '9cd02bd0f33ad7968a5a838683588fb1f31859620c96b3e72d45776338f32fa0',
+    '0d417abc38d8c3fe1234decd0095857a9b7c3f6ebb94c715ec6ef1c8e069b3ec',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0071(sql):
+    return _validate_followup(sql, _EXPECTED_0071_STATEMENTS, "0071 immediate owner read and signed consume cut")
+
+def mutation_fixtures_0071(sql):
+    return _followup_mutations(sql, "0071", [
+        ('prior catalog pin', '27d0f6fcc378ab6a3b86798ffc963fdc1478cf47e971d373bb1ef5a943ec4fef', '0'*64),
+        ('canonical participant lock', 'ORDER BY account_id FOR UPDATE NOWAIT', 'FOR UPDATE'),
+        ('current owner recheck', 'current_owner IS DISTINCT FROM candidate', 'false'),
+        ('historical owner epoch', 'v.owner_lock_epoch,v.owner_closure_generation)', 'stamp.owner_epoch,stamp.owner_closure)'),
+        ('owner view live', 'NOT app.space_fixture_view_account_current(b.view_session_id)', 'false'),
+        ('signed nonread consume', "OLD.state_kind='issued' AND NEW.state_kind='in_flight'", 'false'),
+        ('signed nonread completion', "OLD.state_kind='in_flight' AND NEW.state_kind='completed'", 'false'),
+        ('historical owner scope', 'v.owner_account_id=p_owner OR s.owner_account_id=p_owner', 's.owner_account_id=p_owner'),
+        ('member binding window', "state_kind IN ('issued','in_flight')", 'false'),
+        ('member permit window', "p.state IN ('issued','served')", 'false'),
+        ('member challenge window', 'c.burned_at IS NULL', 'false'),
+        ('receipt waits for owner windows', 'app.space_fixture_owner_read_wait_until(o.account_id,o.observed_at,observed) IS NOT NULL', 'false'),
+        ('function public ACL', 'FROM PUBLIC;', 'FROM duetvault_worker;'),
+    ])
+
 def _followup_mutations(sql, label, changes):
     result=[]
     for name, old, new in changes:
@@ -38082,6 +38118,7 @@ def main() -> int:
         ("0068_account_cut_retry_attempts", MIGRATION_0068, validate_0068, mutation_fixtures_0068),
         ("0069_account_ticket_history_order", MIGRATION_0069, validate_0069, mutation_fixtures_0069),
         ("0070_account_cut_retry_rest", MIGRATION_0070, validate_0070, mutation_fixtures_0070),
+        ("0071_owner_live_read_cut", MIGRATION_0071, validate_0071, mutation_fixtures_0071),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),

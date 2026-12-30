@@ -242,16 +242,21 @@ def work8_native_groups(native_names):
 READ_NATIVE_PREFIX = "space_read_fixture::"
 READ_RETENTION = READ_NATIVE_PREFIX + "purge::real_over_three_hundred_issues_keep_bounded_ticket_and_sidecar_rows"
 F6_RETRY_PREFIX = READ_NATIVE_PREFIX + "account_cut::f6_"
+K_OWNER_PREFIX = READ_NATIVE_PREFIX + "owner_debt::k"
+K_RECEIPT = READ_NATIVE_PREFIX + "owner_debt::k1_a_owner_receipt_waits_for_member_windows"
 
 
 def read_native_groups(native_names):
     return {
         "read-retention": ([READ_RETENTION, "--exact"], frozenset({READ_RETENTION})),
-        "read": ([READ_NATIVE_PREFIX, "--skip", READ_RETENTION, "--skip", F6_RETRY_PREFIX],
+        "read": ([READ_NATIVE_PREFIX, "--skip", READ_RETENTION, "--skip", F6_RETRY_PREFIX, "--skip", K_OWNER_PREFIX],
                  frozenset(n for n in native_names if n.startswith(READ_NATIVE_PREFIX)
-                           and n != READ_RETENTION and not n.startswith(F6_RETRY_PREFIX))),
+                           and n != READ_RETENTION and not n.startswith((F6_RETRY_PREFIX,K_OWNER_PREFIX)))),
         "retry-rest": ([F6_RETRY_PREFIX],
                        frozenset(n for n in native_names if n.startswith(F6_RETRY_PREFIX))),
+        "owner-cut-receipt": ([K_RECEIPT, "--exact"], frozenset({K_RECEIPT})),
+        "owner-cut": ([K_OWNER_PREFIX, "--skip", K_RECEIPT],
+                      frozenset(n for n in native_names if n.startswith(K_OWNER_PREFIX) and n != K_RECEIPT)),
     }
 
 
@@ -397,6 +402,8 @@ def run_full(make_env, cwd):
             retention_future = pool.submit(timed, "native/read-retention", isolated, "read-retention")
             read_future = pool.submit(timed, "native/read+http", isolated, "read", "read-http")
             retry_rest_future = pool.submit(timed, "native/retry-rest", isolated, "retry-rest")
+            owner_receipt_future = pool.submit(timed, "native/owner-cut-receipt", isolated, "owner-cut-receipt")
+            owner_cut_future = pool.submit(timed, "native/owner-cut", isolated, "owner-cut")
             otp_future = pool.submit(timed, "native/otp", isolated, "otp")
             # Real 120-second transfer lease negative gets an early isolated slot.
             clock_future = pool.submit(timed, "native/transfer-clock", isolated, "transfer-clock")
@@ -423,8 +430,10 @@ def run_full(make_env, cwd):
             cloud_migration_http_done = cloud_migration_http_future.result()
             retention_done, _ = retention_future.result()
             retry_rest_done, _ = retry_rest_future.result()
+            owner_receipt_done, _ = owner_receipt_future.result()
+            owner_cut_done, _ = owner_cut_future.result()
             login_done, seed_done = login_future.result()
-        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done, upload_done, read_done, retention_done, retry_rest_done, *work8_done], "executed native")
+        verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done, upload_done, read_done, retention_done, retry_rest_done, owner_receipt_done, owner_cut_done, *work8_done], "executed native")
         verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, upload_http_done, read_http_done, lifecycle_http_done, transfer_http_done, cloud_migration_http_done, login_done], "executed app")
         verify_partition(seed_names, [seed_done], "executed seed")
         print(f"PG17 NATIVE CHECKED: {len(native_names)} PostgreSQL + {len(expected_app)} app + {len(seed_names)} seed; exact listed names once, zero failed/ignored", flush=True)
