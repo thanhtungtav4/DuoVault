@@ -593,3 +593,57 @@ The fixture does not claim it can recall bytes previously delivered or
 prove deployed socket timing from a store test. Proxy deadline and
 per-chunk online authorization remain separate from provider IO and
 production deployment evidence.
+
+### L — Follow-up boundaries after 0071 (fixture scope)
+
+- Historical signed non-read entries have no immutable account/owner epoch
+  stamp, unlike Space view/read bindings. 0071 gates their positive consume
+  and completed transitions on the live pair (including the current owner
+  and unresolved obligations); abort remains cleanup. This does not prove
+  the historical entry could never match a later otherwise authorized
+  account/owner state after a future unlock, nor does it make the legacy
+  non-read journal a new production byte/admission path. Any future native
+  non-read issuance must bind the appropriate authority epochs/owner and
+  preserve the immutable cutoff; no change to unlock or new route here.
+- The application role can invoke `app.space_fixture_live_pair_snapshot`
+  directly. This fixture grant exposes a bounded owner/account-head
+  projection for a supplied actor/Space and takes canonical locks; it is
+  not an authenticated user-facing query and not a proof of membership.
+  Review grant scope, caller-supplied identities, enumeration/lock pressure
+  and production API boundaries before promotion. Never expose this helper
+  as a route or treat its success alone as a byte authorization.
+- The direct trigger path uses NOWAIT for the canonical registry/head/Space
+  acquisition because the dependent target row may already be locked.
+  Contention therefore refuses a positive mutation (SQLSTATE 55P03) rather
+  than waiting in reverse lock order. This is fail-closed availability
+  behavior, not a guarantee of eventual success or a latency benchmark.
+  Any retry must re-evaluate the current authorization; no blind retry.
+- The unlocked-owner + pending-debt case in K is an explicit synthetic
+  predicate in a disposable PG17 transaction, rolled back; it does not
+  assert reachability through the guarded 0065 unlock transition, a real
+  unlock, or completion of account closure/production security unlock.
+- A view's four account counters and owner ID describe account authority,
+  not the Space's historical transfer epoch. If the original owner returns
+  and both accounts' counters are unchanged, the account-view predicate
+  alone can match again. A legal ownership transfer requires the Space
+  epoch and policy to strictly advance (0001 guard, 0017 lifecycle, 0054/0060
+  transfer bundle), retires old source objects and leases, and has its own
+  read lifecycle cut. The old view/ticket/permit must not authorize another
+  chunk on that basis alone; an actual same-epoch owner change is not an
+  allowed transition. The 90-second signed TTL is an independent bound,
+  not a substitute for these fences.
+- The receipt guard uses the canonical registry/head locks and real DB
+  observation time. READ COMMITTED is the native adapter's normal
+  transaction isolation; a stale REPEATABLE READ/SERIALIZABLE snapshot
+  must never synthesize a positive expiry receipt. A missing obligation,
+  guard refusal or serialization failure is not completion. Use a fresh
+  transaction and re-evaluate actual deadlines; this note does not add a
+  new isolation-dependent write path or a production proof.
+  The real fixture A→B and guarded B→A same-epoch/epoch-rollback attempts
+  are distinct evidence from a read-only projection of the original
+  account stamp. On this snapshot a legitimate attempted rejoin of A
+  after retired-source cleanup is also refused by the lifecycle operation
+  matrix (SQLSTATE 23514); a successful second ownership transfer through
+  that adapter was therefore not exercised. This is a separate functional
+  residual, not a security guarantee to rely on or permission to change
+  the lifecycle matrix in this test-only follow-up.

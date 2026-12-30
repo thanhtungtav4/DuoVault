@@ -14,6 +14,34 @@ use duovault_postgres::FixtureReadPresentation;
 use sqlx::Connection;
 use uuid::Uuid;
 
+// Existing guarded closure fixture reused by owner-cut tests. No API,
+// acceleration or production closure adapter.
+pub(super) async fn fixture_close_account_with_history(
+    conn: &mut sqlx::PgConnection,
+    actor: duovault_postgres::FixtureVerifiedDevice,
+    identity: Uuid,
+) {
+    let a = actor.expected.account_id;
+    // Unlike the OTP genesis-only helper, a joined member already has
+    // registry/membership ledger history. Use its exact locked next seq.
+    let at: i64 = sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    let op = Uuid::new_v4();
+    let seq: i64 = sqlx::query_scalar(
+        "SELECT next_sequence FROM app.account_operation_ledgers WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(a.as_uuid())
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,$3,$4,'account_closure','confirm_closure','closed',2,to_timestamp($5))").bind(a.as_uuid()).bind(op).bind(seq).bind([3_u8;32].as_slice()).bind(at).execute(&mut *conn).await.unwrap();
+    sqlx::query("UPDATE app.account_operation_ledgers SET generation=generation+1,entry_count=entry_count+1,next_sequence=next_sequence+1,updated_at=to_timestamp($2) WHERE account_id=$1").bind(a.as_uuid()).bind(at).execute(&mut *conn).await.unwrap();
+    sqlx::query("UPDATE app.account_closures SET state_kind='closed',closure_id=$2,closed_at=to_timestamp($3),deletion_deadline=to_timestamp($3+2592000),generation=2,last_event_at=to_timestamp($3),last_operation_id=$4,last_operation_kind='confirm_closure',last_operation_device_id=$5,last_operation_method='vault_password',last_operation_contact_identity_id=$6 WHERE account_id=$1").bind(a.as_uuid()).bind(Uuid::new_v4()).bind(at).bind(op).bind(actor.device_id.as_uuid()).bind(identity).execute(&mut *conn).await.unwrap();
+    sqlx::query("INSERT INTO app.account_closure_obligations(account_id,item_kind,backup_disposition,status_kind,completed_kind) VALUES($1,'backup','no_backup','completed','no_backup')").bind(a.as_uuid()).execute(&mut *conn).await.unwrap();
+}
+
 async fn account_head_cut(kind: &str) {
     let pg = store().await;
     let (owner, space) = new_space(&pg).await;
@@ -90,19 +118,7 @@ async fn account_head_cut(kind: &str) {
         )
         .await;
     } else {
-        // Unlike the OTP genesis-only helper, a joined member already has
-        // registry/membership ledger history. Use its exact locked next seq.
-        let at: i64 =
-            sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
-                .fetch_one(&mut *tx)
-                .await
-                .unwrap();
-        let op = Uuid::new_v4();
-        let seq:i64=sqlx::query_scalar("SELECT next_sequence FROM app.account_operation_ledgers WHERE account_id=$1 FOR UPDATE").bind(a.as_uuid()).fetch_one(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,fingerprint,family,kind,outcome,resulting_generation,recorded_at) VALUES($1,$2,$3,$4,'account_closure','confirm_closure','closed',2,to_timestamp($5))").bind(a.as_uuid()).bind(op).bind(seq).bind([3_u8;32].as_slice()).bind(at).execute(&mut *tx).await.unwrap();
-        sqlx::query("UPDATE app.account_operation_ledgers SET generation=generation+1,entry_count=entry_count+1,next_sequence=next_sequence+1,updated_at=to_timestamp($2) WHERE account_id=$1").bind(a.as_uuid()).bind(at).execute(&mut *tx).await.unwrap();
-        sqlx::query("UPDATE app.account_closures SET state_kind='closed',closure_id=$2,closed_at=to_timestamp($3),deletion_deadline=to_timestamp($3+2592000),generation=2,last_event_at=to_timestamp($3),last_operation_id=$4,last_operation_kind='confirm_closure',last_operation_device_id=$5,last_operation_method='vault_password',last_operation_contact_identity_id=$6 WHERE account_id=$1").bind(a.as_uuid()).bind(Uuid::new_v4()).bind(at).bind(op).bind(member.device_id.as_uuid()).bind(identity).execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO app.account_closure_obligations(account_id,item_kind,backup_disposition,status_kind,completed_kind) VALUES($1,'backup','no_backup','completed','no_backup')").bind(a.as_uuid()).execute(&mut *tx).await.unwrap();
+        fixture_close_account_with_history(&mut tx, member, identity).await;
     }
     let witness:(String,String,i64,Option<i64>)=sqlx::query_as("SELECT source_kind,mark_kind,source_generation,lock_epoch FROM app.space_fixture_account_read_cuts WHERE account_id=$1").bind(a.as_uuid()).fetch_one(&mut *tx).await.unwrap();
     assert_eq!(
