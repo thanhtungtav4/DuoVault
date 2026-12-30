@@ -1,0 +1,55 @@
+theory DuetVault_Modular_Pair_Gate
+begin
+
+// Policy gate receives arbitrary public fields, not verified ciphertext.
+// The comparison flag is a trusted UI/authority input; its temporal
+// provenance is checked by the separate lifecycle model.
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Pending:
+  [ Fr(~sid), Fr(~src), Fr(~dst), Fr(~t) ]
+  --> [ Snapshot(~sid,~src,~dst,~t,'pending'), Out(<~sid,~src,~dst,~t>) ]
+
+rule Compared:
+  [ Fr(~sid), Fr(~src), Fr(~dst), Fr(~t) ]
+  --> [ Snapshot(~sid,~src,~dst,~t,'compared'), Out(<~sid,~src,~dst,~t>) ]
+
+rule Gate:
+  [ Snapshot(sid,src,dst,t,state), In(<wsid,wsrc,wdst,wt,scope>) ]
+  --[ Eq(state,'compared'), // CHECK_COMPARISON
+      Eq(sid,wsid), // CHECK_SESSION
+      Eq(src,wsrc), // CHECK_SOURCE
+      Eq(dst,wdst), // CHECK_DEST
+      Eq(t,wt), // CHECK_TRANSCRIPT
+      Eq(scope,'vault-only'), // CHECK_SCOPE
+      Allowed(sid,src,dst,t,state,wsid,wsrc,wdst,wt,scope) ]-> [ ]
+
+lemma pair_gate_reachable: exists-trace
+  "Ex sid src dst t #i. Allowed(sid,src,dst,t,'compared',sid,src,dst,t,'vault-only') @ i"
+
+lemma pair_compared:
+  "All sid src dst t st wsid wsrc wdst wt sc #i.
+   Allowed(sid,src,dst,t,st,wsid,wsrc,wdst,wt,sc) @ i ==> st = 'compared'"
+
+lemma pair_session:
+  "All sid src dst t st wsid wsrc wdst wt sc #i.
+   Allowed(sid,src,dst,t,st,wsid,wsrc,wdst,wt,sc) @ i ==> sid = wsid"
+
+lemma pair_source:
+  "All sid src dst t st wsid wsrc wdst wt sc #i.
+   Allowed(sid,src,dst,t,st,wsid,wsrc,wdst,wt,sc) @ i ==> src = wsrc"
+
+lemma pair_dest:
+  "All sid src dst t st wsid wsrc wdst wt sc #i.
+   Allowed(sid,src,dst,t,st,wsid,wsrc,wdst,wt,sc) @ i ==> dst = wdst"
+
+lemma pair_transcript:
+  "All sid src dst t st wsid wsrc wdst wt sc #i.
+   Allowed(sid,src,dst,t,st,wsid,wsrc,wdst,wt,sc) @ i ==> t = wt"
+
+lemma pair_scope:
+  "All sid src dst t st wsid wsrc wdst wt sc #i.
+   Allowed(sid,src,dst,t,st,wsid,wsrc,wdst,wt,sc) @ i ==> sc = 'vault-only'"
+
+end

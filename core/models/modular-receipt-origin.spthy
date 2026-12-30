@@ -1,0 +1,53 @@
+theory DuetVault_Modular_Receipt_Origin
+begin
+
+// Built-in signing, secret server key. Arbitrary chosen content can be
+// committed; issue only after its commit. Key reuse across scopes and
+// sequences is intentional; historic authority itself is trusted.
+builtins: signing
+
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Server:
+  [ Fr(~sk) ] --> [ !ServerSigner(~sk), Out(pk(~sk)) ]
+
+rule Scope:
+  [ !ServerSigner(sk), Fr(~s) ] --> [ !ScopeKey(~s,sk), Out(~s) ]
+
+// Sequence numbers are local to each scope, not globally fresh. Let the
+// attacker request any public position, including the same q across scopes.
+rule Position:
+  [ !ScopeKey(s,sk), In(q) ] -->
+  [ !PositionSigner(s,q,sk), !Authorized(s,q,pk(sk)) ]
+
+rule Commit:
+  [ !PositionSigner(s,q,sk), In(body) ]
+  --[ Committed(s,q,body) ]-> [ !CommittedFact(s,q,body,sk) ]
+
+rule Sign:
+  let msg = <'receipt',s,q,body>
+  in
+  [ !CommittedFact(s,q,body,sk) ]
+  --[ Issued(s,q,body,pk(sk)) ]-> [ Out(<msg,pk(sk),sign(msg,sk)>) ]
+
+rule Verify:
+  let msg = <'receipt',ws,wq,body>
+  in
+  [ !Authorized(s,q,key), In(<msg,wk,sig>) ]
+  --[ Eq(s,ws), // CHECK_SCOPE
+      Eq(q,wq), // CHECK_SEQUENCE
+      Eq(key,wk), // CHECK_KEY
+      Eq(verify(sig,msg,wk),true), // CHECK_SIGNATURE
+      Verified(s,q,body,key) ]-> [ ]
+
+lemma receipt_origin_reachable: exists-trace
+  "Ex s q b k #c #j #i.
+   Committed(s,q,b) @ c & Issued(s,q,b,k) @ j & Verified(s,q,b,k) @ i
+   & #c < #j & #j < #i"
+
+lemma receipt_origin:
+  "All s q b k #i. Verified(s,q,b,k) @ i
+   ==> Ex #c #j. Committed(s,q,b) @ c & Issued(s,q,b,k) @ j & #c < #j & #j < #i"
+
+end

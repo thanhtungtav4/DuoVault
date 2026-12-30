@@ -1,0 +1,31 @@
+theory DuetVault_Modular_Epoch_Advance
+begin
+
+// Project one target space. Arbitrarily many advances, fresh versions.
+// !Seen allows the adversary to replay ANY earlier published epoch without
+// cryptographic origin checks. Other arbitrary values are covered by the
+// local context test; a stale-epoch counterexample necessarily uses Seen.
+// Observe selects one offending gate (all other gate stutters erased).
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Start:
+  [ Fr(~s), Fr(~e) ]
+  --> [ Current(~s,~e), !Seen(~s,~e), Observe(~s) ]
+
+rule Advance:
+  [ Current(s,e), Fr(~next) ]
+  --[ Rotated(s,e,~next) ]-> [ Current(s,~next), !Seen(s,~next) ]
+
+rule Gate:
+  [ Observe(s), Current(s,e), !Seen(s,wire) ]
+  --[ Eq(e,wire), // CHECK_EPOCH
+      Allowed(s,wire) ]-> [ Current(s,e) ]
+
+lemma gate_reachable: exists-trace
+  "Ex s old e #i #j. Rotated(s,old,e) @ i & Allowed(s,e) @ j & #i < #j"
+
+lemma no_gate_at_old_epoch [use_induction]:
+  "All s old e #i #j. Rotated(s,old,e) @ i & Allowed(s,old) @ j ==> not (#i < #j)"
+
+end

@@ -1,0 +1,43 @@
+theory DuetVault_Modular_Grant_Secrecy
+begin
+
+// Ideal encapsulation/wrapping/content encryption only. Former endpoint
+// retains all old secrets and its device key. Remaining recipient's
+// decryption key is not compromised. Fresh post-revoke material can be
+// issued arbitrarily often to that recipient. No signature, authorization
+// history, HPKE implementation, or later compromise claim.
+builtins: asymmetric-encryption, symmetric-encryption
+
+rule Setup:
+  [ Fr(~s), Fr(~member), Fr(~former), Fr(~oldkey), Fr(~olddek) ]
+  --> [ !Space(~s,~member,~former,~oldkey,~olddek),
+        Out(<~s,pk(~member),~former,~oldkey,~olddek>) ]
+
+rule Rotate:
+  [ !Space(s,member,former,oldkey,olddek), Fr(~e), Fr(~newkey), Fr(~newdek), Fr(~content) ]
+  --[ Rotated(s,~e,~newkey,~newdek,~content) ]->
+  [ !Material(s,~e,member,former,~newkey),
+    !Receiver(s,~e,member),
+    Out(<s,~e,senc(~newdek,~newkey),senc(~content,~newdek)>) ]
+
+rule Grant:
+  [ !Material(s,e,member,former,key) ]
+  --> [ Out(aenc(<'grant',s,e,key>,pk(member))) ] // CHECK_RECIPIENT
+
+rule Receive:
+  [ !Receiver(s,e,sk), In(aenc(<'grant',s,e,key>,pk(sk))) ]
+  --[ KeyReceived(s,e,key) ]-> [ ]
+
+lemma fresh_material_reachable: exists-trace
+  "Ex s e k d c #i #j. Rotated(s,e,k,d,c) @ i & KeyReceived(s,e,k) @ j & #i < #j"
+
+lemma epoch_key_secret:
+  "All s e k d c #i. Rotated(s,e,k,d,c) @ i ==> not (Ex #j. K(k) @ j)"
+
+lemma epoch_dek_secret:
+  "All s e k d c #i. Rotated(s,e,k,d,c) @ i ==> not (Ex #j. K(d) @ j)"
+
+lemma epoch_data_secret:
+  "All s e k d c #i. Rotated(s,e,k,d,c) @ i ==> not (Ex #j. K(c) @ j)"
+
+end

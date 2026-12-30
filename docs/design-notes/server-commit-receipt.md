@@ -1,6 +1,12 @@
 # Biên nhận commit server nối manifest (Việc J/J2/J3)
 
-**Trạng thái: ĐỀ XUẤT, chưa chốt.** Phạm vi Space, mô hình kiểm thử trên cây
+**Trạng thái: ĐỀ XUẤT, chưa chốt.**
+
+**Cập nhật Q (v2):** các mục J/J2/J3 bên dưới là lịch sử đề xuất và
+nguyên mẫu đối chứng. Mục v2 cuối tài liệu thay các quy tắc mở của J3
+về operation/event, bootstrap, mốc issuance, provenance và capability.
+Chưa chốt byte, chưa mở đường production; ma trận v2 là thiết kế cần rà.
+ Phạm vi Space, mô hình kiểm thử trên cây
 crypto ứng viên; không quyết định định dạng/thuật toán production, không bật
 route, không migration, không nâng AC/G2. Nguồn chính sách thắng vẫn là
 [CTO mục 10/H6, 14/B4/B5](../process/cto-decisions-2026-12-20.md) và
@@ -353,3 +359,442 @@ fork nội dung thật vẫn lan, máy giữ neo không chuyển receipt chain,
 chuyển chủ vẫn giữ chain identity; metadata vẫn nằm trong chữ ký.
 Không phải server thật, không chứng minh DB/KMS/marker durability
 hoặc proof root list, không cộng vào kết luận G2.
+
+## 7. V2 (Q) — đặc tả đóng và nguyên mẫu chỉ kiểm thử
+
+Đây là **ĐỀ XUẤT**, chưa khóa wire, không cấp phép route hay quyết định
+nghiệp vụ mới. Các mục 1–6 mô tả J/J2/J3; quy tắc dưới đây thay quy tắc
+monotone mở ở verifier cũ. Model duy nhất dùng cho đề xuất mới là
+`core/vault-crypto/src/manifest_receipt_v2.rs`, chỉ được include qua
+module test của Manifest. J3 giữ nguyên để làm đối chứng lịch sử, không
+được fallback nếu v2 từ chối. Snapshot/history/key-list trong model là
+nguồn tin cậy giả lập; cần adapter và chứng cứ thật ở DB trước production.
+
+### 7.1. Ma trận operation -> event
+
+Nguồn kiểm kê tại base 18ced72: [SpaceOperationKind và outcome/actor](../../backend/domain/src/space_operation_ledger.rs),
+[lifecycle và plan](../../backend/domain/src/lifecycle.rs),
+[item deletion](../../backend/domain/src/item_deletion.rs),
+[upload](../../backend/domain/src/upload.rs),
+[config](../../backend/domain/src/space_config.rs),
+[cloud migration](../../backend/domain/src/space_cloud_migration.rs),
+[membership](../../backend/domain/src/membership.rs).
+Tất cả 16 điểm INSERT/UPDATE trực tiếp app.spaces ở adapter fixture đã
+được đối chiếu, bao gồm [create](../../backend/postgres/src/space_fixture_create.rs),
+[join/depart](../../backend/postgres/src/space_fixture_membership.rs),
+[system departure](../../backend/postgres/src/space_fixture_system_departure.rs),
+[lifecycle](../../backend/postgres/src/space_fixture_lifecycle.rs),
+[delete mode](../../backend/postgres/src/space_fixture_delete_mode.rs),
+[transfer request/cancel](../../backend/postgres/src/space_fixture_transfer.rs),
+[begin copy](../../backend/postgres/src/space_fixture_transfer_copy.rs),
+[publish transfer](../../backend/postgres/src/space_fixture_transfer_publish_rows.rs),
+[device fence](../../backend/postgres/src/space_fixture_security.rs),
+[item](../../backend/postgres/src/space_fixture_item_deletion.rs),
+[upload](../../backend/postgres/src/space_fixture_upload.rs) và
+[storage](../../backend/postgres/src/space_fixture_cloud_migration_storage.rs).
+[0051 trigger](../../backend/db/migrations/0051_space_upload_object_registry.sql)
+giữ upload_state_version khi pure manifest CAS (G+1/M+1 không có thay đổi
+owner/epoch/policy/membership); các thay đổi head khác tăng U+1. Không
+được dùng số tăng U của model J3 cho đường pure CAS.
+
+Ký hiệu theo thứ tự E=epoch, P=policy, B=membership, M=manifest_version,
+G=app.spaces.generation, U=upload_state_version. Mỗi trục nêu ra phải
+tăng **đúng một** (checked addition trong giới hạn schema); mọi trục
+không nêu giữ nguyên, không giảm. Mỗi event phát biên nhận tăng riêng
+commit_sequence đúng 1. S=G,U; P+=P,G,U; M+=M,G (giữ U);
+R=E,P,M,G,U; D=E,P,B,M,G,U. Genesis có vector đầu toàn 1.
+'—' là không phát biên nhận độc lập: dữ liệu sidecar không nằm trong
+canonical authority/content snapshot, hoặc là thành phần của bundle đã
+có receipt, hoặc operation ngoài phạm vi đang được phép. **Không** dùng
+'—' để bỏ một thay đổi quyền/nội dung: nếu sidecar thay đổi quyền, adapter
+phải tạo event được phép trong cùng giao dịch hoặc từ chối quyền mới.
+AlreadyApplied chỉ trả lại receipt/ack của exact operation; NoChange
+ghi sổ vẫn không mint receipt nếu không đổi snapshot/head.
+
+| Operation v2 (kind nguồn hoặc outcome tách riêng) | Event | Tăng | Actor nguồn | Nguồn/giới hạn |
+| --- | --- | --- | --- | --- |
+| Create | Genesis | đầu 1 | chủ chính | tạo Space, config/storage genesis cùng bundle |
+| UpgradeLegacy | LegacyBootstrap | M,G,U | hệ thống | đề xuất mới, chưa có adapter; invalidation, giữ ordinal/hash cũ |
+| UploadCommit | Manifest | M+ | thiết bị chính của người tải có quyền ghi | upload::Commit, 0051 pure CAS; fixture chưa nhận DVMF thật |
+| ManifestReconcile | Manifest | M+ | thiết bị chính có quyền ghi | đề xuất DVMF commit mới, không tạo quyền ghi từ invalidation |
+| RequestDelete, CloseAccountDeleteSpace | StateOnly | P+ | chủ/thành viên theo domain; đóng tài khoản chỉ chủ | phase/restriction, giữ mapping lịch sử; purge vật lý là đường khác |
+| RecoverKeep | Invalidate | R | chủ chính | Recover, giữ member; epoch xoay, cần M+ mới |
+| RecoverRemove | Invalidate | D | chủ chính | Recover với member bị loại; membership departure đồng giao dịch |
+| RequestTransfer, CancelWaitingTransfer | StateOnly | S | chủ chính | request/chờ cancel không đổi P, app.spaces vẫn G/U tăng |
+| CancelCopyingTransfer | StateOnly | P+ | chủ chính | cancel từ Copying thay đổi quyền |
+| BeginTransferCopy | StateOnly | P+ | recipient chính | freeze ordinary write; 0054 source |
+| CommitTransfer | Invalidate | D | recipient chính trước commit | owner=member cũ, member=None; M+ là yêu cầu bổ sung bắt buộc |
+| BeginAccountClosureTransfer | StateOnly | P+ | chủ chính | domain, chưa suy cho production |
+| ObserveSpaceExpiry | StateOnly | P+ | hệ thống | Applied, quyền hạn/phase; không mint cho NoChange |
+| ExtendSpace | StateOnly | P+ | chủ chính | chỉ khi đã hết hạn chờ gia hạn, tăng effective deadline, clear expired; không tự gia hạn |
+| ResolveOverLimit | StateOnly | P+ | chủ chính | chỉ mô tả domain, chưa duyệt adapter |
+| SetSecurityLock, SetCloudLock | StateOnly | P+ | hệ thống | Applied, quyền ghi đóng |
+| ClearSecurityLock | StateOnly | P+ | chủ chính | domain, security unlock production chưa duyệt |
+| ClearCloudLock | StateOnly | P+ | chủ chính hoặc hệ thống | domain phân hai đường, fixture system |
+| MemberJoined | StateOnly | P,B,G,U | hệ thống chuẩn hóa join | sổ account ghi join, một head bump; từ none thành member |
+| MemberDeparted | Invalidate | D | hệ thống chuẩn hóa leave/revoke | membership rời, epoch xoay; M+ là yêu cầu v2 |
+| ChangeDeleteMode | StateOnly | P+ | chủ chính | chỉ thay mode, guard chưa cho sửa tùy ý |
+| ObserveTimePhaseChange | StateOnly | P+ | hệ thống | Applied chuyển phase do time; RecoveryHold/Transfer timeout |
+| ObserveTimeProgress | — | — | hệ thống | mốc quan sát/thông báo/escalation ngoài head |
+| ConfirmProviderDeletionComplete | Invalidate | P,M,G,U | hệ thống | terminal Deleted, không tái cấp base; nếu member rời trước đó là event riêng/bundle |
+| ConfirmProviderDeletionProgress, ConfirmSourceDeletion | — | — | hệ thống | progress/failure/cleanup source, không thay head quyền/nội dung |
+| ItemRequestDeletion | Invalidate | M+ | chủ/thành viên có quyền theo domain | request bump MV/G, 0051 pure CAS U giữ |
+| ItemRestore | Invalidate | M+ | chỉ chủ chính | RecoverItem trong permission.rs, restore bump MV/G, U giữ |
+| ItemWithdrawOnLeave | Invalidate | M+ | thành viên chính | chỉ tệp của mình, kiểm domain; item bump trước departure |
+| ItemObserveTime, ItemConfirmProviderDeletion | — | — | hệ thống | đã cắt khi RequestDeletion, progress/purge/quota không mint head lần nữa |
+| UploadReserve, UploadCancel | — | — | người tải | sidecar reservation, hủy, quota/worker; không phát hành DVMF |
+| UploadAbort, UploadObserveTime, UploadConfirmCleanup | — | — | hệ thống | cleanup/expiry không đổi manifest head |
+| ConfigGenesis, StorageGenesis | — | — | chủ | gộp trong Create; ledger source sequence 1,2 không phải receipt sequence |
+| ConfigChange | StateOnly | P+ | chủ chính | Applied; config domain, no-change ghi sổ không mint receipt |
+| CloudBeginManual, CloudAbortOwner | StateOnly | S | chủ chính | fixture storage transition G/U |
+| CloudBeginAutomatic, CloudAbortSystem | StateOnly | S | hệ thống | domain-only, phải mint đúng bằng chứng nguồn |
+| CloudProgress | — | — | hệ thống | tiến độ không quyền phục vụ; nếu thay quyền phải event riêng |
+| CloudVerify | StateOnly | S | hệ thống | domain-only, verified phase gắn canonical state |
+| CloudCommit | StateOnly | S | chủ chính hoặc hệ thống | domain-only, đổi con trỏ storage, không đổi opaque ciphertext commitment |
+| CloudConfirmCleanup | StateOnly | S | hệ thống | fixture cleanup-pending -> idle |
+| CloudAuthorizationLost, CloudCopyExemptionExpiry | StateOnly | S | hệ thống | domain-only, chuyển phase quyền/copy, không nhảy phase |
+| CloudObserveOwnershipTransfer | — | — | hệ thống | bound cùng CommitTransfer, không receipt thứ hai |
+| SystemDepartureAccountClosed, SystemDepartureBeforeDelete | Invalidate | D | hệ thống | MemberAccountClosed/SpaceDeleted, source system-departure trước terminal |
+| SystemDeparturePairedRecover, SystemDeparturePairedTransfer | — | — | hệ thống | SpaceRecoveredAfterDeletion/OwnershipTransferCommitted đi cùng RecoverRemove/CommitTransfer |
+| AuditPurge | — | — | hệ thống | purge/append/close sổ audit không đổi head; append gắn operation chính |
+| ExternalDeviceFence | StateOnly | P+ | hệ thống | 0054 security fence; kể cả sync khi no-change lifecycle |
+| ExternalDeviceRegistryChange | StateOnly | S | hệ thống | đề xuất bridge hẹp: hạ đúng một primary hiện tại và ghi fence không gỡ; không thêm/promote thiết bị; chưa có receipt adapter |
+| AccountAuthorityCut | StateOnly | S | hệ thống | đề xuất bridge lock/closure account vào authority snapshot, đóng quyền; 9A hiện dùng account cut journal riêng |
+| AccountAuthorityRestore | — | — | hệ thống | không cho lập receipt khôi phục quyền: chờ Smith duyệt luồng unlock, không đổi luật/mốc 24h |
+| AccountRevocationDebt | — | — | hệ thống | drain/reconcile/quarantine chỉ sidecar, không tự khôi phục |
+| InviteSlot | — | — | chủ/hệ thống | issue/consume/cancel/expire/end pending; confirm join mới có MemberJoined |
+| QuotaAccounting | — | — | hệ thống | reserve/hold/release/convert/transfer quota gắn bundle; capacity đổi quyền dùng lock event |
+| AccessTicket | — | — | hệ thống | read lease/challenge/ticket/permit/egress/finish, write ticket/prepare/abort/key epoch của vé; không đổi Space authority |
+| WorkerProgress | — | — | hệ thống | claim, resolve, backoff, purge object, notification; khi kết quả đổi phase dùng event ở bảng |
+| NoChange | — | — | theo nguồn | không mint thêm, kể cả exact retry hoặc tiến clock |
+
+Bảng đề xuất, không phải tuyên bố production đã thực hiện. Phần nguồn
+domain chưa có adapter (resolve-over-limit, security unlock, auto migration
+v.v.) không thêm route; chỉ khi record có thẩm quyền đúng luật.
+B5 Frozen chưa có write adapter trong kiểm kê này; phải bổ sung luật
+riêng theo CTO (khóa authority trong giao dịch với freeze, audit và
+fence), không tự gán SetSecurityLock để giả là Frozen. Không dùng
+operation không biết: kiểu enum đóng và match exhaustive, khi parser được
+duyệt mới map mã số theo inventory; unknown kind/outcome/flags từ chối.
+M+ của **CommitTransfer, Recover, MemberDeparted, SystemDeparture** và
+terminal provider deletion là yêu cầu v2 mới, không giả sử SQL hiện tại
+đã bump M; cần thiết kế migration/atomic update riêng. Với U+ khi
+upgrade legacy, guard pure MV hiện có cũng phải được xử lý trong adapter
+tương lai. Không thay guard/DB trong Q.
+
+Mỗi bundle commit cấp đúng chuỗi receipt ở đầu sổ dưới một giao dịch
+DB. Nếu một transaction có nhiều thay đổi thực sự (ví dụ item withdraw
+nhiều mục rồi departure), ghi các ordinal liên tục và snapshot từng
+bước logic theo cùng commit transaction; không xuất intermediate write
+capability trước khi toàn transaction bền. Các nguồn đồng hành (member
+departure paired, storage transfer, audit, quota) tham chiếu operation
+chính, không mint cùng head hai lần. Chỉ signer/outbox được ký sau commit.
+State event xác minh exact operation kind/ID, typed actor account +
+device (system riêng), fingerprint và source record authoritative;
+user/device primary/role/reauth/phase phải đúng luật domain, không suy từ
+chữ ký receipt. Actor/operation ID là metadata ký và so với lịch sử độc
+lập; event kind + operation semantic tag nằm trong content commitment.
+Định danh bundle receipt duy nhất theo scope trong ledger (map source
+UUID; không tái dùng operation của kind khác). Model kiểm trùng ID
+trên proof và role trước transition, trường ngoài operation giữ nguyên
+trong projection; production phải áp dụng toàn bộ source fingerprint,
+outcome, target và actor-device authority trong cùng transaction.
+
+### 7.2. Genesis, upgrade, và write base
+
+Genesis chỉ sequence 1, E/P/B/M/G/U=1, chưa có DVMF position, chỉ khi
+tạo Space đã commit đúng chủ ban đầu, config/storage genesis và quota.
+Chain identity cố định deployment + chain_account ban đầu + Space ID.
+Registry unique theo (deployment, Space ID), không cho đổi chain_account
+để mở chain khác. Exact genesis retry không ghi thêm; second genesis
+hoặc re-bootstrap, sai scope/owner/counter/actor, có raw head chưa commit
+đều từ chối. Không mặc định suốt đời chủ hiện tại bằng chain_account.
+
+Legacy upgrade đề xuất sequence 1 cho Space chưa từng có receipt chain:
+khóa Space row và unique registry cùng giao dịch, lấy independently
+verified actual DVMF position/anchor (nếu đã có) và đầy đủ snapshot cũ;
+giữ ordinal, hash, scope và E/P/B; mọi trường payload giữ nguyên theo §7.7; invalidation M/G/U+1 để old mapping
+không viết được. Model chỉ cho bridge có independent anchor/position
+đã được tin cậy, không tạo lại ordinal 1 hoặc head giả. Nếu không có
+anchor độc lập, hoặc lịch sử không đủ, giữ chỉ xem/xuất theo chính sách
+FirstSeen và chờ quy trình khôi phục Smith duyệt; không mint write
+authority mới bằng cách đặt lại marker. Bootstrap không chứa DVMF mới.
+Manifest thật kế tiếp ký đúng previous head, ordinal +1 và DB M+1,
+mới có mapping mới. Không cho write từ Genesis/Legacy hoặc từ historical
+head đã bị invalidate.
+
+Local trust marker có state Empty -> Anchored (đối chiếu độc lập), Hold
+hoặc ReconciledReadOnly. Không reset checkpoint. Mọi write base kiểm
+chuỗi/historical key list, exact mapping cùng epoch/owner, snapshot
+current, scope và quyền live. LiveWriteAuthority là capability opaque
+không Clone/Copy, chỉ mint từ transaction giả lập sau kiểm hàng DB,
+actor, fingerprint, key scope và domain permission. CAS move-consumes
+base dù thành công hay lỗi, kiểm transaction identity, local marker
+identity+status và exact row toàn bộ (kể cả current authority), kiểm
+signature/body/ordinal/checked counter; pure manifest CAS giữ U.
+Không authorize từ helper fixture bên client. DB race, marker bền, khóa
+và account/session/PoP thật là các điều kiện nối production chưa có.
+Nếu local Hold xuất hiện sau mint thì CAS cũng từ chối; source row
+phải tiếp tục so exact, không dùng base lặp.
+
+### 7.3. IssuanceMismatch — thủ tục đề xuất, chờ quyết định
+
+B5 chỉ freeze do hai receipt server hợp lệ, cùng **expected**
+deployment/account/Space/commit_sequence và có khác biệt content.
+Hai issuance khác bytes nhưng cùng nội dung không phải fork. Đường
+advance chỉ chấp nhận exact prefix; một alternate chain hoàn chỉnh
+đã xác minh và cùng content ở mọi mốc nhưng raw hash khác thì local
+pin Hold với hai digest cụ thể, không tự chọn/tự reset.
+Input thiếu link/sai chữ ký/sai scope không tự cấp chứng cứ hợp lệ.
+Không cut quyền vì claimed timestamps hoặc đề xuất thiết bị.
+Hold đóng cả base đã mint, giữ bản cũ và toàn bộ bằng chứng để audit.
+
+Bất kỳ client đã neo độc lập phát hiện hai receipt hợp lệ có thể khởi
+động **local quarantine/report**, không phải yêu cầu đổi neo trên server.
+Owner account hiện thời và thiết bị chính mới được khởi động thủ tục
+đổi neo; cần reauth fresh, operation ID duy nhất, proof độc lập bao hàm
+old/new raw digest + common committed hash + expected scope/sequence
++ actor và request ID. Phải revalidate đầy đủ hai prefix từ genesis,
+từng content hash cùng nhau; không bỏ đoạn lịch sử hoặc nhận một raw
+link lẻ. Nhánh chọn phải đến đúng anchored sequence, không tự catch up
+các commits sau. Re-issue khác metadata có thể lan raw link tới những
+receipt sau; so toàn bộ content chain, không đòi raw prefix sau điểm
+mismatch giống nhau. Mismatch lặp/selected digest khác hoặc approval cũ
+không tự đổi quyết định. Sau hòa giải, giữ read-only và audit cả hai
+digests; cần xác minh authority live mới ở luồng riêng nếu được duyệt.
+
+Hai phương án cần Smith chốt:
+- **A (đề xuất):** owner primary reauth + thiết bị đã tin cậy độc lập
+  hoặc recovery witness độc lập có xác minh đúng hai prefix, và
+  operational audit của server. Nếu không còn witness đủ thẩm quyền thì
+  giữ read-only và đưa recovery procedure ra review, không tự mở.
+- **B:** root/quorum audit độc lập với receipt signer (không phải chính
+  signer tự chọn), kèm owner xác nhận và provenance từ journal bền.
+  Phải duyệt governance, key custody, evidence availability, quorum,
+  lịch sử compromise và quy trình khôi phục khi owner đổi.
+Q chỉ mô phỏng điều kiện A ở dạng kiểm thử; kết quả là
+ReconciledReadOnly, không có cast/convert sang VerifiedContext/WriteBase,
+không chốt chính sách unlock hoặc lấy chữ ký peer test làm authority
+thật. Cần Smith chốt ai cung cấp recovery witness và khi nào được viết
+lại, sau đó thêm test chống replay/rollback trên DB/Keychain thật.
+
+### 7.4. Khóa lộ: provenance theo raw hash linkage
+
+Luôn verify từng chữ ký thật, key ID lịch sử đúng interval/scope và
+key-list version không rollback, sequence liên tục, content link
+và raw receipt link exact. Authenticated observation record lưu
+(receipt hash, authenticated key-list version đã kiểm, chain/sequence)
+ngoài dữ liệu tự khai của receipt. Một receipt đã quan sát hợp lệ trước
+thông báo compromise cam kết đúng raw parent (bao gồm chữ ký), parent
+lại cam kết raw parent của nó. Vì hash chống va chạm/preimage, bằng
+chứng quan sát đó lan **ngược** qua từng link exact, không lan xuôi
+từ ancestor sang receipt mới; lấy version sớm nhất hợp lệ đã xác minh.
+Không lan qua gap, different scope/content/issuance branch, chữ ký sai,
+key interval sai hoặc version quan sát sau/vào thông báo lộ khóa.
+Observation version 0 hoặc lớn hơn key-list hiện tại là record hỏng, từ chối ngay.
+Một receipt chưa từng thấy có key chưa lộ ở tail không tự chứng minh
+thời gian quan sát trước disclosure cho ancestor. Model đòi trusted
+observation ghi trước cut, không tin committed_at. Đối chứng test
+có observed descendant trước cut, các predecessor dù thiếu record
+riêng vẫn hợp lệ; đổi raw/content link, gap, future observation hoặc
+late observation bị từ chối. Pair B5 không có chain kèm theo chấp nhận
+chỉ bằng chứng quan sát trực tiếp; muốn dùng provenance path cho fork
+report phải verify toàn path và truyền capability độc lập, chưa nối.
+
+Đánh đổi: nếu biên nhận bị giấu tới sau thông báo lộ khóa và không có
+observed descendant trước cut, từ chối dùng nó làm authority dù có thể
+là receipt thật. Giữ chỉ xem/xuất từ checkpoint đã biết và báo thiếu
+evidence; không ký bù bằng thời gian tự khai. Smith cần chốt lựa chọn
+giữ fail-closed (đề xuất mặc định) hay bổ sung transparency log/witness
+độc lập chứng minh historical inclusion trước cut (cần đặc tả và review
+riêng). Không nới khi thiếu evidence.
+
+### 7.5. Canonical snapshot schema (ĐỀ XUẤT, chưa khóa byte)
+
+Tách domain commitment / metadata issuance / hash receipt nguyên byte,
+và các domain snapshot policy/membership/state độc lập. Canonical
+encoding đề xuất fixed width unsigned BE (signed epoch time kiểm
+non-negative/overflow trước map), UUID 16 bytes, digest 32 bytes, enum
+closed explicit tag, bool/optional đúng 0/1, danh sách u32 checked count,
+sorted bytewise theo canonical key, reject duplicate, unknown enum,
+reserved bit/field, trailing bytes, non-canonical normalization. Không
+dùng JSON tự do hay hash row DB (có audit provenance). Version/suite/
+tag của schema cần review trước chốt; không lấy tag enum test làm wire.
+
+| Snapshot domain và thứ tự đề xuất | Trường / trần đề xuất |
+| --- | --- |
+| Scope prefix | version + domain tag + deployment 16 + chain_account 16 + kind + space 16; scope không reset |
+| Policy | policy_version, permissions closed bits, access mode enum, expiry optional {start enum, duration, behavior, effective deadline}, watermark/cache/unknown-device mode, delete mode; chỉ fixed fields, không string hay metadata |
+| Membership | membership_version, owner account, optional current member account, role/status closed, mốc joined được phép; tối đa 2 current accounts, sorted role/ID, không chứa actor request |
+| State | epoch, policy_version, membership_version, manifest DB version, G/U theo thứ tự; policy/membership digest; lifecycle/phase, security/cloud/expiry/over-limit flags & deadline, delete/recovery/transfer IDs+phase+deadline, storage pointer(s), item/content registry root, account authority/journal floors, device fact count và danh sách sorted by device ID (account, ID, signing/wrap key fingerprint, role/state/primary/authority flags, registry fence); fixed-field subrecords và optional tags |
+| Item/content registry root | canonical sorted row digest (item ID, generation/state, opaque object IDs/digest/size, placement/connection refs); count bounded, no plaintext/name, domain separated; stream hash/chunk root; MAX_ENTRIES 100000 và MAX_MANIFEST_LEN 128 MiB hiện trong core là trần DVMF, không tự suy trần DB registry từ chúng |
+| Metadata | operation UUID, actor enum system/account+device, authenticated source/target fingerprint, recorded time, server kid/key-list binding và issuance parent; chữ ký phủ toàn commitment + metadata hash + raw link, không đưa chúng vào content hash |
+
+E theo u32 nonzero; P/B/M/G/U hiện 1..1e9; checked next, commit_sequence
+u64 nonzero checked, không vượt giới hạn schema tương lai. 10 trusted
+devices/account theo source CTO, tối đa 20 device facts cho Space hai
+người, 1 primary/account hoặc 0 khi bị thu hồi; reject duplicates/outside
+membership. Trần đề xuất snapshot fixed aggregate <=16 KiB (check actual
+size trước parse; root không inline item list), receipt envelope <=4 KiB,
+bounded chunks history <=256 receipt mỗi batch với authenticated
+continuation and aggregate limit do Smith duyệt. Không truncate hoặc reset
+history dài; kiểm streamed proof/accumulator hoặc giữ read-only khi
+thiếu link. Khoá byte và trần production chờ review schema/size và
+implementation; model in-memory không phải bounded parser.
+
+Mô hình Q chỉ encode phần fixed subset (owner/member, fence, optional effective deadline,
+delete mode, phase/lock flags, serving pointer, item root, device facts).
+Đường production phải băm đủ projected fields, identity/role, mọi quyền
+thực và source record trong cùng transaction; mẫu hash hiện tại không
+được chuyển nguyên thành format. Không ghi tên email ảnh/plaintext,
+log hoặc secrets, không khóa AC/G2.
+
+### 7.6. Bằng chứng lịch sử nguyên mẫu Q (trước rà R)
+
+68 operation/outcome đóng (44 loại event, 24 không phát receipt riêng).
+Lượt cuối trên mã test eef74ff: 27 test v2 passed, full vault-crypto 156
+passed, 0 failed/ignored; 98 mutant kiểm điều kiện riêng biệt đều có
+test thất bại thực sau compile thành công (không tính lỗi compile là
+mutant đỏ). Năm compile-fail riêng kiểm capability opaque, non-Clone,
+base tiêu thụ move và read-only không chuyển thành write base. Mã chuẩn
+được phục hồi đúng SHA trước khi chạy final test, fmt và clippy workspace
+-D warnings đạt, link/secret scan đạt. J3 baseline đỏ 6/6 trước sửa
+(phạm vi model, không phải lỗi production đã kiểm).
+Không phải proof hợp thành G2, không chứng minh DB transaction,
+canonical schema/wire hoặc signed historical authority production.
+
+### 7.7. R: nguyên nhân chặn độc lập và bảng chuyển nguồn
+
+Không còn boolean quyền tổng hợp trong snapshot. Live row vẫn có quyết định
+ủy quyền **độc lập**, chỉ là điều kiện bổ sung, không được ghi ngược vào
+snapshot. Write base và manifest yêu cầu thiết bị chính thuộc account hiện
+tại, pha Open/chờ chuyển tự nguyện, không security/cloud lock, chưa hết
+hạn, không over-limit, cloud migration Idle, không fence chính thiết bị,
+không cut của account/chủ và nếu là thành viên thì permission can_add.
+Item mutation kiểm các nguyên nhân chặn riêng (permission delete-own-item
+và identity của item vẫn do source operation có thẩm quyền chứng minh).
+Owner cut chặn cả Space, member cut chặn member tương ứng; cut của chủ cũ
+không biến mất khi chuyển chủ. Hết hạn được mô hình hóa thận trọng chặn
+ghi cả chủ và thành viên; domain hiện cho chủ một số thao tác khi hết hạn
+(backend/domain/src/lifecycle.rs:1551-1615), không phải đề nghị đổi luật.
+
+Cut account và fence device là tập tombstone canonical, có thứ tự, không
+xóa bởi bất kỳ event nào, kể cả departure/rejoin, recovery, upload,
+terminal deletion, chuyển chủ hay legacy upgrade. AccountAuthorityCut
+chỉ thêm đúng một account hiện tại, ExternalDeviceFence chỉ thêm đúng một
+cặp account/device đã có. RegistryChange chỉ hạ đúng một primary hiện
+tại **và** đặt fence cùng cặp; không cho đổi key, thêm/bớt record hoặc
+promote. Không có event gỡ tombstone khi chưa duyệt luồng restoration.
+Tombstone history cần retention/bounded authenticated journal hoặc
+commitment chứng minh không mất marker trong adapter thực; test lưu set
+in-memory và không tuyên bố cap wire hoặc cơ chế compaction. Trần 16 KiB
+ở §7.5 chỉ là mục tiêu khi có encoding/commitment thật, không cắt lịch sử
+để đạt trần.
+
+Mỗi event khởi tạo expected payload bằng bản trước rồi đổi đúng trường
+được liệt kê dưới đây. Mọi trường còn lại phải bằng nhau; phép so dùng
+destructure **đủ trường** (kể cả DeviceFact), không dùng rest pattern, để
+thêm trường mà quên xem xét thì không compile. Fence/intent kiểm riêng.
+StateOnly/Invalidate phải có hiệu ứng khác counter/intent; Manifest phải
+đổi manifest position đã kiểm chữ ký/ordinal, có thể cùng item root nếu
+chỉ metadata. Không mint chỉ vì source NoChange hoặc receipt khác metadata.
+LegacyBootstrap giữ **toàn bộ** payload: owner, member, deadline,
+delete-mode, phase, lock, expiry, over-limit, cloud-phase, config root,
+member-add, closure marker, storage, item root, device inventory/key/role,
+account-cuts, device-fences. Chỉ M/G/U, intent và receipt metadata được
+thay. Không nhận genesis bắt đầu từ phase/lock/cut/fence không hợp lệ.
+
+Bảng pha model (không phải tag wire): O=Open, W=TransferWaiting,
+C=TransferCopying voluntary, A=TransferPendingClosure,
+B=TransferCopying closure, R=RecoveryHold, P=DeletePendingProvider,
+D=Deleted. Tách C/B vì cancel tự nguyện không thể mở closure.
+Cloud: I=Idle, C=Copying, V=Verified, F=FailedCleanupPending,
+A=AbortedCleanupPending, S=SourceCleanupPending; mọi pha khác I đóng ghi.
+Mode 0=Recovery24h, 1=Immediate là mapping riêng của model.
+
+Bảng source: toàn bộ 44 event-bearing operation; đường dẫn domain dưới
+backend/domain/src, fixture dưới backend/postgres/src, tại 18ced72.
+
+| Event-bearing source | Pha Space từ → tới | Trường đổi riêng (ngoài E/P/B/M/G/U, intent) | Đối chiếu source |
+| --- | --- | --- | --- |
+| Create | root O | initial config / owner / inventory; không cut/lock | space_fixture_create.rs:352 |
+| UpgradeLegacy | root giữ nguyên | không | chưa có source upgrade/receipt |
+| UploadCommit | O/W → giữ | item root hoặc DVMF position | space_fixture_upload.rs:463 |
+| ManifestReconcile | O/W → giữ | item root hoặc DVMF position | chưa có source DVMF commit |
+| RequestDelete | O/W/C → R hoặc P theo mode | phase | lifecycle.rs:2563-2632 và 2492-2549 |
+| RecoverKeep | R → O | phase | lifecycle.rs:2768-2847 |
+| RecoverRemove | R → O | phase, member bỏ, loại đúng inventory member | lifecycle.rs:2776-2847 |
+| RequestTransfer | O → W | phase (member phải có) | lifecycle.rs:2434-2460, 3168-3207 |
+| CancelWaitingTransfer | W → O | phase | lifecycle.rs:3248-3263 |
+| CancelCopyingTransfer | C → O | phase | lifecycle.rs:3248-3263 |
+| BeginTransferCopy | W → C, A → B | phase (không security/cloud lock; W không expired) | lifecycle.rs:3312-3350 |
+| CommitTransfer | C/B → O | owner=member cũ, bỏ member, inventory chỉ chủ mới, destination đổi, clear cloud/expired cũ, over-limit theo chủ mới; cut/fence giữ | lifecycle.rs:3514-3593; space_fixture_transfer_publish_rows.rs:124 (M+ đề xuất chưa có SQL) |
+| BeginAccountClosureTransfer | O → A | phase, cut chủ | lifecycle.rs:3773-3820; cut projection bổ sung, chưa có receipt |
+| CloseAccountDeleteSpace | O/W/C/R/P → P | phase, closure-delete marker, cut chủ | lifecycle.rs:2641-2730; cut projection bổ sung |
+| ObserveSpaceExpiry | O/W/C → giữ (set expired) hoặc R/P theo mode | phase hoặc expired false→true | lifecycle.rs:3856-3943 |
+| ExtendSpace | O/W/C → giữ | deadline mới tăng, expired true→false | lifecycle.rs:3954-4016; space_fixture_lifecycle.rs:650 |
+| ResolveOverLimit | O/W/C/A/B/R → giữ | over-limit true→false | lifecycle.rs:4024-4065 domain; chưa có adapter được duyệt |
+| SetSecurityLock | O/W/C/A/B/R → giữ | security false→true | lifecycle.rs:4084-4128; space_fixture_security.rs:154 |
+| ClearSecurityLock | O/W/C/A/B/R → giữ | security true→false, **không** account/device cut | lifecycle.rs:4153-4198 domain; chưa duyệt production |
+| SetCloudLock | O/W/C/A/B/R → giữ | cloud false→true | lifecycle.rs:4240-4275 |
+| ClearCloudLock | O/W/C/A/B/R → giữ | cloud true→false | lifecycle.rs:4288-4362 |
+| MemberJoined | O → O | none→member, chỉ thêm inventory member này; không sửa owner | lifecycle.rs:4408-4445; space_fixture_membership.rs:176 |
+| MemberDeparted | W/C→O, O/A/B/R/P→giữ, D cấm | bỏ member + đúng inventory | lifecycle.rs:4597-4660; space_fixture_membership.rs:419 |
+| ChangeDeleteMode | O/W→giữ | mode phải khác | lifecycle.rs:4682-4738; space_fixture_delete_mode.rs:249 |
+| ObserveTimePhaseChange | R/A/B→P | phase | lifecycle.rs:2894-2969 |
+| ConfirmProviderDeletionComplete | P→D | phase, clear cờ lock/quota/expiry obsolete; giữ root và tombstone | lifecycle.rs:3097-3117, fixture lifecycle head bump :795 |
+| ItemRequestDeletion | O/W→giữ | item root phải khác | item_deletion.rs:924-1017; space_fixture_item_deletion.rs:482 |
+| ItemWithdrawOnLeave | O/W→giữ | item root phải khác | item_deletion.rs:938-961 (own-item evidence), fixture head như trên |
+| ItemRestore | O/W→giữ | item root phải khác | item_deletion.rs:1039-1108, fixture head như trên |
+| ConfigChange | O/W→giữ | config root, deadline và permission member-add; ít nhất một khác | space_config.rs:1983-2115,2482; chưa có full canonical receipt projection |
+| CloudBeginManual | O→O | cloud I→C | space_cloud_migration.rs:3005-3136; space_fixture_cloud_migration.rs:304 |
+| CloudBeginAutomatic | O→O | cloud I→C | space_cloud_migration.rs:3005-3136 domain; chưa có source adapter |
+| CloudVerify | giữ | cloud C→V | space_cloud_migration.rs:3319-3363 domain; chưa có source adapter |
+| CloudAbortOwner | giữ | cloud C/V→A | space_cloud_migration.rs:3406-3454; space_fixture_cloud_migration.rs:354 |
+| CloudAbortSystem | giữ | cloud C/V→A | space_cloud_migration.rs:3406-3454 domain; chưa có source adapter |
+| CloudCommit | O→O | cloud V→S, destination đổi | space_cloud_migration.rs:3673-3760 domain; chưa có source adapter |
+| CloudConfirmCleanup | giữ | cloud F/A/S→I | space_cloud_migration.rs:3777-3845; space_fixture_cloud_migration.rs:444; chỉ conclusion terminal |
+| CloudAuthorizationLost | giữ | cloud C/V→F | space_cloud_migration.rs:3489-3550 domain; chưa có source adapter |
+| CloudCopyExemptionExpiry | giữ | cloud C/V→F | space_cloud_migration.rs:3591-3655 domain; chưa có source adapter |
+| SystemDepartureAccountClosed | như MemberDeparted | bỏ member + đúng inventory | space_fixture_system_departure.rs:329; lifecycle.rs:4597-4660 |
+| SystemDepartureBeforeDelete | như MemberDeparted | bỏ member + đúng inventory | space_fixture_system_departure.rs:329; pg17_system_departure_fixture.rs:23-57 |
+| ExternalDeviceFence | giữ | thêm đúng một fence | space_fixture_security.rs:188-231 có fence cấp Space; exact device projection chưa có |
+| ExternalDeviceRegistryChange | giữ | hạ đúng một primary + fence cùng device | device_registry.rs:15-24,399 authority nguồn; chưa có receipt adapter |
+| AccountAuthorityCut | giữ | thêm đúng một account cut | account_cut_journal.rs:69-90 journal nguồn; chưa có receipt adapter |
+
+Các operation không phát receipt riêng trong §7.1 đều không có cạnh
+transition ở R. Source có thể thay sidecar mà pha không đổi (ví dụ
+provider progress, pending source cleanup, audit escalation) nhưng nếu
+thay quyền canonical cần event riêng có thẩm quyền; không suy từ G/U một
+mình. R còn là projection thận trọng, không tái thực hiện toàn bộ domain:
+transfer ID, proof cùng transaction, member delete-own permission, source
+retention token, effective expiry/phase deadlines và full config facts
+phải được source record xác nhận, không coi một snapshot ký server là bằng
+chứng đầy đủ. Close/resolve/security unlock production tiếp tục chưa duyệt.
+Không thay database, không thêm route, không khóa format, không nâng G2.
+
+### 7.8. Kiểm tra model R
+
+Bản cũ b94e3e8 được kiểm lại bằng patch review độc lập: 63 trường
+hợp chuyển quyền tổng hợp ngoài ý định, 8 thay đổi legacy và 7 trường
+hợp pha/operation/inventory được nhận. Các probe assertion kiểm lại trên
+chính mã cũ đều đỏ sau compile. Model R dùng các nguyên nhân độc lập và
+oracle kiểm từng cặp pha, actor và thay đổi payload, không gọi lại bảng
+transition để sinh kỳ vọng. 6.930 trường hợp op/actor/field, 210 trường
+hợp root/actor/field, 4.352 cặp phase, 1.024 tổ hợp các lý do chặn cho
+mỗi account (2.048 quyết định), ngoài 19 test R và bộ Q lịch sử.
+Thêm trường thử nghiệm vào SnapshotV2 nhưng chưa bổ sung destructure
+bị compiler từ chối E0027; không tính lỗi compile là behavioral mutant.
+
+Mutation mới: 170 biến thể phân biệt theo điều kiện/nguồn được chạy;
+161 test đỏ sau compile, 9 vẫn xanh. Lượt đầu 101/142 đỏ, bổ sung
+oracle có đối chứng và điều kiện độc lập rồi chạy 69 trường hợp (41
+còn sống + 28 mới), thêm 4 lượt đích. Các mutant còn xanh không được
+tính là bằng chứng: bỏ check cũ expired/no-effect (3), bỏ kiểm chiều
+over-limit/security/cloud (5), bỏ check chung no-effect (1).
+Chúng bị các cổng expected-payload/no-op khác chặn trong ca đã chạy:
+ví dụ set flag đã set không làm đổi payload, clear flag đã clear cũng
+vậy, và các operation đồng pha phải đổi trường đúng loại. Không tuyên
+bố chứng minh tương đương cho mọi lịch sử; giữ các cổng phòng thủ.
+Mọi mutant có log riêng, không ghi kết quả giả hoặc hạ điều kiện kiểm.
+Không dùng kết quả R để nâng G2 hay đóng H1 production.

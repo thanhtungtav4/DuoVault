@@ -1,0 +1,52 @@
+theory DuetVault_Modular_Epoch
+begin
+
+// Local policy gate. Snapshot may be active or revoked and all fields
+// and all request values are public. No claim of authoritative snapshot
+// origin, freshness, signatures, or secrecy from this local model.
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Snapshot_Active:
+  [ Fr(~s), Fr(~e), Fr(~m), Fr(~r) ]
+  --> [ Snapshot(~s,~e,~m,~r,'active'), Out(<~s,~e,~m,~r>) ]
+
+rule Snapshot_Revoked:
+  [ Fr(~s), Fr(~e), Fr(~m), Fr(~r) ]
+  --> [ Snapshot(~s,~e,~m,~r,'revoked'), Out(<~s,~e,~m,~r>) ]
+
+// Any wire message, not only authentic grants. Local gate has no output or
+// persistent mutation: a violating invocation can be considered alone.
+rule Grant_Gate:
+  [ Snapshot(s,e,m,r,status), In(<kind,ws,we,wm,wr>) ]
+  --[ Eq(status,'active'), // CHECK_ACTIVE
+      Eq(s,ws), // CHECK_SCOPE
+      Eq(e,we), // CHECK_EPOCH
+      Eq(m,wm), // CHECK_MEMBERSHIP
+      Eq(r,wr), // CHECK_DEVICE
+      Allowed(kind,s,e,m,r,status,ws,we,wm,wr) ]-> [ ]
+
+lemma gate_reachable: exists-trace
+  "Ex s e m r #i. Allowed('issue',s,e,m,r,'active',s,e,m,r) @ i"
+
+lemma gate_active:
+  "All k s e m r st ws we wm wr #i.
+     Allowed(k,s,e,m,r,st,ws,we,wm,wr) @ i ==> st = 'active'"
+
+lemma gate_scope:
+  "All k s e m r st ws we wm wr #i.
+     Allowed(k,s,e,m,r,st,ws,we,wm,wr) @ i ==> s = ws"
+
+lemma gate_epoch:
+  "All k s e m r st ws we wm wr #i.
+     Allowed(k,s,e,m,r,st,ws,we,wm,wr) @ i ==> e = we"
+
+lemma gate_membership:
+  "All k s e m r st ws we wm wr #i.
+     Allowed(k,s,e,m,r,st,ws,we,wm,wr) @ i ==> m = wm"
+
+lemma gate_device:
+  "All k s e m r st ws we wm wr #i.
+     Allowed(k,s,e,m,r,st,ws,we,wm,wr) @ i ==> r = wr"
+
+end

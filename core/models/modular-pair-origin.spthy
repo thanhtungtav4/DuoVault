@@ -1,0 +1,30 @@
+theory DuetVault_Modular_Pair_Origin
+begin
+
+// Ideal signing origin only, no confidentiality. Public chosen-message
+// signing oracle is stronger than the real honest source signer. Session,
+// source/destination and transcript context must also pass pair-gate.
+builtins: signing
+
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Setup:
+  [ Fr(~sk) ] --> [ !Signer(~sk), !Verifier(pk(~sk)), Out(pk(~sk)) ]
+
+rule Signed:
+  [ !Signer(sk), In(msg) ]
+  --[ SignedTerms(pk(sk),msg) ]-> [ Out(<msg,sign(msg,sk)>) ]
+
+rule Accept:
+  [ !Verifier(key), In(<msg,sig>) ]
+  --[ Eq(verify(sig,msg,key),true), // CHECK_SIGNATURE
+      AcceptedTerms(key,msg) ]-> [ ]
+
+lemma pair_origin_reachable: exists-trace
+  "Ex key msg #i #j. SignedTerms(key,msg) @ i & AcceptedTerms(key,msg) @ j & #i < #j"
+
+lemma pair_terms_origin:
+  "All key msg #i. AcceptedTerms(key,msg) @ i ==> Ex #j. SignedTerms(key,msg) @ j & #j < #i"
+
+end

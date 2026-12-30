@@ -1,0 +1,25 @@
+theory DuetVault_Modular_Receipt_Replay
+begin
+
+// Sequence capabilities stand for distinct checked successor positions.
+// All earlier positions are available for replay, no authenticity gate.
+// Every Accept advances, so no one-observation bound on this model.
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Setup:
+  [ Fr(~s), Fr(~seq) ]
+  --> [ Next(~s,~seq), !Seen(~s,~seq) ]
+
+rule Accept:
+  [ Next(s,seq), !Seen(s,wire), Fr(~next) ]
+  --[ Eq(seq,wire), // CHECK_NEXT
+      Accepted(s,wire) ]-> [ Next(s,~next), !Seen(s,~next) ]
+
+lemma receipt_two_advances: exists-trace
+  "Ex s a b #i #j. Accepted(s,a) @ i & Accepted(s,b) @ j & #i < #j & not (a = b)"
+
+lemma receipt_sequence_once [use_induction]:
+  "All s q #i #j. Accepted(s,q) @ i & Accepted(s,q) @ j ==> #i = #j"
+
+end

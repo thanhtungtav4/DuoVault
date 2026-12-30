@@ -2298,3 +2298,8 @@ fn j3_state_tail_validation_and_reauthentication() {
     let v = q.verifier(&f, &keys);
     assert!(v.write_base(&ctx, &live, f.member.public()).is_ok());
 }
+
+// Q v2 is the closed verifier model. J/J2/J3 above remain historical
+// regression fixtures; no production module is exposed.
+#[path = "manifest_receipt_v2.rs"]
+mod v2;
