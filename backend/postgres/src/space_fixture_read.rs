@@ -126,6 +126,7 @@ struct ReadScope {
     device: DeviceId,
     owner: AccountId,
     space: SpaceId,
+    view: Uuid,
     session: Uuid,
     object: Uuid,
     connection: Uuid,
@@ -136,7 +137,7 @@ struct ReadScope {
     deadline: i64,
 }
 async fn scope(conn: &mut PgConnection, ticket: TicketId) -> Result<ReadScope, StoreError> {
-    let r=sqlx::query("SELECT t.account_id,t.device_id,t.space_id,s.owner_account_id,v.auth_session_id,b.object_id,o.cloud_connection_id,c.owner_account_id AS connection_owner,b.key_version,b.account_lock_epoch,b.account_closure_generation,b.lifecycle_read_cut_generation,t.range_start::bigint AS start,t.range_len::bigint AS len,extract(epoch FROM t.expires_at)::bigint AS deadline FROM app.space_fixture_read_bindings b JOIN app.account_access_ticket_entries t ON t.account_id=b.account_id AND t.sequence=b.sequence JOIN app.space_fixture_view_sessions v ON v.view_session_id=b.view_session_id JOIN app.space_upload_object_registry o ON o.object_id=b.object_id JOIN app.spaces s ON s.space_id=t.space_id JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id WHERE b.ticket_id=$1 AND t.ticket_id=$1 AND o.space_id=t.space_id AND t.operation_kind='read' AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE x.source_object=o.object_id AND r.phase IN ('published','complete'))").bind(ticket.as_uuid()).fetch_optional(conn).await?.ok_or(INVALID)?;
+    let r=sqlx::query("SELECT t.account_id,t.device_id,t.space_id,s.owner_account_id,v.view_session_id,v.auth_session_id,b.object_id,o.cloud_connection_id,c.owner_account_id AS connection_owner,b.key_version,b.account_lock_epoch,b.account_closure_generation,b.lifecycle_read_cut_generation,t.range_start::bigint AS start,t.range_len::bigint AS len,extract(epoch FROM t.expires_at)::bigint AS deadline FROM app.space_fixture_read_bindings b JOIN app.account_access_ticket_entries t ON t.account_id=b.account_id AND t.sequence=b.sequence JOIN app.space_fixture_view_sessions v ON v.view_session_id=b.view_session_id JOIN app.space_upload_object_registry o ON o.object_id=b.object_id JOIN app.spaces s ON s.space_id=t.space_id JOIN app.account_cloud_connections c ON c.cloud_connection_id=o.cloud_connection_id AND c.storage_connection_id=o.storage_connection_id WHERE b.ticket_id=$1 AND t.ticket_id=$1 AND o.space_id=t.space_id AND t.operation_kind='read' AND NOT EXISTS(SELECT 1 FROM app.space_fixture_transfer_objects x JOIN app.space_fixture_transfer_runs r USING(transfer_id) WHERE x.source_object=o.object_id AND r.phase IN ('published','complete'))").bind(ticket.as_uuid()).fetch_optional(conn).await?.ok_or(INVALID)?;
     Ok(ReadScope {
         ticket,
         account_lock_epoch: r.try_get("account_lock_epoch")?,
@@ -146,6 +147,7 @@ async fn scope(conn: &mut PgConnection, ticket: TicketId) -> Result<ReadScope, S
         device: DeviceId::from_uuid(r.try_get("device_id")?).ok_or(INVALID)?,
         owner: AccountId::from_uuid(r.try_get("owner_account_id")?).ok_or(INVALID)?,
         space: SpaceId::from_uuid(r.try_get("space_id")?).ok_or(INVALID)?,
+        view: r.try_get("view_session_id")?,
         session: r.try_get("auth_session_id")?,
         object: r.try_get("object_id")?,
         connection: r.try_get("cloud_connection_id")?,
@@ -159,20 +161,21 @@ async fn scope(conn: &mut PgConnection, ticket: TicketId) -> Result<ReadScope, S
 async fn lock_scope(conn: &mut PgConnection, ticket: TicketId) -> Result<ReadScope, StoreError> {
     let pre = scope(conn, ticket).await?;
     lock_registry_pair(conn, pre.owner, pre.account).await?;
-    // Raw account-head writers are also serialized: retain these SHARE
-    // locks before Space/session/ledger locks, even for terminal finish.
-    let _: Uuid = sqlx::query_scalar(
-        "SELECT account_id FROM app.account_locks WHERE account_id=$1 FOR SHARE",
-    )
-    .bind(pre.account.as_uuid())
-    .fetch_one(&mut *conn)
-    .await?;
-    let _: Uuid = sqlx::query_scalar(
-        "SELECT account_id FROM app.account_closures WHERE account_id=$1 FOR SHARE",
-    )
-    .bind(pre.account.as_uuid())
-    .fetch_one(&mut *conn)
-    .await?;
+    // Serialize both account heads in the same order as 0061/0067 before
+    // the cloud/Space/session/ticket rows, including terminal cleanup.
+    for query in [
+        "SELECT account_id FROM app.account_locks WHERE account_id IN($1,$2) ORDER BY account_id FOR SHARE",
+        "SELECT account_id FROM app.account_closures WHERE account_id IN($1,$2) ORDER BY account_id FOR SHARE",
+    ] {
+        let rows: Vec<Uuid> = sqlx::query_scalar(query)
+            .bind(pre.account.as_uuid())
+            .bind(pre.owner.as_uuid())
+            .fetch_all(&mut *conn)
+            .await?;
+        if rows.len() != if pre.account == pre.owner { 1 } else { 2 } {
+            return Err(INVALID);
+        }
+    }
     let cloud:Option<Uuid>=sqlx::query_scalar("SELECT owner_account_id FROM app.account_cloud_connections WHERE cloud_connection_id=$1 FOR SHARE").bind(pre.connection).fetch_optional(&mut *conn).await?;
     if cloud != Some(pre.connection_owner.as_uuid()) {
         return Err(INVALID);
@@ -187,6 +190,7 @@ async fn lock_scope(conn: &mut PgConnection, ticket: TicketId) -> Result<ReadSco
         || s.device != pre.device
         || s.space != pre.space
         || s.object != pre.object
+        || s.view != pre.view
         || s.session != pre.session
         || s.connection != pre.connection
         || s.connection_owner != s.owner
@@ -210,6 +214,17 @@ async fn fresh_authority(
         return Err(INVALID);
     }
     crate::space_fixture_security::require_no_security_fence(conn, s.space).await?;
+    // The issuance view pins both account epochs, including the owner.
+    // A fresh canonical pair snapshot also denies either pending cut.
+    let owner_current: bool =
+        sqlx::query_scalar("SELECT app.space_fixture_view_account_current($1)")
+            .bind(s.view)
+            .fetch_one(&mut *conn)
+            .await?;
+    if !owner_current {
+        return Err(INVALID);
+    }
+
     let current: bool =
         sqlx::query_scalar("SELECT app.space_fixture_read_account_current($1,$2,$3)")
             .bind(s.account.as_uuid())

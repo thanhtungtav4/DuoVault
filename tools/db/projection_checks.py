@@ -34,7 +34,18 @@ def check_catalog(db_dir, s, version=39):
                 57: '675ebbec1e2e7d0a42bce220cc1a671ecee9362855f6e97cc32610d2665b7e7b',
                 58: 'a961634f45fb2b38a986b2e795df40af4de7723e394999c55e8b00ffaf9ebd62',
                 59: '7a590b6118e122f2aef7adfe12f1e5c9f6911784a12d46902ddb76579ded9899',
-                60: '7f5059d7e72771eea86d87dd906b47be69536eac11646c35c86b5618d3f6bb95'}[version]
+                60: '7f5059d7e72771eea86d87dd906b47be69536eac11646c35c86b5618d3f6bb95',
+                61: 'f53b64d932b22f2f59155123bdedb174675066bbfaa6c623ddcab6864c695ec8',
+                62: '10fb59fbe2436884619dfbc902f29c461f8c20bf23c3637a14bdc12f6266a964',
+                63: '491742feb281f3933a01974a3a6a10ee131bb34a83215239d136883f413e10dd',
+                64: 'c9573524ae2b8ae70ea26e4e528d342844127031f146dace1f9f095053093a16',
+                65: '5ff0bbd856c94b7f2d7bf26f63422497f6da29d637a52fe00b6f791bbc5d1eb2',
+                66: 'd7d12bca3f065426096a03120a126739f51b3cbaa02c91fa452c624e1ba78582',
+                67: 'efde00946592a97c8474c6403361eb3e50b796fa844ac66ae929934a3c25605e',
+                68: 'd517fe57f840f3ac943c8f106d62160b9f52316979637acc72bed1eb2f93be5b',
+                69: '8b38279baf9c78731915ac523b35d5989fccc6acdd562b73a8139a6503b5fbbb',
+                70: '27d0f6fcc378ab6a3b86798ffc963fdc1478cf47e971d373bb1ef5a943ec4fef',
+                71: '5d81d9823a993282a2a178da1226b112d2efba87501a5b00b326992394a911c5'}[version]
     if s.send(fingerprint_sql(db_dir)) != [expected]:
         raise RuntimeError('0038 catalog fingerprint drift')
     rows = s.send("""SELECT a.attname, pg_catalog.format_type(a.atttypid,a.atttypmod), a.attnotnull,

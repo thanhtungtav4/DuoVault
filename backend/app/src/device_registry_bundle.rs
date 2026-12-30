@@ -3835,6 +3835,9 @@ fn bundle_from_record(
         .collect();
     let pending_slot = match record.pending_device() {
         None => PendingSlotRow::empty(),
+        Some(slot) if slot.cancelled_by_account_lock_operation_id.is_some() => {
+            return Err(invalid());
+        }
         Some(slot) => PendingSlotRow {
             pending_id: Some(slot.pending_id),
             candidate_device_id: Some(slot.candidate_device_id),
@@ -4213,6 +4216,7 @@ fn parse_slot(row: &PendingSlotRow) -> Result<PendingDeviceEnrollment, DeviceReg
         expires_at: row.expires_at.ok_or_else(invalid)?,
         terminal_at: row.terminal_at,
         cancelled_by_device_id: row.cancelled_by_device_id,
+        cancelled_by_account_lock_operation_id: None,
     })
 }
 

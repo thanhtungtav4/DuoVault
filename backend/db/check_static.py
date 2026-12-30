@@ -35954,10 +35954,10 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 111
-_RECFIELD_TRIGGERS = 257
-_RECFIELD_FUNCTIONS = 185
-_RECFIELD_MULTI_TABLE = 35
+_RECFIELD_TABLES = 117
+_RECFIELD_TRIGGERS = 278
+_RECFIELD_FUNCTIONS = 202
+_RECFIELD_MULTI_TABLE = 37
 
 
 def _recfield_chain_text() -> str:
@@ -37262,6 +37262,17 @@ MIGRATION_0058 = MIGRATIONS_DIR / "0058_space_provider_failure_fixture.sql"
 MIGRATION_0055 = MIGRATIONS_DIR / "0055_transfer_worker_clock.sql"
 MIGRATION_0059 = MIGRATIONS_DIR / "0059_space_expiry_extension_fixture.sql"
 MIGRATION_0060 = MIGRATIONS_DIR / "0060_transfer_reservation_genesis.sql"
+MIGRATION_0062 = MIGRATIONS_DIR / "0062_account_ticket_cut_obligations.sql"
+MIGRATION_0063 = MIGRATIONS_DIR / "0063_account_cut_fence.sql"
+MIGRATION_0064 = MIGRATIONS_DIR / "0064_account_cut_alerts.sql"
+MIGRATION_0065 = MIGRATIONS_DIR / "0065_account_lock_pending_cut.sql"
+MIGRATION_0066 = MIGRATIONS_DIR / "0066_account_ticket_cut_drain.sql"
+MIGRATION_0067 = MIGRATIONS_DIR / "0067_owner_account_cut_admission.sql"
+MIGRATION_0068 = MIGRATIONS_DIR / "0068_account_cut_retry_attempts.sql"
+MIGRATION_0069 = MIGRATIONS_DIR / "0069_account_ticket_history_order.sql"
+MIGRATION_0070 = MIGRATIONS_DIR / "0070_account_cut_retry_rest.sql"
+MIGRATION_0071 = MIGRATIONS_DIR / "0071_owner_live_read_cut.sql"
+MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
     '0c4b57e93fe3f86e6122935d577ba4142d83cbb4a631c80fbb274b6e9509e30e',
@@ -37415,6 +37426,316 @@ def validate_0059(sql):
 def validate_0060(sql):
     return _validate_followup(sql, _EXPECTED_0060_STATEMENTS, "0060 exact DB-owned same-transaction transfer reservation genesis and unchanged worker clock guards")
 
+_EXPECTED_0061_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    'b4f97c075837d1fe66427329fc2c4577e779d5e0a8b75b5366aa53609c2bbbbe',
+    '0aec5b1464fc8d909bf9cb826ed4a8c8b5e4766876cd1fbeddf36097a3d60247',
+    '87e675f9dfb21b5c7a8798cac7053eb40a02dbe06f80ff29df09621409573afa',
+    '1ced89625a559d409a8daeadfe9f7edd69a7deef0c7a5b2a5102b1126bc36600',
+    '0a0d9e70dfea0d47627208ba49188cf911f3b176f1919891312d222ecaac01b1',
+    '392d123db78d128fb7eccb33ae2ff593a67ccedd43c7c78be007b28843519a21',
+    '86889d540cd0e041e404930dd4c332921c8994d18b6efa3118b7700f20ea3c03',
+    'f149b59ddadb4bc5a1842343888de0467f64d214ba8aa9cfa50956ecd35bd720',
+    'f05cd19e1d1eed2ca8b2bfd8fa0abe7a2d906f46c2a9fbb5a68a834a0b301269',
+    'daeee03e7136deb3ccc1f3b498405f48ae227d1c6eb6a876088575eee6a4573d',
+    '83fd42378857f42d149968365ec1851a8c4baecd61fd1bb66fee5c168d7a1a59',
+    '59f5c26e83b144eda4343aa1700e68c671e118ae184354f46be6bab54a4de3c6',
+    '3907a57b9b421ed3ee30e05fa1fe3ce908432326127b31f7906edb73471879ed',
+    'f90f65dd0ad3b2118833ad26053b85d09c9096b7c8f94c25b27f0b47a14a05f1',
+    '880196afa6be1088dcc6f1cb93a8212e01792fe65a71eea19e4b10ccb92a0017',
+    '854c45df4f0de152cf6d9da8532431c1892af727cd619251a5a570572c64f6d1',
+    '5d0c094d60ed824f62da4ee59ad66c3a61305e9e591f2f8487caa857ceb1e8d3',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0061(sql):
+    return _validate_followup(sql, _EXPECTED_0061_STATEMENTS, '0061 exact account_content_epochs')
+
+_EXPECTED_0062_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    'c396dc8500ad6b99aac22ffaf67ccc8b0d444d685bab179bac2a8d2515b18cfd',
+    '6f54936a57efc522e475dbc8678f7bf499d96ce65ccc85c94d8274793b771c56',
+    '1bbb6af276f117f2f1378eb5afcdba8999cc82e828aead22bcf351a07a8ca9c9',
+    'fc78b9ff9096388bec4a152294f8881ec81dedb6f327449dedf29a948979bb6f',
+    '11fbf753bb5f9e752cfcc2472a1b8d794239acb577ed1afc887067edd280297f',
+    '889b16c94f85f6f16b1323a81da0922f5db3dbd96a9fc4cf0a88c46e1f378bba',
+    'f2446c01a27516615af06699a9ae22c6f6d3f95b8e1a4b8234185cc35c500013',
+    'a4e3a41bfeccd9eec837a8cb56c85f1ed6727dca30da9b045fcf43ebb9573bb3',
+    'c516d7a5fefaf55ba72c408a9600cdc19565e95cdde5014d1db2eeecefa70417',
+    '1d79f1ed0a11552628936095831dd41507be0450dd705239cd96ff1017fc4d8e',
+    '2c2608dedac436e12a20b797fe7a1ff66acc4185b299e93c44b638504ea243f5',
+    '219ae73ad9c232ad22ad7ca0d453b5e2872c5c49dfec3438283fee095b38956a',
+    '531fb845290567e824fba8e79ef8cbd37cab431de23ebd981d2ac8ddeb5bcc76',
+    'd09fe0c9c64ed4d0fcb62e965ac02bdb845302998b243c86ac11a46888460309',
+    'cbc7f4a9139073bd58844141895abfdbfe4ec3d11aeff8afecca46463737e856',
+    '2237fc7d9b38fbeb5e46cc87dbb415faae905831645ca94e0a253d05386875db',
+    '095ec82f62b946b058286276ae78c19967dd7fc76c1552d96443c052499b1a0a',
+    '41916363dc3e13e6a57017a332b353ac289e40141a776072202d3d0001a4aa86',
+    'a3a8cb02fb659086025ba5eff3ab29a5976cb228ca4557ba077eed3b6adb6272',
+    '5f003917eb1ae78415d6630febb73c5755f55fe71439e519a68607a63a156151',
+    '890e011329020c816a9a4b6619b3570fe558bee4fbd06448d40a8272b2f924a3',
+    'fb0c04e6d97bf2ec3a4898c028f1bb860c6bd9b3131d81c38dfcb92329408b5b',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0062(sql):
+    return _validate_followup(sql, _EXPECTED_0062_STATEMENTS, '0062 exact account_ticket_cut_obligations')
+
+_EXPECTED_0063_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '642438ab6653318a6ac8d2c6928a412053f8adcf78f3ece7aed5bea54fc33123',
+    '6b5a378e466b34220b70c618a6f39cd7d704fcc8d17b9c134823d6052570619c',
+    '22af2029ca84bc255c6cee16562a4ff9c5fe87fd12ee0d3bd21de6ebd5561232',
+    '724a02693c6fec0290de56636dff03dacde630fd385923e83d586041c8ae54ed',
+    'ab40ca43c3b16c3f9338817b983cbba48d870d34a13dcf10d52f91931dbe6ebf',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0063(sql):
+    return _validate_followup(sql, _EXPECTED_0063_STATEMENTS, '0063 typed account fence exact cutoff/source')
+
+def mutation_fixtures_0063(sql):
+    return _followup_mutations(sql, "0063", [
+        ("catalog preflight", "10fb59fbe2436884619dfbc902f29c461f8c20bf23c3637a14bdc12f6266a964", "0"*64),
+        ("cutoff exact sequence", "AND sequence=account_cut_sequence+1", ""),
+        ("source immutability", "AND o.xmin=pg_current_xact_id()::xid", ""),
+        ("same tx cut", "AND c.xmin=pg_current_xact_id()::xid", ""),
+        ("exact source time", "AND c.recorded_at=NEW.recorded_at", ""),
+        ("exact generation", "AND o.source_generation=NEW.account_cut_source_generation", ""),
+        ("exact cutoff", "AND o.cutoff_sequence=NEW.account_cut_sequence", ""),
+        ("legacy on insert", "IF NEW.account_cut_source_kind IS NULL OR NOT EXISTS", "IF NOT EXISTS"),
+    ])
+
+_EXPECTED_0064_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '98570cc5e17053afd2e83a02f501846bea79cd6dcb0702ac50e810024eaca4f5',
+    '0c8748587b69231c1d533bd6f00f31c62d10f85fd0d29a9d2b0eafcf3374b9b1',
+    'b556cb60d01c7a407caf2a79a5c770c55f2a16c33ea8cb31f32125ee0f56dd6c',
+    'ebb3c40b9e5a4df563e5f43fcfb397a2141d7d419217f9b6b5cba338d0307acd',
+    'cddcda6fdc5f52d206b4282d9ee12eae4b7d10c1f8461e9df80ea1d537edc712',
+    'b9d828e0e9a134f4320a88f03d9e7a66df80d6dd2494ffb5afe154821988342e',
+    '622393de42d030f1bb0d0054530905fa094d2733c3c7f8ce9c80fdcbad10f362',
+    '3196e504055222c6017b16368826d908c581c454f69ea9ad6466ce7bf6611d8a',
+    '7211812a9faa89fed757cb8e3c89cba629612e7df5351e390f9e8767ef6c3387',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0064(sql):
+    return _validate_followup(sql, _EXPECTED_0064_STATEMENTS, '0064 exact durable quarantine diagnostic')
+
+def mutation_fixtures_0064(sql):
+    return _followup_mutations(sql, "0064", [
+        ("catalog preflight", "491742feb281f3933a01974a3a6a10ee131bb34a83215239d136883f413e10dd", "0"*64),
+        ("history limit", "OFFSET 4096 LIMIT 1", "OFFSET 1 LIMIT 1"),
+        ("unsupported history", "operation_kind<>'read'", "true"),
+        ("manual review source committed", "AND o.source_xmin=pg_current_xact_id()::xid", ""),
+        ("quarantine receipt denial", "AND a.disposition='quarantine'", "AND false"),
+        ("alert immutable", "IF TG_OP<>'INSERT' THEN PERFORM app.guard_fail(); END IF;", ""),
+        ("quarantine source exact", "(a.account_id,a.source_kind,a.source_operation_id)", "(a.account_id,a.source_kind,NEW.source_operation_id)"),
+    ])
+
+_EXPECTED_0065_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '4e1379b287c45a7866afa8c6b3d1b48a014bc79fcb11292934d342740d860fe8',
+    '51cc0eb341f40f3e16d123df91e24749670c9f4d5991f216cc5b729b7e3d4339',
+    'e65eedd3cfe1f9acc88d5387d1583cd536432cc60b6eb370af3ff318b9c6cd0c',
+    '0b9609683b531622730dfcfa413d51da818976e4532dd488904904dbbb871b3b',
+    'e4298a2b342b91fa4e7d384db1eb61282d9e3168ff096c1e0f4167376d3047e1',
+    '34887bc69b249d2a9eeb50d7882141200da654d3471f4b73849f8faea1c3d751',
+    '11f9ee3fdd01b762c26646ef7f33a80872155a8fe6916a06a049056c0b547e55',
+    'eaf386aa65fd22f00ccaaf4d4a8fd91a79abd4efbe7e5d3ec675b3eeebdfab2b',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0065(sql):
+    return _validate_followup(sql, _EXPECTED_0065_STATEMENTS, "0065 exact pending lock cut provenance")
+
+def mutation_fixtures_0065(sql):
+    return _followup_mutations(sql, "0065", [
+        ('catalog preflight', 'c9573524ae2b8ae70ea26e4e528d342844127031f146dace1f9f095053093a16', '0000000000000000000000000000000000000000000000000000000000000000'),
+        ('source account', 'o.account_id=NEW.account_id', 'true'),
+        ('source operation', 'o.operation_id=NEW.pending_cancelled_by_account_lock_operation_id', 'true'),
+        ('same transaction', 'o.xmin=pg_current_xact_id()::xid', 'true'),
+        ('source head same transaction', 'h.xmin=pg_current_xact_id()::xid', 'true'),
+        ('pending status', "OLD.pending_status IS DISTINCT FROM 'pending'", 'false'),
+        ('source time', 'o.occurred_at=NEW.pending_terminal_at', 'true'),
+        ('exactly one actor', 'pg_catalog.num_nonnulls(pending_cancelled_by_device_id, pending_cancelled_by_account_lock_operation_id) = 1', 'true'),
+        ('system source immutability', "OLD.pending_status = 'cancelled'", 'true'),
+    ])
+
+_EXPECTED_0066_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '25d431a6231d46d28f11186159a24269a907864deb6281c58fc0dc27b35836a1',
+    '10eb5c4c6831f6b123f4305ae3fc5614ecf0e44936f7fe0f59ca1ede0c63aef8',
+    '77dc11776f8bb101ee8dbd27d8905c2e3bf1344fbda9b68c7f86044e3695892e',
+    '3bcad10ebd5b955bd965418516a3d17a04380f377864f21104f60b510a8b88e0',
+    '689d192f702a27fbaa517cbabdbe573fa98849243ff3fb5784afd1ad1af16cf4',
+    'c87830032e10d40ff47e7713b75d8ef394a654fd833f9f822a54331b32dca963',
+    '4fc64df6a959a4841eee14cf59e4f4ecd7b4f9da41dfe12b8964319c5edb7141',
+    '4992061b154d531497dbdbf0147cd8a5d5a6e9989963d87e4ce096e76375a7d2',
+    '365ccc822c7b7464af99d51ac17b2e4a6804f2794cee41ad77b290b236f84564',
+    'd37b58b87268606539f4e7a8e3c8aac85d375bafb69d8eed643c10375dc63022',
+    '8dd23aa198ecc01ee83fac40c88945292a1c1bfe50d21306006142823abe257d',
+    '35d670fdb669146d403a013f11b14d6f66118ad01a90ac133281c3c2999b4d0b',
+    '8cce665493d748e3f9f9724b5609344f123bb00c4c3c94a7c0ec18a9e7fa623e',
+    'deeda13aac1a777fcb42d808c65f36bbb00b6cef200ce9427ba986237e46a514',
+    '6f9842eddcd4d1ec47019666d109d960b15aaae42ca11195c9971120e4c6cbc1',
+    'cdaebf74d3fb69bbbd0879d1966b3cff2d1efc4b5e2fa3df5c4ca92e50729252',
+    '6f314205eb0f2ef8f11bce5f2dc51de7edd7438c4ad1e2df2f9de63a84a6106c',
+    '62208fcff757a75302cfaeabcae07a87505daed7b52ac4bc363b5bb3de222a70',
+    'a3d4e9bbb505097eb8ca27162cac568e574c1780b539b38d27db23f3e9a09760',
+    '7dc3dc06679f133ee1d1b0aa12b8549d3caf3010751e3c89f51211eae65ffd84',
+    'b7f9f19c8ed4a684f2245a1b1a94b445078a2e0bf9aec4fcbe062d5308ba2adf',
+    'f535925bb09073ae9bb380cf26335800287537db2d532d64940dfb209813fdff',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0066(sql):
+    return _validate_followup(sql, _EXPECTED_0066_STATEMENTS, "0066 exact bounded account expiry")
+
+def mutation_fixtures_0066(sql):
+    return _followup_mutations(sql, "0066", [
+        ('catalog preflight', '5ff0bbd856c94b7f2d7bf26f63422497f6da29d637a52fe00b6f791bbc5d1eb2', '0000000000000000000000000000000000000000000000000000000000000000'),
+        ('bounded batch', 'ORDER BY t.sequence LIMIT 64', 'ORDER BY t.sequence'),
+        ('source cutoff', 't.sequence<=o.cutoff_sequence', 'true'),
+        ('actual deadline', 't.expires_at<=observed', 'true'),
+        ('quarantine denied', "AND a.disposition='quarantine'", 'AND false'),
+        ('head CAS', 'NEW.resulting_generation<>h.generation+1', 'false'),
+        ('same tx batch', 'b.xmin=pg_current_xact_id()::xid', 'true'),
+        ('exact member', 'NEW.ticket_id=ANY(b.ticket_ids)', 'true'),
+        ('trace exact', 't.state_at=b.observed_at', 'true'),
+    ])
+
+_EXPECTED_0067_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    'ff48c10bc7683c22dff7f540ddd8dac0fabfe5a369273ffe5814ccf46b291f3a',
+    'e315262717bf85c71d738e997522ed68eada6010944e2c3e90c32ea1cabba271',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0067(sql):
+    return _validate_followup(sql, _EXPECTED_0067_STATEMENTS, "0067 exact owner cut admission")
+
+def mutation_fixtures_0067(sql):
+    return _followup_mutations(sql, "0067", [
+        ('catalog preflight', 'd7d12bca3f065426096a03120a126739f51b3cbaa02c91fa452c624e1ba78582', '0000000000000000000000000000000000000000000000000000000000000000'),
+        ('owner pending', 'OR app.account_ticket_cut_pending(owner_id)', ''),
+        ('actor pending', 'app.account_ticket_cut_pending(NEW.account_id) OR', ''),
+        ('registry ordering', 'ORDER BY account_id FOR UPDATE', 'FOR UPDATE'),
+        ('exact owner recheck', 'current_owner IS DISTINCT FROM owner_id', 'false'),
+        ('view owner recheck', 'NEW.owner_account_id IS DISTINCT FROM owner_id', 'false'),
+        ('insert only', "TG_OP<>'INSERT'", 'false'),
+    ])
+
+_EXPECTED_0068_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    'cb00f654f1dd35210e56d3fecf7dcff147ed79cb1ad33b4d3108bcd063db2a4a',
+    '722f67392eb0f35748492cedb76f6243ab5ab9df732456d11ca82270267b761f',
+    'afd7c237c6549e7b7936128eae5396232db26a499d3212c9bf5778683cbcc9b6',
+    'a2440c8543699a5d0394627cc71f6ba9fb2d5a7670ef115886234e3680103217',
+    '80fcea1e8dbf527a7ca5cbe59df4238659037567f60bbe24ed8ae6d07aa87785',
+    '42b01d45e39a97d868e542dbf47bbbceb46a8b257cc11fa9527b3239f9f824d8',
+    '81b603421d66a7e8e0075a8c1f033942aba87afbccbb8355fd9528ef6d4810a0',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0068(sql):
+    return _validate_followup(sql, _EXPECTED_0068_STATEMENTS, "0068 exact bounded source retry diagnostic")
+
+def mutation_fixtures_0068(sql):
+    return _followup_mutations(sql, "0068", [
+        ('prior catalog pin', 'efde00946592a97c8474c6403361eb3e50b796fa844ac66ae929934a3c25605e', '0'*64),
+        ('bounded retry', 'attempt BETWEEN 1 AND 3', 'attempt BETWEEN 1 AND 4'),
+        ('immutable event', "TG_OP<>'INSERT'", 'false'),
+        ('committed source', 'o.source_xmin=pg_current_xact_id()::xid', 'false'),
+        ('source serialization', 'pg_advisory_xact_lock', 'pg_try_advisory_xact_lock'),
+        ('closed cause', "'57014','unavailable'", "'57014','unavailable','55000'"),
+        ('warning', 'NEW.exhausted:=(NEW.attempt=3)', 'NEW.exhausted:=false'),
+        ('append only ACL', 'GRANT SELECT,INSERT ON TABLE', 'GRANT SELECT,INSERT,UPDATE ON TABLE'),
+    ])
+
+_EXPECTED_0069_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '7453c6ae26c5ae38a80f376f57f9cb0a53d246e9e38f14bd8f8b3d4b75eaf3b5',
+    '95424ed24a11cd71417724bfd215214fcbfb3e765f9924cf0dac19cd5eea911f',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0069(sql):
+    return _validate_followup(sql, _EXPECTED_0069_STATEMENTS, "0069 equivalent ordered ticket history validator")
+
+def mutation_fixtures_0069(sql):
+    return _followup_mutations(sql, "0069", [
+        ('prior catalog pin', 'd517fe57f840f3ac943c8f106d62160b9f52316979637acc72bed1eb2f93be5b', '0'*64),
+        ('strict comparison', 'min_at < previous_max_at', 'min_at <= previous_max_at'),
+        ('null sequences', 'WHERE seq IS NOT NULL AND at IS NOT NULL', 'WHERE at IS NOT NULL'),
+        ('distinct sequence extrema', 'GROUP BY seq', ''),
+        ('previous max', 'lag(max_at)', 'lag(min_at)'),
+        ('current min', 'min(at) AS min_at', 'max(at) AS min_at'),
+        ('duplicate check', 'count(*) <> count(DISTINCT seq)', 'false'),
+        ('guard fail', 'PERFORM app.guard_fail()', 'RETURN NULL'),
+    ])
+
+_EXPECTED_0070_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    '0d33a90c452515b3b0302e81cec8091a842a0cefd8509189cf796df9dbb84032',
+    '7870b249f08d89b510bf41cab6c7a70414349081f1ef3dc9693cd8b69fc390d1',
+    '40d4701408a000c8f291b32c56a503a4124013cc86e963be8aa01cae081ebf8d',
+    '135074b62ddc42c2b9fe0ada5fcd3624782ba261f09219a32d02551020540417',
+    '3806f2850fcfe9d6d5b586b8efd989877f208ab62b95eb532399934f53666f7a',
+    '4f16a3e38573da011acce7e160edd1af00b093c90e6781186a4e37560b577ebb',
+    'd3d5dcbfe2ff5b5d4c7f85adb3a2f566690f360cb4172e9ae6947377ae1d3b54',
+    'a9e92d3e54d89fc9813a199a3e75909eae7b9411a3b3a57e2ee3eaa7902af24a',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0070(sql):
+    return _validate_followup(sql, _EXPECTED_0070_STATEMENTS, "0070 bounded retry rest")
+
+def mutation_fixtures_0070(sql):
+    return _followup_mutations(sql, "0070", [
+        ('prior catalog pin', '8b38279baf9c78731915ac523b35d5989fccc6acdd562b73a8139a6503b5fbbb', '0'*64),
+        ('attempt three', 'source_operation_id,3)', 'source_operation_id,2)'),
+        ('database clock', "date_trunc('second',clock_timestamp())", 'NEW.last_failed_at'),
+        ('no delete', "TG_OP NOT IN ('INSERT','UPDATE')", 'false'),
+        ('monotonic clock', 'observed<OLD.last_failed_at', 'false'),
+    ])
+
+_EXPECTED_0071_STATEMENTS = (
+    'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
+    'edb3be30811d0fdf1e890a441cb2d87d2edb00e3dd7602dc5a33d31c9d4a35b1',
+    '862d2c1e3923faea48daf4dcbd2bc4ca0f10aea9d5ca41c4e73b4a10cc4352eb',
+    'e8eee7d2bf2df63fa85f5047c3329563affa5a393798f9417ea4d45caa72d338',
+    '49d79bf1a34dd336a1ce3825e8f2425af1a4ef5a167335acc0edfcb9371e5f0b',
+    '50b9e28b87d25eff07e2d96fdef11527817059553e41368f184b75db0c727dd2',
+    'bd63411122d690ab69eff068b20b3b4f78b2f38ab29c0d2693ee06484743b66e',
+    'a55612a803928fc90e700a77e9d7b5571124ec6e24022ad7f68166749a13c8b4',
+    '1e7b6eb3aae79f059c7295127539fe1367e9608c48f7923f0898b4c543d4d43c',
+    '9cd02bd0f33ad7968a5a838683588fb1f31859620c96b3e72d45776338f32fa0',
+    '0d417abc38d8c3fe1234decd0095857a9b7c3f6ebb94c715ec6ef1c8e069b3ec',
+    '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098',
+)
+
+def validate_0071(sql):
+    return _validate_followup(sql, _EXPECTED_0071_STATEMENTS, "0071 immediate owner read and signed consume cut")
+
+def mutation_fixtures_0071(sql):
+    return _followup_mutations(sql, "0071", [
+        ('prior catalog pin', '27d0f6fcc378ab6a3b86798ffc963fdc1478cf47e971d373bb1ef5a943ec4fef', '0'*64),
+        ('canonical participant lock', 'ORDER BY account_id FOR UPDATE NOWAIT', 'FOR UPDATE'),
+        ('current owner recheck', 'current_owner IS DISTINCT FROM candidate', 'false'),
+        ('historical owner epoch', 'v.owner_lock_epoch,v.owner_closure_generation)', 'stamp.owner_epoch,stamp.owner_closure)'),
+        ('owner view live', 'NOT app.space_fixture_view_account_current(b.view_session_id)', 'false'),
+        ('signed nonread consume', "OLD.state_kind='issued' AND NEW.state_kind='in_flight'", 'false'),
+        ('signed nonread completion', "OLD.state_kind='in_flight' AND NEW.state_kind='completed'", 'false'),
+        ('historical owner scope', 'v.owner_account_id=p_owner OR s.owner_account_id=p_owner', 's.owner_account_id=p_owner'),
+        ('member binding window', "state_kind IN ('issued','in_flight')", 'false'),
+        ('member permit window', "p.state IN ('issued','served')", 'false'),
+        ('member challenge window', 'c.burned_at IS NULL', 'false'),
+        ('receipt waits for owner windows', 'app.space_fixture_owner_read_wait_until(o.account_id,o.observed_at,observed) IS NOT NULL', 'false'),
+        ('function public ACL', 'FROM PUBLIC;', 'FROM duetvault_worker;'),
+    ])
+
 def _followup_mutations(sql, label, changes):
     result=[]
     for name, old, new in changes:
@@ -37493,6 +37814,31 @@ def mutation_fixtures_0060(sql):
         ("120s lease widened", "NEW.lease_until := observed + interval '120 seconds'", "NEW.lease_until := observed + interval '121 seconds'"),
     ])
 
+
+
+def mutation_fixtures_0061(sql):
+    return _followup_mutations(sql,"0061",[
+        ("unknown upload allowed","OR u.actor_lock_epoch IS NULL","OR false"),
+        ("owner closure forgotten","u.owner_closure_generation)","u.actor_closure_generation)"),
+        ("upload mutation authority omitted","NOT app.space_fixture_upload_account_current(OLD.upload_id)","false"),
+        ("view binding current omitted","NOT app.space_fixture_view_account_current(NEW.view_session_id)","false"),
+        ("write authority check omitted","NOT app.space_fixture_upload_account_current(target)","false"),
+    ])
+
+def mutation_fixtures_0062(sql):
+    return _followup_mutations(sql,"0062",[
+        ("legacy writer serialization weakened","IN SHARE ROW EXCLUSIVE MODE","IN ACCESS SHARE MODE"),
+        ("legacy cut source ignored","WHERE c.mark_kind = 'account'","WHERE false"),
+        ("legacy locked or pending omitted","l.state_kind IN ('locked', 'unlock_pending')","false"),
+        ("legacy closed omitted","a.state_kind = 'closed'","false"),
+        ("cut source transaction omitted","AND xmin=pg_current_xact_id()::xid",""),
+        ("cut source watermark changed","SELECT next_sequence-1 INTO cutoff","SELECT next_sequence INTO cutoff"),
+        ("unresolved admission omitted","IF app.account_ticket_cut_pending(NEW.account_id)","IF false"),
+        ("terminal check omitted","t.state_kind IN ('issued','in_flight')","false"),
+        ("expiry check omitted","t.expires_at>observed","false"),
+        ("live permit check omitted","p.deadline_at>observed","false"),
+        ("receipt identity omitted","REFERENCES app.account_ticket_cut_obligations(account_id,source_kind,source_operation_id)","REFERENCES app.account_ticket_cut_obligations(account_id,source_kind,source_operation_id) ON DELETE CASCADE"),
+    ])
 
 def mutation_fixtures_0043(sql):
     return [
@@ -37763,6 +38109,17 @@ def main() -> int:
         ("0058_space_provider_failure_fixture", MIGRATION_0058, validate_0058, mutation_fixtures_0058),
         ("0059_space_expiry_extension_fixture", MIGRATION_0059, validate_0059, mutation_fixtures_0059),
         ("0060_transfer_reservation_genesis", MIGRATION_0060, validate_0060, mutation_fixtures_0060),
+        ("0062_account_ticket_cut_obligations", MIGRATION_0062, validate_0062, mutation_fixtures_0062),
+        ("0063_account_cut_fence", MIGRATION_0063, validate_0063, mutation_fixtures_0063),
+        ("0064_account_cut_alerts", MIGRATION_0064, validate_0064, mutation_fixtures_0064),
+        ("0065_account_lock_pending_cut", MIGRATION_0065, validate_0065, mutation_fixtures_0065),
+        ("0066_account_ticket_cut_drain", MIGRATION_0066, validate_0066, mutation_fixtures_0066),
+        ("0067_owner_account_cut_admission", MIGRATION_0067, validate_0067, mutation_fixtures_0067),
+        ("0068_account_cut_retry_attempts", MIGRATION_0068, validate_0068, mutation_fixtures_0068),
+        ("0069_account_ticket_history_order", MIGRATION_0069, validate_0069, mutation_fixtures_0069),
+        ("0070_account_cut_retry_rest", MIGRATION_0070, validate_0070, mutation_fixtures_0070),
+        ("0071_owner_live_read_cut", MIGRATION_0071, validate_0071, mutation_fixtures_0071),
+        ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),
         ("recfield chain (cross-file NEW/OLD column "

@@ -189,6 +189,13 @@ pub(crate) async fn load_view_lease(
     let r=sqlx::query("SELECT l.*,extract(epoch FROM l.issued_at)::bigint AS issued,extract(epoch FROM l.expires_at)::bigint AS expires,extract(epoch FROM l.renew_after)::bigint AS renew,extract(epoch FROM l.space_deadline)::bigint AS stored_space_deadline,extract(epoch FROM v.absolute_deadline)::bigint AS view_deadline,v.auth_session_id,v.account_id AS view_account,v.device_id AS view_device,v.space_id AS view_space FROM app.leases l JOIN app.space_fixture_view_sessions v ON v.view_session_id=l.session_id WHERE l.lease_id=$1 AND l.state='active' AND l.access_mode IN('free','time_limited') FOR UPDATE OF l")
         .bind(id.as_uuid()).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
     let session = SessionId::from_uuid(r.try_get("session_id")?).ok_or(INVALID)?;
+    let current: bool = sqlx::query_scalar("SELECT app.space_fixture_view_account_current($1)")
+        .bind(session.as_uuid())
+        .fetch_one(&mut *conn)
+        .await?;
+    if !current {
+        return Err(INVALID);
+    }
     if r.try_get::<Uuid, _>("auth_session_id")? != actor.session_id
         || r.try_get::<Uuid, _>("view_account")? != actor.expected.account_id.as_uuid()
         || r.try_get::<Uuid, _>("view_device")? != actor.device_id.as_uuid()

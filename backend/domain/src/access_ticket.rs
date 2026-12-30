@@ -151,7 +151,10 @@ use crate::cto_policy::{
     TICKET_POST_REVOCATION_MAX_BYTES_PER_ACCOUNT,
     TICKET_POST_REVOCATION_MAX_BYTES_PER_DEVICE_SPACE, TICKET_TTL_SECS,
 };
-use crate::ids::{AccountId, DeviceId, ItemId, LeaseId, SpaceId, TicketId, TicketOperationId};
+use crate::ids::{
+    AccountClosureOperationId, AccountId, AccountLockOperationId, DeviceId, ItemId, LeaseId,
+    SpaceId, TicketId, TicketOperationId,
+};
 use crate::invite::UnixSeconds;
 use crate::lease::{AccountState, DeviceState, MembershipState, PolicyVersion};
 use crate::lifecycle::{LifecycleSnapshot, SpaceLifecycle};
@@ -1373,6 +1376,104 @@ impl PostRevocationChargeRecord {
     }
 }
 
+/// Account-source identity and the immutable, pre-cut journal boundary.
+/// The caller must load it from the committed source transaction; no
+/// authority is derived from these fields alone. Epoch is an account-lock
+/// axis, not a SpaceFence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AccountCutFence {
+    Lock {
+        source: AccountLockOperationId,
+        generation: u64,
+        epoch: u64,
+        cutoff_sequence: u64,
+    },
+    Closure {
+        source: AccountClosureOperationId,
+        generation: u64,
+        cutoff_sequence: u64,
+    },
+}
+
+impl AccountCutFence {
+    #[must_use]
+    pub const fn scope(self) -> RevocationScope {
+        match self {
+            Self::Lock { epoch, .. } if epoch % 2 == 0 => RevocationScope::AccountUnlock,
+            _ => RevocationScope::Account,
+        }
+    }
+
+    #[must_use]
+    pub const fn cutoff_sequence(self) -> u64 {
+        match self {
+            Self::Lock {
+                cutoff_sequence, ..
+            }
+            | Self::Closure {
+                cutoff_sequence, ..
+            } => cutoff_sequence,
+        }
+    }
+
+    #[must_use]
+    pub fn operation_id(self) -> Option<TicketOperationId> {
+        TicketOperationId::from_uuid(match self {
+            Self::Lock { source, .. } => source.as_uuid(),
+            Self::Closure { source, .. } => source.as_uuid(),
+        })
+    }
+
+    fn valid_for(
+        self,
+        scope: RevocationScope,
+        sequence: u64,
+        operation: TicketOperationId,
+    ) -> bool {
+        let shape = match self {
+            Self::Lock {
+                generation, epoch, ..
+            } => (2..=1_000_000_000).contains(&generation) && (1..=1_000_000_000).contains(&epoch),
+            Self::Closure { generation, .. } => generation == 2,
+        };
+        shape
+            && self.scope() == scope
+            && self.cutoff_sequence().checked_add(1) == Some(sequence)
+            && sequence <= 1_000_000_000
+            && self.operation_id() == Some(operation)
+    }
+}
+
+/// Versioned revocation mark fingerprint. Legacy account marks preserve
+/// their old SpaceFence bytes but do not derive an account cutoff from them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RevocationFence {
+    Space(SpaceFence),
+    LegacyAccount(SpaceFence),
+    Account(AccountCutFence),
+}
+
+impl RevocationFence {
+    fn valid_for(
+        self,
+        scope: RevocationScope,
+        sequence: u64,
+        operation: TicketOperationId,
+    ) -> bool {
+        let account = matches!(
+            scope,
+            RevocationScope::Account | RevocationScope::AccountUnlock
+        );
+        match self {
+            Self::Space(f) => !account && f.policy_version.get() != 0,
+            Self::LegacyAccount(f) => account && f.policy_version.get() != 0,
+            Self::Account(f) => f.valid_for(scope, sequence, operation),
+        }
+    }
+}
+
+redacted_debug!(AccountCutFence, RevocationFence);
+
 /// Một dấu thu hồi trong bản ghi: giữ vĩnh viễn trong aggregate
 /// (thiết bị bị thu hồi chặn cấp lại vĩnh viễn theo `DeviceId`;
 /// đặt chỗ H1 không hoàn), `served` đã sắp xếp theo vé.
@@ -1380,7 +1481,7 @@ pub struct RevocationMarkRecord {
     pub sequence: u64,
     pub operation_id: TicketOperationId,
     pub scope: RevocationScope,
-    pub fence: SpaceFence,
+    pub fence: RevocationFence,
     pub committed_at: UnixSeconds,
     pub recorded_at: UnixSeconds,
     pub served: Vec<(TicketId, ByteCount)>,
@@ -1453,7 +1554,7 @@ struct RevocationMark {
     sequence: u64,
     operation_id: TicketOperationId,
     scope: RevocationScope,
-    fence: SpaceFence,
+    fence: RevocationFence,
     committed_at: UnixSeconds,
     recorded_at: UnixSeconds,
     served: Vec<(TicketId, ByteCount)>,
@@ -1649,9 +1750,13 @@ impl AccountAccessTickets {
         match mark.scope {
             RevocationScope::Device { device_id } => binding.device_id == device_id,
             RevocationScope::Member { space_id } => {
-                binding.space_id == space_id
-                    && binding.fence.membership_version <= mark.fence.membership_version
-                    && binding.fence.epoch <= mark.fence.epoch
+                if let RevocationFence::Space(fence) = mark.fence {
+                    binding.space_id == space_id
+                        && binding.fence.membership_version <= fence.membership_version
+                        && binding.fence.epoch <= fence.epoch
+                } else {
+                    true // unreachable for valid storage; fail closed
+                }
             }
             RevocationScope::Account => !marks.iter().any(|other| {
                 other.scope == RevocationScope::AccountUnlock
@@ -1660,9 +1765,13 @@ impl AccountAccessTickets {
             }),
             RevocationScope::AccountUnlock => false,
             RevocationScope::SpaceLocked { space_id, .. } => {
-                binding.space_id == space_id
-                    && binding.fence.epoch <= mark.fence.epoch
-                    && binding.fence.state_version <= mark.fence.state_version
+                if let RevocationFence::Space(fence) = mark.fence {
+                    binding.space_id == space_id
+                        && binding.fence.epoch <= fence.epoch
+                        && binding.fence.state_version <= fence.state_version
+                } else {
+                    true
+                }
             }
         }
     }
@@ -2211,6 +2320,53 @@ impl AccountAccessTickets {
         served: &[(TicketId, ByteCount)],
         now: UnixSeconds,
     ) -> Result<AccessTicketOutcome, AccessTicketError> {
+        // Keep the pre-existing simulation and historical fingerprint API.
+        // The PG adapter must never persist a new legacy account mark.
+        let fence = if matches!(
+            scope,
+            RevocationScope::Account | RevocationScope::AccountUnlock
+        ) {
+            RevocationFence::LegacyAccount(fence_at_revocation)
+        } else {
+            RevocationFence::Space(fence_at_revocation)
+        };
+        self.mark_with_fence(operation_id, scope, fence, committed_at, served, now)
+    }
+
+    /// Record an immediate account cut at the exact pre-cut journal head.
+    /// A late reconciliation may observe expiry but must not backdate a
+    /// mark or reinterpret this cutoff for newer entries.
+    ///
+    /// # Errors
+    /// The source, cutoff, clock or retry does not match the exact mark.
+    pub fn mark_account_cut(
+        &mut self,
+        fence: AccountCutFence,
+        committed_at: UnixSeconds,
+        now: UnixSeconds,
+    ) -> Result<AccessTicketOutcome, AccessTicketError> {
+        let operation_id = fence
+            .operation_id()
+            .ok_or(AccessTicketError::InvalidBinding)?;
+        self.mark_with_fence(
+            operation_id,
+            fence.scope(),
+            RevocationFence::Account(fence),
+            committed_at,
+            &[],
+            now,
+        )
+    }
+
+    fn mark_with_fence(
+        &mut self,
+        operation_id: TicketOperationId,
+        scope: RevocationScope,
+        fence_at_revocation: RevocationFence,
+        committed_at: UnixSeconds,
+        served: &[(TicketId, ByteCount)],
+        now: UnixSeconds,
+    ) -> Result<AccessTicketOutcome, AccessTicketError> {
         self.policy.validate()?;
         self.check_clock(now)?;
         let mut served_sorted: Vec<(TicketId, ByteCount)> = served.to_vec();
@@ -2233,7 +2389,9 @@ impl AccountAccessTickets {
         if self.operation_in_use(operation_id) {
             return Err(AccessTicketError::OperationConflict);
         }
-        if fence_at_revocation.policy_version.get() == 0 || committed_at != now {
+        if !fence_at_revocation.valid_for(scope, self.next_sequence, operation_id)
+            || committed_at != now
+        {
             return Err(AccessTicketError::InvalidBinding);
         }
         let mut seen = HashSet::new();
@@ -2622,7 +2780,9 @@ impl AccountAccessTickets {
                 || mark.sequence <= last_mark_sequence
                 || mark.sequence >= record.next_sequence
                 || !sequences.insert(mark.sequence)
-                || mark.fence.policy_version.get() == 0
+                || !mark
+                    .fence
+                    .valid_for(mark.scope, mark.sequence, mark.operation_id)
                 || mark.committed_at != mark.recorded_at
                 || mark.recorded_at < record.created_at
                 || mark.recorded_at > record.last_event_at
@@ -4573,6 +4733,87 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn typed_account_cut_binds_exact_source_cutoff_and_roundtrips() {
+        let fx = Fx::new();
+        let mut agg = fx.agg();
+        let binding = fx.binding(TicketOperation::Read);
+        fx.issue_ok(&mut agg, binding, 11);
+        let source = AccountLockOperationId::new();
+        let cut = AccountCutFence::Lock {
+            source,
+            generation: 2,
+            epoch: 1,
+            cutoff_sequence: 1,
+        };
+        let stale = AccountCutFence::Lock {
+            source,
+            generation: 2,
+            epoch: 1,
+            cutoff_sequence: 0,
+        };
+        assert_eq!(
+            agg.mark_account_cut(stale, at(12), at(12)).map(|_| ()),
+            Err(AccessTicketError::InvalidBinding)
+        );
+        assert_eq!(state_of(&agg, binding), TicketState::Issued);
+        assert!(matches!(
+            agg.mark_account_cut(cut, at(12), at(12)).expect("mark"),
+            AccessTicketOutcome::Applied { .. }
+        ));
+        assert_eq!(
+            state_of(&agg, binding),
+            TicketState::Revoked { revoked_at: at(12) }
+        );
+        let generation = agg.generation();
+        assert!(matches!(
+            agg.mark_account_cut(cut, at(12), at(13)).expect("retry"),
+            AccessTicketOutcome::AlreadyApplied { .. }
+        ));
+        assert_eq!(agg.generation(), generation);
+        let mut record = agg.to_record();
+        assert_eq!(record.marks[0].fence, RevocationFence::Account(cut));
+        assert_eq!(record.marks[0].sequence, 2);
+        assert_eq!(
+            record.marks[0].operation_id,
+            cut.operation_id().expect("source")
+        );
+        record.marks[0].fence = RevocationFence::Account(stale);
+        assert_eq!(
+            AccountAccessTickets::rehydrate(record, expected(&fx), at(13)).map(|_| ()),
+            Err(AccessTicketError::InvalidRecord)
+        );
+        let mut restored = AccountAccessTickets::rehydrate(agg.to_record(), expected(&fx), at(13))
+            .expect("typed mark round trips");
+        assert!(matches!(
+            restored
+                .mark_account_cut(cut, at(12), at(14))
+                .expect("retry"),
+            AccessTicketOutcome::AlreadyApplied { .. }
+        ));
+    }
+
+    #[test]
+    fn historic_account_fingerprint_is_not_a_typed_cut() {
+        let fx = Fx::new();
+        let mut agg = fx.agg();
+        let old = fence();
+        agg.mark_revocation(
+            TicketOperationId::new(),
+            RevocationScope::Account,
+            old,
+            at(1),
+            &[],
+            at(1),
+        )
+        .expect("historic shape");
+        assert_eq!(
+            agg.to_record().marks[0].fence,
+            RevocationFence::LegacyAccount(old)
+        );
+        assert!(AccountAccessTickets::rehydrate(agg.to_record(), expected(&fx), at(1)).is_ok());
     }
 
     #[test]
@@ -8731,7 +8972,11 @@ mod tests {
                     finish.sequence = 3;
                 }
             },
-            |r| r.marks[0].fence.policy_version = PolicyVersion::new(0),
+            |r| {
+                let mut f = fence();
+                f.policy_version = PolicyVersion::new(0);
+                r.marks[0].fence = RevocationFence::Space(f);
+            },
             |r| {
                 let charge = r.marks[0].charges[0];
                 r.marks[0].charges.push(charge);
@@ -9091,7 +9336,7 @@ mod tests {
                 sequence,
                 operation_id: TicketOperationId::new(),
                 scope: RevocationScope::Member { space_id: fx.space },
-                fence: fence(),
+                fence: RevocationFence::Space(fence()),
                 committed_at: at(0),
                 recorded_at: at(0),
                 served: Vec::new(),

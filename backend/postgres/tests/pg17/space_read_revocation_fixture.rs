@@ -104,7 +104,10 @@ async fn revoke_device_two_spaces_issued_and_inflight_zero_new_bytes() {
 // Create a legitimate 0018 Write issue transaction using an existing exact
 // owner lease/fence/range. No provider bytes, no trigger disable, and no
 // normal executable route; models a historical non-read signed journal.
-async fn seed_legal_nonread_history(account: FixtureVerifiedDevice, source: TicketId) -> Uuid {
+pub(super) async fn seed_legal_nonread_history(
+    account: FixtureVerifiedDevice,
+    source: TicketId,
+) -> Uuid {
     let url = super::super::url(super::super::APP_URL_VAR);
     let mut conn = sqlx::PgConnection::connect(url.as_str()).await.unwrap();
     let mut tx = conn.begin().await.unwrap();

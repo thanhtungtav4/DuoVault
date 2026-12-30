@@ -792,6 +792,32 @@ const fn pending_initiator(restriction: AccountRestriction) -> Option<Restrictio
     }
 }
 
+/// Proof of the exact, freshly applied account-lock operation. The
+/// registry may consume this to terminalize its pending enrollment without
+/// impersonating a primary device or candidate. Storage must additionally
+/// commit the immutable source operation and pending cut in one transaction.
+#[cfg(pg17_tests)]
+pub(crate) struct AccountLockPendingCut {
+    account_id: AccountId,
+    operation_id: AccountLockOperationId,
+    observed_at: UnixSeconds,
+}
+#[cfg(pg17_tests)]
+impl AccountLockPendingCut {
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+    #[must_use]
+    pub const fn operation_id(&self) -> AccountLockOperationId {
+        self.operation_id
+    }
+    #[must_use]
+    pub const fn observed_at(&self) -> UnixSeconds {
+        self.observed_at
+    }
+}
+
 impl AccountAccountLock {
     /// Genesis trong bundle tạo tài khoản: `Unlocked`,
     /// `lock_epoch = 0`, `generation = 1`. Caller production nội
@@ -847,6 +873,41 @@ impl AccountAccountLock {
     #[must_use]
     pub const fn last_operation(&self) -> Option<AccountLockLastOperation> {
         self.state.last_operation
+    }
+
+    /// Return a sealed system cancellation proof for the exact lock
+    /// episode that just applied at the caller's transaction clock.
+    #[must_use]
+    #[cfg(pg17_tests)]
+    pub(crate) fn pending_cut(
+        &self,
+        operation_id: AccountLockOperationId,
+        now: UnixSeconds,
+    ) -> Option<AccountLockPendingCut> {
+        match (self.state.last_operation, self.state.lock_state) {
+            (
+                Some(AccountLockLastOperation {
+                    operation_id: id,
+                    fingerprint: AccountLockOperationFingerprint::Locked { lock_id, .. },
+                }),
+                AccountLockState::Locked {
+                    lock_id: episode,
+                    locked_at,
+                    ..
+                },
+            ) if id == operation_id
+                && lock_id == episode
+                && locked_at == now
+                && self.state.last_event_at == now =>
+            {
+                Some(AccountLockPendingCut {
+                    account_id: self.state.account_id,
+                    operation_id,
+                    observed_at: now,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Deadline mở đang chờ, nếu có; query không mutate.

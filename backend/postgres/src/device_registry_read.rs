@@ -107,6 +107,19 @@ pub(crate) async fn load_locked(
             revoked_at: opt_time(r.try_get("revoked_s")?),
         });
     }
+    // A system-cut slot is reconstructed only from a matching immutable
+    // account-lock source. The legacy actor remains absent.
+    let system_cut = opt_id(
+        h.try_get("pending_cancelled_by_account_lock_operation_id")?,
+        duovault_domain::ids::AccountLockOperationId::from_uuid,
+    )?;
+    if let Some(source) = system_cut {
+        let valid: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM app.account_lock_operations WHERE account_id=$1 AND operation_id=$2 AND operation_kind='locked' AND resulting_state_kind='locked' AND occurred_at=to_timestamp($3))")
+            .bind(a).bind(source.as_uuid()).bind(h.try_get::<i64,_>("pending_terminal_s")?).fetch_one(&mut *conn).await?;
+        if !valid {
+            return Err(INVALID);
+        }
+    }
     let pending = opt_id(
         h.try_get("pending_id")?,
         PendingDeviceEnrollmentId::from_uuid,
@@ -138,6 +151,7 @@ pub(crate) async fn load_locked(
                     h.try_get("pending_cancelled_by_device_id")?,
                     DeviceId::from_uuid,
                 )?,
+                cancelled_by_account_lock_operation_id: system_cut,
             })
         },
     )

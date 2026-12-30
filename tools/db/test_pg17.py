@@ -15,6 +15,7 @@ import uuid
 
 DB = Path(__file__).resolve().parents[2] / "backend" / "db"
 sys.path.insert(0, str(DB))
+import account_ticket_history_order_checks  # noqa: E402
 import db_roles_checks  # noqa: E402
 import executor_checks  # noqa: E402
 import login_checks  # noqa: E402
@@ -239,7 +240,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 60
+LAST_MIGRATION = 71
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -438,9 +439,9 @@ def run(cid, expected_pending, final=True):
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'SELECT')),
             count(*) FILTER (WHERE has_table_privilege('duetvault_app',oid,'INSERT'))
             FROM pg_class WHERE relnamespace='app'::regnamespace AND relkind='r';""")
-        require(stats == ["111|111|109"], "table inventory or app grants mismatch")
+        require(stats == ["117|117|115"], "table inventory or app grants mismatch")
         require(s.send("""SELECT count(*) FROM pg_proc
-            WHERE pronamespace='app'::regnamespace;""") == ["193"], "function inventory")
+            WHERE pronamespace='app'::regnamespace;""") == ["217"], "function inventory")
         require(s.send("""SELECT has_schema_privilege('duetvault_app','migration','USAGE'),
             has_schema_privilege('duetvault_worker','migration','USAGE');""") == ["f|f"],
                 "unexpected migration-schema grants")
@@ -450,7 +451,7 @@ def run(cid, expected_pending, final=True):
             (SELECT count(*) FROM pg_trigger AS t
                 JOIN pg_class AS c ON c.oid=t.tgrelid
                 WHERE c.relnamespace='app'::regnamespace AND NOT t.tgisinternal);""")
-            == ["279|257"], "index or user-trigger inventory mismatch")
+            == ["287|278"], "index or user-trigger inventory mismatch")
         check_append_acl(cid, s)
         require(s.send("""SELECT relname,relowner='duetvault_owner'::regrole,
             has_table_privilege('duetvault_app',oid,'SELECT'),
@@ -534,7 +535,7 @@ def run(cid, expected_pending, final=True):
             AND a.attname='genesis_txid' AND NOT a.attisdropped;""")==["xid8|f|f"],
             "0060 historical run genesis provenance nullable and no default")
         projection_checks.check_catalog(DB, s, version=LAST_MIGRATION)
-        print("catalog: 111 app tables; 193 functions; 279 indexes; 257 user triggers; exact ACL/catalog; state schema private",
+        print("catalog: 116 app tables; 213 functions; 286 indexes; 276 user triggers; exact ACL/catalog; state schema private",
               flush=True)
         require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "unlock failed")
         print(f"applied now={len(pending)}; exact ledger={LAST_MIGRATION}; pending=0", flush=True)
@@ -935,7 +936,10 @@ def check_0028_catalog(s):
             # account_vault_transfers; fingerprint pins its full predicate.
             # 0052 adds exactly the conditional account lock source-cut
             # trigger; full fingerprint pins its predicate and body.
-            == ["0|0|0|0|0|0|0|182|28|0|0|1|0|0|0|2|20|60"],
+            # 0065 adds precisely two referenced-side internal FK
+            # triggers on account_lock_operations. All other measured
+            # 18-axis counts remain unchanged.
+            == ["0|0|0|0|0|0|0|182|29|0|0|1|0|0|0|3|20|62"],
             "0028 inventory, indirect-access or deep "
             "identity drift present")
     require(s.send("""SELECT count(*),
@@ -1318,9 +1322,10 @@ PLANTS_0025 = [
 ]
 
 def check_0026_catalog(s):
-    """Slice 0026 end state: exact pending slot columns,
-    validated canonical constraints, begin-reference table
-    shape and ACL, nothing left _0026."""
+    """Final catalog retains every slice 0026 pending slot axis
+    and validated constraint, plus the exact 0065 immutable system
+    cancellation source; nothing left _0026. Prefix preflight
+    fingerprints still test the historical unmodified shape."""
     cols = s.send("""SELECT a.attname || ':' || ty.typname
         FROM pg_attribute AS a
         JOIN pg_class AS c ON c.oid = a.attrelid
@@ -1343,7 +1348,8 @@ def check_0026_catalog(s):
         "pending_expires_at:timestamptz",
         "pending_terminal_at:timestamptz",
         "pending_cancelled_by_device_id:uuid",
-    ], "0026 pending slot columns mismatch: " + repr(cols))
+        "pending_cancelled_by_account_lock_operation_id:uuid",
+    ], "0026/0065 final pending slot columns mismatch: " + repr(cols))
     cons = s.send("""SELECT conname FROM pg_constraint AS con
         JOIN pg_class AS c ON c.oid = con.conrelid
         WHERE c.relnamespace = 'app'::regnamespace
@@ -1358,7 +1364,8 @@ def check_0026_catalog(s):
             'uq_account_pending_device_begin_refs_generation',
             'ck_account_pending_device_begin_refs_ids',
             'ck_account_pending_device_begin_refs_generation',
-            'ck_account_pending_device_begin_refs_whole_seconds')
+            'ck_account_pending_device_begin_refs_whole_seconds',
+            'fk_device_registry_pending_lock_source')
         ORDER BY conname COLLATE "C";""")
     require(cons == [
         "ck_account_device_registries_pending_ids",
@@ -1369,9 +1376,23 @@ def check_0026_catalog(s):
         "ck_account_pending_device_begin_refs_ids",
         "ck_account_pending_device_begin_refs_whole_seconds",
         "fk_account_pending_device_begin_refs_head",
+        "fk_device_registry_pending_lock_source",
         "pk_account_pending_device_begin_refs",
         "uq_account_pending_device_begin_refs_generation",
-    ], "0026 validated constraints mismatch: " + repr(cons))
+    ], "0026/0065 final validated constraints mismatch: " + repr(cons))
+    require(s.send("""SELECT convalidated,contype,confdeltype,confupdtype,
+        (SELECT array_agg(a.attname::text ORDER BY k.ord)
+         FROM unnest(conkey) WITH ORDINALITY AS k(attnum,ord)
+         JOIN pg_attribute a ON a.attrelid=conrelid AND a.attnum=k.attnum),
+        (SELECT array_agg(a.attname::text ORDER BY k.ord)
+         FROM unnest(confkey) WITH ORDINALITY AS k(attnum,ord)
+         JOIN pg_attribute a ON a.attrelid=confrelid AND a.attnum=k.attnum)
+        FROM pg_constraint
+        WHERE conrelid='app.account_device_registries'::regclass
+          AND confrelid='app.account_lock_operations'::regclass
+          AND conname='fk_device_registry_pending_lock_source';""") ==
+        ["t|f|r|a|{account_id,pending_cancelled_by_account_lock_operation_id}|{account_id,operation_id}"],
+        "0065 exact validated pending cancellation source FK")
     require(s.send("""SELECT count(*) FROM pg_constraint AS con
         JOIN pg_class AS c ON c.oid = con.conrelid
         WHERE c.relnamespace = 'app'::regnamespace
@@ -4483,8 +4504,9 @@ def check_0032_old_matrix_plant(cid):
 
 
 def check_0032_catalog(s):
-    """Slice 0032 end state: the head at 39 columns with the
-    twelve axis columns nullable and default-free in attnum
+    """Final catalog: the slice 0032 head plus one validated 0065
+    nullable source axis (40 columns), with the original twelve
+    axis columns nullable and default-free in attnum
     order, 14 validated check constraints under their
     canonical names, nothing left _0032, and both replaced
     functions owner-only."""
@@ -4529,8 +4551,8 @@ def check_0032_catalog(s):
         FROM pg_class
         WHERE relnamespace = 'app'::regnamespace
           AND relname = 'account_device_registries';""")
-            == ["39|14"],
-            "0032 head shape is not 39 columns, "
+            == ["40|14"],
+            "0032/0065 final head shape is not exactly 40 columns, "
             "14 check constraints")
     cons = s.send("""SELECT conname FROM pg_constraint AS con
         JOIN pg_class AS c ON c.oid = con.conrelid
@@ -4846,7 +4868,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 60,
+    require(files[-1].version == LAST_MIGRATION == 71,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5186,8 +5208,32 @@ def fresh_apply():
         check_preflight_plants(cid,59,[("0059 prior failure receipt ACL drift","GRANT UPDATE ON app.space_fixture_provider_failure_receipts TO duetvault_worker;")])
         run(cid,[59],final=False)
         check_preflight_plants(cid,60,[("0060 prior extension proof ACL drift","GRANT UPDATE ON app.space_fixture_extension_proof_uses TO duetvault_worker;")])
-        run(cid,[LAST_MIGRATION])
+        run(cid,[60],final=False)
+        check_preflight_plants(cid,61,[("0061 prior upload ACL drift","GRANT UPDATE ON app.space_item_uploads TO duetvault_worker;")])
+        run(cid,[61],final=False)
+        check_preflight_plants(cid,62,[("0062 prior epoch function ACL drift","GRANT EXECUTE ON FUNCTION app.space_fixture_upload_account_current(uuid) TO duetvault_worker;")])
+        run(cid,[62],final=False)
+        check_preflight_plants(cid,63,[("0063 prior receipt ACL drift","GRANT UPDATE ON app.account_ticket_cut_expiry_receipts TO duetvault_worker;")])
+        run(cid,[63],final=False)
+        check_preflight_plants(cid,64,[("0064 prior mark ACL drift","GRANT UPDATE ON app.account_access_ticket_revocation_marks TO duetvault_worker;")])
+        run(cid,[64],final=False)
+        check_preflight_plants(cid,65,[("0065 prior lock-source ACL drift","GRANT UPDATE ON app.account_lock_operations TO duetvault_worker;")])
+        run(cid,[65],final=False)
+        check_preflight_plants(cid,66,[("0066 prior lock-source ACL drift","GRANT SELECT ON app.account_lock_operations TO duetvault_worker;")])
+        run(cid,[66],final=False)
+        check_preflight_plants(cid,67,[("0067 prior cut batch ACL drift","GRANT UPDATE ON app.account_ticket_cut_drain_batches TO duetvault_worker;")])
+        run(cid,[67],final=False)
+        check_preflight_plants(cid,68,[("0068 prior cut batch ACL drift","GRANT UPDATE ON app.account_ticket_cut_drain_batches TO duetvault_worker;")])
+        run(cid,[68],final=False)
+        check_preflight_plants(cid,69,[("0069 prior retry journal ACL drift","GRANT UPDATE ON app.account_ticket_cut_retry_attempts TO duetvault_worker;")])
+        run(cid,[69],final=False)
+        check_preflight_plants(cid,70,[("0070 prior retry ACL drift","GRANT UPDATE ON app.account_ticket_cut_retry_attempts TO duetvault_worker;")])
+        run(cid,[70],final=False)
+        check_preflight_plants(cid,71,[("0071 prior read guard ACL drift","GRANT EXECUTE ON FUNCTION app.space_fixture_view_account_current(uuid) TO duetvault_worker;")])
+        run(cid,[71])
         run(cid, ())
+        with contextlib.closing(Session(cid,user="duetvault_app")) as history_session:
+            account_ticket_history_order_checks.check(DB / "migrations", history_session)
         login_checks.check(lambda user: psql(cid, user))
         executor_checks.check_seeded(cid, DATABASE)
         # Real COMMIT cases leave fake rows by design. Run after the older
@@ -5195,6 +5241,240 @@ def fresh_apply():
         space_owner_checks.check(role_session, _0031_genesis_statements, _PRIMARY_0031,
                                  require_verified_owner_composite=True)
         space_owner_checks.check_fingerprint(role_session)
+    legacy_account_cut_upgrade_rejected()
+    typed_account_cut_fence_checks()
+
+
+def legacy_account_cut_upgrade_rejected(kinds=("unaffected", "locked", "unlock_pending", "closed")):
+    """Existing prefix60 synthetic history must be preserved, not rewritten.
+    Structural head bundles exercise historical schema only (not the native
+    account authority, unlock or closure adapters).
+    """
+    for kind in kinds:
+        with fixture() as cid:
+            cmd = psql(cid, "postgres")
+            version = int(subprocess.check_output([*cmd, "-c", "SHOW server_version_num;"], text=True))
+            require(170000 <= version < 180000, "PG major must be 17")
+            subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
+            run(cid, range(1, 61), final=False)
+            db = login_checks.Db(lambda user: psql(cid, user))
+            account, email, _ = login_checks.seed_account(db)
+            other, _, _ = login_checks.seed_account(db)
+            # login seed is intentionally OTP-only. Add the exact closure
+            # genesis rows (account-created instant), as in session_store.rs.
+            db.ok(f"""INSERT INTO app.account_closures(account_id,generation,created_at,last_event_at,state_kind,task_kind)
+                     SELECT account_id,1,created_at,created_at,'active','not_required'
+                     FROM app.accounts WHERE account_id IN ('{account}','{other}');""")
+            if kind in ("locked", "unlock_pending"):
+                # Only the historical, schema-valid head and operation rows;
+                # no invocation of any unlock authority, and no epoch change
+                # back to unlocked. Pending has the real 86400-second deadline.
+                bundle = _0030_lock_statements(account)[-2:]
+                db.ok("BEGIN;\n" + "\n".join(bundle) + "\nCOMMIT;")
+                if kind == "unlock_pending":
+                    bundle = [
+                        _0030_initiate_head_statement(account, _INITIATE_OPERATION_0030, 3),
+                        _0030_operation_statement(account, _INITIATE_OPERATION_0030,
+                                                  "unlock_initiated", "NULL", "unlock_pending", 3),
+                        _0030_history_statement(account, _INITIATE_OPERATION_0030),
+                    ]
+                    db.ok("BEGIN;\n" + "\n".join(bundle) + "\nCOMMIT;")
+            elif kind == "closed":
+                # Structural history following the existing closed-account
+                # fixture; not a native closure path. No backup/cloud resources.
+                op, closure, device = (str(uuid.uuid4()) for _ in range(3))
+                instant = _INSTANT_0030
+                close_bundle = f"""BEGIN;
+                    INSERT INTO app.account_operation_ledger_entries(account_id,operation_id,sequence,
+                      fingerprint,family,kind,outcome,resulting_generation,recorded_at)
+                    VALUES('{account}','{op}',2,decode(repeat('03',32),'hex'),
+                      'account_closure','confirm_closure','closed',2,{instant});
+                    UPDATE app.account_operation_ledgers SET generation=3,entry_count=2,
+                      next_sequence=3,updated_at={instant} WHERE account_id='{account}';
+                    UPDATE app.account_closures SET state_kind='closed',closure_id='{closure}',
+                      closed_at={instant},deletion_deadline={instant}+interval '2592000 seconds',
+                      generation=2,last_event_at={instant},last_operation_id='{op}',
+                      last_operation_kind='confirm_closure',last_operation_device_id='{device}',
+                      last_operation_method='vault_password',last_operation_contact_identity_id='{email}'
+                      WHERE account_id='{account}';
+                    INSERT INTO app.account_closure_obligations(account_id,item_kind,backup_disposition,
+                      status_kind,completed_kind)
+                    VALUES('{account}','backup','no_backup','completed','no_backup');
+                    COMMIT;"""
+                subprocess.run(psql(cid, "duetvault_app"), input=close_bundle, text=True,
+                               stdout=subprocess.DEVNULL, check=True)
+            # Snapshot whole historical rows, including unrelated account
+            # heads and journal rows; deterministic ordering, no secrets.
+            def snapshot():
+                tables = ("accounts", "account_locks", "account_closures", "account_lock_operations",
+                          "account_unlock_initiate_history", "account_closure_obligations",
+                          "account_operation_ledgers", "account_operation_ledger_entries",
+                          "space_fixture_account_read_cuts")
+                return [db.ok(f"SELECT row_to_json(t)::text FROM app.{table} t "
+                              f"WHERE account_id IN ('{account}','{other}') ORDER BY 1;")
+                        for table in tables]
+
+            before = snapshot()
+            require(db.ok(f"SELECT count(*) FROM app.space_fixture_account_read_cuts WHERE account_id='{account}'")
+                    == (["0"] if kind == "unaffected" else ["1"]), "prefix60 cut witness missing")
+            if kind == "closed":
+                require(db.ok(f"""SELECT c.source_kind,c.mark_kind,c.source_generation,
+                    a.state_kind,a.last_operation_id=c.source_operation_id
+                    FROM app.space_fixture_account_read_cuts c JOIN app.account_closures a USING(account_id)
+                    WHERE c.account_id='{account}';""") == ["closure|account|2|closed|t"],
+                    "prefix60 exact closure source mismatch")
+            elif kind != "unaffected":
+                require(db.ok(f"""SELECT c.source_kind,c.mark_kind,c.source_generation,c.lock_epoch,
+                    a.state_kind,c.source_operation_id=o.operation_id
+                    FROM app.space_fixture_account_read_cuts c JOIN app.account_locks a USING(account_id)
+                    JOIN app.account_lock_operations o ON (o.account_id,o.operation_id)=(c.account_id,c.source_operation_id)
+                    WHERE c.account_id='{account}';""") == [f"lock|account|2|1|{kind}|t"],
+                    "prefix60 exact lock source mismatch")
+
+            run(cid, [61], final=False)
+            require(snapshot() == before, "0061 changed historical source/state")
+            if kind == "unaffected":
+                run(cid, [62], final=False)
+                with contextlib.closing(Session(cid)) as session:
+                    session.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+                    complete = plan(session)
+                    require(len(complete.applied) == 62 and [m.version for m in complete.pending] == list(range(63,LAST_MIGRATION+1)),
+                            "prefix60 upgrade reconnect ledger mismatch")
+                    require(session.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"],
+                            "prefix60 reconnect advisory unlock failed")
+                require(snapshot() == before, "unaffected upgrade changed state")
+                require(db.ok("SELECT count(*) FROM app.account_ticket_cut_obligations;") == ["0"],
+                        "unaffected upgrade invented obligation")
+                with contextlib.closing(Session(cid, user="duetvault_app")) as session:
+                    projection_checks.check_catalog(DB, session, version=62)
+                    require(session.send("""SELECT relname,relowner='duetvault_owner'::regrole,
+                         has_table_privilege('duetvault_app',oid,'SELECT'),
+                         has_table_privilege('duetvault_app',oid,'INSERT'),
+                         has_table_privilege('duetvault_app',oid,'UPDATE,DELETE'),
+                         has_table_privilege('duetvault_worker',oid,'SELECT,INSERT,UPDATE,DELETE'),
+                         has_table_privilege('public',oid,'SELECT,INSERT,UPDATE,DELETE')
+                        FROM pg_class WHERE oid IN ('app.account_ticket_cut_obligations'::regclass,
+                          'app.account_ticket_cut_expiry_receipts'::regclass) ORDER BY relname;""")
+                        == ["account_ticket_cut_expiry_receipts|t|t|t|f|f|f",
+                            "account_ticket_cut_obligations|t|t|t|f|f|f"],
+                        "0062 exact obligation/receipt owner and ACL")
+                print("0062 prefix60 unaffected: apply/reconnect, unchanged history/catalog/ACL", flush=True)
+                continue
+
+            migration = next(m for m in runner.discover_migrations(DB / "migrations") if m.version == 62)
+            _begin, insert, source, _verify = runner.build_apply_steps(migration)
+            data = (DB / "migrations" / source.source_name).read_bytes()
+            require(runner.validate_file_bytes(migration.name, data) == source.source_sha256, migration.name)
+            with contextlib.closing(Session(cid, on_error_stop=False)) as s:
+                s.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
+                s.send("BEGIN;")
+                s.bind(insert.sql, insert.parameters)
+                errors, probe = send_planted_migration(s, base64.b64encode(data).decode("ascii"))
+                s.send("ROLLBACK;")
+                require_preflight_rejection(62, f"committed prefix60 {kind} account cut",
+                                            preflight_message(migration.name, data), errors, probe)
+                require(s.send("SELECT count(*) FROM migration.applied_migrations;") == ["61"],
+                        "0062 legacy refusal changed migration ledger")
+                require(s.send("SELECT to_regclass('app.account_ticket_cut_obligations') IS NULL,"
+                               "to_regclass('app.account_ticket_cut_expiry_receipts') IS NULL;") == ["t|t"],
+                        "0062 legacy refusal left obligation or receipt tables")
+                require(s.send(runner.ADVISORY_UNLOCK_STATEMENT) == ["t"], "advisory lock release failed")
+            require(snapshot() == before, "0062 legacy refusal changed source/state/history")
+            print(f"0062 committed prefix60 legacy {kind}: refusal, history and ledger unchanged",
+                  flush=True)
+
+
+def typed_account_cut_fence_checks():
+    """Exercise exact old/new mark rows in disposable PG17.
+    The account-head bundles are structural legacy fixtures, not a native
+    lock adapter. No unlock/closure operation or synthetic receipt.
+    """
+    with fixture() as cid:
+        cmd = psql(cid, "postgres")
+        subprocess.run([*cmd, "-f", "-"], input=(DB / "bootstrap/0000_roles.sql").read_bytes(), check=True)
+        run(cid, range(1, 63), final=False)
+        db = login_checks.Db(lambda user: psql(cid, user))
+        instant = _INSTANT_0030
+
+        def ticket_genesis(account):
+            db.ok(f"""BEGIN; INSERT INTO app.account_access_tickets
+                (account_id,generation,next_sequence,created_at,last_event_at,
+                 policy_ttl_secs,policy_max_range_bytes,policy_max_outstanding_per_device_space,
+                 policy_max_outstanding_per_account,policy_max_issued_per_minute,
+                 policy_post_revocation_max_bytes_per_device_space,policy_post_revocation_max_bytes_per_account)
+                VALUES('{account}',1,1,{instant},{instant},90,67108864,4,20,60,268435456,1342177280);
+                COMMIT;""")
+
+        def mark_bundle(account, *, typed, cutoff=0, generation=2, source=None, source_lock=True):
+            op = _LOCK_OPERATION_0030
+            prefix = "\n".join(_0030_lock_statements(account)[-2:]) if source_lock else ""
+            if typed:
+                columns = "account_cut_source_kind,account_cut_source_operation_id,account_cut_source_generation,account_cut_lock_epoch,account_cut_sequence"
+                values = f"'lock','{source or op}',{generation},1,{cutoff}"
+            else:
+                columns = "fence_epoch,fence_policy_version,fence_membership_version,fence_manifest_version,fence_state_version"
+                values = "1,1,1,1,1"
+            return f"""BEGIN;
+                {prefix}
+                UPDATE app.account_access_tickets SET generation=2,next_sequence=2,
+                    last_event_at={instant},last_mutation_kind='mark_revocation',
+                    last_mutation_operation_id='{op}',last_mutation_sequence=1
+                    WHERE account_id='{account}';
+                INSERT INTO app.account_access_ticket_revocation_marks
+                   (account_id,sequence,operation_id,scope_kind,recorded_at,{columns})
+                   VALUES('{account}',1,'{op}','account',{instant},{values});
+                INSERT INTO app.account_access_ticket_refs(account_id,operation_id)
+                    VALUES('{account}','{op}');
+                COMMIT;"""
+
+        legacy, _, _ = login_checks.seed_account(db)
+        ticket_genesis(legacy)
+        db.ok(mark_bundle(legacy, typed=False))
+        old = db.ok(f"""SELECT fence_epoch,fence_policy_version,fence_membership_version,
+                     fence_manifest_version,fence_state_version,recorded_at,operation_id
+                   FROM app.account_access_ticket_revocation_marks WHERE account_id='{legacy}';""")
+        require(len(old)==1 and old[0].startswith("1|1|1|1|1|"), "missing original legacy mark")
+        run(cid,[63],final=False)
+        require(db.ok(f"""SELECT fence_epoch,fence_policy_version,fence_membership_version,
+                     fence_manifest_version,fence_state_version,recorded_at,operation_id
+                   FROM app.account_access_ticket_revocation_marks WHERE account_id='{legacy}';""")==old,
+                "0063 changed historical fingerprint")
+        require(db.ok(f"""SELECT num_nonnulls(account_cut_source_kind,account_cut_source_operation_id,
+                    account_cut_source_generation,account_cut_lock_epoch,account_cut_sequence)
+                    FROM app.account_access_ticket_revocation_marks WHERE account_id='{legacy}';""")==["0"],
+                "0063 invented legacy cutoff")
+
+        account, _, _ = login_checks.seed_account(db)
+        ticket_genesis(account)
+        for label, args in (
+            ("new legacy refused", {"typed":False}),
+            ("wrong source refused", {"typed":True,"source":str(uuid.uuid4())}),
+            ("wrong generation refused", {"typed":True,"generation":3}),
+            ("wrong cutoff refused", {"typed":True,"cutoff":1}),
+        ):
+            db.refused(label,mark_bundle(account,**args),"55000")
+            require(db.ok(f"""SELECT generation,next_sequence,
+                     (SELECT count(*) FROM app.account_ticket_cut_obligations WHERE account_id='{account}'),
+                     (SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id='{account}')
+                    FROM app.account_access_tickets WHERE account_id='{account}';""")==["1|1|0|0"],
+                    "refused typed mark partially applied")
+        db.ok(mark_bundle(account, typed=True))
+        require(db.ok(f"""SELECT sequence,account_cut_source_kind,account_cut_source_operation_id=operation_id,
+                account_cut_source_generation,account_cut_lock_epoch,account_cut_sequence,
+                num_nonnulls(fence_epoch,fence_policy_version,fence_membership_version,
+                    fence_manifest_version,fence_state_version)
+                FROM app.account_access_ticket_revocation_marks WHERE account_id='{account}';""")
+                ==["1|lock|t|2|1|0|0"],"typed exact marker mismatch")
+        late, _, _ = login_checks.seed_account(db)
+        ticket_genesis(late)
+        db.ok("BEGIN;\n"+"\n".join(_0030_lock_statements(late)[-2:])+"\nCOMMIT;")
+        db.refused("late committed source refused",mark_bundle(late,typed=True,source_lock=False),"55000")
+        require(db.ok(f"""SELECT generation,next_sequence,
+                 (SELECT count(*) FROM app.account_ticket_cut_obligations WHERE account_id='{late}'),
+                 (SELECT count(*) FROM app.account_access_ticket_revocation_marks WHERE account_id='{late}')
+                FROM app.account_access_tickets WHERE account_id='{late}';""")==["1|1|1|0"],
+                "late mark mutated existing obligation")
+        print("0063 old mark retained, exact source accepted and 5 negative bundles rolled back",flush=True)
 
 
 def historical_owner():
@@ -6245,7 +6525,7 @@ def relay_egress_tests():
             projection_checks.check_catalog(DB,migrated,version=54)
         with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
             require(existing.send("SELECT (SELECT count(*) FROM app.space_fixture_transfer_runs),(SELECT count(*) FROM app.space_fixture_transfer_objects),(SELECT count(*) FROM app.space_upload_fence_witnesses),NOT EXISTS((SELECT object_id FROM app.space_upload_object_registry EXCEPT SELECT object_id FROM app.space_fixture_object_ids WHERE origin='upload') UNION ALL (SELECT object_id FROM app.space_fixture_object_ids EXCEPT SELECT object_id FROM app.space_upload_object_registry));")==["0|0|0|t"],"0054 inferred transfer state or incorrect historical object identity backfill")
-        for version in range(55,61):
+        for version in range(55,LAST_MIGRATION+1):
             run(cid,[version],final=False)
             with contextlib.closing(Session(cid)) as migrated:
                 migrated.send("\n".join(runner.SESSION_SETUP_STATEMENTS))
@@ -6257,7 +6537,7 @@ def relay_egress_tests():
                     require(existing.send("SELECT (SELECT count(*) FROM app.space_fixture_transfer_runs),(SELECT count(*) FROM app.space_fixture_transfer_objects),(SELECT count(*) FROM app.space_upload_fence_witnesses),NOT EXISTS((SELECT object_id FROM app.space_upload_object_registry EXCEPT SELECT object_id FROM app.space_fixture_object_ids WHERE origin='upload') UNION ALL (SELECT object_id FROM app.space_fixture_object_ids EXCEPT SELECT object_id FROM app.space_upload_object_registry));")==["0|0|0|t"],"0055 altered historical transfer/object facts")
         with contextlib.closing(Session(cid,user="duetvault_app")) as existing:
             require(existing.send("SELECT (SELECT count(*) FROM app.space_fixture_delete_mode_refs),(SELECT count(*) FROM app.space_fixture_cloud_migration_runs),(SELECT count(*) FROM app.space_fixture_cloud_migration_objects),(SELECT count(*) FROM app.space_fixture_provider_failure_receipts),(SELECT count(*) FROM app.space_fixture_expiry_observations),(SELECT count(*) FROM app.space_fixture_expiry_extensions),(SELECT count(*) FROM app.space_fixture_extension_proof_uses);")==["0|0|0|0|0|0|0"],"followup inferred historical state")
-        print("0045–0060 populated upgrade: exact existing relay rows/counters, refs and directives; historical OTP session/rate limits unchanged, no inferred historical device/read/deletion/security/transfer binding; exact historical object identity backfill; reconnect no pending",flush=True)
+        print("0045–0069 populated upgrade: exact existing relay rows/counters, refs and directives; historical OTP session/rate limits unchanged, no inferred historical device/read/deletion/security/transfer binding; exact historical object identity backfill; reconnect no pending",flush=True)
 
 def relay_allowance_tests():
     """0045 real app grant; every rejected bundle rolls back without spend."""
