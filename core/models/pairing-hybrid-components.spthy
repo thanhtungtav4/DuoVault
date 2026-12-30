@@ -1,0 +1,64 @@
+theory DuetVault_Pairing_Hybrid_Components
+begin
+
+// Ideal hybrid: X25519-like DH plus independent ideal PQ encapsulation.
+// QR is public (copied). The scanned offer binding is an independent
+// authenticated local fact, not an attacker-supplied public-key assertion.
+// The one-time KEM secrets and sender encapsulation coins never leak here.
+// One component shared secret can leak, but not both in the same execution.
+builtins: diffie-hellman, asymmetric-encryption, hashing
+
+rule Offer:
+  let xp = 'g'^~x
+      qp = pk(~qsk)
+      oh = h(<~sid,xp,qp>)
+  in
+  [ Fr(~sid), Fr(~qr), Fr(~x), Fr(~qsk) ]
+  --[ Offered(~sid,oh) ]->
+  [ !Scanned(~sid,~qr,oh,xp,qp), Receiver(~sid,~qr,oh,~x,~qsk),
+    Out(<~sid,~qr,oh,xp,qp>) ]
+
+rule Encapsulate:
+  let ep = 'g'^~e
+      ct = aenc(~pq,qp)
+      dh = xp^~e
+      hybrid = h(<'hybrid',dh,~pq>) // HYBRID_SENDER
+      psk = h(<'psk',qr,hybrid,oh,ep,ct>)
+  in
+  [ !Scanned(sid,qr,oh,xp,qp), Fr(~e), Fr(~pq) ]
+  --[ HonestPsk(sid,ep,ct,psk) ]->
+  [ Out(<sid,ep,ct>), LeakChoice(sid,ep,ct,dh,~pq) ]
+
+rule Decapsulate:
+  let ct = aenc(pq,pk(qsk))
+      dh = ep^x
+      hybrid = h(<'hybrid',dh,pq>) // HYBRID_RECEIVER
+      psk = h(<'psk',qr,hybrid,oh,ep,ct>) // HYBRID_AGREEMENT
+  in
+  [ Receiver(sid,qr,oh,x,qsk), In(<sid,ep,ct>) ]
+  --[ ReceiverPsk(sid,ep,ct,psk) ]-> [ ]
+
+rule Leak_Classical_Component:
+  [ LeakChoice(sid,ep,ct,dh,pq) ]
+  --[ ClassicalLeak(sid,ep,ct) ]-> [ Out(dh) ]
+
+rule Leak_PQ_Component:
+  [ LeakChoice(sid,ep,ct,dh,pq) ]
+  --[ PQLeak(sid,ep,ct) ]-> [ Out(pq) ]
+
+lemma hybrid_agreement_reachable: exists-trace
+  "Ex s e c k #i #j. HonestPsk(s,e,c,k) @ i
+    & ReceiverPsk(s,e,c,k) @ j & #i < #j"
+
+lemma hybrid_classical_leak_reachable: exists-trace
+  "Ex s e c k #i #j. HonestPsk(s,e,c,k) @ i
+    & ClassicalLeak(s,e,c) @ j & #i < #j"
+
+lemma hybrid_pq_leak_reachable: exists-trace
+  "Ex s e c k #i #j. HonestPsk(s,e,c,k) @ i
+    & PQLeak(s,e,c) @ j & #i < #j"
+
+lemma hybrid_one_component_secrecy:
+  "All s e c k #i. HonestPsk(s,e,c,k) @ i ==> not (Ex #j. K(k) @ j)"
+
+end

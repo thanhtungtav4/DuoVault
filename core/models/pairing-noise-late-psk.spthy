@@ -1,0 +1,36 @@
+theory DuetVault_Pairing_Noise_Late_PSK
+begin
+
+// A projection of an honestly matched, established NNpsk0 session: collapse
+// the two matching role events of pairing-noise-psk into one fresh pair of
+// independent ephemerals. Public transcript, both identity keys and even
+// the one-time PSK are disclosed after establishment. The ee exponents
+// remain secret. This does NOT model active sessions starting after PSK
+// compromise; the previous authentication result is the interface premise.
+builtins: diffie-hellman, symmetric-encryption, hashing
+
+rule Established_Honest_Session:
+  let ei = 'g'^~ei
+      er = 'g'^~er
+      k = h(<'transport',~psk,ei^~er,~offer,~encap,ei,er>) // FS_KDF
+      m1 = senc(<'empty',~offer,~encap,ei>,h(<'m1',~psk,~offer,~encap,ei>))
+      m2 = senc(<~nonce,~offer,~encap,ei,er>,k)
+  in
+  [ Fr(~sid), Fr(~ei), Fr(~er), Fr(~psk), Fr(~offer), Fr(~encap),
+    Fr(~nonce), Fr(~source_lt), Fr(~dest_lt) ]
+  --[ Established(~sid,k) ]->
+  [ Out(<~sid,~offer,~encap,ei,er,h(~nonce),m1,m2>),
+    LateSecrets(~sid,~psk,~source_lt,~dest_lt,k,~ei) ]
+
+rule Reveal_Late:
+  [ LateSecrets(sid,psk,source_lt,dest_lt,k,ei) ]
+  --[ LateDisclosure(sid) ]-> [ Out(<psk,source_lt,dest_lt>) ] // FS_LEAK
+
+lemma late_psk_joint_disclosure_reachable: exists-trace
+  "Ex s k #a #b. Established(s,k) @ a & LateDisclosure(s) @ b & #a < #b"
+
+lemma late_psk_ee_secrecy:
+  "All s k #a #b. Established(s,k) @ a & LateDisclosure(s) @ b & #a < #b
+    ==> not (Ex #j. K(k) @ j)"
+
+end

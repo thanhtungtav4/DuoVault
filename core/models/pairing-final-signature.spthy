@@ -1,0 +1,60 @@
+theory DuetVault_Pairing_Final_Signature
+begin
+
+// Source signs transcript + final body (transfer, session terms, destination,
+// source key, package-key commitment). Treat signature as public, stronger
+// than real encrypted transport, and allow a chosen-message source oracle.
+// A receiver gets an independently verified account key and its actual
+// session transcript; compare/transport gates from other modules are not
+// assumed proven by this model.
+builtins: signing
+
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Register_Source:
+  [ Fr(~sk), Fr(~transfer), Fr(~dest) ]
+  --[ Registered(pk(~sk),~transfer,~dest) ]->
+  [ !VerifiedSource(pk(~sk),~transfer,~dest), !SigningKey(~sk),
+    Out(<pk(~sk),~transfer,~dest>) ]
+
+rule New_Receiver_Session:
+  [ !VerifiedSource(src,transfer,dest), Fr(~transcript) ]
+  --[ Session(src,transfer,dest,~transcript) ]->
+  [ ReceiveOnce(src,transfer,dest,~transcript),
+    Out(<src,transfer,dest,~transcript>) ]
+
+rule Source_Sign:
+  let body = <transfer,dest,pk(sk),transcript,material>
+      signed = <transcript,body> // FINAL_SIGN_TRANSCRIPT
+  in
+  [ !SigningKey(sk), In(<pk(sk),transfer,dest,transcript,material>) ]
+  --[ SourceSigned(pk(sk),transfer,dest,transcript,material) ]->
+  [ Out(<transcript,body,sign(signed,sk)>) ]
+
+rule Receive:
+  let body = <transfer,dest,src,terms_session,material>
+      signed = <transcript,body> // FINAL_VERIFY_TRANSCRIPT
+  in
+  [ ReceiveOnce(src,transfer,dest,transcript), In(<transcript,body,sig>) ]
+  --[ Eq(terms_session,transcript), // FINAL_TERMS_SESSION
+      Eq(verify(sig,signed,src),true),
+      FinalAccepted(src,transfer,dest,transcript,material) ]-> [ ] // FINAL_ONCE
+
+rule Reveal_Source_Key:
+  [ !SigningKey(sk) ] --[ SourceKeyLeaked(pk(sk)) ]-> [ Out(sk) ]
+
+lemma final_signature_reachable: exists-trace
+  "Ex s tr d t m #a #b. SourceSigned(s,tr,d,t,m) @ a
+    & FinalAccepted(s,tr,d,t,m) @ b & #a < #b"
+
+lemma final_signature_transcript_authentication:
+  "All s tr d t m #b. FinalAccepted(s,tr,d,t,m) @ b
+   ==> (Ex #a. SourceSigned(s,tr,d,t,m) @ a & #a < #b)
+       | (Ex #l. SourceKeyLeaked(s) @ l & #l < #b)"
+
+lemma final_signature_receive_once:
+  "All s tr d t m m2 #a #b. FinalAccepted(s,tr,d,t,m) @ a
+    & FinalAccepted(s,tr,d,t,m2) @ b ==> #a = #b"
+
+end

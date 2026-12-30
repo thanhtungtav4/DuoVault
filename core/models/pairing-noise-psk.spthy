@@ -1,0 +1,92 @@
+theory DuetVault_Pairing_Noise_PSK
+begin
+
+// Symbolic NNpsk0, individual AEAD messages and DH ee, not the Snow
+// algorithm implementation. psk is the honest encapsulation's context-bound
+// secret, assumed by this module (see the hybrid component model). Every
+// source scan may generate a new ephemeral; the receiver offer is linear.
+// Long-term identity signing/KEM keys are not used to derive Noise keys.
+builtins: diffie-hellman, symmetric-encryption, hashing
+
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Honest_Offer_Context:
+  let oh = h(<'offer',~sid, h(~nonce)>)
+  in
+  [ Fr(~sid), Fr(~psk), Fr(~nonce), Fr(~encap), Fr(~source_lt), Fr(~destination_lt) ]
+  --[ Context(~sid,oh,~encap) ]->
+  [ !InitiatorContext(~sid,oh,~encap,~psk,h(~nonce),<~source_lt,~destination_lt>),
+    DOffer(~sid,oh,~encap,~psk,~nonce), Out(<~sid,oh,~encap,h(~nonce)>) ]
+
+rule Source_First:
+  let ei = 'g'^~ei
+      k1 = h(<'m1',psk,oh,encap,ei>)
+      m1 = senc(<'empty',oh,encap,ei>,k1)
+  in
+  [ !InitiatorContext(sid,oh,encap,psk,commit,lt), Fr(~ei) ]
+  --[ SourceFirst(sid,oh,encap,ei) ]->
+  [ SourcePending(sid,oh,encap,psk,commit,~ei,lt),
+    Out(<sid,oh,encap,ei,m1>) ] // NOISE_M1_OUT
+
+rule Destination_Reply:
+  let er = 'g'^~er
+      k1 = h(<'m1',psk,oh,encap,ei>)
+      k = h(<'transport',psk,ei^~er,oh,encap,ei,er>) // NOISE_DST_KDF
+      m2 = senc(<nonce,oh,encap,ei,er>,k)
+      t = h(<oh,encap,ei,er,nonce>)
+  in
+  [ DOffer(sid,oh,encap,psk,nonce), Fr(~er),
+    In(<sid,oh,encap,ei,senc(<'empty',oh,encap,ei>,k1)>) ] // NOISE_M1_IN
+  --[ DestinationReply(sid,oh,encap,ei,er,k,t) ]->
+  [ Out(<sid,oh,encap,er,m2>) ] // NOISE_REPLY_OUT
+
+rule Source_Read_Reply:
+  let ei = 'g'^e
+      k = h(<'transport',psk,er^e,oh,encap,ei,er>) // NOISE_SRC_KDF
+      t = h(<oh,encap,ei,er,nonce>)
+  in
+  [ SourcePending(sid,oh,encap,psk,commit,e,lt),
+    In(<sid,oh,encap,er,senc(<nonce,oh,encap,ei,er>,k)>) ] // NOISE_M2_IN
+  --[ Eq(h(nonce),commit), SourceComplete(sid,oh,encap,ei,er,k,t) ]->
+  [ !Finished(sid,lt,k) ] // NOISE_SOURCE_OUT
+
+rule Reveal_Long_Term_After_Session:
+  [ !Finished(sid,lt,k) ] --[ LongTermLeak(sid) ]-> [ Out(lt) ] // NOISE_LATE_LEAK
+
+lemma noise_honest_complete: exists-trace
+  "Ex s o c i r k t #a #b #d. SourceFirst(s,o,c,i) @ a
+    & DestinationReply(s,o,c,i,r,k,t) @ b
+    & SourceComplete(s,o,c,i,r,k,t) @ d & #a < #b & #b < #d"
+
+lemma noise_dest_authenticates_initiator:
+  "All s o c i r k t #d. DestinationReply(s,o,c,i,r,k,t) @ d
+    ==> (Ex #a. SourceFirst(s,o,c,i) @ a & #a < #d)"
+
+lemma noise_initiator_authenticates_dest:
+  "All s o c i r k t #d. SourceComplete(s,o,c,i,r,k,t) @ d
+    ==> (Ex #b. DestinationReply(s,o,c,i,r,k,t) @ b & #b < #d)"
+
+lemma noise_session_secret:
+  "All s o c i r k t #d. SourceComplete(s,o,c,i,r,k,t) @ d
+    ==> not (Ex #j. K(k) @ j)"
+
+lemma noise_late_lt_reachable: exists-trace
+  "Ex s o c i r k t #d #l. SourceComplete(s,o,c,i,r,k,t) @ d
+    & LongTermLeak(s) @ l & #d < #l"
+
+lemma noise_late_lt_secrecy:
+  "All s o c i r k t #d #l. SourceComplete(s,o,c,i,r,k,t) @ d
+    & LongTermLeak(s) @ l & #d < #l ==> not (Ex #j. K(k) @ j)"
+
+lemma noise_receiver_once:
+  "All s o c i r k t o2 c2 i2 r2 k2 t2 #a #b.
+   DestinationReply(s,o,c,i,r,k,t) @ a
+   & DestinationReply(s,o2,c2,i2,r2,k2,t2) @ b ==> #a = #b"
+
+lemma noise_initiator_once:
+  "All s o c i r k t r2 k2 t2 #a #b.
+   SourceComplete(s,o,c,i,r,k,t) @ a
+   & SourceComplete(s,o,c,i,r2,k2,t2) @ b ==> #a = #b"
+
+end
