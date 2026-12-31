@@ -6047,6 +6047,173 @@ mod tests {
         )
     }
 
+    fn g4_security_email() -> NotificationDelivery {
+        let assertion = VerifiedNotificationEnqueueAssertion::from_server_verification(
+            delivery_id(101),
+            NotificationSource::DeviceRegistry(
+                DeviceOperationId::from_uuid(Uuid::from_u128(100)).unwrap(),
+            ),
+            NotificationKind::Device(DeviceNotificationKind::EnrollmentRateLimitWarning {
+                device_id: device(9),
+                primary_device_id: device(2),
+            }),
+            email_recipient(),
+            NotificationContext::Account(account(1)),
+            ts(OCC),
+            NotificationDeliveryPolicy {
+                max_attempts: 8,
+                initial_backoff_seconds: 60,
+                max_backoff_seconds: 21600,
+                jitter_percent: 20,
+                claim_ttl_seconds: 60,
+                max_delivery_age_seconds: 259200,
+                terminal_retention_seconds: 7776000,
+            },
+        );
+        let mail = NotificationDelivery::create(assertion, ts(OCC)).unwrap();
+        assert_eq!(mail.priority(), NotificationPriority::Security);
+        mail
+    }
+
+    #[test]
+    fn g4_security_email_eight_attempts_across_restarts() {
+        for sign in [-1, 1] {
+            let mut mail = g4_security_email();
+            let mut now = OCC;
+            for attempt in 1_u32..=8 {
+                let op = 200 + u128::from(attempt) * 2;
+                let claim = 300 + u128::from(attempt);
+                let effects = applied_effects(claim_still(&mut mail, op, claim, now).unwrap());
+                assert!(
+                    matches!(&effects[..],[NotificationDeliveryEffect::Dispatch{attempt:n,claim_expires_at,..}] if *n==attempt && *claim_expires_at==ts(now+60))
+                );
+                mail = rehydrate_ok(&mail, now);
+                let failure = NotificationFailureClass::TransientProvider;
+                let delay = 60_i64 << (attempt - 1);
+                let jitter = if attempt == 8 { 0 } else { sign * delay / 5 };
+                let generation = mail.generation();
+                let state = mail.state();
+                assert_eq!(
+                    fail(&mut mail, op + 1, claim, failure, jitter + sign, now).unwrap_err(),
+                    NotificationDeliveryError::AssertionMismatch
+                );
+                assert_eq!(mail.generation(), generation);
+                assert_eq!(mail.state(), state);
+                let effects =
+                    applied_effects(fail(&mut mail, op + 1, claim, failure, jitter, now).unwrap());
+                mail = rehydrate_ok(&mail, now);
+                assert_eq!(
+                    fail(&mut mail, op + 1, claim, failure, jitter, now).unwrap(),
+                    NotificationDeliveryOutcome::AlreadyApplied
+                );
+                assert_eq!(mail.attempts_done(), attempt);
+                assert_eq!(mail.generation(), generation + 1);
+                if attempt == 8 {
+                    assert_eq!(
+                        effects,
+                        vec![
+                            NotificationDeliveryEffect::NotificationDeadLettered {
+                                attempts: 8,
+                                last_failure: failure
+                            },
+                            NotificationDeliveryEffect::AlertOperations {
+                                attempts: 8,
+                                last_failure: failure
+                            }
+                        ]
+                    );
+                    let terminal = mail.state();
+                    assert_eq!(
+                        claim_still(&mut mail, 500, 501, now + 1).unwrap_err(),
+                        NotificationDeliveryError::InvalidState
+                    );
+                    assert_eq!(mail.state(), terminal);
+                    assert_eq!(mail.generation(), generation + 1);
+                } else {
+                    now += delay + jitter;
+                    assert_eq!(
+                        effects,
+                        vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                            attempt,
+                            next_attempt_at: ts(now)
+                        }]
+                    );
+                    assert_eq!(
+                        claim_still(&mut mail, op + 2, claim + 1, now - 1).unwrap(),
+                        NotificationDeliveryOutcome::NoChange
+                    );
+                    assert_eq!(mail.generation(), generation + 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn g4_security_email_claim_and_age_edges() {
+        for offset in [-1, 0, 1] {
+            let mut mail = g4_security_email();
+            applied_effects(claim_still(&mut mail, 200, 300, OCC).unwrap());
+            let before = mail.state();
+            let result = claim_still(&mut mail, 201, 301, OCC + 60 + offset);
+            if offset < 0 {
+                assert_eq!(result.unwrap_err(), NotificationDeliveryError::InvalidState);
+                assert_eq!(mail.state(), before);
+                assert_eq!(mail.generation(), 2);
+            } else {
+                assert!(matches!(
+                    &applied_effects(result.unwrap())[..],
+                    [NotificationDeliveryEffect::Dispatch { attempt: 2, .. }]
+                ));
+                assert_eq!(mail.attempts_done(), 1);
+            }
+            let mut mail = g4_security_email();
+            let now = OCC + 259200 + offset;
+            let result = mail.observe_time(operation_id(220), ts(now)).unwrap();
+            if offset <= 0 {
+                assert_eq!(result, NotificationDeliveryOutcome::NoChange);
+                assert_eq!(mail.generation(), 1);
+            } else {
+                let effects = applied_effects(result);
+                assert_eq!(
+                    mail.state(),
+                    NotificationDeliveryState::Expired {
+                        attempts_done: 0,
+                        expired_at: ts(now)
+                    }
+                );
+                assert_eq!(
+                    mail.observe_time(operation_id(220), ts(now)).unwrap(),
+                    NotificationDeliveryOutcome::AlreadyApplied
+                );
+                assert!(
+                    effects.contains(&NotificationDeliveryEffect::NotificationExpired {
+                        attempts_done: 0
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn g4_security_email_expiry_alert() {
+        let mut mail = g4_security_email();
+        let effects = applied_effects(
+            mail.observe_time(operation_id(220), ts(OCC + 259_201))
+                .unwrap(),
+        );
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| matches!(
+                    effect,
+                    NotificationDeliveryEffect::AlertOperations { .. }
+                ))
+                .count(),
+            1,
+            "CTO §11: security email expiry requires an alert"
+        );
+    }
+
     #[test]
     fn retry_backoff_formula_cap_jitter_bounds_and_not_due_nochange() {
         let mut delivery = delivery_with_policy(NotificationDeliveryPolicy {
