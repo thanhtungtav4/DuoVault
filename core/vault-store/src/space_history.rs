@@ -74,9 +74,6 @@ impl HistoryPoint {
     pub const fn issuance(self) -> Hash {
         self.issuance
     }
-    fn valid(self) -> bool {
-        self.content != [0; 32] && self.issuance != [0; 32]
-    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Conflict {
@@ -93,13 +90,10 @@ impl Conflict {
         }
     }
     fn valid(self) -> bool {
+        // Only content inequality defines a fork. Issuance digests are opaque
+        // evidence, not an additional discriminator, and no digest value is
+        // reserved by the verified receipt interface.
         self.contents[0] != self.contents[1]
-            && self.issuances[0] != self.issuances[1]
-            && self
-                .contents
-                .iter()
-                .chain(&self.issuances)
-                .all(|v| *v != [0; 32])
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,9 +196,6 @@ impl Record {
                 content: commitment,
                 issuance,
             };
-            if !point.valid() {
-                return Err(HistoryError::Damaged);
-            }
             Some(point)
         };
         let state = match tag {
@@ -332,7 +323,8 @@ impl<A: AnchorStore> SpaceHistory<A> {
             },
         )
     }
-    /// Commit the exact next verified receipt. No write authority is returned.
+    /// Commit the exact next verified receipt. A same-context content conflict
+    /// freezes durably before returning Frozen. No write authority is returned.
     /// # Errors
     /// Frozen, missing, destroyed, wrong lineage, or storage failure.
     pub fn commit(&mut self, receipt: &VerifiedReceipt) -> Result<(), HistoryError> {
@@ -344,7 +336,8 @@ impl<A: AnchorStore> SpaceHistory<A> {
         )
     }
     /// Observe an exact replay or next verified receipt; no rollback, skip,
-    /// alternative issuance or anchor overwrite. Even an exact replay is denied
+    /// alternative issuance or anchor overwrite. A same-context content conflict
+    /// freezes durably before returning Frozen. Even an exact replay is denied
     /// when frozen (read-only inspection is a different operation).
     /// # Errors
     /// As for commit.
@@ -366,6 +359,17 @@ impl<A: AnchorStore> SpaceHistory<A> {
         let (old, bytes) = self.active()?;
         self.check_point(point)?;
         let current = old.point.ok_or(HistoryError::Damaged)?;
+        // Both points have verified provenance: the old one was accepted under
+        // the trusted marker, and the incoming point comes from VerifiedReceipt.
+        // Compare complete historical context before classifying content.
+        if current.context == point.context && current.content != point.content {
+            let proof = Conflict {
+                context: current.context,
+                contents: [current.content, point.content],
+                issuances: [current.issuance, point.issuance],
+            };
+            return self.auto_freeze(old, bytes, proof);
+        }
         if replay_ok && current == point {
             return self.publish(Some(&bytes), &old);
         }
@@ -384,6 +388,45 @@ impl<A: AnchorStore> SpaceHistory<A> {
             },
         )
     }
+    // The first attempt is the very same CAS that would publish the advance.
+    // A *definite* compare miss does not invalidate the already verified pair.
+    // Preserve it, reload the authoritative marker, and retry against that exact
+    // snapshot without moving its point. Ambiguous I/O never permits a retry.
+    fn auto_freeze(
+        &mut self,
+        old: Record,
+        bytes: Vec<u8>,
+        proof: Conflict,
+    ) -> Result<(), HistoryError> {
+        let mut snapshot = (old, bytes);
+        for _ in 0..3 {
+            let (record, expected) = snapshot;
+            match record.state {
+                State::Frozen(_) => return Err(HistoryError::Frozen),
+                State::Destroyed => return Err(HistoryError::Destroyed),
+                State::Active => {}
+            }
+            let replacement = Record {
+                state: State::Frozen(Box::new(proof)),
+                ..record
+            };
+            if self.try_publish(Some(&expected), &replacement)? {
+                return Err(HistoryError::Frozen);
+            }
+            snapshot = match self.load() {
+                Ok(Some(value)) => value,
+                _ => return self.uncertain(),
+            };
+        }
+        // Contention exhausted the bounded attempts. Only an authoritative
+        // terminal marker can report its state; otherwise fail closed.
+        match snapshot.0.state {
+            State::Frozen(_) => Err(HistoryError::Frozen),
+            State::Destroyed => Err(HistoryError::Destroyed),
+            State::Active => self.uncertain(),
+        }
+    }
+
     /// Ordinary local history destruction. A current independently checked
     /// checkpoint is required; the durable tombstone retains the anchor and
     /// prevents new bootstrap. No physical object deletion is exposed here.
@@ -456,10 +499,10 @@ impl<A: AnchorStore> SpaceHistory<A> {
         }
     }
     fn check_point(&self, point: HistoryPoint) -> Result<(), HistoryError> {
-        if point.context.chain() != self.chain || !point.valid() {
-            Err(HistoryError::Mismatch)
-        } else {
+        if point.context.chain() == self.chain {
             Ok(())
+        } else {
+            Err(HistoryError::Mismatch)
         }
     }
     fn active(&self) -> Result<(Record, Vec<u8>), HistoryError> {
@@ -467,28 +510,40 @@ impl<A: AnchorStore> SpaceHistory<A> {
         let (old, bytes) = self.load()?.ok_or(HistoryError::Unanchored)?;
         Ok((old.active()?, bytes))
     }
+    fn uncertain<T>(&mut self) -> Result<T, HistoryError> {
+        self.uncertain = true;
+        Err(HistoryError::ReopenRequired)
+    }
     fn publish(
         &mut self,
         expected: Option<&[u8]>,
         replacement: &Record,
     ) -> Result<(), HistoryError> {
+        if self.try_publish(expected, replacement)? {
+            Ok(())
+        } else {
+            self.uncertain()
+        }
+    }
+    // Only an exact false CAS is known not to have written the replacement.
+    // An error has unknown outcome; only exact authoritative reread settles it.
+    fn try_publish(
+        &mut self,
+        expected: Option<&[u8]>,
+        replacement: &Record,
+    ) -> Result<bool, HistoryError> {
         let bytes = replacement.encode();
-        // A failed or lost response is not authority to proceed. Only an exact
-        // authoritative reread of the desired record can settle an ambiguous CAS.
         match self.anchors.compare_and_swap(expected, &bytes) {
-            Ok(true) => Ok(()),
+            Ok(applied) => Ok(applied),
             Err(_)
                 if self
                     .anchors
                     .load()
                     .is_ok_and(|actual| actual.as_deref() == Some(&bytes)) =>
             {
-                Ok(())
+                Ok(true)
             }
-            _ => {
-                self.uncertain = true;
-                Err(HistoryError::ReopenRequired)
-            }
+            Err(_) => self.uncertain(),
         }
     }
 }
@@ -1094,7 +1149,7 @@ mod tests {
                 match fault {
                     Fault::After => assert_eq!(result.unwrap(), Err(HistoryError::Frozen)),
                     Fault::Before | Fault::AfterUnreadable => {
-                        assert_eq!(result.unwrap(), Err(HistoryError::ReopenRequired))
+                        assert_eq!(result.unwrap(), Err(HistoryError::ReopenRequired));
                     }
                     Fault::CrashBefore | Fault::CrashAfter => assert!(result.is_err()),
                     _ => unreachable!(),
@@ -1177,6 +1232,48 @@ mod tests {
             };
             assert_eq!(evidence.context, first.context);
             assert_eq!(evidence.contents, [first.content, conflict.content]);
+        }
+    }
+
+    #[test]
+    fn v7b_auto_freeze_preserves_competing_terminal_marker() {
+        let scope = chain(13);
+        let first = point(scope, 1, 2, 4);
+        for destroyed in [false, true] {
+            let anchor = Anchor::default();
+            let mut winner = bootstrap(&anchor, scope);
+            let pause = Arc::new(Pause::default());
+            let mut loser = open(
+                &Anchor {
+                    saved: anchor.saved.clone(),
+                    pause: Some(pause.clone()),
+                },
+                scope,
+            );
+            let worker = std::thread::spawn(move || {
+                loser.advance(point(scope, 1, 3, 4), [0; 32], [0; 32], true)
+            });
+            pause.entered();
+            if destroyed {
+                winner.destroy_point(first).unwrap();
+            } else {
+                assert_eq!(
+                    winner.advance(point(scope, 1, 5, 4), [0; 32], [0; 32], false),
+                    Err(HistoryError::Frozen)
+                );
+            }
+            let saved = anchor.bytes();
+            pause.release();
+            assert_eq!(
+                worker.join().unwrap(),
+                Err(if destroyed {
+                    HistoryError::Destroyed
+                } else {
+                    HistoryError::Frozen
+                })
+            );
+            assert_eq!(anchor.bytes(), saved);
+            assert_eq!(winner.point(), Ok(Some(first)));
         }
     }
 
