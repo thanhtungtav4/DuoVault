@@ -24,8 +24,8 @@ struct JourneyView: View {
                         .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("demo." + journey.route)
                     if preview == 0, let page = journey.page {
-                        if ["photo", "video", "playing"].contains(journey.route) {
-                            let photo = journey.route == "photo"
+                        if ["photo", "video", "playing", "spacePhoto", "spaceVideo"].contains(journey.route) {
+                            let photo = journey.route == "photo" || journey.route == "spacePhoto"
                             ZStack {
                                 LinearGradient(colors: [Theme.surface3, photo ? Theme.warning : Theme.accent],
                                                startPoint: .topLeading, endPoint: .bottomTrailing)

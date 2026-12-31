@@ -30,7 +30,13 @@ offline	Cloud không kết nối	Kiểm tra mạng và kết nối của chủ. 
 mode	Chế độ truy cập	Chọn quyền xem của người thứ hai.|Cả hai luôn cần mạng để xem Space.	Theo thời hạn · 24 giờ:policy::timed,!online	Cùng online · Duyệt từng phiên:policy::online,!timed	Tự do:policy::!online,!timed
 policy	Khi xóa Space	Chốt chính sách trước khi tạo. Chỉ chủ có thể khôi phục.	Giữ 24 giờ:review::hold	Xóa ngay:review::!hold	Chọn lại:mode
 review	Tạo Mùa hè?	Mai  /  Chủ Space  ·  Cloud cá nhân|Tối đa 2 người. Thành viên chỉ xem theo mặc định.	Xác nhận tạo:room::owns	Chọn lại:mode	Hủy:spaces
-room	Mùa hè	Mai  /  Chủ Space	Quản lý:manage	Danh sách Space:spaces	Két:vault
+room	Mùa hè	Mai  /  Chủ Space	Thêm từ két:add	Bình minh:spacePhoto:sharedPhoto	Sóng biển:spaceVideo:sharedVideo	Quản lý:manage	Danh sách Space:spaces	Két:vault
 manage	Quản lý Space	Mùa hè  /  Máy chính	Nhật ký:log	Nội dung:room
 log	Nhật ký	Chủ xem 90 ngày gần nhất. Thành viên chỉ xem từ khi tham gia.|Hôm nay  ·  Mai tạo Mùa hè	Quản lý:manage
 # start unlock vault spaces cloud offline cloud mode policy review room manage log manage room spaces vault
+add	Thêm từ két	Bản trong két được giữ riêng. Chọn tệp mẫu để minh họa bản trong Space.	Bình minh:addPhoto:photo,!sharedPhoto	Sóng biển:addVideo:video,!sharedVideo	Nhập thêm từ két:pick	Hủy:room
+addPhoto	Bình minh	Mùa hè  /  Ảnh  ·  Giữ bản gốc	Thêm ảnh mẫu:room::sharedPhoto
+addVideo	Sóng biển	Mùa hè  /  Video  ·  Tối ưu cho di động	Thêm video mẫu:room::sharedVideo
+spacePhoto	Bình minh	Mùa hè  /  Ảnh  ·  Mai	Đóng:room
+spaceVideo	Sóng biển	Mùa hè  /  Video  ·  Mai  /  00∶18	Đóng:room
+# start unlock vault pick importPhoto original vault spaces cloud mode policy review room add addPhoto room spacePhoto room
