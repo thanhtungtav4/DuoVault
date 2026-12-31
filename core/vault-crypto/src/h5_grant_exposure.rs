@@ -29,6 +29,24 @@ fn raw_open(grant: &[u8], kem: &HpkePrivateKey) -> Result<ContainerKey, Error> {
     ContainerKey::from_slice(header.scope, &plain)
 }
 
+// Deliberate synthetic owner views, including the compromised signer case.
+// The new gate checks typed context, not the provenance of a caller's roster.
+fn fixture_grant(
+    issuer: &DeviceIdentity,
+    key: &ContainerKey,
+    recipient: &DevicePublicKeys,
+    version: u64,
+) -> Vec<u8> {
+    let current = MemberGrantSnapshot::from_owner_view(
+        key.scope(),
+        version,
+        issuer.public(),
+        recipient,
+        GrantMemberStatus::Active,
+    );
+    issuer.grant(key, recipient, version, &current).unwrap()
+}
+
 #[test]
 fn h5_signing_seed_and_kem_seed_have_distinct_blast_radius() {
     let sign_seed = Secret::generate().unwrap();
@@ -83,8 +101,8 @@ fn h5_signing_seed_and_kem_seed_have_distinct_blast_radius() {
     let ungranted = Fixture::new(scope(ContainerKind::Space, 6, 4), ContentSuite::Aes256Gcm);
     let vault = Fixture::new(scope(ContainerKind::Vault, 8, 1), ContentSuite::Aes256Gcm);
     for f in &fixtures {
-        let addressed = issuer.grant(&f.key, recipient.public(), 7).unwrap();
-        let not_addressed = issuer.grant(&f.key, other.public(), 7).unwrap();
+        let addressed = fixture_grant(&issuer, &f.key, recipient.public(), 7);
+        let not_addressed = fixture_grant(&issuer, &f.key, other.public(), 7);
         f.prove_opens(
             &recipient
                 .accept_grant(&addressed, f.key.scope(), 7, issuer.public())
@@ -108,13 +126,13 @@ fn h5_signing_seed_and_kem_seed_have_distinct_blast_radius() {
     // but does not confer independent genuine epoch key or server authority.
     let genuine = &fixtures[0];
     let chosen = ContainerKey::generate(genuine.key.scope()).unwrap();
-    let signed = sign_only.grant(&chosen, other.public(), 7).unwrap();
+    let signed = fixture_grant(&sign_only, &chosen, other.public(), 7);
     let accepted = other
         .accept_grant(&signed, genuine.key.scope(), 7, recipient.public())
         .unwrap();
     assert!(accepted.key.expose() == chosen.expose());
     genuine.prove_other_material_denied(accepted.key.expose());
-    let wrong_signer = kem_only.grant(&chosen, other.public(), 7).unwrap();
+    let wrong_signer = fixture_grant(&kem_only, &chosen, other.public(), 7);
     assert!(
         other
             .accept_grant(&wrong_signer, genuine.key.scope(), 7, recipient.public())

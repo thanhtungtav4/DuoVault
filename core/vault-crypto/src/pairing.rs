@@ -96,6 +96,82 @@ impl ConfirmationCode {
     }
 }
 
+// In-memory authorization only, never encoded on the wire. The transcript
+// binds even sessions with identical transfer IDs and displayed SAS values.
+#[derive(Clone, Copy)]
+struct ScreenContext {
+    transfer: TransferId,
+    transcript: [u8; 32],
+    source: [u8; 32],
+    destination: [u8; 32],
+    expires_at: u64,
+}
+struct ScreenBinding {
+    context: ScreenContext,
+    confirmed_at: u64,
+}
+impl ScreenBinding {
+    fn permits(&self, expected: ScreenContext, now: u64) -> bool {
+        self.context.transfer == expected.transfer
+            && self.context.transcript == expected.transcript
+            && self.context.source == expected.source
+            && self.context.destination == expected.destination
+            && self.context.expires_at == expected.expires_at
+            && self.confirmed_at <= now
+    }
+}
+
+/// One-use evidence of the source-side explicit screen-confirmation action.
+/// A caller can still call the action without a human actually looking.
+/// This is not a proof of human presence or reauthentication.
+///
+/// ```compile_fail
+/// use duovault_vault_crypto::pairing::SendConsent;
+/// let _ = SendConsent { binding: panic!() };
+/// ```
+/// ```compile_fail
+/// use duovault_vault_crypto::pairing::SendConsent;
+/// fn duplicate(proof: SendConsent) { let _ = proof.clone(); }
+/// ```
+/// ```compile_fail
+/// use duovault_vault_crypto::pairing::SendConsent;
+/// fn requires_copy<T: Copy>() {}
+/// requires_copy::<SendConsent>();
+/// ```
+/// ```compile_fail
+/// use duovault_vault_crypto::pairing::SendConsent;
+/// fn consume(_: SendConsent) {}
+/// fn replay(p: SendConsent) { consume(p); consume(p); }
+/// ```
+pub struct SendConsent {
+    binding: ScreenBinding,
+}
+opaque_debug!(SendConsent);
+
+/// Separate one-use destination-side confirmation; cannot authorize send.
+/// ```compile_fail
+/// use duovault_vault_crypto::pairing::ReceiveConsent;
+/// let _ = ReceiveConsent { binding: panic!() };
+/// ```
+/// ```compile_fail
+/// use duovault_vault_crypto::pairing::ReceiveConsent;
+/// fn duplicate(proof: ReceiveConsent) { let _ = proof.clone(); }
+/// ```
+/// ```compile_fail
+/// use duovault_vault_crypto::pairing::ReceiveConsent;
+/// fn requires_copy<T: Copy>() {}
+/// requires_copy::<ReceiveConsent>();
+/// ```
+/// ```compile_fail
+/// use duovault_vault_crypto::pairing::ReceiveConsent;
+/// fn consume(_: ReceiveConsent) {}
+/// fn replay(p: ReceiveConsent) { consume(p); consume(p); }
+/// ```
+pub struct ReceiveConsent {
+    binding: ScreenBinding,
+}
+opaque_debug!(ReceiveConsent);
+
 /// Lời mời đang chờ trên máy mới. Chỉ nằm trong bộ nhớ và dùng đúng một lần:
 /// tin đầu tiên, kể cả tin hỏng, đều tiêu hao nó.
 pub struct PairingOffer {
@@ -299,6 +375,7 @@ impl DestinationPairing {
         Ok(UnconfirmedTransfer {
             code: self.code,
             expires_at: self.expires_at,
+            screen_confirmed: false,
             transfer: IncomingTransfer::new(key, terms, source),
         })
     }
@@ -309,6 +386,7 @@ impl DestinationPairing {
 pub struct UnconfirmedTransfer {
     code: ConfirmationCode,
     expires_at: u64,
+    screen_confirmed: bool,
     transfer: IncomingTransfer,
 }
 
@@ -324,8 +402,53 @@ impl UnconfirmedTransfer {
         self.transfer.source()
     }
 
-    /// Chỉ gọi khi người dùng đã thấy mã này trên **màn hình máy cũ**.
-    /// `account` là khóa các thiết bị đã xác minh của tài khoản.
+    fn screen_context(&self) -> ScreenContext {
+        ScreenContext {
+            transfer: self.transfer.terms().transfer(),
+            transcript: self.transfer.terms().session(),
+            source: self.transfer.source().fingerprint(),
+            destination: self.transfer.terms().destination(),
+            expires_at: self.expires_at,
+        }
+    }
+
+    /// Record the explicit action after comparing the displayed code and
+    /// selecting the independently verified source. Only one successful
+    /// confirmation per state; the resulting token is consumed by confirm.
+    /// # Errors
+    /// Expired, repeated action, wrong selected source or mismatched code.
+    pub fn confirm_screen(
+        &mut self,
+        compared_code: &str,
+        selected_source: &DevicePublicKeys,
+        now: u64,
+    ) -> Result<ReceiveConsent, Error> {
+        if now >= self.expires_at {
+            return Err(Error::Expired);
+        }
+        if self.screen_confirmed || selected_source != self.source() {
+            return Err(Error::ContextMismatch);
+        }
+        if self.code.as_str() != compared_code {
+            return Err(Error::Authentication);
+        }
+        self.screen_confirmed = true;
+        Ok(ReceiveConsent {
+            binding: ScreenBinding {
+                context: self.screen_context(),
+                confirmed_at: now,
+            },
+        })
+    }
+
+    /// Consume the matching one-use screen confirmation. `account` is the
+    /// independently verified device-key list, not evidence of screen consent.
+    /// ```compile_fail
+    /// use duovault_vault_crypto::{pairing::UnconfirmedTransfer, grant::DevicePublicKeys};
+    /// fn no_consent(state: UnconfirmedTransfer, account: &[DevicePublicKeys]) {
+    ///     let _ = state.confirm(account, 1);
+    /// }
+    /// ```
     ///
     /// # Errors
     /// [`Error::ContextMismatch`] khi bên gửi không thuộc `account`;
@@ -333,10 +456,14 @@ impl UnconfirmedTransfer {
     pub fn confirm(
         self,
         account: &[DevicePublicKeys],
+        consent: ReceiveConsent,
         now: u64,
     ) -> Result<IncomingTransfer, Error> {
         if now >= self.expires_at {
             return Err(Error::Expired);
+        }
+        if !self.screen_confirmed || !consent.binding.permits(self.screen_context(), now) {
+            return Err(Error::ContextMismatch);
         }
         if account.contains(self.transfer.source()) {
             Ok(self.transfer)
@@ -466,6 +593,7 @@ impl SourcePairing {
             destination: self.destination,
             expires_at: self.expires_at,
             code: ConfirmationCode::new(&self.offer_hash, &self.first, &nonce)?,
+            screen_confirmed: false,
             handshake_hash,
             channel: self
                 .noise
@@ -481,6 +609,7 @@ pub struct VerifiedDestination {
     expires_at: u64,
     destination: DevicePublicKeys,
     code: ConfirmationCode,
+    screen_confirmed: bool,
     handshake_hash: [u8; 32],
     channel: TransportState,
 }
@@ -498,8 +627,52 @@ impl VerifiedDestination {
         &self.destination
     }
 
-    /// Tạo tin 3 và gói chuyển. Chỉ gọi sau khi người dùng đồng ý với đúng máy.
+    fn screen_context(&self, source: &DevicePublicKeys) -> ScreenContext {
+        ScreenContext {
+            transfer: self.transfer,
+            transcript: self.handshake_hash,
+            source: source.fingerprint(),
+            destination: self.destination.fingerprint(),
+            expires_at: self.expires_at,
+        }
+    }
+
+    /// Record the explicit action after the user compares both displays and
+    /// selects this local source. The caller still owns actual human interaction.
+    /// # Errors
+    /// Expired, repeated confirmation or mismatched code.
+    pub fn confirm_screen(
+        &mut self,
+        compared_code: &str,
+        selected_source: &DevicePublicKeys,
+        now: u64,
+    ) -> Result<SendConsent, Error> {
+        if now >= self.expires_at {
+            return Err(Error::Expired);
+        }
+        if self.screen_confirmed {
+            return Err(Error::ContextMismatch);
+        }
+        if self.code.as_str() != compared_code {
+            return Err(Error::Authentication);
+        }
+        self.screen_confirmed = true;
+        Ok(SendConsent {
+            binding: ScreenBinding {
+                context: self.screen_context(selected_source),
+                confirmed_at: now,
+            },
+        })
+    }
+
+    /// Tạo tin 3 và gói chuyển với token xác nhận đúng phiên đã tiêu hao.
     /// `account` là khóa các thiết bị đã xác minh của tài khoản.
+    /// ```compile_fail
+    /// use duovault_vault_crypto::{pairing::VerifiedDestination,grant::{DeviceIdentity,DevicePublicKeys},vault::VaultSource};
+    /// fn no_consent(state: VerifiedDestination, source: &DeviceIdentity, vault: &VaultSource<'_>, account: &[DevicePublicKeys]) {
+    ///     let _ = state.send(source, vault, account, 1);
+    /// }
+    /// ```
     ///
     /// # Errors
     /// [`Error::ContextMismatch`] khi máy nhận không thuộc `account`;
@@ -511,10 +684,18 @@ impl VerifiedDestination {
         identity: &DeviceIdentity,
         vault: &VaultSource<'_>,
         account: &[DevicePublicKeys],
+        consent: SendConsent,
         now: u64,
     ) -> Result<OutgoingTransfer, Error> {
         if now >= self.expires_at {
             return Err(Error::Expired);
+        }
+        if !self.screen_confirmed
+            || !consent
+                .binding
+                .permits(self.screen_context(identity.public()), now)
+        {
+            return Err(Error::ContextMismatch);
         }
         if !account.contains(&self.destination) {
             return Err(Error::ContextMismatch);
@@ -814,3 +995,111 @@ mod conformance_controls;
 #[cfg(test)]
 #[path = "pairing_conformance_model.rs"]
 mod conformance_model;
+
+mod v4_consent_tests {
+    use super::*;
+    use crate::ContainerKind;
+    use crate::file::ContentSuite;
+    use crate::h5_exposure::{Fixture, NOW, device, scope};
+
+    #[test]
+    fn every_screen_binding_axis_is_independently_checked() {
+        let expected = ScreenContext {
+            transfer: TransferId::new([1; 16]).unwrap(),
+            transcript: [2; 32],
+            source: [3; 32],
+            destination: [4; 32],
+            expires_at: 100,
+        };
+        let binding = ScreenBinding {
+            context: expected,
+            confirmed_at: 10,
+        };
+        assert!(binding.permits(expected, 10));
+        for axis in 0..5 {
+            let mut wrong = expected;
+            match axis {
+                0 => wrong.transfer = TransferId::new([8; 16]).unwrap(),
+                1 => wrong.transcript = [8; 32],
+                2 => wrong.source = [8; 32],
+                3 => wrong.destination = [8; 32],
+                4 => wrong.expires_at = 101,
+                _ => unreachable!(),
+            };
+            assert!(
+                !ScreenBinding {
+                    context: wrong,
+                    confirmed_at: 10
+                }
+                .permits(expected, 10),
+                "axis {axis}"
+            );
+        }
+        assert!(
+            !ScreenBinding {
+                context: expected,
+                confirmed_at: 11
+            }
+            .permits(expected, 10)
+        );
+    }
+    fn connect(phone: &DeviceIdentity) -> (VerifiedDestination, DestinationPairing) {
+        let offer = PairingOffer::create(phone, TransferId::new([44; 16]).unwrap(), NOW).unwrap();
+        let (source, first) = SourcePairing::scan(&offer.qr(), offer.offer(), NOW).unwrap();
+        let (destination, reply) = offer.respond(&first, NOW).unwrap();
+        (source.read_reply(&reply, NOW).unwrap(), destination)
+    }
+    #[test]
+    fn state_requires_its_own_explicit_confirmation_even_with_matching_binding() {
+        let f = Fixture::new(scope(ContainerKind::Vault, 17, 1), ContentSuite::Aes256Gcm);
+        let phone = DeviceIdentity::generate(device(5)).unwrap();
+        let known = [f.identity.public().clone(), phone.public().clone()];
+        let (source, _) = connect(&phone);
+        let proof = SendConsent {
+            binding: ScreenBinding {
+                context: source.screen_context(f.identity.public()),
+                confirmed_at: NOW,
+            },
+        };
+        assert_eq!(
+            source
+                .send(&f.identity, &f.source(), &known, proof, NOW)
+                .err(),
+            Some(Error::ContextMismatch)
+        );
+        let (mut source, destination) = connect(&phone);
+        let proof = source
+            .confirm_screen(destination.code().as_str(), f.identity.public(), NOW)
+            .unwrap();
+        let sent = source
+            .send(&f.identity, &f.source(), &known, proof, NOW)
+            .unwrap();
+        let incoming = destination.receive(&sent.message, &phone, NOW).unwrap();
+        let proof = ReceiveConsent {
+            binding: ScreenBinding {
+                context: incoming.screen_context(),
+                confirmed_at: NOW,
+            },
+        };
+        assert_eq!(
+            incoming.confirm(&known, proof, NOW).err(),
+            Some(Error::ContextMismatch)
+        );
+    }
+    #[test]
+    fn late_source_confirmation_itself_refuses() {
+        let phone = DeviceIdentity::generate(device(5)).unwrap();
+        let owner = DeviceIdentity::generate(device(1)).unwrap();
+        let (mut source, destination) = connect(&phone);
+        assert_eq!(
+            source
+                .confirm_screen(
+                    destination.code().as_str(),
+                    owner.public(),
+                    NOW + PAIRING_SECONDS
+                )
+                .err(),
+            Some(Error::Expired)
+        );
+    }
+}

@@ -5,7 +5,7 @@ use crate::VaultError;
 use duovault_vault_crypto::{
     ContainerId, ContainerKind, DeviceId, FileId, Scope,
     file::{ChunkSize, ContentKind, ContentSuite, EncryptedFile, FileContext, FileEncryptor},
-    grant::{DeviceIdentity, DevicePublicKeys},
+    grant::{DeviceIdentity, DevicePublicKeys, GrantMemberStatus, MemberGrantSnapshot},
     keys::{ContainerKey, FileKey},
 };
 use std::sync::Arc;
@@ -178,11 +178,21 @@ impl DevPeerFixtureOwner {
         {
             return Err(VaultError::InvalidInput);
         }
+        // This dev-only host fixture receives an independently pre-bound
+        // synthetic peer from its harness; not a production roster authority.
+        let snapshot = MemberGrantSnapshot::from_owner_view(
+            self.container.scope(),
+            self.membership_version,
+            self.identity.public(),
+            &recipient,
+            GrantMemberStatus::Active,
+        );
         Ok(DevPeerFixtureGrant {
             sealed_grant: self.identity.grant(
                 &self.container,
                 &recipient,
                 self.membership_version,
+                &snapshot,
             )?,
             wrapped_file_key: self
                 .container
@@ -310,7 +320,18 @@ mod tests {
         assert_eq!(
             owner
                 .identity
-                .grant(&owner.container, recipient.identity.public(), 0)
+                .grant(
+                    &owner.container,
+                    recipient.identity.public(),
+                    0,
+                    &MemberGrantSnapshot::from_owner_view(
+                        owner.container.scope(),
+                        0,
+                        owner.identity.public(),
+                        recipient.identity.public(),
+                        GrantMemberStatus::Active
+                    )
+                )
                 .err(),
             Some(duovault_vault_crypto::Error::ContextMismatch)
         );
@@ -318,7 +339,18 @@ mod tests {
             let mut bad = grant();
             bad.sealed_grant = owner
                 .identity
-                .grant(&owner.container, recipient.identity.public(), version)
+                .grant(
+                    &owner.container,
+                    recipient.identity.public(),
+                    version,
+                    &MemberGrantSnapshot::from_owner_view(
+                        owner.container.scope(),
+                        version,
+                        owner.identity.public(),
+                        recipient.identity.public(),
+                        GrantMemberStatus::Active,
+                    ),
+                )
                 .unwrap();
             assert!(!recipient.authenticate_download(bad, owner.image().ciphertext()));
         }
@@ -328,7 +360,18 @@ mod tests {
         let mut bad = grant();
         bad.sealed_grant = owner
             .identity
-            .grant(&wrong_epoch, recipient.identity.public(), 2)
+            .grant(
+                &wrong_epoch,
+                recipient.identity.public(),
+                2,
+                &MemberGrantSnapshot::from_owner_view(
+                    wrong_epoch.scope(),
+                    2,
+                    owner.identity.public(),
+                    recipient.identity.public(),
+                    GrantMemberStatus::Active,
+                ),
+            )
             .unwrap();
         assert!(!recipient.authenticate_download(bad, owner.image().ciphertext()));
         assert!(

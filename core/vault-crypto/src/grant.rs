@@ -109,6 +109,49 @@ fn signed_bytes(label: &[u8], message: &[u8]) -> Zeroizing<Vec<u8>> {
     Zeroizing::new([label, message].concat())
 }
 
+/// Current state of the intended recipient in the caller's independently
+/// verified owner view. Unknown is not active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantMemberStatus {
+    Active,
+    Revoked,
+    Unknown,
+}
+
+/// Required typed membership assertion from the owner's independently
+/// verified local view, never inferred from an untrusted backend reply or
+/// the grant being made. It does not prove roster provenance or freshness;
+/// the caller must verify current authority and obtain the requested
+/// membership version independently. This prototype has no live roster verifier.
+pub struct MemberGrantSnapshot {
+    scope: Scope,
+    membership_version: u64,
+    issuer: [u8; 32],
+    recipient: [u8; 32],
+    status: GrantMemberStatus,
+}
+impl MemberGrantSnapshot {
+    /// Represent facts from the caller's verified owner view. This is a
+    /// typed assertion boundary, not a cryptographic attestation. Do not
+    /// construct it if current local membership authority is unavailable.
+    #[must_use]
+    pub fn from_owner_view(
+        scope: Scope,
+        membership_version: u64,
+        issuer: &DevicePublicKeys,
+        recipient: &DevicePublicKeys,
+        status: GrantMemberStatus,
+    ) -> Self {
+        Self {
+            scope,
+            membership_version,
+            issuer: issuer.fingerprint(),
+            recipient: recipient.fingerprint(),
+            status,
+        }
+    }
+}
+
 /// Khóa bí mật của thiết bị này.
 ///
 /// Khóa KEM luôn dựng lại từ hạt giống bằng `DeriveKeyPair` của HPKE: thư viện
@@ -191,19 +234,34 @@ impl DeviceIdentity {
         self.signing.sign(&signed_bytes(label, message)).to_bytes()
     }
 
-    /// Cấp khóa space cho `recipient`. Lớp gọi phải đã đối chiếu mã băm khóa của
-    /// người nhận và kiểm quyền cấp.
+    /// Cấp khóa space cho `recipient` chỉ với view hiện hành đã xác minh độc lập.
+    /// The typed snapshot is required; provenance/freshness remain caller duties.
+    /// ```compile_fail
+    /// use duovault_vault_crypto::{grant::{DeviceIdentity,DevicePublicKeys},keys::ContainerKey};
+    /// fn no_membership(owner:&DeviceIdentity, key:&ContainerKey, recipient:&DevicePublicKeys) {
+    ///     let _=owner.grant(key,recipient,1);
+    /// }
+    /// ```
     ///
     /// # Errors
     /// [`Error::ContextMismatch`] khi khóa không phải khóa space hoặc phiên
-    /// bản membership bằng 0.
+    /// bản membership bằng 0, snapshot lệch scope/version/issuer/recipient
+    /// hoặc recipient không Active.
     pub fn grant(
         &self,
         space: &ContainerKey,
         recipient: &DevicePublicKeys,
         membership_version: u64,
+        current: &MemberGrantSnapshot,
     ) -> Result<Vec<u8>, Error> {
-        if space.scope().kind() != ContainerKind::Space || membership_version == 0 {
+        if space.scope().kind() != ContainerKind::Space
+            || membership_version == 0
+            || current.scope != space.scope()
+            || current.membership_version != membership_version
+            || current.issuer != self.public.fingerprint()
+            || current.recipient != recipient.fingerprint()
+            || current.status != GrantMemberStatus::Active
+        {
             return Err(Error::ContextMismatch);
         }
         let mut out = GrantHeader {

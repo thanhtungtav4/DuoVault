@@ -58,3 +58,32 @@ pub fn encrypt(
     let (digest, bytes) = writer.finish().unwrap();
     (bytes, key, digest)
 }
+
+// Existing synthetic fixtures explicitly assert a local owner view. This
+// helper is test-only; production callers must verify roster provenance.
+pub trait FixtureGrant {
+    fn fixture_grant(
+        &self,
+        key: &duovault_vault_crypto::keys::ContainerKey,
+        recipient: &duovault_vault_crypto::grant::DevicePublicKeys,
+        version: u64,
+    ) -> Result<Vec<u8>, duovault_vault_crypto::Error>;
+}
+impl FixtureGrant for duovault_vault_crypto::grant::DeviceIdentity {
+    fn fixture_grant(
+        &self,
+        key: &duovault_vault_crypto::keys::ContainerKey,
+        recipient: &duovault_vault_crypto::grant::DevicePublicKeys,
+        version: u64,
+    ) -> Result<Vec<u8>, duovault_vault_crypto::Error> {
+        use duovault_vault_crypto::grant::{GrantMemberStatus, MemberGrantSnapshot};
+        let snapshot = MemberGrantSnapshot::from_owner_view(
+            key.scope(),
+            version,
+            self.public(),
+            recipient,
+            GrantMemberStatus::Active,
+        );
+        self.grant(key, recipient, version, &snapshot)
+    }
+}

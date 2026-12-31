@@ -51,20 +51,29 @@ impl Old {
         let offer = PairingOffer::create(&new.identity, transfer, NOW).unwrap();
         let (source, first) = SourcePairing::scan(&offer.qr(), offer.offer(), NOW).unwrap();
         let (destination, reply) = offer.respond(&first, NOW).unwrap();
+        let mut source = source.read_reply(&reply, NOW).unwrap();
+        assert_eq!(source.code(), destination.code());
+        let shown = source.code().as_str().to_owned();
+        let consent = source
+            .confirm_screen(&shown, self.phone.identity.public(), NOW)
+            .unwrap();
         let sent = source
-            .read_reply(&reply, NOW)
-            .unwrap()
             .send(
                 &self.phone.identity,
                 &self.store.source().unwrap(),
                 &account,
+                consent,
                 NOW,
             )
             .unwrap();
-        let received = destination
+        let mut received = destination
             .receive(&sent.message, &new.identity, NOW)
-            .unwrap()
-            .confirm(&account, NOW)
+            .unwrap();
+        let consent = received
+            .confirm_screen(&shown, self.phone.identity.public(), NOW)
+            .unwrap();
+        let received = received
+            .confirm(&account, consent, NOW)
             .unwrap()
             .open_package(&sent.package)
             .unwrap();

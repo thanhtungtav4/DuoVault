@@ -71,17 +71,24 @@ fn handshake(
     let (reply, intact) = change(2, &reply);
     let verified = scanned.read_reply(&reply, NOW);
     assert_eq!(verified.is_ok(), intact);
-    let verified = verified.ok()?;
+    let mut verified = verified.ok()?;
     assert_eq!(verified.code(), destination.code());
+    let shown = verified.code().as_str().to_owned();
+    let proof = verified
+        .confirm_screen(destination.code().as_str(), f.owner.public(), NOW)
+        .expect("synthetic screen confirmation");
     let outgoing = verified
-        .send(&f.owner, &source, &account(f, phone), NOW)
+        .send(&f.owner, &source, &account(f, phone), proof, NOW)
         .expect("synthetic transfer");
     let (last, intact) = change(3, &outgoing.message);
     let received = destination.receive(&last, phone, NOW);
     assert_eq!(received.is_ok(), intact);
-    let incoming = received
-        .ok()?
-        .confirm(&account(f, phone), NOW)
+    let mut incoming = received.ok()?;
+    let proof = incoming
+        .confirm_screen(&shown, f.owner.public(), NOW)
+        .expect("synthetic screen confirmation");
+    let incoming = incoming
+        .confirm(&account(f, phone), proof, NOW)
         .expect("synthetic confirmation");
     Some((outgoing, incoming))
 }
