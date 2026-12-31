@@ -294,7 +294,8 @@
 //!   là đã tiêu hao với `ClaimExpiredUnknownOutcome`; nếu đó là lần
 //!   thử cuối thì claim thu hồi chuyển thẳng `DeadLetter` (cặp hiệu
 //!   ứng dead-letter) thay vì cấp claim mới, kể cả đã quá tuổi giao
-//!   (không gửi nữa). Cấp claim mới sau tuổi giao bị từ chối
+//!   (không gửi nữa). Quá tuổi giao, email bảo mật chuyển Expired và
+//!   báo vận hành một lần. Kênh/loại khác từ chối claim mới bằng
 //!   `InvalidState` (không gửi thông báo quá cũ; tầng gọi
 //!   `observe_time` để hết hạn). Khẳng định đủ điều kiện
 //!   ([`VerifiedNotificationEligibilityAssertion`]) phải đúng
@@ -389,8 +390,9 @@
 //!   vọng mới cùng giao dịch ở tầng gọi; domain không tự nới và
 //!   không có đường xóa tombstone.
 //!
-//! Đúng một hiệu ứng mỗi lần ghi `Applied`, trừ hai cặp đóng theo
-//! thứ tự cố định: dead-letter phát `NotificationDeadLettered` rồi
+//! Đúng một hiệu ứng mỗi lần ghi `Applied`, trừ ba cặp đóng theo
+//! thứ tự cố định. Email bảo mật hết hạn phát NotificationExpired rồi
+//! AlertOperations (§11). Dead-letter phát `NotificationDeadLettered` rồi
 //! `AlertOperations` (§12.1 hàng chờ lỗi có cảnh báo, không im lặng
 //! bỏ qua); `RecipientUnreachable` trên push phát
 //! `NotificationSuppressed` rồi `InvalidatePushToken` (xóa push
@@ -502,7 +504,8 @@
 //! fingerprint-nền tảng/tên thiết bị/`SpaceId`/tên space/thành
 //! viên/tệp — các định danh đó chỉ nằm trong bản ghi domain,
 //! mẫu thư không nêu tên/định danh thiết bị chủ thể. Payload
-//! `AlertOperations` chỉ số
+//! `AlertOperations` khi email bảo mật hết hạn chỉ chuyển loại và ID
+//! delivery vào hàng đợi nội bộ, cấm ghi ID ra log/nhãn. Dead-letter chỉ số
 //! lần thử + lớp thất bại (tối đa mã kind/kênh aggregate), cấm
 //! mọi định danh. Rate-limit enqueue/dispatch và trần fan-out mỗi
 //! hiệu ứng thuộc tầng gọi/cấu hình (chờ Smith). Số đo/log phía vận
@@ -529,10 +532,8 @@
 //! Tập thông báo sản phẩm ngoài năm kind thiết bị đã đóng
 //! bảng người nhận (kind nào gửi push/email/cả hai, gửi cho thiết
 //! bị nào, phía còn lại nhận kênh nào) kèm mẫu thư/push, tiêu
-//! đề, ngôn ngữ, deep link và nhà cung cấp email/push (D11); hành vi
-//! khi thông báo bảo mật hết tuổi giao chưa giao được (hiện
-//! `Expired` fail-closed) và kênh
-//! cảnh báo vận hành cho dead-letter; ma trận ức chế khi người nhận
+//! đề, ngôn ngữ, deep link và nhà cung cấp email/push (D11); kênh
+//! cảnh báo vận hành cho dead-letter và email bảo mật hết hạn; ma trận ức chế khi người nhận
 //! đổi trạng thái trước lúc gửi (hiện đóng theo trên) và tùy chọn/
 //! bật-tắt thông báo (hiện không đường ức chế theo tùy chọn);
 //! bounce/complaint muộn, sổ push token, thông báo cấu hình trước
@@ -1354,6 +1355,9 @@ pub enum NotificationFailureClass {
     /// Chỉ domain tự ghi khi claim hết hạn bị thu hồi; tầng gọi
     /// không trình được lớp này ở `record_outcome`.
     ClaimExpiredUnknownOutcome,
+    /// Chỉ định tuyến và chống trùng cảnh báo nội bộ §11.
+    /// Không phải kết cục provider, không lưu vào trạng thái thất bại.
+    SecurityEmailExpired { delivery_id: NotificationDeliveryId },
 }
 
 /// Lý do ức chế một bản ghi chưa terminal, đóng. Không lý do tùy
@@ -1558,9 +1562,7 @@ impl VerifiedNotificationEligibilityAssertion {
 }
 
 /// Hiệu ứng tầng gọi phải thực thi đúng một lần sau lần ghi
-/// `Applied`, enum đóng thứ tự cố định (hai cặp dead-letter +
-/// cảnh báo và ức chế không tới được + vô hiệu push token là ngoại
-/// lệ duy nhất hai hiệu ứng). Phi-hiệu-ứng ở doc module.
+/// `Applied`, thứ tự ba cặp hiệu ứng được quy định ở doc module.
 #[derive(PartialEq, Eq)]
 pub enum NotificationDeliveryEffect {
     /// Gửi lần thử này tới người nhận đã chốt (địa chỉ/token giải
@@ -1582,7 +1584,9 @@ pub enum NotificationDeliveryEffect {
         attempts: u32,
         last_failure: NotificationFailureClass,
     },
-    /// Nghĩa vụ cảnh báo vận hành cho dead-letter, phát ngay sau
+    /// Với SecurityEmailExpired, payload nội bộ là lớp và delivery_id.
+    /// attempts chỉ là metadata domain. Không xuất ID ra log hoặc nhãn.
+    /// Với dead-letter, cảnh báo phát ngay sau
     /// `NotificationDeadLettered` (§12.1, không im lặng bỏ qua).
     /// Ops **không** là người nhận thông báo của bất kỳ kind nào:
     /// payload cảnh báo vận hành chỉ gồm số lần thử + lớp thất
@@ -1635,8 +1639,8 @@ pub enum NotificationOperationFingerprint {
         eligibility_class: NotificationEligibilityClass,
         observed_at: UnixSeconds,
         now: UnixSeconds,
-        /// Lần thử được cấp, hoặc lần thử cuối bị thu hồi khi
-        /// `claim_expires_at` là `None` (dead-letter).
+        /// Lần thử được cấp, hoặc số lần đã tiêu hao khi
+        /// `claim_expires_at` là `None` (dead-letter hoặc Expired, có thể 0).
         attempt: u32,
         claim_expires_at: Option<UnixSeconds>,
         /// Lần thử claim hết hạn bị thu hồi trong chính thao tác
@@ -2227,7 +2231,8 @@ fn suppression_reason_valid(
 /// `retry_after_seconds` phải dương nếu có.
 fn presented_failure_valid(failure: NotificationFailureClass) -> bool {
     match failure {
-        NotificationFailureClass::ClaimExpiredUnknownOutcome => false,
+        NotificationFailureClass::ClaimExpiredUnknownOutcome
+        | NotificationFailureClass::SecurityEmailExpired { .. } => false,
         NotificationFailureClass::RateLimited {
             retry_after_seconds,
         } => retry_after_seconds.is_none_or(|seconds| seconds > 0),
@@ -2285,7 +2290,8 @@ const fn retry_after_seconds(failure: NotificationFailureClass) -> Option<i64> {
         | NotificationFailureClass::PermanentProvider
         | NotificationFailureClass::RecipientUnreachable
         | NotificationFailureClass::UnknownOutcome
-        | NotificationFailureClass::ClaimExpiredUnknownOutcome => None,
+        | NotificationFailureClass::ClaimExpiredUnknownOutcome
+        | NotificationFailureClass::SecurityEmailExpired { .. } => None,
     }
 }
 
@@ -2530,6 +2536,11 @@ impl NotificationDelivery {
             .ok_or(NotificationDeliveryError::GenerationExhausted)
     }
 
+    fn is_security_email(&self) -> bool {
+        self.channel() == NotificationChannel::Email
+            && self.priority() == NotificationPriority::Security
+    }
+
     /// Ghi một lần `Applied` duy nhất: trạng thái + `generation` +
     /// fingerprint thao tác cuối cùng lúc, trả hiệu ứng của lần ghi
     /// đó. Mọi kiểm tra/overflow phải xong trước khi gọi (lỗi không
@@ -2539,8 +2550,19 @@ impl NotificationDelivery {
         generation: u64,
         state: NotificationDeliveryState,
         fingerprint: NotificationOperationFingerprint,
-        effects: Vec<NotificationDeliveryEffect>,
+        mut effects: Vec<NotificationDeliveryEffect>,
     ) -> NotificationDeliveryOutcome {
+        // Exact retry returns before commit. All expiry paths converge here.
+        if let NotificationDeliveryState::Expired { attempts_done, .. } = state
+            && self.is_security_email()
+        {
+            effects.push(NotificationDeliveryEffect::AlertOperations {
+                attempts: attempts_done,
+                last_failure: NotificationFailureClass::SecurityEmailExpired {
+                    delivery_id: self.delivery_id,
+                },
+            });
+        }
         self.state = state;
         self.generation = generation;
         self.last_operation = Some(fingerprint);
@@ -2612,6 +2634,10 @@ impl NotificationDelivery {
         // Trạng thái + mốc: xác định lần thử cấp mới, thu hồi
         // dead-letter, chưa đến hạn hay sai trạng thái.
         enum ClaimPlan {
+            Expire {
+                attempts_done: u32,
+                reclaimed: Option<u32>,
+            },
             Dispatch {
                 attempt: u32,
                 reclaimed: Option<u32>,
@@ -2629,11 +2655,18 @@ impl NotificationDelivery {
                     return Ok(NotificationDeliveryOutcome::NoChange);
                 }
                 if self.past_age_deadline(now) {
-                    return Err(NotificationDeliveryError::InvalidState);
-                }
-                ClaimPlan::Dispatch {
-                    attempt: self.state.attempts_done() + 1,
-                    reclaimed: None,
+                    if !self.is_security_email() {
+                        return Err(NotificationDeliveryError::InvalidState);
+                    }
+                    ClaimPlan::Expire {
+                        attempts_done: self.state.attempts_done(),
+                        reclaimed: None,
+                    }
+                } else {
+                    ClaimPlan::Dispatch {
+                        attempt: self.state.attempts_done() + 1,
+                        reclaimed: None,
+                    }
                 }
             }
             NotificationDeliveryState::Claimed {
@@ -2648,7 +2681,13 @@ impl NotificationDelivery {
                 if attempt == self.policy.max_attempts {
                     ClaimPlan::ReclaimDeadLetter { attempt }
                 } else if self.past_age_deadline(now) {
-                    return Err(NotificationDeliveryError::InvalidState);
+                    if !self.is_security_email() {
+                        return Err(NotificationDeliveryError::InvalidState);
+                    }
+                    ClaimPlan::Expire {
+                        attempts_done: attempt,
+                        reclaimed: Some(attempt),
+                    }
                 } else {
                     ClaimPlan::Dispatch {
                         attempt: attempt + 1,
@@ -2677,6 +2716,19 @@ impl NotificationDelivery {
         }
         let generation = self.next_generation()?;
         let (state, attempt, claim_expires_at, reclaimed_attempt, effects) = match plan {
+            ClaimPlan::Expire {
+                attempts_done,
+                reclaimed,
+            } => (
+                NotificationDeliveryState::Expired {
+                    attempts_done,
+                    expired_at: now,
+                },
+                attempts_done,
+                None,
+                reclaimed,
+                vec![NotificationDeliveryEffect::NotificationExpired { attempts_done }],
+            ),
             ClaimPlan::Dispatch { attempt, reclaimed } => {
                 let claim_expires_at = add_seconds(now, self.policy.claim_ttl_seconds)
                     .ok_or(NotificationDeliveryError::Overflow)?;
@@ -3269,7 +3321,8 @@ fn dead_letter_failure_feasible(
     }
     match failure {
         NotificationFailureClass::PermanentProvider => true,
-        NotificationFailureClass::RecipientUnreachable => false,
+        NotificationFailureClass::RecipientUnreachable
+        | NotificationFailureClass::SecurityEmailExpired { .. } => false,
         NotificationFailureClass::RateLimited {
             retry_after_seconds,
         } => {
@@ -3431,6 +3484,20 @@ fn feasible_write_range(
             NotificationDeliveryState::Suppressed { attempts_done, .. },
             NotificationOperationFingerprint::Suppress { .. },
         ) if attempts_done <= max => direct_range(attempts_done),
+        (
+            NotificationDeliveryState::Expired { attempts_done, .. },
+            NotificationOperationFingerprint::Claim {
+                claim_expires_at: None,
+                reclaimed_attempt,
+                ..
+            },
+        ) if attempts_done < max => match (attempts_done, reclaimed_attempt) {
+            (0, None) => Some((1, 1)),
+            (0, Some(_)) => None,
+            (n, Some(previous)) if n == *previous => outcome_range(n),
+            (_, Some(_)) => None,
+            (n, None) => Some((u64::from(n) + 2, 2 * u64::from(n) + 1)),
+        },
         (
             NotificationDeliveryState::Expired { attempts_done, .. },
             NotificationOperationFingerprint::ObserveTime { .. },
@@ -3785,7 +3852,8 @@ impl NotificationDelivery {
                                     }
                                 }
                             }
-                            NotificationFailureClass::ClaimExpiredUnknownOutcome => {
+                            NotificationFailureClass::ClaimExpiredUnknownOutcome
+                            | NotificationFailureClass::SecurityEmailExpired { .. } => {
                                 return Err(invalid);
                             }
                         }
@@ -3820,6 +3888,47 @@ impl NotificationDelivery {
                         record.recipient,
                         eligibility_class,
                     )
+                {
+                    return Err(invalid);
+                }
+            }
+            (
+                NotificationDeliveryState::Expired {
+                    attempts_done,
+                    expired_at,
+                },
+                NotificationOperationFingerprint::Claim {
+                    eligibility_class: recorded_class,
+                    observed_at,
+                    now: recorded_now,
+                    attempt,
+                    claim_expires_at: None,
+                    reclaimed_attempt,
+                    ..
+                },
+            ) => {
+                // Generation already distinguishes pending, retry and reclaim.
+                let earliest = earliest_attempt_event_at(policy, record.created_at, attempts_done);
+                let possible = attempts_done == 0
+                    || deadline.is_some_and(|limit| {
+                        let limit = i128::from(limit.get());
+                        if reclaimed_attempt.is_some() {
+                            earliest <= limit
+                                && earliest + i128::from(policy.claim_ttl_seconds)
+                                    <= i128::from(expired_at.get())
+                        } else {
+                            earliest + i128::from(min_retry_delay_seconds(policy, attempts_done))
+                                <= limit
+                        }
+                    });
+                if record.recipient.channel() != NotificationChannel::Email
+                    || record.kind.priority() != NotificationPriority::Security
+                    || *recorded_class != eligibility_class
+                    || *observed_at != expired_at
+                    || *recorded_now != expired_at
+                    || *attempt != attempts_done
+                    || !past_deadline(expired_at)
+                    || !possible
                 {
                     return Err(invalid);
                 }
@@ -6194,6 +6303,224 @@ mod tests {
                     })
                 );
             }
+        }
+    }
+
+    fn assert_expiry_alert(outcome: NotificationDeliveryOutcome, n: u32) {
+        assert_eq!(
+            applied_effects(outcome),
+            vec![
+                NotificationDeliveryEffect::NotificationExpired { attempts_done: n },
+                NotificationDeliveryEffect::AlertOperations {
+                    attempts: n,
+                    last_failure: NotificationFailureClass::SecurityEmailExpired {
+                        delivery_id: delivery_id(101)
+                    }
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn g4_expiry_from_wait_retry_and_abandoned_claim() {
+        let now = OCC + 259_201;
+        for via_claim in [false, true] {
+            for stage in 0..3 {
+                let mut mail = g4_security_email();
+                if stage > 0 {
+                    claim_still(&mut mail, 200, 300, OCC).unwrap();
+                }
+                if stage == 2 {
+                    fail(
+                        &mut mail,
+                        201,
+                        300,
+                        NotificationFailureClass::TransientProvider,
+                        0,
+                        OCC,
+                    )
+                    .unwrap();
+                }
+                let expire = |m: &mut NotificationDelivery| {
+                    if via_claim {
+                        claim_still(m, 202, 301, now)
+                    } else {
+                        m.observe_time(operation_id(202), ts(now))
+                    }
+                };
+                let n = u32::from(stage > 0);
+                let result = expire(&mut mail);
+                assert!(matches!(
+                    result,
+                    Ok(NotificationDeliveryOutcome::Applied { .. })
+                ));
+                assert_expiry_alert(result.unwrap(), n);
+                assert_eq!(
+                    mail.state(),
+                    NotificationDeliveryState::Expired {
+                        attempts_done: n,
+                        expired_at: ts(now)
+                    }
+                );
+                let mut restored = rehydrate_ok(&mail, now);
+                assert_eq!(
+                    expire(&mut restored),
+                    Ok(NotificationDeliveryOutcome::AlreadyApplied)
+                );
+                assert_eq!(
+                    restored.observe_time(operation_id(203), ts(now + 1)),
+                    Ok(NotificationDeliveryOutcome::NoChange)
+                );
+                if via_claim {
+                    for axis in 0..4 {
+                        let mut record = mail.to_record();
+                        if let Some(NotificationOperationFingerprint::Claim {
+                            attempt,
+                            observed_at,
+                            now: recorded_now,
+                            claim_expires_at,
+                            ..
+                        }) = &mut record.last_operation
+                        {
+                            match axis {
+                                0 => *attempt += 1,
+                                1 => *observed_at = ts(now - 1),
+                                2 => *recorded_now = ts(now - 1),
+                                _ => *claim_expires_at = Some(ts(now + 60)),
+                            }
+                        }
+                        assert_eq!(
+                            NotificationDelivery::rehydrate(record, binding_of(&mail), ts(now))
+                                .err(),
+                            Some(NotificationDeliveryError::InvalidRecord)
+                        );
+                    }
+                    let mut bad = mail.to_record();
+                    if let Some(NotificationOperationFingerprint::Claim {
+                        reclaimed_attempt, ..
+                    }) = &mut bad.last_operation
+                    {
+                        *reclaimed_attempt = if stage == 1 { None } else { Some(n) };
+                    }
+                    assert_eq!(
+                        NotificationDelivery::rehydrate(bad, binding_of(&mail), ts(now)).err(),
+                        Some(NotificationDeliveryError::InvalidRecord)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn g4_expiry_rejects_infeasible_claim_history() {
+        let end = OCC + 259_200;
+        for retry in [false, true] {
+            let mut mail = g4_security_email();
+            claim_still(&mut mail, 200, 300, OCC).unwrap();
+            if retry {
+                fail(
+                    &mut mail,
+                    201,
+                    300,
+                    NotificationFailureClass::TransientProvider,
+                    0,
+                    OCC,
+                )
+                .unwrap();
+            }
+            assert_expiry_alert(claim_still(&mut mail, 202, 301, end + 1).unwrap(), 1);
+            // No time for the first claim to lapse or schedule a retry.
+            let mut record = mail.to_record();
+            record.created_at = ts(end);
+            assert_eq!(
+                NotificationDelivery::rehydrate(record, binding_of(&mail), ts(end + 1)).err(),
+                Some(NotificationDeliveryError::InvalidRecord)
+            );
+        }
+        let mut mail = g4_security_email();
+        assert_expiry_alert(claim_still(&mut mail, 202, 301, end + 1).unwrap(), 0);
+        let mut record = mail.to_record();
+        record.state = NotificationDeliveryState::Expired {
+            attempts_done: 0,
+            expired_at: ts(end),
+        };
+        if let Some(NotificationOperationFingerprint::Claim {
+            now, observed_at, ..
+        }) = &mut record.last_operation
+        {
+            *now = ts(end);
+            *observed_at = ts(end);
+        }
+        assert_eq!(
+            NotificationDelivery::rehydrate(record, binding_of(&mail), ts(end)).err(),
+            Some(NotificationDeliveryError::InvalidRecord)
+        );
+    }
+
+    #[test]
+    fn g4_expiry_respects_live_claim_and_retry_deadline() {
+        let end = OCC + 259_200;
+        let mut mail = g4_security_email();
+        claim_still(&mut mail, 200, 300, end).unwrap();
+        assert_eq!(
+            claim_still(&mut mail, 201, 301, end + 59),
+            Err(NotificationDeliveryError::InvalidState)
+        );
+        assert_eq!(
+            mail.observe_time(operation_id(202), ts(end + 59)),
+            Ok(NotificationDeliveryOutcome::NoChange)
+        );
+        assert_expiry_alert(claim_still(&mut mail, 201, 301, end + 60).unwrap(), 1);
+        rehydrate_ok(&mail, end + 60);
+        for (at, failure) in [
+            (end - 59, NotificationFailureClass::TransientProvider),
+            (
+                OCC,
+                NotificationFailureClass::RateLimited {
+                    retry_after_seconds: Some(259_201),
+                },
+            ),
+        ] {
+            let mut m = g4_security_email();
+            claim_still(&mut m, 200, 300, at).unwrap();
+            let presented = NotificationFailureClass::SecurityEmailExpired {
+                delivery_id: delivery_id(101),
+            };
+            assert_eq!(
+                fail(&mut m, 201, 300, presented, 0, at),
+                Err(NotificationDeliveryError::AssertionMismatch)
+            );
+            assert_expiry_alert(fail(&mut m, 201, 300, failure, 0, at).unwrap(), 1);
+            let mut restored = rehydrate_ok(&m, at);
+            assert_eq!(
+                fail(&mut restored, 201, 300, failure, 0, at),
+                Ok(NotificationDeliveryOutcome::AlreadyApplied)
+            );
+        }
+    }
+
+    #[test]
+    fn g4_expiry_excludes_standard_email_and_security_push() {
+        let mail = g4_security_email();
+        for mut other in [
+            create_ok(
+                lifecycle_source(),
+                lifecycle_kind(),
+                email_recipient(),
+                NotificationContext::Space(space(3)),
+            ),
+            create_ok(mail.source, mail.kind, push_recipient(), mail.context),
+        ] {
+            let now = OCC + 1001;
+            assert_eq!(
+                claim_still(&mut other, 202, 301, now),
+                Err(NotificationDeliveryError::InvalidState)
+            );
+            assert_eq!(
+                applied_effects(other.observe_time(operation_id(202), ts(now)).unwrap()),
+                vec![NotificationDeliveryEffect::NotificationExpired { attempts_done: 0 }]
+            );
+            rehydrate_ok(&other, now);
         }
     }
 
