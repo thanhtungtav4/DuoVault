@@ -101,7 +101,7 @@ fn h5_characterize_incoming_state_wrapped_under_mismatched_transfer_label() {
         handshake_hash: crate::random().unwrap(),
     };
     let key = Secret::generate().unwrap();
-    let (terms, _) = pack(&key, session, receiver.public(), &fixture.source()).unwrap();
+    let (terms, package) = pack(&key, session, receiver.public(), &fixture.source()).unwrap();
     let other = TransferId::new([27; 16]).unwrap();
     let state = IncomingTransfer::new(key, terms, fixture.identity.public().clone());
     let raw = state.seal(&wrap).unwrap();
@@ -112,6 +112,9 @@ fn h5_characterize_incoming_state_wrapped_under_mismatched_transfer_label() {
     let opened = IncomingTransfer::open(&rewrapped, &wrap, other).unwrap();
     assert_eq!(opened.terms().transfer(), session.transfer);
     assert_ne!(opened.terms().transfer(), other);
+    // Caller asked for other label, but opened state can still read the original synthetic package.
+    let actual = opened.open_package(&package).unwrap();
+    fixture.prove_opens(&actual.vault.key);
     println!(
         "H5 finding: with matching raw wrap key, authenticated state inner transfer ID is not compared to supplied label transfer ID"
     );
