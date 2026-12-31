@@ -521,6 +521,7 @@ mod tests {
     enum Mode {
         Normal,
         LockAfterFetch,
+        LockDuringSecondFetch,
         WrongOffset,
         ShortChunk,
         Deadline,
@@ -726,7 +727,9 @@ mod tests {
         p.fetched = true;
         let (start, len) = (p.start, p.len);
         state.events.push("broker");
-        if matches!(app.mode, Mode::LockAfterFetch) {
+        if matches!(app.mode, Mode::LockAfterFetch)
+            || (matches!(app.mode, Mode::LockDuringSecondFetch) && state.served == MAX_CHUNK)
+        {
             app.locked.store(true, Ordering::SeqCst);
         }
         let mut response = (
@@ -784,6 +787,15 @@ mod tests {
                 .with_state(fixture.clone()),
         )
         .await;
+        let (proxy, token, p) = start_proxy(&fixture, app, broker).await;
+        (fixture, proxy, token, vec![a, b, p])
+    }
+
+    async fn start_proxy(
+        fixture: &Fixture,
+        app: SocketAddr,
+        broker: SocketAddr,
+    ) -> (SocketAddr, String, tokio::task::JoinHandle<()>) {
         let client_token = "56".repeat(32);
         let server = LoopbackReadServer::new(LoopbackReadConfig {
             app,
@@ -791,7 +803,7 @@ mod tests {
             internal_token: fixture.app_token.clone(),
             client_token: client_token.clone(),
             broker_token: fixture.broker_token.clone(),
-            chunk_delay: match mode {
+            chunk_delay: match fixture.mode {
                 Mode::Deadline => Duration::from_secs(2),
                 Mode::DeadlineAfterChunk => Duration::from_millis(3500),
                 _ => Duration::ZERO,
@@ -802,7 +814,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = listener.local_addr().unwrap();
         let p = tokio::spawn(async move { server.serve(listener).await.unwrap() });
-        (fixture, proxy, client_token, vec![a, b, p])
+        (proxy, client_token, p)
     }
     async fn read_http(
         addr: SocketAddr,
@@ -874,6 +886,94 @@ mod tests {
             task.abort();
         }
     }
+    #[tokio::test]
+    async fn g4_two_proxies_and_fresh_listener_share_one_consumption() {
+        let f = Fixture::new(Mode::Normal, 64);
+        let (app, a) = listen(
+            Router::new()
+                .route("/internal/dev/read", post(app_read))
+                .with_state(f.clone()),
+        )
+        .await;
+        let (broker, b) = listen(
+            Router::new()
+                .route("/internal/dev/read/{permit}", post(broker_read))
+                .with_state(f.clone()),
+        )
+        .await;
+        let (first, t1, p1) = start_proxy(&f, app, broker).await;
+        let (second, t2, p2) = start_proxy(&f, app, broker).await;
+        let (left, right) = tokio::join!(
+            read_http(first, &t1, f.ticket, f.want),
+            read_http(second, &t2, f.ticket, f.want)
+        );
+        let mut replies = [left, right];
+        replies.sort_by_key(|reply| reply.0);
+        assert_eq!(
+            replies,
+            [(Some(200), pattern(f.want.start, 64)), (Some(404), vec![])]
+        );
+        f.wait_finish().await;
+        for task in [p1, p2] {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        }
+        let (fresh, t3, p3) = start_proxy(&f, app, broker).await;
+        assert_eq!(
+            read_http(fresh, &t3, f.ticket, f.want).await,
+            (Some(404), vec![])
+        );
+        let state = f.state.lock().unwrap();
+        assert_eq!(state.served, 64);
+        assert_eq!(state.finish, Some(true));
+        let mut events = state.events.clone();
+        events.sort_unstable();
+        assert_eq!(
+            events,
+            [
+                "broker",
+                "consume",
+                "consume-denied",
+                "consume-denied",
+                "egress",
+                "finish",
+                "permit"
+            ]
+        );
+        drop(state);
+        for task in [a, b, p3] {
+            task.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn g4_lock_between_first_and_second_egress() {
+        let (f, proxy, token, tasks) = fixture(Mode::LockDuringSecondFetch, MAX_CHUNK + 1).await;
+        let reply = read_http(proxy, &token, f.ticket, f.want).await;
+        assert_eq!(reply, (Some(200), pattern(f.want.start, MAX_CHUNK)));
+        f.wait_finish().await;
+        let state = f.state.lock().unwrap();
+        assert_eq!(state.served, MAX_CHUNK);
+        assert_eq!(state.finish, Some(false));
+        assert_eq!(
+            state.events,
+            [
+                "consume",
+                "permit",
+                "broker",
+                "egress",
+                "permit",
+                "broker",
+                "egress-denied",
+                "finish"
+            ]
+        );
+        drop(state);
+        for task in tasks {
+            task.abort();
+        }
+    }
+
     #[tokio::test]
     async fn provider_bytes_suppressed_if_lock_commits_before_egress() {
         let (f, proxy, token, tasks) = fixture(Mode::LockAfterFetch, 64).await;

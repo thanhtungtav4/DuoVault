@@ -311,6 +311,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn g4_provider_retry_after_429_503_and_lost_receipt_at_capacity() {
+        use axum::{
+            extract::Request,
+            http::StatusCode,
+            middleware::{self, Next},
+            response::IntoResponse,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let write = "04".repeat(32);
+        let delete = "05".repeat(32);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let attempts = calls.clone();
+        let routes = crate::fake_provider::router_with_test_total(&write, &delete, 4)
+            .unwrap()
+            .layer(middleware::from_fn(move |request: Request, next: Next| {
+                let count = attempts.clone();
+                async move {
+                    if request.method() == axum::http::Method::PUT {
+                        match count.fetch_add(1, Ordering::SeqCst) {
+                            0 => return StatusCode::TOO_MANY_REQUESTS.into_response(),
+                            1 => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                            _ => {}
+                        }
+                    }
+                    next.run(request).await
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let client = Client::loopback(address, write.clone(), delete.clone()).unwrap();
+        let c = Uuid::new_v4();
+        let o = Uuid::new_v4();
+        for n in 1..=2 {
+            assert_eq!(client.write_part(c, o, 0, b"aa").await, Err(ProviderError));
+            assert_eq!(calls.load(Ordering::SeqCst), n);
+            assert_eq!(client.metadata(c, o).await.unwrap(), None);
+        }
+        // Forward a real write, then close the downstream socket mid-receipt.
+        let bridge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lossy = Client::loopback(bridge.local_addr().unwrap(), write, delete).unwrap();
+        let cut = tokio::spawn(async move {
+            let (mut downstream, _) = bridge.accept().await.unwrap();
+            let mut upstream = TcpStream::connect(address).await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(request.len() < 8192);
+                request.push(downstream.read_u8().await.unwrap());
+            }
+            let mut part = [0; 2];
+            downstream.read_exact(&mut part).await.unwrap();
+            upstream.write_all(&request).await.unwrap();
+            upstream.write_all(&part).await.unwrap();
+            let mut reply = Vec::new();
+            upstream
+                .take(MAX_WIRE_REPLY + 1)
+                .read_to_end(&mut reply)
+                .await
+                .unwrap();
+            assert!(reply.starts_with(b"HTTP/1.1 201"));
+            downstream
+                .write_all(&reply[..reply.len() - 1])
+                .await
+                .unwrap();
+            downstream.shutdown().await.unwrap();
+        });
+        assert_eq!(lossy.write_part(c, o, 0, b"aa").await, Err(ProviderError));
+        cut.await.unwrap();
+        let stored = client.metadata(c, o).await.unwrap().unwrap();
+        assert_eq!((stored.parts, stored.size), (Some(1), 2));
+        let receipt = client.write_part(c, o, 0, b"aa").await.unwrap();
+        assert_eq!(receipt.size, 2);
+        assert_eq!(client.metadata(c, o).await.unwrap(), Some(stored));
+        client.write_part(c, o, 1, b"bb").await.unwrap();
+        let full = client.metadata(c, o).await.unwrap().unwrap();
+        assert_eq!((full.parts, full.size), (Some(2), 4));
+        assert_eq!(client.write_part(c, o, 2, b"x").await, Err(ProviderError));
+        assert_eq!(client.metadata(c, o).await.unwrap(), Some(full));
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn fake_provider_real_tcp_part_replay_exact_at_capacity() {
         let (client, server) = local_provider(Some(4)).await;
         let conn = Uuid::new_v4();
