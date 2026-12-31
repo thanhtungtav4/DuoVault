@@ -1,0 +1,51 @@
+package com.duovault.app
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.WindowManager
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import org.junit.Assert.assertNotEquals
+import org.junit.Rule
+import org.junit.Test
+
+class JourneySmokeTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun nativeScenarios() {
+        val test = InstrumentationRegistry.getInstrumentation()
+        val paths = test.context.assets.open("JourneySmoke.txt").bufferedReader().use { it.readLines() }
+        val captured = mutableSetOf<String>()
+        paths.forEach { path ->
+            compose.onNodeWithText("Dữ liệu mẫu · Bắt đầu").performScrollTo().performClick()
+            (listOf("start") + path.split(" ")).forEachIndexed { index, route ->
+                if (index > 0) compose.onAllNodesWithTag("go.$route").onFirst().performScrollTo().performClick()
+                compose.onNodeWithTag("demo.$route").assertExists()
+                compose.onNodeWithText("Dữ liệu mẫu").assertExists()
+                if (InstrumentationRegistry.getArguments().getString("demoShots") == "yes" && captured.add(route)) {
+                    // Render only the synthetic preview hierarchy, never change secure window flags.
+                    val activity = compose.activity
+                    val image = compose.runOnIdle {
+                        assertNotEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
+                        val view = activity.window.decorView
+                        Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+                    }
+                    File(activity.cacheDir, "android-$route.png").outputStream().use {
+                        image.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                    image.recycle()
+                }
+            }
+            compose.onNodeWithText("Khóa").performClick()
+        }
+    }
+}

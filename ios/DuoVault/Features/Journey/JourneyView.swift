@@ -44,6 +44,7 @@ struct JourneyView: View {
                         ForEach(Array(journey.choices.enumerated()), id: \.offset) { index, choice in
                             Button(choice.label) { journey.select(choice) }
                                 .buttonStyle(JourneyButton(primary: index == 0))
+                                .accessibilityIdentifier("go." + choice.target)
                         }
                     } else {
                         if preview == 2 { ProgressView() }

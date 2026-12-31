@@ -6,7 +6,7 @@ password	Mật khẩu két	••••••••••••••••|Cụ
 weak	Mật khẩu quá ngắn	Chọn cụm từ dài và riêng biệt.	Chọn lại:password
 key	Khóa khôi phục	KHÓA MẪU  /  Không dùng cho két thật|MÂY  ·  SÔNG  ·  ĐỒI  ·  NẮNG|GIÓ  ·  BIỂN  ·  RỪNG  ·  SAO|Cất riêng ở nơi an toàn. Nếu mất cả khóa, máy tin cậy và bản sao, có thể mất dữ liệu.	Đã ghi lại:bio
 bio	Mở bằng sinh trắc học	Có thể đổi trong cài đặt máy chính.	Xác thực và bật:backup::bio	Để sau:backup
-backup	Sao lưu két	Bản sao mẫu trên cloud cá nhân. Không tải lên dữ liệu.	Bật sao lưu:vault::backup	Bỏ qua:vault::!backup
+backup	Sao lưu két	Bản sao mẫu trên cloud cá nhân. Không tải lên dữ liệu.	Bật sao lưu:vault::backup	Bỏ qua:skip
 unlock	Mở két	Máy chính  ·  Mai|Dùng mật khẩu mẫu để tiếp tục.	Mở bằng mật khẩu:vault::backup
 vault	Két của Mai	Riêng tư  /  Máy chính	Nhập tệp:pick	Bình minh · Xem ảnh:photo:photo	Sóng biển · Xem video:video:video	Space:spaces	Cài đặt:settings
 settings	Cài đặt	Mai  ·  Máy chính	Sao lưu:backups	Khóa và riêng tư:privacy	Thông báo:inbox	Gói và dung lượng:quota	Thiết bị:devices	Đổi email:changeEmail:!delay,!changed	Chờ đổi email:delay:delay	Email mới:changed:changed	Xóa tài khoản:close	Khóa khôi phục:reauth	Két:vault
@@ -24,11 +24,11 @@ photo	Bình minh	ẢNH  /  28 tháng 12|Đà Lạt  ·  07∶24	Đóng ảnh:vau
 video	Sóng biển	VIDEO  /  00∶00 — 00∶18	Phát thử:playing	Đóng video:vault
 playing	Sóng biển	Mô phỏng phát  /  00∶09 — 00∶18	Tạm dừng:video	Đóng video:vault
 # start unlock vault pick importPhoto original vault photo vault pick importVideo original vault video playing video vault
-spaces	Space	Mai  /  Space sở hữu	Mùa hè · An là chủ:newOwner:received	Khôi phục 24 giờ:trash:trashed	Tạo Space:cloud:!owns,!trashed	Mùa hè · Mở bằng mật khẩu:room:owns	Két:vault
+spaces	Space	Mai  /  Space sở hữu	Mùa hè · An là chủ:newOwner:received	Khôi phục 24 giờ:trash:trashed	Tạo Space:cloud:!owns,!trashed,!received	Mùa hè · Mở bằng mật khẩu:room:owns	Két:vault
 cloud	Chọn cloud	Mùa hè  /  Space mới|Dùng cloud cá nhân của chủ. Cloud ứng dụng thuộc gói trả phí.	Xác thực kết nối cloud cá nhân:mode	Mô phỏng mất mạng:offline
 offline	Cloud không kết nối	Kiểm tra mạng và kết nối của chủ. Chưa thể mở nội dung.	Thử lại:cloud
-mode	Chế độ truy cập	Chọn quyền xem của người thứ hai.|Cả hai luôn cần mạng để xem Space.	Theo thời hạn · 24 giờ:policy::timed,!online	Cùng online · Duyệt từng phiên:onlinePolicy	Tự do:policy::!online,!timed
-policy	Khi xóa Space	Chốt chính sách trước khi tạo. Chỉ chủ có thể khôi phục.	Giữ 24 giờ:review::hold	Xóa ngay:review::!hold	Chọn lại:mode
+mode	Chế độ truy cập	Chọn quyền xem của người thứ hai.|Cả hai luôn cần mạng để xem Space.	Theo thời hạn · 24 giờ:policy::timed,!online	Cùng online · Duyệt từng phiên:onlinePolicy	Tự do:free
+policy	Khi xóa Space	Chốt chính sách trước khi tạo. Chỉ chủ có thể khôi phục.	Giữ 24 giờ:review::hold	Xóa ngay:immediate	Chọn lại:mode
 review	Tạo Mùa hè?	Mai  /  Chủ Space  ·  Cloud cá nhân|Tối đa 2 người. Thành viên chỉ xem theo mặc định.	Xác nhận tạo:room::owns	Chọn lại:mode	Hủy:spaces
 room	Mùa hè	Mai  /  Chủ Space	Gia hạn cho An:renew:expired	Xem với vai An:member:joined,!expired	Mời người thứ hai:invite:!joined,!invited	Lời mời đang chờ:link:invited	Thêm từ két:add	Bình minh:spacePhoto:sharedPhoto	Sóng biển:spaceVideo:sharedVideo	Quản lý:manage	Danh sách Space:spaces	Két:vault
 manage	Quản lý Space	Mùa hè  /  Máy chính	Chuyển chủ:transfer:joined,!transfer,!expired	Chờ chuyển chủ:waiting:transfer	Nhật ký:log	Xóa Space:delete:!transfer	Nội dung:room
@@ -115,3 +115,12 @@ delay	Chờ 72 giờ	Chưa đổi email. Có thể hủy bằng xác thực lạ
 changed	Email mới	moi@example.invalid  /  Đã áp dụng trong phiên mẫu.	Cài đặt:settings
 # start unlock vault settings changeEmail missing delay changed settings
 # start unlock vault settings changeEmail both changed settings
+# start unlock vault pick importPhoto original vault pick importVideo original vault spaces cloud mode policy review room add addPhoto room add addVideo room spaceVideo room invite link receive compare approve confirm member memberView guestPhoto member memberView guestVideo member
+# start unlock vault settings devices pair devices secondary secondaryDevice secondary secondaryInbox secondary
+# start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member room vault settings close closing closed succession lost start
+# start email otp password key bio backup skip vault settings devices recover noBackup devices
+skip	Chưa bật sao lưu	Bạn có thể bật sau trong Cài đặt.	Vào két:vault::!backup
+immediate	Xóa ngay	Không có cửa sổ khôi phục khi chọn chính sách này.	Tiếp tục:review::!hold
+free	Tự do	An cần có mạng nhưng Mai không cần online.	Tiếp tục:policy::!timed,!online
+# start unlock vault spaces cloud mode free policy immediate review room manage delete purge spaces
+# start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member memberView revoked room

@@ -82,7 +82,7 @@ internal fun JourneyScreen(lock: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
                             .background(Palette.Surface1, RoundedCornerShape(20.dp)).padding(20.dp))
                     journey.choices.forEachIndexed { index, choice ->
-                        Action(choice.label, primary = index == 0) { journey = journey.select(choice) }
+                        Action(choice.label, Modifier.testTag("go." + choice.target), primary = index == 0) { journey = journey.select(choice) }
                     }
                 } else {
                     if (preview == 2) CircularProgressIndicator()
