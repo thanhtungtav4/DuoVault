@@ -306,3 +306,200 @@ fn h5_f3_every_order_and_no_timer_or_rewrap_unlock() {
     assert_eq!(count, u64::from(MATERIAL_MASK) * 120);
     println!("H5 F3 all orders: {count} permutations; no unlock lane");
 }
+
+// Three abstract affected Spaces/vaults. Each proof must name the exact
+// current incident and cover every affected scope, not merely one successful
+// rotation. This avoids hiding multi-scope obligations behind an aggregate bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScopedCase {
+    incident: Incident,
+    case_id: u64,
+    affected: u8,
+    unresolved_scope_or_id: bool,
+}
+#[derive(Clone, Copy, Debug)]
+enum Stage {
+    Lock,
+    Revoke,
+    Rotate,
+    Purge,
+    Confirm,
+}
+const STAGES: [Stage; 5] = [
+    Stage::Lock,
+    Stage::Revoke,
+    Stage::Rotate,
+    Stage::Purge,
+    Stage::Confirm,
+];
+#[derive(Clone, Copy, Debug)]
+struct ScopedProof {
+    case_id: u64,
+    stage: Stage,
+    by_scope: [Option<u16>; 3],
+}
+impl ScopedCase {
+    fn next_suspicion(mut self, material: Material, additional_scope: u8) -> Self {
+        self.incident = self.incident.step(Event::Suspect(material));
+        if let Some(id) = self.case_id.checked_add(1) {
+            self.case_id = id;
+        } else {
+            self.unresolved_scope_or_id = true;
+        }
+        if additional_scope == 0 || additional_scope & !0b111 != 0 {
+            self.unresolved_scope_or_id = true;
+        } else {
+            self.affected |= additional_scope;
+        }
+        self
+    }
+    fn step(mut self, proof: ScopedProof) -> Self {
+        if self.unresolved_scope_or_id || self.affected == 0 || proof.case_id != self.case_id {
+            return self;
+        }
+        let (required, known, event) = match proof.stage {
+            Stage::Lock => (LOCK_MASK, LOCK_MASK, Event::Lock(LOCK_MASK)),
+            Stage::Revoke => (REVOKE_MASK, REVOKE_MASK, Event::Revoke(REVOKE_MASK)),
+            Stage::Rotate => {
+                let needed = required_rotation(self.incident.materials);
+                (needed, ROTATION_MASK, Event::Rotate(needed))
+            }
+            Stage::Purge => (PURGE_MASK, PURGE_MASK, Event::Purge(PURGE_MASK)),
+            Stage::Confirm => (CONFIRM_MASK, CONFIRM_MASK, Event::Confirm(CONFIRM_MASK)),
+        };
+        for (i, slot) in proof.by_scope.into_iter().enumerate() {
+            if self.affected & (1 << i) != 0 {
+                if !slot.is_some_and(|bits| covers(bits, required, known)) {
+                    return self;
+                }
+            } else if slot.is_some() {
+                return self;
+            }
+        }
+        self.incident = self.incident.step(event);
+        self
+    }
+}
+#[test]
+fn h5_f3_scoped_proof_and_old_incident_replay_contract() {
+    let mut count = 0u64;
+    // Representative for every distinct rotation obligation set from the
+    // 4,095 combinations checked above: QR-only, content, full VMK risk.
+    for material in [Material::Qr, Material::SpaceEpoch, Material::Vmk] {
+        let materials = 1 << (material as u8);
+        for affected in 1..=7 {
+            for phase in PHASES {
+                for stage in STAGES {
+                    let required = match stage {
+                        Stage::Lock => 15,
+                        Stage::Revoke => 31,
+                        Stage::Rotate => oracle_rotation(materials),
+                        Stage::Purge => 255,
+                        Stage::Confirm => 15,
+                    };
+                    let event = match stage {
+                        Stage::Lock => Event::Lock(required),
+                        Stage::Revoke => Event::Revoke(required),
+                        Stage::Rotate => Event::Rotate(required),
+                        Stage::Purge => Event::Purge(required),
+                        Stage::Confirm => Event::Confirm(required),
+                    };
+                    let state = ScopedCase {
+                        incident: Incident { materials, phase },
+                        case_id: 10,
+                        affected,
+                        unresolved_scope_or_id: false,
+                    };
+                    for presence in 0..=7 {
+                        for missing in 0..=7 {
+                            for case_id in [9, 10, 11] {
+                                let by_scope = std::array::from_fn(|i| {
+                                    if presence & (1 << i) == 0 {
+                                        None
+                                    } else {
+                                        Some(if missing & (1 << i) == 0 {
+                                            required
+                                        } else {
+                                            required & (required - 1)
+                                        })
+                                    }
+                                });
+                                let next = state.step(ScopedProof {
+                                    case_id,
+                                    stage,
+                                    by_scope,
+                                });
+                                let expected = if case_id == 10
+                                    && presence == affected
+                                    && missing & affected == 0
+                                {
+                                    oracle_step(state.incident, event)
+                                } else {
+                                    state.incident
+                                };
+                                assert_eq!(next.incident, expected);
+                                assert_locked(next.incident);
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(count, 120_960);
+    println!("H5 F3 scoped coverage/replay: {count} cases");
+    let start = ScopedCase {
+        incident: Incident {
+            materials: 1 << (Material::Qr as u8),
+            phase: Phase::Locked,
+        },
+        case_id: 10,
+        affected: 0b001,
+        unresolved_scope_or_id: false,
+    };
+    let changed = start.next_suspicion(Material::Vmk, 0b010);
+    assert_eq!(changed.case_id, 11);
+    assert_eq!(changed.affected, 0b011);
+    assert_eq!(changed.incident.phase, Phase::Suspected);
+    assert_eq!(
+        changed.step(ScopedProof {
+            case_id: 10,
+            stage: Stage::Lock,
+            by_scope: [Some(15), Some(15), None]
+        }),
+        changed
+    );
+    assert_eq!(
+        changed.step(ScopedProof {
+            case_id: 11,
+            stage: Stage::Lock,
+            by_scope: [Some(15), None, None]
+        }),
+        changed
+    );
+    let locked = changed.step(ScopedProof {
+        case_id: 11,
+        stage: Stage::Lock,
+        by_scope: [Some(15), Some(15), None],
+    });
+    assert_eq!(locked.incident.phase, Phase::Locked);
+    let unknown = locked.next_suspicion(Material::FileDek, 0);
+    assert!(unknown.unresolved_scope_or_id);
+    assert_eq!(
+        unknown.step(ScopedProof {
+            case_id: unknown.case_id,
+            stage: Stage::Lock,
+            by_scope: [Some(15), Some(15), None]
+        }),
+        unknown
+    );
+    let exhausted = ScopedCase {
+        case_id: u64::MAX,
+        ..locked
+    }
+    .next_suspicion(Material::Vmk, 1);
+    assert!(exhausted.unresolved_scope_or_id);
+    assert_eq!(exhausted.incident.phase, Phase::Suspected);
+    assert_locked(exhausted.incident);
+}

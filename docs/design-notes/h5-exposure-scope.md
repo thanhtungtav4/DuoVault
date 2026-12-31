@@ -34,6 +34,147 @@ Chỉ đạt `ReadyForPolicyReview` (vẫn Locked) khi đủ chứng cứ; khôn
 unlock. Hai lựa chọn chính sách cần Smith quyết định sau thẩm định: một là
 mặc định full reencrypt mọi ca nghi lộ VMK/DEK/wrap; hai là ngoại lệ rewrap
 chỉ với chứng minh G2 độc lập DEK chưa thể tiếp cận (hardware/attestation hoặc
-không tồn tại bản wrapped tương ứng). Không tự cấp ngoại lệ thứ hai.
+không tồn tại bản wrapped tương ứng). Không tự cấp ngoại lệ thứ hai. Chứng cứ phải gắn định danh ca hiện tại và đủ
+cho từng scope liên quan; chỉ một scope có proof không đủ, evidence ca cũ
+không được dùng lại sau suspicion mới. Scope hoặc generation không biết thì
+không tiến tới review readiness.
 
 Kết quả/giới hạn sẽ bổ sung sau; đây là bảng dự kiến, chưa phải verdict.
+
+## Kết quả nguyên mẫu (31/12, sau bảng kỳ vọng)
+
+Kiểm trực tiếp mã base thật với vật liệu giả, không tự viết lại thuật toán:
+
+- `h5_space_epoch_and_dek_matrix`: hai suite thực, 6 container (3 epoch
+  cùng space, space khác, 2 vault), 3 đối tượng original/thumbnail/optimized
+  mỗi container. 72 cặp container material × target, 648 cặp DEK × target;
+  với raw key bị lộ, re-label sang **đúng scope đích** vẫn không mở key
+  độc lập. File mới cùng ID/version tăng có DEK độc lập (test riêng).
+- `h5_signing_seed_and_kem_seed_have_distinct_blast_radius`: actual Ed25519
+  ký được dưới signing key bị lộ, nhưng KEM khác không giải grant. Raw
+  KEM key giải đúng các grant được cấp cho nó (ba epoch và space khác),
+  không giải grant recipient khác; full API kiểm fingerprint cả hai key
+  là điều kiện riêng và không phải chứng minh raw secret confinement.
+  KEM-only không ký được dưới signer đã tin. Signing-only có thể ký grant
+  cho material tự chọn mà verifier crypto chấp nhận nếu vẫn tin signer;
+  material đó không mở genuine data. Quyền online/history phải từ caller.
+- `h5_password_recovery_and_hardware_wrappers_actual_slots`: slot thật,
+  VMK/metadata/DEK mở tới bytes; password/recovery/device-wrap cũ không
+  mở slot độc lập mới. Credential tái dùng cùng vật liệu thì mở cả vault
+  khác nếu có đúng slot. Hardware wrap lộ mở sealed identity và các VMK
+  slot tương ứng; scope public không cứu một key bị tái sử dụng. Không
+  suy hardware non-exportability từ thử nghiệm trên RAM.
+- `h5_backup_body_uses_vmk_and_retained_old_slots_still_open`: body được
+  bọc bởi VMK thật (không có backup KEK độc lập). VMK đã giữ mở body cả
+  trước và sau rewrap credential; recovery/password cũ mở backup cũ khi
+  không có floor. Mốc floor độc lập từ chối restore cũ nhưng không thu hồi
+  plaintext/ciphertext đã nằm trong tay người biết key.
+- `h5_rewrap_only_keeps_captured_dek_readable_rotation_does_not`: rewrap
+  DEK cũ sang VMK mới **cùng epoch** không cứu ciphertext, còn raw DEK đã
+  mở vẫn đọc byte cũ; gọi `file::rotation::reencrypt` thật sinh ID/epoch/DEK
+  mới, hai suite, old DEK không mở new ciphertext ngay cả đúng context mới.
+  `vault-store/tests/h5_exposure.rs` tái hiện trên Store thật với 2 file:
+  `set_password/set_recovery` giữ object bytes; `Store.rotate` đổi epoch/ID,
+  credential mới, đọc nội dung chính xác; old DEK không mở object mới,
+  new DEK không mở object cũ; old backups cần replacement và bản copy cũ
+  giữ ngoài Store vẫn đọc được. Chỉ kiểm local namespace cleanup, không
+  tuyên bố purge cloud/backup/multipart hoặc erasure đã thực hiện.
+- `h5_copied_qr_does_not_open_honest_transport`: QR copy khởi tạo được scan
+  khác thật, nhưng scan đó không mở reply của honest scan; QR không khớp
+  offer độc lập. Live Noise `TransportState` đúng phiên giải final; state
+  của phiên khác (cùng transfer ID, vault) không giải được. Tiêu hao đúng
+  transport state chỉ là possession capability trong test, không suy raw
+  traffic-secret export, RAM erasure/forward secrecy hoặc SAS xác suất.
+- `h5_package_key_is_session_specific_but_recovers_vmk_material`: package
+  key thực giải package đúng session; raw key đúng nhưng terms/phiên mới
+  dùng key độc lập không mở package khác/other vault. Key mở package cho
+  VMK nên đọc mọi object tương ứng; không suy quyền promote/commit.
+  Sealed incoming state đọc được bằng raw hardware wrap đúng, wrap khác
+  bị chối. Giữ toàn bộ vật liệu/bytes trong fixture giả, không log raw key.
+
+### Phát hiện / khác biệt với kỳ vọng chính sách, không sửa production
+
+1. **Không có backup-wrap key độc lập trong ứng viên.** `backup.rs:44-74,152-160`
+   bọc body trực tiếp bằng VMK. Vì vậy VMK và vật liệu bọc VMK có blast radius
+   cùng backup đã giữ. Cần quyết định G2 nếu muốn key backup thực sự độc lập;
+   bài thử không dựng key format mới. Chứng cứ real `Backup::open` ở test
+   `h5_backup_exposure.rs`.
+2. **Authenticated incoming state transfer-ID mismatch**: `transfer.rs:252-264`
+   mở DVSB theo label `transfer` truyền vào rồi parse Terms, nhưng không so
+   `terms.transfer()` với ID label. Characterization `h5_transfer_exposure.rs`
+   dùng đúng wrap key giả đã giả định lộ; reader nhận state có mismatch và
+   mở được package gốc của terms đó. Phạm vi là khi đã sở hữu raw device-wrap
+   material; không có bằng chứng bypass online, cross-account, app promotion
+   hay remote authorization. Cần review riêng để ràng buộc inner transfer ID
+   và expected scope, không tự sửa code chạy thật, không gọi testcase này là
+   negative protection xanh.
+3. Reuse credential/VMK/epoch key hoặc bản copy ngoài không tự mất khả năng
+   đọc khi label, slot version, metadata hoặc mốc local đổi. Chủ vật liệu
+   raw có thể dùng context thật, vì vậy isolation giữa hai vault/epoch yêu
+   cầu key thực sự độc lập. Test đúng context mới chứ không chỉ mismatch
+   của scope metadata. Không khẳng định mật mã phá được bởi credential cũ
+   khi key mới độc lập; bản ciphertext/mật khẩu cũ vẫn đọc được offline.
+
+### Model F3, không phải luồng mở khóa
+
+`core/vault-crypto/tests/h5_decision.rs` model pure, mỗi bit là chứng cứ
+đã được kiểm độc lập (lock audit/fence, proxy+relay zero-new-byte; revoke
+scope/device/session/grant/no fresh distribution; rotate độc lập; purge
+verified versions/delete markers/multipart/quarantine/backup/thumbnail/
+optimized và cảnh báo khoảng trống sàn; confirm independent head/fence/
+sequence + reauth, không unresolved debt, audit). Default khi có thể lộ
+DEK/wrap là full reencrypt; QR-only yêu cầu phiên mới/trusted, không giả
+khóa cả một vault nếu chỉ QR được copy; nếu package/session key có thể đã
+lộ thì hợp cùng mức VMK. Không tự dùng ngoại lệ phần cứng, không giảm mức
+H5 khi mất máy. Thêm suspicion reset progress. Các event sai thứ tự bị bỏ
+qua, không giữ proof chờ để tự mở. `ReadyForPolicyReview` vẫn không đọc/ghi/
+phân phối; chưa có production unlock/proxy/relay/DB integration.
+
+Vét cạn 4.095 nonempty material subsets × 6 phase × 784 event/proof
+patterns (bao gồm missing/unknown) = 19.262.880 ca; tất cả 120 hoán vị
+5 bước cho mỗi subset = 491.400 thứ tự. Chỉ thứ tự đủ bằng chứng đến
+review readiness; time, rewrap-only, unlock, distribute không mở quyền.
+16 negative mutations vào **model test-only** ban đầu fail assertion; không sửa
+crypto/domain production. Bổ sung ScopedCase dùng case ID và tập 3 scope
+trừu tượng: 120.960 tổ hợp scope/phase/proof/current-or-stale-ID xanh.
+Thiếu proof của bất kỳ scope nào, thừa scope, wrong ID, unknown scope hoặc
+case counter overflow giữ Locked; suspicion mới reset chứng cứ. Đây là
+contract finite, không phải triển khai chứng cứ thật. Cần thẩm định chính sách A/B đã nêu trước chạy;
+không suy rằng kiểm online đã chạy ở server.
+
+### Kiểm kê reader định dạng và coverage tại base 18bb643
+
+“Fuzz” là target có coverage-guided harness trong `core/fuzz`, không phải
+khẳng định ngẫu nhiên chạy dài đã được thực hiện. Các property có sẵn được
+giữ nguyên, không tính là property mới. Inner authenticated reader cần
+input được xác thực để không bị cổng AEAD/signature chặn trước khi tới parser.
+
+| Reader / định dạng | Fuzz target có sẵn | Property trực tiếp / bổ sung và giới hạn |
+| --- | --- | --- |
+| `codec::Reader` / header magic, version, suite, bounds | gián tiếp từ mọi format | `seeded_codec_checks_magic_versions_truncation_and_untrusted_lengths` cũ. |
+| `ids::Scope::decode`, IDs, `file::FileContext::decode` | gián tiếp DVFC, DVMF, DVGR, DVAN, DVSB | **mới** proptest 512 case typed fields, zero ID/epoch, closed kind, canonical roundtrip; version object chỉ là u64 structural, không chứng minh quyền nghiệp vụ. |
+| `Secret::from_slice`, `ContainerKey::from_slice`, `DeviceWrapKey::from_hardware` | gián tiếp qua unseal/slot | **mới** proptest 512 raw lengths, exact 32 bytes, không in key; độ dài không proof entropy. |
+| `file::Header::decode`, `EncryptedFile::open/read_at/verify_all`, padding/PADME | `unseal` tag 5; parser fixture file | Cũ property ciphertext/padding, **mới** 263 header candidate + 263 authenticated chunk inner mỗi suite (1.052), exact canonical encoded fields/length/zero padding, correct target. |
+| `sealed::open` DVSB FileKey, MetadataKey, Metadata | `unseal` 6/7 file-wrap+metadata; wrapped metadata key gián tiếp backup/vault | `keys` byte-by-byte tamper/truncate cũ, **mới** 263 authenticated metadata inner roundtrip/canonical padding; không coi cổng AEAD là coverage inner. |
+| `slots::open_with_password` DVPS, `PasswordCost`, password input | `unseal` 4 với argon bounds và fixture | Cũ parser arbitrary, cost bounds, NFC and tamper tests. Không benchmark G3. |
+| `RecoveryKey::from_display`, recovery/device slot | `parser` 3; `unseal` 0/1 | Cũ recovery text property, byte mutation, exact slot version; H5 actual material test. |
+| `DeviceIdentity::open` DVSB identity | `unseal` 2 | **mới** 263 authenticated inner mutation/canonical property, derives KEM public exact; holder wrap key có thể thay signing material. |
+| `DevicePublicKeys::from_bytes` DVPK; `GrantHeader::decode`, `accept_grant` DVGR | `parser` 1, `grant` | Cũ `seeded_unsigned_grant_header_roundtrips`, structured public key and authenticated grant tests; H5 signing/KEM separation. |
+| `Manifest::open`, `Head::decode`, `Entry::decode` DVMF; `Anchor::from_bytes` DVAN | `manifest`, `rollback`, `parser` 0 | Cũ `seeded_unsigned_manifest_fields_roundtrip`, anchors canonical and graph oracle. |
+| `Backup::read/open_with_password/open_with_recovery_key` DVBK | `parser` 4; `unseal` 3 | Cũ arbitrary/mutated backup and password path, H5 actual body exposure; structural read != authentication. |
+| `Vault::decode` inner metadata wrapper, signer, manifest | gián tiếp transfer/backup; không inner libFuzzer direct | Cũ `seeded_authenticated_vault_inner_reader_roundtrips`. |
+| `PairingOffer` DVPO, `SourcePairing::scan` DVQR/DVPO; `respond` DVP1, `read_reply` DVP2, `DestinationPairing::receive` DVP3, `confirm` | `parser` 5, `transfer` QR/first/reply/final | Cũ typed positive control, tamper, real handshake/nonce/domain tests; H5 true transport-state control. Noise library internals không là reader của core; không claim mọi authenticated malformed Noise state covered. |
+| `Terms::from_bytes` DVTT; `Terms::verify_receipt` DVRC | `parser` 2, `transfer` receipt | Cũ structured/modified samples. |
+| `IncomingTransfer::open_package`, `IncomingTransfer::open` DVSB | `transfer` package/incoming | Cũ tamper, plus inner Vault property. **mới** 263 authenticated incoming inner mutation canonical, mismatch characterization, scope exposure. |
+| `KeyRing::decode` DVKR (vault-store) | `ring` biên dịch chính source riêng | Cũ seeded ring body/checksum property. |
+| `TrustRecord::from_bytes` DVTR + `TrustState::decode` | **chưa** target độc lập | **mới** 526 seeded deterministic mutation trên committed/prepared, canonical roundtrip và monotonic invariants; record không có MAC, external secure store trust là điều kiện. |
+| `Pair::read`/`read_all`, `LockedVault::open`, `Store::open`, `Restore` | đi qua DVKR/DVTR/DVMF/DVFC, không format parser mới | Existing real I/O, crash/fault/rollback; H5 Store tested. |
+| `vault-dev::metadata::decode`, `platform::load_identity` record 48 byte, `vault::from_hex` | không coverage-guided riêng | Existing `seeded_metadata_reader_roundtrips`, platform key-record property, canonical ID property. Đây là metadata/dev adapter, không wire chuẩn. `scan_disk` byte reader/digest, không format mới. |
+| `server-digest::DigestTag::from_stored`, `DigestKey::new`, `KeyVersion::new` | không target riêng | Existing `seeded_digest_inputs_preserve_length_and_authentication_boundaries`, HMAC vectors. Không thêm dependency. |
+| `duovault-core` session / limits, `uniffi-bindgen` tooling | không handwritten candidate byte format | Session stub luôn Locked; generated binding/library parsers ngoài phạm vi handwritten inventory. |
+
+Các gap có reader riêng đã có property mới hoặc property có sẵn như trên;
+không tự thêm coverage-guided engine/dependency. Seed replay chỉ là phát lại
+corpus có sẵn, không claim coverage-guided fuzz chạy dài hay ASan. Chưa
+chứng minh source trust, secure hardware, production integration, memory
+compromise/erasure, thống kê SAS, hoặc release gate G2.
