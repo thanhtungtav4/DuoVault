@@ -32,13 +32,19 @@ cargo test --offline --locked -j 3 -p duovault-vault-crypto --lib conformance_co
 - CAS miss xác định không ghi: tối đa ba lần exact CAS với cặp chứng cứ đã có và snapshot mới, không ghi đè điểm đã tiến khi đua. Nếu marker khác đã Frozen/Destroyed thì giữ nguyên proof/tombstone; I/O mơ hồ chỉ được xác nhận bằng exact authoritative reread, nếu không rõ hoặc contention hết mức thì ReopenRequired, không báo đã freeze. Không chốt liveness hay secure-store implementation.
 - 6 regression test V7b, gồm equal issuance, zero digest tại point/proof, commit/observe tự freeze và negative contexts, 10 cutpoint (2 thao tác × 5 lỗi), hai thứ tự race và terminal marker preservation. Rerun 37 control V7 + 16 control V7b: 53/53 mutant thật đỏ bằng test assertion, khôi phục byte-exact trước final suite. Các test store vẫn là private transition dùng bởi sealed facade, không có producer production hay live cross-crate ingress mới. Không nâng KHỚP/G2.
 
+
+### V8 — replay oracle trên gate CAS cục bộ
+
+- `v8_receipt_replay_bounded_real_gate`: 17.576 lịch, 52.728 bước qua chính thân `SpaceHistory::advance`, reopen marker sau từng bước. 3.752 advance, 1.876 exact observe không tiến điểm, 39.396 reject, 3.752 first freeze, 3.952 frozen deny; 8 witness lịch advance 2→3→4, mọi cách commit/observe. Các vị trí cũ đều có trong tập replay; oracle theo số thứ tự riêng và trạng thái dự kiến, không dùng classifier để tính đáp án. `v8_receipt_replay_max_position_no_wrap` kiểm u64 boundary; `v8_receipt_replay_one_successor_cas_two_handles` kiểm cả commit/observe đua cùng successor, chỉ một CAS advance. Exact observe có thể Ok nhiều lần nhưng không được đếm là `Accepted` mới của model.
+- 9/9 đối chứng trên mã gate thật đỏ bằng assertion; khôi phục byte-exact. Scope compound, hai prior link, next sequence, replay và atomic CAS có bằng chứng cục bộ. Không bổ sung producer/token constructor ngoài cfg(test), không chứng minh independent key history, live snapshot position/fence/content hoặc native anchor custody. `HistoryPoint` giả chỉ đi vào thân gate test-only (facade token thật không thể dựng từ Store crate). Không chạy prover, không đổi theory, không nâng KHỚP/G2.
+
 ## 2. Bảng từng luật, restriction và giả định
 
 Trước V6, kiểm inventory từ 23 theory gốc: 96 rules, 16 restrictions; 52 nhóm giả định được giải trình rõ (KHỚP 4, LỆCH 36, CHƯA CÓ MÃ 12). Trạng thái rule/restriction: KHỚP 44, LỆCH 31, CHƯA CÓ MÃ 37.
 
 Sau V6 có 57 KHỚP, 21 LỆCH, 34 CHƯA CÓ MÃ cho luật và restriction. Giả định có 4 KHỚP, 37 LỆCH, 11 CHƯA CÓ MÃ.
 
-Các dòng P/G cập nhật theo V6. V7 cập nhật riêng hai theory fork; sau V7: 56 KHỚP, 33 LỆCH, 23 CHƯA CÓ MÃ; 4 KHỚP, 40 LỆCH, 8 CHƯA CÓ MÃ ở nhóm giả định. Tham chiếu khác giữ theo V0.
+Các dòng P/G cập nhật theo V6. V7 cập nhật riêng hai theory fork; sau V7: 56 KHỚP, 33 LỆCH, 23 CHƯA CÓ MÃ; 4 KHỚP, 40 LỆCH, 8 CHƯA CÓ MÃ ở nhóm giả định. Tham chiếu khác giữ theo V0. V8 cập nhật giới hạn gate/replay: 56 KHỚP, 40 LỆCH, 16 CHƯA CÓ MÃ; giả định 4 KHỚP, 43 LỆCH, 5 CHƯA CÓ MÃ. Không coi gate chưa đầy đủ là KHỚP.
 
 - P = `core/vault-crypto/src/pairing.rs`; G = `core/vault-crypto/src/grant.rs`; T = `core/vault-crypto/src/transfer.rs`; K = `core/vault-crypto/src/keys.rs`; F = `core/vault-crypto/src/file.rs`; M = `core/vault-crypto/src/manifest.rs`; RV = `core/vault-crypto/src/manifest_receipt_v2.rs` (cfg(test)).
 - RF = `core/vault-crypto/src/receipt_fork.rs`; SH = `core/vault-store/src/space_history.rs`; oracle/test producer = `core/vault-crypto/src/receipt_fork_oracle.rs` (chỉ cfg(test)).
@@ -359,15 +365,15 @@ Tên ngắn **test** (chỉ ở cột Test/đối chiếu, không phải ký hi�
 
 | Luật/restriction (dòng theory) | Hàm/tệp:dòng thật | Test & giới hạn | Trạng thái |
 |---|---|---|---|
-| `restriction Equality` :8 | M:571 cfg(test) mod receipt_probe; RV test-only; RV:742/806/1400/1947 | q_every_live_row_axis_and_cas_binding; model only | CHƯA CÓ MÃ |
-| `rule Anchored` :11 | RV:1801 checkpoint / 1441 bootstrap; M:403 actual manifest anchor is distinct | q_legacy_continuation_preserves_ordinal_and_reopens_only_after_manifest; model only | CHƯA CÓ MÃ |
-| `rule FirstSeen` :17 | RV:1441 bootstrap rejects LegacyUnanchored; M:403 actual FirstSeen unrelated receipt | q_genesis_one_time_legacy_upgrade_is_not_write_base; model only | CHƯA CÓ MÃ |
-| `rule Advance_Gate` :23 | RV:1821 advance; 806 provenance; 1400 transition; 1947 write_base | q_every_live_row_axis_and_cas_binding; q_provenance_signature_scope_and_key_history; V0 test chain, not runtime | CHƯA CÓ MÃ |
+| `restriction Equality` :8 | SH:352 advance / 501 check_point; RV:742/806/1400/1947 model | V8 actual compound chain, next and both links only; not full signed snapshot equality | LỆCH |
+| `rule Anchored` :11 | SH:308 bootstrap, RF VerifiedAnchor; RV:1801 checkpoint / 1441 bootstrap | v7_space_missing_and_destroyed_cannot_rebootstrap_over_freeze; independent producer and trusted slot custody absent | LỆCH |
+| `rule FirstSeen` :17 | SH:269 open / 290 status / 308 bootstrap, missing not writable; M:403 actual FirstSeen unrelated receipt | v7_space_missing_and_destroyed_cannot_rebootstrap_over_freeze; no production verified-anchor source | LỆCH |
+| `rule Advance_Gate` :23 | SH:330/344/352/517 local CAS; RV:1821/806/1400/1947 model | v8_receipt_replay_bounded_real_gate; local scope/sequence/both links actual, position/fence/content/key from independent server snapshot still not implemented | LỆCH |
 
 | Giả định / abstraction | Đối chiếu boundary | Trạng thái |
 |---|---|---|
-| Trusted independent anchor/live snapshot/key context, all candidate fields arbitrary | RV:742 snapshot_matches / 806 provenance / 1400 transition / 1947 write_base are model only; actual receipt caller absent. | CHƯA CÓ MÃ |
-| Opaque compound scope, position, fence exact all axes | RV q_every_live_row_axis_and_cas_binding/q_actor_id_scope_and_snapshot_are_exact; not actual server API. | CHƯA CÓ MÃ |
+| Trusted independent anchor/live snapshot/key context, all candidate fields arbitrary | SH marker and sealed point facade exist; RV:742/806/1400/1947 model only; no actual producer or live server snapshot authority. | LỆCH |
+| Opaque compound scope, position, fence exact all axes | SH:501 chain includes deployment/genesis account/Space; V8 independently varies all three. Position/fence and live content are not checked by this local gate. | LỆCH |
 
 ### modular-receipt-origin
 
@@ -390,17 +396,19 @@ Tên ngắn **test** (chỉ ở cột Test/đối chiếu, không phải ký hi�
 
 | Luật/restriction (dòng theory) | Hàm/tệp:dòng thật | Test & giới hạn | Trạng thái |
 |---|---|---|---|
-| `restriction Equality` :7 | RV:806 provenance spacing | q_legacy_continuation_preserves_ordinal_and_reopens_only_after_manifest model only | CHƯA CÓ MÃ |
-| `rule Setup` :10 | RV:1441 bootstrap | q_genesis_one_time_legacy_upgrade_is_not_write_base model only | CHƯA CÓ MÃ |
-| `rule Accept` :14 | RV:1821 advance / 806 provenance | q_legacy_continuation_preserves_ordinal_and_reopens_only_after_manifest model only; no live replay/CAS ledger | CHƯA CÓ MÃ |
+| `restriction Equality` :7 | SH:352 advance, checked_add + prior links | v8_receipt_replay_bounded_real_gate / v8_receipt_replay_max_position_no_wrap; actual local gate under verified-point premise | LỆCH |
+| `rule Setup` :10 | SH:308 bootstrap / 517 exact CAS; RF sealed VerifiedAnchor | v7_space_missing_and_destroyed_cannot_rebootstrap_over_freeze; no production independent checkpoint producer | LỆCH |
+| `rule Accept` :14 | SH:330/344/352/517 advance and exact CAS | v8_receipt_replay_bounded_real_gate / v8_receipt_replay_one_successor_cas_two_handles; observation replay is not an Accepted advance; no actual wire verifier | LỆCH |
 
 | Giả định / abstraction | Đối chiếu boundary | Trạng thái |
 |---|---|---|
-| All earlier positions available for replay, no authenticity gate; fresh successor per scope without observation bound | RV:806 provenance checked +1, model fixture only; actual receipt ordinal/replay storage absent. | CHƯA CÓ MÃ |
+| All earlier positions available for replay, no authenticity gate; fresh successor per scope without observation bound | V8 enumerates 17.576 schedules against actual local gate with synthetic checked points, reopen every step, max/race controls. Authenticity premise and bounded test are not the unbounded symbolic theorem; no producer. | LỆCH |
 
 ## 3. Inventory toàn bộ control Tamarin đăng ký
 
 Sau V6 có 43 CHƯA DỰNG, 25 MỘT PHẦN, 24 ĐỐI CHỨNG, 4 LỆCH. Hai thử nghiệm bỏ lưu token trong runner bị bắt ở assertion trạng thái, không tính là bản bỏ cổng core.
+
+Sau V8: 22 CHƯA DỰNG, 46 MỘT PHẦN, 24 ĐỐI CHỨNG, 4 LỆCH; chỉ 5 control liên quan scope/sequence/link/replay được nâng MỘT PHẦN.
 
 Trước V6, 96 control đăng ký: 37 pairing + 59 modular; inventory bao phủ cả control chưa chứng minh falsified, không khẳng định 96/96 có trace Tamarin. CHƯA DỰNG: 43, MỘT PHẦN: 17, ĐỐI CHỨNG: 24, LỆCH: 12. Không đếm witness no-trace như attack, không gộp control symbolic thành chứng minh mã. ĐỐI CHỨNG = actual deny vs bản sao guard thiếu đạt hành vi sai (phạm vi ghi trong hàng); MỘT PHẦN = real test có nhưng không dựng exact mutant; LỆCH = real API khác/giả định external; CHƯA DỰNG = không có mã/công cụ quan sát thích hợp. Các mutant Tamarin giữ nguyên; chỉ ánh xạ, không chạy lại prover.
 
@@ -464,15 +472,15 @@ Trước V6, 96 control đăng ký: 37 pairing + 59 modular; inventory bao phủ
 | `modular-pair-secrecy/channel_exposed` → `pair_package_secret` | v2_late_psk_and_retained_responder_ephemeral; v2_replay_with_broken_linear_state_copy | Retained real responder/private state can recover transport; no raw channel secret export or exact ideal channel leak copy. | MỘT PHẦN |
 | `modular-pair-secrecy/package_plaintext` → `pair_package_secret` | v2_package_key_transport_real_and_leaking_copy | Copied real send exposes package key; actual package decrypts from leaked key, unrelated raw key denied. No proof of absence of other channel leaks. | ĐỐI CHỨNG |
 | `modular-receipt-gate/anchor_ignored` → `receipt_anchor` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-receipt-gate/scope_ignored` → `receipt_scope` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-receipt-gate/sequence_ignored` → `receipt_sequence` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-receipt-gate/content_link_ignored` → `receipt_content_link` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-receipt-gate/receipt_link_ignored` → `receipt_issuance_link` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
+| `modular-receipt-gate/scope_ignored` → `receipt_scope` | v8_receipt_replay_bounded_real_gate | V8 actual compound-chain controls: each deployment/account/Space independently varied and opposed; full independent snapshot and producer absent. | MỘT PHẦN |
+| `modular-receipt-gate/sequence_ignored` → `receipt_sequence` | v8_receipt_replay_bounded_real_gate | V8 exact next-position control opposed on actual local gate; signed sequence origin absent. | MỘT PHẦN |
+| `modular-receipt-gate/content_link_ignored` → `receipt_content_link` | v8_receipt_replay_bounded_real_gate | V8 exact prior-content local check opposed; not signed content provenance. | MỘT PHẦN |
+| `modular-receipt-gate/receipt_link_ignored` → `receipt_issuance_link` | v8_receipt_replay_bounded_real_gate | V8 exact prior-issuance local check opposed; not signed receipt provenance. | MỘT PHẦN |
 | `modular-receipt-gate/position_ignored` → `receipt_position` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
 | `modular-receipt-gate/fence_ignored` → `receipt_fence` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
 | `modular-receipt-gate/content_ignored` → `receipt_content` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
 | `modular-receipt-gate/key_ignored` → `receipt_key` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-receipt-replay/next_ignored` → `receipt_sequence_once` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
+| `modular-receipt-replay/next_ignored` → `receipt_sequence_once` | v8_receipt_replay_bounded_real_gate; v8_receipt_replay_one_successor_cas_two_handles | Actual successor check sensitivity red, durable exact-CAS fixture and replay semantics; no authenticated runtime ingress or unbounded proof. | MỘT PHẦN |
 | `modular-receipt-origin/scope_ignored` → `receipt_origin` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
 | `modular-receipt-origin/sequence_ignored` → `receipt_origin` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
 | `modular-receipt-origin/key_ignored` → `receipt_origin` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
@@ -509,4 +517,4 @@ Trước V6, 96 control đăng ký: 37 pairing + 59 modular; inventory bao phủ
 - **Membership**. G:250 buộc Active và đúng phiên bản khi cấp. G:303 vẫn kiểm tra ngưỡng dưới khi nhận. Chưa xác minh nguồn và độ mới của danh sách.
 - **Receipt/fork**: V7 có classifier thật và local Space history freeze thật trong prototype, nhưng signer/canonical receipt verifier và independent authenticated history producer vẫn chỉ có V2 model. Store giữ marker bằng CAS theo contract, chưa có adapter Space/mạng/FFI hoặc native secure-store qualification. Không nâng KHỚP/G2. Manifest local `Forked` và Store két cá nhân vẫn không phải receipt fork.
 - **Secrecy**: partial X-Wing compromise không có export/trace interface; Noise raw transport derivation không có copy DH/AEAD omission, late responder ephemeral control chỉ đối chứng role đối xứng; không suy từ vài ciphertext thất bại thành computational secrecy hay PFS theorem.
-- V6 cập nhật cổng cục bộ trên ba253d1; V7 chỉ hai theory fork. Các phần còn lại giữ phạm vi V0, không nâng G2.
+- V6 cập nhật cổng cục bộ trên ba253d1; V7 hai theory fork; V8 thêm đối chiếu gate/replay hẹp. Các phần còn lại giữ phạm vi V0, không nâng G2.
