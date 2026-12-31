@@ -9,17 +9,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duovault.app.R
@@ -35,10 +36,17 @@ internal fun JourneyScreen(lock: () -> Unit) {
     var sample by remember { mutableIntStateOf(-1) }
     var filter by remember { mutableIntStateOf(0) }
     var unavailable by remember { mutableStateOf<String?>(null) }
+    var sheetSource by remember { mutableStateOf<Journey?>(null) }
     val route = journey.route
     val style = styles[route].orEmpty()
     val fixedDock = LocalDensity.current.fontScale <= 1.2f
-    val go: (Journey.Choice) -> Unit = { journey = journey.select(it) }
+    val go: (Journey.Choice) -> Unit = {
+        sheetSource = if (it.target in sheetBackdrops) journey else null
+        journey = journey.select(it)
+    }
+    val centerShort = style in centeredStyles ||
+        (route !in tabs && style in setOf("list", "messages", "space", "options") &&
+            journey.choices.size == 1 && journey.paragraphs.size <= 2)
     BackHandler {
         when {
             unavailable != null -> unavailable = null
@@ -85,15 +93,17 @@ internal fun JourneyScreen(lock: () -> Unit) {
                 key(route, preview) {
                     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                         val height = maxHeight
-                        val width = maxWidth
+                        val viewer = preview == 0 && style == "viewer"
+                        if (viewer) Landscape(isVideo(route), Modifier.matchParentSize())
                         Column(Modifier.verticalScroll(rememberScrollState()).heightIn(min = height)
                             .padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (preview == 0 && style == "sheet") {
                                 if (route.startsWith("add")) Landscape(route == "addVideo", Modifier.fillMaxWidth().height(208.dp).clip(card))
-                                Spacer(Modifier.weight(1f))
+                                if (route in sheetBackdrops) sheetSource?.let { SheetBackdrop(it, Modifier.weight(1f)) }
+                                else Spacer(Modifier.weight(1f))
                                 HorizontalDivider(Modifier.width(48.dp).align(Alignment.CenterHorizontally), 4.dp, P.Surface3)
                             }
-                            if (preview == 0 && route in setOf("start", "unlock")) Spacer(Modifier.weight(1f))
+                            if (preview == 0 && (route in setOf("start", "unlock") || centerShort)) Spacer(Modifier.weight(1f))
                             if (preview == 0 && style == "dial") Dial(if (route == "bio") "◎" else "◇")
                             if (style != "viewer" || preview != 0) Text(when (route) {
                                 "start" -> "Két riêng cho bạn.\nSpace cho hai người."
@@ -107,13 +117,13 @@ internal fun JourneyScreen(lock: () -> Unit) {
                                 textAlign = if (route == "unlock") TextAlign.Center else TextAlign.Start,
                             modifier = Modifier.fillMaxWidth().semantics { heading() }.testTag("demo.$route"))
                             if (preview == 0 && journey.page != null) {
-                                Details(journey, style, height, width) { unavailable = it }
+                                Details(journey, style) { unavailable = it }
                                 if (route in setOf("vault", "room")) {
                                     val files = journey.choices.filter { it.target in media }
                                     Text("12 mục minh họa" + if (files.isEmpty()) "" else "  ·  ${files.size} tệp trong hành trình",
                                         color = P.TextSecondary)
                                     if (route == "vault") {
-                                        Chip(if ("backup" in journey.flags) "Đã bật sao lưu" else "Chưa bật sao lưu")
+                                        Chip(if ("backup" in journey.flags) "Đã bật sao lưu" else "Chưa sao lưu")
                                         ShowcaseFilters(filter) { filter = it }
                                     }
                                     ShowcaseGrid(if (route == "vault") filter else 0, { sample = it }, files) { item ->
@@ -127,7 +137,8 @@ internal fun JourneyScreen(lock: () -> Unit) {
                                         }
                                     }
                                 } else if (style != "viewer") Gallery(journey, go)
-                                if (style !in setOf("profile", "list", "options", "sheet", "messages") && !(style == "spaces" && journey.choices.none { it.target == "cloud" })) Spacer(Modifier.weight(1f))
+                                if ((centerShort || style !in setOf("profile", "list", "options", "sheet", "messages", "viewer")) &&
+                                    route != "mode" && !(style == "spaces" && journey.choices.none { it.target == "cloud" })) Spacer(Modifier.weight(1f))
                                 if (route == "mode") ModeChoices(journey.choices, go)
                                 else Controls(journey, style, go, fixedDock)
                             } else {
@@ -163,30 +174,50 @@ internal fun JourneyScreen(lock: () -> Unit) {
 
 private val card = RoundedCornerShape(22.dp)
 private val rows = setOf("profile", "list", "options", "messages", "timeline")
+private val sheetBackdrops = setOf("original", "renew", "session")
+private val centeredStyles = setOf("warning", "danger", "status", "clock", "code", "progress")
+
+private fun isVideo(route: String) = route.endsWith("Video") || route in setOf("video", "playing")
 
 @Composable
-private fun Details(j: Journey, style: String, height: Dp, width: Dp, unavailable: (String) -> Unit) {
+private fun SheetBackdrop(source: Journey, modifier: Modifier) {
+    Box(modifier.fillMaxWidth().heightIn(min = 136.dp).clip(panel).clearAndSetSemantics {}) {
+        Column(Modifier.fillMaxWidth().blur(5.dp).background(P.Surface1, panel).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(source.page?.title.orEmpty(), color = P.Text, style = MaterialTheme.typography.headlineSmall)
+            source.paragraphs.take(2).forEach { Text(it, color = P.TextSecondary) }
+            if (source.route.startsWith("import")) {
+                Landscape(isVideo(source.route), Modifier.fillMaxWidth().height(112.dp).clip(panel))
+                LinearProgressIndicator(progress = { .66f }, Modifier.fillMaxWidth())
+            } else {
+                Landscape(false, Modifier.fillMaxWidth().height(112.dp).clip(panel))
+            }
+        }
+        Box(Modifier.matchParentSize().background(P.Background.copy(.50f)))
+    }
+}
+
+@Composable
+private fun ColumnScope.Details(j: Journey, style: String, unavailable: (String) -> Unit) {
     val r = j.route
-    val video = r.endsWith("Video") || r in setOf("video", "playing")
+    val video = isVideo(r)
     val parts = j.paragraphs
     when (style) {
         "viewer" -> {
-            Box(Modifier.fillMaxWidth().wrapContentWidth(unbounded = true)) {
-                Landscape(video, Modifier.width(width).height((height - 212.dp).coerceAtLeast(240.dp)))
-                Column(Modifier.align(Alignment.TopStart).background(P.Background.copy(.78f)).padding(16.dp)) {
-                    Text(j.page?.title.orEmpty(), color = P.Text, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.testTag("demo.$r").semantics { heading() })
-                    Text(parts.joinToString(" · "), color = P.TextSecondary)
-                }
+            Column(Modifier.background(P.Background.copy(.78f), panel).padding(16.dp)) {
+                Text(j.page?.title.orEmpty(), color = P.Text, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag("demo.$r").semantics { heading() })
+                Text(parts.joinToString(" · "), color = P.TextSecondary)
             }
+            Spacer(Modifier.weight(1f).heightIn(min = 200.dp))
             if (video) LinearProgressIndicator(progress = { if (r == "playing") .5f else 0f }, Modifier.fillMaxWidth())
-            val icons = listOf(R.drawable.journey_people, R.drawable.journey_link, R.drawable.journey_shield, R.drawable.journey_trash)
+            val icons = listOf(R.drawable.journey_people, R.drawable.journey_export, R.drawable.journey_info, R.drawable.journey_trash)
             val names = listOf("Vào Space", "Xuất", "Thông tin", "Xóa")
             val owner = r in setOf("photo", "video", "playing", "spacePhoto", "spaceVideo")
             val visible = if (owner) names.indices.toList() else listOf(2)
             val columns = if (LocalDensity.current.fontScale > 1.2f) 2 else 4
             visible.chunked(columns).forEach { group ->
-                Row(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().background(P.Background.copy(.78f), panel)) {
                     group.forEach { i ->
                         Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button) { unavailable(names[i]) }.padding(4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally) {
@@ -222,8 +253,8 @@ private fun Details(j: Journey, style: String, height: Dp, width: Dp, unavailabl
             Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(88.dp).background(tint.copy(.12f), panel).border(1.dp, tint.copy(.32f), panel),
                     contentAlignment = Alignment.Center) {
-                    ArtIcon(when (style) { "danger" -> R.drawable.journey_shield; "status" -> R.drawable.journey_cloud
-                        else -> R.drawable.journey_lock }, tint, Modifier.size(40.dp))
+                    ArtIcon(when (style) { "status" -> R.drawable.journey_cloud
+                        else -> R.drawable.journey_warning }, tint, Modifier.size(40.dp))
                 }
             }
         }
@@ -238,11 +269,11 @@ private fun Details(j: Journey, style: String, height: Dp, width: Dp, unavailabl
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val alone = r == "inherited"
             val partner = "joined" in j.flags || "invited" in j.flags || "received" in j.flags
-            Text(if (alone) "A" else "M", Modifier.background(P.Accent, card).padding(12.dp), P.OnAccent)
+            Avatar(if (alone) "A" else "M", P.Accent, P.OnAccent)
             if (style == "space") {
                 if (alone || !partner) ArtIcon(R.drawable.journey_people, P.Warning,
                     Modifier.background(P.Warning.copy(.12f), card).padding(8.dp).size(20.dp))
-                else Text("A", Modifier.background(P.Warning, card).padding(12.dp), P.Background)
+                else Avatar("A", P.Warning, P.Background)
             }
             Text(parts.first(), color = P.Text, fontWeight = FontWeight.SemiBold)
         }
@@ -297,7 +328,11 @@ private fun Details(j: Journey, style: String, height: Dp, width: Dp, unavailabl
                 val tint = if (style == "danger") P.Danger else if (style == "warning") P.Warning else P.Accent
                 Row(Modifier.fillMaxWidth().background(tint.copy(.08f), panel).padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ArtIcon(if (style == "clock") R.drawable.journey_clock else R.drawable.journey_shield, tint, Modifier.size(20.dp))
+                    ArtIcon(when (style) {
+                        "danger", "warning" -> R.drawable.journey_warning
+                        "clock" -> R.drawable.journey_clock
+                        else -> R.drawable.journey_shield
+                    }, tint, Modifier.size(20.dp))
                     Text(line, Modifier.weight(1f), color = P.TextSecondary)
                 }
             }
@@ -363,8 +398,8 @@ private fun Controls(j: Journey, style: String, go: (Journey.Choice) -> Unit, fi
                         }
                         Text(status, color = P.Accent)
                     }
-                    Text("M", Modifier.background(P.Accent, card).padding(9.dp), P.OnAccent)
-                    if ("joined" in j.flags || "received" in j.flags) Text("A", Modifier.background(P.Warning, card).padding(9.dp), P.Background)
+                    Avatar("M", P.Accent, P.OnAccent)
+                    if ("joined" in j.flags || "received" in j.flags) Avatar("A", P.Warning, P.Background)
                 }
                 return@forEachIndexed
             }
@@ -384,6 +419,7 @@ private fun Controls(j: Journey, style: String, go: (Journey.Choice) -> Unit, fi
                 } else null,
                 icon = when {
                     item.destructive() -> R.drawable.journey_trash
+                    item.label == "Ở lại" -> R.drawable.journey_stay
                     item.target == "pick" -> R.drawable.journey_plus
                     j.route == "invite" && item.target == "link" -> R.drawable.journey_link
                     row || style == "danger" || style == "sheet" -> actionIcon(item.target, index)
@@ -400,7 +436,7 @@ private fun Controls(j: Journey, style: String, go: (Journey.Choice) -> Unit, fi
                 Text(title, color = P.TextSecondary, style = MaterialTheme.typography.labelLarge)
                 Column(Modifier.fillMaxWidth().clip(panel).background(P.Surface1)) { buttons(actions.filter { it.target in targets }) }
             }
-    } else if (style in setOf("options", "list", "messages", "sheet", "danger")) {
+    } else if (actions.isNotEmpty() && style in setOf("options", "list", "messages", "sheet", "danger")) {
         Column(Modifier.fillMaxWidth().clip(panel).background(P.Surface1).padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) { buttons(actions) }
     } else buttons(actions)

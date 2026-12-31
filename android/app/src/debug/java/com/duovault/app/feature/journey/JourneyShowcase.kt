@@ -81,7 +81,10 @@ internal fun InviteArt() {
 
 internal fun actionIcon(target: String, index: Int) = when (target) {
     "close", "delete" -> R.drawable.journey_trash
-    "backups", "quota" -> R.drawable.journey_cloud
+    "backups" -> R.drawable.journey_cloud
+    "quota" -> R.drawable.journey_quota
+    "changeEmail", "delay", "changed" -> R.drawable.journey_mail
+    "inbox", "secondaryInbox", "notice" -> R.drawable.journey_bell
     "reauth", "privacy" -> R.drawable.journey_lock
     "policy" -> R.drawable.journey_clock
     "free" -> R.drawable.journey_grid
@@ -90,7 +93,7 @@ internal fun actionIcon(target: String, index: Int) = when (target) {
 }
 
 @Composable
-internal fun ModeChoices(choices: List<Journey.Choice>, go: (Journey.Choice) -> Unit) {
+internal fun ColumnScope.ModeChoices(choices: List<Journey.Choice>, go: (Journey.Choice) -> Unit) {
     var selection by remember { mutableIntStateOf(0) }
     val icons = listOf(R.drawable.journey_clock, R.drawable.journey_people, R.drawable.journey_grid)
     val summaries = listOf("Hết hạn thì ngừng xem", "Mai duyệt từng phiên", "Bất cứ khi nào có mạng")
@@ -110,7 +113,7 @@ internal fun ModeChoices(choices: List<Journey.Choice>, go: (Journey.Choice) -> 
         }
     }
     if (selection == 0) Chip("24 giờ")
-    Spacer(Modifier.height(16.dp))
+    Spacer(Modifier.weight(1f))
     Button(onClick = { go(choices[selection]) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .testTag("mode.continue"), colors = ButtonDefaults.buttonColors(containerColor = P.Accent, contentColor = P.OnAccent)) {
         Text("Tiếp tục")
@@ -120,7 +123,7 @@ internal fun ModeChoices(choices: List<Journey.Choice>, go: (Journey.Choice) -> 
 @Composable
 internal fun ExhibitSpaces() {
     val names = listOf("Mùa hè", "Hai đứa mình", "Kỷ niệm một năm")
-    val status = listOf("Còn 5 ngày", "Cùng online", "Hết hạn")
+    val status = listOf("24 giờ từ lúc tham gia", "Cùng online", "Hết hạn")
     Text("Gói miễn phí · 1 Space sở hữu · 2 Space tham gia", color = P.TextSecondary)
     names.forEachIndexed { index, name ->
         Row(Modifier.fillMaxWidth().background(P.Surface1, panel).padding(12.dp),
@@ -157,4 +160,13 @@ internal fun InvitePattern() {
         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     Text("duetvault.example.invalid/i/mau", Modifier.fillMaxWidth().background(P.Surface1, panel).padding(12.dp),
         color = P.TextSecondary)
+}
+
+
+@Composable
+internal fun Avatar(initial: String, fill: androidx.compose.ui.graphics.Color, tint: androidx.compose.ui.graphics.Color) {
+    Box(Modifier.size(40.dp).background(fill, androidx.compose.foundation.shape.CircleShape),
+        contentAlignment = Alignment.Center) {
+        Text(initial, color = tint, style = MaterialTheme.typography.labelLarge)
+    }
 }
