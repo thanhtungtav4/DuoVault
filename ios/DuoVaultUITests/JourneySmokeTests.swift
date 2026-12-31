@@ -23,6 +23,38 @@ final class JourneySmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewScreens() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let targets: Set<String> = ["start", "otp", "key", "unlock", "vault", "photo",
+                                    "spaces", "room", "mode", "invite", "settings", "quota"]
+        var captured = Set<String>()
+        let paths = [
+            "email otp password key bio backup vault settings quota",
+            "unlock vault pick importPhoto original vault photo vault spaces cloud mode policy review room invite",
+        ]
+        for path in paths {
+            for route in ["start"] + path.split(separator: " ").map(String.init) {
+                let id = route == "start" ? "Dữ liệu mẫu · Bắt đầu" : "go." + route
+                let button = app.buttons[id].firstMatch
+                XCTAssertTrue(button.waitForExistence(timeout: 5), id)
+                for _ in 0..<5 where !button.isHittable { app.swipeUp() }
+                button.tap()
+                XCTAssertTrue(app.staticTexts["demo." + route].exists, route)
+                if targets.contains(route), captured.insert(route).inserted {
+                    let shot = XCTAttachment(screenshot: app.screenshot())
+                    shot.name = "ios-" + route
+                    shot.lifetime = .keepAlways
+                    add(shot)
+                }
+            }
+            app.buttons["Khóa"].tap()
+        }
+        XCTAssertEqual(captured, targets)
+    }
+
+    @MainActor
     func testNativeScenarios() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -35,7 +67,7 @@ final class JourneySmokeTests: XCTestCase {
                 let entry = route == "start" && app.buttons["Dữ liệu mẫu · Bắt đầu"].exists
                 let button = app.buttons[entry ? "Dữ liệu mẫu · Bắt đầu" : "go." + route].firstMatch
                 XCTAssertTrue(button.exists || button.waitForExistence(timeout: 5), route)
-                if !button.isHittable { app.swipeUp() }
+                for _ in 0..<5 where !button.isHittable { app.swipeUp() }
                 button.tap()
                 let title = app.staticTexts["demo." + route]
                 XCTAssertTrue(title.exists || title.waitForExistence(timeout: 4), route)
