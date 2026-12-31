@@ -9,7 +9,7 @@ bio	Mở bằng sinh trắc học	Có thể đổi trong cài đặt máy chính
 backup	Sao lưu két	Bản sao mẫu trên cloud cá nhân. Không tải lên dữ liệu.	Bật sao lưu:vault::backup	Bỏ qua:vault::!backup
 unlock	Mở két	Máy chính  ·  Mai|Dùng mật khẩu mẫu để tiếp tục.	Mở bằng mật khẩu:vault::backup
 vault	Két của Mai	Riêng tư  /  Máy chính	Nhập tệp:pick	Bình minh · Xem ảnh:photo:photo	Sóng biển · Xem video:video:video	Space:spaces	Cài đặt:settings
-settings	Cài đặt	Mai  ·  Máy chính	Sao lưu:backups	Khóa và riêng tư:privacy	Thông báo:inbox	Gói và dung lượng:quota	Thiết bị:devices	Khóa khôi phục:reauth	Két:vault
+settings	Cài đặt	Mai  ·  Máy chính	Sao lưu:backups	Khóa và riêng tư:privacy	Thông báo:inbox	Gói và dung lượng:quota	Thiết bị:devices	Xóa tài khoản:close	Khóa khôi phục:reauth	Két:vault
 reauth	Mở két để kiểm tra	Xác thực lại trên máy chính. Giới hạn thử chưa chốt.	Dùng mật khẩu mẫu:check
 check	Kiểm tra khóa	8 nhóm mẫu|MÂY  ·  SÔNG  ·  ĐỒI  ·  NẮNG|GIÓ  ·  BIỂN  ·  RỪNG  ·  SAO	Đối chiếu:match	Thử sai một nhóm:mismatch
 match	Khớp lúc kiểm tra	Đối chiếu mẫu trên máy.	Cài đặt:settings
@@ -101,3 +101,10 @@ backups	Sao lưu két	Máy chính  /  Kiểm tra thử không ghi đè két.|B�
 verifyBackup	Bản ghim · 28 tháng 12	Xác minh gần nhất hôm nay  /  Mốc 18|Kiểm tra thử bản mẫu, không ghi đè.	Sao lưu:backups
 changeBackup	Đổi đích sang ổ ngoài	Cần xác thực trên máy chính và thông báo thiết bị tin cậy.	Xác thực đổi đích:backups::external	Hủy:backups
 # start unlock vault settings backups verifyBackup backups changeBackup backups settings
+close	Xóa tài khoản	Rà soát Space sở hữu và sao lưu trước khi đóng. Nếu có thành viên, người đó có 7 ngày để nhận Space sau khi chủ đóng tài khoản.	Tiếp tục:closing	Hủy:settings
+closing	Đóng tài khoản ngay?	Không thể hoàn tác. Xóa nền tối đa 30 ngày từ lúc đóng. Email được cách ly.	Xác thực máy chính và đóng:closed::closed	Hủy:settings
+closed	Tài khoản đã đóng	Mai không thể đăng nhập lại. Dữ liệu đang chờ xóa nền.	Vai An · Thông báo:succession:joined	Chạy lại từ đầu:start::reset
+succession	An còn 7 ngày	Chủ cũ đã đóng tài khoản. Cần nhận Space và chuẩn bị cloud trong thời hạn.	Xác thực và nhận với cloud cá nhân:inherited	Mô phỏng hết hạn:lost
+inherited	An đã nhận Mùa hè	Chủ mới  /  Chỉ còn An trong Space.	Chạy lại từ đầu:start::reset
+lost	Hết hạn nhận Space	Space chuyển sang chờ xóa.	Chạy lại từ đầu:start::reset
+# start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member room vault settings close closing closed succession inherited start
