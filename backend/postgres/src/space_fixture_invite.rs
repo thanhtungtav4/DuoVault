@@ -137,13 +137,13 @@ pub(crate) async fn lock_space(
         return Err(INVALID);
     }
     let member = member.map(|u| id(u, AccountId::from_uuid)).transpose()?;
-    let expiry=sqlx::query("SELECT known,extract(epoch FROM deadline)::bigint AS deadline,extension_operation_id FROM app.space_fixture_expiry_deadline($1)")
+    let expiry=sqlx::query("SELECT known,extract(epoch FROM deadline)::bigint AS deadline FROM app.space_fixture_expiry_deadline($1)")
         .bind(s).fetch_optional(&mut *conn).await?.ok_or(INVALID)?;
     let expiry_known = expiry.try_get::<bool, _>("known")?;
     let effective = expiry
         .try_get::<Option<i64>, _>("deadline")?
         .map(UnixSeconds::new);
-    let extension = expiry.try_get::<Option<Uuid>, _>("extension_operation_id")?;
+
     let invitable = expiry_known
         && member.is_none()
         && row.try_get::<String, _>("phase_kind")? == "open"
@@ -158,14 +158,11 @@ pub(crate) async fn lock_space(
     ) {
         (None, None) => InviteDeadlineMode::FromJoin,
         (Some(start), Some(duration)) if start == "from_join" && duration > 0 => {
-            // Before first join FromJoin deliberately has no absolute cap.
-            // A verified extension is an absolute deadline, not a new
-            // duration; unknown post-departure anchors deny new invites but
-            // do not make defensive lifecycle lock acquisition fail.
-            if expiry_known && extension.is_some() {
-                InviteDeadlineMode::FromCreation {
-                    space_deadline: effective.ok_or(INVALID)?,
-                }
+            // With no current member a live FromJoin clock is paused.
+            // An elapsed departure or absolute extension still caps invites;
+            // unknown legacy history denies new authority.
+            if let (true, Some(space_deadline)) = (expiry_known, effective) {
+                InviteDeadlineMode::FromCreation { space_deadline }
             } else {
                 InviteDeadlineMode::FromJoin
             }

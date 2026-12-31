@@ -174,6 +174,13 @@ async fn ticket_and_consume(
 }
 #[tokio::test]
 async fn read_member_grace_actual_marks_and_no_new_ticket() {
+    read_member_grace(false).await;
+}
+#[tokio::test]
+async fn w_from_join_live_departure_preserves_bounded_old_read_grace() {
+    read_member_grace(true).await;
+}
+async fn read_member_grace(from_join: bool) {
     use super::space_fixture::{bound_candidate, confirm, confirm_input, issue};
     use duovault_domain::{
         ids::{LifecycleOperationId, MembershipOperationId, SensitiveOperationId},
@@ -186,7 +193,37 @@ async fn read_member_grace_actual_marks_and_no_new_ticket() {
     };
     use duovault_postgres::{FixtureMemberDeparture, fixture_departure_binding};
     let pg = store().await;
-    let (owner, space) = new_space(&pg).await;
+    let (owner, space) = if from_join {
+        use duovault_domain::{
+            lease::AccessMode,
+            lifecycle::ExpiryBehavior,
+            permission::MemberPermissions,
+            space_config::{ExpiryStart, SpaceConfig, SpaceExpiry, UnknownDevicePolicy},
+        };
+        let (owner, cloud) = super::space_fixture::seed_actor(&pg).await;
+        pg.bind_fake_verified_device(owner).await.unwrap();
+        let mut create = super::space_fixture::create_input(cloud);
+        create.config = SpaceConfig::new(
+            MemberPermissions {
+                can_view: true,
+                can_add: true,
+                can_delete_own_items: false,
+                can_delete_space: false,
+            },
+            AccessMode::TimeLimited,
+            Some(
+                SpaceExpiry::new(600, ExpiryStart::FromJoin, ExpiryBehavior::CeaseAccess).unwrap(),
+            ),
+            true,
+            false,
+            UnknownDevicePolicy::Block,
+        )
+        .unwrap();
+        pg.create_fake_space(owner, create).await.unwrap();
+        (owner, create.space_id)
+    } else {
+        new_space(&pg).await
+    };
     let member = bound_candidate(&pg).await;
     let invite = issue(&pg, owner, space).await;
     pg.consume_fake_invite(member, invite).await.unwrap();

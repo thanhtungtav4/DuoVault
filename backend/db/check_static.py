@@ -35955,8 +35955,8 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
 _RECFIELD_TABLES = 117
-_RECFIELD_TRIGGERS = 278
-_RECFIELD_FUNCTIONS = 202
+_RECFIELD_TRIGGERS = 281
+_RECFIELD_FUNCTIONS = 205
 _RECFIELD_MULTI_TABLE = 37
 
 
@@ -37272,6 +37272,7 @@ MIGRATION_0068 = MIGRATIONS_DIR / "0068_account_cut_retry_attempts.sql"
 MIGRATION_0069 = MIGRATIONS_DIR / "0069_account_ticket_history_order.sql"
 MIGRATION_0070 = MIGRATIONS_DIR / "0070_account_cut_retry_rest.sql"
 MIGRATION_0071 = MIGRATIONS_DIR / "0071_owner_live_read_cut.sql"
+MIGRATION_0072 = MIGRATIONS_DIR / "0072_space_from_join_rejoin.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37736,6 +37737,32 @@ def mutation_fixtures_0071(sql):
         ('function public ACL', 'FROM PUBLIC;', 'FROM duetvault_worker;'),
     ])
 
+_EXPECTED_0072_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '1900ed66f89927c5fda4cddd131b65be5741ebe7f35fe3a9018e9b81b80567ef', '45bd866b34b71821908edc0b3383b6699054d8dbdae873950088bc38644441df', '6724f1a9c9bc214c4620abe3cdd319d073826ddfa523a6b28156836c01592db8', '1b604883ea4fbce7a239679b7328134cbad65e3fa839048679fb560df068250b', '1ccf930036aa2cf5f13ed9b3f5a769130da8f96d128f23f602a9fc2d0277efe5', 'be2e1e2af010e258ae5ce69872c74c195c3b167d134baa75fd28d658743f237e', 'd38ead5776a7b1fc392648061c442ffd66bf55f1263f9bb8adb805fb84e61a8b', '113838d0039a53d3470a57e0043ad601046f125358a801143d4bfeabc44e2de2', '042ff9d92d2e96358c9f2ea174bcbf29262fdc86242bdeac49296f68984adf2b', '7a204b039104a4085df89ba8feee980b858efc2ad600f25bbe53b66f95024c12', '4278990aec5c90198dbcc58728909b87c1f53e0fda597f7e8451cf683d53994d', 'c6542987cd790e0379b90c301822cfecfd49a4939a5a3f636c69096e839b3c23', '79d5a2fe2e33039547c68dbdba12679e9d994cd3d500ea7143e23e3909bace26', '31e11a40fbb0079f8fad9cffa79d7a1cbff8b71e14585a53f410b513863180d5', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
+
+def validate_0072(sql):
+    return _validate_followup(sql, _EXPECTED_0072_STATEMENTS, "0072 exact FromJoin departure deadline, invite, configuration and lease projection")
+
+def mutation_fixtures_0072(sql):
+    return _followup_mutations(sql, "0072", [
+        ('prior catalog pin', '5d81d9823a993282a2a178da1226b112d2efba87501a5b00b326992394a911c5', '0'*64),
+        ('known legacy witness', 'm.last_departure_account_id IS NULL OR m.fixture_departure_expiry_known', 'true'),
+        ('absolute extension', 'WHEN x.operation_id IS NOT NULL THEN x.new_deadline', "WHEN x.operation_id IS NOT NULL THEN NULL"),
+        ('latched deadline', 'COALESCE(m.fixture_departure_expiry_deadline,m.current_joined_at+', '(m.current_joined_at+'),
+        ('immutable derived known', 'NEW.fixture_departure_expiry_known IS DISTINCT FROM OLD.fixture_departure_expiry_known', 'false'),
+        ('immutable derived deadline', 'NEW.fixture_departure_expiry_deadline IS DISTINCT FROM OLD.fixture_departure_expiry_deadline', 'false'),
+        ('database time floor', "GREATEST(NEW.last_event_at,pg_catalog.date_trunc('second',pg_catalog.clock_timestamp()))", 'NEW.last_event_at'),
+        ('half open deadline', 'effective.deadline<=observed', 'effective.deadline<observed'),
+        ('keep observed expiry', '(expired OR effective.deadline<=observed)', 'effective.deadline<observed'),
+        ('join unknown', 'NOT effective.known OR expired OR', 'expired OR'),
+        ('join observed expiry', 'NOT effective.known OR expired OR', 'NOT effective.known OR'),
+        ('config override', 'effective.extension_operation_id IS NOT NULL', 'false'),
+        ('invite overdue', '(effective.deadline IS NOT NULL AND effective.deadline<=observed)', 'false'),
+        ('lease current owner', 'c.owner_account_id=p_account', 'true'),
+        ('lease no member', 'm.current_account_id IS NULL', 'true'),
+        ('lease exact deadline', 'NEW.space_deadline IS NOT DISTINCT FROM e.deadline', 'true'),
+        ('function ACL', 'FROM PUBLIC;', 'FROM duetvault_worker;'),
+    ])
+
 def _followup_mutations(sql, label, changes):
     result=[]
     for name, old, new in changes:
@@ -38119,6 +38146,7 @@ def main() -> int:
         ("0069_account_ticket_history_order", MIGRATION_0069, validate_0069, mutation_fixtures_0069),
         ("0070_account_cut_retry_rest", MIGRATION_0070, validate_0070, mutation_fixtures_0070),
         ("0071_owner_live_read_cut", MIGRATION_0071, validate_0071, mutation_fixtures_0071),
+        ("0072_space_from_join_rejoin", MIGRATION_0072, validate_0072, mutation_fixtures_0072),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),

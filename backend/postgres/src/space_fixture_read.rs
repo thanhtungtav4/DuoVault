@@ -246,8 +246,15 @@ async fn fresh_authority(
     if lifecycle_cut != s.lifecycle_read_cut_generation {
         return Err(INVALID);
     }
-    let (_, deadline) = crate::space_fixture_read_lease::derive_access(conn, s.space).await?;
-    if deadline.is_some_and(|d| now >= d) {
+    // Existing signed reads have their own bounded revocation window.
+    // A new-lease owner-only effective mode is not that authority; only
+    // the independent current expiry applies here.
+    let supported:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_configurations WHERE space_id=$1 AND access_mode IN ('free','time_limited'))").bind(s.space.as_uuid()).fetch_one(&mut *conn).await?;
+    if !supported {
+        return Err(INVALID);
+    }
+    let expiry = crate::space_fixture_lifecycle::fixture_expiry_deadline(conn, s.space).await?;
+    if expiry.is_some_and(|(d, _)| now >= d) {
         return Err(INVALID);
     }
     let item_current:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.space_fixture_read_bindings b JOIN app.space_upload_object_registry o USING(object_id) JOIN app.space_item_uploads u USING(upload_id) JOIN app.space_item_deletions i ON i.space_id=u.space_id AND i.item_id=u.item_id WHERE b.object_id=$1 AND b.ticket_id=$2 AND i.state='present' AND i.generation=b.item_generation AND b.recovery_generation=(SELECT COALESCE(max(e.resulting_generation),0) FROM app.space_operation_ledger_entries e WHERE e.space_id=i.space_id AND e.family='lifecycle' AND e.kind='recover' AND e.outcome='applied'))").bind(s.object).bind(s.ticket.as_uuid()).fetch_one(&mut *conn).await?;

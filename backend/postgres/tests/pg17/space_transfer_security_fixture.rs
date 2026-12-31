@@ -121,5 +121,5 @@ pub(super) async fn assert_recipient_revocation_after_overlimit(
 
 #[tokio::test]
 async fn recipient_device_revoke_after_actual_overlimit_transfer_preserves_quota_lock() {
-    super::verified_copy_commit_and_source_cleanup(true, false, true, false, false).await;
+    super::verified_copy_commit_and_source_cleanup(true, false, true, false, false, false).await;
 }
