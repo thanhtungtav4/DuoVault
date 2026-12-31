@@ -409,3 +409,7 @@ mod tests {
 #[cfg(test)]
 #[path = "h5_transfer_exposure.rs"]
 mod h5_transfer_exposure;
+
+#[cfg(test)]
+#[path = "transfer_conformance_controls.rs"]
+mod conformance_controls;

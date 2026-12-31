@@ -211,6 +211,7 @@ impl ConfigEvidence {
             && self.proposed == after.expiry_term
             && before.expiry_known()
             && after.expiry_known()
+            && before.expiry_departure_deadline.is_none()
             && (before.expiry_extension_deadline.is_none() || self.prior == self.proposed)
             && self.joined_at == before.member.and(before.expiry_joined_at)
             && self.created_at <= self.now
@@ -241,10 +242,15 @@ struct JoinEvidence {
 }
 impl JoinEvidence {
     fn deadline(self, before: &SnapshotV2<'_>, member: [u8; 16]) -> Result<Option<u64>, Error> {
-        if self.member != member
+        if before.expiry_departure_deadline.is_some()
+            || before.policy_deadline.is_some_and(|d| d <= self.now)
+            || self.member != member
             || self.created_at != before.expiry_created_at
             || self.joined_at < self.created_at
             || self.joined_at > self.now
+            || before
+                .expiry_departed_at
+                .is_some_and(|old| self.joined_at < old)
             || before
                 .expiry_joined_at
                 .is_some_and(|old| self.joined_at < old)
@@ -256,15 +262,14 @@ impl JoinEvidence {
                 origin: ExpiryOrigin::Join,
                 seconds,
             }) => {
-                // The native fixture deliberately refuses an unknown post-departure anchor.
-                if before.expiry_joined_at.is_some() || seconds == 0 {
+                if before.member.is_some() || seconds == 0 {
                     return Err(Error::ContextMismatch);
                 }
-                Some(
-                    self.joined_at
-                        .checked_add(seconds)
-                        .ok_or(Error::LimitExceeded)?,
-                )
+                let current = self
+                    .joined_at
+                    .checked_add(seconds)
+                    .ok_or(Error::LimitExceeded)?;
+                before.expiry_extension_deadline.or(Some(current))
             }
             _ => before.policy_deadline,
         };
@@ -323,6 +328,7 @@ enum TransitionEvidence {
     Configuration(ConfigEvidence),
     Transfer(TransferEvidence),
     Join(JoinEvidence),
+    Departure { now: u64 },
 }
 impl TransitionEvidence {
     fn bind(self, w: &mut Writer) {
@@ -356,6 +362,9 @@ impl TransitionEvidence {
                     .u64(e.created_at)
                     .u64(e.joined_at)
                     .u64(e.now);
+            }
+            Self::Departure { now } => {
+                w.u8(4).u64(now);
             }
             Self::Transfer(e) => {
                 w.u8(2)
@@ -396,8 +405,12 @@ struct SnapshotV2<'a> {
     expiry_created_at: u64,
     // Keep the historical join fact across departure, never manufacture a new origin.
     expiry_joined_at: Option<u64>,
-    // Native fixture marks a FromJoin anchor unknown after any departure.
+    // Preserve history without treating a live departure as a running clock.
     expiry_ever_departed: bool,
+    // Deadline already reached at departure; only explicit extension may clear it.
+    expiry_departure_deadline: Option<u64>,
+    // Last typed departure time prevents a rejoin from preceding that event.
+    expiry_departed_at: Option<u64>,
     // ExtendSpace is an absolute override, not a mutation of configured duration.
     expiry_extension_deadline: Option<u64>,
     delete_mode: u8,
@@ -421,13 +434,30 @@ struct SnapshotV2<'a> {
 
 impl SnapshotV2<'_> {
     fn expiry_known(&self) -> bool {
-        !matches!(
-            self.expiry_term,
-            Some(ExpiryTerm {
-                origin: ExpiryOrigin::Join,
-                ..
-            })
-        ) || !self.expiry_ever_departed
+        self.expiry_consistent()
+    }
+
+    fn is_from_join(&self) -> bool {
+        self.expiry_term
+            .is_some_and(|term| term.origin == ExpiryOrigin::Join)
+    }
+
+    fn project_departure_expiry(&mut self, now: u64) -> bool {
+        if !self.is_from_join() {
+            return true;
+        }
+        if self.expiry_joined_at.is_none_or(|joined| joined > now) {
+            return false;
+        }
+        self.expiry_departed_at = Some(now);
+        if let Some(deadline) = self.policy_deadline {
+            if self.expired || deadline <= now {
+                self.expiry_departure_deadline = Some(deadline);
+            } else if self.expiry_extension_deadline.is_none() {
+                self.policy_deadline = None;
+            }
+        }
+        true
     }
 
     fn expiry_consistent(&self) -> bool {
@@ -441,6 +471,30 @@ impl SnapshotV2<'_> {
         {
             return false;
         }
+        if self.expiry_departed_at.is_some_and(|departed| {
+            !self.expiry_ever_departed
+                || departed < self.expiry_created_at
+                || self.expiry_joined_at.is_none_or(|joined| {
+                    if self.member.is_some() {
+                        joined < departed
+                    } else {
+                        joined > departed
+                    }
+                })
+        }) {
+            return false;
+        }
+        if let Some(latched) = self.expiry_departure_deadline
+            && (!self.is_from_join()
+                || self.member.is_some()
+                || !self.expiry_ever_departed
+                || self.expiry_extension_deadline.or_else(|| {
+                    self.expiry_joined_at
+                        .and_then(|j| j.checked_add(self.expiry_term.unwrap().seconds))
+                }) != Some(latched))
+        {
+            return false;
+        }
         let base = match self.expiry_term {
             None => None,
             Some(term) => {
@@ -449,7 +503,7 @@ impl SnapshotV2<'_> {
                 }
                 let origin = match term.origin {
                     ExpiryOrigin::Creation => Some(self.expiry_created_at),
-                    ExpiryOrigin::Join => self.expiry_joined_at,
+                    ExpiryOrigin::Join => self.member.and(self.expiry_joined_at),
                 };
                 match origin {
                     Some(at) => match at.checked_add(term.seconds) {
@@ -461,11 +515,16 @@ impl SnapshotV2<'_> {
             }
         };
         if let Some(extension) = self.expiry_extension_deadline
-            && base.is_none_or(|d| extension <= d)
+            && (self.expiry_term.is_none()
+                || (!self.expiry_ever_departed && base.is_none_or(|d| extension <= d)))
         {
             return false;
         }
-        self.policy_deadline == self.expiry_extension_deadline.or(base)
+        self.policy_deadline
+            == self
+                .expiry_extension_deadline
+                .or(self.expiry_departure_deadline)
+                .or(base)
     }
 
     fn device(&self, account: [u8; 16], device: DeviceId) -> Option<&DeviceFact<'_>> {
@@ -494,7 +553,12 @@ impl SnapshotV2<'_> {
             }
         }
         p.u64(self.expiry_created_at);
-        for time in [self.expiry_joined_at, self.expiry_extension_deadline] {
+        for time in [
+            self.expiry_joined_at,
+            self.expiry_extension_deadline,
+            self.expiry_departure_deadline,
+            self.expiry_departed_at,
+        ] {
             p.u8(u8::from(time.is_some()));
             if let Some(time) = time {
                 p.u64(time);
@@ -593,6 +657,7 @@ impl SnapshotV2<'_> {
             && !self.security_lock
             && !self.cloud_lock
             && !self.expired
+            && self.expiry_departure_deadline.is_none()
             && !self.over_limit
             && self.cloud_phase == 0
             && !self.account_cuts.contains(&self.owner)
@@ -909,6 +974,8 @@ fn same_payload(a: &SnapshotV2<'_>, b: &SnapshotV2<'_>) -> bool {
         expiry_created_at,
         expiry_joined_at,
         expiry_ever_departed,
+        expiry_departure_deadline,
+        expiry_departed_at,
         expiry_extension_deadline,
         delete_mode,
         phase,
@@ -935,6 +1002,8 @@ fn same_payload(a: &SnapshotV2<'_>, b: &SnapshotV2<'_>) -> bool {
         && *expiry_created_at == b.expiry_created_at
         && *expiry_joined_at == b.expiry_joined_at
         && *expiry_ever_departed == b.expiry_ever_departed
+        && *expiry_departure_deadline == b.expiry_departure_deadline
+        && *expiry_departed_at == b.expiry_departed_at
         && *expiry_extension_deadline == b.expiry_extension_deadline
         && *delete_mode == b.delete_mode
         && *phase == b.phase
@@ -1045,7 +1114,18 @@ fn payload_transition(before: &SnapshotV2<'_>, after: &SnapshotV2<'_>, op: Opera
         return false;
     }
     let mut expected = before.clone();
-    if after.evidence.is_some() && !matches!(op, ConfigChange | CommitTransfer | MemberJoined) {
+    if after.evidence.is_some()
+        && !matches!(
+            op,
+            ConfigChange
+                | CommitTransfer
+                | MemberJoined
+                | MemberDeparted
+                | SystemDepartureAccountClosed
+                | SystemDepartureBeforeDelete
+                | RecoverRemove
+        )
+    {
         return false;
     }
     expected.phase = after.phase;
@@ -1110,6 +1190,16 @@ fn payload_transition(before: &SnapshotV2<'_>, after: &SnapshotV2<'_>, op: Opera
             };
             expected.member = None;
             expected.expiry_ever_departed = true;
+            if before.is_from_join() {
+                let Some(TransitionEvidence::Departure { now }) = after.evidence else {
+                    return false;
+                };
+                if !expected.project_departure_expiry(now) {
+                    return false;
+                }
+            } else if after.evidence.is_some() {
+                return false;
+            }
             expected.devices.retain(|d| d.account != member);
         }
         CommitTransfer => {
@@ -1127,7 +1217,9 @@ fn payload_transition(before: &SnapshotV2<'_>, after: &SnapshotV2<'_>, op: Opera
                 return false;
             }
             expected.storage = e.destination;
-            expected.policy_deadline = e.deadline;
+            if !expected.project_departure_expiry(e.now) {
+                return false;
+            }
             expected.cloud_lock = false;
             expected.expired = false;
             expected.over_limit = e.over_limit();
@@ -1170,6 +1262,7 @@ fn payload_transition(before: &SnapshotV2<'_>, after: &SnapshotV2<'_>, op: Opera
             }
             expected.policy_deadline = after.policy_deadline;
             expected.expiry_extension_deadline = after.policy_deadline;
+            expected.expiry_departure_deadline = None;
             expected.expired = false;
         }
         ResolveOverLimit => {
@@ -1460,6 +1553,8 @@ fn check_bootstrap(
                 || snap.member.is_some()
                 || snap.expiry_joined_at.is_some()
                 || snap.expiry_ever_departed
+                || snap.expiry_departure_deadline.is_some()
+                || snap.expiry_departed_at.is_some()
                 || snap.expiry_extension_deadline.is_some()
                 || snap.phase != OPEN
                 || snap.cloud_phase != 0
@@ -2171,6 +2266,8 @@ fn fresh_snapshot(f: &Fixture) -> SnapshotV2<'_> {
         expiry_created_at: 0,
         expiry_joined_at: None,
         expiry_ever_departed: false,
+        expiry_departure_deadline: None,
+        expiry_departed_at: None,
         expiry_extension_deadline: None,
         delete_mode: 0,
         phase: 0,
@@ -4295,6 +4392,8 @@ const R_FIELDS: &[&str] = &[
     "expiry_joined_at",
     "expiry_extension_deadline",
     "expiry_ever_departed",
+    "expiry_departure_deadline",
+    "expiry_departed_at",
 ];
 
 fn r_edit<'a>(a: &mut SnapshotV2<'a>, field: usize, other: &'a DevicePublicKeys) {
@@ -4349,6 +4448,8 @@ fn r_edit<'a>(a: &mut SnapshotV2<'a>, field: usize, other: &'a DevicePublicKeys)
         23 => a.expiry_joined_at = Some(a.expiry_joined_at.unwrap_or(10) + 1),
         24 => a.expiry_extension_deadline = Some(a.policy_deadline.unwrap_or(12_000) + 1),
         25 => a.expiry_ever_departed = !a.expiry_ever_departed,
+        26 => a.expiry_departure_deadline = Some(123),
+        27 => a.expiry_departed_at = Some(123),
         _ => unreachable!(),
     }
 }
@@ -6150,6 +6251,13 @@ fn v0_expiry_membership_operation_matrix() {
                     | CommitTransfer => {
                         a.member = None;
                         a.expiry_ever_departed = joined;
+                        if term.is_some_and(|t| t.origin == ExpiryOrigin::Join) && joined {
+                            a.policy_deadline = None;
+                            a.expiry_departed_at = Some(100);
+                            if op != CommitTransfer {
+                                a.evidence = Some(TransitionEvidence::Departure { now: 100 });
+                            }
+                        }
                         if op == CommitTransfer {
                             let Some(TransitionEvidence::Transfer(mut e)) = a.evidence else {
                                 unreachable!()
@@ -6363,6 +6471,12 @@ fn v0_departure_rejoin_transfer_keep_or_deny_deadline() {
         a.devices.truncate(1);
         a.member = None;
         a.expiry_ever_departed = true;
+        let from_join = term.is_some_and(|t| t.origin == ExpiryOrigin::Join);
+        if from_join {
+            a.policy_deadline = None;
+            a.expiry_departed_at = Some(100);
+            a.evidence = Some(TransitionEvidence::Departure { now: 100 });
+        }
         assert!(r_check(&f, &b, &a, MemberDeparted, Actor::System));
         let mut replacement = a.clone();
         replacement.member = Some(MEMBER_ACCOUNT);
@@ -6374,16 +6488,12 @@ fn v0_departure_rejoin_transfer_keep_or_deny_deadline() {
             joined_at: 200,
             now: 201,
         }));
-        let from_join = term.is_some_and(|t| t.origin == ExpiryOrigin::Join);
         if from_join {
-            // Backend marks anchors unknown following departure, not unlimited.
+            // Live departure resets clock; new member starts a new term.
             replacement.policy_deadline = Some(10_200);
-            assert!(!a.can_write(a.owner, f.owner.public().device()));
+            assert!(a.can_write(a.owner, f.owner.public().device()));
         }
-        assert_eq!(
-            r_check(&f, &a, &replacement, MemberJoined, Actor::System),
-            !from_join
-        );
+        assert!(r_check(&f, &a, &replacement, MemberJoined, Actor::System));
         let mut bad = replacement.clone();
         bad.expiry_ever_departed = false;
         assert!(!r_check(&f, &a, &bad, MemberJoined, Actor::System));
@@ -6509,8 +6619,10 @@ fn v0_durable_policy_hash_each_field_and_inconsistent_snapshot() {
     a.policy_deadline = Some(510);
     assert!(!a.expiry_consistent());
     a.expiry_ever_departed = true;
+    assert!(!a.expiry_consistent());
+    a.policy_deadline = None;
     assert!(a.expiry_consistent());
-    assert!(!a.expiry_known());
+    assert!(a.expiry_known());
 }
 
 #[test]
@@ -6615,12 +6727,14 @@ fn v0_transfer_and_extension_cannot_replace_configured_term() {
     old.member = None;
     old.devices.truncate(1);
     old.expiry_ever_departed = true;
+    old.expiry_departure_deadline = old.policy_deadline;
     old.expired = true;
     let mut extended = old.clone();
     extended.expired = false;
     extended.policy_deadline = Some(600);
     extended.expiry_extension_deadline = Some(600);
-    assert!(!r_check(
+    extended.expiry_departure_deadline = None;
+    assert!(r_check(
         &f,
         &old,
         &extended,
@@ -6628,6 +6742,7 @@ fn v0_transfer_and_extension_cannot_replace_configured_term() {
         owner_actor(&f)
     ));
     old.expiry_term = Some(v0_term(ExpiryOrigin::Creation, 510));
+    old.expiry_departure_deadline = None;
     extended.expiry_term = old.expiry_term;
     assert!(r_check(
         &f,
@@ -6636,4 +6751,178 @@ fn v0_transfer_and_extension_cannot_replace_configured_term() {
         Operation::ExtendSpace,
         owner_actor(&f)
     ));
+}
+
+#[test]
+fn w_from_join_restarts_after_live_departure() {
+    let f = Fixture::new();
+    let mut empty = v0_configured(&f, Some(v0_term(ExpiryOrigin::Join, 500)), true);
+    empty.member = None;
+    empty.devices.truncate(1);
+    empty.expiry_ever_departed = true;
+    empty.expiry_departed_at = Some(100);
+    empty.policy_deadline = None;
+    assert!(empty.expiry_consistent());
+    assert!(empty.expiry_known());
+    assert!(empty.can_write(empty.owner, f.owner.public().device()));
+    let join = JoinEvidence {
+        member: MEMBER_ACCOUNT,
+        created_at: 0,
+        joined_at: 200,
+        now: 201,
+    };
+    assert_eq!(join.deadline(&empty, MEMBER_ACCOUNT), Ok(Some(700)));
+    assert!(
+        JoinEvidence {
+            joined_at: 99,
+            ..join
+        }
+        .deadline(&empty, MEMBER_ACCOUNT)
+        .is_err()
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Explicit finite cross product and independent negative checks.
+fn w_departure_boundary_and_override() {
+    use Operation::*;
+    let f = Fixture::new();
+    for term in [
+        None,
+        Some(v0_term(ExpiryOrigin::Creation, 510)),
+        Some(v0_term(ExpiryOrigin::Join, 500)),
+    ] {
+        for at in [509, 510, 511] {
+            for absolute in [false, true] {
+                if absolute && term.is_none() {
+                    continue;
+                }
+                for observed in [false, true] {
+                    if observed && term.is_none() {
+                        continue;
+                    }
+                    let mut b = v0_configured(&f, term, true);
+                    if absolute {
+                        b.expiry_extension_deadline = Some(600);
+                        b.policy_deadline = Some(600);
+                    }
+                    b.expired = observed;
+                    let join = term.is_some_and(|t| t.origin == ExpiryOrigin::Join);
+                    let old = b.policy_deadline;
+                    let latched = join && (observed || old.is_some_and(|d| d <= at));
+                    let expected = if join && !latched && !absolute {
+                        None
+                    } else {
+                        old
+                    };
+                    let mut a = b.clone();
+                    a.member = None;
+                    a.devices.truncate(1);
+                    a.expiry_ever_departed = true;
+                    a.policy_deadline = expected;
+                    if latched {
+                        a.expiry_departure_deadline = old;
+                    }
+                    if join {
+                        a.expiry_departed_at = Some(at);
+                        a.evidence = Some(TransitionEvidence::Departure { now: at });
+                    }
+                    assert!(
+                        r_check(&f, &b, &a, MemberDeparted, Actor::System),
+                        "{term:?}/{at}/{absolute}/{observed}"
+                    );
+                    if join {
+                        let mut bad = a.clone();
+                        bad.evidence = None;
+                        assert!(!r_check(&f, &b, &bad, MemberDeparted, Actor::System));
+                        bad = a.clone();
+                        bad.evidence = Some(TransitionEvidence::Departure { now: 9 });
+                        assert!(!r_check(&f, &b, &bad, MemberDeparted, Actor::System));
+                        if latched {
+                            bad = a.clone();
+                            bad.policy_deadline = None;
+                            bad.expiry_departure_deadline = None;
+                            assert!(!r_check(&f, &b, &bad, MemberDeparted, Actor::System));
+                            assert!(!a.can_write(a.owner, f.owner.public().device()));
+                        }
+                    }
+                    let now = at + 1;
+                    let mut replacement = a.clone();
+                    replacement.member = Some(MEMBER_ACCOUNT);
+                    replacement.devices.push(member_fact(&f));
+                    replacement.expiry_joined_at = Some(now);
+                    replacement.evidence = Some(TransitionEvidence::Join(JoinEvidence {
+                        member: MEMBER_ACCOUNT,
+                        created_at: 0,
+                        joined_at: now,
+                        now,
+                    }));
+                    replacement.policy_deadline = if join && !absolute {
+                        Some(now + 500)
+                    } else {
+                        expected
+                    };
+                    replacement.expiry_departure_deadline = None;
+                    let allow = !observed && !latched && expected.is_none_or(|d| d > now);
+                    assert_eq!(
+                        r_check(&f, &a, &replacement, MemberJoined, Actor::System),
+                        allow
+                    );
+                    if latched && !observed {
+                        let mut expired = a.clone();
+                        expired.expired = true;
+                        expired.evidence = None;
+                        assert!(r_check(&f, &a, &expired, ObserveSpaceExpiry, Actor::System));
+                        let mut extended = expired.clone();
+                        extended.expired = false;
+                        extended.policy_deadline = Some(900);
+                        extended.expiry_extension_deadline = Some(900);
+                        extended.expiry_departure_deadline = None;
+                        assert!(r_check(
+                            &f,
+                            &expired,
+                            &extended,
+                            ExtendSpace,
+                            owner_actor(&f)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn w_latched_projection_and_departure_time_hashes() {
+    let f = Fixture::new();
+    let mut prior = v0_configured(&f, Some(v0_term(ExpiryOrigin::Join, 500)), true);
+    let mut invalid_time = prior.clone();
+    assert!(!invalid_time.project_departure_expiry(9));
+    prior.member = None;
+    prior.devices.truncate(1);
+    prior.expiry_ever_departed = true;
+    prior.expiry_departed_at = Some(510);
+    prior.expiry_departure_deadline = Some(510);
+    assert!(prior.expiry_consistent());
+    let mut altered = prior.clone();
+    altered.expiry_departure_deadline = Some(511);
+    assert_ne!(prior.policy_hash(), altered.policy_hash());
+    assert!(!same_payload(&prior, &altered));
+    altered.policy_deadline = Some(511);
+    assert!(!altered.expiry_consistent());
+    assert_ne!(prior.policy_hash(), altered.policy_hash());
+    assert!(!same_payload(&prior, &altered));
+    altered = prior.clone();
+    altered.expiry_departed_at = Some(511);
+    assert!(altered.expiry_consistent());
+    assert_ne!(prior.policy_hash(), altered.policy_hash());
+    assert!(!same_payload(&prior, &altered));
+    altered = prior.clone();
+    altered.expiry_departed_at = Some(9);
+    assert!(!altered.expiry_consistent());
+    altered = prior.clone();
+    altered.expiry_departure_deadline = None;
+    altered.policy_deadline = None;
+    assert_ne!(prior.policy_hash(), altered.policy_hash());
+    assert!(!same_payload(&prior, &altered));
 }

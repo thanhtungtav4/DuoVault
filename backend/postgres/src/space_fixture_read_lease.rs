@@ -72,7 +72,8 @@ pub(crate) async fn actor_view(
     let (_, now) = current_bound_session(conn, &registry, actor, identity).await?;
     let rows = load(conn, space, owner, now).await?;
     let c=sqlx::query("SELECT member_can_view,member_can_add,member_can_delete_own_items,member_can_delete_space,access_mode,expiry_duration_secs FROM app.space_configurations WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut *conn).await?;
-    let (access_mode, space_deadline) = derive_access(conn, space).await?;
+    let (access_mode, space_deadline) =
+        derive_access(conn, space, actor.expected.account_id).await?;
     let account = actor.expected.account_id;
     let member = if owner == account {
         MembershipState::Active(Role::Owner)
@@ -134,21 +135,21 @@ pub(crate) async fn actor_view(
         now,
     })
 }
-/// Only independent durable creation/first-join deadlines are accepted.
-/// A prior departure makes a from-join anchor ambiguous in this fixture;
-/// never silently restart its clock on rejoin.
+/// Shared DB projection includes a paused owner-only effective lease mode.
+/// Configuration itself remains TimeLimited; an active member needs a deadline.
 pub(crate) async fn derive_access(
     conn: &mut PgConnection,
     space: SpaceId,
+    account: AccountId,
 ) -> Result<(AccessMode, Option<UnixSeconds>), StoreError> {
-    let r = sqlx::query("SELECT c.access_mode,e.known,extract(epoch FROM e.deadline)::bigint AS deadline FROM app.space_configurations c CROSS JOIN LATERAL app.space_fixture_expiry_deadline(c.space_id) e WHERE c.space_id=$1")
-        .bind(space.as_uuid()).fetch_one(conn).await?;
+    let r = sqlx::query("SELECT app.space_fixture_effective_lease_mode($1,$2) AS access_mode,e.known,extract(epoch FROM e.deadline)::bigint AS deadline FROM app.space_fixture_expiry_deadline($1) e")
+        .bind(space.as_uuid()).bind(account.as_uuid()).fetch_one(conn).await?;
     if !r.try_get::<bool, _>("known")? {
         return Err(INVALID);
     }
-    let mode = match r.try_get::<String, _>("access_mode")?.as_str() {
-        "free" => AccessMode::Free,
-        "time_limited" => AccessMode::TimeLimited,
+    let mode = match r.try_get::<Option<String>, _>("access_mode")?.as_deref() {
+        Some("free") => AccessMode::Free,
+        Some("time_limited") => AccessMode::TimeLimited,
         _ => return Err(INVALID),
     };
     let deadline = r

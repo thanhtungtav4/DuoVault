@@ -3,6 +3,7 @@ import SwiftUI
 /// Khung ứng dụng: cổng khóa, hoặc tab Két/Space/Cài đặt kèm màn chi tiết.
 /// Điều hướng hoàn toàn bằng trạng thái của ShellViewModel.
 struct ShellView: View {
+    @State private var tour = false
     @StateObject private var model: ShellViewModel
     @StateObject private var shield: PrivacyShieldModel
     @Environment(\.scenePhase) private var scenePhase
@@ -75,11 +76,13 @@ struct ShellView: View {
                 } else if devVault.isVisible {
                     DevVaultView(model: devVault)
                 } else {
-                    LockGateView(onUnlock: model.unlockDemo, onDevLogin: openDevLogin, onDevVault: openDevVault)
+                    LockGateView(onUnlock: { tour = false; model.unlockDemo() }, onTour: { tour = true; model.unlockDemo() }, onDevLogin: openDevLogin, onDevVault: openDevVault)
                 }
                 #else
-                LockGateView(onUnlock: model.unlockDemo)
+                LockGateView(onUnlock: { tour = false; model.unlockDemo() }, onTour: { tour = true; model.unlockDemo() })
                 #endif
+            } else if tour {
+                JourneyView(lock: model.lock)
             } else {
                 VStack(spacing: 0) {
                     header

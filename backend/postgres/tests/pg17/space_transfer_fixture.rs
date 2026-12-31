@@ -549,6 +549,7 @@ async fn verified_copy_commit_and_source_cleanup(
     revoke_overlimit: bool,
     leave_first: bool,
     revoke_source_pending: bool,
+    expiry_start: Option<duovault_domain::space_config::ExpiryStart>,
 ) {
     use duovault_postgres::{
         FixtureTransferCapacityProof, FixtureTransferPurgeKind, fixture_transfer_begin_binding,
@@ -556,7 +557,35 @@ async fn verified_copy_commit_and_source_cleanup(
     };
     use uuid::Uuid;
     let pg = store().await;
-    let (mut owner, space) = new_space(&pg).await;
+    let (mut owner, space) = if let Some(start) = expiry_start {
+        use duovault_domain::{
+            lease::AccessMode,
+            lifecycle::ExpiryBehavior,
+            permission::MemberPermissions,
+            space_config::{SpaceConfig, SpaceExpiry, UnknownDevicePolicy},
+        };
+        let (owner, cloud) = super::space_fixture::seed_actor(&pg).await;
+        pg.bind_fake_verified_device(owner).await.unwrap();
+        let mut create = super::space_fixture::create_input(cloud);
+        create.config = SpaceConfig::new(
+            MemberPermissions {
+                can_view: true,
+                can_add: true,
+                can_delete_own_items: false,
+                can_delete_space: false,
+            },
+            AccessMode::TimeLimited,
+            Some(SpaceExpiry::new(120, start, ExpiryBehavior::CeaseAccess).unwrap()),
+            true,
+            false,
+            UnknownDevicePolicy::Block,
+        )
+        .unwrap();
+        pg.create_fake_space(owner, create).await.unwrap();
+        (owner, create.space_id)
+    } else {
+        new_space(&pg).await
+    };
     let secondary = super::space_fixture::add_secondary(&pg, &mut owner).await;
     let member = bound_candidate(&pg).await;
     if existing_space {
@@ -571,6 +600,7 @@ async fn verified_copy_commit_and_source_cleanup(
     confirm(&pg, owner, confirm_input(invite, member))
         .await
         .unwrap();
+    let prior_deadline: Option<i64>=sqlx::query_scalar("SELECT extract(epoch FROM deadline)::bigint FROM app.space_fixture_expiry_deadline($1) WHERE known").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     let upload = reserve_and_fake_verify(&pg, owner, space).await;
     pg.commit_fake_space_upload(
         owner,
@@ -817,7 +847,19 @@ async fn verified_copy_commit_and_source_cleanup(
         .unwrap();
     // Actual commit fingerprint values, independently known from this
     // synthetic fixture (only the source has committed 100 bytes).
-    let committed: (Uuid,String,Option<Uuid>,Option<Uuid>,Option<i64>,Option<i64>,Option<i64>,Option<i64>,Option<i64>,i32) = sqlx::query_as(
+    type CommitProjection = (
+        Uuid,
+        String,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        i32,
+    );
+    let committed: CommitProjection = sqlx::query_as(
         "SELECT last_operation_id,last_operation_kind,last_operation_actor_account_id,last_param_transfer_id,last_param_commit_total_bytes::bigint,last_param_commit_used_after_bytes::bigint,last_param_commit_limit_bytes::bigint,last_param_commit_owned_spaces_before,last_param_commit_max_owned_spaces,num_nonnulls(last_param_readiness_available_bytes,last_param_readiness_required_bytes,last_param_within_owned_spaces,last_param_within_max_owned_spaces,last_param_within_used_bytes,last_param_within_limit_bytes) FROM app.space_lifecycles WHERE space_id=$1"
     ).bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     let total = i64::try_from(req.required).unwrap();
@@ -1010,6 +1052,119 @@ async fn verified_copy_commit_and_source_cleanup(
     );
     let destination_count:i64=sqlx::query_scalar("SELECT count(*) FROM app.space_fixture_transfer_objects WHERE transfer_id=$1 AND state='source_purged' AND verified_at IS NOT NULL").bind(request.transfer.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert_eq!(destination_count, started.object_count as i64);
+    let from_join = expiry_start == Some(duovault_domain::space_config::ExpiryStart::FromJoin);
+    if expiry_start.is_some()
+        || (!existing_space
+            && !revoke_first
+            && !revoke_overlimit
+            && !leave_first
+            && !revoke_source_pending)
+    {
+        let mut conn = admin().await;
+        let paused:(bool,Option<i64>)=sqlx::query_as("SELECT known,extract(epoch FROM deadline)::bigint FROM app.space_fixture_expiry_deadline($1)").bind(space.as_uuid()).fetch_one(&mut conn).await.unwrap();
+        assert_eq!(
+            paused,
+            (true, if from_join { None } else { prior_deadline })
+        );
+        let current = intent(space, member).await;
+        let extension = duovault_postgres::FixtureLifecycleOperation {
+            space,
+            operation: LifecycleOperationId::new(),
+            epoch: current.epoch,
+            policy_version: current.policy_version,
+        };
+        let now = UnixSeconds::new(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint",
+            )
+            .fetch_one(&mut conn)
+            .await
+            .unwrap(),
+        );
+        let later = UnixSeconds::new(now.get() + 600);
+        assert!(
+            pg.extend_fake_space(
+                member,
+                extension,
+                later,
+                Some(
+                    duovault_postgres::FixtureLifecycleExtendProof::from_server_verification(
+                        member,
+                        extension,
+                        later,
+                        ReauthenticationMethod::VaultPassword,
+                        Uuid::new_v4(),
+                        now,
+                        UnixSeconds::new(now.get() + 30)
+                    )
+                )
+            )
+            .await
+            .is_err()
+        );
+        assert!(!expired_after_observing_all_due(&pg, space).await);
+        let _lease = pg.issue_fake_read_lease(member, space).await.unwrap();
+        let written = reserve_and_fake_verify(&pg, member, space).await;
+        let version: i64 =
+            sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+                .bind(space.as_uuid())
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        pg.commit_fake_space_upload(
+            member,
+            FixtureCommitUpload {
+                space_id: space,
+                upload_id: written.upload_id,
+                operation_id: UploadOperationId::new(),
+            },
+            u64::try_from(version).unwrap(),
+        )
+        .await
+        .unwrap();
+        let next = bound_candidate(&pg).await;
+        let invite = issue(&pg, member, space).await;
+        pg.consume_fake_invite(next, invite).await.unwrap();
+        let fence = intent(space, next).await;
+        confirm(
+            &pg,
+            member,
+            duovault_postgres::FixtureConfirmMember {
+                epoch: fence.epoch,
+                policy_version: fence.policy_version,
+                ..confirm_input(invite, next)
+            },
+        )
+        .await
+        .unwrap();
+        let (joined,deadline):(i64,Option<i64>)=sqlx::query_as("SELECT extract(epoch FROM m.current_joined_at)::bigint,extract(epoch FROM e.deadline)::bigint FROM app.space_memberships m CROSS JOIN LATERAL app.space_fixture_expiry_deadline(m.space_id) e WHERE m.space_id=$1 AND e.known").bind(space.as_uuid()).fetch_one(&mut conn).await.unwrap();
+        assert_eq!(
+            deadline,
+            if from_join {
+                Some(joined + 120)
+            } else {
+                prior_deadline
+            }
+        );
+        assert!(pg.issue_fake_read_lease(next, space).await.is_ok());
+        if from_join {
+            let deadline = deadline.unwrap();
+            while sqlx::query_scalar::<_, i64>(
+                "SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint",
+            )
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+                < deadline
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(pg.issue_fake_read_lease(next, space).await.is_err());
+            assert!(expired_after_observing_all_due(&pg, space).await);
+        } else {
+            assert!(!expired_after_observing_all_due(&pg, space).await);
+        }
+    }
     if revoke_overlimit {
         assert!(
             existing_space,
@@ -1028,16 +1183,16 @@ async fn verified_copy_commit_and_source_cleanup(
 }
 #[tokio::test]
 async fn nonempty_transfer_commit_and_source_cleanup_actual_db() {
-    verified_copy_commit_and_source_cleanup(false, false, false, false, false).await
+    verified_copy_commit_and_source_cleanup(false, false, false, false, false, None).await
 }
 #[tokio::test]
 async fn nonempty_transfer_above_owned_limit_locks_and_retains_destination() {
-    verified_copy_commit_and_source_cleanup(true, false, false, false, false).await
+    verified_copy_commit_and_source_cleanup(true, false, false, false, false, None).await
 }
 
 #[tokio::test]
 async fn revoke_first_cuts_fully_verified_transfer_without_source_delete() {
-    verified_copy_commit_and_source_cleanup(false, true, false, false, false).await
+    verified_copy_commit_and_source_cleanup(false, true, false, false, false, None).await
 }
 
 #[path = "space_transfer_security_fixture.rs"]
@@ -1045,7 +1200,7 @@ mod security_revoke;
 
 #[tokio::test]
 async fn member_leave_before_verified_transfer_commit_cancels_destination_only() {
-    verified_copy_commit_and_source_cleanup(false, false, false, true, false).await
+    verified_copy_commit_and_source_cleanup(false, false, false, true, false, None).await
 }
 
 #[tokio::test]
@@ -1185,7 +1340,7 @@ async fn request_and_cancel_in_one_transaction_require_two_distinct_head_advance
 
 #[tokio::test]
 async fn recipient_device_revoke_with_pending_source_preserves_exact_cleanup_and_cuts_content() {
-    verified_copy_commit_and_source_cleanup(false, false, false, false, true).await;
+    verified_copy_commit_and_source_cleanup(false, false, false, false, true, None).await;
 }
 
 /// The cursor is a bounded scheduling hint shared by clones of one store,
@@ -1621,3 +1776,43 @@ async fn copying_cloud_lock_clear_never_revives_old_claim_and_owner_can_cancel()
 
 #[path = "space_transfer_clock_repair_fixture.rs"]
 mod clock_repair;
+
+#[tokio::test]
+async fn w_from_join_transfer_new_owner_writes_and_rejoins() {
+    verified_copy_commit_and_source_cleanup(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(duovault_domain::space_config::ExpiryStart::FromJoin),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn w_from_creation_transfer_keeps_original_deadline() {
+    verified_copy_commit_and_source_cleanup(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(duovault_domain::space_config::ExpiryStart::FromCreation),
+    )
+    .await;
+}
+
+/// The observer takes any due Space, lowest ID first. Spaces left by earlier
+/// tests in the same database may become due while a test waits, so observe
+/// every due Space and report only whether this one expired.
+async fn expired_after_observing_all_due(pg: &PgStore, space: SpaceId) -> bool {
+    while pg.observe_due_fake_space_expiry().await.unwrap() {}
+    sqlx::query_scalar(
+        "SELECT expired_awaiting_extension FROM app.space_lifecycles WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap()
+}

@@ -421,3 +421,7 @@ fn seeded_unsigned_grant_header_roundtrips() {
 #[cfg(test)]
 #[path = "h5_grant_exposure.rs"]
 mod h5_grant_exposure;
+
+#[cfg(test)]
+#[path = "grant_conformance_controls.rs"]
+mod conformance_controls;

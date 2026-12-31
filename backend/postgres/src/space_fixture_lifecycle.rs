@@ -1199,8 +1199,8 @@ fn expiry_behavior_label(b: duovault_domain::lifecycle::ExpiryBehavior) -> &'sta
         duovault_domain::lifecycle::ExpiryBehavior::DeleteSpace => "delete_space",
     }
 }
-/// Durable immutable creation or first-join anchor. No guessed deadline
-/// after rejoin; unknown anchor fails closed for content authority.
+/// Effective creation/current-join/latched departure/absolute extension.
+/// Unknown legacy departure evidence fails closed for content authority.
 pub(crate) async fn fixture_expiry_deadline(
     conn: &mut PgConnection,
     space: SpaceId,

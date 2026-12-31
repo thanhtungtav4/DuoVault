@@ -903,23 +903,38 @@ là absolute override, không viết lại duration.
 `space_fixture_membership.rs:420` clear current_joined_at và lưu departure;
 `space_fixture_invite.rs:140-172` từ chối new invite khi expiry unknown;
 `space_fixture_lifecycle.rs:1204-1234` cũng từ chối content authority.
-Do đó model giữ term/mốc cuối, đánh dấu FromJoin unknown sau departure,
-không cấp hạn mới khi rejoin và không coi unknown là unlimited; cấu hình
-FromCreation/unlimited vẫn có thể rejoin đúng chứng cứ. Đây là conservative
-parity với fixture, không giải quyết policy sau nhiều lần vào/rời thật.
+Đó là hành vi V0 lịch sử; **W thay thế** luật fail-closed theo FR-04.
+Model giữ term và mốc join cuối để kiểm monotonic nhưng không tính mốc cũ
+khi không có member hiện tại. Departure/RecoverRemove/system departure nhận
+witness thời điểm độc lập; transfer dùng witness transfer đã có. Rời trước
+hạn => không deadline đang chạy, owner có thể ghi/mời; rejoin nhận t_join
+mới. Rời đúng/sau deadline hoặc đã quan sát hết hạn => giữ latch deadline,
+không reset cờ; chỉ ExtendSpace hợp lệ mới gỡ latch. Extension tuyệt đối
+vẫn thắng term kể cả khi mốc join mới + duration lớn hơn extension; không
+cấp một extension tự động. FromCreation và không hạn giữ nguyên.
 
-- Extend chỉ cập nhật absolute override và effective deadline, giữ
-  nguyên origin/duration; ConfigChange không thay term khi đã có override
-  cho đến khi có thiết kế độc lập về tương tác extension/config.
-- Transfer thật `space_fixture_transfer_publish_rows.rs:151-153` chỉ đổi
-  owner, không đổi config. V0 sửa giả định U về deadline đích: independent
-  transfer evidence phải giữ deadline hiện có (chỉ None nếu vốn unlimited),
-  không dùng receipt để tự bỏ/đặt hạn; nếu FromJoin mất mốc do departure,
-  cổng ghi model fail-closed. Quota/storage witness U vẫn giữ nguyên.
-- Recover, expiry observation, removal, terminal cleanup và các op khác
-  không đổi term/deadline; expiry observation cần deadline đã biết.
-  Recover không clear expired; terminal cleanup chỉ clear cờ sau khi đã
-  Deleted. Không tự mở quyền ghi.
+- SQL 0072 thay projection 0059, trường latch derive trong membership
+  trigger khóa Space và dùng max(event, DB clock); caller không tự ghi.
+  Nếu đồng hồ DB lùi qua deadline đã latch, projection giữ deadline thật
+  nhưng deny authority (`known=false`) tới khi clock bắt kịp, trừ khi
+  có override tuyệt đối mới đã được cấp hợp lệ.
+  Không sửa migration cũ. Legacy departure không có witness cũ không được
+  đoán, vẫn unknown; không claim tự sửa quần thể DB lịch sử. 0053 write,
+  0059 read/ticket/lease/observer dùng projection; 0008 config guard bổ sung
+  kiểm effective deadline/override (không đổi điều kiện origin). 0056 chỉ
+  dùng current_joined_at cho audience, không tính deadline.
+- Với TimeLimited đang pause, lease mode hiệu lực Free chỉ cho current
+  owner và không có member; không đổi cấu hình, không giảm CHECK lease.
+  Shared SQL projection buộc mode + deadline; join thay policy fence làm
+  lease cũ không dùng lại. Extension/elapsed không thể tự label Free.
+- Transfer vẫn bind deadline nguồn trước commit, nhưng projection sau
+  commit reset FromJoin nếu chưa tới hạn, giữ absolute override; quota và
+  storage witness U không đổi. Transfer khi deadline đã tới vẫn từ chối.
+  Latch giữ qua Recover và observation; DeleteSpace dùng lifecycle hiện có.
+- Configuration không xóa latch/override để revive; 0008 có thể còn
+  từ chối thay đổi non-expiry khi deadline term đã tới nhưng extension
+  còn sống (chọn chặt hơn, không tự nới).
+
 - Đường mở lại checkpoint/advance chạy qua chuỗi config->join->readback,
   không chỉ test function; hash/projection giữ đủ field. Ma trận 3 loại
   term × 2 membership × 68 op, 408 trường hợp (219 admitted) cùng R 8580

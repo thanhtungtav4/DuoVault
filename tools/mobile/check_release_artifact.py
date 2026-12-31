@@ -5,6 +5,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 DEMO_MARKERS = (
+    "Journey.tsv", "JourneySmoke.txt", "JourneyScreen", "JourneyView", "Dữ liệu mẫu · Bắt đầu",
     "unlockDemo", "DemoData", "ShellViewModel", "lock_unlock",
     "space_demo_family", "Open vault (demo)", "Mở két (demo)",
     "Sample item", "Mục mẫu", "Gia đình mẫu", "Demo build: fake data",
