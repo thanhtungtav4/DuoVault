@@ -41,6 +41,11 @@ final class JourneySmokeTests: XCTestCase {
                 XCTAssertTrue(button.waitForExistence(timeout: 5), id)
                 for _ in 0..<5 where !button.isHittable { app.swipeUp() }
                 button.tap()
+                let next = app.buttons["mode.continue"]
+                if ["policy", "onlinePolicy", "free"].contains(route), next.exists {
+                    if !next.isHittable { app.swipeUp() }
+                    next.tap()
+                }
                 XCTAssertTrue(app.staticTexts["demo." + route].exists, route)
                 if targets.contains(route), captured.insert(route).inserted {
                     let shot = XCTAttachment(screenshot: app.screenshot())
@@ -69,6 +74,11 @@ final class JourneySmokeTests: XCTestCase {
                 XCTAssertTrue(button.exists || button.waitForExistence(timeout: 5), route)
                 for _ in 0..<5 where !button.isHittable { app.swipeUp() }
                 button.tap()
+                let next = app.buttons["mode.continue"]
+                if ["policy", "onlinePolicy", "free"].contains(route), next.exists {
+                    if !next.isHittable { app.swipeUp() }
+                    next.tap()
+                }
                 let title = app.staticTexts["demo." + route]
                 XCTAssertTrue(title.exists || title.waitForExistence(timeout: 4), route)
                 XCTAssertTrue(app.buttons["Dữ liệu mẫu"].exists)
