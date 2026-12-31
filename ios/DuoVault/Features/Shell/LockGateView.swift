@@ -3,12 +3,14 @@ import SwiftUI
 /// Cổng khóa: trạng thái mặc định mỗi lần mở app. Bản demo chưa có xác thực thật.
 struct LockGateView: View {
     let onUnlock: @MainActor () -> Void
+    var onTour: (() -> Void)? = nil
     #if DEBUG && targetEnvironment(simulator)
     var onDevLogin: (@MainActor () -> Void)? = nil
     var onDevVault: (@MainActor () -> Void)? = nil
     #endif
 
     var body: some View {
+        ScrollView {
         VStack(spacing: Theme.Spacing.medium) {
             Spacer()
             Image(systemName: "lock.fill")
@@ -27,6 +29,11 @@ struct LockGateView: View {
                 .font(.body)
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)
+            if let onTour {
+                Button("Dữ liệu mẫu · Bắt đầu", action: onTour)
+                    .buttonStyle(.borderedProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
+                    .controlSize(.large)
+            }
             PrimaryButton(titleKey: "lock.unlock", action: onUnlock)
                 .padding(.top, Theme.Spacing.medium)
             #if DEBUG && targetEnvironment(simulator)
@@ -48,6 +55,7 @@ struct LockGateView: View {
             Spacer()
         }
         .padding(Theme.Spacing.large)
+        }
     }
 }
 

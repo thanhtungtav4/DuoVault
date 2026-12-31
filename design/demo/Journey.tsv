@@ -1,0 +1,17 @@
+start	Chào bạn	DuetVault  /  Két riêng và Space hai người.|Mọi thao tác chỉ là mô phỏng. Không gửi email, mã hóa hay chia sẻ tệp thật. Khóa để xóa phiên mẫu.	Tạo két:email	Mở két có sẵn:unlock
+email	Email của bạn	mai@example.invalid|Chỉ sử dụng địa chỉ mẫu.	Tiếp tục:otp
+otp	Xác nhận email	Mã mẫu  •  416 802|Có hiệu lực 10 phút.	Dùng mã 416 802:password	Thử mã sai:wrong
+wrong	Mã không đúng	Kiểm tra lại sáu chữ số.	Nhập lại:otp
+password	Mật khẩu két	••••••••••••••••|Cụm từ mẫu đủ dài. Mật khẩu két khác mã mở máy.	Xác nhận mật khẩu mẫu:key	Thử mật khẩu yếu:weak
+weak	Mật khẩu quá ngắn	Chọn cụm từ dài và riêng biệt.	Chọn lại:password
+key	Khóa khôi phục	KHÓA MẪU  /  Không dùng cho két thật|MÂY  ·  SÔNG  ·  ĐỒI  ·  NẮNG|GIÓ  ·  BIỂN  ·  RỪNG  ·  SAO|Cất riêng ở nơi an toàn. Nếu mất cả khóa, máy tin cậy và bản sao, có thể mất dữ liệu.	Đã ghi lại:bio
+bio	Mở bằng sinh trắc học	Có thể đổi trong cài đặt máy chính.	Xác thực và bật:backup::bio	Để sau:backup
+backup	Sao lưu két	Bản sao mẫu trên cloud cá nhân. Không tải lên dữ liệu.	Bật sao lưu:vault::backup	Bỏ qua:vault::!backup
+unlock	Mở két	Máy chính  ·  Mai|Dùng mật khẩu mẫu để tiếp tục.	Mở bằng mật khẩu:vault::backup
+vault	Két của Mai	Riêng tư  /  Máy chính	Cài đặt:settings
+settings	Cài đặt	Mai  ·  Máy chính	Khóa khôi phục:reauth	Két:vault
+reauth	Mở két để kiểm tra	Xác thực lại trên máy chính. Giới hạn thử chưa chốt.	Dùng mật khẩu mẫu:check
+check	Kiểm tra khóa	8 nhóm mẫu|MÂY  ·  SÔNG  ·  ĐỒI  ·  NẮNG|GIÓ  ·  BIỂN  ·  RỪNG  ·  SAO	Đối chiếu:match	Thử sai một nhóm:mismatch
+match	Khớp lúc kiểm tra	Đối chiếu mẫu trên máy.	Cài đặt:settings
+mismatch	Khóa không khớp	Kiểm tra thứ tự các nhóm.	Nhập lại:check
+# start email otp wrong otp password weak password key bio backup vault settings reauth check mismatch check match settings vault

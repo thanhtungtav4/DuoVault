@@ -18,6 +18,7 @@ require(devVault == null || devVault == "true") { "Invalid dev vault property" }
 val devVaultBuilt = rootProject.layout.projectDirectory.dir("generated/dev-vault")
 
 android {
+    sourceSets.getByName("debug").assets.srcDir("../../design/demo")
     if (devVault == "true") {
         sourceSets.getByName("debug") {
             java.srcDirs("src/devVault/java", devVaultBuilt.dir("java"))

@@ -1,6 +1,9 @@
 package com.duovault.app.feature.shell
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import com.duovault.app.feature.journey.JourneyScreen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
@@ -61,6 +64,7 @@ internal fun ShellScreen(
     otpModel: DevOtpViewModel = viewModel(),
     devVaultModel: DevVaultViewModel = viewModel(factory = devVaultFactory),
 ) {
+    val tour = remember { mutableStateOf(false) }
     val state by model.state.collectAsState()
     val covered by model.privacyCovered.collectAsState()
     val otpState by otpModel.state.collectAsState()
@@ -85,11 +89,17 @@ internal fun ShellScreen(
             DevVaultScreen(devVaultModel)
         } else {
             LockGateScreen(
-                onUnlock = model::unlockDemo,
+                onUnlock = { tour.value = false; model.unlockDemo() },
+                onTour = { tour.value = true; model.unlockDemo() },
                 onDevLogin = if (otpModel.canOpen()) otpModel::open else null,
                 onDevVault = if (devVaultModel.canOpen()) { { devVaultModel.open() } } else null,
             )
         }
+        return
+    }
+
+    if (tour.value) {
+        JourneyScreen(model::lock)
         return
     }
 
