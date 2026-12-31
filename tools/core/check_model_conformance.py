@@ -62,6 +62,20 @@ def main() -> None:
         actual_controls[(model, name)] = lemma
         control_statuses[status] += 1
     assert actual_controls == expected_controls, "control registry difference"
+    assert statuses == {"KHỚP": 57, "LỆCH": 21, "CHƯA CÓ MÃ": 34}
+    assert assumptions == {"KHỚP": 4, "LỆCH": 37, "CHƯA CÓ MÃ": 11}
+    assert control_statuses == {"CHƯA DỰNG": 43, "MỘT PHẦN": 25, "ĐỐI CHỨNG": 24, "LỆCH": 4}
+    for prefix in ("User physically compares", "Public arbitrary local request, independent current snapshot"):
+        assert any(line.startswith("| " + prefix) and line.endswith("| LỆCH |") for line in table.splitlines()), prefix
+    for module, name in (
+        ("src/pairing_conformance", "v6_pairing_independent_screen_actions"),
+        ("src/pairing_conformance_controls", "v2_copied_qr_external_consent_boundary"),
+        ("src/pairing", "every_screen_binding_axis_is_independently_checked"),
+        ("src/pairing", "state_requires_its_own_explicit_confirmation_even_with_matching_binding"),
+        ("tests/sharing", "v4_grant_checks_current_member_snapshot_before_signing"),
+    ):
+        source = (ROOT / "core/vault-crypto" / (module + ".rs")).read_text()
+        assert name in table and f"fn {name}()" in source, name
     print(f"{len(files)} theories; {dict(rule_total)}; {dict(statuses)}")
     print(f"{sum(assumptions.values())} assumptions; {dict(assumptions)}")
     print(f"{len(actual_controls)} controls; {dict(control_statuses)}; inventory only")
