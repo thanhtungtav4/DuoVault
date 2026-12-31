@@ -746,7 +746,7 @@ pub(super) fn device_reauth(
 ) -> duovault_domain::sensitive_action::VerifiedReauthentication {
     device_reauth_at(actor, op, target, enroll, UnixSeconds::new(now()))
 }
-fn device_reauth_at(
+pub(super) fn device_reauth_at(
     actor: FixtureVerifiedDevice,
     op: duovault_domain::ids::DeviceOperationId,
     target: DeviceId,

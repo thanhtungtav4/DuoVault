@@ -543,6 +543,61 @@ async fn nonempty_copy_registry_before_bytes_cancel_purges_destination_only() {
 #[path = "space_transfer_quota_fixture.rs"]
 mod quota;
 
+// V5 diagnostic only: measure the disposable fixture database clock without
+// altering server guards, clocks, or retrying an operation.
+async fn v5_db_clock(conn: &mut sqlx::PgConnection) -> f64 {
+    sqlx::query_scalar("SELECT extract(epoch FROM clock_timestamp())::double precision")
+        .fetch_one(conn)
+        .await
+        .unwrap()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum V5ClockProbe {
+    Natural,
+    HostAheadAtCommit,
+    HostAheadAtFormerOwnerRevoke,
+}
+
+// Positive fixtures use the same authority as the adapter; the optional
+// ahead hint exercises a synthetic host skew without changing either clock.
+async fn v5_positive_proof_at(simulate_ahead: bool) -> UnixSeconds {
+    super::fixture_positive_proof_at(simulate_ahead.then_some(3)).await
+}
+
+fn v5_assert_future_domain_denial(
+    actor: FixtureVerifiedDevice,
+    proof: VerifiedReauthentication,
+    db_now: UnixSeconds,
+) {
+    use duovault_domain::{
+        lease::AccountState,
+        sensitive_action::{
+            AccountRestriction, DeviceTrustState, SensitiveActionContext, SensitiveActionDenial,
+            SensitiveActionPolicy, SessionAuthentication, authorize_sensitive_action,
+        },
+    };
+    let action = proof.action();
+    assert_eq!(
+        authorize_sensitive_action(
+            SensitiveActionContext {
+                account_id: actor.expected.account_id,
+                account_state: AccountState::Active,
+                device_id: Some(actor.device_id),
+                device_trust: DeviceTrustState::TrustedPrimary,
+                session_authentication: SessionAuthentication::TrustedDevice,
+                restriction: AccountRestriction::None,
+            },
+            action,
+            Some(proof),
+            SensitiveActionPolicy::cto(),
+            db_now
+        )
+        .err(),
+        Some(SensitiveActionDenial::EvidenceOutsideValidityWindow)
+    );
+}
+
 async fn verified_copy_commit_and_source_cleanup(
     existing_space: bool,
     revoke_first: bool,
@@ -550,6 +605,27 @@ async fn verified_copy_commit_and_source_cleanup(
     leave_first: bool,
     revoke_source_pending: bool,
     expiry_start: Option<duovault_domain::space_config::ExpiryStart>,
+) {
+    verified_copy_commit_and_source_cleanup_with_clock_probe(
+        existing_space,
+        revoke_first,
+        revoke_overlimit,
+        leave_first,
+        revoke_source_pending,
+        expiry_start,
+        V5ClockProbe::Natural,
+    )
+    .await;
+}
+
+async fn verified_copy_commit_and_source_cleanup_with_clock_probe(
+    existing_space: bool,
+    revoke_first: bool,
+    revoke_overlimit: bool,
+    leave_first: bool,
+    revoke_source_pending: bool,
+    expiry_start: Option<duovault_domain::space_config::ExpiryStart>,
+    clock_probe: V5ClockProbe,
 ) {
     use duovault_postgres::{
         FixtureTransferCapacityProof, FixtureTransferPurgeKind, fixture_transfer_begin_binding,
@@ -745,8 +821,7 @@ async fn verified_copy_commit_and_source_cleanup(
         transfer: request.transfer,
         ..intent(space, member).await
     };
-    let make_commit_proof = || {
-        let at = UnixSeconds::new(now());
+    let make_commit_proof = |at: UnixSeconds| {
         VerifiedReauthentication::from_server_verification_with_binding_and_session(
             member.expected.account_id,
             Some(member.device_id),
@@ -763,9 +838,13 @@ async fn verified_copy_commit_and_source_cleanup(
         )
     };
     assert!(
-        pg.commit_fake_space_transfer(member, commit, make_commit_proof())
-            .await
-            .is_err(),
+        pg.commit_fake_space_transfer(
+            member,
+            commit,
+            make_commit_proof(super::fixture_positive_proof_at(None).await)
+        )
+        .await
+        .is_err(),
         "incomplete copy cannot publish"
     );
     let mut plans = Vec::new();
@@ -802,9 +881,13 @@ async fn verified_copy_commit_and_source_cleanup(
             .await
             .unwrap();
         assert!(
-            pg.commit_fake_space_transfer(member, commit, make_commit_proof())
-                .await
-                .is_err()
+            pg.commit_fake_space_transfer(
+                member,
+                commit,
+                make_commit_proof(super::fixture_positive_proof_at(None).await)
+            )
+            .await
+            .is_err()
         );
         let state:(String,Uuid,Option<Uuid>)=sqlx::query_as("SELECT phase_kind,owner_account_id,member_account_id FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
         assert_eq!(
@@ -838,9 +921,13 @@ async fn verified_copy_commit_and_source_cleanup(
         .unwrap();
         owner.expected.generation += 1;
         assert!(
-            pg.commit_fake_space_transfer(member, commit, make_commit_proof())
-                .await
-                .is_err(),
+            pg.commit_fake_space_transfer(
+                member,
+                commit,
+                make_commit_proof(super::fixture_positive_proof_at(None).await)
+            )
+            .await
+            .is_err(),
             "revocation-first cuts fully verified commit"
         );
         let state:(Uuid,bool)=sqlx::query_as("SELECT owner_account_id,security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id) FROM app.space_lifecycles l WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
@@ -866,10 +953,35 @@ async fn verified_copy_commit_and_source_cleanup(
         }
         return;
     }
-    let outcome = pg
-        .commit_fake_space_transfer(member, commit, make_commit_proof())
-        .await
-        .unwrap();
+    let mut clock = admin().await;
+    if clock_probe == V5ClockProbe::HostAheadAtCommit {
+        // Explicit negative control, not a retry of an expected success:
+        // the same valid intent with a future proof remains refused.
+        let db = super::fixture_positive_proof_at(None).await;
+        let future = UnixSeconds::new(db.get().checked_add(3).unwrap());
+        v5_assert_future_domain_denial(member, make_commit_proof(future), db);
+        assert!(matches!(
+            pg.commit_fake_space_transfer(member, commit, make_commit_proof(future))
+                .await,
+            Err(duovault_postgres::StoreError::InvalidStoredState)
+        ));
+        let untouched: (String, bool) = sqlx::query_as("SELECT phase,NOT EXISTS(SELECT 1 FROM app.space_operation_ledger_entries e WHERE e.space_id=r.space_id AND e.operation_id=$2) FROM app.space_fixture_transfer_runs r WHERE transfer_id=$1").bind(request.transfer.as_uuid()).bind(commit.operation.as_uuid()).fetch_one(&mut clock).await.unwrap();
+        assert_eq!(untouched, ("copying".into(), true));
+    }
+    let db_before = v5_db_clock(&mut clock).await;
+    let commit_proof = make_commit_proof(
+        v5_positive_proof_at(clock_probe == V5ClockProbe::HostAheadAtCommit).await,
+    );
+    let observed = commit_proof.observed_at().get();
+    let result = pg
+        .commit_fake_space_transfer(member, commit, commit_proof)
+        .await;
+    let db_after = v5_db_clock(&mut clock).await;
+    eprintln!(
+        "V5 commit observed={observed} db_before={db_before:.6} db_after={db_after:.6} host_after={} result={result:?}",
+        now()
+    );
+    let outcome = result.unwrap();
     // Exact values from independent source/recipient effects and prior fence.
     type CommitProjection = (
         Uuid,
@@ -978,14 +1090,49 @@ async fn verified_copy_commit_and_source_cleanup(
     // defers former-owner revocation until after that cleanup event.
     if !revoke_source_pending {
         let revoke = duovault_domain::ids::DeviceOperationId::new();
-        pg.revoke_fake_device(
+        if clock_probe == V5ClockProbe::HostAheadAtFormerOwnerRevoke {
+            let db = super::fixture_positive_proof_at(None).await;
+            let future = UnixSeconds::new(db.get().checked_add(3).unwrap());
+            let future_proof = || {
+                super::space_fixture::device_reauth_at(
+                    owner,
+                    revoke,
+                    secondary.device_id,
+                    false,
+                    future,
+                )
+            };
+            v5_assert_future_domain_denial(owner, future_proof(), db);
+            assert!(matches!(
+                pg.revoke_fake_device(owner, secondary.device_id, revoke, future_proof())
+                    .await,
+                Err(duovault_postgres::StoreError::InvalidStoredState)
+            ));
+            let unchanged: (i64, String) = sqlx::query_as("SELECT r.generation,d.status FROM app.account_device_registries r JOIN app.account_devices d USING(account_id) WHERE r.account_id=$1 AND d.device_id=$2").bind(owner.expected.account_id.as_uuid()).bind(secondary.device_id.as_uuid()).fetch_one(&mut clock).await.unwrap();
+            assert_eq!(
+                unchanged.0,
+                i64::try_from(owner.expected.generation).unwrap()
+            );
+            assert_eq!(unchanged.1, "active");
+        }
+        let db_before = v5_db_clock(&mut clock).await;
+        let revocation_proof = super::space_fixture::device_reauth_at(
             owner,
-            secondary.device_id,
             revoke,
-            super::space_fixture::device_reauth(owner, revoke, secondary.device_id, false),
-        )
-        .await
-        .unwrap();
+            secondary.device_id,
+            false,
+            v5_positive_proof_at(clock_probe == V5ClockProbe::HostAheadAtFormerOwnerRevoke).await,
+        );
+        let observed = revocation_proof.observed_at().get();
+        let result = pg
+            .revoke_fake_device(owner, secondary.device_id, revoke, revocation_proof)
+            .await;
+        let db_after = v5_db_clock(&mut clock).await;
+        eprintln!(
+            "V5 revoke observed={observed} db_before={db_before:.6} db_after={db_after:.6} host_after={} result={result:?}",
+            now()
+        );
+        result.unwrap();
     }
     let security:bool=sqlx::query_scalar("SELECT l.security_lock OR EXISTS(SELECT 1 FROM app.space_fixture_security_fences f WHERE f.space_id=l.space_id) FROM app.space_lifecycles l WHERE l.space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     assert!(!security);
@@ -993,9 +1140,13 @@ async fn verified_copy_commit_and_source_cleanup(
     assert_eq!(outcome.over_limit, existing_space);
     assert!(outcome.source_cleanup_pending);
     assert_eq!(
-        pg.commit_fake_space_transfer(member, commit, make_commit_proof())
-            .await
-            .unwrap(),
+        pg.commit_fake_space_transfer(
+            member,
+            commit,
+            make_commit_proof(super::fixture_positive_proof_at(None).await)
+        )
+        .await
+        .unwrap(),
         outcome
     );
     let db:(Uuid,Option<Uuid>,bool,Option<i64>)=sqlx::query_as("SELECT s.owner_account_id,m.current_account_id,l.pending_source_transfer_id IS NOT NULL,extract(epoch FROM l.over_limit_resolve_by-l.over_limit_since)::bigint FROM app.spaces s JOIN app.space_lifecycles l USING(space_id) JOIN app.space_memberships m USING(space_id) WHERE s.space_id=$1").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
@@ -1090,7 +1241,11 @@ async fn verified_copy_commit_and_source_cleanup(
     }
     if !revoke_source_pending {
         let retry = pg
-            .commit_fake_space_transfer(member, commit, make_commit_proof())
+            .commit_fake_space_transfer(
+                member,
+                commit,
+                make_commit_proof(super::fixture_positive_proof_at(None).await),
+            )
             .await
             .unwrap();
         assert_eq!(retry.over_limit, existing_space);
@@ -1239,6 +1394,34 @@ async fn verified_copy_commit_and_source_cleanup(
         .await;
     }
 }
+#[tokio::test]
+async fn v5_commit_positive_when_host_sample_is_ahead() {
+    verified_copy_commit_and_source_cleanup_with_clock_probe(
+        false,
+        false,
+        false,
+        false,
+        false,
+        None,
+        V5ClockProbe::HostAheadAtCommit,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn v5_former_owner_revoke_positive_when_host_sample_is_ahead() {
+    verified_copy_commit_and_source_cleanup_with_clock_probe(
+        false,
+        false,
+        false,
+        false,
+        false,
+        None,
+        V5ClockProbe::HostAheadAtFormerOwnerRevoke,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn nonempty_transfer_commit_and_source_cleanup_actual_db() {
     verified_copy_commit_and_source_cleanup(false, false, false, false, false, None).await
@@ -1865,7 +2048,7 @@ async fn w_from_creation_transfer_keeps_original_deadline() {
 /// tests in the same database may become due while a test waits, so observe
 /// every due Space and report only whether this one expired.
 async fn expired_after_observing_all_due(pg: &PgStore, space: SpaceId) -> bool {
-    while pg.observe_due_fake_space_expiry().await.unwrap() {}
+    super::observe_every_due_space(pg).await;
     sqlx::query_scalar(
         "SELECT expired_awaiting_extension FROM app.space_lifecycles WHERE space_id=$1",
     )

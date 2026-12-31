@@ -544,7 +544,7 @@ async fn w_departure_at_deadline_keeps_cease_or_delete() {
                     .await
                     .is_err()
                 );
-                observe_all_due(&pg).await;
+                super::observe_every_due_space(&pg).await;
                 let state:(String,bool,Option<String>)=sqlx::query_as("SELECT phase_kind,expired_awaiting_extension,delete_cause FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut conn).await.unwrap();
                 match behavior {
                     ExpiryBehavior::CeaseAccess => assert!(state.1),
@@ -597,7 +597,7 @@ async fn w_departure_observer_race_and_absolute_extension_rejoin() {
     .await
     .unwrap();
     if !expired {
-        observe_all_due(&pg).await;
+        super::observe_every_due_space(&pg).await;
         let expired: bool = sqlx::query_scalar(
             "SELECT expired_awaiting_extension FROM app.space_lifecycles WHERE space_id=$1",
         )
@@ -782,7 +782,7 @@ async fn w_rollback_only_native_projection_mutants() {
             );
             tx.rollback().await.unwrap();
             assert_eq!(projection(&mut conn, space).await, baseline);
-            observe_all_due(&pg).await;
+            super::observe_every_due_space(&pg).await;
             let input = actual_input(&mut conn, space, LifecycleOperationId::new()).await;
             let at = UnixSeconds::new(db_now(&mut conn).await);
             let next = UnixSeconds::new(at.get() + 60);
@@ -941,7 +941,7 @@ async fn w_native_expiry_membership_operation_matrix() {
                 .await
                 .is_err()
             );
-            observe_all_due(&pg).await;
+            super::observe_every_due_space(&pg).await;
             let untouched: bool = sqlx::query_scalar("SELECT phase_kind='open' AND NOT expired_awaiting_extension FROM app.space_lifecycles WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut conn).await.unwrap();
             assert!(untouched);
             if stage % 2 == 0 {
@@ -998,11 +998,4 @@ async fn w_native_expiry_membership_operation_matrix() {
             }
         }
     }
-}
-
-/// The observer takes any due Space, lowest ID first. Earlier tests in the same
-/// database leave Spaces that become due later, so callers observe all of them
-/// and then check the state of their own Space.
-async fn observe_all_due(pg: &PgStore) {
-    while pg.observe_due_fake_space_expiry().await.unwrap() {}
 }
