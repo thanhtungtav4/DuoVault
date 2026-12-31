@@ -271,4 +271,315 @@ mod tests {
             assert_eq!(*set, expected);
         }
     }
+
+    use duovault_domain::{
+        ids::{AccountId, LifecycleOperationId, TransferId},
+        invite::UnixSeconds,
+        lease::PolicyVersion,
+        quota::ByteCount,
+    };
+
+    // Exhaustive semantic tags, including each nested closed readiness/cloud/
+    // expiry/delete-mode variant: adding a new enum arm breaks this oracle.
+    fn param_tag(p: Params) -> &'static str {
+        match p {
+            Params::None => "none",
+            Params::Transfer { .. } => "transfer",
+            Params::Member { .. } => "member",
+            Params::DeleteMode { mode } => match mode {
+                DeleteMode::Immediate => "immediate",
+                DeleteMode::Recovery24h => "recovery",
+            },
+            Params::Extend { .. } => "extend",
+            Params::Expiry { behavior, .. } => match behavior {
+                ExpiryBehavior::CeaseAccess => "cease",
+                ExpiryBehavior::DeleteSpace => "delete-space",
+            },
+            Params::CloudPolicy { state } => match state {
+                CloudPolicyState::Locked => "cloud-locked",
+                CloudPolicyState::Restored => "cloud-restored",
+                CloudPolicyState::Unknown => "cloud-unknown",
+            },
+            Params::BeginCopy { readiness } => match readiness {
+                RecipientCloudReadiness::Ready { .. } => "ready",
+                RecipientCloudReadiness::NotConnected => "not-connected",
+                RecipientCloudReadiness::CapacityUnknown => "capacity-unknown",
+                RecipientCloudReadiness::CapacityInsufficient => "insufficient",
+                RecipientCloudReadiness::Unknown => "readiness-unknown",
+            },
+            Params::Commit { .. } => "commit",
+            Params::WithinLimit { .. } => "within",
+        }
+    }
+
+    // Hand-written independent fixture vocabulary, not Projection::from_last.
+    fn expected_tags(kind: Kind) -> &'static [&'static str] {
+        match kind {
+            Kind::RequestDelete | Kind::CancelTransfer | Kind::SetSecurityLock => &["none"],
+            Kind::Recover => &["none", "member"],
+            Kind::RequestTransfer => &["transfer"],
+            Kind::BeginTransferCopy => &["ready"],
+            Kind::CommitTransfer => &["commit"],
+            Kind::ObserveSpaceExpiry => &["cease", "delete-space"],
+            Kind::ExtendSpace => &["extend"],
+            Kind::SetCloudLock => &["cloud-locked"],
+            Kind::ClearCloudLock => &["cloud-restored"],
+            Kind::MemberJoined | Kind::MemberDeparted => &["member"],
+            Kind::ChangeDeleteMode => &["immediate", "recovery"],
+            Kind::BeginAccountClosureTransfer
+            | Kind::CloseAccountDeleteSpace
+            | Kind::ResolveOverLimit
+            | Kind::ClearSecurityLock => &[],
+        }
+    }
+
+    #[test]
+    fn all_lifecycle_kind_parameter_and_outcome_pairs_are_closed() {
+        let kinds = [
+            Kind::RequestDelete,
+            Kind::Recover,
+            Kind::RequestTransfer,
+            Kind::CancelTransfer,
+            Kind::BeginTransferCopy,
+            Kind::CommitTransfer,
+            Kind::BeginAccountClosureTransfer,
+            Kind::CloseAccountDeleteSpace,
+            Kind::ObserveSpaceExpiry,
+            Kind::ExtendSpace,
+            Kind::ResolveOverLimit,
+            Kind::SetSecurityLock,
+            Kind::ClearSecurityLock,
+            Kind::SetCloudLock,
+            Kind::ClearCloudLock,
+            Kind::MemberJoined,
+            Kind::MemberDeparted,
+            Kind::ChangeDeleteMode,
+        ];
+        let transfer = TransferId::new();
+        let member = AccountId::new();
+        let parameters = [
+            Params::None,
+            Params::Transfer {
+                transfer_id: transfer,
+            },
+            Params::Member { member },
+            Params::DeleteMode {
+                mode: DeleteMode::Immediate,
+            },
+            Params::DeleteMode {
+                mode: DeleteMode::Recovery24h,
+            },
+            Params::Extend {
+                new_deadline: UnixSeconds::new(101),
+            },
+            Params::Expiry {
+                deadline: UnixSeconds::new(102),
+                behavior: ExpiryBehavior::CeaseAccess,
+            },
+            Params::Expiry {
+                deadline: UnixSeconds::new(103),
+                behavior: ExpiryBehavior::DeleteSpace,
+            },
+            Params::CloudPolicy {
+                state: CloudPolicyState::Locked,
+            },
+            Params::CloudPolicy {
+                state: CloudPolicyState::Restored,
+            },
+            Params::CloudPolicy {
+                state: CloudPolicyState::Unknown,
+            },
+            Params::BeginCopy {
+                readiness: RecipientCloudReadiness::Ready {
+                    available: ByteCount::new(101),
+                    required: ByteCount::new(41),
+                },
+            },
+            Params::BeginCopy {
+                readiness: RecipientCloudReadiness::NotConnected,
+            },
+            Params::BeginCopy {
+                readiness: RecipientCloudReadiness::CapacityUnknown,
+            },
+            Params::BeginCopy {
+                readiness: RecipientCloudReadiness::CapacityInsufficient,
+            },
+            Params::BeginCopy {
+                readiness: RecipientCloudReadiness::Unknown,
+            },
+            Params::Commit {
+                transfer_id: transfer,
+                total: ByteCount::new(41),
+                used_after: ByteCount::new(83),
+                limit: ByteCount::new(1009),
+                owned_spaces_before_transfer: 2,
+                max_owned_spaces: 7,
+            },
+            Params::WithinLimit {
+                owned_spaces: 2,
+                max_owned_spaces: 7,
+                used: ByteCount::new(83),
+                limit: ByteCount::new(1009),
+            },
+        ];
+        assert_eq!(
+            kinds.iter().collect::<std::collections::HashSet<_>>().len(),
+            18
+        );
+        assert_eq!(
+            parameters
+                .iter()
+                .map(|p| param_tag(*p))
+                .collect::<BTreeSet<_>>()
+                .len(),
+            18
+        );
+        let mut accepted = 0;
+        for kind in kinds {
+            for parameters in parameters {
+                for outcome in [RecordedOutcome::Applied, RecordedOutcome::NoChange] {
+                    let tag = param_tag(parameters);
+                    let expected = expected_tags(kind).contains(&tag)
+                        && (outcome == RecordedOutcome::Applied || kind == Kind::SetSecurityLock);
+                    let result = Projection::from_last(Some(LastOperation {
+                        id: LifecycleOperationId::new(),
+                        kind,
+                        actor: Some(member),
+                        parameters,
+                        outcome,
+                        resulting_policy_version: PolicyVersion::new(9),
+                    }));
+                    assert_eq!(result.is_ok(), expected, "{kind:?}/{tag}/{outcome:?}");
+                    if expected {
+                        accepted += 1;
+                    } else {
+                        assert!(matches!(result, Err(StoreError::InvalidStoredState)));
+                    }
+                }
+            }
+        }
+        assert_eq!(accepted, 18);
+        println!(
+            "T1 checked 648 pairs: {accepted} admitted, {} rejected",
+            648 - accepted
+        );
+    }
+
+    #[test]
+    fn readiness_and_commit_project_every_value_and_clear_other_parameters() {
+        let transfer = TransferId::new();
+        let actor = AccountId::new();
+        let id = LifecycleOperationId::new();
+        let last = |kind, parameters| LastOperation {
+            id,
+            kind,
+            actor: Some(actor),
+            parameters,
+            outcome: RecordedOutcome::Applied,
+            resulting_policy_version: PolicyVersion::new(19),
+        };
+        let ready = Projection::from_last(Some(last(
+            Kind::BeginTransferCopy,
+            Params::BeginCopy {
+                readiness: RecipientCloudReadiness::Ready {
+                    available: ByteCount::new(701),
+                    required: ByteCount::new(103),
+                },
+            },
+        )))
+        .unwrap();
+        assert_eq!(ready.id, Some(id.as_uuid()));
+        assert_eq!(ready.kind, Some("begin_transfer_copy"));
+        assert_eq!(ready.actor, Some(actor.as_uuid()));
+        assert_eq!(ready.outcome, Some("applied"));
+        assert_eq!(ready.policy, Some(19));
+        assert_eq!(ready.available, Some(701));
+        assert_eq!(ready.required, Some(103));
+        assert!(ready.transfer.is_none());
+        assert!(ready.member.is_none());
+        assert!(ready.delete_mode.is_none());
+        assert!(ready.new_deadline.is_none());
+        assert!(ready.expiry_deadline.is_none());
+        assert!(ready.expiry_behavior.is_none());
+        assert!(ready.cloud.is_none());
+        assert_eq!(
+            [
+                ready.total,
+                ready.used_after,
+                ready.limit,
+                ready.owned_before,
+                ready.max_owned,
+                ready.within_owned,
+                ready.within_max,
+                ready.within_used,
+                ready.within_limit
+            ],
+            [None; 9]
+        );
+        let committed = Projection::from_last(Some(last(
+            Kind::CommitTransfer,
+            Params::Commit {
+                transfer_id: transfer,
+                total: ByteCount::new(103),
+                used_after: ByteCount::new(307),
+                limit: ByteCount::new(1009),
+                owned_spaces_before_transfer: 2,
+                max_owned_spaces: 7,
+            },
+        )))
+        .unwrap();
+        assert_eq!(committed.id, Some(id.as_uuid()));
+        assert_eq!(committed.kind, Some("commit_transfer"));
+        assert_eq!(committed.actor, Some(actor.as_uuid()));
+        assert_eq!(committed.outcome, Some("applied"));
+        assert_eq!(committed.policy, Some(19));
+        assert_eq!(committed.transfer, Some(transfer.as_uuid()));
+        assert_eq!(committed.total, Some(103));
+        assert_eq!(committed.used_after, Some(307));
+        assert_eq!(committed.limit, Some(1009));
+        assert_eq!(committed.owned_before, Some(2));
+        assert_eq!(committed.max_owned, Some(7));
+        assert!(committed.member.is_none());
+        assert!(committed.delete_mode.is_none());
+        assert!(committed.new_deadline.is_none());
+        assert!(committed.expiry_deadline.is_none());
+        assert!(committed.expiry_behavior.is_none());
+        assert!(committed.cloud.is_none());
+        assert_eq!(
+            [
+                committed.available,
+                committed.required,
+                committed.within_owned,
+                committed.within_max,
+                committed.within_used,
+                committed.within_limit
+            ],
+            [None; 6]
+        );
+        // All unrestricted numeric values must still fit SQL BIGINT.
+        for i in 0..3 {
+            let mut bytes = [103, 307, 1009];
+            bytes[i] = u64::MAX;
+            let p = Params::Commit {
+                transfer_id: transfer,
+                total: ByteCount::new(bytes[0]),
+                used_after: ByteCount::new(bytes[1]),
+                limit: ByteCount::new(bytes[2]),
+                owned_spaces_before_transfer: 2,
+                max_owned_spaces: 7,
+            };
+            assert!(Projection::from_last(Some(last(Kind::CommitTransfer, p))).is_err());
+        }
+        for i in 0..2 {
+            let mut bytes = [701, 103];
+            bytes[i] = u64::MAX;
+            let p = Params::BeginCopy {
+                readiness: RecipientCloudReadiness::Ready {
+                    available: ByteCount::new(bytes[0]),
+                    required: ByteCount::new(bytes[1]),
+                },
+            };
+            assert!(Projection::from_last(Some(last(Kind::BeginTransferCopy, p))).is_err());
+        }
+    }
 }
