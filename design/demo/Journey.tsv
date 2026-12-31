@@ -9,7 +9,7 @@ bio	Mở bằng sinh trắc học	Có thể đổi trong cài đặt máy chính
 backup	Sao lưu két	Bản sao mẫu trên cloud cá nhân. Không tải lên dữ liệu.	Bật sao lưu:vault::backup	Bỏ qua:vault::!backup
 unlock	Mở két	Máy chính  ·  Mai|Dùng mật khẩu mẫu để tiếp tục.	Mở bằng mật khẩu:vault::backup
 vault	Két của Mai	Riêng tư  /  Máy chính	Nhập tệp:pick	Bình minh · Xem ảnh:photo:photo	Sóng biển · Xem video:video:video	Space:spaces	Cài đặt:settings
-settings	Cài đặt	Mai  ·  Máy chính	Gói và dung lượng:quota	Thiết bị:devices	Khóa khôi phục:reauth	Két:vault
+settings	Cài đặt	Mai  ·  Máy chính	Thông báo:inbox	Gói và dung lượng:quota	Thiết bị:devices	Khóa khôi phục:reauth	Két:vault
 reauth	Mở két để kiểm tra	Xác thực lại trên máy chính. Giới hạn thử chưa chốt.	Dùng mật khẩu mẫu:check
 check	Kiểm tra khóa	8 nhóm mẫu|MÂY  ·  SÔNG  ·  ĐỒI  ·  NẮNG|GIÓ  ·  BIỂN  ·  RỪNG  ·  SAO	Đối chiếu:match	Thử sai một nhóm:mismatch
 match	Khớp lúc kiểm tra	Đối chiếu mẫu trên máy.	Cài đặt:settings
@@ -77,10 +77,15 @@ recover	Mở két trên máy mới	Mất máy cũ  /  Đã nhập OTP mẫu|Cầ
 restore	Khôi phục từ sao lưu	Bản mẫu  /  28 tháng 12|Kiểm tra mốc xác minh trước khi cho phép ghi. Không ghi đè két hiện tại.	Mô phỏng kiểm tra bản sao:restored
 restored	Kiểm tra hoàn tất	Bản mẫu chỉ xem. Cần đối chiếu mốc trước khi thay đổi dữ liệu.	Thiết bị:devices
 noBackup	Chưa có bản sao	Chỉ có khóa không đủ để khôi phục dữ liệu.	Thiết bị:devices
-secondary	Pixel 8 · Máy phụ	Thiết bị tin cậy  /  Không có két hoặc quyền quản trị.	Space:secondarySpace	Thiết bị:secondaryDevice	Trở về máy chính:devices
+secondary	Pixel 8 · Máy phụ	Thiết bị tin cậy  /  Không có két hoặc quyền quản trị.	Space:secondarySpace	Thông báo:secondaryInbox	Thiết bị:secondaryDevice	Trở về máy chính:devices
 secondarySpace	Space · Chỉ xem	Máy phụ chỉ xem nội dung có quyền. Không thêm tệp hoặc thay đổi cấu hình.	Máy phụ:secondary
 secondaryDevice	Thiết bị tin cậy	Pixel 8  /  Máy phụ	Máy phụ:secondary
 # start unlock vault settings devices pair devices secondary secondarySpace secondary devices move devices recover restore restored devices revokeDevice devices
 quota	Gói và dung lượng	Miễn phí  /  5 GiB cho tổng Space sở hữu|1 Space sở hữu  ·  3 Space tham gia|Thành viên đóng góp tối đa 1,25 GiB. Tính theo byte sau đệm, gồm cả dữ liệu giữ 24 giờ.	Gói trả phí:paid	Cài đặt:settings
 paid	Cloud ứng dụng	Chưa công bố giá|Dung lượng trả phí chưa chốt. Không có giao dịch trong bản mẫu.	Gói miễn phí:quota
 # start unlock vault settings quota paid quota settings
+inbox	Thông báo	Máy chính  /  Tin cậy|Hạn chót chỉ hiện trong app. Email chỉ nhắc mở ứng dụng.	Đánh dấu đã đọc:inbox:!read:read	Đã đọc · Xem chi tiết:notice:read	Thử máy chỉ có OTP:blocked	Cài đặt:settings
+notice	Đăng nhập mới	Phiên mẫu  /  Hôm nay|Nếu không nhận ra thiết bị, kiểm tra danh sách máy tin cậy.	Thiết bị:devices	Thông báo:inbox
+blocked	Cần thiết bị tin cậy	OTP không đủ để đọc thông báo và các mốc thời hạn.	Về máy chính:inbox
+secondaryInbox	Thông báo	Máy phụ tin cậy  /  Pixel 8 vừa được ghép.	Máy phụ:secondary
+# start unlock vault settings inbox inbox notice inbox blocked inbox settings
