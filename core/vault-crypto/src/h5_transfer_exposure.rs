@@ -1,0 +1,56 @@
+use super::*;
+use crate::file::ContentSuite;
+use crate::h5_exposure::{Fixture, device, scope};
+
+#[test]
+fn h5_package_key_is_session_specific_but_recovers_vmk_material() {
+    let vault = Fixture::new(scope(ContainerKind::Vault, 15, 1), ContentSuite::Aes256Gcm);
+    let other = Fixture::new(scope(ContainerKind::Vault, 16, 1), ContentSuite::Aes256Gcm);
+    let later = Fixture::new(scope(ContainerKind::Vault, 15, 2), ContentSuite::Aes256Gcm);
+    let phone = DeviceIdentity::generate(device(5)).unwrap();
+    // Same transfer ID, different handshake transcript and random package key.
+    let session1 = Session {
+        transfer: TransferId::new([21; 16]).unwrap(),
+        handshake_hash: crate::random().unwrap(),
+    };
+    let session2 = Session {
+        transfer: session1.transfer,
+        handshake_hash: crate::random().unwrap(),
+    };
+    let key1 = Secret::generate().unwrap();
+    let key2 = Secret::generate().unwrap();
+    let (terms1, package1) = pack(&key1, session1, phone.public(), &vault.source()).unwrap();
+    let (terms2, package2) = pack(&key2, session2, phone.public(), &vault.source()).unwrap();
+    let (terms_other, package_other) =
+        pack(&key2, session2, phone.public(), &other.source()).unwrap();
+    let captured = |terms: Terms| {
+        IncomingTransfer::new(
+            Secret::from_slice(key1.expose()).unwrap(),
+            terms,
+            vault.identity.public().clone(),
+        )
+    };
+    let received = captured(terms1.clone()).open_package(&package1).unwrap();
+    // Ciphertext confidentiality is already lost without an application-level promote.
+    vault.prove_opens(&received.vault.key);
+    other.prove_other_material_denied(received.vault.key.expose());
+    later.prove_other_material_denied(received.vault.key.expose());
+    assert!(captured(terms1.clone()).open_package(&package2).is_err());
+    assert!(captured(terms2.clone()).open_package(&package2).is_err());
+    assert!(captured(terms_other).open_package(&package_other).is_err());
+    let correct = IncomingTransfer::new(
+        Secret::from_slice(key2.expose()).unwrap(),
+        terms2,
+        vault.identity.public().clone(),
+    );
+    vault.prove_opens(&correct.open_package(&package2).unwrap().vault.key);
+    // Hardware wrap of the incoming state is another exposure path to package key.
+    let wrap = DeviceWrapKey::generate(phone.public().device()).unwrap();
+    let wrong = DeviceWrapKey::generate(phone.public().device()).unwrap();
+    let state = captured(terms1).seal(&wrap).unwrap();
+    let stolen =
+        DeviceWrapKey::from_hardware(phone.public().device(), wrap.expose_for_hardware()).unwrap();
+    let renewed = IncomingTransfer::open(&state, &stolen, session1.transfer).unwrap();
+    vault.prove_opens(&renewed.open_package(&package1).unwrap().vault.key);
+    assert!(IncomingTransfer::open(&state, &wrong, session1.transfer).is_err());
+}

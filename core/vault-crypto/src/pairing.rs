@@ -800,3 +800,7 @@ pub(crate) mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "h5_pairing_exposure.rs"]
+mod h5_pairing_exposure;
