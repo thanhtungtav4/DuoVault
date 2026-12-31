@@ -947,6 +947,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn g4_broker_outage_aborts_without_serving_a_frame() {
+        let (f, proxy, token, mut tasks) = fixture(Mode::Normal, 64).await;
+        // Stop only the fake broker. The app must still receive the abort.
+        let broker = tasks.remove(1);
+        broker.abort();
+        assert!(broker.await.unwrap_err().is_cancelled());
+        let (_, body) = read_http(proxy, &token, f.ticket, f.want).await;
+        assert!(body.is_empty());
+        f.wait_finish().await;
+        let state = f.state.lock().unwrap();
+        assert_eq!(state.events, ["consume", "permit", "finish"]);
+        assert_eq!(state.finish, Some(false));
+        assert_eq!(state.served, 0);
+        drop(state);
+        for task in tasks {
+            task.abort();
+        }
+    }
+
+    #[tokio::test]
     async fn g4_lock_between_first_and_second_egress() {
         let (f, proxy, token, tasks) = fixture(Mode::LockDuringSecondFetch, MAX_CHUNK + 1).await;
         let reply = read_http(proxy, &token, f.ticket, f.want).await;

@@ -5619,16 +5619,16 @@ mod tests {
         reserve(&mut ledger, 1, 1, member(), 300, 10).unwrap();
         ledger = rehydrate_record(ledger.to_record()).unwrap();
         assert_eq!(
-            reserve(&mut ledger, 1, 1, member(), 300, 10).unwrap(),
-            QuotaLedgerOutcome::AlreadyApplied
+            reserve(&mut ledger, 1, 1, member(), 300, 10),
+            Ok(QuotaLedgerOutcome::AlreadyApplied)
         );
         assert_totals(&ledger, 0, 300, 0);
         assert_eq!(ledger.generation(), 2);
         convert(&mut ledger, 1, 1, 300, 20).unwrap();
         ledger = rehydrate_record(ledger.to_record()).unwrap();
         assert_eq!(
-            convert(&mut ledger, 1, 1, 300, 20).unwrap(),
-            QuotaLedgerOutcome::AlreadyApplied
+            convert(&mut ledger, 1, 1, 300, 20),
+            Ok(QuotaLedgerOutcome::AlreadyApplied)
         );
         assert_eq!(
             reserve_full(
@@ -5638,9 +5638,8 @@ mod tests {
                 None,
                 op(101),
                 21
-            )
-            .unwrap(),
-            QuotaLedgerOutcome::AlreadyApplied
+            ),
+            Ok(QuotaLedgerOutcome::AlreadyApplied)
         );
         assert_totals(&ledger, 300, 0, 0);
         assert_eq!(ledger.generation(), 3);
