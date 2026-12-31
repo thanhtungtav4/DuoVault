@@ -5576,6 +5576,79 @@ mod tests {
     }
 
     #[test]
+    fn g4_reservation_and_conversion_survive_lost_acknowledgements() {
+        let mut ledger = new_ledger(owner());
+        reserve(&mut ledger, 1, 1, member(), 300, 10).unwrap();
+        ledger = rehydrate_record(ledger.to_record()).unwrap();
+        assert_eq!(
+            reserve(&mut ledger, 1, 1, member(), 300, 10).unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+        assert_totals(&ledger, 0, 300, 0);
+        assert_eq!(ledger.generation(), 2);
+        convert(&mut ledger, 1, 1, 300, 20).unwrap();
+        ledger = rehydrate_record(ledger.to_record()).unwrap();
+        assert_eq!(
+            convert(&mut ledger, 1, 1, 300, 20).unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+        assert_eq!(
+            reserve_full(
+                &mut ledger,
+                binding(1, 1, member(), owner(), 300, 10, false),
+                ByteCount::ZERO,
+                None,
+                op(101),
+                21
+            )
+            .unwrap(),
+            QuotaLedgerOutcome::AlreadyApplied
+        );
+        assert_totals(&ledger, 300, 0, 0);
+        assert_eq!(ledger.generation(), 3);
+    }
+
+    #[test]
+    fn g4_member_contribution_counts_committed_and_reserved_together() {
+        let mut ledger = new_ledger(owner());
+        let limit = ByteCount::new(5_368_709_120);
+        let half = 671_088_640;
+        for id in [1, 2] {
+            reserve_full(
+                &mut ledger,
+                binding(id, 1, member(), owner(), half, 10, false),
+                limit,
+                None,
+                op(100 + id),
+                10,
+            )
+            .unwrap();
+            if id == 1 {
+                convert(&mut ledger, 1, 1, half, 10).unwrap();
+            }
+        }
+        assert_totals(&ledger, u128::from(half), u128::from(half), 0);
+        let before = ledger.to_record();
+        let over = reserve_full(
+            &mut ledger,
+            binding(3, 1, member(), owner(), 1, 11, false),
+            limit,
+            None,
+            op(103),
+            11,
+        );
+        assert_eq!(
+            over.err(),
+            Some(QuotaLedgerError::AppQuotaExceeded {
+                shortfall: ByteCount::new(1)
+            })
+        );
+        assert_eq!(ledger.generation(), before.generation);
+        assert_eq!(ledger.to_record().entries, before.entries);
+        assert_totals(&ledger, u128::from(half), u128::from(half), 0);
+    }
+
+    #[test]
     fn admission_app_limit_boundary_and_already_over_blocks_zero_byte_hold() {
         let mut ledger = new_ledger(owner());
         // Vừa đúng limit qua, vượt 1 byte chặn với shortfall exact.
