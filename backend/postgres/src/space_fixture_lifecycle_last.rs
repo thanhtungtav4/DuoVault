@@ -272,6 +272,119 @@ mod tests {
         }
     }
 
+    // Driver-level PG17 positional bind probe. Deliberately impossible as a
+    // lifecycle head (all fields populated); SELECT only, no grant or write.
+    // Each same-type SQL position exchange is equivalent to swapping those
+    // two inputs to the actual bind() method. The baseline asserts the
+    // independent field order, so an actual Rust bind swap also fails it.
+    #[cfg(pg17_tests)]
+    #[tokio::test]
+    async fn v3_actual_pg_bind_all_same_type_pairs() {
+        use sqlx::{Connection, PgConnection, Row};
+        const TYPES: [&str; 23] = [
+            "uuid", "text", "uuid", "text", "bigint", "uuid", "uuid", "text", "bigint", "bigint",
+            "text", "text", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint", "bigint",
+            "bigint", "bigint", "bigint", "bigint",
+        ];
+        fn probe() -> Projection {
+            Projection {
+                id: Some(Uuid::from_u128(0x11)),
+                kind: Some("k-kind"),
+                actor: Some(Uuid::from_u128(0x22)),
+                outcome: Some("k-outcome"),
+                policy: Some(105),
+                transfer: Some(Uuid::from_u128(0x33)),
+                member: Some(Uuid::from_u128(0x44)),
+                delete_mode: Some("k-delete"),
+                new_deadline: Some(109),
+                expiry_deadline: Some(110),
+                expiry_behavior: Some("k-expiry"),
+                cloud: Some("k-cloud"),
+                available: Some(113),
+                required: Some(114),
+                total: Some(115),
+                used_after: Some(116),
+                limit: Some(117),
+                owned_before: Some(118),
+                max_owned: Some(119),
+                within_owned: Some(120),
+                within_max: Some(121),
+                within_used: Some(122),
+                within_limit: Some(123),
+            }
+        }
+        async fn query(conn: &mut PgConnection, order: &[usize; 23]) -> Vec<String> {
+            let sql = format!(
+                "SELECT {}",
+                order
+                    .iter()
+                    .map(|&i| format!("(${0}::{1})::text", i + 1, TYPES[i]))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            let row = probe()
+                .bind(sqlx::query(&sql))
+                .fetch_one(conn)
+                .await
+                .unwrap();
+            (0..23)
+                .map(|i| row.try_get::<String, _>(i).unwrap())
+                .collect()
+        }
+        let expected = [
+            "00000000-0000-0000-0000-000000000011",
+            "k-kind",
+            "00000000-0000-0000-0000-000000000022",
+            "k-outcome",
+            "105",
+            "00000000-0000-0000-0000-000000000033",
+            "00000000-0000-0000-0000-000000000044",
+            "k-delete",
+            "109",
+            "110",
+            "k-expiry",
+            "k-cloud",
+            "113",
+            "114",
+            "115",
+            "116",
+            "117",
+            "118",
+            "119",
+            "120",
+            "121",
+            "122",
+            "123",
+        ]
+        .map(str::to_owned);
+        assert_eq!(expected.iter().collect::<BTreeSet<_>>().len(), 23);
+        let url = std::env::var("DUETVAULT_TEST_PG17_APP_URL")
+            .expect("isolated PG17 fixture is required");
+        let mut conn = PgConnection::connect(&url).await.unwrap();
+        let identity = std::array::from_fn(|i| i);
+        assert_eq!(query(&mut conn, &identity).await, expected);
+        let mut pairs = 0;
+        for (i, kind) in TYPES.iter().enumerate() {
+            for (j, other) in TYPES.iter().enumerate().skip(i + 1) {
+                if kind != other {
+                    continue;
+                }
+                let mut order = identity;
+                order.swap(i, j);
+                let result = query(&mut conn, &order).await;
+                let mut swapped = expected.clone();
+                swapped.swap(i, j);
+                assert_eq!(result, swapped);
+                assert_ne!(result, expected, "same-type position swap survived {i}/{j}");
+                pairs += 1;
+            }
+        }
+        assert_eq!(pairs, 107);
+        println!(
+            "V3 PG actual bind 23 pairwise-distinct positions, {pairs} same-type swaps rejected by baseline"
+        );
+    }
+
     use duovault_domain::{
         ids::{AccountId, LifecycleOperationId, TransferId},
         invite::UnixSeconds,

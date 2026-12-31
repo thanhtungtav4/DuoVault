@@ -588,13 +588,38 @@ async fn verified_copy_commit_and_source_cleanup(
     };
     let secondary = super::space_fixture::add_secondary(&pg, &mut owner).await;
     let member = bound_candidate(&pg).await;
-    if existing_space {
+    let existing_used = if existing_space {
         let cloud:uuid::Uuid=sqlx::query_scalar("SELECT cloud_connection_id FROM app.account_cloud_connections WHERE owner_account_id=$1").bind(member.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
         let create = super::space_fixture::create_input(
             duovault_domain::ids::CloudConnectionId::from_uuid(cloud).unwrap(),
         );
         pg.create_fake_space(member, create).await.unwrap();
-    }
+        // Actual recipient-owned item, independently committed before transfer.
+        // No fake account quota or lifted ownership limit.
+        let extra = reserve_and_fake_verify(&pg, member, create.space_id).await;
+        let version: i64 =
+            sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+                .bind(create.space_id.as_uuid())
+                .fetch_one(&mut admin().await)
+                .await
+                .unwrap();
+        pg.commit_fake_space_upload(
+            member,
+            FixtureCommitUpload {
+                space_id: create.space_id,
+                upload_id: extra.upload_id,
+                operation_id: UploadOperationId::new(),
+            },
+            u64::try_from(version).unwrap(),
+        )
+        .await
+        .unwrap();
+        let independently_used:i64=sqlx::query_scalar("SELECT COALESCE(sum(bytes),0)::bigint FROM app.account_quota_ledger_entries WHERE account_id=$1 AND space_id=$2 AND state='used'").bind(member.expected.account_id.as_uuid()).bind(create.space_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+        assert_eq!(independently_used, 100);
+        100
+    } else {
+        0
+    };
     let invite = issue(&pg, owner, space).await;
     pg.consume_fake_invite(member, invite).await.unwrap();
     confirm(&pg, owner, confirm_input(invite, member))
@@ -845,13 +870,14 @@ async fn verified_copy_commit_and_source_cleanup(
         .commit_fake_space_transfer(member, commit, make_commit_proof())
         .await
         .unwrap();
-    // Actual commit fingerprint values, independently known from this
-    // synthetic fixture (only the source has committed 100 bytes).
+    // Exact values from independent source/recipient effects and prior fence.
     type CommitProjection = (
         Uuid,
         String,
         Option<Uuid>,
         Option<Uuid>,
+        String,
+        i64,
         Option<i64>,
         Option<i64>,
         Option<i64>,
@@ -860,9 +886,39 @@ async fn verified_copy_commit_and_source_cleanup(
         i32,
     );
     let committed: CommitProjection = sqlx::query_as(
-        "SELECT last_operation_id,last_operation_kind,last_operation_actor_account_id,last_param_transfer_id,last_param_commit_total_bytes::bigint,last_param_commit_used_after_bytes::bigint,last_param_commit_limit_bytes::bigint,last_param_commit_owned_spaces_before,last_param_commit_max_owned_spaces,num_nonnulls(last_param_readiness_available_bytes,last_param_readiness_required_bytes,last_param_within_owned_spaces,last_param_within_max_owned_spaces,last_param_within_used_bytes,last_param_within_limit_bytes) FROM app.space_lifecycles WHERE space_id=$1"
+        "SELECT last_operation_id,last_operation_kind,last_operation_actor_account_id,last_param_transfer_id,last_operation_outcome,last_operation_resulting_policy_version,last_param_commit_total_bytes::bigint,last_param_commit_used_after_bytes::bigint,last_param_commit_limit_bytes::bigint,last_param_commit_owned_spaces_before,last_param_commit_max_owned_spaces,num_nonnulls(last_param_readiness_available_bytes,last_param_readiness_required_bytes,last_param_within_owned_spaces,last_param_within_max_owned_spaces,last_param_within_used_bytes,last_param_within_limit_bytes) FROM app.space_lifecycles WHERE space_id=$1"
     ).bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     let total = i64::try_from(req.required).unwrap();
+    let used_after = total + existing_used;
+    let limit = i64::try_from(duovault_domain::cto_policy::FREE_STORAGE_BYTES).unwrap();
+    let owned = i64::from(existing_space);
+    let max_owned = i64::from(duovault_domain::cto_policy::FREE_OWNED_SPACES);
+    let policy = i64::try_from(commit.policy_version.get() + 1).unwrap();
+    // With CTO's actual max_owned=1, one fixture cannot simultaneously
+    // have recipient-owned storage and owned_before != max_owned. Across
+    // the two legal cases every pair is distinct at least once. The PG
+    // bind-only probe separately uses 23 pairwise-distinct values.
+    let numeric = [policy, total, used_after, limit, owned, max_owned];
+    for i in 0..numeric.len() {
+        for j in i + 1..numeric.len() {
+            assert_eq!(
+                numeric[i] == numeric[j],
+                (!existing_space && (i, j) == (1, 2)) || (existing_space && (i, j) == (4, 5)),
+                "unexpected nondistinct ledger axes {i}/{j}"
+            );
+        }
+    }
+    assert_eq!(
+        [
+            commit.operation.as_uuid(),
+            member.expected.account_id.as_uuid(),
+            request.transfer.as_uuid()
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len(),
+        3
+    );
     assert_eq!(
         committed,
         (
@@ -870,11 +926,13 @@ async fn verified_copy_commit_and_source_cleanup(
             "commit_transfer".into(),
             Some(member.expected.account_id.as_uuid()),
             Some(request.transfer.as_uuid()),
+            "applied".into(),
+            policy,
             Some(total),
-            Some(total),
-            Some(i64::try_from(duovault_domain::cto_policy::FREE_STORAGE_BYTES).unwrap()),
-            Some(i64::from(existing_space)),
-            Some(i64::from(duovault_domain::cto_policy::FREE_OWNED_SPACES)),
+            Some(used_after),
+            Some(limit),
+            Some(owned),
+            Some(max_owned),
             0
         )
     );
