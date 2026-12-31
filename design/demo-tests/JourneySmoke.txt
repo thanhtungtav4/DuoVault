@@ -4,3 +4,4 @@ unlock vault settings devices pair devices secondary secondarySpace secondary se
 unlock vault spaces cloud mode free policy immediate review room invite link receive compare approve confirm member room vault settings changeEmail both changed settings close closing closed succession inherited start
 email otp password key bio backup skip vault settings devices recover noBackup devices
 unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member room vault settings close closing closed succession lost start
+unlock vault pick importPhoto original vault pick importVideo original vault spaces cloud mode policy review room add addPhoto room add addVideo room vault settings devices pair devices secondary secondarySpace auxView auxPhoto auxView auxVideo auxView secondary devices move devices promoted devices

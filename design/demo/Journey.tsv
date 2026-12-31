@@ -8,8 +8,8 @@ key	Khóa khôi phục	KHÓA MẪU  /  Không dùng cho két thật|MÂY  ·  S�
 bio	Mở bằng sinh trắc học	Có thể đổi trong cài đặt máy chính.	Xác thực và bật:backup::bio	Để sau:backup
 backup	Sao lưu két	Bản sao mẫu trên cloud cá nhân. Không tải lên dữ liệu.	Bật sao lưu:vault::backup	Bỏ qua:skip
 unlock	Mở két	Máy chính  ·  Mai|Dùng mật khẩu mẫu để tiếp tục.	Mở bằng mật khẩu:vault::backup
-vault	Két của Mai	Riêng tư  /  Máy chính	Nhập tệp:pick	Bình minh · Xem ảnh:photo:photo	Sóng biển · Xem video:video:video	Space:spaces	Cài đặt:settings
-settings	Cài đặt	Mai  ·  Máy chính	Sao lưu:backups	Khóa và riêng tư:privacy	Thông báo:inbox	Gói và dung lượng:quota	Thiết bị:devices	Đổi email:changeEmail:!delay,!changed	Chờ đổi email:delay:delay	Email mới:changed:changed	Xóa tài khoản:close	Khóa khôi phục:reauth	Két:vault
+vault	Két của Mai	Riêng tư  /  Máy chính|?!photo,!video=Két trống. Nhập ảnh hoặc video đầu tiên.|?photo,!video=1 ảnh|?video,!photo=1 video|?photo,video=1 ảnh   ·   1 video	Nhập tệp:pick	Bình minh · Xem ảnh:photo:photo	Sóng biển · Xem video:video:video	Space:spaces	Cài đặt:settings
+settings	Cài đặt	Mai  ·  Máy chính|?changed=moi@example.invalid|?!changed=mai@example.invalid	Sao lưu:backups	Khóa và riêng tư:privacy	Thông báo:inbox	Gói và dung lượng:quota	Thiết bị:devices	Đổi email:changeEmail:!delay,!changed	Chờ đổi email:delay:delay	Email mới:changed:changed	Xóa tài khoản:close	Khóa khôi phục:reauth	Két:vault
 reauth	Mở két để kiểm tra	Xác thực lại trên máy chính. Giới hạn thử chưa chốt.	Dùng mật khẩu mẫu:check
 check	Kiểm tra khóa	8 nhóm mẫu|MÂY  ·  SÔNG  ·  ĐỒI  ·  NẮNG|GIÓ  ·  BIỂN  ·  RỪNG  ·  SAO	Đối chiếu:match	Thử sai một nhóm:mismatch
 match	Khớp lúc kiểm tra	Đối chiếu mẫu trên máy.	Cài đặt:settings
@@ -24,17 +24,17 @@ photo	Bình minh	ẢNH  /  28 tháng 12|Đà Lạt  ·  07∶24	Đóng ảnh:vau
 video	Sóng biển	VIDEO  /  00∶00 — 00∶18	Phát thử:playing	Đóng video:vault
 playing	Sóng biển	Mô phỏng phát  /  00∶09 — 00∶18	Tạm dừng:video	Đóng video:vault
 # start unlock vault pick importPhoto original vault photo vault pick importVideo original vault video playing video vault
-spaces	Space	Mai  /  Space sở hữu	Mùa hè · An là chủ:newOwner:received	Khôi phục 24 giờ:trash:trashed	Tạo Space:cloud:!owns,!trashed,!received	Mùa hè · Mở bằng mật khẩu:room:owns	Két:vault
+spaces	Space	Mai  /  Space sở hữu|?!owns,!trashed,!received=Chưa có Space. Tạo một nơi riêng cho hai người.	Mùa hè · An là chủ:newOwner:received	Khôi phục 24 giờ:trash:trashed	Tạo Space:cloud:!owns,!trashed,!received	Mùa hè · Mở bằng mật khẩu:room:owns	Két:vault
 cloud	Chọn cloud	Mùa hè  /  Space mới|Dùng cloud cá nhân của chủ. Cloud ứng dụng thuộc gói trả phí.	Xác thực kết nối cloud cá nhân:mode	Mô phỏng mất mạng:offline
 offline	Cloud không kết nối	Kiểm tra mạng và kết nối của chủ. Chưa thể mở nội dung.	Thử lại:cloud
 mode	Chế độ truy cập	Chọn quyền xem của người thứ hai.|Cả hai luôn cần mạng để xem Space.	Theo thời hạn · 24 giờ:policy::timed,!online	Cùng online · Duyệt từng phiên:onlinePolicy	Tự do:free
 policy	Khi xóa Space	Chốt chính sách trước khi tạo. Chỉ chủ có thể khôi phục.	Giữ 24 giờ:review::hold	Xóa ngay:immediate	Chọn lại:mode
-review	Tạo Mùa hè?	Mai  /  Chủ Space  ·  Cloud cá nhân|Tối đa 2 người. Thành viên chỉ xem theo mặc định.	Xác nhận tạo:room::owns	Chọn lại:mode	Hủy:spaces
-room	Mùa hè	Mai  /  Chủ Space	Gia hạn cho An:renew:expired	Xem với vai An:member:joined,!expired	Mời người thứ hai:invite:!joined,!invited	Lời mời đang chờ:link:invited	Thêm từ két:add	Bình minh:spacePhoto:sharedPhoto	Sóng biển:spaceVideo:sharedVideo	Quản lý:manage	Danh sách Space:spaces	Két:vault
-manage	Quản lý Space	Mùa hè  /  Máy chính	Chuyển chủ:transfer:joined,!transfer,!expired	Chờ chuyển chủ:waiting:transfer	Nhật ký:log	Xóa Space:delete:!transfer	Nội dung:room
-log	Nhật ký	Chủ xem 90 ngày gần nhất. Thành viên chỉ xem từ khi tham gia.|Hôm nay  ·  Mai tạo Mùa hè	Quản lý:manage
+review	Tạo Mùa hè?	Mai  /  Chủ Space  ·  Cloud cá nhân|Tối đa 2 người. Thành viên chỉ xem theo mặc định.|?timed=24 giờ từ lúc tham gia|?online=Cùng online  ·  Duyệt từng phiên|?!timed,!online=Tự do|?hold=Khôi phục trong 24 giờ|?!hold=Xóa ngay khi xác nhận	Xác nhận tạo:room::owns	Chọn lại:mode	Hủy:spaces
+room	Mùa hè	Mai  /  Chủ Space|?timed=24 giờ từ lúc tham gia|?online=Cùng online  ·  Duyệt từng phiên|?!timed,!online=Tự do|?joined,!expired=An  ·  Thành viên|?expired=An  ·  Hết hạn|?invited=An  ·  Chờ xác nhận|?!sharedPhoto,!sharedVideo=Chưa có nội dung trong Space.	Gia hạn cho An:renew:expired	Xem với vai An:member:joined,!expired,!transfer	Mời người thứ hai:invite:!joined,!invited	Lời mời đang chờ:link:invited	Thêm từ két:add	Bình minh:spacePhoto:sharedPhoto	Sóng biển:spaceVideo:sharedVideo	Quản lý:manage	Danh sách Space:spaces	Két:vault
+manage	Quản lý Space	Mùa hè  /  Máy chính|?timed=24 giờ từ lúc tham gia|?online=Cùng online  ·  Duyệt từng phiên|?!timed,!online=Tự do|?hold=Khôi phục trong 24 giờ|?!hold=Xóa ngay khi xác nhận	Chuyển chủ:transfer:joined,!transfer,!expired	Chờ chuyển chủ:waiting:transfer	Nhật ký:log	Xóa Space:delete:!transfer	Nội dung:room
+log	Nhật ký	Chủ xem 90 ngày gần nhất. Thành viên chỉ xem từ khi tham gia.|Hôm nay  ·  Mai tạo Mùa hè|?joined=An tham gia|?sharedPhoto=Mai thêm ảnh|?sharedVideo=Mai thêm video|?expired=Quyền của An hết hạn	Quản lý:manage
 # start unlock vault spaces cloud offline cloud mode policy review room manage log manage room spaces vault
-add	Thêm từ két	Bản trong két được giữ riêng. Chọn tệp mẫu để minh họa bản trong Space.	Bình minh:addPhoto:photo,!sharedPhoto	Sóng biển:addVideo:video,!sharedVideo	Nhập thêm từ két:pick	Hủy:room
+add	Thêm từ két	Bản trong két được giữ riêng. Chọn tệp mẫu để minh họa bản trong Space.|?!photo,!video=Két đang trống. Hãy nhập tệp trước.	Bình minh:addPhoto:photo,!sharedPhoto	Sóng biển:addVideo:video,!sharedVideo	Nhập thêm từ két:pick	Hủy:room
 addPhoto	Bình minh	Mùa hè  /  Ảnh  ·  Giữ bản gốc	Thêm ảnh mẫu:room::sharedPhoto
 addVideo	Sóng biển	Mùa hè  /  Video  ·  Tối ưu cho di động	Thêm video mẫu:room::sharedVideo
 spacePhoto	Bình minh	Mùa hè  /  Ảnh  ·  Mai	Đóng:room
@@ -42,14 +42,14 @@ spaceVideo	Sóng biển	Mùa hè  /  Video  ·  Mai  /  00∶18	Đóng:room
 # start unlock vault pick importPhoto original vault spaces cloud mode policy review room add addPhoto room spacePhoto room
 invite	Mời An	Mùa hè  /  Chỉ xem|Liên kết mẫu dùng một lần trong 72 giờ. Không chuyển tiếp cho người khác.	Tạo lời mời:link::invited	Hủy:room
 link	Lời mời đang chờ	app.duetvault.nttung.dev/i/mau|Chưa cấp quyền. Đối chiếu qua kênh độc lập trước khi xác nhận.	An mở lời mời:receive	Hủy lời mời:room::!invited
-receive	Mai mời bạn	An  /  Mùa hè  ·  Chỉ xem|Tối đa hai người. Nội dung đã xem hoặc lưu trước đó không thể thu hồi.	Yêu cầu tham gia:compare	Từ chối:room::!invited
+receive	Mai mời bạn	An  /  Mùa hè  ·  Chỉ xem|Tối đa hai người. Nội dung đã xem hoặc lưu trước đó không thể thu hồi.|?timed=24 giờ từ lúc tham gia|?online=Cùng online  ·  Duyệt từng phiên|?!timed,!online=Tự do	Yêu cầu tham gia:compare	Từ chối:room::!invited
 compare	Đối chiếu mã	An  /  Máy chính|6284   ·   3915|Đọc mã cho Mai qua kênh khác.	Chuyển sang Mai:approve	Mã khác:denied::!invited
 approve	Xác minh An	Mai  /  Máy chính|6284   ·   3915|Chỉ tiếp tục nếu An đọc đúng cả hai nhóm.	Mã khớp:confirm	Không khớp:denied::!invited
 denied	Đã hủy lời mời	Không cấp quyền. Tạo lời mời mới nếu muốn thử lại.	Về Space:room
 confirm	Xác nhận quyền xem	Mai  /  Xác thực lại cho An trên máy chính.	Xác thực và duyệt:member::joined,!invited	Hủy:room::!invited
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve denied room
-member	Mùa hè · An	Thành viên  /  Chỉ xem|Phiên mẫu trên máy tin cậy.	Cùng online:request:online	Xem nội dung:memberView:!online,!expired	Rời Space:leave	Mô phỏng hết 24 giờ:timedOut:timed:expired	Chuyển sang Mai:room
-memberView	Trong Space	An  /  Mùa hè|Chỉ xem khi được cấp phiên.	Bình minh:guestPhoto:sharedPhoto	Sóng biển:guestVideo:sharedVideo	Mô phỏng chụp màn hình:incident	Mô phỏng thu hồi:revoked::!joined,!transfer,!session	Đóng:member
+member	Mùa hè · An	Thành viên  /  Chỉ xem|Phiên mẫu trên máy tin cậy.|?timed=24 giờ từ lúc tham gia|?online=Cùng online  ·  Duyệt từng phiên|?!timed,!online=Tự do	Cùng online:request:online	Xem nội dung:memberView:!online,!expired	Rời Space:leave	Mô phỏng hết 24 giờ:timedOut:timed:expired	Chuyển sang Mai:room
+memberView	Trong Space	An  /  Mùa hè|Chỉ xem khi được cấp phiên.|?!sharedPhoto,!sharedVideo=Chưa có nội dung trong Space.	Bình minh:guestPhoto:sharedPhoto	Sóng biển:guestVideo:sharedVideo	Mô phỏng chụp màn hình:incident	Mô phỏng thu hồi:revoked::!joined,!transfer,!session	Đóng:member
 guestPhoto	Bình minh	An  /  Ảnh trong Space	Đóng:member
 guestVideo	Sóng biển	An  /  Video trong Space  ·  00∶18	Đóng:member
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member memberView member room
@@ -60,7 +60,7 @@ onlinePolicy	Duyệt từng phiên	Mai phải duyệt yêu cầu mỗi lần An 
 timedOut	Đã hết hạn	An  /  24 giờ từ khi tham gia|Quyền xem tạm dừng. Chỉ Mai có thể gia hạn.	Yêu cầu gia hạn:renew	Chuyển sang Mai:room
 renew	Gia hạn Mùa hè	Mai  /  Máy chính|Xác thực lại để thay đổi thời hạn của An.	Gia hạn 24 giờ:member::!expired	Không gia hạn:room
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member timedOut renew member room
-delete	Xóa Mùa hè?	Thao tác áp dụng cho cả hai. Xác thực lại trên máy chính theo chính sách lúc tạo.	Giữ 24 giờ · Xác nhận:trash:hold:trashed,!owns,!invited	Xóa ngay · Xác nhận:purge:!hold:pending,!owns,!invited	Hủy:manage
+delete	Xóa Mùa hè?	Thao tác áp dụng cho cả hai. Xác thực lại trên máy chính theo chính sách lúc tạo.|?hold=Khôi phục trong 24 giờ|?!hold=Xóa ngay khi xác nhận	Giữ 24 giờ · Xác nhận:trash:hold:trashed,!owns,!invited	Xóa ngay · Xác nhận:purge:!hold:pending,!owns,!invited	Hủy:manage
 trash	Còn 24 giờ	Tính từ khi máy chủ ghi nhận. Vẫn tính dung lượng. Mai xóa nên An sẽ trở lại nếu chưa rời.	Xác thực và khôi phục:room::owns,!trashed	Mô phỏng hết 24 giờ:purge::pending,!trashed	Danh sách Space:spaces
 purge	Đang chờ cloud	Đã hết quyền khôi phục. Chỉ giải phóng dung lượng khi cloud xác nhận.	Cloud xác nhận:spaces::!pending,!joined,!expired,!sharedPhoto,!sharedVideo,!session
 # start unlock vault spaces cloud mode policy review room manage delete trash room manage delete trash purge spaces
@@ -69,7 +69,7 @@ waiting	Chờ An chấp nhận	Chưa đổi chủ. Có thể hủy khi An chưa 
 destination	Cloud của An	An  /  Máy chính|Cần đủ dung lượng để nhận toàn bộ Space.	Xác thực và hoàn tất:newOwner::!transfer,!owns,!joined,received	Cloud chưa sẵn sàng:waiting
 newOwner	An là chủ Space	Mùa hè  /  Mai chuyển thành thành viên. Không còn quyền quản trị.	Danh sách Space:spaces
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member room manage transfer waiting manage transfer waiting destination newOwner spaces
-devices	Thiết bị	Mai  /  Một máy chính|Ghép hai máy cạnh nhau. OTP riêng lẻ không cấp quyền mở két.	Ghép máy mới:pair:!paired,!delay	Máy phụ:secondary:paired	Thu hồi máy phụ:revokeDevice:paired	Mất máy chính:recover	Chuyển két:move:paired,!moving,!delay	Hủy chuyển két:devices:moving:!moving	Cài đặt:settings
+devices	Thiết bị	Mai  /  Một máy chính|Ghép hai máy cạnh nhau. OTP riêng lẻ không cấp quyền mở két.|?promoted=Pixel 8  ·  Máy chính|?paired=Pixel 8  ·  Máy phụ tin cậy|?moving=Đang chờ chuyển  ·  Còn 24 giờ|?delay=Chờ đổi email. Tạm dừng ghép và chuyển máy.	Mô phỏng đủ 24 giờ:promoted:moving,!delay:!moving,!paired,promoted	Ghép máy mới:pair:!paired,!delay,!promoted	Máy phụ:secondary:paired	Thu hồi máy phụ:revokeDevice:paired	Mất máy chính:recover	Chuyển két:move:paired,!moving,!delay	Hủy chuyển két:devices:moving:!moving	Cài đặt:settings
 pair	Đối chiếu hai máy	Pixel 8  ·  Android 15  ·  v0.1|F2A4  ·  982C|Dùng một lần trong 15 phút. Kiểm tra cả nền tảng và mã.	Khớp · Xác thực máy chính:devices::paired	Không khớp · Hủy:devices
 revokeDevice	Thu hồi Pixel 8?	Máy sẽ mất quyền nhận phiên mới. Không thể thu hồi các bản đã lưu.	Xác thực và thu hồi:devices::!paired,!moving	Hủy:devices
 move	Chuyển két sang Pixel 8	Xác thực mới trên máy chính. Có 24 giờ để hủy trước khi đổi máy chính.	Bắt đầu chờ 24 giờ:devices::moving	Hủy:devices
@@ -78,18 +78,18 @@ restore	Khôi phục từ sao lưu	Bản mẫu  /  28 tháng 12|Kiểm tra mốc
 restored	Kiểm tra hoàn tất	Bản mẫu chỉ xem. Cần đối chiếu mốc trước khi thay đổi dữ liệu.	Thiết bị:devices
 noBackup	Chưa có bản sao	Chỉ có khóa không đủ để khôi phục dữ liệu.	Thiết bị:devices
 secondary	Pixel 8 · Máy phụ	Thiết bị tin cậy  /  Không có két hoặc quyền quản trị.	Space:secondarySpace	Thông báo:secondaryInbox	Thiết bị:secondaryDevice	Trở về máy chính:devices
-secondarySpace	Space · Chỉ xem	Máy phụ chỉ xem nội dung có quyền. Không thêm tệp hoặc thay đổi cấu hình.	Máy phụ:secondary
+secondarySpace	Space · Chỉ xem	Máy phụ chỉ xem nội dung có quyền. Không thêm tệp hoặc thay đổi cấu hình.|?owns=Mùa hè|?!owns=Chưa có Space	Mùa hè:auxView:owns	Máy phụ:secondary
 secondaryDevice	Thiết bị tin cậy	Pixel 8  /  Máy phụ	Máy phụ:secondary
 # start unlock vault settings devices pair devices secondary secondarySpace secondary devices move devices recover restore restored devices revokeDevice devices
-quota	Gói và dung lượng	Miễn phí  /  5 GiB cho tổng Space sở hữu|1 Space sở hữu  ·  3 Space tham gia|Thành viên đóng góp tối đa 1,25 GiB. Tính theo byte sau đệm, gồm cả dữ liệu giữ 24 giờ.	Gói trả phí:paid	Cài đặt:settings
+quota	Gói và dung lượng	Miễn phí  /  5 GiB cho tổng Space sở hữu|1 Space sở hữu  ·  3 Space tham gia|Thành viên đóng góp tối đa 1,25 GiB. Tính theo byte sau đệm, gồm cả dữ liệu giữ 24 giờ.|?owns=Đang sở hữu 1 / 1 Space|?trashed=Giữ 24 giờ  ·  Vẫn tính 1 / 1 Space|?!owns,!trashed=Đang sở hữu 0 / 1 Space	Gói trả phí:paid	Cài đặt:settings
 paid	Cloud ứng dụng	Chưa công bố giá|Dung lượng trả phí chưa chốt. Không có giao dịch trong bản mẫu.	Gói miễn phí:quota
 # start unlock vault settings quota paid quota settings
-inbox	Thông báo	Máy chính  /  Tin cậy|Hạn chót chỉ hiện trong app. Email chỉ nhắc mở ứng dụng.	Đánh dấu đã đọc:inbox:!read:read	Đã đọc · Xem chi tiết:notice:read	Thử máy chỉ có OTP:blocked	Cài đặt:settings
+inbox	Thông báo	Máy chính  /  Tin cậy|Hạn chót chỉ hiện trong app. Email chỉ nhắc mở ứng dụng.|?read=Không còn thông báo chưa đọc.|?!read=1 thông báo mới  ·  Đăng nhập	Đánh dấu đã đọc:inbox:!read:read	Đã đọc · Xem chi tiết:notice:read	Thử máy chỉ có OTP:blocked	Cài đặt:settings
 notice	Đăng nhập mới	Phiên mẫu  /  Hôm nay|Nếu không nhận ra thiết bị, kiểm tra danh sách máy tin cậy.	Thiết bị:devices	Thông báo:inbox
 blocked	Cần thiết bị tin cậy	OTP không đủ để đọc thông báo và các mốc thời hạn.	Về máy chính:inbox
 secondaryInbox	Thông báo	Máy phụ tin cậy  /  Pixel 8 vừa được ghép.	Máy phụ:secondary
 # start unlock vault settings inbox inbox notice inbox blocked inbox settings
-privacy	Khóa và riêng tư	Khi vào nền, app che nội dung và khóa két. Không thể ngăn mọi cách ghi hình.|Thay đổi sinh trắc học cần xác thực lại.	Xác thực và bật:privacy:!bio:bio	Xác thực và tắt:privacy:bio:!bio	Cài đặt:settings
+privacy	Khóa và riêng tư	Khi vào nền, app che nội dung và khóa két. Không thể ngăn mọi cách ghi hình.|Thay đổi sinh trắc học cần xác thực lại.|?bio=Sinh trắc học  ·  Bật|?!bio=Sinh trắc học  ·  Tắt	Xác thực và bật:privacy:!bio:bio	Xác thực và tắt:privacy:bio:!bio	Cài đặt:settings
 incident	Phát hiện chụp màn hình	An  /  Nội dung đã đóng trong kịch bản mẫu. Không thể xóa ảnh chụp đã lưu.	Mai xem sự kiện:report
 report	Cảnh báo của Mai	Mùa hè  /  Có tín hiệu chụp màn hình từ máy An. Đây không phải bằng chứng chắc chắn.	Xác thực và thu hồi:revoked::!joined,!transfer,!session	Giữ quyền:room
 revoked	Quyền xem đã dừng	Không cấp vé mới. Vé cũ tối đa 90 giây, phiên khóa trong 5 phút. Không thu hồi được nội dung đã lưu.	Chuyển sang Mai:room
@@ -97,11 +97,11 @@ revoked	Quyền xem đã dừng	Không cấp vé mới. Vé cũ tối đa 90 gi�
 # start unlock vault settings privacy privacy settings
 leave	Rời Mùa hè?	An sẽ mất quyền xem. Muốn trở lại cần lời mời mới và đối chiếu lại.	Xác nhận rời:room::!joined,!session,!transfer	Ở lại:member
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member leave room invite
-backups	Sao lưu két	Máy chính  /  Kiểm tra thử không ghi đè két.|Bản cloud và máy chính thuộc hai miền lỗi khác nhau.	Bật sao lưu:backups:!backup:backup	Kiểm tra bản ghim:verifyBackup:backup	Đổi đích:changeBackup:backup	Xác thực và tắt:backups:backup:!backup	Cài đặt:settings
+backups	Sao lưu két	Máy chính  /  Kiểm tra thử không ghi đè két.|Bản cloud và máy chính thuộc hai miền lỗi khác nhau.|?backup,!external=Đích hiện tại  ·  Cloud cá nhân|?backup,external=Đích hiện tại  ·  Ổ ngoài|?!backup=Sao lưu đã tắt	Bật sao lưu:backups:!backup:backup	Kiểm tra bản ghim:verifyBackup:backup	Đổi đích:changeBackup:backup,!external	Xác thực và tắt:backups:backup:!backup	Cài đặt:settings
 verifyBackup	Bản ghim · 28 tháng 12	Xác minh gần nhất hôm nay  /  Mốc 18|Kiểm tra thử bản mẫu, không ghi đè.	Sao lưu:backups
 changeBackup	Đổi đích sang ổ ngoài	Cần xác thực trên máy chính và thông báo thiết bị tin cậy.	Xác thực đổi đích:backups::external	Hủy:backups
 # start unlock vault settings backups verifyBackup backups changeBackup backups settings
-close	Xóa tài khoản	Rà soát Space sở hữu và sao lưu trước khi đóng. Nếu có thành viên, người đó có 7 ngày để nhận Space sau khi chủ đóng tài khoản.	Tiếp tục:closing	Hủy:settings
+close	Xóa tài khoản	Rà soát Space sở hữu và sao lưu trước khi đóng. Nếu có thành viên, người đó có 7 ngày để nhận Space sau khi chủ đóng tài khoản.|?owns=Mùa hè  ·  Bạn là chủ|?trashed=Mùa hè  ·  Chờ xóa	Tiếp tục:closing	Hủy:settings
 closing	Đóng tài khoản ngay?	Không thể hoàn tác. Xóa nền tối đa 30 ngày từ lúc đóng. Email được cách ly.	Xác thực máy chính và đóng:closed::closed	Hủy:settings
 closed	Tài khoản đã đóng	Mai không thể đăng nhập lại. Dữ liệu đang chờ xóa nền.	Vai An · Thông báo:succession:joined	Chạy lại từ đầu:start::reset
 succession	An còn 7 ngày	Chủ cũ đã đóng tài khoản. Cần nhận Space và chuẩn bị cloud trong thời hạn.	Xác thực và nhận với cloud cá nhân:inherited	Mô phỏng hết hạn:lost
@@ -124,3 +124,8 @@ immediate	Xóa ngay	Không có cửa sổ khôi phục khi chọn chính sách n
 free	Tự do	An cần có mạng nhưng Mai không cần online.	Tiếp tục:policy::!timed,!online
 # start unlock vault spaces cloud mode free policy immediate review room manage delete purge spaces
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member memberView revoked room
+auxView	Mùa hè · Máy phụ	Chỉ xem  /  Pixel 8|?!sharedPhoto,!sharedVideo=Chưa có tệp.	Bình minh:auxPhoto:sharedPhoto	Sóng biển:auxVideo:sharedVideo	Máy phụ:secondary
+auxPhoto	Bình minh	Pixel 8  /  Chỉ xem	Đóng:auxView
+auxVideo	Sóng biển	Pixel 8  /  Chỉ xem  ·  00∶18	Đóng:auxView
+promoted	Pixel 8 · Máy chính	Đã hết thời gian hủy trong phiên mẫu. Máy cũ không còn là máy chính.	Thiết bị:devices
+# start unlock vault pick importPhoto original vault pick importVideo original vault spaces cloud mode policy review room add addPhoto room add addVideo room vault settings devices pair devices secondary secondarySpace auxView auxPhoto auxView auxVideo auxView secondary devices move devices promoted devices

@@ -40,12 +40,21 @@ struct Journey {
     }
 
     var page: Page? { pages[route] }
-    var choices: [Choice] {
-        page?.choices.filter { choice in
-            choice.requires.allSatisfy { flag in
-                flag.first == "!" ? !flags.contains(String(flag.dropFirst())) : flags.contains(flag)
-            }
-        } ?? []
+    private func matches(_ conditions: [String]) -> Bool {
+        conditions.allSatisfy { flag in
+            flag.first == "!" ? !flags.contains(String(flag.dropFirst())) : flags.contains(flag)
+        }
+    }
+
+    var choices: [Choice] { page?.choices.filter { matches($0.requires) } ?? [] }
+
+    var paragraphs: [String] {
+        (page?.detail ?? "").components(separatedBy: "|").compactMap { part in
+            guard part.first == "?" else { return part }
+            let fields = part.dropFirst().split(separator: "=", maxSplits: 1)
+            guard fields.count == 2, matches(fields[0].split(separator: ",").map(String.init)) else { return nil }
+            return String(fields[1])
+        }
     }
 
     var canReturn: Bool { !history.isEmpty }

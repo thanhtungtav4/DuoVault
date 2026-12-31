@@ -23,9 +23,9 @@ struct JourneyView: View {
                     Text(journey.page?.title ?? "Không có dữ liệu")
                         .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("demo." + journey.route)
-                    if preview == 0, let page = journey.page {
-                        if ["photo", "video", "playing", "spacePhoto", "spaceVideo", "guestPhoto", "guestVideo"].contains(journey.route) {
-                            let photo = journey.route == "photo" || journey.route == "spacePhoto" || journey.route == "guestPhoto"
+                    if preview == 0, journey.page != nil {
+                        if ["photo", "video", "playing", "spacePhoto", "spaceVideo", "guestPhoto", "guestVideo", "auxPhoto", "auxVideo"].contains(journey.route) {
+                            let photo = journey.route == "photo" || journey.route == "spacePhoto" || journey.route == "guestPhoto" || journey.route == "auxPhoto"
                             ZStack {
                                 LinearGradient(colors: [Theme.surface3, photo ? Theme.warning : Theme.accent],
                                                startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -36,11 +36,23 @@ struct JourneyView: View {
                             .frame(height: 240).clipShape(RoundedRectangle(cornerRadius: 20))
                             .accessibilityHidden(true)
                         }
-                        Text(page.detail.replacingOccurrences(of: "|", with: "\n\n"))
-                            .foregroundStyle(Theme.textSecondary).lineSpacing(4)
-                            .padding(20).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Theme.surface1, in: RoundedRectangle(cornerRadius: 20))
-                            .padding(.bottom, 12)
+                        VStack(alignment: .leading, spacing: 14) {
+                            ForEach(Array(journey.paragraphs.enumerated()), id: \.offset) { index, part in
+                                if index > 0 { Divider().overlay(Theme.surface3) }
+                                Text(part)
+                                    .font(index == 0 ? .headline : .body)
+                                    .foregroundStyle(index == 0 ? Theme.text : Theme.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if journey.route.hasPrefix("import") {
+                                ProgressView(value: 0.66).tint(Theme.accent)
+                            }
+                        }
+                        .padding(20).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(LinearGradient(colors: [Theme.surface2, Theme.surface1],
+                                                  startPoint: .topLeading, endPoint: .bottomTrailing),
+                                    in: RoundedRectangle(cornerRadius: 20))
+                        .padding(.bottom, 12)
                         ForEach(Array(journey.choices.enumerated()), id: \.offset) { index, choice in
                             Button(choice.label) { journey.select(choice) }
                                 .buttonStyle(JourneyButton(primary: index == 0))

@@ -22,9 +22,17 @@ internal class Journey private constructor(
     )
 
     val page get() = pages[route]
-    val choices get() = page?.choices.orEmpty().filter { choice ->
-        choice.requires.all { if (it.startsWith("!")) it.drop(1) !in flags else it in flags }
+    private fun matches(conditions: List<String>) = conditions.all {
+        if (it.startsWith("!")) it.drop(1) !in flags else it in flags
     }
+
+    val choices get() = page?.choices.orEmpty().filter { matches(it.requires) }
+    val paragraphs get() = page?.detail.orEmpty().split('|').mapNotNull { part ->
+        if (!part.startsWith('?')) return@mapNotNull part
+        val fields = part.drop(1).split('=', limit = 2)
+        fields.getOrNull(1)?.takeIf { matches(fields[0].split(',')) }
+    }
+
     val canReturn get() = history.isNotEmpty()
 
     fun back() = if (canReturn) Journey(pages, history.last(), flags, history.dropLast(1)) else this

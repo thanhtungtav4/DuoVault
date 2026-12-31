@@ -13,10 +13,11 @@ final class JourneySmokeTests: XCTestCase {
             for route in ["start"] + path.split(separator: " ").map(String.init) {
                 let entry = route == "start" && app.buttons["Dữ liệu mẫu · Bắt đầu"].exists
                 let button = app.buttons[entry ? "Dữ liệu mẫu · Bắt đầu" : "go." + route].firstMatch
-                XCTAssertTrue(button.waitForExistence(timeout: 5), route)
+                XCTAssertTrue(button.exists || button.waitForExistence(timeout: 5), route)
                 if !button.isHittable { app.swipeUp() }
                 button.tap()
-                XCTAssertTrue(app.staticTexts["demo." + route].waitForExistence(timeout: 4), route)
+                let title = app.staticTexts["demo." + route]
+                XCTAssertTrue(title.exists || title.waitForExistence(timeout: 4), route)
                 XCTAssertTrue(app.buttons["Dữ liệu mẫu"].exists)
                 if captured.insert(route).inserted {
                     let shot = XCTAttachment(screenshot: app.screenshot())

@@ -68,8 +68,8 @@ internal fun JourneyScreen(lock: () -> Unit) {
                     style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold,
                     modifier = Modifier.semantics { heading() }.testTag("demo." + journey.route))
                 if (preview == 0 && page != null) {
-                    if (journey.route in listOf("photo", "video", "playing", "spacePhoto", "spaceVideo", "guestPhoto", "guestVideo")) {
-                        val sky = if (journey.route == "photo" || journey.route == "spacePhoto" || journey.route == "guestPhoto") Palette.Warning else Palette.Accent
+                    if (journey.route in listOf("photo", "video", "playing", "spacePhoto", "spaceVideo", "guestPhoto", "guestVideo", "auxPhoto", "auxVideo")) {
+                        val sky = if (journey.route == "photo" || journey.route == "spacePhoto" || journey.route == "guestPhoto" || journey.route == "auxPhoto") Palette.Warning else Palette.Accent
                         Canvas(Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(20.dp))) {
                             drawRect(Brush.linearGradient(listOf(Palette.Surface3, sky)))
                             drawCircle(Palette.Text, 27.dp.toPx(), center + Offset(-52.dp.toPx(), -36.dp.toPx()))
@@ -77,10 +77,23 @@ internal fun JourneyScreen(lock: () -> Unit) {
                             drawOval(Palette.Surface2, Offset(-60.dp.toPx(), 140.dp.toPx()), size)
                         }
                     }
-                    Text(page.detail.replace("|", "\n\n"), color = Palette.TextSecondary,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
-                            .background(Palette.Surface1, RoundedCornerShape(20.dp)).padding(20.dp))
+                    Column(
+                        Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                            .background(Brush.linearGradient(listOf(Palette.Surface2, Palette.Surface1)),
+                                RoundedCornerShape(20.dp)).padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        journey.paragraphs.forEachIndexed { index, part ->
+                            if (index > 0) androidx.compose.material3.HorizontalDivider(color = Palette.Surface3)
+                            Text(part, color = if (index == 0) Palette.Text else Palette.TextSecondary,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (index == 0) FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                        if (journey.route.startsWith("import")) {
+                            androidx.compose.material3.LinearProgressIndicator(progress = { 0.66f },
+                                modifier = Modifier.fillMaxWidth(), color = Palette.Accent)
+                        }
+                    }
                     journey.choices.forEachIndexed { index, choice ->
                         Action(choice.label, Modifier.testTag("go." + choice.target), primary = index == 0) { journey = journey.select(choice) }
                     }
