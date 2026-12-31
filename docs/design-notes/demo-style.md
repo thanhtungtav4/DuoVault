@@ -1,0 +1,30 @@
+# Demo Debug · Đối chiếu v2
+
+Đọc theo số trong prototype và mockup-app. Các nhánh kết quả dùng lại hình và kiểu chữ của bước gốc. Journey quyết định dữ liệu và quyền bấm.
+
+|V2|Màn Journey|Bố cục|Phần dùng chung|
+|---|---|---|---|
+|1,6,8,54|start bio unlock reauth|dial|Mặt két đồng tâm, lời dẫn, nút dưới|
+|2,4,49|email password changeEmail both missing|field|Trường mẫu, mật khẩu che, thước độ dài|
+|3|otp|digits|Sáu ô số|
+|3,4,7,19,35,41,46,51,54|wrong weak skip denied noBackup offline lost blocked mismatch|warning|Dấu cảnh báo, hướng xử lý|
+|5,54|key check|words|Tám ô tự xuống hàng|
+|7,15–17,35,44,53|backup cloud mode policy onlinePolicy free recover paid changeBackup|options|Hàng lựa chọn và chú thích|
+|9,10,20,21,39,52|vault pick add memberView auxView|grid|Ô ảnh vẽ, thời lượng, mặt két khi trống|
+|11,36|importPhoto importVideo restore|progress|Tiến trình và chú thích|
+|12,28,30|original session renew|sheet|Bảng xác nhận sát đáy|
+|13,22|photo video playing spacePhoto spaceVideo guestPhoto guestVideo auxPhoto auxVideo|viewer|Cảnh tràn ngang, thanh phát video|
+|14,40|spaces|spaces|Bìa Space hoặc mặt két trống|
+|17,20,23,25,27,45,46|review room manage receive member request confirm transfer waiting destination newOwner inherited|space|Thẻ thành viên, trạng thái và lưới nếu có|
+|18|invite link|invite|Biểu tượng mời, liên kết mẫu|
+|19,26,38|compare approve pair|code|Hai nhóm lớn đơn cách|
+|24|log|timeline|Mốc hoạt động theo hàng|
+|29,34,38,46,50|timedOut trash move succession delay|clock|Thời hạn mẫu dạng số giờ hoặc ngày|
+|17,31–33,38,42,43,47,48|immediate incident report revoked leave revokeDevice delete close closing closed|danger|Huy hiệu đỏ, cảnh báo và xác nhận|
+|37|settings|profile|Hồ sơ Mai, hàng cài đặt|
+|37,38,52,53|privacy devices secondary secondarySpace secondaryDevice backups verifyBackup|list|Danh sách trạng thái và điều hướng|
+|51|inbox secondaryInbox notice|messages|Hàng tin với dấu đọc|
+|44|quota|quota|Vòng hạn mức Space, dung lượng theo gói|
+|34,36,38,49,54|purge restored promoted changed match|status|Huy hiệu trạng thái và kết quả|
+
+Thanh gốc dùng Két, Space và Cài đặt. Máy phụ chỉ có các lựa chọn của máy phụ. Mô phỏng tách cuối trang. Màu nền, bề mặt, ngọc, vàng và đỏ theo Theme và DuoVaultColors. Lề 20, thẻ bo 22, nút bo 18. Khi chữ lớn, nội dung và các nút cuộn cùng nhau. Không nhập dữ liệu thật, không chạy đồng hồ hay phát phim thật.
