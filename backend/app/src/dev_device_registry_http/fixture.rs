@@ -25,15 +25,15 @@ use std::net::Ipv4Addr;
 use tower::ServiceExt;
 use zeroize::Zeroizing;
 
-fn fresh_fixture_time() -> UnixSeconds {
+/// Proof time is sampled from the authoritative database clock. The database
+/// denies proofs dated after its own clock, so a host clock running ahead of
+/// the disposable cluster would otherwise deny a valid fixture proof.
+async fn fixture_proof_time() -> UnixSeconds {
     UnixSeconds::new(
-        i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-        )
-        .unwrap(),
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+            .fetch_one(&mut admin().await)
+            .await
+            .unwrap(),
     )
 }
 struct CandidateProof {
@@ -42,7 +42,7 @@ struct CandidateProof {
     candidate: DeviceId,
     pending: PendingDeviceEnrollmentId,
 }
-struct FixtureVerifier(CandidateProof);
+struct FixtureVerifier(CandidateProof, UnixSeconds);
 impl DeviceVerifier for FixtureVerifier {
     fn verify(&self, h: &HeaderMap, op: Operation) -> Option<VerifiedCandidate> {
         let mut values = h.get_all("x-test-device-proof").iter();
@@ -51,7 +51,7 @@ impl DeviceVerifier for FixtureVerifier {
             return None;
         }
         let p = &self.0;
-        let at = fresh_fixture_time();
+        let at = self.1;
         let assertion = match op {
             Operation::Pending => Some(
                 VerifiedPendingDeviceRequestAssertion::from_server_verification_with_session(
@@ -104,7 +104,7 @@ struct TrustedProof {
     pending: PendingDeviceEnrollmentId,
     op: DeviceOperationId,
 }
-struct TrustedVerifier(TrustedProof);
+struct TrustedVerifier(TrustedProof, UnixSeconds);
 impl DeviceVerifier for TrustedVerifier {
     fn verify(&self, h: &HeaderMap, op: Operation) -> Option<VerifiedCandidate> {
         let mut values = h.get_all("x-test-device-proof").iter();
@@ -115,7 +115,7 @@ impl DeviceVerifier for TrustedVerifier {
         if std::mem::discriminant(&op) != std::mem::discriminant(&p.action) {
             return None;
         }
-        let at = fresh_fixture_time();
+        let at = self.1;
         let make_reauth = |enroll| {
             VerifiedReauthentication::from_server_verification_with_binding_and_session(
                 p.actor.expected.account_id,
@@ -213,9 +213,9 @@ pub(crate) fn peer_read_router(
     })
 }
 
-fn trusted_router(store: &PgStore, proof: TrustedProof) -> Router {
+async fn trusted_router(store: &PgStore, proof: TrustedProof) -> Router {
     router(RegistryHttp {
-        verifier: Box::new(TrustedVerifier(proof)),
+        verifier: Box::new(TrustedVerifier(proof, fixture_proof_time().await)),
         port: Box::new(FixturePort(store.clone())),
     })
 }
@@ -262,9 +262,9 @@ impl RegistryPort for FixturePort {
         })
     }
 }
-fn fixture_router(store: &PgStore, proof: CandidateProof) -> Router {
+async fn fixture_router(store: &PgStore, proof: CandidateProof) -> Router {
     router(RegistryHttp {
-        verifier: Box::new(FixtureVerifier(proof)),
+        verifier: Box::new(FixtureVerifier(proof, fixture_proof_time().await)),
         port: Box::new(FixturePort(store.clone())),
     })
 }
@@ -345,13 +345,13 @@ async fn actual_otp_candidate_registers_pending_but_cannot_list_or_approve() {
         candidate,
         pending,
     };
-    let r = fixture_router(&store, make(1));
+    let r = fixture_router(&store, make(1)).await;
     assert!(!call(&r, "pending", false).await.status().is_success());
     assert_eq!(
         call(&r, "pending", true).await.status(),
         StatusCode::CREATED
     );
-    let r = fixture_router(&store, make(2));
+    let r = fixture_router(&store, make(2)).await;
     assert_eq!(
         call(&r, "pending", true).await.status(),
         StatusCode::NO_CONTENT
@@ -452,7 +452,7 @@ async fn fixture_http_trusted_device_binding_approval_list_and_revoke() {
     }
     assert!(
         !trusted_call(
-            trusted_router(&store, proof(actor(1), Operation::List, approval)),
+            trusted_router(&store, proof(actor(1), Operation::List, approval)).await,
             "list"
         )
         .await
@@ -461,7 +461,7 @@ async fn fixture_http_trusted_device_binding_approval_list_and_revoke() {
     );
     assert_eq!(
         trusted_call(
-            trusted_router(&store, proof(actor(1), Operation::Bind, approval)),
+            trusted_router(&store, proof(actor(1), Operation::Bind, approval)).await,
             "bind"
         )
         .await
@@ -476,14 +476,15 @@ async fn fixture_http_trusted_device_binding_approval_list_and_revoke() {
             candidate,
             pending,
         },
-    );
+    )
+    .await;
     assert_eq!(
         call(&r, "pending", true).await.status(),
         StatusCode::CREATED
     );
     assert_eq!(
         trusted_call(
-            trusted_router(&store, proof(actor(2), Operation::Approve, approval)),
+            trusted_router(&store, proof(actor(2), Operation::Approve, approval)).await,
             "approve"
         )
         .await
@@ -492,7 +493,7 @@ async fn fixture_http_trusted_device_binding_approval_list_and_revoke() {
     );
     assert_eq!(
         trusted_call(
-            trusted_router(&store, proof(actor(3), Operation::Approve, approval)),
+            trusted_router(&store, proof(actor(3), Operation::Approve, approval)).await,
             "approve"
         )
         .await
@@ -500,7 +501,7 @@ async fn fixture_http_trusted_device_binding_approval_list_and_revoke() {
         StatusCode::NO_CONTENT
     );
     let list = trusted_call(
-        trusted_router(&store, proof(cand(3), Operation::List, approval)),
+        trusted_router(&store, proof(cand(3), Operation::List, approval)).await,
         "list",
     )
     .await;
@@ -511,7 +512,7 @@ async fn fixture_http_trusted_device_binding_approval_list_and_revoke() {
     assert_eq!(value["devices"].as_array().unwrap().len(), 2);
     assert_eq!(
         trusted_call(
-            trusted_router(&store, proof(actor(3), Operation::Revoke, revoke)),
+            trusted_router(&store, proof(actor(3), Operation::Revoke, revoke)).await,
             "revoke"
         )
         .await
@@ -520,7 +521,7 @@ async fn fixture_http_trusted_device_binding_approval_list_and_revoke() {
     );
     assert!(
         !trusted_call(
-            trusted_router(&store, proof(cand(4), Operation::List, approval)),
+            trusted_router(&store, proof(cand(4), Operation::List, approval)).await,
             "list"
         )
         .await
