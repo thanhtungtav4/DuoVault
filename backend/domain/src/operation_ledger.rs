@@ -5203,6 +5203,27 @@ mod tests {
             SpaceCreationOperationKind::Create,
         ));
         let emergency = find(OperationKind::Sensitive(SensitiveOperationKind::DeleteItem));
+        let entries = |ledger: &AccountOperationLedger| {
+            ledger
+                .to_record()
+                .entries
+                .into_iter()
+                .map(|e| {
+                    (
+                        e.sequence,
+                        e.operation_uuid,
+                        e.family,
+                        e.kind,
+                        e.target,
+                        e.sensitive_action,
+                        e.fingerprint,
+                        e.outcome,
+                        e.resulting_generation,
+                        e.recorded_at,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
         for (cap, ordinary_limit) in [
             (19_u64, 19_u64),
             (20, 19),
@@ -5222,6 +5243,9 @@ mod tests {
                     )
                     .unwrap();
             }
+            let snapshot = entries(&ledger);
+            ledger =
+                AccountOperationLedger::rehydrate(ledger.to_record(), binding(&ledger)).unwrap();
             let generation = ledger.generation();
             assert_eq!(
                 ledger.record(assertion(ordinary, uuid(base + 500), fp(31_000)), at(100)),
@@ -5230,6 +5254,7 @@ mod tests {
             );
             assert_eq!(ledger.entry_count(), ordinary_limit, "cap={cap}");
             assert_eq!(ledger.generation(), generation, "cap={cap}");
+            assert_eq!(entries(&ledger), snapshot);
             // Khẩn cấp lấp đúng reserve (0 ở cap 19) tới cap.
             let mut last = None;
             while ledger.entry_count() < cap {
@@ -5242,6 +5267,9 @@ mod tests {
                 last = Some((operation_uuid, fingerprint));
             }
             assert_eq!(ledger.entry_count(), cap, "cap={cap}");
+            let snapshot = entries(&ledger);
+            ledger =
+                AccountOperationLedger::rehydrate(ledger.to_record(), binding(&ledger)).unwrap();
             let generation = ledger.generation();
             for (index, case) in [ordinary, emergency].into_iter().enumerate() {
                 assert_eq!(
@@ -5267,6 +5295,7 @@ mod tests {
                     "cap={cap} xung đột khi đầy"
                 );
             }
+            assert_eq!(entries(&ledger), snapshot);
         }
     }
 

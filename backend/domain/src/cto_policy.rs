@@ -105,7 +105,6 @@
 //!   phải hành vi đang chạy): [`FREE_STORAGE_BYTES`] (chưa code nào
 //!   đổi thành `limit` của gói hiện hành),
 //!   [`DEVICE_CACHE_BUFFER_BYTES`],
-//!   [`MEMBER_CONTRIBUTION_SUBCAP_BYTES`],
 //!   [`CLOSED_ACCOUNT_EMAIL_QUARANTINE_SECS`],
 //!   [`TOMBSTONE_RETENTION_SECS`],
 //!   [`EPOCH_CHECKPOINT_MIN_RETENTION_SECS`],
@@ -273,7 +272,12 @@ pub const FREE_STORAGE_BYTES: u64 = 5 * BYTES_PER_GIB;
 pub const DEVICE_CACHE_BUFFER_BYTES: u64 = 2 * BYTES_PER_GIB;
 /// Trần phụ đóng góp của mỗi thành viên không phải chủ: 25% hạn
 /// mức free (CTO-QUOTA-01).
-pub const MEMBER_CONTRIBUTION_SUBCAP_BYTES: u64 = FREE_STORAGE_BYTES / 4;
+pub const MEMBER_CONTRIBUTION_SUBCAP_BYTES: u64 = member_contribution_subcap(FREE_STORAGE_BYTES);
+
+/// CTO-QUOTA-01: làm tròn xuống, không nhân trước nên an toàn cả ở u64::MAX.
+pub(crate) const fn member_contribution_subcap(space_limit: u64) -> u64 {
+    space_limit / 4
+}
 /// TTL đặt chỗ upload: 24 giờ (CTO-QUOTA-01).
 pub const UPLOAD_RESERVATION_TTL_SECS: i64 = 24 * SECS_PER_HOUR;
 /// TTL miễn tính trùng bản sao di chuyển: 7 ngày kể từ `held_at`

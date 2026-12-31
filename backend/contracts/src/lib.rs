@@ -1176,6 +1176,29 @@ mod tests {
     }
 
     #[test]
+    fn g4_unknown_code_cannot_append_to_existing_response() {
+        for retryable in [false, true] {
+            let json = body_json("future.unknown_code", "future", retryable);
+            let parsed = ApiErrorBody::from_json_bytes(json.as_bytes()).unwrap();
+            let mut writer = b"prefix".to_vec();
+            let err = serde_json::to_writer(&mut writer, &parsed).unwrap_err();
+            assert_eq!(err.to_string(), UNKNOWN_CODE_SERIALIZE_ERROR);
+            assert_eq!(writer, b"prefix");
+            assert_eq!(parsed.error().code(), "future.unknown_code");
+            assert!(!parsed.error().retryable());
+            assert_eq!(
+                crate::transport::ErrorTransport::for_error(parsed.error()),
+                None
+            );
+            let known = ApiError::from_public_code(SERVICE_UNAVAILABLE)
+                .unwrap()
+                .into_body();
+            serde_json::to_writer(&mut writer, &known).unwrap();
+            assert_eq!(&writer[6..], serde_json::to_vec(&known).unwrap());
+        }
+    }
+
+    #[test]
     fn unknown_code_parses_opaque_not_retryable_and_cannot_be_reissued() {
         let json = body_json("future.unknown_code", "from a newer server", true);
         let parsed = ApiErrorBody::from_json_bytes(json.as_bytes()).unwrap();

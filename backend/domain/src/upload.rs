@@ -3590,6 +3590,58 @@ mod tests {
     }
 
     #[test]
+    fn g4_reservation_commit_at_full_day_and_retry() {
+        let f = fx();
+        let space = lc_active(&f);
+        for actor in [f.owner, f.member] {
+            let snapshot = snap(&f, &space, actor);
+            for second in [86_399, 86_400, 86_401] {
+                let policy = UploadPolicy {
+                    reservation_ttl_secs: 86_400,
+                    max_reservation_ttl_secs: 86_400,
+                    ..policy()
+                };
+                let (mut upload, _) = SpaceItemUpload::reserve(
+                    &space,
+                    &snapshot,
+                    op(1),
+                    f.upload,
+                    f.item,
+                    f.destination,
+                    bundle(),
+                    policy,
+                    &quota(&f, at(0)),
+                    at(0),
+                )
+                .unwrap();
+                let now = at(second);
+                let evidence = verification(&f, &upload, now);
+                let result = upload.commit(&space, &snapshot, op(2), &evidence, now);
+                if second < 86_400 {
+                    assert!(matches!(
+                        result,
+                        Ok((UploadOutcome::Applied { .. }, Some(_)))
+                    ));
+                    assert!(matches!(
+                        upload.commit(&space, &snapshot, op(2), &evidence, at(86_401)),
+                        Ok((UploadOutcome::AlreadyApplied, None))
+                    ));
+                    assert_eq!(upload.state(), UploadState::Committed { committed_at: now });
+                    assert_eq!(upload.generation(), 1);
+                } else {
+                    assert_eq!(result.err(), Some(UploadError::DeadlinePassed));
+                    assert_eq!(upload.state(), UploadState::Reserved);
+                    assert_eq!(upload.generation(), 0);
+                    assert_eq!(upload.last_operation(), None);
+                    assert_eq!(upload.last_event_at(), at(0));
+                }
+                assert_eq!(upload.deadline(), at(86_400));
+                assert_eq!(upload.quota_bytes(), ByteCount::new(TOTAL));
+            }
+        }
+    }
+
+    #[test]
     fn commit_deadline_boundaries_and_state() {
         let f = fx();
         let space = lc_active(&f);

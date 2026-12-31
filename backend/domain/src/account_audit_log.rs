@@ -6452,6 +6452,49 @@ mod tests {
     }
 
     #[test]
+    fn g4_full_security_log_purge_respects_one_year() {
+        for delta in [-1, 0, 1] {
+            let mut log = genesis_log_with(policy(2, 31_536_000));
+            append_ok(&mut log, normal_axes(2001), 10);
+            let now = 31_536_000 + delta;
+            let generation = log.generation();
+            assert_eq!(
+                append(&mut log, normal_axes(2002), now).err(),
+                Some(AccountAuditLogError::LogFull)
+            );
+            assert_eq!(log.generation(), generation);
+            assert_eq!(log.first_sequence(), 1);
+            assert_eq!(log.tracked_count(), 2);
+            if delta < 0 {
+                assert_eq!(
+                    log.purge_expired(purge_id(3000), &active_closure(), at(now))
+                        .unwrap(),
+                    AccountAuditOutcome::NoChange
+                );
+                assert_eq!(log.tracked_count(), 2);
+                assert_eq!(log.generation(), generation);
+            } else {
+                assert_eq!(
+                    qa_purge_effects(&mut log, 3000, now),
+                    [AccountAuditEffect::AuditEntriesPurged {
+                        count: 1,
+                        through_sequence: 1
+                    }]
+                );
+                assert_eq!(
+                    log.purge_expired(purge_id(3000), &active_closure(), at(now))
+                        .unwrap(),
+                    AccountAuditOutcome::AlreadyApplied
+                );
+                assert_eq!(log.generation(), generation + 1);
+                assert_eq!(log.first_sequence(), 2);
+                assert_eq!(append_ok(&mut log, normal_axes(2002), now), 3);
+                assert_eq!(log.tracked_count(), 2);
+            }
+        }
+    }
+
+    #[test]
     fn qa_retention_second_boundaries_prefix() {
         let build = || {
             let mut log = genesis_log_with(policy(100, 60));

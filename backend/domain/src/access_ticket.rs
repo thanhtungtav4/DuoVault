@@ -4027,6 +4027,84 @@ mod tests {
     }
 
     #[test]
+    fn g4_four_slow_reads_account_remaining_bytes_once_until_deadline() {
+        let fx = Fx::new();
+        let mut ledger = fx.agg();
+        let size = 67_108_864;
+        let scope = TicketOutstandingScope::DeviceSpace {
+            device_id: fx.device,
+            space_id: fx.space,
+        };
+        let reads = [1, 2, 3, 4].map(|_| {
+            let mut binding = fx.binding(TicketOperation::Read);
+            binding.object_ciphertext_size = ByteCount::new(size);
+            binding.range = ByteRange::new(0, size);
+            fx.issue_ok(&mut ledger, binding, 10);
+            binding
+        });
+        for (read, challenge) in reads.into_iter().zip(1..=4) {
+            consume_ok(&mut ledger, read, challenge, 11);
+        }
+        let generation = ledger.generation();
+        let extra = fx.binding(TicketOperation::Read);
+        assert_eq!(
+            fx.issue(&mut ledger, extra, 12).map(|_| ()),
+            Err(AccessTicketError::OutstandingLimit)
+        );
+        assert_eq!(ledger.generation(), generation);
+        assert_eq!(ledger.ticket_summary(extra.ticket_id), None);
+        // Three counters reported. No counter for the fourth stream.
+        let served = [
+            (reads[0].ticket_id, ByteCount::new(1)),
+            (reads[1].ticket_id, ByteCount::new(2)),
+            (reads[2].ticket_id, ByteCount::new(3)),
+        ];
+        let mark = TicketOperationId::new();
+        let mut revoke = || {
+            ledger.mark_revocation(
+                mark,
+                RevocationScope::Member { space_id: fx.space },
+                fence(),
+                at(12),
+                &served,
+                at(12),
+            )
+        };
+        assert!(matches!(revoke(), Ok(AccessTicketOutcome::Applied { .. })));
+        assert!(matches!(
+            revoke(),
+            Ok(AccessTicketOutcome::AlreadyApplied { .. })
+        ));
+        assert_eq!(ledger.generation(), generation + 1);
+        assert_eq!(
+            ledger.post_revocation_reserved(),
+            ByteCount::new(268_435_456 - 6)
+        );
+        for (second, expected) in [(99, 4), (100, 0), (101, 0)] {
+            assert_eq!(ledger.outstanding_at(at(second), scope), expected);
+        }
+        for read in reads {
+            let op = TicketOperationId::new();
+            let generation = ledger.generation();
+            let mut finish =
+                || ledger.finish(op, read.ticket_id, TicketFinishEnd::Completed, at(100));
+            assert!(matches!(finish(), Ok(AccessTicketOutcome::Applied { .. })));
+            assert!(matches!(
+                finish(),
+                Ok(AccessTicketOutcome::AlreadyApplied { .. })
+            ));
+            assert_eq!(ledger.generation(), generation + 1);
+            assert_eq!(
+                state_of(&ledger, read),
+                TicketState::Aborted {
+                    cause: TicketAbortCause::Deadline,
+                    finished_at: at(100)
+                }
+            );
+        }
+    }
+
+    #[test]
     fn outstanding_device_space_4_5_inflight_holds_slot() {
         let fx = Fx::new();
         let mut agg = fx.agg();
