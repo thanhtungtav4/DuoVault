@@ -28,3 +28,19 @@
 |34,36,38,49,54|purge restored promoted changed match|status|Huy hiệu trạng thái và kết quả|
 
 Thanh gốc dùng Két, Space và Cài đặt. Máy phụ chỉ có các lựa chọn của máy phụ. Mô phỏng tách cuối trang. Màu nền, bề mặt, ngọc, vàng và đỏ theo Theme và DuoVaultColors. Lề 20, thẻ bo 22, nút bo 18. Khi chữ lớn, nội dung và các nút cuộn cùng nhau. Không nhập dữ liệu thật, không chạy đồng hồ hay phát phim thật.
+
+## Vòng duyệt X2b
+
+Phạm vi ảnh duyệt gồm chào, OTP, khóa khôi phục, két khóa, két, xem ảnh,
+danh sách Space, trong Space, quyền xem, mời, cài đặt và dung lượng.
+
+Lưới mở ngay với 12 mục minh họa. Các ô minh họa mở trình xem cục bộ.
+Các ảnh và video được nhập qua Journey vẫn dùng đúng lựa chọn và điều kiện
+của luồng cũ. Có thể xem trạng thái trống qua nhãn **Dữ liệu mẫu**.
+Thẻ Space minh họa xuất hiện trước khi tạo Space. Thẻ có thể mở sau khi tạo
+vẫn do Journey cung cấp. Màn mời dùng biểu tượng liên kết với thời hạn mẫu.
+Thanh dung lượng dùng số minh họa 1,8 / 5 GiB và chỉ nằm trong demo.
+
+Nút Nhập và Thêm từ két nằm sát đáy ở cỡ chữ thường. Với cỡ chữ trợ năng,
+các nút cuộn cùng nội dung. Android chụp cây giao diện bằng instrumentation
+trong cửa sổ giữ FLAG_SECURE. iOS chụp bằng XCTest trên thiết bị được giao.
