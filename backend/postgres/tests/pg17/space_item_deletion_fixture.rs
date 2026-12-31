@@ -90,7 +90,7 @@ async fn two_people(
         .unwrap();
     (owner, member, create.space_id)
 }
-async fn operation(space: SpaceId, item: ItemId) -> FixtureItemOperation {
+pub(super) async fn operation(space: SpaceId, item: ItemId) -> FixtureItemOperation {
     let(e,p,g):(i64,i64,i64)=sqlx::query_as("SELECT s.epoch,s.policy_version,d.generation FROM app.spaces s JOIN app.space_item_deletions d USING(space_id) WHERE s.space_id=$1 AND d.item_id=$2").bind(space.as_uuid()).bind(item.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
     FixtureItemOperation {
         space_id: space,
@@ -101,7 +101,7 @@ async fn operation(space: SpaceId, item: ItemId) -> FixtureItemOperation {
         policy_version: PolicyVersion::new(u64::try_from(p).unwrap()),
     }
 }
-fn delete_proof(
+pub(super) fn delete_proof(
     actor: FixtureVerifiedDevice,
     input: FixtureItemOperation,
 ) -> VerifiedReauthentication {
