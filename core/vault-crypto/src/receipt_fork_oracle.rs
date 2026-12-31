@@ -239,3 +239,172 @@ fn v7_oracle_lifecycle_schedules() {
     }
     assert_eq!(frozen_traces, 2 * (6_usize.pow(6) - 5_usize.pow(6)));
 }
+
+// Test-only producer for the real, format-independent classifier. No unchecked
+// constructors escape the crate; the existing V2 verifier checks exact bytes.
+use crate::receipt_fork::{
+    self as gate, Chain, Context, Evidence, Verdict, VerifiedAnchor, VerifiedReceipt,
+};
+
+fn model_context(keys: &KeyHistory, receipt: &ReceiptV2) -> Context {
+    let chain = Chain::new(
+        receipt.chain.deployment,
+        receipt.chain.chain_account,
+        receipt.chain.space,
+    )
+    .unwrap();
+    Context::new(
+        chain,
+        receipt.sequence,
+        keys.keys[&receipt.kid].public.to_bytes(),
+    )
+    .unwrap()
+}
+
+fn verified_model(
+    keys: &KeyHistory,
+    chain: ChainIdentity,
+    expected: Context,
+    receipt: &ReceiptV2,
+) -> Result<VerifiedReceipt, AdvanceError> {
+    provenance(keys, chain, std::slice::from_ref(receipt))?;
+    if model_context(keys, receipt) != expected {
+        return Err(Error::ContextMismatch.into());
+    }
+    Ok(VerifiedReceipt::model_verified(
+        expected,
+        receipt.committed_hash(),
+        receipt.digest(),
+        receipt.prior_commit,
+        receipt.prior_receipt,
+    ))
+}
+
+#[test]
+fn v7_real_classifier_v2_verified_tokens() {
+    let f = Fixture::new();
+    let j = Journey::base(&f);
+    let keys = f.keys();
+    let raw = j.last();
+    let context = model_context(&keys, raw);
+    let a = verified_model(&keys, f.chain, context, raw).unwrap();
+    let mut b = raw.clone();
+    b.observed_at += 1;
+    resign_v2(&f, &mut b);
+    let metadata = verified_model(&keys, f.chain, context, &b).unwrap();
+    b.hashes.2[0] ^= 1;
+    resign_v2(&f, &mut b);
+    let conflict = verified_model(&keys, f.chain, context, &b).unwrap();
+    let proposal = f.proposal(j.bytes.last().unwrap().as_ref().unwrap());
+    let classify = |left, right| gate::classify(context, left, right);
+    assert!(matches!(
+        classify(Evidence::Receipt(&a), Evidence::Receipt(&a)),
+        Verdict::Identical
+    ));
+    assert!(matches!(
+        classify(Evidence::Receipt(&a), Evidence::Receipt(&metadata)),
+        Verdict::IssuanceMismatch
+    ));
+    for (left, right) in [(&a, &conflict), (&conflict, &a)] {
+        let Verdict::Conflict(proof) = classify(Evidence::Receipt(left), Evidence::Receipt(right))
+        else {
+            panic!("real conflict missing");
+        };
+        assert_eq!(proof.context(), context);
+        assert_eq!(proof.contents(), [left.content(), right.content()]);
+        assert_eq!(proof.issuances(), [left.issuance(), right.issuance()]);
+    }
+    for (left, right) in [
+        (Evidence::Receipt(&a), Evidence::Proposal(&proposal)),
+        (Evidence::Proposal(&proposal), Evidence::Receipt(&conflict)),
+        (Evidence::Proposal(&proposal), Evidence::Proposal(&proposal)),
+    ] {
+        assert!(matches!(classify(left, right), Verdict::ProposalReport));
+    }
+    for value in [
+        Evidence::Receipt(&a),
+        Evidence::Proposal(&proposal),
+        Evidence::Unverified,
+    ] {
+        assert!(matches!(
+            classify(value, Evidence::Unverified),
+            Verdict::Rejected
+        ));
+        assert!(matches!(
+            classify(Evidence::Unverified, value),
+            Verdict::Rejected
+        ));
+    }
+    // Valid signatures in other contexts are not valid evidence in this one.
+    let mut variants = Vec::new();
+    for axis in 0..3 {
+        let mut other = b.clone();
+        match axis {
+            0 => other.chain.deployment[0] ^= 1,
+            1 => other.chain.chain_account[0] ^= 1,
+            _ => other.chain.space = ContainerId::new([99; 16]).unwrap(),
+        }
+        resign_v2(&f, &mut other);
+        let outside = model_context(&keys, &other);
+        assert!(verified_model(&keys, f.chain, context, &other).is_err());
+        variants.push(verified_model(&keys, other.chain, outside, &other).unwrap());
+    }
+    let prior = &j.receipts[1];
+    variants.push(verified_model(&keys, f.chain, model_context(&keys, prior), prior).unwrap());
+    let mut rotated = f.keys();
+    rotated.keys.get_mut(&2).unwrap().first = 1;
+    let mut different_key = b.clone();
+    different_key.kid = 2;
+    resign_v2(&f, &mut different_key);
+    variants.push(
+        verified_model(
+            &rotated,
+            f.chain,
+            model_context(&rotated, &different_key),
+            &different_key,
+        )
+        .unwrap(),
+    );
+    for token in &variants {
+        assert!(matches!(
+            classify(Evidence::Receipt(&a), Evidence::Receipt(token)),
+            Verdict::Rejected
+        ));
+        assert!(matches!(
+            classify(Evidence::Receipt(token), Evidence::Receipt(&a)),
+            Verdict::Rejected
+        ));
+    }
+    b.sig[0] ^= 1;
+    assert!(verified_model(&keys, f.chain, context, &b).is_err());
+    let mut compromised = f.keys();
+    compromised.keys.get_mut(&1).unwrap().compromised_at_list = Some(2);
+    assert!(verified_model(&compromised, f.chain, context, raw).is_err());
+    compromised.previously_observed.insert(raw.digest(), 1);
+    assert!(verified_model(&compromised, f.chain, context, raw).is_ok());
+}
+
+#[test]
+fn v7_real_anchor_token_needs_independent_checkpoint() {
+    let f = Fixture::new();
+    let j = Journey::base(&f);
+    let keys = f.keys();
+    let boot = Bootstrap::Fresh;
+    let registry = j.registry(&keys, &boot);
+    let verifier = j.verifier(&keys, &boot, &registry);
+    let mut local = closed::LocalTrust::default();
+    assert!(
+        verifier
+            .checkpoint(&mut local, &j.steps(), &peer_sign(&f.signing, j.last()))
+            .is_err()
+    );
+    let checkpoint = verifier
+        .checkpoint(&mut local, &j.steps(), &peer_sign(&f.peer, j.last()))
+        .unwrap();
+    assert!(checkpoint.anchor().is_some());
+    let r = checkpoint.latest();
+    let token = VerifiedAnchor::model_checkpoint(
+        verified_model(&keys, f.chain, model_context(&keys, r), r).unwrap(),
+    );
+    assert_eq!(token.receipt().issuance(), j.last().digest());
+}
