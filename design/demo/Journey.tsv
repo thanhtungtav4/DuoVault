@@ -9,7 +9,7 @@ bio	Mở bằng sinh trắc học	Có thể đổi trong cài đặt máy chính
 backup	Sao lưu két	Bản sao mẫu trên cloud cá nhân. Không tải lên dữ liệu.	Bật sao lưu:vault::backup	Bỏ qua:vault::!backup
 unlock	Mở két	Máy chính  ·  Mai|Dùng mật khẩu mẫu để tiếp tục.	Mở bằng mật khẩu:vault::backup
 vault	Két của Mai	Riêng tư  /  Máy chính	Nhập tệp:pick	Bình minh · Xem ảnh:photo:photo	Sóng biển · Xem video:video:video	Space:spaces	Cài đặt:settings
-settings	Cài đặt	Mai  ·  Máy chính	Khóa khôi phục:reauth	Két:vault
+settings	Cài đặt	Mai  ·  Máy chính	Thiết bị:devices	Khóa khôi phục:reauth	Két:vault
 reauth	Mở két để kiểm tra	Xác thực lại trên máy chính. Giới hạn thử chưa chốt.	Dùng mật khẩu mẫu:check
 check	Kiểm tra khóa	8 nhóm mẫu|MÂY  ·  SÔNG  ·  ĐỒI  ·  NẮNG|GIÓ  ·  BIỂN  ·  RỪNG  ·  SAO	Đối chiếu:match	Thử sai một nhóm:mismatch
 match	Khớp lúc kiểm tra	Đối chiếu mẫu trên máy.	Cài đặt:settings
@@ -69,3 +69,15 @@ waiting	Chờ An chấp nhận	Chưa đổi chủ. Có thể hủy khi An chưa 
 destination	Cloud của An	An  /  Máy chính|Cần đủ dung lượng để nhận toàn bộ Space.	Xác thực và hoàn tất:newOwner::!transfer,!owns,!joined,received	Cloud chưa sẵn sàng:waiting
 newOwner	An là chủ Space	Mùa hè  /  Mai chuyển thành thành viên. Không còn quyền quản trị.	Danh sách Space:spaces
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member room manage transfer waiting manage transfer waiting destination newOwner spaces
+devices	Thiết bị	Mai  /  Một máy chính|Ghép hai máy cạnh nhau. OTP riêng lẻ không cấp quyền mở két.	Ghép máy mới:pair:!paired	Máy phụ:secondary:paired	Thu hồi máy phụ:revokeDevice:paired	Mất máy chính:recover	Chuyển két:move:paired,!moving	Hủy chuyển két:devices:moving:!moving	Cài đặt:settings
+pair	Đối chiếu hai máy	Pixel 8  ·  Android 15  ·  v0.1|F2A4  ·  982C|Dùng một lần trong 15 phút. Kiểm tra cả nền tảng và mã.	Khớp · Xác thực máy chính:devices::paired	Không khớp · Hủy:devices
+revokeDevice	Thu hồi Pixel 8?	Máy sẽ mất quyền nhận phiên mới. Không thể thu hồi các bản đã lưu.	Xác thực và thu hồi:devices::!paired,!moving	Hủy:devices
+move	Chuyển két sang Pixel 8	Xác thực mới trên máy chính. Có 24 giờ để hủy trước khi đổi máy chính.	Bắt đầu chờ 24 giờ:devices::moving	Hủy:devices
+recover	Mở két trên máy mới	Mất máy cũ  /  Đã nhập OTP mẫu|Cần mật khẩu két hoặc khóa khôi phục và bản sao.	Dùng khóa mẫu:restore:backup	Không có bản sao:noBackup:!backup	Thiết bị:devices
+restore	Khôi phục từ sao lưu	Bản mẫu  /  28 tháng 12|Kiểm tra mốc xác minh trước khi cho phép ghi. Không ghi đè két hiện tại.	Mô phỏng kiểm tra bản sao:restored
+restored	Kiểm tra hoàn tất	Bản mẫu chỉ xem. Cần đối chiếu mốc trước khi thay đổi dữ liệu.	Thiết bị:devices
+noBackup	Chưa có bản sao	Chỉ có khóa không đủ để khôi phục dữ liệu.	Thiết bị:devices
+secondary	Pixel 8 · Máy phụ	Thiết bị tin cậy  /  Không có két hoặc quyền quản trị.	Space:secondarySpace	Thiết bị:secondaryDevice	Trở về máy chính:devices
+secondarySpace	Space · Chỉ xem	Máy phụ chỉ xem nội dung có quyền. Không thêm tệp hoặc thay đổi cấu hình.	Máy phụ:secondary
+secondaryDevice	Thiết bị tin cậy	Pixel 8  /  Máy phụ	Máy phụ:secondary
+# start unlock vault settings devices pair devices secondary secondarySpace secondary devices move devices recover restore restored devices revokeDevice devices
