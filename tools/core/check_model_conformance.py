@@ -88,6 +88,12 @@ def main() -> None:
         ("core/vault-store/src/space_history.rs", "v7_space_active_and_frozen_gate_real_mutators"),
         ("core/vault-store/src/space_history.rs", "v7_space_lease_and_cas_races"),
         ("core/vault-store/src/space_history.rs", "v7_space_every_transition_atomic_cutpoints"),
+        ("core/vault-store/src/space_history.rs", "v7b_conflict_content_only_including_equal_issuance"),
+        ("core/vault-store/src/space_history.rs", "v7b_commit_observe_auto_freeze_same_context"),
+        ("core/vault-store/src/space_history.rs", "v7b_nonconflict_mismatches_do_not_freeze"),
+        ("core/vault-store/src/space_history.rs", "v7b_auto_freeze_atomic_cutpoints"),
+        ("core/vault-store/src/space_history.rs", "v7b_auto_freeze_races_both_orders"),
+        ("core/vault-store/src/space_history.rs", "v7b_auto_freeze_preserves_competing_terminal_marker"),
     ):
         assert name in table and f"fn {name}()" in (ROOT / module).read_text(), name
     print(f"{len(files)} theories; {dict(rule_total)}; {dict(statuses)}")
