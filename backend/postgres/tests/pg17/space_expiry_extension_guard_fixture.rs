@@ -690,7 +690,7 @@ async fn mutate_projection(
     space: SpaceId,
     old: &str,
     new: &str,
-    expected: (bool, Option<i64>, Option<String>, Option<Uuid>),
+    expected: &(bool, Option<i64>, Option<String>, Option<Uuid>),
 ) {
     let mut tx = conn.begin().await.unwrap();
     let definition: String = sqlx::query_scalar(
@@ -704,12 +704,12 @@ async fn mutate_projection(
     assert_ne!(changed, definition);
     sqlx::raw_sql(&changed).execute(&mut *tx).await.unwrap();
     assert_ne!(
-        projection(&mut tx, space).await,
+        &projection(&mut tx, space).await,
         expected,
         "mutated native projection passed the baseline assertion"
     );
     tx.rollback().await.unwrap();
-    assert_eq!(projection(conn, space).await, expected);
+    assert_eq!(&projection(conn, space).await, expected);
 }
 
 #[tokio::test]
@@ -757,7 +757,23 @@ async fn w_rollback_only_native_projection_mutants() {
             )
         );
         if elapsed {
-            mutate_projection(&mut conn,space,"COALESCE(m.fixture_departure_expiry_deadline,m.current_joined_at+make_interval(secs=>c.expiry_duration_secs::double precision))","m.current_joined_at+make_interval(secs=>c.expiry_duration_secs::double precision)",baseline).await;
+            mutate_projection(&mut conn,space,"COALESCE(m.fixture_departure_expiry_deadline,m.current_joined_at+make_interval(secs=>c.expiry_duration_secs::double precision))","m.current_joined_at+make_interval(secs=>c.expiry_duration_secs::double precision)",&baseline).await;
+            // Simulate a backward statement clock only in a rollback-only
+            // function copy; no wall-clock adjustment or fake lifecycle row.
+            let mut tx = conn.begin().await.unwrap();
+            let definition:String=sqlx::query_scalar("SELECT pg_get_functiondef('app.space_fixture_expiry_deadline(uuid)'::regprocedure)").fetch_one(&mut *tx).await.unwrap();
+            let rolled = definition.replace(
+                "pg_catalog.statement_timestamp()",
+                &format!("to_timestamp({})", deadline - 1),
+            );
+            assert_ne!(rolled, definition);
+            sqlx::raw_sql(&rolled).execute(&mut *tx).await.unwrap();
+            assert_eq!(
+                projection(&mut tx, space).await,
+                (false, Some(deadline), Some("cease_access".into()), None)
+            );
+            tx.rollback().await.unwrap();
+            assert_eq!(projection(&mut conn, space).await, baseline);
             assert!(pg.observe_due_fake_space_expiry().await.unwrap());
             let input = actual_input(&mut conn, space, LifecycleOperationId::new()).await;
             let at = UnixSeconds::new(db_now(&mut conn).await);
@@ -793,7 +809,7 @@ async fn w_rollback_only_native_projection_mutants() {
                 space,
                 "WHEN x.operation_id IS NOT NULL THEN x.new_deadline",
                 "WHEN x.operation_id IS NOT NULL THEN NULL",
-                absolute,
+                &absolute,
             )
             .await;
         } else {
@@ -802,7 +818,7 @@ async fn w_rollback_only_native_projection_mutants() {
                 space,
                 "m.last_departure_account_id IS NULL OR m.fixture_departure_expiry_known",
                 "m.last_departure_account_id IS NULL",
-                baseline,
+                &baseline,
             )
             .await;
             let mode_query = "SELECT app.space_fixture_effective_lease_mode($1,$2)";
@@ -841,6 +857,135 @@ async fn w_rollback_only_native_projection_mutants() {
                 .await
                 .unwrap();
             assert_eq!(restored, former_mode);
+        }
+    }
+}
+
+#[tokio::test]
+async fn w_native_expiry_membership_operation_matrix() {
+    use duovault_domain::ids::{InviteId, UploadOperationId};
+    use duovault_postgres::{FixtureCommitUpload, FixtureInviteIssue};
+    let pg = store().await;
+    let mut conn = admin().await;
+    for term in [
+        None,
+        Some(ExpiryStart::FromCreation),
+        Some(ExpiryStart::FromJoin),
+    ] {
+        let (owner, space) = if let Some(start) = term {
+            time_space(&pg, 600, start).await
+        } else {
+            new_space(&pg).await
+        };
+        let created:i64=sqlx::query_scalar("SELECT extract(epoch FROM created_at)::bigint FROM app.space_configurations WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut conn).await.unwrap();
+        let mut member = None;
+        for stage in 0..4 {
+            let current:Option<i64>=sqlx::query_scalar("SELECT extract(epoch FROM current_joined_at)::bigint FROM app.space_memberships WHERE space_id=$1").bind(space.as_uuid()).fetch_one(&mut conn).await.unwrap();
+            assert_eq!(current.is_some(), stage % 2 == 1);
+            let deadline = match term {
+                None => None,
+                Some(ExpiryStart::FromCreation) => Some(created + 600),
+                Some(ExpiryStart::FromJoin) => current.map(|j| j + 600),
+            };
+            let effective = projection(&mut conn, space).await;
+            assert!(effective.0);
+            assert_eq!(effective.1, deadline, "{term:?}/{stage}");
+            // Read and write through the actual fixture operations, not SQL-only projections.
+            pg.issue_fake_read_lease(owner, space).await.unwrap();
+            let written =
+                super::space_upload_fixture::reserve_and_fake_verify(&pg, owner, space).await;
+            let version: i64 =
+                sqlx::query_scalar("SELECT manifest_version FROM app.spaces WHERE space_id=$1")
+                    .bind(space.as_uuid())
+                    .fetch_one(&mut conn)
+                    .await
+                    .unwrap();
+            pg.commit_fake_space_upload(
+                owner,
+                FixtureCommitUpload {
+                    space_id: space,
+                    upload_id: written.upload_id,
+                    operation_id: UploadOperationId::new(),
+                },
+                u64::try_from(version).unwrap(),
+            )
+            .await
+            .unwrap();
+            // No extension before a real expiry and no early observer.
+            let fence = actual_input(&mut conn, space, LifecycleOperationId::new()).await;
+            let at = UnixSeconds::new(db_now(&mut conn).await);
+            let requested = UnixSeconds::new(at.get() + 1200);
+            assert!(
+                pg.extend_fake_space(
+                    owner,
+                    fence,
+                    requested,
+                    Some(FixtureLifecycleExtendProof::from_server_verification(
+                        owner,
+                        fence,
+                        requested,
+                        ReauthenticationMethod::VaultPassword,
+                        Uuid::new_v4(),
+                        at,
+                        UnixSeconds::new(at.get() + 50)
+                    ))
+                )
+                .await
+                .is_err()
+            );
+            assert!(!pg.observe_due_fake_space_expiry().await.unwrap());
+            if stage % 2 == 0 {
+                let candidate = bound_candidate(&pg).await;
+                let invite = issue(&pg, owner, space).await;
+                pg.consume_fake_invite(candidate, invite).await.unwrap();
+                let fence = actual_input(&mut conn, space, LifecycleOperationId::new()).await;
+                confirm(
+                    &pg,
+                    owner,
+                    duovault_postgres::FixtureConfirmMember {
+                        epoch: fence.epoch,
+                        policy_version: fence.policy_version,
+                        ..confirm_input(invite, candidate)
+                    },
+                )
+                .await
+                .unwrap();
+                member = Some(candidate);
+            } else {
+                let generation = pg.fake_invite_generation(owner, space).await.unwrap();
+                assert!(
+                    pg.issue_fake_invite(
+                        owner,
+                        FixtureInviteIssue {
+                            space,
+                            invite: InviteId::new(),
+                            digest: [55; 32],
+                            expected_generation: generation
+                        }
+                    )
+                    .await
+                    .is_err()
+                );
+                if stage == 1 {
+                    let candidate = member.take().unwrap();
+                    let fence = actual_input(&mut conn, space, LifecycleOperationId::new()).await;
+                    pg.depart_fake_space_member(
+                        candidate,
+                        FixtureMemberDeparture {
+                            space,
+                            owner: owner.expected.account_id,
+                            member: candidate.expected.account_id,
+                            membership_operation: MembershipOperationId::new(),
+                            lifecycle_operation: fence.operation,
+                            epoch: fence.epoch,
+                            policy_version: fence.policy_version,
+                        },
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
         }
     }
 }

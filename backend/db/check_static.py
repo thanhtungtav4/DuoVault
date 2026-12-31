@@ -37737,7 +37737,7 @@ def mutation_fixtures_0071(sql):
         ('function public ACL', 'FROM PUBLIC;', 'FROM duetvault_worker;'),
     ])
 
-_EXPECTED_0072_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '1900ed66f89927c5fda4cddd131b65be5741ebe7f35fe3a9018e9b81b80567ef', '45bd866b34b71821908edc0b3383b6699054d8dbdae873950088bc38644441df', '6724f1a9c9bc214c4620abe3cdd319d073826ddfa523a6b28156836c01592db8', '1b604883ea4fbce7a239679b7328134cbad65e3fa839048679fb560df068250b', '1ccf930036aa2cf5f13ed9b3f5a769130da8f96d128f23f602a9fc2d0277efe5', 'be2e1e2af010e258ae5ce69872c74c195c3b167d134baa75fd28d658743f237e', 'd38ead5776a7b1fc392648061c442ffd66bf55f1263f9bb8adb805fb84e61a8b', '113838d0039a53d3470a57e0043ad601046f125358a801143d4bfeabc44e2de2', '042ff9d92d2e96358c9f2ea174bcbf29262fdc86242bdeac49296f68984adf2b', '7a204b039104a4085df89ba8feee980b858efc2ad600f25bbe53b66f95024c12', '4278990aec5c90198dbcc58728909b87c1f53e0fda597f7e8451cf683d53994d', 'c6542987cd790e0379b90c301822cfecfd49a4939a5a3f636c69096e839b3c23', '79d5a2fe2e33039547c68dbdba12679e9d994cd3d500ea7143e23e3909bace26', '31e11a40fbb0079f8fad9cffa79d7a1cbff8b71e14585a53f410b513863180d5', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
+_EXPECTED_0072_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', 'e5edb788b77a34cbcee757db7879cd44739a45da746f6da77d33a6fa282872c8', '45bd866b34b71821908edc0b3383b6699054d8dbdae873950088bc38644441df', '209f117b547dc7fd43c4be62d6db99bcd87dded8c667c28c621ea3e321f440a8', '1b604883ea4fbce7a239679b7328134cbad65e3fa839048679fb560df068250b', '1ccf930036aa2cf5f13ed9b3f5a769130da8f96d128f23f602a9fc2d0277efe5', 'be2e1e2af010e258ae5ce69872c74c195c3b167d134baa75fd28d658743f237e', 'd38ead5776a7b1fc392648061c442ffd66bf55f1263f9bb8adb805fb84e61a8b', '113838d0039a53d3470a57e0043ad601046f125358a801143d4bfeabc44e2de2', '042ff9d92d2e96358c9f2ea174bcbf29262fdc86242bdeac49296f68984adf2b', '7a204b039104a4085df89ba8feee980b858efc2ad600f25bbe53b66f95024c12', '4278990aec5c90198dbcc58728909b87c1f53e0fda597f7e8451cf683d53994d', 'c6542987cd790e0379b90c301822cfecfd49a4939a5a3f636c69096e839b3c23', '79d5a2fe2e33039547c68dbdba12679e9d994cd3d500ea7143e23e3909bace26', '31e11a40fbb0079f8fad9cffa79d7a1cbff8b71e14585a53f410b513863180d5', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
 
 def validate_0072(sql):
     return _validate_followup(sql, _EXPECTED_0072_STATEMENTS, "0072 exact FromJoin departure deadline, invite, configuration and lease projection")
@@ -37745,6 +37745,7 @@ def validate_0072(sql):
 def mutation_fixtures_0072(sql):
     return _followup_mutations(sql, "0072", [
         ('prior catalog pin', '5d81d9823a993282a2a178da1226b112d2efba87501a5b00b326992394a911c5', '0'*64),
+        ('rollback clock guard', 'AND pg_catalog.statement_timestamp()<m.fixture_departure_expiry_deadline THEN false', 'AND false THEN false'),
         ('known legacy witness', 'm.last_departure_account_id IS NULL OR m.fixture_departure_expiry_known', 'true'),
         ('absolute extension', 'WHEN x.operation_id IS NOT NULL THEN x.new_deadline', "WHEN x.operation_id IS NOT NULL THEN NULL"),
         ('latched deadline', 'COALESCE(m.fixture_departure_expiry_deadline,m.current_joined_at+', '(m.current_joined_at+'),

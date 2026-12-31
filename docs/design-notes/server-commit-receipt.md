@@ -915,6 +915,9 @@ cấp một extension tự động. FromCreation và không hạn giữ nguyên.
 
 - SQL 0072 thay projection 0059, trường latch derive trong membership
   trigger khóa Space và dùng max(event, DB clock); caller không tự ghi.
+  Nếu đồng hồ DB lùi qua deadline đã latch, projection giữ deadline thật
+  nhưng deny authority (`known=false`) tới khi clock bắt kịp, trừ khi
+  có override tuyệt đối mới đã được cấp hợp lệ.
   Không sửa migration cũ. Legacy departure không có witness cũ không được
   đoán, vẫn unknown; không claim tự sửa quần thể DB lịch sử. 0053 write,
   0059 read/ticket/lease/observer dùng projection; 0008 config guard bổ sung

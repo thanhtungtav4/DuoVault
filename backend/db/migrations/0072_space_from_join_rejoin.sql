@@ -122,7 +122,7 @@ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
 FROM facts ) AS pinned(actual);
     IF observed IS DISTINCT FROM
         '5d81d9823a993282a2a178da1226b112d2efba87501a5b00b326992394a911c5' THEN
-        RAISE EXCEPTION 'duetvault owner live read cut preflight failed';
+        RAISE EXCEPTION 'duetvault from join rejoin preflight failed';
     END IF;
 END;
 $preflight$;
@@ -139,6 +139,12 @@ RETURNS TABLE(known boolean,deadline timestamptz,behavior text,extension_operati
 LANGUAGE sql STABLE SET search_path='' AS $$
  SELECT
    CASE
+     -- A deadline proven elapsed must not become live if the DB clock
+     -- moves backward. Keep the exact deadline, but deny authority until
+     -- the clock catches up; a later real extension supersedes the latch.
+     WHEN m.fixture_departure_expiry_deadline IS NOT NULL
+          AND (x.operation_id IS NULL OR m.fixture_departure_expiry_deadline>=x.new_deadline)
+          AND pg_catalog.statement_timestamp()<m.fixture_departure_expiry_deadline THEN false
      WHEN x.operation_id IS NOT NULL THEN c.expiry_duration_secs IS NOT NULL AND c.expiry_behavior='cease_access'
      WHEN c.expiry_duration_secs IS NULL THEN c.expiry_start IS NULL AND c.expiry_behavior IS NULL
      WHEN c.expiry_start='from_creation' AND c.expiry_duration_secs>0 THEN true
