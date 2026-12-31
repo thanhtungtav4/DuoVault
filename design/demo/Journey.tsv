@@ -24,14 +24,14 @@ photo	Bình minh	ẢNH  /  28 tháng 12|Đà Lạt  ·  07∶24	Đóng ảnh:vau
 video	Sóng biển	VIDEO  /  00∶00 — 00∶18	Phát thử:playing	Đóng video:vault
 playing	Sóng biển	Mô phỏng phát  /  00∶09 — 00∶18	Tạm dừng:video	Đóng video:vault
 # start unlock vault pick importPhoto original vault photo vault pick importVideo original vault video playing video vault
-spaces	Space	Mai  /  Space sở hữu	Khôi phục 24 giờ:trash:trashed	Tạo Space:cloud:!owns,!trashed	Mùa hè · Mở bằng mật khẩu:room:owns	Két:vault
+spaces	Space	Mai  /  Space sở hữu	Mùa hè · An là chủ:newOwner:received	Khôi phục 24 giờ:trash:trashed	Tạo Space:cloud:!owns,!trashed	Mùa hè · Mở bằng mật khẩu:room:owns	Két:vault
 cloud	Chọn cloud	Mùa hè  /  Space mới|Dùng cloud cá nhân của chủ. Cloud ứng dụng thuộc gói trả phí.	Xác thực kết nối cloud cá nhân:mode	Mô phỏng mất mạng:offline
 offline	Cloud không kết nối	Kiểm tra mạng và kết nối của chủ. Chưa thể mở nội dung.	Thử lại:cloud
 mode	Chế độ truy cập	Chọn quyền xem của người thứ hai.|Cả hai luôn cần mạng để xem Space.	Theo thời hạn · 24 giờ:policy::timed,!online	Cùng online · Duyệt từng phiên:onlinePolicy	Tự do:policy::!online,!timed
 policy	Khi xóa Space	Chốt chính sách trước khi tạo. Chỉ chủ có thể khôi phục.	Giữ 24 giờ:review::hold	Xóa ngay:review::!hold	Chọn lại:mode
 review	Tạo Mùa hè?	Mai  /  Chủ Space  ·  Cloud cá nhân|Tối đa 2 người. Thành viên chỉ xem theo mặc định.	Xác nhận tạo:room::owns	Chọn lại:mode	Hủy:spaces
 room	Mùa hè	Mai  /  Chủ Space	Gia hạn cho An:renew:expired	Xem với vai An:member:joined,!expired	Mời người thứ hai:invite:!joined,!invited	Lời mời đang chờ:link:invited	Thêm từ két:add	Bình minh:spacePhoto:sharedPhoto	Sóng biển:spaceVideo:sharedVideo	Quản lý:manage	Danh sách Space:spaces	Két:vault
-manage	Quản lý Space	Mùa hè  /  Máy chính	Nhật ký:log	Xóa Space:delete	Nội dung:room
+manage	Quản lý Space	Mùa hè  /  Máy chính	Chuyển chủ:transfer:joined,!transfer,!expired	Chờ chuyển chủ:waiting:transfer	Nhật ký:log	Xóa Space:delete:!transfer	Nội dung:room
 log	Nhật ký	Chủ xem 90 ngày gần nhất. Thành viên chỉ xem từ khi tham gia.|Hôm nay  ·  Mai tạo Mùa hè	Quản lý:manage
 # start unlock vault spaces cloud offline cloud mode policy review room manage log manage room spaces vault
 add	Thêm từ két	Bản trong két được giữ riêng. Chọn tệp mẫu để minh họa bản trong Space.	Bình minh:addPhoto:photo,!sharedPhoto	Sóng biển:addVideo:video,!sharedVideo	Nhập thêm từ két:pick	Hủy:room
@@ -64,3 +64,8 @@ delete	Xóa Mùa hè?	Thao tác áp dụng cho cả hai. Xác thực lại trên
 trash	Còn 24 giờ	Tính từ khi máy chủ ghi nhận. Vẫn tính dung lượng. Mai xóa nên An sẽ trở lại nếu chưa rời.	Xác thực và khôi phục:room::owns,!trashed	Mô phỏng hết 24 giờ:purge::pending,!trashed	Danh sách Space:spaces
 purge	Đang chờ cloud	Đã hết quyền khôi phục. Chỉ giải phóng dung lượng khi cloud xác nhận.	Cloud xác nhận:spaces::!pending,!joined,!expired,!sharedPhoto,!sharedVideo,!session
 # start unlock vault spaces cloud mode policy review room manage delete trash room manage delete trash purge spaces
+transfer	Chuyển chủ cho An	Tự nguyện  /  Không có hạn 7 ngày|An phải chấp nhận và chuẩn bị cloud. Mai vẫn là chủ khi đang chờ.	Xác thực và gửi:waiting::transfer	Hủy:manage
+waiting	Chờ An chấp nhận	Chưa đổi chủ. Có thể hủy khi An chưa nhận.	An chấp nhận:destination	Mai hủy:manage::!transfer
+destination	Cloud của An	An  /  Máy chính|Cần đủ dung lượng để nhận toàn bộ Space.	Xác thực và hoàn tất:newOwner::!transfer,!owns,!joined,received	Cloud chưa sẵn sàng:waiting
+newOwner	An là chủ Space	Mùa hè  /  Mai chuyển thành thành viên. Không còn quyền quản trị.	Danh sách Space:spaces
+# start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member room manage transfer waiting manage transfer waiting destination newOwner spaces
