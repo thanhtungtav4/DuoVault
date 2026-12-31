@@ -177,6 +177,14 @@ private val rows = setOf("profile", "list", "options", "messages", "timeline")
 private val sheetBackdrops = setOf("original", "renew", "session")
 private val centeredStyles = setOf("warning", "danger", "status", "clock", "code", "progress")
 
+private fun Journey.spaceStatus() = when {
+    "trashed" in flags -> "24 giờ"
+    "expired" in flags -> "Hết hạn"
+    "online" in flags -> "Cùng online"
+    "timed" in flags || flags.none { it in setOf("owns", "received") } -> "24 giờ từ lúc tham gia"
+    else -> "Tự do"
+}
+
 private fun isVideo(route: String) = route.endsWith("Video") || route in setOf("video", "playing")
 
 @Composable
@@ -264,7 +272,7 @@ private fun ColumnScope.Details(j: Journey, style: String, unavailable: (String)
             Text(when (r) { "succession" -> "7 ngày"; "delay" -> "72:00:00"; "timedOut" -> "00:00:00"; else -> "24:00:00" },
                 fontFamily = FontFamily.Monospace, fontSize = 32.sp, color = P.Warning)
         }
-        "spaces" -> ExhibitSpaces()
+        "spaces" -> ExhibitSpaces(j.spaceStatus())
         "space", "profile" -> Row(Modifier.fillMaxWidth().background(P.Surface1, card).padding(14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val alone = r == "inherited"
@@ -389,14 +397,7 @@ private fun Controls(j: Journey, style: String, go: (Journey.Choice) -> Unit, fi
                     Landscape(false, Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)))
                     Column(Modifier.weight(1f)) {
                         Text(item.label, color = P.Text, fontWeight = FontWeight.Bold)
-                        val status = when {
-                            "trashed" in j.flags -> "24 giờ"
-                            "expired" in j.flags -> "Hết hạn"
-                            "online" in j.flags -> "Cùng online"
-                            "timed" in j.flags -> "24 giờ từ lúc tham gia"
-                            else -> "Tự do"
-                        }
-                        Text(status, color = P.Accent)
+                        Text(j.spaceStatus(), color = P.Accent)
                     }
                     Avatar("M", P.Accent, P.OnAccent)
                     if ("joined" in j.flags || "received" in j.flags) Avatar("A", P.Warning, P.Background)

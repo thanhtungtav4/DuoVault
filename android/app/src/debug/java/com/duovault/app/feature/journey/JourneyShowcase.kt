@@ -121,9 +121,9 @@ internal fun ColumnScope.ModeChoices(choices: List<Journey.Choice>, go: (Journey
 }
 
 @Composable
-internal fun ExhibitSpaces() {
+internal fun ExhibitSpaces(summerStatus: String) {
     val names = listOf("Mùa hè", "Hai đứa mình", "Kỷ niệm một năm")
-    val status = listOf("24 giờ từ lúc tham gia", "Cùng online", "Hết hạn")
+    val status = listOf(summerStatus, "Cùng online", "Hết hạn")
     Text("Gói miễn phí · 1 Space sở hữu · 2 Space tham gia", color = P.TextSecondary)
     names.forEachIndexed { index, name ->
         Row(Modifier.fillMaxWidth().background(P.Surface1, panel).padding(12.dp),

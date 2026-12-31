@@ -227,7 +227,7 @@ struct JourneyView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 16))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(title).font(.headline)
-                        chip(["24 giờ từ lúc tham gia", "Cùng online", "Hết hạn"][index], tint: index == 2 ? Theme.warning : Theme.accent)
+                        chip([spaceStatus, "Cùng online", "Hết hạn"][index], tint: index == 2 ? Theme.warning : Theme.accent)
                     }
                     Spacer(minLength: 8)
                     Image(systemName: "person.2").foregroundStyle(Theme.textSecondary).accessibilityHidden(true)
@@ -528,7 +528,8 @@ struct JourneyView: View {
         if journey.flags.contains("trashed") { return "24 giờ" }
         if journey.flags.contains("expired") { return "Hết hạn" }
         if journey.flags.contains("online") { return "Cùng online" }
-        return journey.flags.contains("timed") ? "24 giờ từ lúc tham gia" : "Tự do"
+        let timed = journey.flags.contains("timed") || journey.flags.isDisjoint(with: ["owns", "received"])
+        return timed ? "24 giờ từ lúc tham gia" : "Tự do"
     }
 
     private var dock: some View {
