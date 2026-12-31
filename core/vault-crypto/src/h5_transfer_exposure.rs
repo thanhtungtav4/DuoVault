@@ -90,9 +90,8 @@ fn h5_authenticated_incoming_state_inner_reader_properties() {
 }
 
 #[test]
-fn h5_characterize_incoming_state_wrapped_under_mismatched_transfer_label() {
-    // Narrow source finding using an already compromised synthetic wrap key;
-    // not an assertion of remote authorization or a production fix.
+fn h5_reject_incoming_state_wrapped_under_mismatched_transfer_label() {
+    // Synthetic authenticated state must bind its inner session to the requested label.
     let fixture = Fixture::new(scope(ContainerKind::Vault, 19, 1), ContentSuite::Aes256Gcm);
     let receiver = DeviceIdentity::generate(device(5)).unwrap();
     let wrap = DeviceWrapKey::generate(device(5)).unwrap();
@@ -109,13 +108,11 @@ fn h5_characterize_incoming_state_wrapped_under_mismatched_transfer_label() {
     let plain = sealed::open(wrap.expose_for_hardware(), &true_label, &raw).unwrap();
     let other_label = state_label(wrap.device(), other).unwrap();
     let rewrapped = sealed::seal(wrap.expose_for_hardware(), &other_label, &plain).unwrap();
-    let opened = IncomingTransfer::open(&rewrapped, &wrap, other).unwrap();
+    let opened = IncomingTransfer::open(&raw, &wrap, session.transfer).unwrap();
     assert_eq!(opened.terms().transfer(), session.transfer);
-    assert_ne!(opened.terms().transfer(), other);
-    // Caller asked for other label, but opened state can still read the original synthetic package.
-    let actual = opened.open_package(&package).unwrap();
-    fixture.prove_opens(&actual.vault.key);
-    println!(
-        "H5 finding: with matching raw wrap key, authenticated state inner transfer ID is not compared to supplied label transfer ID"
+    fixture.prove_opens(&opened.open_package(&package).unwrap().vault.key);
+    assert_eq!(
+        IncomingTransfer::open(&rewrapped, &wrap, other).err(),
+        Some(Error::ContextMismatch)
     );
 }

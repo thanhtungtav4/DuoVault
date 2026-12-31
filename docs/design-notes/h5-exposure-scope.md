@@ -92,7 +92,7 @@ Kiểm trực tiếp mã base thật với vật liệu giả, không tự viế
   Sealed incoming state đọc được bằng raw hardware wrap đúng, wrap khác
   bị chối. Giữ toàn bộ vật liệu/bytes trong fixture giả, không log raw key.
 
-### Phát hiện / khác biệt với kỳ vọng chính sách, không sửa production
+### Phát hiện T2 / khác biệt với kỳ vọng chính sách
 
 1. **Không có backup-wrap key độc lập trong ứng viên.** `backup.rs:44-74,152-160`
    bọc body trực tiếp bằng VMK. Vì vậy VMK và vật liệu bọc VMK có blast radius
@@ -106,8 +106,8 @@ Kiểm trực tiếp mã base thật với vật liệu giả, không tự viế
    mở được package gốc của terms đó. Phạm vi là khi đã sở hữu raw device-wrap
    material; không có bằng chứng bypass online, cross-account, app promotion
    hay remote authorization. Cần review riêng để ràng buộc inner transfer ID
-   và expected scope, không tự sửa code chạy thật, không gọi testcase này là
-   negative protection xanh.
+   và expected scope. V1 bên dưới sửa guard transfer-ID, đổi characterization
+   thành regression từ chối; giới hạn fingerprint được ghi riêng.
 3. Reuse credential/VMK/epoch key hoặc bản copy ngoài không tự mất khả năng
    đọc khi label, slot version, metadata hoặc mốc local đổi. Chủ vật liệu
    raw có thể dùng context thật, vì vậy isolation giữa hai vault/epoch yêu
@@ -168,7 +168,7 @@ input được xác thực để không bị cổng AEAD/signature chặn trư�
 | `Vault::decode` inner metadata wrapper, signer, manifest | gián tiếp transfer/backup; không inner libFuzzer direct | Cũ `seeded_authenticated_vault_inner_reader_roundtrips`. |
 | `PairingOffer` DVPO, `SourcePairing::scan` DVQR/DVPO; `respond` DVP1, `read_reply` DVP2, `DestinationPairing::receive` DVP3, `confirm` | `parser` 5, `transfer` QR/first/reply/final | Cũ typed positive control, tamper, real handshake/nonce/domain tests; H5 true transport-state control. Noise library internals không là reader của core; không claim mọi authenticated malformed Noise state covered. |
 | `Terms::from_bytes` DVTT; `Terms::verify_receipt` DVRC | `parser` 2, `transfer` receipt | Cũ structured/modified samples. |
-| `IncomingTransfer::open_package`, `IncomingTransfer::open` DVSB | `transfer` package/incoming | Cũ tamper, plus inner Vault property. **mới** 263 authenticated incoming inner mutation canonical, mismatch characterization, scope exposure. |
+| `IncomingTransfer::open_package`, `IncomingTransfer::open` DVSB | `transfer` package/incoming | Cũ tamper, plus inner Vault property. **mới** 263 authenticated incoming inner mutation canonical, transfer ID binding regression, scope exposure. |
 | `KeyRing::decode` DVKR (vault-store) | `ring` biên dịch chính source riêng | Cũ seeded ring body/checksum property. |
 | `TrustRecord::from_bytes` DVTR + `TrustState::decode` | **chưa** target độc lập | **mới** 526 seeded deterministic mutation trên committed/prepared, canonical roundtrip và monotonic invariants; record không có MAC, external secure store trust là điều kiện. |
 | `Pair::read`/`read_all`, `LockedVault::open`, `Store::open`, `Restore` | đi qua DVKR/DVTR/DVMF/DVFC, không format parser mới | Existing real I/O, crash/fault/rollback; H5 Store tested. |
@@ -184,3 +184,39 @@ compromise/erasure, thống kê SAS, hoặc release gate G2.
 
 Seed replay chạy offline trên Mac: 44 seed typed, 176 lần replay/mutation,
 1.260 finite rollback graph paths; 2 test pass, không tải/chạy libFuzzer engine.
+
+
+### V1: ràng buộc trạng thái nhận với phiên yêu cầu
+
+Chỉ `IncomingTransfer::open` so ID phiên bên trong `Terms` với ID độc lập
+người gọi truyền. Không đổi bytes, API, hoặc thiết kế khóa. Fingerprint
+đích 32 byte là hash của DevicePublicKeys (gồm DeviceId, signing, KEM),
+không phải DeviceId 16 byte mà DeviceWrapKey lưu. AAD bên ngoài đã gắn
+DeviceId; đây không phải bằng chứng fingerprint. Khi có caller thật và
+DevicePublicKeys đã xác thực, caller cần so `terms.destination()` với
+`public.fingerprint()`; hiện không có caller thật trong vault-store,
+vault-dev, Android, iOS. Không thiết kế API mới trong V1, không suy ra
+fingerprint từ DeviceId. Không khẳng định chống mất wrap key.
+
+Rà các đường đọc/mở trong core (tên hàm cố định, vị trí ở base e942d28):
+
+| Đường | ID/context nguồn độc lập và trường nội bộ | Kết quả |
+|---|---|---|
+| vault-crypto/transfer.rs:252 IncomingTransfer::open | transfer ID trong label và Terms.transfer | V1 thêm so trực tiếp; fingerprint đích thiếu từ caller, nêu trên |
+| vault-crypto/transfer.rs:267 IncomingTransfer::open_package | Terms được giữ từ phiên vs terms suy lại từ Vault | So toàn Terms; Vault::assemble so scope |
+| vault-crypto/pairing.rs:270 DestinationPairing::receive | phiên, transcript, recipient fingerprint từ identity | So cả ba, và source khác device đích |
+| vault-crypto/sealed.rs:140 sealed::open | Label độc lập vs purpose/scope/subject/version header | So đủ; AEAD/commitment xác thực label/body |
+| vault-crypto/file.rs:579 EncryptedFile::open | FileContext độc lập vs header.context | So trực tiếp cả context |
+| vault-crypto/keys.rs:198 MetadataKey::open | FileContext/Scope vs label header | So qua file_label/sealed::open; body không mang ID lặp |
+| vault-crypto/slots.rs:126,237,304 open_* | Scope, slot version, device ID vs label header | So qua sealed::open; plaintext là raw key, không ID lặp |
+| vault-crypto/grant.rs:176 DeviceIdentity::open | device ID từ wrap vs label | So qua sealed::open; nội dung không có device ID độc lập; identity dựng lại từ seed + device |
+| vault-crypto/backup.rs:92,152 Backup::read/open | Vault ID độc lập vs scope.id; version/header vs label | So trực tiếp ID, version floor; Vault::assemble so scope |
+| vault-crypto/manifest.rs:403 Manifest::open | Scope độc lập vs signed head scope | So same_container + epoch floor, anchor links; cho phép epoch cao hơn theo API |
+| vault-store/store.rs:132,252,1136 LockedVault::open/open_with/Catalog::open | marker độc lập vs ring/catalog scope/epoch | load_candidate + trusted floor; Catalog so scope chính xác; read-only nếu thiếu marker |
+| vault-store/store.rs:777 Store::open | FileId vs catalog entry + FileContext | lookup và EncryptedFile::open so context |
+| vault-store/restore.rs:104 Restore::begin | Manifest anchor độc lập và mỗi entry scope | restore_preflight và so từng entry; không có ID phiên nhận trong restore API |
+| vault-store/disk.rs:141 StdDisk::open | đường dẫn thư mục, không phải ID giao thức | Không áp dụng |
+
+Các parser không nhận ID dự kiến chỉ giải mã giá trị tự mô tả, không thể
+coi parsing là xác thực ngữ cảnh; caller phải so ở boundary. Bảng này là
+kiểm đọc mã, không phải chứng minh mọi caller/authority runtime.
