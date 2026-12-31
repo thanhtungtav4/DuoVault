@@ -139,7 +139,10 @@ crypto/domain production. Bổ sung ScopedCase dùng case ID và tập 3 scope
 trừu tượng: 120.960 tổ hợp scope/phase/proof/current-or-stale-ID xanh.
 Thiếu proof của bất kỳ scope nào, thừa scope, wrong ID, unknown scope hoặc
 case counter overflow giữ Locked; suspicion mới reset chứng cứ. Đây là
-contract finite, không phải triển khai chứng cứ thật. Cần thẩm định chính sách A/B đã nêu trước chạy;
+contract finite, không phải triển khai chứng cứ thật. 7/7 scoped mutant
+đỏ assertion (stale case, unknown case, thiếu scope/bit proof, scope thừa,
+không advance ID, mất union scope); tổng 23/23 negative controls F3/scoped
+không có build-error hoặc test giả xanh. Nguồn model gốc phục hồi chính xác. Cần thẩm định chính sách A/B đã nêu trước chạy;
 không suy rằng kiểm online đã chạy ở server.
 
 ### Kiểm kê reader định dạng và coverage tại base 18bb643
@@ -178,3 +181,6 @@ không tự thêm coverage-guided engine/dependency. Seed replay chỉ là phát
 corpus có sẵn, không claim coverage-guided fuzz chạy dài hay ASan. Chưa
 chứng minh source trust, secure hardware, production integration, memory
 compromise/erasure, thống kê SAS, hoặc release gate G2.
+
+Seed replay chạy offline trên Mac: 44 seed typed, 176 lần replay/mutation,
+1.260 finite rollback graph paths; 2 test pass, không tải/chạy libFuzzer engine.
