@@ -2998,6 +2998,34 @@ impl AccountQuotaLedger {
         ) {
             return Err(error);
         }
+        // CTO-QUOTA-01: sau kiểm retry và hai hạn mức chung. Sổ thuộc
+        // chủ hiện tại, kể cả mục Used chuyển từ chủ cũ. Chỉ giải phóng
+        // sau UploadClosed/ItemDeleted, không suy đã dọn từ đồng hồ.
+        if binding.actor != self.account_id {
+            let contributed: u128 = self
+                .entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    QuotaLedgerEntry::Item {
+                        binding: prior,
+                        state,
+                    } if prior.space_id == binding.space_id
+                        && prior.actor == binding.actor
+                        && state.is_active() =>
+                    {
+                        Some(u128::from(prior.total.get()))
+                    }
+                    _ => None,
+                })
+                .sum();
+            let cap = crate::cto_policy::member_contribution_subcap(assertion.limit.get());
+            let total = contributed + u128::from(binding.total.get());
+            if total > u128::from(cap) {
+                return Err(QuotaLedgerError::AppQuotaExceeded {
+                    shortfall: clamped_byte_count(total - u128::from(cap)),
+                });
+            }
+        }
         let generation = self.next_generation()?;
         self.entries.push(QuotaLedgerEntry::Item {
             binding,
@@ -5643,6 +5671,127 @@ mod tests {
         );
         assert_totals(&ledger, 300, 0, 0);
         assert_eq!(ledger.generation(), 3);
+    }
+
+    fn contribute(
+        ledger: &mut AccountQuotaLedger,
+        raw: u128,
+        space_raw: u128,
+        actor: AccountId,
+        bytes: u64,
+        limit: u64,
+        t: i64,
+    ) -> Result<QuotaLedgerOutcome, QuotaLedgerError> {
+        let request = binding(raw, space_raw, actor, ledger.account_id(), bytes, t, false);
+        reserve_full(
+            ledger,
+            request,
+            ByteCount::new(limit),
+            None,
+            op(100 + raw),
+            t,
+        )
+    }
+
+    fn over_by(bytes: u64) -> QuotaLedgerError {
+        QuotaLedgerError::AppQuotaExceeded {
+            shortfall: ByteCount::new(bytes),
+        }
+    }
+
+    #[test]
+    fn g4_member_isolation_rounding_and_retry() {
+        let mut l = new_ledger(owner());
+        for id in 1..=5 {
+            contribute(&mut l, id, 1, member(), 1, 23, 10).unwrap();
+        }
+        l = rehydrate_record(l.to_record()).unwrap();
+        assert_eq!(
+            contribute(&mut l, 5, 1, member(), 1, 23, 10),
+            Ok(QuotaLedgerOutcome::AlreadyApplied)
+        );
+        assert_eq!(
+            contribute(&mut l, 6, 1, member(), 1, 23, 11),
+            Err(over_by(1))
+        );
+        contribute(&mut l, 7, 1, other_owner(), 5, 23, 11).unwrap();
+        contribute(&mut l, 8, 2, member(), 5, 23, 11).unwrap();
+        contribute(&mut l, 9, 1, owner(), 8, 23, 11).unwrap();
+        assert_totals(&l, 0, 23, 0);
+    }
+
+    #[test]
+    fn g4_member_credit_requires_confirmed_release() {
+        for close in [11, 3611] {
+            let mut l = new_ledger(owner());
+            contribute(&mut l, 1, 1, member(), 10, 40, 10).unwrap();
+            assert_eq!(
+                contribute(&mut l, 2, 1, member(), 1, 40, close),
+                Err(over_by(1))
+            );
+            release_upload_closed(&mut l, 1, 10, close).unwrap();
+            contribute(&mut l, 2, 1, member(), 10, 40, close).unwrap();
+            convert(&mut l, 2, 1, 10, close).unwrap();
+            let deletion = close + 86_400;
+            assert_eq!(
+                contribute(&mut l, 3, 1, member(), 1, 40, deletion - 1),
+                Err(over_by(1))
+            );
+            release_item_deleted(&mut l, 2, 1, member(), 10, deletion).unwrap();
+            contribute(&mut l, 3, 1, member(), 10, 40, deletion).unwrap();
+            assert_totals(&l, 0, 10, 0);
+        }
+    }
+
+    #[test]
+    fn g4_member_transfer_preserves_excess_and_changes_exemption() {
+        let mut from = new_ledger(owner());
+        let mut to = new_ledger(other_owner());
+        contribute(&mut from, 1, 1, owner(), 12, 40, 10).unwrap();
+        convert(&mut from, 1, 1, 12, 11).unwrap();
+        contribute(&mut from, 2, 1, other_owner(), 10, 40, 12).unwrap();
+        convert(&mut from, 2, 1, 10, 13).unwrap();
+        do_transfer(&mut from, &mut to, 1, 1, 900, 14).unwrap();
+        to = rehydrate_record(to.to_record()).unwrap();
+        assert_eq!(
+            contribute(&mut to, 3, 1, owner(), 1, 40, 15),
+            Err(over_by(3))
+        );
+        contribute(&mut to, 4, 1, other_owner(), 11, 40, 15).unwrap();
+        assert_totals(&to, 22, 11, 0);
+    }
+
+    #[test]
+    fn g4_member_large_limit() {
+        let mut l = new_ledger(owner());
+        let cap = u64::MAX / 4;
+        contribute(&mut l, 1, 1, member(), cap, u64::MAX, 10).unwrap();
+        assert_eq!(
+            contribute(&mut l, 2, 1, member(), 1, u64::MAX, 11),
+            Err(over_by(1))
+        );
+        assert_eq!(
+            contribute(&mut l, 3, 1, member(), u64::MAX, u64::MAX, 11),
+            Err(over_by(cap))
+        );
+    }
+
+    #[test]
+    fn g4_member_contenders_share_one_byte() {
+        let l = std::sync::Mutex::new(new_ledger(owner()));
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let run = |id| {
+                start.wait();
+                contribute(&mut l.lock().unwrap(), id, 1, member(), 1, 4, 10)
+            };
+            let workers = [1, 2].map(|id| scope.spawn(move || run(id)));
+            let mut results = workers.map(|w| w.join().unwrap());
+            results.sort_by_key(Result::is_err);
+            assert!(matches!(results[0], Ok(QuotaLedgerOutcome::Applied { .. })));
+            assert_eq!(results[1], Err(over_by(1)));
+        });
+        assert_totals(&l.into_inner().unwrap(), 0, 1, 0);
     }
 
     #[test]
