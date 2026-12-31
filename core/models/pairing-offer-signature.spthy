@@ -1,0 +1,39 @@
+theory DuetVault_Pairing_Offer_Signature
+begin
+
+// The device public key and ephemeral KEM public key are in the signed offer;
+// QR carries an independent hash of the *complete* signed offer. Adversary can
+// sign self-generated offers and can see all bytes except QR secret; only
+// expected hash and transfer are trusted local values from the actual scan.
+builtins: signing, hashing
+
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Display_Offer:
+  let body = <~sid,pk(~sk),~kem,h(~nonce)>
+      sig = sign(body,~sk)
+      oh = h(<body,sig>)
+  in
+  [ Fr(~sid), Fr(~sk), Fr(~kem), Fr(~nonce) ]
+  --[ ActualOffer(~sid,pk(~sk),~kem,oh) ]->
+  [ ScanExpected(~sid,oh), Out(<body,sig>) ]
+
+rule Scan_Offer:
+  let body = <sid,device,kem,commit>
+      oh = h(<body,sig>)
+  in
+  [ ScanExpected(sid,expected), In(<body,sig>) ]
+  --[ Eq(oh,expected), // OFFER_QR_BINDING
+      Eq(verify(sig,body,device),true),
+      Scanned(sid,device,kem,oh) ]-> [ ]
+
+lemma offer_honest_reachable: exists-trace
+  "Ex s d k oh #a #b. ActualOffer(s,d,k,oh) @ a
+    & Scanned(s,d,k,oh) @ b & #a < #b"
+
+lemma offer_scanned_actual_destination:
+  "All s d k oh #b. Scanned(s,d,k,oh) @ b
+    ==> (Ex #a. ActualOffer(s,d,k,oh) @ a & #a < #b)"
+
+end

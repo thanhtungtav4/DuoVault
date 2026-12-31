@@ -1,0 +1,76 @@
+theory DuetVault_Modular_Receipt_Gate
+begin
+
+// Opaque canonical compound values represent exact scope, position and
+// fence including all constituent axes. Context must be from independent
+// trusted anchor, live snapshot and authorized key, not candidate bytes.
+// Attacker controls all candidate fields before origin validation.
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Anchored:
+  [ Fr(~scope), Fr(~seq), Fr(~prior), Fr(~link), Fr(~position),
+    Fr(~fence), Fr(~content), Fr(~key) ]
+  --> [ Snapshot(~scope,~seq,~prior,~link,~position,~fence,~content,~key,'trusted'),
+        Out(<~scope,~seq,~prior,~link,~position,~fence,~content,~key>) ]
+
+rule FirstSeen:
+  [ Fr(~scope), Fr(~seq), Fr(~prior), Fr(~link), Fr(~position),
+    Fr(~fence), Fr(~content), Fr(~key) ]
+  --> [ Snapshot(~scope,~seq,~prior,~link,~position,~fence,~content,~key,'untrusted'),
+        Out(<~scope,~seq,~prior,~link,~position,~fence,~content,~key>) ]
+
+rule Advance_Gate:
+  [ Snapshot(scope,seq,prior,link,pos,fence,content,key,trust),
+    In(<ws,wseq,wp,wl,wpos,wf,wc,wk>) ]
+  --[ Eq(trust,'trusted'), // CHECK_ANCHOR
+      Eq(scope,ws), // CHECK_SCOPE
+      Eq(seq,wseq), // CHECK_SEQUENCE
+      Eq(prior,wp), // CHECK_CONTENT_LINK
+      Eq(link,wl), // CHECK_RECEIPT_LINK
+      Eq(pos,wpos), // CHECK_POSITION
+      Eq(fence,wf), // CHECK_FENCE
+      Eq(content,wc), // CHECK_CONTENT
+      Eq(key,wk), // CHECK_KEY
+      Allowed(trust,scope,seq,prior,link,pos,fence,content,key,ws,wseq,wp,wl,wpos,wf,wc,wk) ]-> [ ]
+
+lemma receipt_gate_reachable: exists-trace
+  "Ex s q p l pos f c k #i. Allowed('trusted',s,q,p,l,pos,f,c,k,s,q,p,l,pos,f,c,k) @ i"
+
+lemma receipt_anchor:
+  "All t s q p l pos f c k ws wq wp wl wpos wf wc wk #i.
+   Allowed(t,s,q,p,l,pos,f,c,k,ws,wq,wp,wl,wpos,wf,wc,wk) @ i ==> t = 'trusted'"
+
+lemma receipt_scope:
+  "All t s q p l pos f c k ws wq wp wl wpos wf wc wk #i.
+   Allowed(t,s,q,p,l,pos,f,c,k,ws,wq,wp,wl,wpos,wf,wc,wk) @ i ==> s = ws"
+
+lemma receipt_sequence:
+  "All t s q p l pos f c k ws wq wp wl wpos wf wc wk #i.
+   Allowed(t,s,q,p,l,pos,f,c,k,ws,wq,wp,wl,wpos,wf,wc,wk) @ i ==> q = wq"
+
+lemma receipt_content_link:
+  "All t s q p l pos f c k ws wq wp wl wpos wf wc wk #i.
+   Allowed(t,s,q,p,l,pos,f,c,k,ws,wq,wp,wl,wpos,wf,wc,wk) @ i ==> p = wp"
+
+lemma receipt_issuance_link:
+  "All t s q p l pos f c k ws wq wp wl wpos wf wc wk #i.
+   Allowed(t,s,q,p,l,pos,f,c,k,ws,wq,wp,wl,wpos,wf,wc,wk) @ i ==> l = wl"
+
+lemma receipt_position:
+  "All t s q p l pos f c k ws wq wp wl wpos wf wc wk #i.
+   Allowed(t,s,q,p,l,pos,f,c,k,ws,wq,wp,wl,wpos,wf,wc,wk) @ i ==> pos = wpos"
+
+lemma receipt_fence:
+  "All t s q p l pos f c k ws wq wp wl wpos wf wc wk #i.
+   Allowed(t,s,q,p,l,pos,f,c,k,ws,wq,wp,wl,wpos,wf,wc,wk) @ i ==> f = wf"
+
+lemma receipt_content:
+  "All t s q p l pos f c k ws wq wp wl wpos wf wc wk #i.
+   Allowed(t,s,q,p,l,pos,f,c,k,ws,wq,wp,wl,wpos,wf,wc,wk) @ i ==> c = wc"
+
+lemma receipt_key:
+  "All t s q p l pos f c k ws wq wp wl wpos wf wc wk #i.
+   Allowed(t,s,q,p,l,pos,f,c,k,ws,wq,wp,wl,wpos,wf,wc,wk) @ i ==> k = wk"
+
+end

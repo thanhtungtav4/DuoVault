@@ -1,0 +1,47 @@
+theory DuetVault_Modular_Pair_Lifecycle
+begin
+
+// One live capability per fresh session; compare is trusted user action
+// for exact context (separate gate). Every state-enabled accept can
+// receive an adversarial message; no signature/crypto assumptions needed.
+rule Setup:
+  [ Fr(~sid) ] --> [ !Prepared(~sid), Pending(~sid), Live(~sid), SendOnce(~sid) ]
+
+rule Compare:
+  [ Pending(sid) ] --[ UserCompared(sid) ]-> [ !Compared(sid) ]
+
+rule Expire:
+  [ Live(sid) ] --[ Expired(sid) ]-> [ ]
+
+rule Send:
+  [ SendOnce(sid), !Compared(sid) ] // CHECK_COMPARED
+  --[ Sent(sid) ]-> [ !SentCapability(sid) ]
+
+rule Accept:
+  [ !Prepared(sid),
+    !SentCapability(sid), // CHECK_SENT
+    Live(sid) ] // CHECK_LIVE
+  --[ Accepted(sid) ]-> [ ] // CHECK_ONESHOT
+
+lemma pair_life_reachable: exists-trace
+  "Ex s #i #k #j. UserCompared(s) @ i & Sent(s) @ k & Accepted(s) @ j & #i < #k & #k < #j"
+
+lemma pair_expiry_reachable: exists-trace
+  "Ex s #i #j. UserCompared(s) @ i & Expired(s) @ j & #i < #j"
+
+lemma pair_compare_precedes_send:
+  "All s #i. Sent(s) @ i ==> Ex #j. UserCompared(s) @ j & #j < #i"
+
+lemma pair_sent_precedes_accept:
+  "All s #i. Accepted(s) @ i ==> Ex #j. Sent(s) @ j & #j < #i"
+
+lemma pair_compare_precedes_accept:
+  "All s #i. Accepted(s) @ i ==> Ex #c #j. UserCompared(s) @ c & Sent(s) @ j & #c < #j & #j < #i"
+
+lemma pair_accept_once:
+  "All s #i #j. Accepted(s) @ i & Accepted(s) @ j ==> #i = #j"
+
+lemma pair_expiry_blocks_accept:
+  "All s #i #j. Expired(s) @ i & Accepted(s) @ j ==> not (#i < #j)"
+
+end

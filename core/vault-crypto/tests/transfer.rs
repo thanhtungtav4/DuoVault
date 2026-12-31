@@ -514,7 +514,15 @@ fn a_stored_session_resumes_only_on_the_same_phone() {
     let (outgoing, incoming) = transferred(&fixture, &phone);
     let wrap = DeviceWrapKey::generate(device(2)).unwrap();
     let stored = incoming.seal(&wrap).unwrap();
+    let stored_identity = phone.seal(&wrap).unwrap();
+    // Simulate app shutdown after SAS confirmation: only persisted ciphertext
+    // and the synthetic hardware-backed wrapping material survive.
+    let hardware = *wrap.expose_for_hardware();
     drop(incoming);
+    drop(phone);
+    drop(wrap);
+    let wrap = DeviceWrapKey::from_hardware(device(2), &hardware).unwrap();
+    let phone = DeviceIdentity::open(&stored_identity, &wrap).unwrap();
 
     let resumed = IncomingTransfer::open(&stored, &wrap, transfer_id(5)).unwrap();
     assert_eq!(resumed.terms(), &outgoing.terms);
@@ -523,7 +531,11 @@ fn a_stored_session_resumes_only_on_the_same_phone() {
     for (file, bytes) in &fixture.files {
         received.verify_object(file, &bytes.as_slice()).unwrap();
     }
-    received.finish(&phone).unwrap();
+    let (_, receipt) = received.finish(&phone).unwrap();
+    outgoing
+        .terms
+        .verify_receipt(&receipt, phone.public())
+        .unwrap();
 
     assert!(IncomingTransfer::open(&stored, &wrap, transfer_id(6)).is_err());
     for other in [device(2), device(3)] {

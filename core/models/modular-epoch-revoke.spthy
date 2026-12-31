@@ -1,0 +1,33 @@
+theory DuetVault_Modular_Epoch_Revoke
+begin
+
+// Project one observed (scope,device) pair. Other pairs are arbitrary and
+// irrelevant under the independent exact-identity state assumption.
+// All calls passing the context gate are granted the matching wire input.
+// Other gate invocations have no state effect on this pair and can be
+// erased for an existential violation. Observe is not a protocol quota.
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Start:
+  [ Fr(~s), Fr(~r) ] --> [ Device(~s,~r,'active'), Observe(~s,~r) ]
+
+rule Revoke:
+  [ Device(s,r,'active') ] --[ Revoked(s,r) ]->
+  [ Device(s,r,'revoked') ]
+
+rule Gate:
+  [ Observe(s,r), Device(s,r,status) ]
+  --[ Eq(status,'active'), // CHECK_ACTIVE
+      Allowed(s,r) ]-> [ Device(s,r,status) ]
+
+lemma gate_reachable: exists-trace
+  "Ex s r #i. Allowed(s,r) @ i"
+
+lemma revoke_reachable: exists-trace
+  "Ex s r #i #j. Allowed(s,r) @ i & Revoked(s,r) @ j & #i < #j"
+
+lemma no_gate_after_device_revoke:
+  "All s r #i #j. Revoked(s,r) @ i & Allowed(s,r) @ j ==> not (#i < #j)"
+
+end

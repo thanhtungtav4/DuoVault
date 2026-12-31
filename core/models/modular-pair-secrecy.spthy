@@ -1,0 +1,34 @@
+theory DuetVault_Modular_Pair_Secrecy
+begin
+
+// Ideal channel assumption: channel remains secret even with copied QR.
+// This tests the package transport under that assumption, NOT the
+// Noise/PSK/KEM composition or SAS entropy/collisions.
+builtins: symmetric-encryption
+
+rule Setup:
+  [ Fr(~sid), Fr(~channel), Fr(~qr) ]
+  --> [ SendOnce(~sid,~channel), ReceiveOnce(~sid,~channel), !Qr(~sid,~qr) ]
+
+rule Copy_QR:
+  [ !Qr(sid,qr) ] --[ QrCopied(sid) ]-> [ Out(qr) ]
+
+rule Send:
+  [ SendOnce(sid,channel), Fr(~package) ]
+  --[ Sent(sid,~package) ]->
+  [ Out(senc(<sid,~package>,channel)) ] // CHECK_TRANSPORT
+
+rule Receive:
+  [ ReceiveOnce(sid,channel), In(senc(<sid,package>,channel)) ]
+  --[ Received(sid,package) ]-> [ ]
+
+lemma pair_secret_reachable: exists-trace
+  "Ex s k #i #j. Sent(s,k) @ i & Received(s,k) @ j & #i < #j"
+
+lemma pair_late_copy_reachable: exists-trace
+  "Ex s k #i #j #c. Sent(s,k) @ i & Received(s,k) @ j & QrCopied(s) @ c & #i < #j & #j < #c"
+
+lemma pair_package_secret:
+  "All s k #i. Sent(s,k) @ i ==> not (Ex #j. K(k) @ j)"
+
+end

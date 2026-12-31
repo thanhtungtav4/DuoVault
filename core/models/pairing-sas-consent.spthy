@@ -1,0 +1,102 @@
+theory DuetVault_Pairing_SAS_Consent
+begin
+
+// An authenticated first-message/channel interface, discharged only for
+// honest secret-PSK runs by the Noise model. An adversary with copied QR may
+// initiate its own channel as another verified device. It cannot claim an
+// honest first-message channel or plaintext final from that channel.
+// Human comparison is an EXTERNAL assumption: the selected old device's
+// actual screen and actual new device screen are compared. SAS is ideal hash;
+// real eight-digit collision/grinding probabilities are not symbolic facts.
+builtins: hashing
+
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Offer:
+  let oh = h(<~sid,h(~nonce)>)
+  in
+  [ Fr(~sid), Fr(~qr), Fr(~nonce), Fr(~selected), Fr(~other) ]
+  --[ Selected(~sid,~selected,~other) ]->
+  [ HonestScan(~sid,~selected,oh,h(~nonce)),
+    DestinationOffer(~sid,oh,~nonce,~selected),
+    !OtherVerified(~sid,~other,~qr,oh), Out(~qr) ]
+
+rule Selected_Source_First:
+  [ HonestScan(sid,selected,oh,commit), Fr(~first) ]
+  --[ SelectedFirst(sid,selected,~first) ]->
+  [ SrcPending(sid,selected,oh,commit,~first),
+    !AuthenticatedFirst(sid,~first,selected,oh), Out(<sid,~first>) ]
+
+rule Other_Device_First:
+  [ !OtherVerified(sid,other,qr,oh), In(qr), Fr(~first) ]
+  --[ CopiedQrFirst(sid,other,~first) ]->
+  [ !AuthenticatedFirst(sid,~first,other,oh),
+    !OtherFirst(sid,~first,other,oh), Out(<sid,~first>) ]
+
+rule Destination_Show:
+  let code = h(<'sas',oh,first,nonce>)
+  in
+  [ DestinationOffer(sid,oh,nonce,selected),
+    !AuthenticatedFirst(sid,first,actual,oh), In(<sid,first>) ]
+  --[ DestinationShow(sid,actual,first,code) ]->
+  [ !Reply(sid,first,oh,nonce), !DstDisplay(sid,actual,code),
+    DstPending(sid,selected,actual,first,code) ]
+
+rule Source_Show:
+  let code = h(<'sas',oh,first,nonce>)
+  in
+  [ SrcPending(sid,selected,oh,commit,first), !Reply(sid,first,oh,nonce) ]
+  --[ Eq(h(nonce),commit), SourceShow(sid,selected,first,code) ]->
+  [ SrcReady(sid,selected,first,code), !SrcDisplay(sid,selected,code) ]
+
+rule Compare_Actual_Screens:
+  [ !SrcDisplay(sid,selected,code), !DstDisplay(sid,actual,code) ]
+  --[ Compared(sid,selected,actual,code) ]->
+  [ !ComparisonPermit(sid,selected,code) ]
+
+rule Send_Selected:
+  [ SrcReady(sid,selected,first,code), !ComparisonPermit(sid,selected,code) ] // SAS_SEND_COMPARE
+  --[ SentSelected(sid,selected,first,code) ]->
+  [ !ChannelFinal(sid,first,selected) ]
+
+rule Send_Other:
+  [ !OtherFirst(sid,first,other,oh), !Reply(sid,first,oh,nonce) ]
+  --[ SentOther(sid,other,first) ]->
+  [ !ChannelFinal(sid,first,other) ]
+
+rule Receive_Unconfirmed:
+  [ DstPending(sid,selected,actual,first,code), !ChannelFinal(sid,first,actual) ]
+  --[ Unconfirmed(sid,selected,actual,code) ]->
+  [ Incoming(sid,selected,actual,code) ]
+
+rule Confirm_After_Comparison:
+  [ Incoming(sid,selected,actual,code), !ComparisonPermit(sid,selected,code) ] // SAS_CONFIRM_COMPARE
+  --[ Accepted(sid,selected,actual,code) ]-> [ ] // SAS_ONCE
+
+lemma sas_honest_reachable: exists-trace
+  "Ex s a c #i #j. Compared(s,a,a,c) @ i
+    & Accepted(s,a,a,c) @ j & #i < #j"
+
+lemma sas_copied_qr_unconfirmed_reachable: exists-trace
+  "Ex s selected other code first #i #j.
+    CopiedQrFirst(s,other,first) @ i & Unconfirmed(s,selected,other,code) @ j
+    & not (selected = other) & #i < #j"
+
+lemma sas_selected_source_auth:
+  "All s chosen actual code #i. Accepted(s,chosen,actual,code) @ i ==> chosen = actual"
+
+lemma sas_source_consent_before_send:
+  "All s a first code #i. SentSelected(s,a,first,code) @ i
+    ==> (Ex #j. Compared(s,a,a,code) @ j & #j < #i)"
+
+lemma sas_destination_consent_before_accept:
+  "All s chosen actual code #i. Accepted(s,chosen,actual,code) @ i
+    ==> (Ex #j. Compared(s,chosen,actual,code) @ j & #j < #i)"
+
+lemma sas_accept_once:
+  "All s chosen actual c chosen2 actual2 c2 #a #b.
+    Accepted(s,chosen,actual,c) @ a
+    & Accepted(s,chosen2,actual2,c2) @ b ==> #a = #b"
+
+end

@@ -1,0 +1,105 @@
+theory DuetVault_Modular_Fork_Gate
+begin
+
+// Ideal trusted verifier interface: any values may have a verified server
+// receipt, including server equivocation. Proposals and unverified input
+// have distinct provenance. Tags are set by the producer, not the network.
+// Independently authorized historical context is also an explicit input
+// assumption; the gate must compare each receipt to it.
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+restriction Inequality:
+  "All x y #i. Neq(x,y) @ i ==> not (x = y)"
+
+rule Receipt_Verified:
+  [ In(<s,q,k,c,m>) ]
+  --[ ReceiptVerified(s,q,k,c,m) ]-> [ !Evidence(s,q,k,c,m,'receipt') ]
+
+rule Proposal_Verified:
+  [ In(<s,q,k,c,m>) ]
+  --> [ !Evidence(s,q,k,c,m,'proposal') ]
+
+rule Unverified_Input:
+  [ In(<s,q,k,c,m>) ]
+  --> [ !Evidence(s,q,k,c,m,'unverified') ]
+
+rule Context:
+  [ In(<s,q,k>) ] --> [ Context(s,q,k) ]
+
+rule Report_Conflict:
+  [ Context(s,q,k), !Evidence(sa,qa,ka,ca,ma,ta), !Evidence(sb,qb,kb,cb,mb,tb) ]
+  --[ Eq(ta,'receipt'), // CHECK_RECEIPT_A
+      Eq(tb,'receipt'), // CHECK_RECEIPT_B
+      Eq(s,sa), // CHECK_SCOPE_A
+      Eq(s,sb), // CHECK_SCOPE_B
+      Eq(q,qa), // CHECK_SEQUENCE_A
+      Eq(q,qb), // CHECK_SEQUENCE_B
+      Eq(k,ka), // CHECK_KEY_A
+      Eq(k,kb), // CHECK_KEY_B
+      Neq(ca,cb), // CHECK_CONTENT_CONFLICT
+      ConflictReported(s,q,k,ca,cb),
+      Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) ]-> [ ] // CHECK_FREEZE
+
+// Same content with differing issuance metadata is not content fork.
+rule Same_Content:
+  [ Context(s,q,k), !Evidence(s,q,k,c,ma,'receipt'), !Evidence(s,q,k,c,mb,'receipt') ]
+  --[ Neq(ma,mb), SameContentReport(s,q,k,c,ma,mb) ]-> [ ]
+
+rule Proposal_Report:
+  [ Context(s,q,k), !Evidence(s,q,k,c,m,'proposal') ]
+  --[ ProposalReport(s,q,k,c) ]-> [ ]
+
+lemma fork_reachable: exists-trace
+  "Ex s q k sa qa ka ca ma ta sb qb kb cb mb tb #i.
+   Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) @ i"
+
+lemma metadata_only_reachable: exists-trace
+  "Ex s q k c ma mb #i. SameContentReport(s,q,k,c,ma,mb) @ i"
+
+lemma proposal_report_reachable: exists-trace
+  "Ex s q k c #i. ProposalReport(s,q,k,c) @ i"
+
+lemma fork_receipt_a:
+  "All s q k sa qa ka ca ma ta sb qb kb cb mb tb #i.
+   Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) @ i
+   ==> ta = 'receipt' & (Ex #j. ReceiptVerified(sa,qa,ka,ca,ma) @ j & #j < #i)"
+
+lemma fork_receipt_b:
+  "All s q k sa qa ka ca ma ta sb qb kb cb mb tb #i.
+   Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) @ i
+   ==> tb = 'receipt' & (Ex #j. ReceiptVerified(sb,qb,kb,cb,mb) @ j & #j < #i)"
+
+lemma fork_scope_a:
+  "All s q k sa qa ka ca ma ta sb qb kb cb mb tb #i.
+   Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) @ i ==> s = sa"
+
+lemma fork_scope_b:
+  "All s q k sa qa ka ca ma ta sb qb kb cb mb tb #i.
+   Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) @ i ==> s = sb"
+
+lemma fork_sequence_a:
+  "All s q k sa qa ka ca ma ta sb qb kb cb mb tb #i.
+   Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) @ i ==> q = qa"
+
+lemma fork_sequence_b:
+  "All s q k sa qa ka ca ma ta sb qb kb cb mb tb #i.
+   Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) @ i ==> q = qb"
+
+lemma fork_key_a:
+  "All s q k sa qa ka ca ma ta sb qb kb cb mb tb #i.
+   Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) @ i ==> k = ka"
+
+lemma fork_key_b:
+  "All s q k sa qa ka ca ma ta sb qb kb cb mb tb #i.
+   Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) @ i ==> k = kb"
+
+lemma fork_different_content:
+  "All s q k sa qa ka ca ma ta sb qb kb cb mb tb #i.
+   Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) @ i ==> not (ca = cb)"
+
+lemma fork_report_freezes:
+  "All s q k ca cb #i. ConflictReported(s,q,k,ca,cb) @ i
+   ==> Ex sa qa ka ma ta sb qb kb mb tb.
+       Frozen(s,q,k,sa,qa,ka,ca,ma,ta,sb,qb,kb,cb,mb,tb) @ i"
+
+end

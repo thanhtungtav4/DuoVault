@@ -1,0 +1,56 @@
+theory DuetVault_Modular_Fork_Lifecycle
+begin
+
+// For post-freeze safety permit freeze unconditionally at any instant,
+// stronger than a real valid conflict report. A single observation token
+// per scope selects one target ordinary action, other ordinary stutters
+// can be erased without affecting authority or independent anchor.
+// No emergency, recovery, liveness or persistent storage claim.
+rule Start:
+  [ Fr(~s), Fr(~c) ]
+  --> [ Active(~s), !Scope(~s), !Client(~s,~c), ObserveTarget(~s) ]
+
+rule Independent_Anchor:
+  [ !Client(s,c) ] --[ AnchorChecked(s,c) ]-> [ !Anchor(s,c) ]
+
+rule Freeze:
+  [ Active(s) ] --[ Frozen(s) ]-> [ ] // CHECK_CONSUME
+
+rule Commit:
+  [ !Scope(s), ObserveTarget(s), Active(s) ] // CHECK_COMMIT_ACTIVE
+  --[ Committed(s) ]-> [ Active(s) ]
+
+rule Observe:
+  [ !Scope(s), ObserveTarget(s), Active(s) ] // CHECK_OBSERVE_ACTIVE
+  --[ Observed(s) ]-> [ Active(s) ]
+
+rule Destroy:
+  [ !Client(s,c), ObserveTarget(s), Active(s), // CHECK_DESTROY_ACTIVE
+    !Anchor(s,c) ] // CHECK_ANCHOR
+  --[ Destroyed(s,c) ]-> [ Active(s) ]
+
+lemma fork_commit_reachable: exists-trace
+  "Ex s #i. Committed(s) @ i"
+
+lemma fork_observe_reachable: exists-trace
+  "Ex s #i. Observed(s) @ i"
+
+lemma fork_destroy_reachable: exists-trace
+  "Ex s c #i #j. AnchorChecked(s,c) @ i & Destroyed(s,c) @ j & #i < #j"
+
+lemma fork_freeze_reachable: exists-trace
+  "Ex s #i #j. Committed(s) @ i & Frozen(s) @ j & #i < #j"
+
+lemma fork_no_commit_after:
+  "All s #i #j. Frozen(s) @ i & Committed(s) @ j ==> not (#i < #j)"
+
+lemma fork_no_observe_after:
+  "All s #i #j. Frozen(s) @ i & Observed(s) @ j ==> not (#i < #j)"
+
+lemma fork_no_destroy_after:
+  "All s c #i #j. Frozen(s) @ i & Destroyed(s,c) @ j ==> not (#i < #j)"
+
+lemma fork_destroy_requires_anchor:
+  "All s c #i. Destroyed(s,c) @ i ==> Ex #j. AnchorChecked(s,c) @ j & #j < #i"
+
+end

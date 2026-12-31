@@ -1,0 +1,48 @@
+theory DuetVault_Modular_Grant_Origin
+begin
+
+// Strong chosen-message issuer oracle for origin, not issuance eligibility.
+// Keys are reused across arbitrary scope/epoch/membership. Recipient
+// encryption and outer signature bind the same symbolic grant payload.
+// Current snapshot and actual identity supplied by P1; no secrecy claimed.
+builtins: signing, asymmetric-encryption
+
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Owner:
+  [ Fr(~sk) ] --> [ !OwnerSigner(~sk), !OwnerKey(pk(~sk)), Out(pk(~sk)) ]
+
+rule Recipient:
+  [ !OwnerKey(owner), Fr(~sk) ]
+  --> [ !Receiver(owner,~sk), Out(pk(~sk)) ]
+
+rule Issue:
+  let payload = <'grant',s,e,m,r,key>
+      enc = aenc(payload,r)
+      msg = <'grant',s,e,m,r,enc>
+  in
+  [ !OwnerSigner(sk), In(<s,e,m,r,key>) ]
+  --[ GrantIssued(pk(sk),s,e,m,r,key) ]->
+  [ Out(<msg,pk(sk),sign(msg,sk)>) ]
+
+rule Accept:
+  let r = pk(rsk)
+      payload = <'grant',s,e,m,r,key>
+      enc = aenc(payload,r)
+      msg = <'grant',s,e,m,r,enc>
+  in
+  [ !Receiver(owner,rsk), In(<msg,wkey,sig>) ]
+  --[ Eq(owner,wkey), // CHECK_ISSUER
+      Eq(verify(sig,msg,wkey),true), // CHECK_SIGNATURE
+      GrantAccepted(owner,s,e,m,r,key) ]-> [ ]
+
+lemma grant_origin_reachable: exists-trace
+  "Ex owner s e m r k #i #j.
+   GrantIssued(owner,s,e,m,r,k) @ i & GrantAccepted(owner,s,e,m,r,k) @ j & #i < #j"
+
+lemma grant_origin:
+  "All owner s e m r k #i. GrantAccepted(owner,s,e,m,r,k) @ i
+   ==> Ex #j. GrantIssued(owner,s,e,m,r,k) @ j & #j < #i"
+
+end

@@ -1,0 +1,46 @@
+theory DuetVault_Pairing_QR_Factor
+begin
+
+// Opposite threat partition: both receiver KEM private components exposed,
+// already before encapsulation. The scanned QR secret remains private to the
+// intended devices. Model a secret salt/PSK constructor, not computational
+// entropy, QR capture resistance, or the HKDF implementation.
+builtins: diffie-hellman, asymmetric-encryption, hashing
+
+rule Offer:
+  let xp = 'g'^~x
+      qp = pk(~qsk)
+      oh = h(<~sid,xp,qp>)
+  in
+  [ Fr(~sid), Fr(~qr), Fr(~x), Fr(~qsk) ]
+  --[ BothKemKeysExposed(~sid) ]->
+  [ !Scanned(~sid,~qr,oh,xp,qp), Receiver(~sid,~qr,oh,~x,~qsk),
+    Out(<~sid,oh,xp,qp,~x,~qsk>) ]
+
+rule Encapsulate:
+  let ep = 'g'^~e
+      ct = aenc(~pq,qp)
+      dh = xp^~e
+      hybrid = h(<'hybrid',dh,~pq>)
+      psk = h(<'psk',qr,hybrid,oh,ep,ct>) // QR_SENDER
+  in
+  [ !Scanned(sid,qr,oh,xp,qp), Fr(~e), Fr(~pq) ]
+  --[ HonestPsk(sid,ep,ct,psk) ]-> [ Out(<sid,ep,ct>) ]
+
+rule Decapsulate:
+  let ct = aenc(pq,pk(qsk))
+      dh = ep^x
+      hybrid = h(<'hybrid',dh,pq>)
+      psk = h(<'psk',qr,hybrid,oh,ep,ct>) // QR_RECEIVER
+  in
+  [ Receiver(sid,qr,oh,x,qsk), In(<sid,ep,ct>) ]
+  --[ ReceiverPsk(sid,ep,ct,psk) ]-> [ ]
+
+lemma qr_factor_agreement_reachable: exists-trace
+  "Ex s e c k #i #j #l. BothKemKeysExposed(s) @ l
+    & HonestPsk(s,e,c,k) @ i & ReceiverPsk(s,e,c,k) @ j & #l < #i & #i < #j"
+
+lemma qr_factor_secrecy:
+  "All s e c k #i. HonestPsk(s,e,c,k) @ i ==> not (Ex #j. K(k) @ j)"
+
+end

@@ -1,0 +1,43 @@
+theory DuetVault_Pairing_SAS_Precommit
+begin
+
+// An adversarial destination can choose the offer commitment and control
+// all reply openings. Multiple independent legitimate source scans of that
+// offer are permitted; source must fix first before opening. This models
+// the precommit structure only. A symbolic hash has no 10^8 collisions and
+// therefore does not prove the numerical SAS guessing probability.
+builtins: hashing
+
+restriction Equality:
+  "All x y #i. Eq(x,y) @ i ==> x = y"
+
+rule Commit_Offer:
+  [ Fr(~sid), In(commitment) ]
+  --[ Committed(~sid,commitment) ]->
+  [ !OfferCommit(~sid,commitment), Out(~sid) ]
+
+rule Source_First:
+  [ !OfferCommit(sid,commitment), Fr(~first) ]
+  --[ FirstChosen(sid,~first) ]->
+  [ SourcePending(sid,~first,commitment), Out(<sid,~first>) ]
+
+rule Open_Reply:
+  [ SourcePending(sid,first,commitment), In(nonce) ]
+  --[ Eq(h(nonce),commitment), // PRECOMMIT_OPEN
+      Opened(sid,first,nonce) ]->
+  [ Out(h(<'sas',sid,commitment,first,nonce>)) ]
+
+lemma precommit_two_scans: exists-trace
+  "Ex s n a b #c #f #g #u #v. Committed(s,h(n)) @ c
+    & FirstChosen(s,a) @ f & FirstChosen(s,b) @ g
+    & Opened(s,a,n) @ u & Opened(s,b,n) @ v
+    & not (a = b) & #c < #f & #c < #g & #f < #u & #g < #v"
+
+lemma precommit_one_nonce_for_offer:
+  "All s a b n m #i #j. Opened(s,a,n) @ i & Opened(s,b,m) @ j ==> n = m"
+
+lemma precommit_order_before_open:
+  "All s f n #i. Opened(s,f,n) @ i
+    ==> (Ex #c #j. Committed(s,h(n)) @ c & FirstChosen(s,f) @ j & #c < #j & #j < #i)"
+
+end

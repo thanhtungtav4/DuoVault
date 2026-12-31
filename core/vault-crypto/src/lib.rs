@@ -61,3 +61,9 @@ mod vectors;
 #[cfg(test)]
 #[path = "../../test-vectors/parser_cases.rs"]
 mod parser_cases;
+
+#[cfg(test)]
+mod h5_exposure;
+
+#[cfg(test)]
+mod h5_parser_properties;
