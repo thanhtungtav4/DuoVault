@@ -5185,7 +5185,7 @@ fn u_each_actor_operation_and_block_reason() {
                 UpgradeLegacy => index == 0,
                 _ => r_actor_expected(op, index),
             };
-            for phase in [OPEN, CLOSURE, CLOSURE_COPY] {
+            for phase in 0..=DELETED {
                 for reason in 0..13 {
                     let mut b = j.snap().clone();
                     b.phase = phase;
@@ -5252,7 +5252,8 @@ fn u_each_actor_operation_and_block_reason() {
                                     | ItemRestore
                                     | ItemWithdrawOnLeave
                             ) {
-                                permitted &= phase == OPEN && !(5..=9).contains(&reason);
+                                permitted &=
+                                    matches!(phase, OPEN | WAITING) && !(5..=9).contains(&reason);
                                 if matches!(op, UploadCommit | ManifestReconcile) && index == 2 {
                                     permitted &= reason != 10;
                                 }
@@ -5271,7 +5272,7 @@ fn u_each_actor_operation_and_block_reason() {
             }
         }
     }
-    assert_eq!(count, OPERATIONS.len() * 5 * 3 * 13);
+    assert_eq!(count, OPERATIONS.len() * 5 * 8 * 13);
     println!("U actor/op/phase/block reason: {count} cases");
 }
 
@@ -5619,7 +5620,7 @@ fn u_state_hash_binds_each_transition_evidence_field() {
     let Some(TransitionEvidence::Transfer(e)) = base.evidence else {
         unreachable!()
     };
-    for axis in 0..16 {
+    for axis in 0..17 {
         let mut a = base.clone();
         let mut bad = e;
         match axis {
@@ -5639,6 +5640,7 @@ fn u_state_hash_binds_each_transition_evidence_field() {
             13 => bad.limit += 1,
             14 => bad.owned_before += 1,
             15 => bad.max_owned += 1,
+            16 => bad.deadline = Some(11000),
             _ => unreachable!(),
         }
         a.evidence = Some(TransitionEvidence::Transfer(bad));
@@ -5649,7 +5651,7 @@ fn u_state_hash_binds_each_transition_evidence_field() {
     let Some(TransitionEvidence::Configuration(e)) = base.evidence else {
         unreachable!()
     };
-    for axis in 0..9 {
+    for axis in 0..10 {
         let mut a = base.clone();
         let mut bad = e;
         match axis {
@@ -5662,6 +5664,7 @@ fn u_state_hash_binds_each_transition_evidence_field() {
             6 => bad.prior.as_mut().unwrap().seconds += 1,
             7 => bad.proposed.as_mut().unwrap().seconds += 1,
             8 => bad.proposed.as_mut().unwrap().origin = ExpiryOrigin::Join,
+            9 => bad.prior.as_mut().unwrap().origin = ExpiryOrigin::Join,
             _ => unreachable!(),
         }
         a.evidence = Some(TransitionEvidence::Configuration(bad));

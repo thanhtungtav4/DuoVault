@@ -1,5 +1,11 @@
 # S — Ghép đôi: các mô hình giao thức nhỏ
 
+71/71 là **verdict khớp kỳ vọng** gồm 15 witness, 19 all-traces verified
+và 37 negative controls; không phải 71 proof. Trong 19 all-traces,
+`sas_selected_source_auth` là điều kiện bằng nhau tại event Accepted
+(ideal full-hash comparison); 18 còn lại xét vết qua các event/thông tin
+đối thủ, vẫn là hợp đồng theo giả định, không phải proof cho protocol thật.
+
 Phạm vi: test/formal, không sửa Rust production, không khóa wire, không
 đóng G2. Các kết quả P (14 mô hình rời) và theory nguyên không được cộng
 với kết quả này. S kiểm riêng interface và tính chất có trace, không phải
@@ -30,24 +36,25 @@ không dùng nó như một thuật toán, wire fingerprint hay thay HPKE/Noise.
 không được suy từ theorem lộ identity sang lộ one-time seed hoặc RAM
 capture của live session.
 
-## Lập luận nối các interface (chưa phải composition proof)
+## Interface giả định và khoảng trống nối (chưa phải composition proof)
 
 1. **Offer signature/QR** cho đúng device key + ephemeral KEM key của
    offer đang được quét theo independently scanned hash (P:382-400).
-   Đây là điều kiện Scanned(sid,qr,offerHash,xpk,pkPQ) của các theory
-   hybrid/QR. Nút trust là QR thật trên màn hình, không phải chữ ký offer
+   Điều kiện tương tự mong muốn tại Scanned(sid,qr,offerHash,xpk,pkPQ)
+   của các theory hybrid/QR, nhưng term khác schema (bảng U bên dưới). Nút trust là QR thật trên màn hình, không phải chữ ký offer
    self-signed. Body cryptographic format, expiry/suite và account
    enrollment/PoP vẫn ngoài mô hình.
 2. **Hybrid** tạo secret context-bound của một honest encapsulation cho
    cùng offer/hash/encap; do KEM ideal + one component not disclosed,
    attacker quan sát/copy QR chưa biết psk của *honest* phiên đó. Đây
-   là điều kiện InitiatorContext / DOffer secret psk ở theory Noise.
+   là giả định tương tự InitiatorContext / DOffer secret psk ở theory Noise;
+   không có phép nối exact `encap`/`oh`.
    Phân nhánh QR-factor kiểm chiều độc lập: nếu cả KEM component lộ nhưng
    QR thật còn bí mật, secret PSK vẫn được giữ trong algebra model.
    Không dùng theorem này để cấp bí mật cho adversary chủ động đóng vai
    source vì nó biết encapsulation coins của nó.
 3. **Noise** đưa authenticated first/reply, transcript và key session,
-   với secret psk và ephemeral DH bên honest. Đây đỡ một phần interface
+   với secret psk và ephemeral DH bên honest. Đây gợi ý một phần interface
    AuthenticatedFirst/Reply/ChannelFinal của SAS, nhưng không tự cho
    identity source nếu QR bị copy. Một người khác có QR và là device
    xác minh có thể tạo channel của mình. SAS coi channel attacker đó
@@ -80,6 +87,29 @@ freshness/compromise registry, side channel, zeroize/erasure, entropy hoặc
 computational SAS. Không cộng kết quả này vào 5/56 theory nguyên hay P
 130/130. Không đổi mã chạy thật, không đóng G2/H1, cần độc lập review
 assumptions và phép nối trước khi dùng làm gate.
+
+## U — ánh xạ term thực tế và giới hạn
+
+SAS trong model là **hash đầy đủ lý tưởng**, không phải phân phối 8 chữ số
+(modulo 10^8) của code thật. Noise chỉ là phép chiếu symbolic DH/AEAD/PSK,
+không phải Noise state machine hay Snow thực. QR public/copy được trong
+hybrid và consent, nhưng QR secret là giả định riêng của QR-factor; không
+ghép hai giả định đối lập thành cùng một theorem.
+
+| Bên phát | Bên nhận | Phần chung và điều thiếu |
+| --- | --- | --- |
+| offer-signature: `Scanned(sid,device,kem,oh)` | hybrid/key-leak/QR: `Scanned(sid,qr,oh,xp,qp)` | sid/oh là tên tương ứng, oh constructor và arity khác; kem không tách thành xp/qp, không có qr. Không nối được. |
+| hybrid: `HonestPsk(sid,ep,ct,psk)` / `ReceiverPsk` | noise-psk: `InitiatorContext(sid,oh,encap,psk,commit,lt)` / `DOffer` | ep/ct có thể là phần encap, nhưng Noise tạo encap/psk/oh độc lập, chưa bind hash/commit/identity. Không nối được. |
+| qr-factor: `BothKemKeysExposed(sid)` + QR secret | hybrid/key-leak: QR public, chỉ một component disclosed | Không cùng tập đối thủ; không nối được / không cộng hai bí mật. |
+| noise-psk: `DestinationReply(sid,oh,encap,ei,er,k,t)` / `SourceComplete` | noise-late-psk: `Established(sid,k)` / `LateDisclosure` | Cần matching roles và erasure, projection event rời; không nối được thành active authentication sau leak. |
+| noise-psk: `SourceFirst`, `DestinationReply`, `SourceComplete` | sas-consent: `AuthenticatedFirst(sid,first,selected,oh)`, `Reply(sid,first,oh,nonce)`, `ChannelFinal(sid,first,selected)` | thiếu source identity, first wire, nonce và transcript mapping. Không nối được. |
+| sas-precommit: `Committed(s,h(n))`, `FirstChosen(s,f)`, `Opened(s,f,n)` | sas-consent: `HonestScan(sid,selected,oh,commit)` / `SourceShow` / `Compared(sid,selected,actual,code)` | h(n) tương ứng commitment ideal, f chưa bind first message/device, no shared state. Không nối được. |
+| sas-consent: `ChannelFinal(sid,first,actual)` | final-signature: `SourceSigned(src,transfer,dest,transcript,material)` / `FinalAccepted` | thiếu transfer/dest/terms/material và exact transcript; independent VerifiedSource không từ SAS. Không nối được. |
+| Noise k, final signed material | P pair-secrecy `Fr(channel)` / `Sent(sid,package)` và pair-gate `Snapshot` | k/channel và material/package chưa ánh xạ; P gate comparison generated separately. Không nối được. |
+
+Không dùng các bảng term như proof trace refinement; chưa chứng minh bao
+phủ mọi vết đối thủ (kể cả replay/timing/compromise), không claim model
+mạnh hơn toàn bộ theory gốc. Giữ raw verdict và công thức đã chạy.
 
 ## Kết quả đã chạy, chỉ tính riêng S
 

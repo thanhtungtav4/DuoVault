@@ -360,7 +360,7 @@ chuyển chủ vẫn giữ chain identity; metadata vẫn nằm trong chữ ký.
 Không phải server thật, không chứng minh DB/KMS/marker durability
 hoặc proof root list, không cộng vào kết luận G2.
 
-## 7. V2 (Q) — đặc tả đóng và nguyên mẫu chỉ kiểm thử
+## 7. V2 (Q) — đặc tả đề xuất và nguyên mẫu chỉ kiểm thử
 
 Đây là **ĐỀ XUẤT**, chưa khóa wire, không cấp phép route hay quyết định
 nghiệp vụ mới. Các mục 1–6 mô tả J/J2/J3; quy tắc dưới đây thay quy tắc
@@ -512,7 +512,7 @@ hoặc re-bootstrap, sai scope/owner/counter/actor, có raw head chưa commit
 
 Legacy upgrade đề xuất sequence 1 cho Space chưa từng có receipt chain:
 khóa Space row và unique registry cùng giao dịch, lấy independently
-verified actual DVMF position/anchor (nếu đã có) và đầy đủ snapshot cũ;
+verified actual DVMF position/anchor **bắt buộc** và đầy đủ snapshot cũ;
 giữ ordinal, hash, scope và E/P/B; mọi trường payload giữ nguyên theo §7.7; invalidation M/G/U+1 để old mapping
 không viết được. Model chỉ cho bridge có independent anchor/position
 đã được tin cậy, không tạo lại ordinal 1 hoặc head giả. Nếu không có
@@ -525,7 +525,8 @@ head đã bị invalidate.
 
 Local trust marker có state Empty -> Anchored (đối chiếu độc lập), Hold
 hoặc ReconciledReadOnly. Không reset checkpoint. Mọi write base kiểm
-chuỗi/historical key list, exact mapping cùng epoch/owner, snapshot
+chuỗi/historical key list, exact mapping cùng epoch/owner, và đối với
+member thì manifest đã commit ở membership version hiện hành, snapshot
 current, scope và quyền live. LiveWriteAuthority là capability opaque
 không Clone/Copy, chỉ mint từ transaction giả lập sau kiểm hàng DB,
 actor, fingerprint, key scope và domain permission. CAS move-consumes
@@ -560,7 +561,9 @@ link lẻ. Nhánh chọn phải đến đúng anchored sequence, không tự cat
 các commits sau. Re-issue khác metadata có thể lan raw link tới những
 receipt sau; so toàn bộ content chain, không đòi raw prefix sau điểm
 mismatch giống nhau. Mismatch lặp/selected digest khác hoặc approval cũ
-không tự đổi quyết định. Sau hòa giải, giữ read-only và audit cả hai
+không tự đổi quyết định. U giữ sổ request ID đã dùng chung cho mọi local
+marker cùng registry; một lần resolve thành công tiêu hao ID nguyên tử
+trong model RAM. DB durable/CAS và recovery sau crash chưa được chứng minh. Sau hòa giải, giữ read-only và audit cả hai
 digests; cần xác minh authority live mới ở luồng riêng nếu được duyệt.
 
 Hai phương án cần Smith chốt:
@@ -673,8 +676,10 @@ hạn, không over-limit, cloud migration Idle, không fence chính thiết bị
 không cut của account/chủ và nếu là thành viên thì permission can_add.
 Item mutation kiểm các nguyên nhân chặn riêng (permission delete-own-item
 và identity của item vẫn do source operation có thẩm quyền chứng minh).
-Owner cut chặn cả Space, member cut chặn member tương ứng; cut của chủ cũ
-không biến mất khi chuyển chủ. Hết hạn được mô hình hóa thận trọng chặn
+Trong model U, owner cut chặn ordinary write của cả Space; mọi device op
+của account bị cut đều từ chối. System lane không phải chứng cứ thiết bị.
+Chỉ member chưa cut trong hai cạnh closure đã thiết lập ở §7.9 được tiếp
+chép/commit đổi chủ; cut của chủ cũ không biến mất khi chuyển chủ. Hết hạn được mô hình hóa thận trọng chặn
 ghi cả chủ và thành viên; domain hiện cho chủ một số thao tác khi hết hạn
 (backend/domain/src/lifecycle.rs:1551-1615), không phải đề nghị đổi luật.
 
@@ -728,17 +733,17 @@ backend/domain/src, fixture dưới backend/postgres/src, tại 18ced72.
 | CancelWaitingTransfer | W → O | phase | lifecycle.rs:3248-3263 |
 | CancelCopyingTransfer | C → O | phase | lifecycle.rs:3248-3263 |
 | BeginTransferCopy | W → C, A → B | phase (không security/cloud lock; W không expired) | lifecycle.rs:3312-3350 |
-| CommitTransfer | C/B → O | owner=member cũ, bỏ member, inventory chỉ chủ mới, destination đổi, clear cloud/expired cũ, over-limit theo chủ mới; cut/fence giữ | lifecycle.rs:3514-3593; space_fixture_transfer_publish_rows.rs:124 (M+ đề xuất chưa có SQL) |
+| CommitTransfer | C/B → O | owner=member cũ, bỏ member, inventory chỉ chủ mới, destination đổi, cloud/expired mới dựa trên chứng cứ độc lập; over-limit suy từ quota chủ mới, cut/fence giữ | lifecycle.rs:3514-3593; space_fixture_transfer_publish_rows.rs:124 (M+ đề xuất chưa có SQL) |
 | BeginAccountClosureTransfer | O → A | phase, cut chủ | lifecycle.rs:3773-3820; cut projection bổ sung, chưa có receipt |
 | CloseAccountDeleteSpace | O/W/C/R/P → P | phase, closure-delete marker, cut chủ | lifecycle.rs:2641-2730; cut projection bổ sung |
-| ObserveSpaceExpiry | O/W/C → giữ (set expired) hoặc R/P theo mode | phase hoặc expired false→true | lifecycle.rs:3856-3943 |
+| ObserveSpaceExpiry | O/W/C → giữ (set expired) hoặc R/P theo mode | expired=true kể cả đổi phase, Recover không tự clear | lifecycle.rs:3856-3943 (U thận trọng hơn) |
 | ExtendSpace | O/W/C → giữ | deadline mới tăng, expired true→false | lifecycle.rs:3954-4016; space_fixture_lifecycle.rs:650 |
 | ResolveOverLimit | O/W/C/A/B/R → giữ | over-limit true→false | lifecycle.rs:4024-4065 domain; chưa có adapter được duyệt |
 | SetSecurityLock | O/W/C/A/B/R → giữ | security false→true | lifecycle.rs:4084-4128; space_fixture_security.rs:154 |
 | ClearSecurityLock | O/W/C/A/B/R → giữ | security true→false, **không** account/device cut | lifecycle.rs:4153-4198 domain; chưa duyệt production |
 | SetCloudLock | O/W/C/A/B/R → giữ | cloud false→true | lifecycle.rs:4240-4275 |
 | ClearCloudLock | O/W/C/A/B/R → giữ | cloud true→false | lifecycle.rs:4288-4362 |
-| MemberJoined | O → O | none→member, chỉ thêm inventory member này; không sửa owner | lifecycle.rs:4408-4445; space_fixture_membership.rs:176 |
+| MemberJoined | O → O | none→member, thêm đúng inventory, không owner/candidate cut, model can_add/Idle; owner không đổi | lifecycle.rs:4408-4445; space_fixture_membership.rs:176 |
 | MemberDeparted | W/C→O, O/A/B/R/P→giữ, D cấm | bỏ member + đúng inventory | lifecycle.rs:4597-4660; space_fixture_membership.rs:419 |
 | ChangeDeleteMode | O/W→giữ | mode phải khác | lifecycle.rs:4682-4738; space_fixture_delete_mode.rs:249 |
 | ObserveTimePhaseChange | R/A/B→P | phase | lifecycle.rs:2894-2969 |
@@ -746,7 +751,7 @@ backend/domain/src, fixture dưới backend/postgres/src, tại 18ced72.
 | ItemRequestDeletion | O/W→giữ | item root phải khác | item_deletion.rs:924-1017; space_fixture_item_deletion.rs:482 |
 | ItemWithdrawOnLeave | O/W→giữ | item root phải khác | item_deletion.rs:938-961 (own-item evidence), fixture head như trên |
 | ItemRestore | O/W→giữ | item root phải khác | item_deletion.rs:1039-1108, fixture head như trên |
-| ConfigChange | O/W→giữ | config root, deadline và permission member-add; ít nhất một khác | space_config.rs:1983-2115,2482; chưa có full canonical receipt projection |
+| ConfigChange | O/W→giữ | config root, deadline và permission member-add; ít nhất một khác, evidence tính lại hạn trước/phương án mới | space_config.rs:1983-2115,2482; chưa có full canonical receipt projection |
 | CloudBeginManual | O→O | cloud I→C | space_cloud_migration.rs:3005-3136; space_fixture_cloud_migration.rs:304 |
 | CloudBeginAutomatic | O→O | cloud I→C | space_cloud_migration.rs:3005-3136 domain; chưa có source adapter |
 | CloudVerify | giữ | cloud C→V | space_cloud_migration.rs:3319-3363 domain; chưa có source adapter |
@@ -798,3 +803,86 @@ vậy, và các operation đồng pha phải đổi trường đúng loại. Kh�
 bố chứng minh tương đương cho mọi lịch sử; giữ các cổng phòng thủ.
 Mọi mutant có log riêng, không ghi kết quả giả hoặc hạ điều kiện kiểm.
 Không dùng kết quả R để nâng G2 hay đóng H1 production.
+
+
+### 7.9. U: siết cổng chứng cứ, không đóng đặc tả
+
+Bảng actor cut đề xuất: account tự bị cut hoặc device fenced/không primary
+→ từ chối tất cả op thiết bị; system observation được xét riêng theo bảng
+operation, không lấy system làm chữ ký hộ. Owner cut trong model đóng
+ordinary write của cả hai; không đóng mọi thao tác hệ thống. Bảng ngoại lệ
+**chỉ** `BeginTransferCopy` từ `CLOSURE` và `CommitTransfer` từ `CLOSURE_COPY`
+của member nhận chưa cut, không phải owner, không cho voluntary transfer
+hoặc member bị cut. Domain `lifecycle.rs:3312-3350,3514-3593` phân biệt
+closure origin, member recipient và bằng chứng copy/ownership; `3773-3829`
+khởi tạo closure trước khi quyền chủ bị thu hẹp. Không đề xuất một ngoại lệ
+owner thiết bị đã cut. Tích hợp account closure thật và proof bên server còn
+chờ quyết định, không thêm route.
+
+`ConfigEvidence` là historical fact độc lập, có clock, creation/join và hai
+expiry term (origin, duration). `space_config.rs:2824-2872` cho tăng/rút bớt
+thời lượng hoặc bỏ giới hạn trước hạn, không sửa khi deadline đã tới,
+không đổi origin sau khi join; thêm limit sau join chỉ FromJoin. Model
+kiểm phép cộng checked, duration dương, joined timestamp hợp lệ, clock
+trước cả hai deadline (nếu có), `expired` false, so đúng deadline suy ra từ
+term. `None` chưa là deadline tuyệt đối trong FromJoin chưa join; không
+phải giấy phép ghi từ deadline chưa biết. `ExtendSpace` là đường riêng;
+source reauth, config root đầy đủ, access mode/behavior, thời hạn mở rộng
+so với clock và thời gian độc lập vẫn do adapter thực chứng minh. Không
+dùng `observed_at` tự khai trong receipt issuance để tính hạn.
+
+`TransferEvidence` ở model là witness independent historical authority
+cho source/chủ cũ/recipient/destination, copy verified và storage authorized,
+required bytes = verified bytes, used_after đủ chứa copy, thời điểm/cửa sổ
+≤ 900 s, deadline chủ mới (explicit unlimited hoặc còn trong tương lai),
+quota bytes và ownership count/limit. Thiếu/sai chứng cứ thì từ chối.
+Cloud lock false chỉ từ destination được chứng thực; expired false từ
+deadline mới hợp lệ; over-limit = used_after > limit **hoặc** owned_before
+≥ max_owned. Không lấy cờ quota/storage/deadline đích tự chứng minh.
+`lifecycle.rs:2144-2238,3469-3593` kiểm actual copy completeness,
+recipient-bound capacity/ownership proof và tính over-limit, `quota.rs:217-232`
+phân biệt received transfer. Model gộp cửa sổ của các proof, giả định
+nguồn lịch sử authentic và bound với operation; chưa kiểm proof object,
+transfer ID, Space ID/window từng proof, token, pending source deletion,
+reauth hay CAS database thật. Wire format chưa chốt. Hai loại witness
+được bind trong state hash; không nhét witness vào event khác/root.
+
+`ObserveSpaceExpiry` đặt expired=true cả khi đi R/P. `RecoverKeep` và
+`RecoverRemove` không clear expired; mở phase không đồng nghĩa cho write;
+không chế thêm recovery deadline. Đối chiếu domain `lifecycle.rs:3856-3943`
+chỉ nhánh CeaseAccess set `expired_awaiting_extension`, DeleteSpace đi
+recovery; `2768-2851` recover chuyển Open và loại member nếu requester
+khác owner (test domain `expiry_delete_behavior_and_system_recover_removes_member`).
+Characterization 31/12 chạy trên đúng domain: sau DeleteSpace expiry và
+recover hệ thống, phase Open, expired flag false và owner `Action::AddItem`
+được aggregate authorize. Đây là kết quả ở aggregate, cần phân biệt với
+quyền ghi toàn DB: adapter upload/write ticket có
+kiểm effective expiry độc lập (`space_fixture_lifecycle.rs:1223-1234`);
+chưa kết luận production bypass. Không đổi domain.
+
+`MemberJoined` là model conservative: Open, idle cloud, permission
+member_add_allowed, owner/candidate chưa cut, không blocker. Domain
+`lifecycle.rs:4408-4445`, `membership.rs:1420-1520` và
+`space_fixture_membership.rs:155-181` kiểm phase, account Active, invite,
+quota, source cleanup và key provisioning. `member_can_add` thực là quyền
+thêm item; nguồn join không trực tiếp yêu cầu quyền đó. Model hạn chế hơn
+source với read-only join và cloud migration; Smith cần chốt tách quyền
+join/view và quyền ghi trước adapter thật, không được tự chặn khách hợp lệ.
+Mốc manifest trước join không mang membership hiện hành: member không
+mint write base và không tự publish manifest từ head đó. Owner còn thẩm
+quyền publish manifest ký đúng membership mới trước, rồi member mới có
+thể mint/commit với live authority mới. Không claim provision/HPKE hoặc
+production membership receipt đã triển khai.
+
+Legacy existing space không có manifest/anchor tin cậy dùng nhánh
+`LegacyUnanchored` từ chối bootstrap; **chỉ xem/xuất theo chính sách được
+phê duyệt**, không đẩy về fresh genesis hay tự tạo marker. Smith cần chốt
+recovery cho Space legacy chưa có DVMF; model không thực hiện đọc/xuất
+hoặc chứng minh read entitlement.
+
+IssuanceMismatch: approval ký exact old/new + scope từ receipt digests,
+actor, request ID; owner hiện thời primary không cut/fence. Sau full
+validation consume ID một lần trong shared registry (không phải từng local
+marker). ReconciledReadOnly vẫn không chuyển thành writable. Model RAM
+không chứng minh durable ledger, crash, multi-worker transaction hay policy
+reauth thật. Không mở G2 hoặc chính sách unlock.

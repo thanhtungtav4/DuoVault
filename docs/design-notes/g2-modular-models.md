@@ -1,9 +1,12 @@
 # Đề xuất kiểm chứng phân mô-đun G2 (P)
 
+130/130 là **verdict khớp kỳ vọng**, gồm 22 witness, 49 all-traces verified và
+59 negative controls; không phải 130 proof. Trong 49 all-traces, 30 thuộc
+bốn gate so khớp cục bộ, 19 thuộc các hợp đồng lịch sử/nguồn gốc/bí mật.
 Không thay thế G2, không quyết định codec/thuật toán hay runtime. Theory
-nguyên O chỉ 5/56 verdict; thời gian, source/ranking và tăng precomputation
-không giúp. Mục tiêu là các hợp đồng nhỏ, đối thủ ít nhất mạnh bằng mô hình
-gốc đối với *mệnh đề được xét*. Không suy chứng minh hợp thành khi chưa có
+nguyên O chỉ 5/56 verdict. Đối thủ khác nhau theo từng projection; không
+khẳng định ít nhất mạnh bằng theory gốc khi chưa có trace simulation.
+Không suy chứng minh hợp thành khi chưa có
 ánh xạ vết/event và chứng minh giao diện. Tính bí mật không suy ra từ kiểm
 quyền, tính xác thực không suy từ tính bí mật.
 
@@ -18,11 +21,11 @@ quyền, tính xác thực không suy từ tính bí mật.
 
 Đừng đọc 130/130 như mức hoàn thành G2. Các mục nặng nhẹ khác nhau:
 
-- **66/130 là cổng so khớp cục bộ** (`epoch`, `pair-gate`, `receipt-gate`,
+- **66/130 là verdict của nhóm cổng so khớp cục bộ** (`epoch`, `pair-gate`, `receipt-gate`,
   `fork-gate`). Lemma an toàn ở đây gần như suy thẳng từ phép so sánh có sẵn
   trong luật. Chúng cho biết thiếu một phép kiểm thì hỏng thuộc tính nào,
   không cho biết thiết kế đã đủ phép kiểm.
-- **64/130 nói về lịch sử, nguồn gốc hoặc bí mật**: thu hồi, chống phát lại,
+- **64/130 là verdict của nhóm lịch sử, nguồn gốc hoặc bí mật**: thu hồi, chống phát lại,
   chữ ký có nguồn, vật liệu mới sau thu hồi, đóng băng. Phần này có giá trị
   hơn nhưng vẫn dựa trên mật mã lý tưởng và giả định giao diện.
 - **Chưa có gì** về Noise, PSK, KEM, xác suất trùng mã so, lộ khóa ký về sau,
@@ -298,3 +301,22 @@ combined epoch attempts and rejected/surviving mutant trials are recorded
 separately. No formula, bound, or original theory changed. The 14 modular
 theories are separate conditional contracts; no proof of composition or
 runtime implementation, no new original G2 count.
+
+
+## U — bảng ánh xạ term, chưa có phép ghép
+
+| Bên phát | Bên nhận (term đích) | Ánh xạ điều kiện / phần còn thiếu |
+| --- | --- | --- |
+| `modular-epoch`: `Snapshot(s,e,m,r,status)` / `Allowed(...)` | `epoch-revoke`: `Device(s,r,status)` / `Allowed(s,r)`; `epoch-advance`: `Current(s,e)` / `Rotated(s,e,next)` | s/r và s/e là chiếu cục bộ; mỗi theory còn thiếu m/e hoặc r/m. Không chứng minh cùng snapshot atomic, không nối được trực tiếp. |
+| `epoch`: r device token, s/e/m | `grant-origin`: `GrantIssued(owner,s,e,m,r,key)`, r=pk(rsk) | Cần registry device→public key, role và epoch; r khác kiểu, không nối được. |
+| `grant-origin`: payload `<grant,s,e,m,r,key>` | `grant-secrecy`: `<grant,s,e,key>` / `Rotated(s,e,newkey,newdek,content)` | Thiếu membership, issuer và signature ở đích; độc lập secret mới, không nối được thành grant hợp lệ. |
+| `pair-gate`: `Snapshot(sid,src,dst,t,compared)` / `Allowed` | `pair-lifecycle`: `UserCompared(sid)`, `Sent(sid)`, `Accepted(sid)` | Chỉ sid có hình thức tương ứng; lifecycle không có src/dst/t, gate sinh `compared` độc lập. Không nối được. |
+| `pair-origin`: `SignedTerms(key,msg)` / `AcceptedTerms(key,msg)` | `pair-gate` tuple sid/src/dst/t/scope; `pair-secrecy`: `Sent(sid,package)` / `Received` | msg chưa phân kiểu, không có ánh xạ transcript/terms/key/package; channel của secrecy là Fr độc lập QR. Không nối được. |
+| `receipt-origin`: `Committed(s,q,body)` / `Issued(s,q,body,key)` | `receipt-gate`: `Snapshot(scope,seq,prior,link,pos,fence,content,key,trust)` | body không cấu trúc và q public; thiếu prior/raw digest/position/fences/anchor. Không nối được. |
+| `receipt-gate`: seq và `Allowed(...)` | `receipt-replay`: `Next(s,seq)` / `Accepted(s,wire)` | seq là fresh symbolic tại replay, không checked integer/ordinal hoặc raw link. Không nối được. |
+| `receipt-origin` verify scope/sequence/signature | `fork-gate`: `ReceiptVerified(s,q,k,c,m)` / `Evidence(...,receipt)` | fork input được gắn fact qua ideal source; không derive từ signed body hoặc content/issuance split. Không nối được. |
+| `fork-gate`: report trên hai commitments đúng tuple | `fork-lifecycle`: `Frozen(s)` / `Active(s)`, `AnchorChecked(s,c)` | `Freeze` rule tiêu Active độc lập, không mang receipt pair/q/key. Không nối được. |
+
+Những chiếu term này không chứng minh bảo toàn từng bước/đối thủ; chúng
+chỉ chỉ ra interface adapter cần xây và kiểm độc lập. Giữ nguyên theory
+và raw verdict P đã chạy, không thêm proof hoặc mở gate.
