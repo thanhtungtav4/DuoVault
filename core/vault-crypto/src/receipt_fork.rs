@@ -81,6 +81,9 @@ impl Context {
 /// ```compile_fail
 /// let _ = duovault_vault_crypto::receipt_fork::VerifiedReceipt { context: todo!(), content: [0;32], issuance: [0;32], prior_content: [0;32], prior_issuance: [0;32] };
 /// ```
+/// ```compile_fail
+/// let _ = duovault_vault_crypto::receipt_fork::VerifiedReceipt::model_verified(todo!(), [0;32], [0;32], [0;32], [0;32]);
+/// ```
 #[derive(Debug)]
 pub struct VerifiedReceipt {
     context: Context,

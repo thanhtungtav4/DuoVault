@@ -431,3 +431,27 @@ fn v7_real_foreign_proposal_never_reports_for_expected_space() {
         Verdict::Rejected
     ));
 }
+
+#[test]
+fn v7_real_token_producer_rejects_wrong_expected_history() {
+    let f = Fixture::new();
+    let j = Journey::base(&f);
+    let keys = f.keys();
+    let receipt = j.last();
+    let correct = model_context(&keys, receipt);
+    assert!(verified_model(&keys, f.chain, correct, receipt).is_ok());
+    let different_scope =
+        Chain::new([99; 16], correct.chain().account(), correct.chain().space()).unwrap();
+    for expected in [
+        Context::new(different_scope, correct.sequence(), correct.key()).unwrap(),
+        Context::new(correct.chain(), correct.sequence() + 1, correct.key()).unwrap(),
+        Context::new(
+            correct.chain(),
+            correct.sequence(),
+            keys.keys[&2].public.to_bytes(),
+        )
+        .unwrap(),
+    ] {
+        assert!(verified_model(&keys, f.chain, expected, receipt).is_err());
+    }
+}

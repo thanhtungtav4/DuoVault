@@ -255,6 +255,14 @@ fn take<const N: usize>(rest: &mut &[u8]) -> Result<[u8; N], HistoryError> {
 /// use duovault_vault_store::space_history::SpaceHistory;
 /// fn cannot_unfreeze<A: duovault_vault_store::AnchorStore>(s: &mut SpaceHistory<A>) { s.unfreeze().unwrap(); }
 /// ```
+/// ```compile_fail
+/// use duovault_vault_store::space_history::{SpaceHistory, HistoryPoint};
+/// fn cannot_bootstrap_raw<A: duovault_vault_store::AnchorStore>(s: &mut SpaceHistory<A>, p: HistoryPoint) { s.bootstrap_point(p).unwrap(); }
+/// ```
+/// ```compile_fail
+/// use duovault_vault_store::space_history::SpaceHistory;
+/// fn cannot_freeze_raw<A: duovault_vault_store::AnchorStore>(s: &mut SpaceHistory<A>) { s.freeze(todo!()).unwrap(); }
+/// ```
 pub struct SpaceHistory<A> {
     _held: Arc<Held>,
     anchors: A,
@@ -937,6 +945,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn v7_space_real_directory_excludes_second_handle() {
+        use crate::disk::StdDisk;
+        let root = std::env::temp_dir().join(format!("duovault-v7-history-{}", std::process::id()));
+        let anchor = Anchor::default();
+        let history_chain = chain(13);
+        {
+            let disk = StdDisk::open(&root, || None).unwrap();
+            let mut store = SpaceHistory::open(&disk, anchor.clone(), history_chain).unwrap();
+            assert_eq!(
+                SpaceHistory::open(&disk, anchor.clone(), history_chain).err(),
+                Some(HistoryError::Storage(Error::InUse))
+            );
+            assert_eq!(StdDisk::open(&root, || None).err(), Some(Error::InUse));
+            store
+                .bootstrap_point(point(history_chain, 1, 2, 4))
+                .unwrap();
+            store.freeze(proof(history_chain)).unwrap();
+        }
+        {
+            let disk = StdDisk::open(&root, || None).unwrap();
+            let mut reopened = SpaceHistory::open(&disk, anchor, history_chain).unwrap();
+            frozen(
+                &mut reopened,
+                history_chain,
+                Some(point(history_chain, 1, 2, 4)),
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
