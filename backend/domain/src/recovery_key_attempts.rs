@@ -1482,6 +1482,52 @@ mod tests {
     }
 
     #[test]
+    fn g4_cooldown_each_deadline_and_next_second() {
+        for (count, wait) in [
+            (5, 900),
+            (6, 3600),
+            (7, 14400),
+            (8, 43200),
+            (9, 86400),
+            (10, 86400),
+        ] {
+            for offset in [-1, 0, 1] {
+                let mut state = fresh(0);
+                let deadline = drive_failures(&mut state, count, 0) + wait;
+                let before = state.to_record();
+                let now = deadline + offset;
+                let result = state
+                    .begin_attempt(
+                        RecoveryKeyAttemptId::new(),
+                        RecoveryKeyAttemptPurpose::VerifyCheck,
+                        1,
+                        at(now),
+                    )
+                    .unwrap();
+                match result {
+                    RecoveryKeyBeginOutcome::Rejected { reason, effects } => {
+                        assert_eq!(offset, -1);
+                        assert_eq!(
+                            reason,
+                            RecoveryKeyBeginRejection::Cooldown {
+                                retry_after: at(deadline)
+                            }
+                        );
+                        assert!(effects.is_empty());
+                        assert_eq!(state.to_record(), before);
+                    }
+                    RecoveryKeyBeginOutcome::Admitted { admission, effects } => {
+                        assert!(offset >= 0);
+                        assert_eq!(admission.begun_at, at(now));
+                        assert_eq!(admission.expires_at, at(now + 120));
+                        assert!(effects.is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cooldown_half_open_boundary_and_rejection_no_mutate() {
         let mut aggregate = fresh(0);
         let last_failure = drive_failures(&mut aggregate, 5, 0);

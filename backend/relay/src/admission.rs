@@ -1862,6 +1862,63 @@ mod tests {
     }
 
     #[test]
+    fn g4_relay_rejection_preserves_existing_admission_at_same_tick() {
+        let max = 5_368_709_120;
+        for channel in [
+            VaultTransferChannel::RealtimeRelay,
+            VaultTransferChannel::StoreAndForward,
+        ] {
+            let mut ledger = ledger();
+            let now = UnixSeconds::new(17);
+            let first = VaultTransferId::new();
+            assert!(matches!(
+                admit_matching_expected(
+                    &mut ledger,
+                    now,
+                    first,
+                    VaultTransferChannel::RealtimeRelay,
+                    max,
+                    MANIFEST_DIGEST
+                ),
+                Ok(AdmissionOutcome::Admitted(_))
+            ));
+            let before = ledger.to_record();
+            let id = VaultTransferId::new();
+            for (size, digest) in [
+                (0, MANIFEST_DIGEST),
+                (max + 1, MANIFEST_DIGEST),
+                (u64::MAX, MANIFEST_DIGEST),
+                (max, [0; 32]),
+            ] {
+                assert_eq!(
+                    admit_matching_expected(&mut ledger, now, id, channel, size, digest)
+                        .map(|_| ()),
+                    Err(RelayAdmissionError::InvalidDeclaredBytes)
+                );
+                let after = ledger.to_record();
+                assert_eq!(after.account_id, before.account_id);
+                assert_eq!(after.last_observed, before.last_observed);
+                assert_eq!(after.active_store_forward, before.active_store_forward);
+                assert_eq!(after.records.len(), 1);
+                let a = &after.records[0];
+                let b = &before.records[0];
+                assert_eq!(a.transfer_id, b.transfer_id);
+                assert_eq!(a.channel, b.channel);
+                assert_eq!(a.admitted_at, b.admitted_at);
+                assert_eq!(
+                    a.declared_vault_ciphertext_bytes,
+                    b.declared_vault_ciphertext_bytes
+                );
+                assert!(a.manifest_digest == b.manifest_digest);
+            }
+            assert!(matches!(
+                admit_matching_expected(&mut ledger, now, id, channel, max, MANIFEST_DIGEST),
+                Ok(AdmissionOutcome::Admitted(_))
+            ));
+        }
+    }
+
+    #[test]
     fn security_poc_declared_over_relay_max_and_zero_digest_rejected_fail_closed() {
         // Khai báo vượt trần relay 5 GiB (kể cả giá trị mà trần
         // gói cũ vừa u64 nhưng +10% retry tràn) và digest 0 đều

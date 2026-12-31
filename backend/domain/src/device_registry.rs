@@ -21896,6 +21896,69 @@ mod tests {
     /// chối không prune, begin thành công prune mốc
     /// `<= now - 86_400` và giữ tối đa 10 mốc gần nhất.
     #[test]
+    fn g4_pending_bursts_independent_window_edges() {
+        for (limit, window) in [(5, 3600), (10, 86400)] {
+            for offset in [-1, 0, 1] {
+                let f = fx();
+                let mut registry = agg(&f);
+                for i in 0..limit {
+                    let now = at(if i < 5 { 0 } else { 3600 });
+                    let id = PendingDeviceEnrollmentId::new();
+                    assert!(matches!(
+                        begin_result(
+                            &f,
+                            &mut registry,
+                            id,
+                            DeviceId::new(),
+                            pending_binding(),
+                            now
+                        )
+                        .unwrap(),
+                        PendingDeviceOutcome::PendingCreated { .. }
+                    ));
+                    assert!(matches!(
+                        cancel_result(&f, &mut registry, id, f.primary, now).unwrap(),
+                        PendingDeviceOutcome::PendingCancelled { .. }
+                    ));
+                }
+                let before = registry.to_record();
+                let now = at(window + offset);
+                let result = begin_result(
+                    &f,
+                    &mut registry,
+                    PendingDeviceEnrollmentId::new(),
+                    DeviceId::new(),
+                    pending_binding(),
+                    now,
+                );
+                if offset < 0 {
+                    assert_eq!(
+                        result,
+                        Err(DeviceRegistryError::PendingBeginRateLimitReached)
+                    );
+                    let after = registry.to_record();
+                    assert_eq!(after.generation, before.generation);
+                    assert_eq!(after.devices, before.devices);
+                    assert_eq!(after.primary_device_id, before.primary_device_id);
+                    assert_eq!(after.pending_device, before.pending_device);
+                    assert_eq!(after.pending_begin_history, before.pending_begin_history);
+                    assert_eq!(after.last_event_at, before.last_event_at);
+                    assert_eq!(after.last_operation, before.last_operation);
+                    assert_eq!(after.account_id, before.account_id);
+                    assert_eq!(after.created_at, before.created_at);
+                } else {
+                    assert!(matches!(
+                        result,
+                        Ok(PendingDeviceOutcome::PendingCreated { .. })
+                    ));
+                    assert_eq!(registry.pending_begin_history().len(), 6);
+                    assert_eq!(registry.pending_begin_history().last(), Some(&now));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pending_begin_rate_limit_hour_day_boundaries_and_prune_ac28() {
         let f = fx();
         let mut aggregate = agg(&f);

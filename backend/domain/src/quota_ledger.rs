@@ -5529,6 +5529,53 @@ mod tests {
     }
 
     #[test]
+    fn g4_last_byte_contenders_in_both_commit_orders() {
+        for (winner, loser) in [(1, 2), (2, 1)] {
+            let mut ledger = new_ledger(owner());
+            let mut attempt = |id| {
+                let request = binding(id, 1, owner(), owner(), 1, 10, false);
+                let result =
+                    reserve_full(&mut ledger, request, ByteCount::new(1), None, op(id), 10);
+                let r = ledger.to_record();
+                (
+                    result,
+                    (
+                        r.generation,
+                        r.entries,
+                        r.markers,
+                        r.counters,
+                        r.phase,
+                        r.last_operation,
+                        r.last_operation_at,
+                        r.last_occurred_at,
+                    ),
+                )
+            };
+            let (first, committed) = attempt(winner);
+            assert_applied(
+                first.unwrap(),
+                QuotaLedgerEffect::QuotaReserved {
+                    item_id: item(winner),
+                    bytes: ByteCount::new(1),
+                    provider_reserved: false,
+                },
+            );
+            let (second, after) = attempt(loser);
+            assert_eq!(
+                second.err(),
+                Some(QuotaLedgerError::AppQuotaExceeded {
+                    shortfall: ByteCount::new(1)
+                })
+            );
+            assert_eq!(after, committed);
+            let (retry, after) = attempt(winner);
+            assert_eq!(retry.unwrap(), QuotaLedgerOutcome::AlreadyApplied);
+            assert_eq!(after, committed);
+            assert_totals(&ledger, 0, 1, 0);
+        }
+    }
+
+    #[test]
     fn admission_app_limit_boundary_and_already_over_blocks_zero_byte_hold() {
         let mut ledger = new_ledger(owner());
         // Vừa đúng limit qua, vượt 1 byte chặn với shortfall exact.
