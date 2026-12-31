@@ -68,8 +68,8 @@ internal fun JourneyScreen(lock: () -> Unit) {
                     style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold,
                     modifier = Modifier.semantics { heading() }.testTag("demo." + journey.route))
                 if (preview == 0 && page != null) {
-                    if (journey.route in listOf("photo", "video", "playing", "spacePhoto", "spaceVideo")) {
-                        val sky = if (journey.route == "photo" || journey.route == "spacePhoto") Palette.Warning else Palette.Accent
+                    if (journey.route in listOf("photo", "video", "playing", "spacePhoto", "spaceVideo", "guestPhoto", "guestVideo")) {
+                        val sky = if (journey.route == "photo" || journey.route == "spacePhoto" || journey.route == "guestPhoto") Palette.Warning else Palette.Accent
                         Canvas(Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(20.dp))) {
                             drawRect(Brush.linearGradient(listOf(Palette.Surface3, sky)))
                             drawCircle(Palette.Text, 27.dp.toPx(), center + Offset(-52.dp.toPx(), -36.dp.toPx()))

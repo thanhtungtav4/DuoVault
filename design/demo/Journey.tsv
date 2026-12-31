@@ -30,7 +30,7 @@ offline	Cloud không kết nối	Kiểm tra mạng và kết nối của chủ. 
 mode	Chế độ truy cập	Chọn quyền xem của người thứ hai.|Cả hai luôn cần mạng để xem Space.	Theo thời hạn · 24 giờ:policy::timed,!online	Cùng online · Duyệt từng phiên:policy::online,!timed	Tự do:policy::!online,!timed
 policy	Khi xóa Space	Chốt chính sách trước khi tạo. Chỉ chủ có thể khôi phục.	Giữ 24 giờ:review::hold	Xóa ngay:review::!hold	Chọn lại:mode
 review	Tạo Mùa hè?	Mai  /  Chủ Space  ·  Cloud cá nhân|Tối đa 2 người. Thành viên chỉ xem theo mặc định.	Xác nhận tạo:room::owns	Chọn lại:mode	Hủy:spaces
-room	Mùa hè	Mai  /  Chủ Space	Mời người thứ hai:invite:!joined,!invited	Lời mời đang chờ:link:invited	Thêm từ két:add	Bình minh:spacePhoto:sharedPhoto	Sóng biển:spaceVideo:sharedVideo	Quản lý:manage	Danh sách Space:spaces	Két:vault
+room	Mùa hè	Mai  /  Chủ Space	Xem với vai An:member:joined,!expired	Mời người thứ hai:invite:!joined,!invited	Lời mời đang chờ:link:invited	Thêm từ két:add	Bình minh:spacePhoto:sharedPhoto	Sóng biển:spaceVideo:sharedVideo	Quản lý:manage	Danh sách Space:spaces	Két:vault
 manage	Quản lý Space	Mùa hè  /  Máy chính	Nhật ký:log	Nội dung:room
 log	Nhật ký	Chủ xem 90 ngày gần nhất. Thành viên chỉ xem từ khi tham gia.|Hôm nay  ·  Mai tạo Mùa hè	Quản lý:manage
 # start unlock vault spaces cloud offline cloud mode policy review room manage log manage room spaces vault
@@ -46,5 +46,10 @@ receive	Mai mời bạn	An  /  Mùa hè  ·  Chỉ xem|Tối đa hai người. N
 compare	Đối chiếu mã	An  /  Máy chính|6284   ·   3915|Đọc mã cho Mai qua kênh khác.	Chuyển sang Mai:approve	Mã khác:denied::!invited
 approve	Xác minh An	Mai  /  Máy chính|6284   ·   3915|Chỉ tiếp tục nếu An đọc đúng cả hai nhóm.	Mã khớp:confirm	Không khớp:denied::!invited
 denied	Đã hủy lời mời	Không cấp quyền. Tạo lời mời mới nếu muốn thử lại.	Về Space:room
-confirm	Xác nhận quyền xem	Mai  /  Xác thực lại cho An trên máy chính.	Hủy:room::!invited
+confirm	Xác nhận quyền xem	Mai  /  Xác thực lại cho An trên máy chính.	Xác thực và duyệt:member::joined,!invited	Hủy:room::!invited
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve denied room
+member	Mùa hè · An	Thành viên  /  Chỉ xem|Phiên mẫu trên máy tin cậy.	Xem nội dung:memberView:!online,!expired	Chuyển sang Mai:room
+memberView	Trong Space	An  /  Mùa hè|Chỉ xem khi được cấp phiên.	Bình minh:guestPhoto:sharedPhoto	Sóng biển:guestVideo:sharedVideo	Đóng:member
+guestPhoto	Bình minh	An  /  Ảnh trong Space	Đóng:member
+guestVideo	Sóng biển	An  /  Video trong Space  ·  00∶18	Đóng:member
+# start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member memberView member room
