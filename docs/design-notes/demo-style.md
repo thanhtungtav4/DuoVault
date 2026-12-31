@@ -12,7 +12,7 @@
 |7,15–17,35,44,53|backup cloud mode policy onlinePolicy free recover paid changeBackup|options|Hàng lựa chọn và chú thích|
 |9,10,20,21,39,52|vault pick add memberView auxView|grid|Ô ảnh vẽ, thời lượng, mặt két khi trống|
 |11,36|importPhoto importVideo restore|progress|Tiến trình và chú thích|
-|12,28,30|original session renew|sheet|Bảng xác nhận sát đáy|
+|12,28,30|original addPhoto addVideo session renew|sheet|Bảng xác nhận sát đáy|
 |13,22|photo video playing spacePhoto spaceVideo guestPhoto guestVideo auxPhoto auxVideo|viewer|Cảnh tràn ngang, thanh phát video|
 |14,40|spaces|spaces|Bìa Space hoặc mặt két trống|
 |17,20,23,25,27,45,46|review room manage receive member request confirm transfer waiting destination newOwner inherited|space|Thẻ thành viên, trạng thái và lưới nếu có|

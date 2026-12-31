@@ -129,3 +129,25 @@ auxPhoto	Bình minh	Pixel 8  /  Chỉ xem	Đóng:auxView
 auxVideo	Sóng biển	Pixel 8  /  Chỉ xem  ·  00∶18	Đóng:auxView
 promoted	Pixel 8 · Máy chính	Đã hết thời gian hủy trong phiên mẫu. Máy cũ không còn là máy chính.	Thiết bị:devices
 # start unlock vault pick importPhoto original vault pick importVideo original vault spaces cloud mode policy review room add addPhoto room add addVideo room vault settings devices pair devices secondary secondarySpace auxView auxPhoto auxView auxVideo auxView secondary devices move devices promoted devices
+#layout dial start bio unlock reauth
+#layout field email password changeEmail both missing
+#layout digits otp
+#layout warning wrong weak skip denied noBackup offline lost blocked mismatch
+#layout words key check
+#layout options backup cloud mode policy onlinePolicy free recover paid changeBackup
+#layout grid vault pick add memberView auxView
+#layout progress importPhoto importVideo restore
+#layout sheet original addPhoto addVideo session renew
+#layout viewer photo video playing spacePhoto spaceVideo guestPhoto guestVideo auxPhoto auxVideo
+#layout spaces spaces
+#layout space review room manage receive member request confirm transfer waiting destination newOwner inherited
+#layout invite invite link
+#layout code compare approve pair
+#layout timeline log
+#layout clock timedOut trash move succession delay
+#layout danger immediate incident report revoked leave revokeDevice delete close closing closed
+#layout profile settings
+#layout list privacy devices secondary secondarySpace secondaryDevice backups verifyBackup
+#layout messages inbox secondaryInbox notice
+#layout quota quota
+#layout status purge restored promoted changed match
