@@ -20,6 +20,21 @@ rows contains no IDs, does not acknowledge or purge rows, and is only a foundati
 for future approved monitoring. The worker has no INSERT outbox permission.
 No assertion of successful operations alert or external delivery.
 
+Migration 0074 adds the expiry outbox. The local worker adapter accepts a
+trusted internal sink and never returns the raw delivery ID. Only the sink's
+internal deduplication ledger uses the stable versioned key; operations-facing
+payloads, logs and metric labels must not contain it. The adapter reads a
+committed pending alert, releases its database lock before publication, and
+commits the exact ACK only after the sink reports durable acceptance of the
+same key. Sink errors or failed ACKs do not settle pending work. A lost reply
+can cause another submission with the same key; exactly-once visible delivery
+requires durable receiver deduplication and authenticated acceptance, including
+across worker restarts. The trusted worker DB role is still privileged to ACK;
+the adapter is not a database proof that the external receiver sent a message.
+No concrete sink, provider, recipient, production loop or delivery claim is
+introduced. Dead-letter dispatch, retries/backoff and recipient configuration
+remain outside this slice.
+
 Tests use disposable PG17, actual app and worker roles, genuine DB wall-clock
 boundaries, guard-valid historical fixture rows, retry age, live and final claims,
 concurrent sweeps, locked skip and durable count. Raw fixture claim/dead-letter
