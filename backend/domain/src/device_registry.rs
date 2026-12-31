@@ -11552,6 +11552,58 @@ mod tests {
     }
 
     #[test]
+    fn g4_primary_contenders_and_recipient_snapshots() {
+        let f = fx();
+        for (winner, loser) in [(f.secondary, f.third), (f.third, f.secondary)] {
+            let mut registry = with_secondary(&f);
+            enroll_ok(&f, &mut registry, f.third, at(15));
+            let original = snapshot(&f, &registry);
+            let mut promote = |target| {
+                let op = DeviceOperationId::new();
+                let outcome = registry.promote_primary_internal(
+                    op,
+                    target,
+                    &original,
+                    direct_promote(&f, op, target, VaultSnapshotId::new(), at(20)),
+                    presenter_session_binding(),
+                    policy(),
+                    at(20),
+                );
+                (outcome, registry.to_record())
+            };
+            let (first, before) = promote(winner);
+            assert!(matches!(first, Ok(DeviceRegistryOutcome::Promoted { .. })));
+            let (second, after) = promote(loser);
+            assert_eq!(second, Err(DeviceRegistryError::SnapshotMismatch));
+            assert_eq!(after.generation, before.generation);
+            assert_eq!(after.devices, before.devices);
+            assert_eq!(after.last_operation, before.last_operation);
+            assert_eq!(registry.active_primary_device_id(), Some(winner));
+            assert_eq!(
+                registry.trust_state(Some(loser)),
+                DeviceTrustState::TrustedSecondary
+            );
+            assert_eq!(
+                registry.primary_transferred_notification_recipients(f.primary, winner),
+                expected_recipients(vec![loser])
+            );
+            revoke_ok(&f, &mut registry, winner, loser, at(21));
+            assert_eq!(
+                registry.device_revoked_notification_recipients(loser),
+                expected_recipients(vec![f.primary, winner])
+            );
+            assert_eq!(
+                push_recipients(&registry, f.stranger),
+                expected_recipients(vec![f.primary, winner])
+            );
+            assert_eq!(
+                registry.primary_transferred_notification_recipients(f.primary, winner),
+                expected_recipients(vec![])
+            );
+        }
+    }
+
+    #[test]
     fn promote_direct_effects_old_primary_becomes_secondary_with_wipe() {
         let f = fx();
         let mut aggregate = with_secondary(&f);
