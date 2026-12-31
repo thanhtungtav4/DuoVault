@@ -182,8 +182,10 @@ private fun Details(j: Journey, style: String, height: Dp, width: Dp, unavailabl
             if (video) LinearProgressIndicator(progress = { if (r == "playing") .5f else 0f }, Modifier.fillMaxWidth())
             val icons = listOf(R.drawable.journey_people, R.drawable.journey_link, R.drawable.journey_shield, R.drawable.journey_trash)
             val names = listOf("Vào Space", "Xuất", "Thông tin", "Xóa")
+            val owner = r in setOf("photo", "video", "playing", "spacePhoto", "spaceVideo")
+            val visible = if (owner) names.indices.toList() else listOf(2)
             val columns = if (LocalDensity.current.fontScale > 1.2f) 2 else 4
-            names.indices.chunked(columns).forEach { group ->
+            visible.chunked(columns).forEach { group ->
                 Row(Modifier.fillMaxWidth()) {
                     group.forEach { i ->
                         Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button) { unavailable(names[i]) }.padding(4.dp),

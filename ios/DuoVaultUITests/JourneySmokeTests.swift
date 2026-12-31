@@ -65,6 +65,9 @@ final class JourneySmokeTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         var captured = Set<String>()
+        let readOnly: Set<String> = ["guestPhoto", "guestVideo", "auxPhoto", "auxVideo"]
+        let owner: Set<String> = ["photo", "video", "playing", "spacePhoto", "spaceVideo"]
+        var viewersChecked = Set<String>()
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "JourneySmoke", withExtension: "txt"))
         let paths = try String(contentsOf: url, encoding: .utf8)
         for path in paths.split(separator: "\n") {
@@ -82,6 +85,13 @@ final class JourneySmokeTests: XCTestCase {
                 let title = app.staticTexts["demo." + route]
                 XCTAssertTrue(title.exists || title.waitForExistence(timeout: 4), route)
                 XCTAssertTrue(app.buttons["Dữ liệu mẫu"].exists)
+                if (readOnly.contains(route) || owner.contains(route)), viewersChecked.insert(route).inserted {
+                    for label in ["Vào Space", "Xuất", "Xóa"] {
+                        XCTAssertEqual(app.buttons[label].exists, owner.contains(route), "\(route) · \(label)")
+                    }
+                    XCTAssertTrue(app.buttons["Thông tin"].exists, route)
+                    if readOnly.contains(route) { XCTAssertTrue(app.buttons["Đóng"].exists, route) }
+                }
                 if captured.insert(route).inserted {
                     let shot = XCTAttachment(screenshot: app.screenshot())
                     shot.name = "ios-" + route
@@ -91,5 +101,6 @@ final class JourneySmokeTests: XCTestCase {
             }
             app.buttons["Khóa"].tap()
         }
+        XCTAssertEqual(viewersChecked, readOnly.union(owner))
     }
 }

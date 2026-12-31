@@ -22,6 +22,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -67,6 +68,9 @@ class JourneySmokeTest {
         val test = InstrumentationRegistry.getInstrumentation()
         val paths = test.context.assets.open("JourneySmoke.txt").bufferedReader().use { it.readLines() }
         val captured = mutableSetOf<String>()
+        val readOnly = setOf("guestPhoto", "guestVideo", "auxPhoto", "auxVideo")
+        val owner = setOf("photo", "video", "playing", "spacePhoto", "spaceVideo")
+        val viewersChecked = mutableSetOf<String>()
         paths.forEach { path ->
             compose.onNodeWithText("Dữ liệu mẫu · Bắt đầu").performScrollTo().performClick()
             (listOf("start") + path.split(" ")).forEachIndexed { index, route ->
@@ -81,6 +85,14 @@ class JourneySmokeTest {
                 }
                 compose.onNodeWithTag("demo.$route").assertExists()
                 compose.onNodeWithText("Dữ liệu mẫu").assertExists()
+                if ((route in readOnly || route in owner) && viewersChecked.add(route)) {
+                    for (label in listOf("Vào Space", "Xuất", "Xóa")) {
+                        val tool = compose.onNodeWithText(label)
+                        if (route in readOnly) tool.assertDoesNotExist() else tool.assertExists()
+                    }
+                    compose.onNodeWithText("Thông tin").assertExists()
+                    if (route in readOnly) compose.onNodeWithText("Đóng").assertExists()
+                }
                 if (InstrumentationRegistry.getArguments().getString("demoShots") == "yes" && captured.add(route)) {
                     // Render only the synthetic preview hierarchy, never change secure window flags.
                     val activity = compose.activity
@@ -97,5 +109,6 @@ class JourneySmokeTest {
             }
             compose.onNodeWithContentDescription("Khóa").performClick()
         }
+        assertEquals(readOnly + owner, viewersChecked)
     }
 }

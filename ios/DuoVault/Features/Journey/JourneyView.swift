@@ -151,8 +151,10 @@ struct JourneyView: View {
                     }.padding(16).background(Theme.background.opacity(0.78), in: RoundedRectangle(cornerRadius: 16))
                 }.padding(.horizontal, -20)
             if video { ProgressView(value: route == "playing" ? 0.5 : 0).tint(Theme.accent) }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: typeSize.isAccessibilitySize ? 2 : 4)) {
-                ForEach(Array(["Vào Space", "Xuất", "Thông tin", "Xóa"].enumerated()), id: \.offset) { index, title in
+            let owner = ["photo", "video", "playing", "spacePhoto", "spaceVideo"].contains(route)
+            let tools = Array(["Vào Space", "Xuất", "Thông tin", "Xóa"].enumerated()).filter { owner || $0.offset == 2 }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: owner ? (typeSize.isAccessibilitySize ? 2 : 4) : 1)) {
+                ForEach(tools, id: \.offset) { index, title in
                     Button { unavailable = title } label: {
                         VStack(spacing: 4) {
                             Image(systemName: ["person.2", "square.and.arrow.up", "info.circle", "trash"][index])
