@@ -700,3 +700,46 @@ async fn y3_security_expiry_consume_race_one_receipt() {
     );
     reopened.close().await;
 }
+
+// Baseline red: composing the existing consume API with a failed publication
+// cannot preserve the pending alert. The intended adapter must publish first.
+async fn y4_dispatch_unavailable_sink(worker: &WorkerPgStore) -> Result<(), StoreError> {
+    assert!(worker.consume_security_email_expiry_alert().await?);
+    Err(StoreError::Unavailable) // synthetic receiver never acknowledged
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn y4_security_expiry_failure_never_acknowledges() {
+    let app = store().await;
+    let worker = WorkerPgStore::connect(&worker_config()).await.unwrap();
+    // Only synthetic alerts already committed by this fixture lane.
+    for _ in 0..500 {
+        if !worker.consume_security_email_expiry_alert().await.unwrap() {
+            break;
+        }
+    }
+    assert!(!worker.consume_security_email_expiry_alert().await.unwrap());
+    let (account, identity) = seed_login_account(&app, 100).await;
+    let (delivery, _) = pending(account, identity, 120, 60, 3).await;
+    assert_eq!(
+        y3_expire_by_claim(&mut worker_conn().await, delivery)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        y3_alert(delivery).await,
+        Some(("security_email_expired".into(), 0, false))
+    );
+    assert_eq!(
+        y4_dispatch_unavailable_sink(&worker).await,
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        y3_alert(delivery).await,
+        Some(("security_email_expired".into(), 0, false)),
+        "failed receiver must leave the committed alert pending"
+    );
+    worker.close().await;
+}
