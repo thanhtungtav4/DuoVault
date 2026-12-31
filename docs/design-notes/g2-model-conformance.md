@@ -221,15 +221,15 @@ Tên ngắn **test** (chỉ ở cột Test/đối chiếu, không phải ký hi�
 
 | Luật/restriction (dòng theory) | Hàm/tệp:dòng thật | Test & giới hạn | Trạng thái |
 |---|---|---|---|
-| `restriction Equality` :9 | RV:850 classify_pair, 806 provenance | q_provenance_signature_scope_and_key_history model only | CHƯA CÓ MÃ |
+| `restriction Equality` :9 | RV:850 classify_pair, 806 provenance | q_provenance_signature_scope_and_key_history + v7_oracle_receipt_v2_signature_scope_history (model only) | CHƯA CÓ MÃ |
 | `restriction Inequality` :11 | RV:850 content vs digest, model only | q_reconciliation_receipt_pair_approval_bound; no runtime receipt fork | CHƯA CÓ MÃ |
-| `rule Receipt_Verified` :14 | RV:755 raw_verify | q_provenance_signature_scope_and_key_history model only | CHƯA CÓ MÃ |
-| `rule Proposal_Verified` :18 | M:182 SignedHead::verify exists, no runtime receipt-vs-proposal reporting tag | server_cannot_roll_back_fork_or_skip adjacent only | CHƯA CÓ MÃ |
-| `rule Unverified_Input` :22 | RV:755 raw_verify rejects; no runtime status registry | q_provenance_signature_scope_and_key_history model only | CHƯA CÓ MÃ |
+| `rule Receipt_Verified` :14 | RV:755 raw_verify | q_provenance_signature_scope_and_key_history + v7_oracle_receipt_v2_signature_scope_history (model only) | CHƯA CÓ MÃ |
+| `rule Proposal_Verified` :18 | M:182 SignedHead::verify exists, no runtime receipt-vs-proposal reporting tag | v7_oracle_signed_proposal_is_not_receipt (model + real SignedHead signature; no runtime receipt producer) | CHƯA CÓ MÃ |
+| `rule Unverified_Input` :22 | RV:755 raw_verify rejects; no runtime status registry | q_provenance_signature_scope_and_key_history + v7_oracle_receipt_v2_signature_scope_history (model only) | CHƯA CÓ MÃ |
 | `rule Context` :26 | RV:806 provenance expected chain, no live context issuer | q_bootstrap_scope_and_signed_shape model only | CHƯA CÓ MÃ |
-| `rule Report_Conflict` :29 | RV:850 classify_pair; M:251 returns Forked but no durable receipt freeze | q_reconciliation_explicit_read_only_and_hold model only | CHƯA CÓ MÃ |
-| `rule Same_Content` :44 | RV:850 IssuanceMismatch, model only | q_middle_issuance_mismatch_holds_even_previously_minted_base | CHƯA CÓ MÃ |
-| `rule Proposal_Report` :48 | M:182 signed proposal exists; no receipt proposal report | No runtime report classifier | CHƯA CÓ MÃ |
+| `rule Report_Conflict` :29 | RV:850 classify_pair; M:251 returns Forked but no durable receipt freeze | q_reconciliation_explicit_read_only_and_hold + v7_oracle_complete_gate_table (model only) | CHƯA CÓ MÃ |
+| `rule Same_Content` :44 | RV:850 IssuanceMismatch, model only | q_middle_issuance_mismatch_holds_even_previously_minted_base + v7_oracle_receipt_v2_signature_scope_history (model only) | CHƯA CÓ MÃ |
+| `rule Proposal_Report` :48 | M:182 signed proposal exists; no receipt proposal report | v7_oracle_complete_gate_table (model only); no runtime report classifier | CHƯA CÓ MÃ |
 
 | Giả định / abstraction | Đối chiếu boundary | Trạng thái |
 |---|---|---|
@@ -242,9 +242,9 @@ Tên ngắn **test** (chỉ ở cột Test/đối chiếu, không phải ký hi�
 |---|---|---|---|
 | `rule Start` :9 | S:512 create, S:132 LockedVault::open | files_come_back_after_reopening_by_every_way_in; no global fork Active token | LỆCH |
 | `rule Independent_Anchor` :13 | S:915 ready / 944 prepare / 953 settle; S:1176 restore_preflight | without_an_anchor_the_vault_is_read_only; a_restore_rejects_a_changed_marker_before_publication; local Store only | KHỚP |
-| `rule Freeze` :16 | RV:850 classify_pair; 1864 reconciliation test-only; M:251 Forked | No actual receipt freeze transition | CHƯA CÓ MÃ |
+| `rule Freeze` :16 | RV:850 classify_pair; 1864 reconciliation test-only; M:251 Forked | v7_oracle_lifecycle_schedules (ideal state/93,312 schedules with anchor premise); no actual receipt freeze transition | CHƯA CÓ MÃ |
 | `rule Commit` :19 | S:1004 commit checks signer and anchor; no server receipt Frozen state | without_an_anchor_the_vault_is_read_only; no post-fork receipt test | LỆCH |
-| `rule Observe` :23 | No receipt observation gate in runtime; RV:1821 advance test-only | No post-fork observe control | CHƯA CÓ MÃ |
+| `rule Observe` :23 | No receipt observation gate in runtime; RV:1821 advance test-only | v7_oracle_lifecycle_schedules (model only); no post-fork actual-code observe control | CHƯA CÓ MÃ |
 | `rule Destroy` :27 | S:695 remove requires ready and settled; S:915 ready | without_an_anchor_the_vault_is_read_only; no persisted receipt freeze guard | LỆCH |
 
 | Giả định / abstraction | Đối chiếu boundary | Trạng thái |
