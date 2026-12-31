@@ -453,6 +453,8 @@ impl UnconfirmedTransfer {
     /// # Errors
     /// [`Error::ContextMismatch`] khi bên gửi không thuộc `account`;
     /// [`Error::Expired`].
+    // Ownership is intentional: consume the non-cloneable confirmation token.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn confirm(
         self,
         account: &[DevicePublicKeys],
@@ -679,6 +681,8 @@ impl VerifiedDestination {
     /// [`Error::Expired`];
     /// Lỗi của [`VaultSource`] khi két không tự mở lại được, hoặc
     /// [`Error::Random`].
+    // Ownership is intentional: consume the non-cloneable confirmation token.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn send(
         mut self,
         identity: &DeviceIdentity,
