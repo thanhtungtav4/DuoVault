@@ -804,3 +804,13 @@ pub(crate) mod tests {
 #[cfg(test)]
 #[path = "h5_pairing_exposure.rs"]
 mod h5_pairing_exposure;
+
+#[cfg(test)]
+#[path = "pairing_conformance.rs"]
+mod conformance;
+#[cfg(test)]
+#[path = "pairing_conformance_controls.rs"]
+mod conformance_controls;
+#[cfg(test)]
+#[path = "pairing_conformance_model.rs"]
+mod conformance_model;

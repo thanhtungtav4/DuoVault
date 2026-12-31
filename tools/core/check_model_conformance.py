@@ -1,0 +1,64 @@
+"""Check documentation coverage of model rules and registered negative controls.
+
+No proof execution. No semantics inferred from an inventory match. The table's
+individual statuses/evidence still need substantive review.
+"""
+from __future__ import annotations
+
+import collections
+from pathlib import Path
+import re
+import sys
+
+sys.dont_write_bytecode = True
+from verify_modular_models import MODULES as MODULAR
+from verify_pairing_protocol_models import MODULES as PAIRING
+
+ROOT = Path(__file__).resolve().parents[2]
+DOC = ROOT / "docs/design-notes/g2-model-conformance.md"
+MODELS = ROOT / "core/models"
+
+
+def main() -> None:
+    doc = DOC.read_text()
+    table, controls = doc.split("## 3. Inventory toàn bộ control Tamarin falsified", 1)
+    controls, _ = controls.split("## 4. Lệch cần quyết định trước G2", 1)
+    sections = dict(re.findall(r"^### ((?:pairing|modular)-[^\n]+)\n(.*?)(?=^### |\Z)", table, re.M | re.S))
+    files = sorted(MODELS.glob("pairing-*.spthy")) + sorted(MODELS.glob("modular-*.spthy"))
+    assert set(sections) == {p.stem for p in files}, "missing/extra theory sections"
+    rule_total = collections.Counter()
+    statuses = collections.Counter()
+    for path in files:
+        expected = {}
+        for lineno, line in enumerate(path.read_text().splitlines(), 1):
+            match = re.match(r"\s*(rule|restriction)\s+(\w+)", line)
+            if match:
+                key = match.groups()
+                assert key not in expected, (path.name, key)
+                expected[key] = lineno
+        actual = {}
+        for match in re.finditer(r"^\| `(rule|restriction) (\w+)` :(\d+) \| (.*?) \| (.*?) \| (KHỚP|LỆCH|CHƯA CÓ MÃ) \|$", sections[path.stem], re.M):
+            kind, name, lineno, code, test, status = match.groups()
+            key = (kind, name)
+            assert key not in actual and code and test, (path.name, key)
+            actual[key] = int(lineno)
+            statuses[status] += 1
+            rule_total[kind] += 1
+        assert actual == expected, (path.name, actual, expected)
+        assert "| Giả định / abstraction |" in sections[path.stem], path.name
+    expected_controls = {(m.name, c.name): c.lemma for m in PAIRING for c in m.controls}
+    expected_controls.update({("modular-" + n, c.name): c.lemma for n, m in MODULAR.items() for c in m.controls})
+    actual_controls = {}
+    control_statuses = collections.Counter()
+    for match in re.finditer(r"^\| `([^/`]+)/([^`]+)` → `(\w+)` \| (.*?) \| (.*?) \| (ĐỐI CHỨNG|MỘT PHẦN|LỆCH|CHƯA DỰNG) \|$", controls, re.M):
+        model, name, lemma, test, reason, status = match.groups()
+        assert (model, name) not in actual_controls and test and reason, (model, name)
+        actual_controls[(model, name)] = lemma
+        control_statuses[status] += 1
+    assert actual_controls == expected_controls, "control registry difference"
+    print(f"{len(files)} theories; {dict(rule_total)}; {dict(statuses)}")
+    print(f"{len(actual_controls)} controls; {dict(control_statuses)}; inventory only")
+
+
+if __name__ == "__main__":
+    main()
