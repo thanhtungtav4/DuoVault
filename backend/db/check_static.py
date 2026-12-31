@@ -37273,6 +37273,7 @@ MIGRATION_0069 = MIGRATIONS_DIR / "0069_account_ticket_history_order.sql"
 MIGRATION_0070 = MIGRATIONS_DIR / "0070_account_cut_retry_rest.sql"
 MIGRATION_0071 = MIGRATIONS_DIR / "0071_owner_live_read_cut.sql"
 MIGRATION_0072 = MIGRATIONS_DIR / "0072_space_from_join_rejoin.sql"
+MIGRATION_0073 = MIGRATIONS_DIR / "0073_member_space_quota.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37764,6 +37765,26 @@ def mutation_fixtures_0072(sql):
         ('function ACL', 'FROM PUBLIC;', 'FROM duetvault_worker;'),
     ])
 
+_EXPECTED_0073_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '2c6da0596b09e30f970c62446221787974830e990c2a3705c616c037d3b5be85', 'e860baec30c267176413a0f856d8d3c56f24517cd3d85475858fbdcf6785c767', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
+
+def validate_0073(sql):
+    return _validate_followup(sql, _EXPECTED_0073_STATEMENTS, "0073 member quota reserve admission")
+
+def mutation_fixtures_0073(sql):
+    return _followup_mutations(sql, "0073", [
+        ('catalog pin', '8add076034c6aeb97adb35eac6f2d34b9968db680ef7f3fddfb33a368941bea0', '0'*64),
+        ('non-owner only', 'IF NEW.last_operation_actor_account_id <> NEW.account_id THEN', 'IF true THEN'),
+        ('current owner', 'INTO member_contribution_total\n                    FROM app.account_quota_ledger_entries\n                    WHERE account_id = NEW.account_id', 'INTO member_contribution_total\n                    FROM app.account_quota_ledger_entries\n                    WHERE true'),
+        ('same space', 'AND space_id = NEW.last_operation_space_id\n                        AND actor_account_id', 'AND true\n                        AND actor_account_id'),
+        ('same actor', 'AND actor_account_id = NEW.last_operation_actor_account_id', 'AND true'),
+        ('item only', "AND entry_kind = 'item'\n                        AND state IN ('used', 'reserved');", "AND true\n                        AND state IN ('used', 'reserved');"),
+        ('used and reserved', "AND state IN ('used', 'reserved');", "AND state = 'reserved';"),
+        ('verified ceiling', 'NEW.last_operation_limit_bytes > 5368709120', 'false'),
+        ('new bytes', 'member_contribution_total + NEW.last_operation_bytes', 'member_contribution_total'),
+        ('quarter floor', '> floor(NEW.last_operation_limit_bytes / 4)', '> NEW.last_operation_limit_bytes'),
+        ('inclusive boundary', '> floor(NEW.last_operation_limit_bytes / 4)', '>= floor(NEW.last_operation_limit_bytes / 4)'),
+    ])
+
 def _followup_mutations(sql, label, changes):
     result=[]
     for name, old, new in changes:
@@ -38148,6 +38169,7 @@ def main() -> int:
         ("0070_account_cut_retry_rest", MIGRATION_0070, validate_0070, mutation_fixtures_0070),
         ("0071_owner_live_read_cut", MIGRATION_0071, validate_0071, mutation_fixtures_0071),
         ("0072_space_from_join_rejoin", MIGRATION_0072, validate_0072, mutation_fixtures_0072),
+        ("0073_member_space_quota", MIGRATION_0073, validate_0073, mutation_fixtures_0073),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),

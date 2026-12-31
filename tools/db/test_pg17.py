@@ -240,7 +240,7 @@ MIGRATOR = "duetvault_migrator"
 # function, twelve indexes and one trigger; its plants and row
 # checks are in login_checks.py. Slice 0034 replaces six
 # functions in place, no inventory or ACL changes.
-LAST_MIGRATION = 72
+LAST_MIGRATION = 73
 # Fire every queued deferred constraint trigger, then return to
 # deferred mode: a planted row must pass the validators before a
 # later check can claim to be what rejects it, and PostgreSQL
@@ -4868,7 +4868,7 @@ def check_fixture_shape():
     # otherwise only change the printed count at the end of a
     # green run.
     files = runner.discover_migrations(DB / "migrations")
-    require(files[-1].version == LAST_MIGRATION == 72,
+    require(files[-1].version == LAST_MIGRATION == 73,
             "fixture LAST_MIGRATION lags the migration chain")
     labels = [label for label, _plant in PLANTS_0025]
     require(len(labels) == 29 and len(set(labels)) == 29,
@@ -5232,7 +5232,9 @@ def fresh_apply():
         check_preflight_plants(cid,71,[("0071 prior read guard ACL drift","GRANT EXECUTE ON FUNCTION app.space_fixture_view_account_current(uuid) TO duetvault_worker;")])
         run(cid,[71],final=False)
         check_preflight_plants(cid,72,[("0072 prior expiry guard ACL drift","GRANT EXECUTE ON FUNCTION app.space_fixture_expiry_deadline(uuid) TO duetvault_worker;")])
-        run(cid,[72])
+        run(cid,[72],final=False)
+        check_preflight_plants(cid,73,[("0073 prior quota guard ACL drift","GRANT EXECUTE ON FUNCTION app.guard_account_quota_ledgers() TO duetvault_worker;")])
+        run(cid,[73])
         run(cid, ())
         with contextlib.closing(Session(cid,user="duetvault_app")) as history_session:
             account_ticket_history_order_checks.check(DB / "migrations", history_session)

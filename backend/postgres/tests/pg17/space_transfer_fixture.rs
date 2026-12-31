@@ -553,10 +553,12 @@ async fn v5_db_clock(conn: &mut sqlx::PgConnection) -> f64 {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum V5ClockProbe {
+enum TransferProbe {
     Natural,
     HostAheadAtCommit,
     HostAheadAtFormerOwnerRevoke,
+    MemberQuotaAfterTransfer,
+    MemberOverCapAfterTransfer,
 }
 
 // Positive fixtures use the same authority as the adapter; the optional
@@ -606,26 +608,26 @@ async fn verified_copy_commit_and_source_cleanup(
     revoke_source_pending: bool,
     expiry_start: Option<duovault_domain::space_config::ExpiryStart>,
 ) {
-    verified_copy_commit_and_source_cleanup_with_clock_probe(
+    verified_copy_commit_and_source_cleanup_with_probe(
         existing_space,
         revoke_first,
         revoke_overlimit,
         leave_first,
         revoke_source_pending,
         expiry_start,
-        V5ClockProbe::Natural,
+        TransferProbe::Natural,
     )
     .await;
 }
 
-async fn verified_copy_commit_and_source_cleanup_with_clock_probe(
+async fn verified_copy_commit_and_source_cleanup_with_probe(
     existing_space: bool,
     revoke_first: bool,
     revoke_overlimit: bool,
     leave_first: bool,
     revoke_source_pending: bool,
     expiry_start: Option<duovault_domain::space_config::ExpiryStart>,
-    clock_probe: V5ClockProbe,
+    clock_probe: TransferProbe,
 ) {
     use duovault_postgres::{
         FixtureTransferCapacityProof, FixtureTransferPurgeKind, fixture_transfer_begin_binding,
@@ -702,7 +704,18 @@ async fn verified_copy_commit_and_source_cleanup_with_clock_probe(
         .await
         .unwrap();
     let prior_deadline: Option<i64>=sqlx::query_scalar("SELECT extract(epoch FROM deadline)::bigint FROM app.space_fixture_expiry_deadline($1) WHERE known").bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
-    let upload = reserve_and_fake_verify(&pg, owner, space).await;
+    let old_contribution = if clock_probe == TransferProbe::MemberOverCapAfterTransfer {
+        duovault_domain::cto_policy::MEMBER_CONTRIBUTION_SUBCAP_BYTES + 1
+    } else {
+        100
+    };
+    let upload = super::space_upload_fixture::reserve_and_fake_verify_bytes(
+        &pg,
+        owner,
+        space,
+        old_contribution,
+    )
+    .await;
     pg.commit_fake_space_upload(
         owner,
         FixtureCommitUpload {
@@ -954,7 +967,7 @@ async fn verified_copy_commit_and_source_cleanup_with_clock_probe(
         return;
     }
     let mut clock = admin().await;
-    if clock_probe == V5ClockProbe::HostAheadAtCommit {
+    if clock_probe == TransferProbe::HostAheadAtCommit {
         // Explicit negative control, not a retry of an expected success:
         // the same valid intent with a future proof remains refused.
         let db = super::fixture_positive_proof_at(None).await;
@@ -970,7 +983,7 @@ async fn verified_copy_commit_and_source_cleanup_with_clock_probe(
     }
     let db_before = v5_db_clock(&mut clock).await;
     let commit_proof = make_commit_proof(
-        v5_positive_proof_at(clock_probe == V5ClockProbe::HostAheadAtCommit).await,
+        v5_positive_proof_at(clock_probe == TransferProbe::HostAheadAtCommit).await,
     );
     let observed = commit_proof.observed_at().get();
     let result = pg
@@ -1090,7 +1103,7 @@ async fn verified_copy_commit_and_source_cleanup_with_clock_probe(
     // defers former-owner revocation until after that cleanup event.
     if !revoke_source_pending {
         let revoke = duovault_domain::ids::DeviceOperationId::new();
-        if clock_probe == V5ClockProbe::HostAheadAtFormerOwnerRevoke {
+        if clock_probe == TransferProbe::HostAheadAtFormerOwnerRevoke {
             let db = super::fixture_positive_proof_at(None).await;
             let future = UnixSeconds::new(db.get().checked_add(3).unwrap());
             let future_proof = || {
@@ -1121,7 +1134,7 @@ async fn verified_copy_commit_and_source_cleanup_with_clock_probe(
             revoke,
             secondary.device_id,
             false,
-            v5_positive_proof_at(clock_probe == V5ClockProbe::HostAheadAtFormerOwnerRevoke).await,
+            v5_positive_proof_at(clock_probe == TransferProbe::HostAheadAtFormerOwnerRevoke).await,
         );
         let observed = revocation_proof.observed_at().get();
         let result = pg
@@ -1335,7 +1348,19 @@ async fn verified_copy_commit_and_source_cleanup_with_clock_probe(
         )
         .await
         .unwrap();
-        let next = bound_candidate(&pg).await;
+        let next = if matches!(
+            clock_probe,
+            TransferProbe::MemberQuotaAfterTransfer | TransferProbe::MemberOverCapAfterTransfer
+        ) {
+            // The earlier real secondary revoke advanced the old owner's
+            // registry. Respect that exact fence instead of using stale proof.
+            assert!(pg.list_fake_devices(owner).await.is_err());
+            owner.expected.generation += 1;
+            assert!(pg.list_fake_devices(owner).await.is_ok());
+            owner
+        } else {
+            bound_candidate(&pg).await
+        };
         let invite = issue(&pg, member, space).await;
         pg.consume_fake_invite(next, invite).await.unwrap();
         let fence = intent(space, next).await;
@@ -1360,6 +1385,36 @@ async fn verified_copy_commit_and_source_cleanup_with_clock_probe(
             }
         );
         assert!(pg.issue_fake_read_lease(next, space).await.is_ok());
+        if matches!(
+            clock_probe,
+            TransferProbe::MemberQuotaAfterTransfer | TransferProbe::MemberOverCapAfterTransfer
+        ) {
+            use super::space_upload_fixture::upload as new_upload;
+            use duovault_domain::cto_policy::MEMBER_CONTRIBUTION_SUBCAP_BYTES as CAP;
+            use duovault_postgres::FixtureReserveUploadOutcome;
+            // Old owner's item is attributed to the same actor in the new
+            // owner's ledger. New owner's own publication is not charged to it.
+            let historical: (i64,i64) = sqlx::query_as("SELECT COALESCE(sum(bytes) FILTER(WHERE actor_account_id=$3),0)::bigint,COALESCE(sum(bytes) FILTER(WHERE actor_account_id=$1),0)::bigint FROM app.account_quota_ledger_entries WHERE account_id=$1 AND space_id=$2 AND entry_kind='item' AND state='used'").bind(member.expected.account_id.as_uuid()).bind(space.as_uuid()).bind(owner.expected.account_id.as_uuid()).fetch_one(&mut conn).await.unwrap();
+            assert_eq!(historical, (i64::try_from(old_contribution).unwrap(), 100));
+            if old_contribution < CAP {
+                assert_eq!(
+                    pg.reserve_fake_space_upload(owner, new_upload(space, CAP - old_contribution))
+                        .await
+                        .unwrap(),
+                    FixtureReserveUploadOutcome::Reserved
+                );
+            } else {
+                assert!(
+                    old_contribution > CAP,
+                    "fixture must carry historical over-cap usage"
+                );
+            }
+            assert!(
+                pg.reserve_fake_space_upload(owner, new_upload(space, 1))
+                    .await
+                    .is_err()
+            );
+        }
         if from_join {
             let deadline = deadline.unwrap();
             while sqlx::query_scalar::<_, i64>(
@@ -1396,28 +1451,28 @@ async fn verified_copy_commit_and_source_cleanup_with_clock_probe(
 }
 #[tokio::test]
 async fn v5_commit_positive_when_host_sample_is_ahead() {
-    verified_copy_commit_and_source_cleanup_with_clock_probe(
+    verified_copy_commit_and_source_cleanup_with_probe(
         false,
         false,
         false,
         false,
         false,
         None,
-        V5ClockProbe::HostAheadAtCommit,
+        TransferProbe::HostAheadAtCommit,
     )
     .await;
 }
 
 #[tokio::test]
 async fn v5_former_owner_revoke_positive_when_host_sample_is_ahead() {
-    verified_copy_commit_and_source_cleanup_with_clock_probe(
+    verified_copy_commit_and_source_cleanup_with_probe(
         false,
         false,
         false,
         false,
         false,
         None,
-        V5ClockProbe::HostAheadAtFormerOwnerRevoke,
+        TransferProbe::HostAheadAtFormerOwnerRevoke,
     )
     .await;
 }
@@ -2056,4 +2111,32 @@ async fn expired_after_observing_all_due(pg: &PgStore, space: SpaceId) -> bool {
     .fetch_one(&mut admin().await)
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn y3_member_cap_after_real_owner_transfer_and_rejoin() {
+    verified_copy_commit_and_source_cleanup_with_probe(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(duovault_domain::space_config::ExpiryStart::FromCreation),
+        TransferProbe::MemberQuotaAfterTransfer,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn y3_member_cap_transfer_preserves_historical_over_cap() {
+    verified_copy_commit_and_source_cleanup_with_probe(
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(duovault_domain::space_config::ExpiryStart::FromCreation),
+        TransferProbe::MemberOverCapAfterTransfer,
+    )
+    .await;
 }
