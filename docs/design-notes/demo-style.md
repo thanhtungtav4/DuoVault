@@ -44,3 +44,17 @@ Thanh dung lượng dùng số minh họa 1,8 / 5 GiB và chỉ nằm trong demo
 Nút Nhập và Thêm từ két nằm sát đáy ở cỡ chữ thường. Với cỡ chữ trợ năng,
 các nút cuộn cùng nội dung. Android chụp cây giao diện bằng instrumentation
 trong cửa sổ giữ FLAG_SECURE. iOS chụp bằng XCTest trên thiết bị được giao.
+
+## Vòng hai X2c
+
+- Quyền xem có lựa chọn mặc định theo thời hạn 24 giờ. Chọn thẻ chỉ đổi
+  lựa chọn hiển thị. Tiếp tục dùng đúng lựa chọn Journey cũ.
+- Danh sách Space minh họa có một Space sở hữu và hai Space tham gia. Trang
+  dung lượng dùng cùng số liệu mẫu. Lưới minh họa dùng 12 mục.
+- Trình xem giữ tên và ngày trên ảnh. Bốn nút công cụ thiếu đích ở Journey
+  hiện thông báo trong app. Mã trang mời chỉ là hình vẽ và dùng liên kết .invalid.
+- Các nhóm còn lại dùng cùng thẻ, biểu tượng, hàng trạng thái, mốc thời hạn,
+  nút cảnh báo và khu vực mô phỏng. Bảng ở trên vẫn xác định bố cục cho 103 màn.
+- Smoke iOS két thử cần ký cục bộ Simulator với `CODE_SIGN_IDENTITY=-`.
+  Bài kiểm tạo thư mục và mục Keychain riêng theo UUID của lần chạy, giữ cùng
+  UUID qua lần mở app kế tiếp. Bộ kiểm tra tạo két, nhập và mở lại ảnh giữ nguyên.
