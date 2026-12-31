@@ -1341,4 +1341,280 @@ mod tests {
         live.freeze(proof(c)).unwrap();
         frozen(&mut live, c, Some(next));
     }
+
+    // V8: an independent bounded replay schedule oracle. The numbered
+    // positions are *already checked* synthetic points, not minted receipts;
+    // the production verifier is still absent. All observations use the same
+    // real advance/CAS implementation reached by commit and observe.
+    #[derive(Clone, Copy, Debug)]
+    enum ReplayWire {
+        Canonical(u8),
+        ForeignDeployment,
+        ForeignAccount,
+        ForeignSpace,
+        Gap,
+        WrongContentLink,
+        WrongIssuanceLink,
+        WrongHistoricalKey,
+        AlternateIssuance,
+        ConflictingContent,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ReplayStep {
+        Advance(u8),
+        ExactObservation,
+        Reject,
+        Freeze,
+        AlreadyFrozen,
+    }
+
+    fn replay_oracle(head: u8, frozen: bool, wire: ReplayWire, observe: bool) -> ReplayStep {
+        if frozen {
+            return ReplayStep::AlreadyFrozen;
+        }
+        match wire {
+            ReplayWire::Canonical(n) if n == head + 1 => ReplayStep::Advance(n),
+            ReplayWire::Canonical(n) if observe && n == head => ReplayStep::ExactObservation,
+            ReplayWire::ConflictingContent => ReplayStep::Freeze,
+            _ => ReplayStep::Reject,
+        }
+    }
+
+    fn replay_position(c: Chain, n: u8) -> HistoryPoint {
+        point(c, u64::from(n), 32 + n, 64 + n)
+    }
+
+    fn replay_wire(c: Chain, head: u8, wire: ReplayWire) -> (HistoryPoint, Hash, Hash) {
+        let current = replay_position(c, head);
+        let mut next = replay_position(c, head + 1);
+        let (mut content_link, mut issuance_link) = (current.content, current.issuance);
+        match wire {
+            ReplayWire::Canonical(n) => {
+                next = replay_position(c, n);
+                (content_link, issuance_link) = if n == 1 {
+                    ([0; 32], [0; 32])
+                } else {
+                    let predecessor = replay_position(c, n - 1);
+                    (predecessor.content, predecessor.issuance)
+                };
+            }
+            ReplayWire::ForeignDeployment => {
+                let other = Chain::new([21; 16], c.account(), c.space()).unwrap();
+                next = replay_position(other, head + 1);
+            }
+            ReplayWire::ForeignAccount => {
+                let other = Chain::new(c.deployment(), [21; 16], c.space()).unwrap();
+                next = replay_position(other, head + 1);
+            }
+            ReplayWire::ForeignSpace => next = replay_position(chain(99), head + 1),
+            ReplayWire::Gap => next = replay_position(c, head + 2),
+            ReplayWire::WrongContentLink => content_link = [99; 32],
+            ReplayWire::WrongIssuanceLink => issuance_link = [99; 32],
+            ReplayWire::WrongHistoricalKey => {
+                next = HistoryPoint {
+                    context: Context::new(c, u64::from(head), [21; 32]).unwrap(),
+                    content: [99; 32],
+                    ..current
+                };
+            }
+            ReplayWire::AlternateIssuance => {
+                next = HistoryPoint {
+                    issuance: [99; 32],
+                    ..current
+                }
+            }
+            // Same context and same issuance, genuinely different content.
+            ReplayWire::ConflictingContent => {
+                next = HistoryPoint {
+                    content: [99; 32],
+                    ..current
+                }
+            }
+        }
+        (next, content_link, issuance_link)
+    }
+
+    #[test]
+    fn v8_receipt_replay_bounded_real_gate() {
+        const WIRES: [ReplayWire; 13] = [
+            ReplayWire::Canonical(1),
+            ReplayWire::Canonical(2),
+            ReplayWire::Canonical(3),
+            ReplayWire::Canonical(4),
+            ReplayWire::ForeignDeployment,
+            ReplayWire::ForeignAccount,
+            ReplayWire::ForeignSpace,
+            ReplayWire::Gap,
+            ReplayWire::WrongContentLink,
+            ReplayWire::WrongIssuanceLink,
+            ReplayWire::WrongHistoricalKey,
+            ReplayWire::AlternateIssuance,
+            ReplayWire::ConflictingContent,
+        ];
+        let c = chain(13);
+        let options = WIRES.len() * 2;
+        let (mut schedules, mut steps, mut witnesses) = (0, 0, 0);
+        let mut coverage = [0_usize; 5];
+        for first in 0..options {
+            for second in 0..options {
+                for third in 0..options {
+                    let a = Anchor::default();
+                    let mut store = open(&a, c);
+                    store.bootstrap_point(replay_position(c, 1)).unwrap();
+                    let (mut head, mut is_frozen, mut advanced) = (1_u8, false, 0_u8);
+                    for index in [first, second, third] {
+                        let wire = WIRES[index / 2];
+                        let observe = index % 2 == 1;
+                        let expected = replay_oracle(head, is_frozen, wire, observe);
+                        let (candidate, prior_content, prior_issuance) = replay_wire(c, head, wire);
+                        let before = a.bytes();
+                        let actual =
+                            store.advance(candidate, prior_content, prior_issuance, observe);
+                        let expected_result = match expected {
+                            ReplayStep::Advance(n) => {
+                                // Count actual state transitions, not Ok observations.
+                                let bit = 1_u8 << n;
+                                assert_eq!(advanced & bit, 0, "position advanced twice");
+                                advanced |= bit;
+                                head = n;
+                                coverage[0] += 1;
+                                assert_ne!(a.bytes(), before, "advance must publish a new marker");
+                                Ok(())
+                            }
+                            ReplayStep::ExactObservation => {
+                                coverage[1] += 1;
+                                assert_eq!(a.bytes(), before, "observation cannot advance");
+                                Ok(())
+                            }
+                            ReplayStep::Reject => {
+                                coverage[2] += 1;
+                                assert_eq!(a.bytes(), before, "reject cannot change marker");
+                                Err(HistoryError::Mismatch)
+                            }
+                            ReplayStep::Freeze => {
+                                coverage[3] += 1;
+                                is_frozen = true;
+                                assert_ne!(a.bytes(), before, "conflict must persist freeze");
+                                Err(HistoryError::Frozen)
+                            }
+                            ReplayStep::AlreadyFrozen => {
+                                coverage[4] += 1;
+                                assert_eq!(a.bytes(), before, "frozen marker is immutable");
+                                Err(HistoryError::Frozen)
+                            }
+                        };
+                        assert_eq!(
+                            actual, expected_result,
+                            "schedule {first}/{second}/{third}, wire {wire:?}, observe {observe}"
+                        );
+                        // Drop/reopen after every action so the oracle observes
+                        // committed bytes, not a cached in-memory head.
+                        drop(store);
+                        store = open(&a, c);
+                        assert_eq!(store.point(), Ok(Some(replay_position(c, head))));
+                        assert_eq!(
+                            store.status(),
+                            Ok(if is_frozen {
+                                HistoryStatus::Frozen
+                            } else {
+                                HistoryStatus::Active
+                            })
+                        );
+                        steps += 1;
+                    }
+                    if head == 4 {
+                        assert_eq!(advanced, (1 << 2) | (1 << 3) | (1 << 4));
+                        witnesses += 1;
+                    }
+                    schedules += 1;
+                }
+            }
+        }
+        assert_eq!(schedules, 17_576);
+        assert_eq!(steps, 52_728);
+        assert_eq!(witnesses, 8, "all commit/observe variants of 2→3→4");
+        assert!(coverage.iter().all(|count| *count > 0));
+        eprintln!(
+            "v8 schedules={schedules} steps={steps} witnesses={witnesses} categories={coverage:?}"
+        );
+    }
+
+    #[test]
+    fn v8_receipt_replay_max_position_no_wrap() {
+        let c = chain(13);
+        let a = Anchor::default();
+        let mut store = open(&a, c);
+        let penultimate = point(c, u64::MAX - 1, 2, 4);
+        let last = point(c, u64::MAX, 3, 5);
+        store.bootstrap_point(penultimate).unwrap();
+        assert_eq!(
+            store.advance(last, penultimate.content, penultimate.issuance, false),
+            Ok(())
+        );
+        let exact = a.bytes();
+        for observe in [false, true] {
+            for wire in [point(c, 1, 6, 7), penultimate, point(c, u64::MAX, 3, 6)] {
+                assert_eq!(
+                    store.advance(wire, last.content, last.issuance, observe),
+                    Err(HistoryError::Mismatch)
+                );
+                assert_eq!(a.bytes(), exact);
+            }
+        }
+        assert_eq!(
+            store.advance(last, penultimate.content, penultimate.issuance, false),
+            Err(HistoryError::Mismatch)
+        );
+        assert_eq!(
+            store.advance(last, penultimate.content, penultimate.issuance, true),
+            Ok(())
+        );
+        assert_eq!(a.bytes(), exact);
+        drop(store);
+        assert_eq!(open(&a, c).point(), Ok(Some(last)));
+    }
+
+    #[test]
+    fn v8_receipt_replay_one_successor_cas_two_handles() {
+        let c = chain(13);
+        for observe in [false, true] {
+            let a = Anchor::default();
+            let mut live = bootstrap(&a, c);
+            let first = point(c, 1, 2, 4);
+            let next = point(c, 2, 6, 7);
+            let pause = Arc::new(Pause::default());
+            let mut stale = open(
+                &Anchor {
+                    saved: a.saved.clone(),
+                    pause: Some(pause.clone()),
+                },
+                c,
+            );
+            let worker = std::thread::spawn(move || {
+                stale.advance(next, first.content, first.issuance, observe)
+            });
+            pause.entered();
+            assert_eq!(
+                live.advance(next, first.content, first.issuance, false),
+                Ok(())
+            );
+            let exact = a.bytes();
+            pause.release();
+            assert_eq!(worker.join().unwrap(), Err(HistoryError::ReopenRequired));
+            assert_eq!(a.bytes(), exact);
+            drop(live);
+            let mut reopened = open(&a, c);
+            assert_eq!(reopened.point(), Ok(Some(next)));
+            assert_eq!(
+                reopened.advance(next, first.content, first.issuance, false),
+                Err(HistoryError::Mismatch)
+            );
+            assert_eq!(
+                reopened.advance(next, first.content, first.issuance, true),
+                Ok(())
+            );
+            assert_eq!(a.bytes(), exact);
+        }
+    }
 }

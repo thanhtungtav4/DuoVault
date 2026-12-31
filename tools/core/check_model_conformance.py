@@ -62,9 +62,9 @@ def main() -> None:
         actual_controls[(model, name)] = lemma
         control_statuses[status] += 1
     assert actual_controls == expected_controls, "control registry difference"
-    assert statuses == {"KHỚP": 56, "LỆCH": 33, "CHƯA CÓ MÃ": 23}
-    assert assumptions == {"KHỚP": 4, "LỆCH": 40, "CHƯA CÓ MÃ": 8}
-    assert control_statuses == {"CHƯA DỰNG": 27, "MỘT PHẦN": 41, "ĐỐI CHỨNG": 24, "LỆCH": 4}
+    assert statuses == {"KHỚP": 56, "LỆCH": 40, "CHƯA CÓ MÃ": 16}
+    assert assumptions == {"KHỚP": 4, "LỆCH": 43, "CHƯA CÓ MÃ": 5}
+    assert control_statuses == {"CHƯA DỰNG": 22, "MỘT PHẦN": 46, "ĐỐI CHỨNG": 24, "LỆCH": 4}
     for prefix in ("User physically compares", "Public arbitrary local request, independent current snapshot"):
         assert any(line.startswith("| " + prefix) and line.endswith("| LỆCH |") for line in table.splitlines()), prefix
     for module, name in (
@@ -78,7 +78,7 @@ def main() -> None:
         assert name in table and f"fn {name}()" in source, name
     # V7 deliberately does not turn the absent production verifier/checkpoint
     # producer into a KHỚP result. Require substantive references, not just totals.
-    for model in ("modular-fork-gate", "modular-fork-lifecycle"):
+    for model in ("modular-fork-gate", "modular-fork-lifecycle", "modular-receipt-gate", "modular-receipt-replay"):
         for line in sections[model].splitlines():
             if line.startswith("| `rule ") or line.startswith("| `restriction "):
                 assert line.endswith("| LỆCH |"), (model, line)
@@ -94,6 +94,9 @@ def main() -> None:
         ("core/vault-store/src/space_history.rs", "v7b_auto_freeze_atomic_cutpoints"),
         ("core/vault-store/src/space_history.rs", "v7b_auto_freeze_races_both_orders"),
         ("core/vault-store/src/space_history.rs", "v7b_auto_freeze_preserves_competing_terminal_marker"),
+        ("core/vault-store/src/space_history.rs", "v8_receipt_replay_bounded_real_gate"),
+        ("core/vault-store/src/space_history.rs", "v8_receipt_replay_max_position_no_wrap"),
+        ("core/vault-store/src/space_history.rs", "v8_receipt_replay_one_successor_cas_two_handles"),
     ):
         assert name in table and f"fn {name}()" in (ROOT / module).read_text(), name
     print(f"{len(files)} theories; {dict(rule_total)}; {dict(statuses)}")
