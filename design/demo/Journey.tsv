@@ -30,7 +30,7 @@ offline	Cloud không kết nối	Kiểm tra mạng và kết nối của chủ. 
 mode	Chế độ truy cập	Chọn quyền xem của người thứ hai.|Cả hai luôn cần mạng để xem Space.	Theo thời hạn · 24 giờ:policy::timed,!online	Cùng online · Duyệt từng phiên:policy::online,!timed	Tự do:policy::!online,!timed
 policy	Khi xóa Space	Chốt chính sách trước khi tạo. Chỉ chủ có thể khôi phục.	Giữ 24 giờ:review::hold	Xóa ngay:review::!hold	Chọn lại:mode
 review	Tạo Mùa hè?	Mai  /  Chủ Space  ·  Cloud cá nhân|Tối đa 2 người. Thành viên chỉ xem theo mặc định.	Xác nhận tạo:room::owns	Chọn lại:mode	Hủy:spaces
-room	Mùa hè	Mai  /  Chủ Space	Thêm từ két:add	Bình minh:spacePhoto:sharedPhoto	Sóng biển:spaceVideo:sharedVideo	Quản lý:manage	Danh sách Space:spaces	Két:vault
+room	Mùa hè	Mai  /  Chủ Space	Mời người thứ hai:invite:!joined,!invited	Lời mời đang chờ:link:invited	Thêm từ két:add	Bình minh:spacePhoto:sharedPhoto	Sóng biển:spaceVideo:sharedVideo	Quản lý:manage	Danh sách Space:spaces	Két:vault
 manage	Quản lý Space	Mùa hè  /  Máy chính	Nhật ký:log	Nội dung:room
 log	Nhật ký	Chủ xem 90 ngày gần nhất. Thành viên chỉ xem từ khi tham gia.|Hôm nay  ·  Mai tạo Mùa hè	Quản lý:manage
 # start unlock vault spaces cloud offline cloud mode policy review room manage log manage room spaces vault
@@ -40,3 +40,11 @@ addVideo	Sóng biển	Mùa hè  /  Video  ·  Tối ưu cho di động	Thêm vid
 spacePhoto	Bình minh	Mùa hè  /  Ảnh  ·  Mai	Đóng:room
 spaceVideo	Sóng biển	Mùa hè  /  Video  ·  Mai  /  00∶18	Đóng:room
 # start unlock vault pick importPhoto original vault spaces cloud mode policy review room add addPhoto room spacePhoto room
+invite	Mời An	Mùa hè  /  Chỉ xem|Liên kết mẫu dùng một lần trong 72 giờ. Không chuyển tiếp cho người khác.	Tạo lời mời:link::invited	Hủy:room
+link	Lời mời đang chờ	app.duetvault.nttung.dev/i/mau|Chưa cấp quyền. Đối chiếu qua kênh độc lập trước khi xác nhận.	An mở lời mời:receive	Hủy lời mời:room::!invited
+receive	Mai mời bạn	An  /  Mùa hè  ·  Chỉ xem|Tối đa hai người. Nội dung đã xem hoặc lưu trước đó không thể thu hồi.	Yêu cầu tham gia:compare	Từ chối:room::!invited
+compare	Đối chiếu mã	An  /  Máy chính|6284   ·   3915|Đọc mã cho Mai qua kênh khác.	Chuyển sang Mai:approve	Mã khác:denied::!invited
+approve	Xác minh An	Mai  /  Máy chính|6284   ·   3915|Chỉ tiếp tục nếu An đọc đúng cả hai nhóm.	Mã khớp:confirm	Không khớp:denied::!invited
+denied	Đã hủy lời mời	Không cấp quyền. Tạo lời mời mới nếu muốn thử lại.	Về Space:room
+confirm	Xác nhận quyền xem	Mai  /  Xác thực lại cho An trên máy chính.	Hủy:room::!invited
+# start unlock vault spaces cloud mode policy review room invite link receive compare approve denied room
