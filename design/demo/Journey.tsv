@@ -48,8 +48,11 @@ approve	Xác minh An	Mai  /  Máy chính|6284   ·   3915|Chỉ tiếp tục n�
 denied	Đã hủy lời mời	Không cấp quyền. Tạo lời mời mới nếu muốn thử lại.	Về Space:room
 confirm	Xác nhận quyền xem	Mai  /  Xác thực lại cho An trên máy chính.	Xác thực và duyệt:member::joined,!invited	Hủy:room::!invited
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve denied room
-member	Mùa hè · An	Thành viên  /  Chỉ xem|Phiên mẫu trên máy tin cậy.	Xem nội dung:memberView:!online,!expired	Chuyển sang Mai:room
+member	Mùa hè · An	Thành viên  /  Chỉ xem|Phiên mẫu trên máy tin cậy.	Cùng online:request:online	Xem nội dung:memberView:!online,!expired	Chuyển sang Mai:room
 memberView	Trong Space	An  /  Mùa hè|Chỉ xem khi được cấp phiên.	Bình minh:guestPhoto:sharedPhoto	Sóng biển:guestVideo:sharedVideo	Đóng:member
 guestPhoto	Bình minh	An  /  Ảnh trong Space	Đóng:member
 guestVideo	Sóng biển	An  /  Video trong Space  ·  00∶18	Đóng:member
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member memberView member room
+request	Cùng online	An  /  Chờ Mai duyệt từng phiên. Khi mất điều kiện, phiên xem sẽ dừng.	Gửi yêu cầu:session	Hủy:member
+session	An muốn xem	Mai  /  Cùng online|Chỉ chấp thuận cho phiên này.	Duyệt phiên:memberView::session	Từ chối:member
+# start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member memberView member
