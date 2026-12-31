@@ -84,15 +84,17 @@ struct JourneyView: View {
                                 }
                                 if style == "dial" { JourneyDial(symbol: route == "bio" ? "faceid" : "lock.fill") }
                             }
-                            Text(displayTitles[route] ?? journey.page?.title.replacingOccurrences(of: "\\n", with: "\n") ?? "Không có dữ liệu")
-                                .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                                .accessibilityIdentifier("demo." + route)
-                                .frame(maxWidth: .infinity, alignment: route == "unlock" ? .center : .leading)
-                                .multilineTextAlignment(route == "unlock" ? .center : .leading)
+                            if style != "viewer" || preview != 0 {
+                                Text(displayTitles[route] ?? journey.page?.title.replacingOccurrences(of: "\\n", with: "\n") ?? "Không có dữ liệu")
+                                    .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                                    .accessibilityIdentifier("demo." + route)
+                                    .frame(maxWidth: .infinity, alignment: route == "unlock" ? .center : .leading)
+                                    .multilineTextAlignment(route == "unlock" ? .center : .leading)
+                            }
                             if preview == 0, journey.page != nil {
                                 illustration(height: bounds.size.height)
                                 paragraphs
-                                if ["vault", "room"].contains(route) { showcase } else { gallery }
+                                if ["vault", "room"].contains(route) { showcase } else if style != "viewer" { gallery }
                                 if !["profile", "list", "options", "sheet", "messages"].contains(style) && !hasSpace { Spacer() }
                                 if route == "mode" {
                                     JourneyModeChoices(choices: journey.choices) { journey.select($0) }
@@ -144,6 +146,7 @@ struct JourneyView: View {
                 .overlay(alignment: .topLeading) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(journey.page?.title ?? "").font(.headline)
+                            .accessibilityAddTraits(.isHeader).accessibilityIdentifier("demo." + route)
                         Text(journey.paragraphs.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.textSecondary)
                     }.padding(16).background(Theme.background.opacity(0.78), in: RoundedRectangle(cornerRadius: 16))
                 }.padding(.horizontal, -20)
@@ -334,7 +337,7 @@ struct JourneyView: View {
     }
 
     @ViewBuilder private var controls: some View {
-        let choices = journey.choices.filter { !(route == "spaces" && $0.target == "cloud") && !media.contains($0.target) && !(root && tabs.contains($0.target)) }
+        let choices = journey.choices.filter { !(route == "spaces" && $0.target == "cloud") && (style == "viewer" || !media.contains($0.target)) && !(root && tabs.contains($0.target)) }
         let actions = choices.filter {
             let pinned = (route == "vault" && $0.target == "pick") || (route == "room" && $0.target == "add")
             return !$0.simulation && !(pinned && !typeSize.isAccessibilitySize)
