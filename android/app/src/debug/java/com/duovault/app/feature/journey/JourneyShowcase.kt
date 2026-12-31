@@ -3,6 +3,8 @@ package com.duovault.app.feature.journey
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -85,4 +87,74 @@ internal fun actionIcon(target: String, index: Int) = when (target) {
     "free" -> R.drawable.journey_grid
     "onlinePolicy", "devices" -> R.drawable.journey_people
     else -> if (index % 2 == 0) R.drawable.journey_shield else R.drawable.journey_settings
+}
+
+@Composable
+internal fun ModeChoices(choices: List<Journey.Choice>, go: (Journey.Choice) -> Unit) {
+    var selection by remember { mutableIntStateOf(0) }
+    val icons = listOf(R.drawable.journey_clock, R.drawable.journey_people, R.drawable.journey_grid)
+    val summaries = listOf("Hết hạn thì ngừng xem", "Mai duyệt từng phiên", "Bất cứ khi nào có mạng")
+    choices.forEachIndexed { index, item ->
+        val active = selection == index
+        Row(Modifier.fillMaxWidth().clip(panel).background(if (active) P.Accent.copy(.12f) else P.Surface1)
+            .border(1.dp, if (active) P.Accent else P.Surface3, panel)
+            .testTag("go." + item.target).selectable(selected = active, role = Role.RadioButton) { selection = index }
+            .padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            ArtIcon(icons[index])
+            Column(Modifier.weight(1f)) {
+                Text(item.label, color = P.Text)
+                Text(summaries[index], color = P.TextSecondary, style = MaterialTheme.typography.labelLarge)
+            }
+            RadioButton(active, onClick = null)
+        }
+    }
+    if (selection == 0) Chip("24 giờ")
+    Spacer(Modifier.height(16.dp))
+    Button(onClick = { go(choices[selection]) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .testTag("mode.continue"), colors = ButtonDefaults.buttonColors(containerColor = P.Accent, contentColor = P.OnAccent)) {
+        Text("Tiếp tục")
+    }
+}
+
+@Composable
+internal fun ExhibitSpaces() {
+    val names = listOf("Mùa hè", "Hai đứa mình", "Kỷ niệm một năm")
+    val status = listOf("Còn 5 ngày", "Cùng online", "Hết hạn")
+    Text("Gói miễn phí · 1 Space sở hữu · 2 Space tham gia", color = P.TextSecondary)
+    names.forEachIndexed { index, name ->
+        Row(Modifier.fillMaxWidth().background(P.Surface1, panel).padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Landscape(index == 1, Modifier.size(52.dp).clip(panel), index * 2)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(name, color = P.Text, style = MaterialTheme.typography.titleMedium)
+                Chip(status[index], if (index == 2) P.Warning else P.Accent)
+            }
+            ArtIcon(R.drawable.journey_people, P.TextSecondary)
+        }
+    }
+}
+
+@Composable
+internal fun InvitePattern() {
+    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(168.dp).clip(panel).background(P.Text).padding(12.dp)) {
+            val cell = size.width / 29
+            for (y in 0..28) for (x in 0..28) {
+                val left = if (x < 7) x else x - 22
+                val top = if (y < 7) y else y - 22
+                val finder = (x < 7 && y < 7) || (x >= 22 && y < 7) || (x < 7 && y >= 22)
+                val border = left == 0 || left == 6 || top == 0 || top == 6
+                val middle = left in 2..4 && top in 2..4
+                if ((finder && (border || middle)) || (!finder && ((x * 73 + y * 193 + x * y * 7) % 11 < 5))) {
+                    drawRect(P.Background, androidx.compose.ui.geometry.Offset(x * cell, y * cell),
+                        androidx.compose.ui.geometry.Size(cell * .92f, cell * .92f))
+                }
+            }
+        }
+    }
+    Text("Mã minh họa, không quét được", color = P.Warning, modifier = Modifier.fillMaxWidth(),
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    Text("duetvault.example.invalid/i/mau", Modifier.fillMaxWidth().background(P.Surface1, panel).padding(12.dp),
+        color = P.TextSecondary)
 }

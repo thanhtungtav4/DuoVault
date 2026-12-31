@@ -74,6 +74,10 @@ class JourneySmokeTest {
                     val button = compose.onAllNodesWithTag("go.$route").onFirst()
                     if (!button.isDisplayed()) button.performScrollTo()
                     button.performClick()
+                    if (compose.onAllNodesWithTag("mode.continue").fetchSemanticsNodes().isNotEmpty() &&
+                        route in setOf("policy", "onlinePolicy", "free")) {
+                        compose.onNodeWithTag("mode.continue").performScrollTo().performClick()
+                    }
                 }
                 compose.onNodeWithTag("demo.$route").assertExists()
                 compose.onNodeWithText("Dữ liệu mẫu").assertExists()
