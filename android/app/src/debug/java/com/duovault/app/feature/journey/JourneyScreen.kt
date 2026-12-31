@@ -95,7 +95,7 @@ internal fun JourneyScreen(lock: () -> Unit) {
                             }
                             if (preview == 0 && route in setOf("start", "unlock")) Spacer(Modifier.weight(1f))
                             if (preview == 0 && style == "dial") Dial(if (route == "bio") "◎" else "◇")
-                            Text(when (route) {
+                            if (style != "viewer" || preview != 0) Text(when (route) {
                                 "start" -> "Két riêng cho bạn.\nSpace cho hai người."
                                 "unlock" -> "Két đang khóa"
                                 "vault" -> "Két"
@@ -126,7 +126,7 @@ internal fun JourneyScreen(lock: () -> Unit) {
                                                 modifier = Modifier.align(Alignment.BottomStart).background(P.Background.copy(.8f)).padding(4.dp))
                                         }
                                     }
-                                } else Gallery(journey, go)
+                                } else if (style != "viewer") Gallery(journey, go)
                                 if (style !in setOf("profile", "list", "options", "sheet", "messages") && !(style == "spaces" && journey.choices.none { it.target == "cloud" })) Spacer(Modifier.weight(1f))
                                 if (route == "mode") ModeChoices(journey.choices, go)
                                 else Controls(journey, style, go, fixedDock)
@@ -174,7 +174,8 @@ private fun Details(j: Journey, style: String, height: Dp, width: Dp, unavailabl
             Box(Modifier.fillMaxWidth().wrapContentWidth(unbounded = true)) {
                 Landscape(video, Modifier.width(width).height((height - 212.dp).coerceAtLeast(240.dp)))
                 Column(Modifier.align(Alignment.TopStart).background(P.Background.copy(.78f)).padding(16.dp)) {
-                    Text(j.page?.title.orEmpty(), color = P.Text, fontWeight = FontWeight.Bold)
+                    Text(j.page?.title.orEmpty(), color = P.Text, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.testTag("demo.$r").semantics { heading() })
                     Text(parts.joinToString(" · "), color = P.TextSecondary)
                 }
             }
@@ -338,7 +339,7 @@ private fun Gallery(j: Journey, go: (Journey.Choice) -> Unit) {
 
 @Composable
 private fun Controls(j: Journey, style: String, go: (Journey.Choice) -> Unit, fixedDock: Boolean) {
-    val (demo, actions) = j.choices.filterNot { (j.route == "spaces" && it.target == "cloud") || it.target in media || (j.route in tabs && it.target in tabs) ||
+    val (demo, actions) = j.choices.filterNot { (j.route == "spaces" && it.target == "cloud") || (style != "viewer" && it.target in media) || (j.route in tabs && it.target in tabs) ||
         (fixedDock && ((j.route == "vault" && it.target == "pick") || (j.route == "room" && it.target == "add"))) }
         .partition { it.simulation() }
     @Composable fun buttons(group: List<Journey.Choice>) {
