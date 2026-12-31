@@ -408,3 +408,26 @@ fn v7_real_anchor_token_needs_independent_checkpoint() {
     );
     assert_eq!(token.receipt().issuance(), j.last().digest());
 }
+
+#[test]
+fn v7_real_foreign_proposal_never_reports_for_expected_space() {
+    let f = Fixture::new();
+    let j = Journey::base(&f);
+    let keys = f.keys();
+    let context = model_context(&keys, j.last());
+    let a = verified_model(&keys, f.chain, context, j.last()).unwrap();
+    let classify = |left, right| gate::classify(context, left, right);
+    let mut outside_fixture = Fixture::new();
+    outside_fixture.chain.space = ContainerId::new([98; 16]).unwrap();
+    let outside_journey = Journey::base(&outside_fixture);
+    let foreign_proposal =
+        outside_fixture.proposal(outside_journey.bytes.last().unwrap().as_ref().unwrap());
+    assert!(matches!(
+        classify(Evidence::Proposal(&foreign_proposal), Evidence::Receipt(&a)),
+        Verdict::Rejected
+    ));
+    assert!(matches!(
+        classify(Evidence::Receipt(&a), Evidence::Proposal(&foreign_proposal)),
+        Verdict::Rejected
+    ));
+}
