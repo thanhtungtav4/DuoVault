@@ -6084,9 +6084,11 @@ mod tests {
                 let op = 200 + u128::from(attempt) * 2;
                 let claim = 300 + u128::from(attempt);
                 let effects = applied_effects(claim_still(&mut mail, op, claim, now).unwrap());
-                assert!(
-                    matches!(&effects[..],[NotificationDeliveryEffect::Dispatch{attempt:n,claim_expires_at,..}] if *n==attempt && *claim_expires_at==ts(now+60))
-                );
+                assert!(matches!(
+                    &effects[..],
+                    [NotificationDeliveryEffect::Dispatch { attempt: n, claim_expires_at, .. }]
+                        if *n == attempt && *claim_expires_at == ts(now + 60)
+                ));
                 mail = rehydrate_ok(&mail, now);
                 let failure = NotificationFailureClass::TransientProvider;
                 let delay = 60_i64 << (attempt - 1);
@@ -6094,34 +6096,41 @@ mod tests {
                 let generation = mail.generation();
                 let state = mail.state();
                 assert_eq!(
-                    fail(&mut mail, op + 1, claim, failure, jitter + sign, now).unwrap_err(),
-                    NotificationDeliveryError::AssertionMismatch
+                    fail(&mut mail, op + 1, claim, failure, jitter + sign, now),
+                    Err(NotificationDeliveryError::AssertionMismatch)
                 );
                 assert_eq!(mail.generation(), generation);
                 assert_eq!(mail.state(), state);
-                let effects =
-                    applied_effects(fail(&mut mail, op + 1, claim, failure, jitter, now).unwrap());
+                let next = now + delay + jitter;
+                let effects = if attempt == 8 {
+                    vec![
+                        NotificationDeliveryEffect::NotificationDeadLettered {
+                            attempts: 8,
+                            last_failure: failure,
+                        },
+                        NotificationDeliveryEffect::AlertOperations {
+                            attempts: 8,
+                            last_failure: failure,
+                        },
+                    ]
+                } else {
+                    vec![NotificationDeliveryEffect::NotificationRetryScheduled {
+                        attempt,
+                        next_attempt_at: ts(next),
+                    }]
+                };
+                assert_eq!(
+                    fail(&mut mail, op + 1, claim, failure, jitter, now),
+                    Ok(NotificationDeliveryOutcome::Applied { effects })
+                );
                 mail = rehydrate_ok(&mail, now);
                 assert_eq!(
-                    fail(&mut mail, op + 1, claim, failure, jitter, now).unwrap(),
-                    NotificationDeliveryOutcome::AlreadyApplied
+                    fail(&mut mail, op + 1, claim, failure, jitter, now),
+                    Ok(NotificationDeliveryOutcome::AlreadyApplied)
                 );
                 assert_eq!(mail.attempts_done(), attempt);
                 assert_eq!(mail.generation(), generation + 1);
                 if attempt == 8 {
-                    assert_eq!(
-                        effects,
-                        vec![
-                            NotificationDeliveryEffect::NotificationDeadLettered {
-                                attempts: 8,
-                                last_failure: failure
-                            },
-                            NotificationDeliveryEffect::AlertOperations {
-                                attempts: 8,
-                                last_failure: failure
-                            }
-                        ]
-                    );
                     let terminal = mail.state();
                     assert_eq!(
                         claim_still(&mut mail, 500, 501, now + 1).unwrap_err(),
@@ -6130,14 +6139,7 @@ mod tests {
                     assert_eq!(mail.state(), terminal);
                     assert_eq!(mail.generation(), generation + 1);
                 } else {
-                    now += delay + jitter;
-                    assert_eq!(
-                        effects,
-                        vec![NotificationDeliveryEffect::NotificationRetryScheduled {
-                            attempt,
-                            next_attempt_at: ts(now)
-                        }]
-                    );
+                    now = next;
                     assert_eq!(
                         claim_still(&mut mail, op + 2, claim + 1, now - 1).unwrap(),
                         NotificationDeliveryOutcome::NoChange
@@ -6161,8 +6163,9 @@ mod tests {
                 assert_eq!(mail.generation(), 2);
             } else {
                 assert!(matches!(
-                    &applied_effects(result.unwrap())[..],
-                    [NotificationDeliveryEffect::Dispatch { attempt: 2, .. }]
+                    result,
+                    Ok(NotificationDeliveryOutcome::Applied{effects})
+                        if matches!(&effects[..], [NotificationDeliveryEffect::Dispatch { attempt: 2, .. }])
                 ));
                 assert_eq!(mail.attempts_done(), 1);
             }
@@ -7902,6 +7905,56 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn g4_security_mail_retention_starts_at_terminal_not_enqueue() {
+        for delta in [-1, 0, 1] {
+            let mut mail = g4_security_email();
+            applied_effects(claim_still(&mut mail, 200, 300, OCC).unwrap());
+            let terminal = OCC + 59;
+            applied_effects(
+                mail.record_outcome(
+                    operation_id(201),
+                    claim_id(300),
+                    NotificationAttemptOutcome::Delivered,
+                    0,
+                    ts(terminal),
+                )
+                .unwrap(),
+            );
+            let now = terminal + 7_776_000 + delta;
+            mail = rehydrate_ok(&mail, now);
+            let before = mail.state();
+            let generation = mail.generation();
+            let result = mail.purge_terminal(operation_id(202), ts(now));
+            if delta < 0 {
+                assert_eq!(result, Ok(NotificationDeliveryOutcome::NoChange));
+                assert_eq!(mail.state(), before);
+                assert_eq!(mail.generation(), generation);
+            } else {
+                assert_eq!(
+                    result,
+                    Ok(NotificationDeliveryOutcome::Applied {
+                        effects: vec![NotificationDeliveryEffect::NotificationRecordPurged]
+                    })
+                );
+                mail = rehydrate_ok(&mail, now);
+                assert_eq!(
+                    mail.purge_terminal(operation_id(202), ts(now)),
+                    Ok(NotificationDeliveryOutcome::AlreadyApplied)
+                );
+                assert_eq!(mail.generation(), generation + 1);
+                assert_eq!(
+                    mail.state(),
+                    NotificationDeliveryState::Deleted {
+                        attempts: 1,
+                        terminal_at: ts(terminal),
+                        terminal: NotificationTerminalSummary::Delivered
+                    }
+                );
+            }
+        }
     }
 
     #[test]

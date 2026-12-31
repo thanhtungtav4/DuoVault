@@ -332,11 +332,15 @@ mod tests {
                 let count = attempts.clone();
                 async move {
                     if request.method() == axum::http::Method::PUT {
-                        match count.fetch_add(1, Ordering::SeqCst) {
-                            0 => return StatusCode::TOO_MANY_REQUESTS.into_response(),
-                            1 => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                            _ => {}
-                        }
+                        let status = match count.fetch_add(1, Ordering::SeqCst) {
+                            0 => StatusCode::TOO_MANY_REQUESTS,
+                            1 => StatusCode::SERVICE_UNAVAILABLE,
+                            _ => return next.run(request).await,
+                        };
+                        // A parseable body isolates the HTTP status check from JSON decoding.
+                        let body =
+                            axum::Json(serde_json::json!({"size":2,"sha256":"00".repeat(32)}));
+                        return (status, body).into_response();
                     }
                     next.run(request).await
                 }
@@ -387,7 +391,13 @@ mod tests {
         let receipt = client.write_part(c, o, 0, b"aa").await.unwrap();
         assert_eq!(receipt.size, 2);
         assert_eq!(client.metadata(c, o).await.unwrap(), Some(stored));
-        client.write_part(c, o, 1, b"bb").await.unwrap();
+        assert_eq!(
+            client.write_part(c, o, 1, b"bb").await,
+            Ok(Receipt {
+                size: 2,
+                sha256: format!("{:x}", Sha256::digest(b"bb"))
+            })
+        );
         let full = client.metadata(c, o).await.unwrap().unwrap();
         assert_eq!((full.parts, full.size), (Some(2), 4));
         assert_eq!(client.write_part(c, o, 2, b"x").await, Err(ProviderError));

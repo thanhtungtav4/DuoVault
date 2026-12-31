@@ -1890,6 +1890,9 @@ mod tests {
                 (u64::MAX, MANIFEST_DIGEST),
                 (max, [0; 32]),
             ] {
+                if size != max {
+                    assert_eq!(relay_package_cap_bytes(size), None);
+                }
                 assert_eq!(
                     admit_matching_expected(&mut ledger, now, id, channel, size, digest)
                         .map(|_| ()),
