@@ -1,5 +1,12 @@
 package com.duovault.app
 
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.unit.Density
+import com.duovault.app.feature.journey.JourneyScreen
+import com.duovault.app.ui.theme.DuoVaultTheme
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.WindowManager
@@ -34,6 +41,23 @@ class JourneySmokeTest {
         compose.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
         compose.onNodeWithText("Dữ liệu mẫu · Bắt đầu").assertExists()
         compose.onNodeWithTag("demo.start").assertDoesNotExist()
+    }
+
+    @Test
+    fun maximumFontScaleKeepsActionsReachable() {
+        compose.runOnUiThread {
+            compose.activity.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    DuoVaultTheme { JourneyScreen {} }
+                }
+            }
+        }
+        for (route in listOf("email", "otp", "password", "key", "bio", "backup", "vault",
+            "settings", "close", "closing", "settings", "spaces", "vault")) {
+            compose.onNodeWithText("Khóa").assertIsDisplayed()
+            compose.onAllNodesWithTag("go.$route").onFirst().performScrollTo().assertIsDisplayed().performClick()
+            compose.onNodeWithTag("demo.$route").assertExists()
+        }
     }
 
     @Test
