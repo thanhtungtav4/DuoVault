@@ -113,6 +113,20 @@ fn now() -> i64 {
     i64::try_from(elapsed.as_secs()).unwrap()
 }
 
+/// The observer takes any due Space, lowest ID first. Earlier tests in the same
+/// database leave Spaces that become due later, so observe all of them, then
+/// let the caller check its own Space. Bounded: an observer that reports work
+/// without settling it must fail here instead of hanging the suite.
+#[cfg(pg17_tests)]
+async fn observe_every_due_space(pg: &duovault_postgres::PgStore) {
+    for _ in 0..1_000 {
+        if !pg.observe_due_fake_space_expiry().await.unwrap() {
+            return;
+        }
+    }
+    panic!("expiry observer never drained the due Spaces");
+}
+
 // Positive verifier fixture assertions must use the same DB clock that the
 // real adapter checks. Never use the synthetic host-ahead regression hint
 // as authority, and never adjust system or database time.
