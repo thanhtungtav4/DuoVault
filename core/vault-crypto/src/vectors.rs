@@ -298,11 +298,13 @@ fn pairing_and_transfer_match() {
         .unwrap();
     assert_eq!(reply, hex(&case["reply"]));
     assert_eq!(pairing.code().as_str(), case["code"]);
-    let incoming = pairing
+    let mut incoming = pairing
         .receive(&hex(&case["final"]), &phone, expires_at - 1)
-        .unwrap()
-        .confirm(&[owner], expires_at - 1)
         .unwrap();
+    let proof = incoming
+        .confirm_screen(case["code"].as_str().unwrap(), &owner, expires_at - 1)
+        .unwrap();
+    let incoming = incoming.confirm(&[owner], proof, expires_at - 1).unwrap();
     assert_eq!(incoming.terms().to_bytes(), hex(&case["terms"]));
     let mut received = incoming.open_package(&hex(&case["package"])).unwrap();
     let object = hex(&all["vault_object"]);

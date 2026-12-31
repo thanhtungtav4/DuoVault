@@ -35954,9 +35954,9 @@ def mutation_fixtures_state_inventory_assert(runner_text: str):
 # checks each NEW./OLD. read against the tables its branch
 # context allows. Inventories are pinned exact so a new table,
 # trigger or function forces a conscious update here.
-_RECFIELD_TABLES = 117
-_RECFIELD_TRIGGERS = 281
-_RECFIELD_FUNCTIONS = 205
+_RECFIELD_TABLES = 118
+_RECFIELD_TRIGGERS = 283
+_RECFIELD_FUNCTIONS = 207
 _RECFIELD_MULTI_TABLE = 37
 
 
@@ -37273,6 +37273,8 @@ MIGRATION_0069 = MIGRATIONS_DIR / "0069_account_ticket_history_order.sql"
 MIGRATION_0070 = MIGRATIONS_DIR / "0070_account_cut_retry_rest.sql"
 MIGRATION_0071 = MIGRATIONS_DIR / "0071_owner_live_read_cut.sql"
 MIGRATION_0072 = MIGRATIONS_DIR / "0072_space_from_join_rejoin.sql"
+MIGRATION_0073 = MIGRATIONS_DIR / "0073_member_space_quota.sql"
+MIGRATION_0074 = MIGRATIONS_DIR / "0074_notification_security_expiry.sql"
 MIGRATION_0061 = MIGRATIONS_DIR / "0061_account_content_epochs.sql"
 _EXPECTED_0056_STATEMENTS = (
     'e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5',
@@ -37764,6 +37766,51 @@ def mutation_fixtures_0072(sql):
         ('function ACL', 'FROM PUBLIC;', 'FROM duetvault_worker;'),
     ])
 
+_EXPECTED_0073_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '2c6da0596b09e30f970c62446221787974830e990c2a3705c616c037d3b5be85', 'e860baec30c267176413a0f856d8d3c56f24517cd3d85475858fbdcf6785c767', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
+
+def validate_0073(sql):
+    return _validate_followup(sql, _EXPECTED_0073_STATEMENTS, "0073 member quota reserve admission")
+
+def mutation_fixtures_0073(sql):
+    return _followup_mutations(sql, "0073", [
+        ('catalog pin', '8add076034c6aeb97adb35eac6f2d34b9968db680ef7f3fddfb33a368941bea0', '0'*64),
+        ('non-owner only', 'IF NEW.last_operation_actor_account_id <> NEW.account_id THEN', 'IF true THEN'),
+        ('current owner', 'INTO member_contribution_total\n                    FROM app.account_quota_ledger_entries\n                    WHERE account_id = NEW.account_id', 'INTO member_contribution_total\n                    FROM app.account_quota_ledger_entries\n                    WHERE true'),
+        ('same space', 'AND space_id = NEW.last_operation_space_id\n                        AND actor_account_id', 'AND true\n                        AND actor_account_id'),
+        ('same actor', 'AND actor_account_id = NEW.last_operation_actor_account_id', 'AND true'),
+        ('item only', "AND entry_kind = 'item'\n                        AND state IN ('used', 'reserved');", "AND true\n                        AND state IN ('used', 'reserved');"),
+        ('used and reserved', "AND state IN ('used', 'reserved');", "AND state = 'reserved';"),
+        ('verified ceiling', 'NEW.last_operation_limit_bytes > 5368709120', 'false'),
+        ('new bytes', 'member_contribution_total + NEW.last_operation_bytes', 'member_contribution_total'),
+        ('quarter floor', '> floor(NEW.last_operation_limit_bytes / 4)', '> NEW.last_operation_limit_bytes'),
+        ('inclusive boundary', '> floor(NEW.last_operation_limit_bytes / 4)', '>= floor(NEW.last_operation_limit_bytes / 4)'),
+    ])
+
+_EXPECTED_0074_STATEMENTS = ('e6f07d43b5c21db0fbb9a31feac2dc599787763393dd5acbfad80e247eb02ad5', '2771d05b9ef75d36857702a3f8d66f9de5715ea14d3df361aab28e3c7a192fe3', '9fa3e4b689ca21dec076872bd4bf394247f71c53f05f11d98c4b3cc07546a8f1', 'f27885af2e61059f68c15291313edda710c2b03b52597fa02793a514d157a0f8', 'f480507aca965b168fa32685d1bf6a61674dc48f6fd75303000df6035af7f613', '53a84d466b7e0a72ceb21343966bb801dacb40932fe1fcf8efe34de3c0ae7963', 'e53fadb93d2caf4e99426b1a099701e6f527f8341c2a95c8ca0cfa6353fd153b', '4f4ceff15af50598a0cd601f5e2cf68d342f213f78b70f3df1e74f43b81ac3dc', 'bef84cccc3e9ed778ab9bdaba0f49c4d37401c9f417b0b48f3403a0585b5e7bf', '41f6b44b1d0f808b022f3538ad1beaa1091a958d9b7892c3250f98d90f6668d4', '8d9c41d6048dc6db7b29ab1b2323f3a0a974e23f658f2c57604807934f8fc7d1', '16c8533f5de92f922e52b3a0695e02a9a103ddc501a92fb48e7d430cd937bf29', '8c938cffc8f027afa9485dbb838698a38974a2d39663b739d5571b955702bd85', 'b09f80935aa84d531f89d27d0ce3c4096c1c2a0468afeba33b9da7857d25df86', '89912ed69aa5392053dd8cf0e71f023ee003638eabef8c8624db4dfb04ed9691', 'e489616ce96d7faa0d981477261dbd964358a410d7c50369aa65202970620a38', '9505cacb7c710ed17125fcc6cb3669e8ddca6c8cd8af6a31f6b3cd64604c3098')
+
+def validate_0074(sql):
+    return _validate_followup(sql, _EXPECTED_0074_STATEMENTS, "0074 exact security-email expiry, outbox and once-only acknowledgement")
+
+def mutation_fixtures_0074(sql):
+    return _followup_mutations(sql, "0074", [
+        ('prior catalog', '726270f497842efd3347a52b0028ca2e129c47c5ae974ea71ed4c7493f32c045', '0'*64),
+        ('security channel', "recipient_kind IN ('email_identity', 'former_owner_email', 'retained_closure_contact')", 'true'),
+        ('security source', "'recovery_key_attempt', 'otp_attempt', 'account_lock'", "'recovery_key_attempt', 'upload', 'account_lock'"),
+        ('priority subkind', "'security_lock_set', 'security_lock_cleared', 'account_closed_deleting_space'", "'security_lock_set', 'security_lock_cleared', 'space_deleted'"),
+        ('priority variant', "variant_kind = 'owner_security_event'", "variant_kind = 'owner'"),
+        ('claim age', 'EXTRACT(EPOCH FROM last_operation_at) > EXTRACT(EPOCH FROM occurred_at) + policy_max_delivery_age_seconds', 'true'),
+        ('initial generation', 'attempt_count = 0 AND last_reclaimed_attempt IS NULL AND generation = 2', 'attempt_count = 0'),
+        ('reclaim generation', 'generation - 1 BETWEEN attempt_count + 1 AND 2 * attempt_count)', 'true)'),
+        ('unique alert', 'PRIMARY KEY (alert_kind, delivery_id)', 'UNIQUE (alert_kind, delivery_id, occurred_at)'),
+        ('nested transition only', 'pg_catalog.pg_trigger_depth() <> 2', 'false'),
+        ('ack role', "current_user <> 'duetvault_worker'", 'false'),
+        ('ack once', 'OLD.consumed_at IS NOT NULL', 'false'),
+        ('ack timestamp', 'NEW.consumed_at > pg_catalog.clock_timestamp()', 'false'),
+        ('outbox insert', "VALUES('security_email_expired',NEW.delivery_id,NEW.terminal_at,NEW.attempt_count);", "SELECT NULL;"),
+        ('deferred receipt', 'AND NOT EXISTS(SELECT 1 FROM app.notification_security_expiry_alerts a', 'AND EXISTS(SELECT 1 FROM app.notification_security_expiry_alerts a'),
+        ('worker ack ACL', 'GRANT UPDATE (consumed_at)', 'GRANT UPDATE'),
+    ])
+
 def _followup_mutations(sql, label, changes):
     result=[]
     for name, old, new in changes:
@@ -38148,6 +38195,8 @@ def main() -> int:
         ("0070_account_cut_retry_rest", MIGRATION_0070, validate_0070, mutation_fixtures_0070),
         ("0071_owner_live_read_cut", MIGRATION_0071, validate_0071, mutation_fixtures_0071),
         ("0072_space_from_join_rejoin", MIGRATION_0072, validate_0072, mutation_fixtures_0072),
+        ("0073_member_space_quota", MIGRATION_0073, validate_0073, mutation_fixtures_0073),
+        ("0074_notification_security_expiry", MIGRATION_0074, validate_0074, mutation_fixtures_0074),
         ("0061_account_content_epochs", MIGRATION_0061, validate_0061, mutation_fixtures_0061),
         ("row-lock role privilege chain", MIGRATIONS_DIR,
          validate_row_lock_chain, mutation_fixtures_row_lock_chain),

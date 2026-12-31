@@ -69,7 +69,13 @@ extension DevVault {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         )
-        var folder = support.appendingPathComponent("dev-vault", isDirectory: true)
+        // Keep the XCTest fixture on real storage and Keychain across relaunches,
+        // isolated from the simulator's interactive dev vault and other test runs.
+        let fixture = ProcessInfo.processInfo.environment["DUETVAULT_UI_VAULT_FIXTURE"]
+            .flatMap(UUID.init(uuidString:))?.uuidString
+        let folderName = fixture.map { "dev-vault-ui-\($0)" } ?? "dev-vault"
+        let service = fixture.map { "com.duovault.dev-vault.ui.\($0)" } ?? "com.duovault.dev-vault"
+        var folder = support.appendingPathComponent(folderName, isDirectory: true)
         try FileManager.default.createDirectory(
             at: folder, withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.complete]
@@ -77,7 +83,7 @@ extension DevVault {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try folder.setResourceValues(values)
-        return DevVault(root: folder.path, platform: DevVaultPlatform(folder: folder))
+        return DevVault(root: folder.path, platform: DevVaultPlatform(service: service, folder: folder))
     }
 }
 #endif

@@ -9,7 +9,7 @@ mod parser_cases;
 
 use std::sync::OnceLock;
 
-use common::{device, encrypt, file_in, space, vault};
+use common::{FixtureGrant, device, encrypt, file_in, space, vault};
 use duovault_vault_crypto::file::{ContentSuite, EncryptedFile};
 use duovault_vault_crypto::grant::{DeviceIdentity, DevicePublicKeys};
 use duovault_vault_crypto::keys::{ContainerKey, FileKey, MetadataKey};
@@ -90,16 +90,13 @@ fn moves() -> &'static Moves {
         let (qr, offer) = (pairing.qr().to_vec(), pairing.offer().to_vec());
         let (scanned, first) = SourcePairing::scan(&qr, &offer, 0).unwrap();
         let (destination, reply) = pairing.respond(&first, 0).unwrap();
-        let sent = scanned
-            .read_reply(&reply, 0)
-            .unwrap()
-            .send(&owner, &source, &account, 0)
-            .unwrap();
-        let incoming = destination
-            .receive(&sent.message, &phone, 0)
-            .unwrap()
-            .confirm(&account, 0)
-            .unwrap();
+        let mut scanned = scanned.read_reply(&reply, 0).unwrap();
+        let shown = destination.code().as_str().to_owned();
+        let proof = scanned.confirm_screen(&shown, owner.public(), 0).unwrap();
+        let sent = scanned.send(&owner, &source, &account, proof, 0).unwrap();
+        let mut incoming = destination.receive(&sent.message, &phone, 0).unwrap();
+        let proof = incoming.confirm_screen(&shown, owner.public(), 0).unwrap();
+        let incoming = incoming.confirm(&account, proof, 0).unwrap();
         let (_, receipt) = incoming
             .open_package(&sent.package)
             .unwrap()
@@ -166,7 +163,9 @@ fn samples() -> &'static Samples {
         let container = ContainerKey::generate(space(1)).unwrap();
         let wrapped = container.wrap_file_key(&file_key, &context).unwrap();
         let identity = DeviceIdentity::generate(device(1)).unwrap();
-        let grant = identity.grant(&container, identity.public(), 1).unwrap();
+        let grant = identity
+            .fixture_grant(&container, identity.public(), 1)
+            .unwrap();
         let (metadata_key, wrapped_metadata) = container.create_metadata_key().unwrap();
         let metadata = metadata_key.seal(&context, b"fake.jpg").unwrap();
         let entry = Entry {
@@ -444,22 +443,19 @@ fn seeded_pairing_messages_use_their_own_state() {
             assert!(source.read_reply(&reply, 0).is_err());
             continue;
         }
-        let mut sent = source
-            .read_reply(&reply, 0)
-            .unwrap()
-            .send(&owner, &vault, &account, 0)
-            .unwrap();
+        let mut source = source.read_reply(&reply, 0).unwrap();
+        let shown = destination.code().as_str().to_owned();
+        let proof = source.confirm_screen(&shown, owner.public(), 0).unwrap();
+        let mut sent = source.send(&owner, &vault, &account, proof, 0).unwrap();
         if case % 4 == 2 {
             let at = case * 71 % sent.message.len();
             sent.message[at] ^= 0x80;
             assert!(destination.receive(&sent.message, &phone, 0).is_err());
             continue;
         }
-        let incoming = destination
-            .receive(&sent.message, &phone, 0)
-            .unwrap()
-            .confirm(&account, 0)
-            .unwrap();
+        let mut incoming = destination.receive(&sent.message, &phone, 0).unwrap();
+        let proof = incoming.confirm_screen(&shown, owner.public(), 0).unwrap();
+        let incoming = incoming.confirm(&account, proof, 0).unwrap();
         assert!(incoming.open_package(&sent.package).is_ok());
     }
     let m = moves();

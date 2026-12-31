@@ -11552,6 +11552,101 @@ mod tests {
     }
 
     #[test]
+    fn g4_concurrent_primary_transfers_use_one_snapshot() {
+        let f = fx();
+        let mut registry = with_secondary(&f);
+        enroll_ok(&f, &mut registry, f.third, at(15));
+        let original = snapshot(&f, &registry);
+        let generation = registry.generation();
+        let registry = std::sync::Mutex::new(registry);
+        let start = std::sync::Barrier::new(2);
+        let run = |target| {
+            let op = DeviceOperationId::new();
+            let completion = direct_promote(&f, op, target, VaultSnapshotId::new(), at(20));
+            start.wait();
+            let outcome = registry.lock().unwrap().promote_primary_internal(
+                op,
+                target,
+                &original,
+                completion,
+                presenter_session_binding(),
+                policy(),
+                at(20),
+            );
+            (target, outcome)
+        };
+        let mut results = std::thread::scope(|scope| {
+            let workers = [f.secondary, f.third].map(|id| scope.spawn(move || run(id)));
+            workers.map(|worker| worker.join().unwrap())
+        });
+        results.sort_by_key(|r| r.1.is_err());
+        let [(winner, first), (loser, second)] = results;
+        assert!(matches!(first, Ok(DeviceRegistryOutcome::Promoted { .. })));
+        assert_eq!(second, Err(DeviceRegistryError::SnapshotMismatch));
+        let registry = registry.into_inner().unwrap();
+        assert_eq!(registry.active_primary_device_id(), Some(winner));
+        assert_eq!(registry.generation(), generation + 1);
+        for other in [f.primary, loser] {
+            assert_eq!(
+                registry.trust_state(Some(other)),
+                DeviceTrustState::TrustedSecondary
+            );
+        }
+    }
+
+    #[test]
+    fn g4_primary_contenders_and_recipient_snapshots() {
+        let f = fx();
+        for (winner, loser) in [(f.secondary, f.third), (f.third, f.secondary)] {
+            let mut registry = with_secondary(&f);
+            enroll_ok(&f, &mut registry, f.third, at(15));
+            let original = snapshot(&f, &registry);
+            let mut promote = |target| {
+                let op = DeviceOperationId::new();
+                let outcome = registry.promote_primary_internal(
+                    op,
+                    target,
+                    &original,
+                    direct_promote(&f, op, target, VaultSnapshotId::new(), at(20)),
+                    presenter_session_binding(),
+                    policy(),
+                    at(20),
+                );
+                (outcome, registry.to_record())
+            };
+            let (first, before) = promote(winner);
+            assert!(matches!(first, Ok(DeviceRegistryOutcome::Promoted { .. })));
+            let (second, after) = promote(loser);
+            assert_eq!(second, Err(DeviceRegistryError::SnapshotMismatch));
+            assert_eq!(after.generation, before.generation);
+            assert_eq!(after.devices, before.devices);
+            assert_eq!(after.last_operation, before.last_operation);
+            assert_eq!(registry.active_primary_device_id(), Some(winner));
+            assert_eq!(
+                registry.trust_state(Some(loser)),
+                DeviceTrustState::TrustedSecondary
+            );
+            assert_eq!(
+                registry.primary_transferred_notification_recipients(f.primary, winner),
+                expected_recipients(vec![loser])
+            );
+            revoke_ok(&f, &mut registry, winner, loser, at(21));
+            assert_eq!(
+                registry.device_revoked_notification_recipients(loser),
+                expected_recipients(vec![f.primary, winner])
+            );
+            assert_eq!(
+                push_recipients(&registry, f.stranger),
+                expected_recipients(vec![f.primary, winner])
+            );
+            assert_eq!(
+                registry.primary_transferred_notification_recipients(f.primary, winner),
+                expected_recipients(vec![])
+            );
+        }
+    }
+
+    #[test]
     fn promote_direct_effects_old_primary_becomes_secondary_with_wipe() {
         let f = fx();
         let mut aggregate = with_secondary(&f);
@@ -21895,6 +21990,69 @@ mod tests {
     /// đúng tại +3_600/+86_400, còn tính tại +3_599/+86_399; từ
     /// chối không prune, begin thành công prune mốc
     /// `<= now - 86_400` và giữ tối đa 10 mốc gần nhất.
+    #[test]
+    fn g4_pending_bursts_independent_window_edges() {
+        for (limit, window) in [(5, 3600), (10, 86400)] {
+            for offset in [-1, 0, 1] {
+                let f = fx();
+                let mut registry = agg(&f);
+                for i in 0..limit {
+                    let now = at(if i < 5 { 0 } else { 3600 });
+                    let id = PendingDeviceEnrollmentId::new();
+                    assert!(matches!(
+                        begin_result(
+                            &f,
+                            &mut registry,
+                            id,
+                            DeviceId::new(),
+                            pending_binding(),
+                            now
+                        )
+                        .unwrap(),
+                        PendingDeviceOutcome::PendingCreated { .. }
+                    ));
+                    assert!(matches!(
+                        cancel_result(&f, &mut registry, id, f.primary, now).unwrap(),
+                        PendingDeviceOutcome::PendingCancelled { .. }
+                    ));
+                }
+                let before = registry.to_record();
+                let now = at(window + offset);
+                let result = begin_result(
+                    &f,
+                    &mut registry,
+                    PendingDeviceEnrollmentId::new(),
+                    DeviceId::new(),
+                    pending_binding(),
+                    now,
+                );
+                if offset < 0 {
+                    assert_eq!(
+                        result,
+                        Err(DeviceRegistryError::PendingBeginRateLimitReached)
+                    );
+                    let after = registry.to_record();
+                    assert_eq!(after.generation, before.generation);
+                    assert_eq!(after.devices, before.devices);
+                    assert_eq!(after.primary_device_id, before.primary_device_id);
+                    assert_eq!(after.pending_device, before.pending_device);
+                    assert_eq!(after.pending_begin_history, before.pending_begin_history);
+                    assert_eq!(after.last_event_at, before.last_event_at);
+                    assert_eq!(after.last_operation, before.last_operation);
+                    assert_eq!(after.account_id, before.account_id);
+                    assert_eq!(after.created_at, before.created_at);
+                } else {
+                    assert!(matches!(
+                        result,
+                        Ok(PendingDeviceOutcome::PendingCreated { .. })
+                    ));
+                    assert_eq!(registry.pending_begin_history().len(), 6);
+                    assert_eq!(registry.pending_begin_history().last(), Some(&now));
+                }
+            }
+        }
+    }
+
     #[test]
     fn pending_begin_rate_limit_hour_day_boundaries_and_prune_ac28() {
         let f = fx();

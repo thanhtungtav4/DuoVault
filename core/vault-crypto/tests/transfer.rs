@@ -114,10 +114,55 @@ fn pair(phone: &DeviceIdentity) -> (VerifiedDestination, DestinationPairing) {
     (source.read_reply(&reply, NOW).unwrap(), destination)
 }
 
+// Existing test fixtures model an explicit user action; no production
+// convenience API bypasses the new typed consent. Direct V4 tests below
+// exercise all error cases and expiry after successful evidence issuance.
+trait FixtureSend {
+    fn fixture_send(
+        self,
+        identity: &DeviceIdentity,
+        vault: &VaultSource<'_>,
+        account: &[DevicePublicKeys],
+        now: u64,
+    ) -> Result<OutgoingTransfer, Error>;
+}
+impl FixtureSend for VerifiedDestination {
+    fn fixture_send(
+        mut self,
+        identity: &DeviceIdentity,
+        vault: &VaultSource<'_>,
+        account: &[DevicePublicKeys],
+        now: u64,
+    ) -> Result<OutgoingTransfer, Error> {
+        let shown = self.code().as_str().to_owned();
+        let proof = self.confirm_screen(&shown, identity.public(), now)?;
+        self.send(identity, vault, account, proof, now)
+    }
+}
+trait FixtureConfirm {
+    fn fixture_confirm(
+        self,
+        account: &[DevicePublicKeys],
+        now: u64,
+    ) -> Result<IncomingTransfer, Error>;
+}
+impl FixtureConfirm for UnconfirmedTransfer {
+    fn fixture_confirm(
+        mut self,
+        account: &[DevicePublicKeys],
+        now: u64,
+    ) -> Result<IncomingTransfer, Error> {
+        let shown = self.code().as_str().to_owned();
+        let source = self.source().clone();
+        let proof = self.confirm_screen(&shown, &source, now)?;
+        self.confirm(account, proof, now)
+    }
+}
+
 fn send(fixture: &Fixture, phone: &DeviceIdentity) -> (OutgoingTransfer, UnconfirmedTransfer) {
     let (source, destination) = pair(phone);
     let outgoing = source
-        .send(
+        .fixture_send(
             &fixture.owner,
             &fixture.source(),
             &account(&fixture.owner, phone),
@@ -131,7 +176,7 @@ fn send(fixture: &Fixture, phone: &DeviceIdentity) -> (OutgoingTransfer, Unconfi
 fn transferred(fixture: &Fixture, phone: &DeviceIdentity) -> (OutgoingTransfer, IncomingTransfer) {
     let (outgoing, incoming) = send(fixture, phone);
     let incoming = incoming
-        .confirm(&account(&fixture.owner, phone), NOW)
+        .fixture_confirm(&account(&fixture.owner, phone), NOW)
         .unwrap();
     (outgoing, incoming)
 }
@@ -153,7 +198,7 @@ fn a_vault_moves_to_the_new_phone() {
     assert_eq!(source.destination(), phone.public());
 
     let outgoing = source
-        .send(
+        .fixture_send(
             &fixture.owner,
             &fixture.source(),
             &account(&fixture.owner, &phone),
@@ -164,7 +209,7 @@ fn a_vault_moves_to_the_new_phone() {
     assert_eq!(unconfirmed.code().as_str(), code);
     assert_eq!(unconfirmed.source(), fixture.owner.public());
     let incoming = unconfirmed
-        .confirm(&account(&fixture.owner, &phone), NOW)
+        .fixture_confirm(&account(&fixture.owner, &phone), NOW)
         .unwrap();
     assert_eq!(incoming.terms(), &outgoing.terms);
     assert_eq!(incoming.source(), fixture.owner.public());
@@ -265,18 +310,29 @@ fn an_offer_expires_on_both_phones() {
     let (scanned, first) = SourcePairing::scan(&offer.qr(), offer.offer(), NOW).unwrap();
     let (_, reply) = offer.respond(&first, NOW).unwrap();
     assert_eq!(scanned.read_reply(&reply, end).err(), Some(Error::Expired));
-    let sent = pair(&phone).0.send(&fixture.owner, &source, &account, end);
+    let (mut verified, _) = pair(&phone);
+    let shown = verified.code().as_str().to_owned();
+    let proof = verified
+        .confirm_screen(&shown, fixture.owner.public(), end - 1)
+        .unwrap();
+    let sent = verified.send(&fixture.owner, &source, &account, proof, end);
     assert_eq!(sent.err(), Some(Error::Expired));
     let (verified, destination) = pair(&phone);
     let sent = verified
-        .send(&fixture.owner, &source, &account, end - 1)
+        .fixture_send(&fixture.owner, &source, &account, end - 1)
         .unwrap();
     assert_eq!(
         destination.receive(&sent.message, &phone, end).err(),
         Some(Error::Expired)
     );
-    let (sent, received) = send(&fixture, &phone);
-    assert_eq!(received.confirm(&account, end).err(), Some(Error::Expired));
+    let (sent, mut received) = send(&fixture, &phone);
+    let shown = received.code().as_str().to_owned();
+    let selected = received.source().clone();
+    let proof = received.confirm_screen(&shown, &selected, end - 1).unwrap();
+    assert_eq!(
+        received.confirm(&account, proof, end).err(),
+        Some(Error::Expired)
+    );
     drop(sent);
 }
 
@@ -319,7 +375,7 @@ fn edited_handshake_messages_are_rejected() {
     for at in (0..1500).step_by(23) {
         let (source, destination) = pair(&phone);
         let outgoing = source
-            .send(
+            .fixture_send(
                 &fixture.owner,
                 &fixture.source(),
                 &account(&fixture.owner, &phone),
@@ -355,7 +411,7 @@ fn a_photographed_qr_shows_a_different_code() {
     // Kẻ gửi bị lộ danh tính: app so khóa này với danh sách thiết bị tài khoản.
     let stranger = Fixture::new();
     let outgoing = thief
-        .send(
+        .fixture_send(
             &stranger.owner,
             &stranger.source(),
             &account(&stranger.owner, &phone),
@@ -366,7 +422,7 @@ fn a_photographed_qr_shows_a_different_code() {
     assert_eq!(received.source(), stranger.owner.public());
     let account = account(&Fixture::new().owner, &phone);
     assert_eq!(
-        received.confirm(&account, NOW).err(),
+        received.fixture_confirm(&account, NOW).err(),
         Some(Error::ContextMismatch)
     );
 }
@@ -378,7 +434,7 @@ fn a_vault_only_moves_within_the_account() {
     let known = account(&fixture.owner, &new_phone());
     assert_eq!(
         source
-            .send(&fixture.owner, &fixture.source(), &known, NOW)
+            .fixture_send(&fixture.owner, &fixture.source(), &known, NOW)
             .err(),
         Some(Error::ContextMismatch)
     );
@@ -399,7 +455,7 @@ fn a_final_message_belongs_to_one_session_and_one_phone() {
     let (source, _) = pair(&phone);
     let (_, other_session) = pair(&phone);
     let outgoing = source
-        .send(
+        .fixture_send(
             &fixture.owner,
             &fixture.source(),
             &account(&fixture.owner, &phone),
@@ -413,7 +469,7 @@ fn a_final_message_belongs_to_one_session_and_one_phone() {
 
     let (source, destination) = pair(&phone);
     let outgoing = source
-        .send(
+        .fixture_send(
             &fixture.owner,
             &fixture.source(),
             &account(&fixture.owner, &phone),
@@ -431,7 +487,7 @@ fn a_final_message_belongs_to_one_session_and_one_phone() {
     let same = DeviceIdentity::generate(device(1)).unwrap();
     let (source, destination) = pair(&same);
     let outgoing = source
-        .send(
+        .fixture_send(
             &fixture.owner,
             &fixture.source(),
             &account(&fixture.owner, &same),
@@ -623,7 +679,7 @@ fn broken_vaults_are_refused_before_packing() {
     let refused = |source: &VaultSource<'_>| {
         let (pairing, _) = pair(&phone);
         let sent = pairing
-            .send(
+            .fixture_send(
                 &fixture.owner,
                 source,
                 &account(&fixture.owner, &phone),
@@ -708,7 +764,7 @@ fn broken_vaults_are_refused_before_packing() {
     assert_eq!(
         pair(&phone)
             .0
-            .send(
+            .fixture_send(
                 &space.owner,
                 &space.source(),
                 &account(&space.owner, &phone),
@@ -912,4 +968,133 @@ fn a_larger_vault_still_fits_in_a_package_and_a_backup() {
         .open_with_recovery_key(&recovery, 0)
         .unwrap();
     assert_eq!(opened.checklist().remaining().len(), 60);
+}
+
+#[test]
+fn v4_confirmation_is_explicit_once_and_binds_selected_source() {
+    let (fixture, phone) = (Fixture::new(), new_phone());
+    let known = account(&fixture.owner, &phone);
+    let (mut source, destination) = pair(&phone);
+    let shown = destination.code().as_str().to_owned();
+    assert_eq!(
+        source
+            .confirm_screen("wrong displayed code", fixture.owner.public(), NOW)
+            .err(),
+        Some(Error::Authentication)
+    );
+    let proof = source
+        .confirm_screen(&shown, fixture.owner.public(), NOW)
+        .unwrap();
+    assert_eq!(
+        source
+            .confirm_screen(&shown, fixture.owner.public(), NOW)
+            .err(),
+        Some(Error::ContextMismatch)
+    );
+    let outgoing = source
+        .send(&fixture.owner, &fixture.source(), &known, proof, NOW)
+        .unwrap();
+    let mut incoming = destination.receive(&outgoing.message, &phone, NOW).unwrap();
+    let wrong = DeviceIdentity::generate(device(3)).unwrap();
+    let mut multiple = known.to_vec();
+    multiple.push(wrong.public().clone());
+    assert!(multiple.contains(wrong.public()));
+    assert_eq!(
+        incoming.confirm_screen(&shown, wrong.public(), NOW).err(),
+        Some(Error::ContextMismatch)
+    );
+    assert_eq!(
+        incoming
+            .confirm_screen("wrong displayed code", fixture.owner.public(), NOW)
+            .err(),
+        Some(Error::Authentication)
+    );
+    let proof = incoming
+        .confirm_screen(&shown, fixture.owner.public(), NOW)
+        .unwrap();
+    assert_eq!(
+        incoming
+            .confirm_screen(&shown, fixture.owner.public(), NOW)
+            .err(),
+        Some(Error::ContextMismatch)
+    );
+    assert!(incoming.confirm(&multiple, proof, NOW).is_ok());
+}
+#[test]
+fn v4_source_consent_rejects_other_transcript_source_and_clock() {
+    let (fixture, phone) = (Fixture::new(), new_phone());
+    let known = account(&fixture.owner, &phone);
+    let (mut a, _) = pair(&phone);
+    let (mut b, _) = pair(&phone); // same transfer ID, independent transcript
+    let shown = a.code().as_str().to_owned();
+    let proof = a
+        .confirm_screen(&shown, fixture.owner.public(), NOW)
+        .unwrap();
+    let shown = b.code().as_str().to_owned();
+    let _ = b
+        .confirm_screen(&shown, fixture.owner.public(), NOW)
+        .unwrap();
+    assert_eq!(
+        b.send(&fixture.owner, &fixture.source(), &known, proof, NOW)
+            .err(),
+        Some(Error::ContextMismatch)
+    );
+    let (mut a, _) = pair(&phone);
+    let shown = a.code().as_str().to_owned();
+    let different = DeviceIdentity::generate(device(1)).unwrap();
+    let proof = a.confirm_screen(&shown, different.public(), NOW).unwrap();
+    assert_eq!(
+        a.send(&fixture.owner, &fixture.source(), &known, proof, NOW)
+            .err(),
+        Some(Error::ContextMismatch)
+    );
+    let (mut a, _) = pair(&phone);
+    let shown = a.code().as_str().to_owned();
+    let proof = a
+        .confirm_screen(&shown, fixture.owner.public(), NOW + 1)
+        .unwrap();
+    assert_eq!(
+        a.send(&fixture.owner, &fixture.source(), &known, proof, NOW)
+            .err(),
+        Some(Error::ContextMismatch)
+    );
+}
+#[test]
+fn v4_receive_consent_rejects_other_transcript_and_expiry() {
+    let (fixture, phone) = (Fixture::new(), new_phone());
+    let known = account(&fixture.owner, &phone);
+    let (_, mut a) = send(&fixture, &phone);
+    let (_, mut b) = send(&fixture, &phone);
+    let shown = a.code().as_str().to_owned();
+    let proof = a
+        .confirm_screen(&shown, fixture.owner.public(), NOW)
+        .unwrap();
+    let shown = b.code().as_str().to_owned();
+    let _ = b
+        .confirm_screen(&shown, fixture.owner.public(), NOW)
+        .unwrap();
+    assert_eq!(
+        b.confirm(&known, proof, NOW).err(),
+        Some(Error::ContextMismatch)
+    );
+    let (_, mut a) = send(&fixture, &phone);
+    let shown = a.code().as_str().to_owned();
+    let end = NOW + PAIRING_SECONDS;
+    assert_eq!(
+        a.confirm_screen(&shown, fixture.owner.public(), end).err(),
+        Some(Error::Expired)
+    );
+    let proof = a
+        .confirm_screen(&shown, fixture.owner.public(), end - 1)
+        .unwrap();
+    assert_eq!(a.confirm(&known, proof, end).err(), Some(Error::Expired));
+    let (_, mut a) = send(&fixture, &phone);
+    let shown = a.code().as_str().to_owned();
+    let proof = a
+        .confirm_screen(&shown, fixture.owner.public(), NOW + 1)
+        .unwrap();
+    assert_eq!(
+        a.confirm(&known, proof, NOW).err(),
+        Some(Error::ContextMismatch)
+    );
 }

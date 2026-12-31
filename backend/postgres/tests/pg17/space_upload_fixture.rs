@@ -12,7 +12,7 @@ use duovault_postgres::{
     FixtureReserveUpload, FixtureReserveUploadOutcome as O, FixtureUploadObject,
 };
 use uuid::Uuid;
-fn upload(space: SpaceId, bytes: u64) -> FixtureReserveUpload {
+pub(super) fn upload(space: SpaceId, bytes: u64) -> FixtureReserveUpload {
     FixtureReserveUpload {
         space_id: space,
         upload_id: UploadId::new(),
@@ -251,27 +251,45 @@ pub(super) async fn reserve_and_fake_verify(
     actor: duovault_postgres::FixtureVerifiedDevice,
     space: SpaceId,
 ) -> FixtureReserveUpload {
+    reserve_and_fake_verify_bytes(pg, actor, space, 100).await
+}
+
+/// Fake provider evidence only: partition metadata into legal 64 MiB tickets,
+/// never generate or send a large ciphertext payload.
+pub(super) async fn reserve_and_fake_verify_bytes(
+    pg: &duovault_postgres::PgStore,
+    actor: duovault_postgres::FixtureVerifiedDevice,
+    space: SpaceId,
+    bytes: u64,
+) -> FixtureReserveUpload {
     use duovault_postgres::FixtureWriteTicket;
-    let input = upload(space, 100);
+    let input = upload(space, bytes);
     pg.reserve_fake_space_upload(actor, input.clone())
         .await
         .unwrap();
     let object = input.objects[0];
-    let ticket = FixtureWriteTicket {
-        ticket_id: Uuid::new_v4(),
-        object_id: object.object_id,
-        byte_offset: 0,
-        byte_count: 100,
-        part_index: 0,
-        body_digest: object.digest,
-    };
-    pg.issue_fake_write_ticket(actor, ticket).await.unwrap();
-    pg.consume_fake_write_ticket(ticket.ticket_id, ticket.body_digest, ticket.byte_count)
-        .await
-        .unwrap();
-    pg.finish_fake_write_ticket(ticket.ticket_id, ticket.body_digest, ticket.byte_count)
-        .await
-        .unwrap();
+    let mut offset = 0;
+    let mut index = 0;
+    while offset < bytes {
+        let count = (bytes - offset).min(64 * 1024 * 1024);
+        let ticket = FixtureWriteTicket {
+            ticket_id: Uuid::new_v4(),
+            object_id: object.object_id,
+            byte_offset: offset,
+            byte_count: count,
+            part_index: index,
+            body_digest: object.digest,
+        };
+        pg.issue_fake_write_ticket(actor, ticket).await.unwrap();
+        pg.consume_fake_write_ticket(ticket.ticket_id, ticket.body_digest, ticket.byte_count)
+            .await
+            .unwrap();
+        pg.finish_fake_write_ticket(ticket.ticket_id, ticket.body_digest, ticket.byte_count)
+            .await
+            .unwrap();
+        offset += count;
+        index += 1;
+    }
     pg.prepare_fake_object_complete(actor, object.object_id)
         .await
         .unwrap();
@@ -1935,4 +1953,270 @@ async fn account_cut_receipt_waits_for_actual_write_window_and_terminal() {
     pg.finish_fake_write_ticket(fresh_t.ticket_id, fresh_t.body_digest, 1)
         .await
         .unwrap();
+}
+
+/// Member-cap tests use the same real invite/confirmation and upload facade as
+/// the other PG17 tests. Only ciphertext metadata is synthetic.
+async fn y3_member_space(
+    pg: &duovault_postgres::PgStore,
+) -> (
+    duovault_postgres::FixtureVerifiedDevice,
+    duovault_postgres::FixtureVerifiedDevice,
+    SpaceId,
+) {
+    use super::space_fixture::{confirm, confirm_input, create_input, issue, seed_actor};
+    use duovault_domain::{
+        lease::AccessMode,
+        permission::MemberPermissions,
+        space_config::{SpaceConfig, UnknownDevicePolicy},
+    };
+    let (owner, cloud) = seed_actor(pg).await;
+    pg.bind_fake_verified_device(owner).await.unwrap();
+    let mut created = create_input(cloud);
+    created.config = SpaceConfig::new(
+        MemberPermissions {
+            can_view: true,
+            can_add: true,
+            can_delete_own_items: true,
+            can_delete_space: false,
+        },
+        AccessMode::Free,
+        None,
+        true,
+        false,
+        UnknownDevicePolicy::Block,
+    )
+    .unwrap();
+    created.delete_mode = duovault_domain::lifecycle::DeleteMode::Immediate;
+    pg.create_fake_space(owner, created).await.unwrap();
+    let member = bound_candidate(pg).await;
+    let invite = issue(pg, owner, created.space_id).await;
+    pg.consume_fake_invite(member, invite).await.unwrap();
+    confirm(pg, owner, confirm_input(invite, member))
+        .await
+        .unwrap();
+    (owner, member, created.space_id)
+}
+
+#[tokio::test]
+async fn y3_member_cap_used_reserved_retry_and_cleanup() {
+    use duovault_domain::cto_policy::MEMBER_CONTRIBUTION_SUBCAP_BYTES as CAP;
+    use duovault_postgres::FixtureCommitUpload;
+    let pg = store().await;
+    let (owner, member, space) = y3_member_space(&pg).await;
+    let used = reserve_and_fake_verify(&pg, member, space).await;
+    pg.commit_fake_space_upload(
+        member,
+        FixtureCommitUpload {
+            space_id: space,
+            upload_id: used.upload_id,
+            operation_id: UploadOperationId::new(),
+        },
+        1,
+    )
+    .await
+    .unwrap();
+    let pending = upload(space, CAP - 100);
+    assert_eq!(
+        pg.reserve_fake_space_upload(member, pending.clone())
+            .await
+            .unwrap(),
+        O::Reserved
+    );
+    assert_eq!(
+        pg.reserve_fake_space_upload(member, pending.clone())
+            .await
+            .unwrap(),
+        O::AlreadyReserved
+    );
+    assert!(
+        pg.reserve_fake_space_upload(member, upload(space, 1))
+            .await
+            .is_err()
+    );
+    // Owner doesn't consume a member's allowance.
+    let own = upload(space, CAP + 1);
+    assert_eq!(
+        pg.reserve_fake_space_upload(owner, own).await.unwrap(),
+        O::Reserved
+    );
+    let totals: (i64,i64,i64) = sqlx::query_as("SELECT COALESCE(sum(bytes) FILTER(WHERE state='used'),0)::bigint,COALESCE(sum(bytes) FILTER(WHERE state='reserved'),0)::bigint,count(*) FROM app.account_quota_ledger_entries WHERE account_id=$1 AND space_id=$2 AND actor_account_id=$3 AND entry_kind='item'").bind(owner.expected.account_id.as_uuid()).bind(space.as_uuid()).bind(member.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(totals, (100, i64::try_from(CAP - 100).unwrap(), 2));
+    // Another committed owner object advances the manifest; the pending
+    // member object becomes stale, retaining quota until actual cleanup.
+    let winner = reserve_and_fake_verify(&pg, owner, space).await;
+    pg.commit_fake_space_upload(
+        owner,
+        FixtureCommitUpload {
+            space_id: space,
+            upload_id: winner.upload_id,
+            operation_id: UploadOperationId::new(),
+        },
+        2,
+    )
+    .await
+    .unwrap();
+    nonmanifest_head(space).await;
+    let claim = FixtureCommitUpload {
+        space_id: space,
+        upload_id: pending.upload_id,
+        operation_id: UploadOperationId::new(),
+    };
+    let claims = pg.claim_fake_upload_cleanup(claim).await.unwrap();
+    assert_eq!(claims.len(), 1);
+    let close = FixtureCommitUpload {
+        operation_id: UploadOperationId::new(),
+        ..claim
+    };
+    assert!(pg.close_fake_upload_cleanup(close).await.is_err());
+    assert!(
+        pg.reserve_fake_space_upload(member, upload(space, 1))
+            .await
+            .is_err()
+    );
+    pg.mark_fake_orphan_purged(claim, claims[0]).await.unwrap();
+    pg.close_fake_upload_cleanup(close).await.unwrap();
+    pg.close_fake_upload_cleanup(close).await.unwrap();
+    assert_eq!(
+        pg.reserve_fake_space_upload(member, upload(space, CAP - 100))
+            .await
+            .unwrap(),
+        O::Reserved
+    );
+    assert!(
+        pg.reserve_fake_space_upload(member, upload(space, 1))
+            .await
+            .is_err()
+    );
+    // Delete request and worker claim alone do not release a committed item.
+    use super::space_item_deletion_fixture::{delete_proof, operation as delete_operation};
+    let deletion = delete_operation(space, used.item_id).await;
+    pg.request_fake_item_delete(member, deletion, delete_proof(member, deletion))
+        .await
+        .unwrap();
+    assert!(
+        pg.reserve_fake_space_upload(member, upload(space, 1))
+            .await
+            .is_err()
+    );
+    let worker = Uuid::new_v4();
+    let claim = pg.claim_fake_deletion(worker).await.unwrap().unwrap();
+    assert_eq!(claim.object, used.objects[0].object_id);
+    assert!(
+        pg.reserve_fake_space_upload(member, upload(space, 1))
+            .await
+            .is_err()
+    );
+    pg.complete_fake_deletion(worker, claim.claim, claim.fence, claim.object)
+        .await
+        .unwrap();
+    assert_eq!(
+        pg.reserve_fake_space_upload(member, upload(space, 100))
+            .await
+            .unwrap(),
+        O::Reserved
+    );
+    assert!(
+        pg.reserve_fake_space_upload(member, upload(space, 1))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn y3_member_cap_concurrent_reservation_exact_boundary() {
+    use duovault_domain::cto_policy::MEMBER_CONTRIBUTION_SUBCAP_BYTES as CAP;
+    let pg = store().await;
+    let (owner, member, space) = y3_member_space(&pg).await;
+    let a = upload(space, CAP / 2 + 1);
+    let b = upload(space, CAP / 2 + 1);
+    let (one, two) = tokio::join!(
+        pg.reserve_fake_space_upload(member, a),
+        pg.reserve_fake_space_upload(member, b)
+    );
+    assert_ne!(one.is_ok(), two.is_ok());
+    let total:i64=sqlx::query_scalar("SELECT sum(bytes)::bigint FROM app.account_quota_ledger_entries WHERE account_id=$1 AND space_id=$2 AND actor_account_id=$3 AND state='reserved'").bind(owner.expected.account_id.as_uuid()).bind(space.as_uuid()).bind(member.expected.account_id.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(total, i64::try_from(CAP / 2 + 1).unwrap());
+    assert_eq!(
+        pg.reserve_fake_space_upload(member, upload(space, CAP / 2 - 1))
+            .await
+            .unwrap(),
+        O::Reserved
+    );
+    assert!(
+        pg.reserve_fake_space_upload(member, upload(space, 1))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn y3_member_cap_sql_head_guard_scope_and_floor() {
+    use duovault_domain::cto_policy::MEMBER_CONTRIBUTION_SUBCAP_BYTES as CAP;
+    use sqlx::Connection;
+    let pg = store().await;
+    let (owner, member, space) = y3_member_space(&pg).await;
+    let other = bound_candidate(&pg).await;
+    let used = reserve_and_fake_verify(&pg, member, space).await;
+    pg.commit_fake_space_upload(
+        member,
+        duovault_postgres::FixtureCommitUpload {
+            space_id: space,
+            upload_id: used.upload_id,
+            operation_id: UploadOperationId::new(),
+        },
+        1,
+    )
+    .await
+    .unwrap();
+    pg.reserve_fake_space_upload(member, upload(space, CAP - 101))
+        .await
+        .unwrap();
+    // The Free facade permits only one owned Space. Test the quota guard's
+    // independent multi-space accounting directly with a genuine app-role
+    // genesis row inside a rollback-only transaction; no guard is disabled.
+    // Positive head-only controls roll back before deferred bundle validation.
+    for (other_space, actor, bytes, limit, allowed) in [
+        (false, member, 1, FREE_STORAGE_BYTES, true),
+        (false, member, 2, FREE_STORAGE_BYTES, false),
+        (false, member, 1, FREE_STORAGE_BYTES - 1, false),
+        (false, member, 2, FREE_STORAGE_BYTES + 4, false),
+        (true, member, 2, FREE_STORAGE_BYTES, true),
+        (false, other, 2, FREE_STORAGE_BYTES, true),
+        (false, owner, CAP + 1, FREE_STORAGE_BYTES, true),
+    ] {
+        let mut c = admin().await;
+        let mut tx = c.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE duetvault_app")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let target = if other_space {
+            let id = SpaceId::new();
+            sqlx::query("INSERT INTO app.spaces(space_id,owner_account_id,generation,epoch,policy_version,membership_version,manifest_version,created_at,updated_at) VALUES($1,$2,1,1,1,1,1,date_trunc('second',clock_timestamp()),date_trunc('second',clock_timestamp()))").bind(id.as_uuid()).bind(owner.expected.account_id.as_uuid()).execute(&mut *tx).await.unwrap();
+            id
+        } else {
+            space
+        };
+        let result=sqlx::query("UPDATE app.account_quota_ledgers SET generation=generation+1,entries_created=entries_created+1,reserve_writes=reserve_writes+1,last_operation_id=$2,last_operation_item_id=$3,last_operation_upload_id=$4,last_operation_reserve_operation_id=$5,last_operation_space_id=$6,last_operation_actor_account_id=$7,last_operation_device_id=$8,last_operation_bytes=$9,last_operation_bundle_original_bytes=$9,last_operation_limit_bytes=$10 WHERE account_id=$1").bind(owner.expected.account_id.as_uuid()).bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(target.as_uuid()).bind(actor.expected.account_id.as_uuid()).bind(actor.device_id.as_uuid()).bind(i64::try_from(bytes).unwrap()).bind(i64::try_from(limit).unwrap()).execute(&mut *tx).await;
+        if allowed {
+            assert_eq!(
+                result.ok().map(|r| r.rows_affected()),
+                Some(1),
+                "valid reserve head control"
+            );
+        } else {
+            assert_eq!(
+                result
+                    .err()
+                    .and_then(|e| e
+                        .as_database_error()
+                        .and_then(|d| d.code().map(|v| v.into_owned())))
+                    .as_deref(),
+                Some("55000"),
+                "member-cap SQL state guard"
+            );
+        }
+        tx.rollback().await.unwrap();
+    }
 }

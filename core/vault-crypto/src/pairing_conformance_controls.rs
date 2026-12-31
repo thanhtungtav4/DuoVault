@@ -116,6 +116,7 @@ fn read_reply_copy(
     }
     let handshake_hash = noise_hash(&state.noise)?;
     Ok(VerifiedDestination {
+        screen_confirmed: false,
         transfer: state.transfer,
         destination: state.destination,
         expires_at: state.expires_at,
@@ -175,6 +176,7 @@ fn receive_copy(
         return Err(Error::ContextMismatch);
     }
     Ok(UnconfirmedTransfer {
+        screen_confirmed: false,
         code: state.code,
         expires_at: state.expires_at,
         transfer: IncomingTransfer::new(key, terms, source),
@@ -259,7 +261,7 @@ fn crafted_final(
     phone: &DeviceIdentity,
     attacker: &DeviceIdentity,
     skip: Skip,
-) -> (DestinationPairing, Vec<u8>) {
+) -> (DestinationPairing, Vec<u8>, ConfirmationCode) {
     let offer = PairingOffer::create(phone, transfer(5), 0).unwrap();
     let (source, first) = SourcePairing::scan(&offer.qr(), offer.offer(), 0).unwrap();
     let (dest, reply) = offer.respond(&first, 0).unwrap();
@@ -308,7 +310,7 @@ fn crafted_final(
     source.channel.write_message(&body, &mut sealed).unwrap();
     let mut message = Writer::begin(FINAL_MAGIC, SUITE);
     message.bytes(&sealed);
-    (dest, message.finish())
+    (dest, message.finish(), source.code().clone())
 }
 
 #[test]
@@ -323,7 +325,7 @@ fn v2_final_context_and_origin_real_and_copies() {
         Skip::Signature,
         Skip::CrossSession,
     ] {
-        let (dest, message) = crafted_final(&owner, &phone, &attacker, skip);
+        let (dest, message, _) = crafted_final(&owner, &phone, &attacker, skip);
         let want = if matches!(skip, Skip::Signature | Skip::CrossSession) {
             Error::Authentication
         } else {
@@ -334,11 +336,13 @@ fn v2_final_context_and_origin_real_and_copies() {
             Some(want),
             "{skip:?}"
         );
-        let (dest, message) = crafted_final(&owner, &phone, &attacker, skip);
-        let received = receive_copy(dest, &message, &phone, 0, skip).unwrap();
-        // Comparison is a caller premise; this tests core receive/account gate only.
+        let (dest, message, display) = crafted_final(&owner, &phone, &attacker, skip);
+        let mut received = receive_copy(dest, &message, &phone, 0, skip).unwrap();
+        let consent = received
+            .confirm_screen(display.as_str(), owner.identity.public(), 0)
+            .unwrap();
         let accepted = received
-            .confirm(&[owner.identity.public().clone()], 0)
+            .confirm(&[owner.identity.public().clone()], consent, 0)
             .unwrap();
         assert_eq!(accepted.source(), owner.identity.public());
         match skip {
@@ -353,38 +357,48 @@ fn v2_final_context_and_origin_real_and_copies() {
     }
 }
 
-fn unconfirmed(owner: &Owner, phone: &DeviceIdentity) -> UnconfirmedTransfer {
+fn screens(phone: &DeviceIdentity) -> (VerifiedDestination, DestinationPairing) {
     let offer = PairingOffer::create(phone, transfer(5), 0).unwrap();
     let (source, first) = SourcePairing::scan(&offer.qr(), offer.offer(), 0).unwrap();
     let (dest, reply) = offer.respond(&first, 0).unwrap();
-    let verified = source.read_reply(&reply, 0).unwrap();
-    assert_eq!(verified.code(), dest.code());
-    let out = verified
-        .send(
-            &owner.identity,
-            &owner.source(),
-            &[phone.public().clone()],
-            0,
-        )
-        .unwrap();
-    dest.receive(&out.message, phone, 0).unwrap()
+    (source.read_reply(&reply, 0).unwrap(), dest)
 }
 #[test]
 fn v2_deadline_real_and_copy() {
     let owner = Owner::new();
     let phone = device(2);
     let account = [owner.identity.public().clone()];
-    assert_eq!(
-        unconfirmed(&owner, &phone)
-            .confirm(&account, PAIRING_SECONDS)
-            .err(),
-        Some(Error::Expired)
-    );
-    let accepted =
-        confirm_without_deadline(unconfirmed(&owner, &phone), &account, PAIRING_SECONDS).unwrap();
-    assert_eq!(accepted.source(), owner.identity.public());
+    for copied in [false, true] {
+        let (mut verified, dest) = screens(&phone);
+        assert_eq!(verified.code(), dest.code());
+        let display = verified.code().clone();
+        let send = verified
+            .confirm_screen(dest.code().as_str(), owner.identity.public(), 0)
+            .unwrap();
+        let out = verified
+            .send(
+                &owner.identity,
+                &owner.source(),
+                &[phone.public().clone()],
+                send,
+                0,
+            )
+            .unwrap();
+        let mut incoming = dest.receive(&out.message, &phone, 0).unwrap();
+        let consent = incoming
+            .confirm_screen(display.as_str(), owner.identity.public(), 0)
+            .unwrap();
+        if copied {
+            let accepted = confirm_without_deadline(incoming, &account, PAIRING_SECONDS).unwrap();
+            assert_eq!(accepted.source(), owner.identity.public());
+        } else {
+            assert_eq!(
+                incoming.confirm(&account, consent, PAIRING_SECONDS).err(),
+                Some(Error::Expired)
+            );
+        }
+    }
 }
-
 #[test]
 fn v2_copied_qr_external_consent_boundary() {
     let selected = Owner::new();
@@ -395,21 +409,55 @@ fn v2_copied_qr_external_consent_boundary() {
         SourcePairing::scan(&offer.qr(), offer.offer(), 0).unwrap();
     let (other_pending, first_other) = SourcePairing::scan(&offer.qr(), offer.offer(), 0).unwrap();
     let (dest, reply) = offer.respond(&first_other, 0).unwrap();
-    let other_verified = other_pending.read_reply(&reply, 0).unwrap();
+    let mut other_verified = other_pending.read_reply(&reply, 0).unwrap();
     assert_ne!(first_selected, first_other);
     assert_eq!(other_verified.code(), dest.code());
-    // The selected phone cannot display this destination code since its own
-    // outstanding first is different. The trusted UI comparison must deny.
-    // Deliberately omit it to characterize the core API, not a core bug claim.
-    let out = other_verified
-        .send(&other, &selected.source(), &[phone.public().clone()], 0)
+    let display = other_verified.code().clone();
+    let consent = other_verified
+        .confirm_screen(dest.code().as_str(), other.public(), 0)
         .unwrap();
-    let incoming = dest.receive(&out.message, &phone, 0).unwrap();
+    let out = other_verified
+        .send(
+            &other,
+            &selected.source(),
+            &[phone.public().clone()],
+            consent,
+            0,
+        )
+        .unwrap();
+    let mut incoming = dest.receive(&out.message, &phone, 0).unwrap();
     assert_eq!(incoming.source(), other.public());
-    let account = [selected.identity.public().clone(), other.public().clone()];
-    let accepted = incoming.confirm(&account, 0).unwrap();
-    assert_eq!(accepted.source(), other.public());
-    assert_ne!(accepted.source(), selected.identity.public());
+    // Correct code alone cannot authorize a different selected source.
+    assert_eq!(
+        incoming
+            .confirm_screen(display.as_str(), selected.identity.public(), 0)
+            .err(),
+        Some(Error::ContextMismatch)
+    );
+    assert!(!incoming.screen_confirmed);
+    assert_eq!(
+        incoming
+            .confirm_screen("0000-0000!", other.public(), 0)
+            .err(),
+        Some(Error::Authentication)
+    );
+    assert!(!incoming.screen_confirmed);
+    let (mut sender, destination) = screens(&phone);
+    let token = sender
+        .confirm_screen(destination.code().as_str(), selected.identity.public(), 0)
+        .unwrap();
+    assert_eq!(
+        sender
+            .send(
+                &other,
+                &selected.source(),
+                &[phone.public().clone()],
+                token,
+                0
+            )
+            .err(),
+        Some(Error::ContextMismatch)
+    );
 }
 
 // Test-copy of initialization retaining private state twice. HPKE actual
@@ -475,22 +523,29 @@ fn v2_replay_with_broken_linear_state_copy() {
     let (dest1, reply1) = offer1.respond_with(&first, 0, Some(&[76; 32])).unwrap();
     let (dest2, reply2) = offer2.respond_with(&first, 0, Some(&[76; 32])).unwrap();
     assert_eq!(reply1, reply2);
-    let verified1 = source1.read_reply(&reply1, 0).unwrap();
+    let mut verified1 = source1.read_reply(&reply1, 0).unwrap();
     let verified2 = source2.read_reply(&reply1, 0).unwrap();
     assert_eq!(verified1.code(), verified2.code());
+    let display = verified1.code().clone();
+    let consent = verified1
+        .confirm_screen(dest1.code().as_str(), owner.identity.public(), 0)
+        .unwrap();
     let out = verified1
         .send(
             &owner.identity,
             &owner.source(),
             &[phone.public().clone()],
+            consent,
             0,
         )
         .unwrap();
     for dest in [dest1, dest2] {
-        let incoming = dest
-            .receive(&out.message, &phone, 0)
-            .unwrap()
-            .confirm(&[owner.identity.public().clone()], 0)
+        let mut pending = dest.receive(&out.message, &phone, 0).unwrap();
+        let receive = pending
+            .confirm_screen(display.as_str(), owner.identity.public(), 0)
+            .unwrap();
+        let incoming = pending
+            .confirm(&[owner.identity.public().clone()], receive, 0)
             .unwrap();
         let received = incoming.open_package(&out.package).unwrap();
         let (_, receipt) = received.finish(&phone).unwrap();
@@ -730,7 +785,11 @@ fn v2_package_key_transport_real_and_leaking_copy() {
         let offer = PairingOffer::create(&phone, transfer(5), 0).unwrap();
         let (source, first) = SourcePairing::scan(&offer.qr(), offer.offer(), 0).unwrap();
         let (dest, reply) = offer.respond(&first, 0).unwrap();
-        let verified = source.read_reply(&reply, 0).unwrap();
+        let mut verified = source.read_reply(&reply, 0).unwrap();
+        let display = verified.code().clone();
+        let consent = verified
+            .confirm_screen(dest.code().as_str(), owner.identity.public(), 0)
+            .unwrap();
         let (out, leak) = if copied {
             let (out, key) = send_leaking_key(
                 verified,
@@ -748,6 +807,7 @@ fn v2_package_key_transport_real_and_leaking_copy() {
                         &owner.identity,
                         &owner.source(),
                         &[phone.public().clone()],
+                        consent,
                         0,
                     )
                     .unwrap(),
@@ -765,10 +825,12 @@ fn v2_package_key_transport_real_and_leaking_copy() {
                 IncomingTransfer::new(key, out.terms.clone(), owner.identity.public().clone());
             assert!(attacker.open_package(&out.package).is_ok());
         }
-        let incoming = dest
-            .receive(&out.message, &phone, 0)
-            .unwrap()
-            .confirm(&[owner.identity.public().clone()], 0)
+        let mut pending = dest.receive(&out.message, &phone, 0).unwrap();
+        let receive = pending
+            .confirm_screen(display.as_str(), owner.identity.public(), 0)
+            .unwrap();
+        let incoming = pending
+            .confirm(&[owner.identity.public().clone()], receive, 0)
             .unwrap();
         assert!(incoming.open_package(&out.package).is_ok());
     }

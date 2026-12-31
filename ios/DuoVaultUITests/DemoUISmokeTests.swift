@@ -47,6 +47,7 @@ final class DemoUISmokeTests: XCTestCase {
         let password = "fake-pass-1"
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["DUETVAULT_UI_VAULT_FIXTURE"] = UUID().uuidString
         app.launch()
         tapButton("Encrypted test vault", in: app)
         type(password, into: "devvault.password", in: app)

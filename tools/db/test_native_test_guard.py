@@ -64,11 +64,33 @@ class NativeGuardTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 list_tests("fixture", [], {}, None)
 
+    def test_postgres_lib_fails_if_required_bind_probe_is_absent_or_not_executed(self):
+        required = guard.POSTGRES_FIXTURE_LIB_REQUIRED
+        bind = "space_fixture_lifecycle_last::tests::v3_actual_pg_bind_all_same_type_pairs"
+        self.assertIn(bind, required)
+        listed = required | {"ordinary::unit"}
+        self.assertEqual(guard.expected_postgres_lib_cases(listed), listed)
+        for missing in (frozenset(), *(listed - {name} for name in required)):
+            with self.subTest(missing=missing), self.assertRaises(RuntimeError):
+                guard.expected_postgres_lib_cases(missing)
+        # Even when --list is intact, a runner that reports only other tests
+        # (or falsely claims their count includes the V3 probe) must be red.
+        with patch("native_test_guard.subprocess.run", return_value=subprocess.CompletedProcess(
+            [], 0, self.run_text(sorted(listed - {bind}), count=len(listed), filtered=0)
+        )):
+            with self.assertRaises(RuntimeError):
+                guard.run_postgres_lib("fixture", listed, {}, None)
+        with patch("native_test_guard.subprocess.run", return_value=subprocess.CompletedProcess(
+            [], 0, self.run_text(sorted(listed), filtered=0)
+        )):
+            self.assertEqual(guard.run_postgres_lib("fixture", listed, {}, None), listed)
+
     def test_ci_receipt_cannot_be_missing_forged_or_duplicated(self):
-        valid = "PG17 NATIVE CHECKED: 58 PostgreSQL + 12 app + 4 seed; exact listed names once, zero failed/ignored"
-        self.assertEqual(verify_receipt("noise\n" + valid + "\n"), (58, 12, 4))
+        valid = "PG17 NATIVE CHECKED: 58 PostgreSQL + 12 app + 4 seed + 22 postgres-lib; exact listed names once, zero failed/ignored"
+        self.assertEqual(verify_receipt("noise\n" + valid + "\n"), (58, 12, 4, 22))
         for bad in ("", "test result: ok. 55 passed; 0 failed; 0 ignored", valid + "\n" + valid,
-                    valid.replace("58", "9"), valid.replace("12 app", "0 app"), valid.replace("zero failed", "one failed")):
+                    valid.replace("58", "9"), valid.replace("12 app", "0 app"), valid.replace("22 postgres-lib", "0 postgres-lib"),
+                    valid.replace(" + 22 postgres-lib", ""), valid.replace("zero failed", "one failed")):
             with self.subTest(bad=bad), self.assertRaises(RuntimeError):
                 verify_receipt(bad)
 

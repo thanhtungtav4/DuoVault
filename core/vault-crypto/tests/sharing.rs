@@ -4,7 +4,7 @@ mod common;
 
 use std::collections::HashSet;
 
-use common::{content, device, encrypt, file_in, scope, space, vault};
+use common::{FixtureGrant, content, device, encrypt, file_in, scope, space, vault};
 use duovault_vault_crypto::file::{ContentSuite, EncryptedDigest};
 use duovault_vault_crypto::grant::{DeviceIdentity, DevicePublicKeys};
 use duovault_vault_crypto::keys::ContainerKey;
@@ -22,7 +22,7 @@ fn identity(id: u8) -> DeviceIdentity {
 fn a_member_receives_exactly_the_granted_key() {
     let (owner, member) = (identity(1), identity(2));
     let key = ContainerKey::generate(space(6)).unwrap();
-    let grant = owner.grant(&key, member.public(), 9).unwrap();
+    let grant = owner.fixture_grant(&key, member.public(), 9).unwrap();
     let accepted = member
         .accept_grant(&grant, space(6), 9, owner.public())
         .unwrap();
@@ -36,7 +36,7 @@ fn a_member_receives_exactly_the_granted_key() {
 fn signed_grants_require_the_trusted_epoch_and_membership_floor() {
     let (owner, member) = (identity(1), identity(2));
     let old = ContainerKey::generate(space(2)).unwrap();
-    let grant = owner.grant(&old, member.public(), 6).unwrap();
+    let grant = owner.fixture_grant(&old, member.public(), 6).unwrap();
     let accept = |expected, minimum| member.accept_grant(&grant, expected, minimum, owner.public());
     assert!(accept(space(2), 6).is_ok());
     assert!(accept(space(2), 5).is_ok());
@@ -47,7 +47,7 @@ fn signed_grants_require_the_trusted_epoch_and_membership_floor() {
         );
     }
     assert_eq!(
-        owner.grant(&old, member.public(), 0).err(),
+        owner.fixture_grant(&old, member.public(), 0).err(),
         Some(Error::ContextMismatch)
     );
 }
@@ -56,7 +56,7 @@ fn signed_grants_require_the_trusted_epoch_and_membership_floor() {
 fn grants_reject_impostors_wrong_recipients_and_tampering() {
     let (owner, member, other) = (identity(1), identity(2), identity(3));
     let key = ContainerKey::generate(space(1)).unwrap();
-    let grant = owner.grant(&key, member.public(), 1).unwrap();
+    let grant = owner.fixture_grant(&key, member.public(), 1).unwrap();
     let accept = |who: &DeviceIdentity, grant: &[u8], from: &DevicePublicKeys| {
         who.accept_grant(grant, space(1), 1, from).err()
     };
@@ -64,7 +64,7 @@ fn grants_reject_impostors_wrong_recipients_and_tampering() {
     // Server tự tạo khóa space và mạo danh chủ: đúng ID, sai khóa ký.
     let server = identity(1);
     let forged = server
-        .grant(
+        .fixture_grant(
             &ContainerKey::generate(space(1)).unwrap(),
             member.public(),
             1,
@@ -104,7 +104,7 @@ fn grants_reject_impostors_wrong_recipients_and_tampering() {
     assert!(accept(&member, &[&grant[..], &[0]].concat(), owner.public()).is_some());
     assert_eq!(
         owner
-            .grant(
+            .fixture_grant(
                 &ContainerKey::generate(vault()).unwrap(),
                 member.public(),
                 1
@@ -123,7 +123,7 @@ fn device_identity_survives_storage_on_its_own_device_only() {
     let reloaded = DeviceIdentity::open(&stored, &wrap).unwrap();
     assert_eq!(reloaded.public(), member.public());
     let grant = owner
-        .grant(
+        .fixture_grant(
             &ContainerKey::generate(space(1)).unwrap(),
             member.public(),
             1,
@@ -476,4 +476,75 @@ fn public_keys_with_a_broken_kem_part_are_refused() {
             Some(Error::Malformed)
         );
     }
+}
+
+#[test]
+fn v4_grant_checks_current_member_snapshot_before_signing() {
+    use duovault_vault_crypto::grant::{GrantMemberStatus, MemberGrantSnapshot};
+    let (owner, member, other) = (identity(1), identity(2), identity(3));
+    let wrong_issuer = identity(1);
+    let replacement = identity(2);
+    let key = ContainerKey::generate(space(6)).unwrap();
+    let view = |scope, version, issuer: &DevicePublicKeys, recipient: &DevicePublicKeys, status| {
+        MemberGrantSnapshot::from_owner_view(scope, version, issuer, recipient, status)
+    };
+    let active = GrantMemberStatus::Active;
+    let good = view(key.scope(), 9, owner.public(), member.public(), active);
+    let grant = owner.grant(&key, member.public(), 9, &good).unwrap();
+    assert!(
+        member
+            .accept_grant(&grant, key.scope(), 9, owner.public())
+            .is_ok()
+    );
+    for bad in [
+        view(space(5), 9, owner.public(), member.public(), active),
+        view(
+            scope(ContainerKind::Space, 8, 6),
+            9,
+            owner.public(),
+            member.public(),
+            active,
+        ),
+        view(key.scope(), 8, owner.public(), member.public(), active),
+        view(key.scope(), 10, owner.public(), member.public(), active),
+        view(
+            key.scope(),
+            9,
+            wrong_issuer.public(),
+            member.public(),
+            active,
+        ),
+        view(key.scope(), 9, owner.public(), replacement.public(), active),
+        view(key.scope(), 9, owner.public(), other.public(), active),
+        view(
+            key.scope(),
+            9,
+            owner.public(),
+            member.public(),
+            GrantMemberStatus::Revoked,
+        ),
+        view(
+            key.scope(),
+            9,
+            owner.public(),
+            member.public(),
+            GrantMemberStatus::Unknown,
+        ),
+    ] {
+        assert_eq!(
+            owner.grant(&key, member.public(), 9, &bad).err(),
+            Some(Error::ContextMismatch)
+        );
+    }
+    let zero = view(key.scope(), 0, owner.public(), member.public(), active);
+    assert_eq!(
+        owner.grant(&key, member.public(), 0, &zero).err(),
+        Some(Error::ContextMismatch)
+    );
+    let vault = ContainerKey::generate(vault()).unwrap();
+    let not_space = view(vault.scope(), 9, owner.public(), member.public(), active);
+    assert_eq!(
+        owner.grant(&vault, member.public(), 9, &not_space).err(),
+        Some(Error::ContextMismatch)
+    );
 }

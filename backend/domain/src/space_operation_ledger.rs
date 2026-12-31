@@ -4925,6 +4925,28 @@ mod tests {
     #[test]
     fn qa_emergency_lane_cap_matrix_19_20_21_99_100_101_entry_point() {
         use LifecycleSpaceOperationKind as Life;
+        let entries = |ledger: &SpaceOperationLedger| {
+            ledger
+                .to_record()
+                .entries
+                .into_iter()
+                .map(|e| {
+                    (
+                        e.sequence,
+                        e.operation_uuid,
+                        e.family,
+                        e.kind,
+                        e.target,
+                        e.sensitive_action,
+                        e.fingerprint,
+                        e.outcome,
+                        e.resulting_generation,
+                        e.recorded_at,
+                        e.actor,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
         for (cap, ordinary_limit) in [
             (19_u64, 19_u64),
             (20, 19),
@@ -4943,6 +4965,9 @@ mod tests {
                     at(1),
                 );
             }
+            let snapshot = entries(&ledger);
+            ledger = SpaceOperationLedger::rehydrate(ledger.to_record(), expected_binding(&ledger))
+                .unwrap();
             let generation = ledger.generation();
             assert_eq!(
                 ledger
@@ -4956,6 +4981,7 @@ mod tests {
             );
             assert_eq!(ledger.tracked_count(), ordinary_limit, "cap={cap}");
             assert_eq!(ledger.generation(), generation, "cap={cap}");
+            assert_eq!(entries(&ledger), snapshot);
             // Khẩn cấp lấp đúng reserve (0 ở cap 19) tới cap.
             let mut last = None;
             while ledger.tracked_count() < cap {
@@ -4965,6 +4991,9 @@ mod tests {
                 last = Some(axes);
             }
             assert_eq!(ledger.tracked_count(), cap, "cap={cap}");
+            let snapshot = entries(&ledger);
+            ledger = SpaceOperationLedger::rehydrate(ledger.to_record(), expected_binding(&ledger))
+                .unwrap();
             let generation = ledger.generation();
             for (index, kind) in [Life::ExtendSpace, Life::RequestDelete]
                 .into_iter()
@@ -4999,6 +5028,7 @@ mod tests {
                     SpaceOperationLedgerError::OperationConflict,
                 );
             }
+            assert_eq!(entries(&ledger), snapshot);
         }
     }
 

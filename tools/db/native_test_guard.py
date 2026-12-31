@@ -65,7 +65,30 @@ def verify_partition(expected, runs, label):
     require(bool(expected) and counts == Counter(expected), f"{label}: shards omit, repeat or add tests")
 
 
-RECEIPT = re.compile(r"^PG17 NATIVE CHECKED: ([0-9]+) PostgreSQL \+ ([0-9]+) app \+ ([0-9]+) seed; exact listed names once, zero failed/ignored$")
+# Independently registered fixture-only lib tests. They disappear from the
+# ordinary workspace build, so deriving the expectation solely from --list
+# would allow a missing cfg or test to pass silently.
+POSTGRES_FIXTURE_LIB_REQUIRED = frozenset({
+    "account_cut_journal::tests::generic_failures_never_classify_as_debt_or_success",
+    "account_cut_worker::tests::only_closed_transient_causes",
+    "space_fixture_lifecycle_last::tests::projection_assignment_inventory_has_unique_column_and_bind_per_position",
+    "space_fixture_lifecycle_last::tests::v3_actual_pg_bind_all_same_type_pairs",
+    "space_fixture_lifecycle_last::tests::all_lifecycle_kind_parameter_and_outcome_pairs_are_closed",
+    "space_fixture_lifecycle_last::tests::readiness_and_commit_project_every_value_and_clear_other_parameters",
+})
+
+
+def expected_postgres_lib_cases(names):
+    require(POSTGRES_FIXTURE_LIB_REQUIRED <= names, "missing required PostgreSQL fixture lib tests")
+    return frozenset(names)
+
+
+def run_postgres_lib(binary, names, env, cwd):
+    expected = expected_postgres_lib_cases(names)
+    return checked_run(binary, [], expected, len(names), env, cwd, "postgres-lib")
+
+
+RECEIPT = re.compile(r"^PG17 NATIVE CHECKED: ([0-9]+) PostgreSQL \+ ([0-9]+) app \+ ([0-9]+) seed \+ ([0-9]+) postgres-lib; exact listed names once, zero failed/ignored$")
 
 
 def verify_receipt(output):
@@ -74,9 +97,10 @@ def verify_receipt(output):
     require(len(candidates) == 1, "missing or duplicate final checked receipt")
     match = RECEIPT.fullmatch(candidates[0])
     require(match is not None, "malformed final checked receipt")
-    postgres, app, seed = map(int, match.groups())
-    require(postgres >= 10 and app > 0 and seed > 0, "empty or too-small checked suite receipt")
-    return postgres, app, seed
+    postgres, app, seed, lib = map(int, match.groups())
+    require(postgres >= 10 and app > 0 and seed > 0 and lib >= len(POSTGRES_FIXTURE_LIB_REQUIRED),
+            "empty or too-small checked suite receipt")
+    return postgres, app, seed, lib
 
 
 # Independent historical SQL fixtures, in measured-cost priority order. The
@@ -301,6 +325,7 @@ def run_full(make_env, cwd):
         # build.rs uses existence of the isolated fixture env to enable the
         # native test module. No test credential is printed or placed on argv.
         native = build_binary(["-p", "duovault-postgres", "--test", "pg17"], "pg17", build_env, cwd)
+        postgres_lib = build_binary(["-p", "duovault-postgres", "--lib"], "duovault_postgres", build_env, cwd)
         app_build_env = app_clean_env(build_env)
         read_child = build_read_child(app_build_env, cwd)
         lifecycle_child = build_lifecycle_child(app_build_env, cwd)
@@ -309,6 +334,7 @@ def run_full(make_env, cwd):
         seed = build_binary(["-p", "duovault-app", "--features", "dev-seed", "--test", "dev_seed_pg17"],
                             "dev_seed_pg17", app_build_env, cwd)
         native_names = list_tests(native, [], build_env, cwd)
+        lib_names = expected_postgres_lib_cases(list_tests(postgres_lib, [], build_env, cwd))
         require(len(native_names) >= 10, "native list below historical minimum of ten")
         app_names = list_tests(app, [], app_build_env, cwd)
         seed_names = list_tests(seed, ["--include-ignored"], app_build_env, cwd)
@@ -358,6 +384,13 @@ def run_full(make_env, cwd):
             options, expected = native_groups[label]
             return checked_run(native, options, expected, len(native_names), lifecycle_clean_env(env), cwd, label)
 
+        def core_lane():
+            # SELECT-only V3 bind probe and in-memory unit cases share the
+            # pristine core fixture before the role/ACL drift tests. No new
+            # cluster or worker slot, and no overlapping use of this cluster.
+            lib_done = run_postgres_lib(postgres_lib, lib_names, build_env, cwd)
+            return native_lane("core", build_env), lib_done
+
         def app_lane(label, env):
             # Native worker secret and optional external Compose fixture
             # variables never enter full CI app/seed tests.
@@ -397,7 +430,7 @@ def run_full(make_env, cwd):
         # Only one lane uses the prebuilt drift fixture; all others own
         # separate disposable clusters. No Cargo compilation is concurrent.
         with ThreadPoolExecutor(max_workers=NATIVE_WORKERS) as pool:
-            core_future = pool.submit(timed, "native/core", native_lane, "core", build_env)
+            core_future = pool.submit(timed, "native/core+postgres-lib", core_lane)
             expiry_future = pool.submit(timed, "native/otp-expiry", isolated, "otp-expiry")
             retention_future = pool.submit(timed, "native/read-retention", isolated, "read-retention")
             read_future = pool.submit(timed, "native/read+http", isolated, "read", "read-http")
@@ -416,7 +449,7 @@ def run_full(make_env, cwd):
             lifecycle_http_future = pool.submit(timed, "native/lifecycle-http", isolated_app, "lifecycle-http")
             transfer_http_future = pool.submit(timed, "native/transfer-http", isolated_app, "transfer-http")
             cloud_migration_http_future = pool.submit(timed, "native/cloud-migration-http", isolated_app, "cloud-migration-http")
-            core_done = core_future.result()
+            core_done, lib_done = core_future.result()
             expiry_done, _ = expiry_future.result()
             otp_done, _ = otp_future.result()
             relay_done, relay_http_done = relay_future.result()
@@ -434,9 +467,10 @@ def run_full(make_env, cwd):
             owner_cut_done, _ = owner_cut_future.result()
             login_done, seed_done = login_future.result()
         verify_partition(native_names, [core_done, expiry_done, otp_done, relay_done, device_done, space_done, upload_done, read_done, retention_done, retry_rest_done, owner_receipt_done, owner_cut_done, *work8_done], "executed native")
+        verify_partition(lib_names, [lib_done], "executed postgres-lib")
         verify_partition(expected_app, [device_http_done, relay_http_done, space_http_done, upload_http_done, read_http_done, lifecycle_http_done, transfer_http_done, cloud_migration_http_done, login_done], "executed app")
         verify_partition(seed_names, [seed_done], "executed seed")
-        print(f"PG17 NATIVE CHECKED: {len(native_names)} PostgreSQL + {len(expected_app)} app + {len(seed_names)} seed; exact listed names once, zero failed/ignored", flush=True)
+        print(f"PG17 NATIVE CHECKED: {len(native_names)} PostgreSQL + {len(expected_app)} app + {len(seed_names)} seed + {len(lib_names)} postgres-lib; exact listed names once, zero failed/ignored", flush=True)
     return 0
 
 
