@@ -4,6 +4,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.unit.Density
 import com.duovault.app.feature.journey.JourneyScreen
 import com.duovault.app.ui.theme.DuoVaultTheme
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -54,7 +56,7 @@ class JourneySmokeTest {
         }
         for (route in listOf("email", "otp", "password", "key", "bio", "backup", "vault",
             "settings", "close", "closing", "settings", "spaces", "vault")) {
-            compose.onNodeWithText("Khóa").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Khóa").assertIsDisplayed()
             compose.onAllNodesWithTag("go.$route").onFirst().performScrollTo().assertIsDisplayed().performClick()
             compose.onNodeWithTag("demo.$route").assertExists()
         }
@@ -68,7 +70,11 @@ class JourneySmokeTest {
         paths.forEach { path ->
             compose.onNodeWithText("Dữ liệu mẫu · Bắt đầu").performScrollTo().performClick()
             (listOf("start") + path.split(" ")).forEachIndexed { index, route ->
-                if (index > 0) compose.onAllNodesWithTag("go.$route").onFirst().performScrollTo().performClick()
+                if (index > 0) {
+                    val button = compose.onAllNodesWithTag("go.$route").onFirst()
+                    if (!button.isDisplayed()) button.performScrollTo()
+                    button.performClick()
+                }
                 compose.onNodeWithTag("demo.$route").assertExists()
                 compose.onNodeWithText("Dữ liệu mẫu").assertExists()
                 if (InstrumentationRegistry.getArguments().getString("demoShots") == "yes" && captured.add(route)) {
@@ -85,7 +91,7 @@ class JourneySmokeTest {
                     image.recycle()
                 }
             }
-            compose.onNodeWithText("Khóa").performClick()
+            compose.onNodeWithContentDescription("Khóa").performClick()
         }
     }
 }
