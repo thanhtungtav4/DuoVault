@@ -1,13 +1,13 @@
 # G2 — V2 model conformance, không phải refinement proof
 
-Base V0 `5b9654c`; oracle tay commit trước runner `47c87a3`. Tất cả synthetic local. Không sửa công thức Tamarin, không đổi Cargo/runtime/wire, không tick G2. "Mã thật" trong bảng là API Rust chạy thật **của prototype**; `core/vault-crypto/tests/boundary.rs:13` chứng minh crate chưa nối production mobile/backend. Receipt v2 còn là `#[cfg(test)]` bên trong prototype (`manifest.rs:571`). Không ghi KHỚP cho model-only receipt.
+Base V0 `5b9654c`; oracle tay commit trước runner `47c87a3`, checkpoint `8acf15b`. W `6f892b2` nằm nhánh riêng, không được tự gộp; bảng receipt dưới đây đối chiếu đúng base V0, không claim W đã có ở V2. Tất cả synthetic local. Không sửa công thức Tamarin, không đổi Cargo/runtime/wire, không tick G2. "Mã thật" trong bảng là API Rust chạy thật **của prototype**; `core/vault-crypto/tests/boundary.rs:13` chứng minh crate chưa nối production mobile/backend. Receipt v2 còn là `#[cfg(test)]` bên trong prototype (`manifest.rs:571`). Không ghi KHỚP cho model-only receipt.
 
 ## 1. Phạm vi, cách chạy và giới hạn
 
 - KHỚP = có test thực trên một predicate/edge/local interface đã ghi, trong phạm vi hữu hạn. Không phải tương đương công thức với mọi thực thi. LỆCH = thiếu giả định, predicate khác, hoặc adapter chưa ràng buộc; CHƯA CÓ MÃ = không có implementation tương ứng, dù prototype/model có test.
 - Model tiên nghiệm `core/vault-crypto/src/pairing_conformance_model.rs`, runner `pairing_conformance.rs`. Hai DeviceIdentity thật, hai offer/transfer đồng thời, adversarial packet copies; compare outcomes và toàn bộ slot/packet projection từng bước; confirm còn mở package và kiểm receipt đích. Same transfer ID khác transcript cũng thử. Block = không chuyển, attacker giữ bản copy; lặp deliver = replay. Offer/state consumed ngay cả khi nhận sai. Code comparison do harness đọc màn hình mô phỏng, không tuyên bố app enforce consent.
 - Daily: 5 tiền tố có độ dài 0/2/4/8/10, mọi từ dài 2 trên SMALL 8 hành động và mọi đơn trên ALPHABET 18; hai happy + replay/block traces; 32 schedule seeded (xorshift `0x613b_9d72_aa31_f410`, 24 bước bổ sung, 5 tiền tố). 444 schedule, 3644 bước, 26 actual accept ở lượt 14s. CSPRNG thật vẫn không seed; nếu SAS collision sẽ báo mismatch chứ không bỏ.
-- Dài: 3 tiền tố 0/4/8, mọi từ dài 3 trên LONG 12 hành động = 5.184 lịch, 36.288 bước; 4 shard 1.296 lịch/9.072 bước, 2 worker, 82.99s; tất cả xanh. Không bao phủ lịch dài vô hạn, multi-device/account backend, ngẫu nhiên cryptography, timing, app crash trước SAS, proof refinement.
+- Dài: 4 tiền tố 0/4/8/10, mọi từ dài 3 trên LONG 12 hành động = 6.912 lịch, 58.752 bước; 4 shard 1.728 lịch/14.688 bước, 2 worker, 91.53s; 395 actual accept (69/69/188/69 theo shard 0/1/2/3), tất cả xanh ở checkpoint. Không bao phủ lịch dài vô hạn, multi-device/account backend, ngẫu nhiên cryptography, timing, app crash trước SAS, proof refinement.
 
 ```sh
 cargo test --offline --locked -j 3 -p duovault-vault-crypto --lib v2_pairing_conformance_daily -- --nocapture
@@ -19,7 +19,7 @@ cargo test --offline --locked -j 3 -p duovault-vault-crypto --lib conformance_co
 
 ## 2. Bảng từng luật, restriction và giả định
 
-Kiểm inventory từ 23 theory gốc: 96 rules, 16 restrictions; 52 nhóm giả định được giải trình rõ. Trạng thái rule/restriction: KHỚP 44, LỆCH 31, CHƯA CÓ MÃ 37.
+Kiểm inventory từ 23 theory gốc: 96 rules, 16 restrictions; 52 nhóm giả định được giải trình rõ (KHỚP 4, LỆCH 36, CHƯA CÓ MÃ 12). Trạng thái rule/restriction: KHỚP 44, LỆCH 31, CHƯA CÓ MÃ 37.
 
 Tên ngắn của tệp (đường dẫn từ repo, số dòng theo V0 base; thêm module cfg(test) không đổi dòng code thật):
 
@@ -380,9 +380,9 @@ Tên ngắn **test** (chỉ ở cột Test/đối chiếu, không phải ký hi�
 |---|---|---|
 | All earlier positions available for replay, no authenticity gate; fresh successor per scope without observation bound | RV:806 provenance checked +1, model fixture only; actual receipt ordinal/replay storage absent. | CHƯA CÓ MÃ |
 
-## 3. Inventory toàn bộ control Tamarin falsified
+## 3. Inventory toàn bộ control Tamarin đăng ký
 
-96 control đăng ký: 37 pairing + 59 modular. CHƯA DỰNG: 43, MỘT PHẦN: 17, ĐỐI CHỨNG: 24, LỆCH: 12. Không đếm witness no-trace như attack, không gộp control symbolic thành chứng minh mã. ĐỐI CHỨNG = actual deny vs bản sao guard thiếu đạt hành vi sai (phạm vi ghi trong hàng); MỘT PHẦN = real test có nhưng không dựng exact mutant; LỆCH = real API khác/giả định external; CHƯA DỰNG = không có mã/công cụ quan sát thích hợp. Các mutant Tamarin giữ nguyên; chỉ ánh xạ, không chạy lại prover.
+96 control đăng ký: 37 pairing + 59 modular; inventory bao phủ cả control chưa chứng minh falsified, không khẳng định 96/96 có trace Tamarin. CHƯA DỰNG: 43, MỘT PHẦN: 17, ĐỐI CHỨNG: 24, LỆCH: 12. Không đếm witness no-trace như attack, không gộp control symbolic thành chứng minh mã. ĐỐI CHỨNG = actual deny vs bản sao guard thiếu đạt hành vi sai (phạm vi ghi trong hàng); MỘT PHẦN = real test có nhưng không dựng exact mutant; LỆCH = real API khác/giả định external; CHƯA DỰNG = không có mã/công cụ quan sát thích hợp. Các mutant Tamarin giữ nguyên; chỉ ánh xạ, không chạy lại prover.
 
 | Model/control → lemma | Test Rust / evidence | Giới hạn / kết quả | Trạng thái |
 |---|---|---|---|

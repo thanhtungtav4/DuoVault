@@ -21,13 +21,14 @@ MODELS = ROOT / "core/models"
 
 def main() -> None:
     doc = DOC.read_text()
-    table, controls = doc.split("## 3. Inventory toàn bộ control Tamarin falsified", 1)
+    table, controls = doc.split("## 3. Inventory toàn bộ control Tamarin đăng ký", 1)
     controls, _ = controls.split("## 4. Lệch cần quyết định trước G2", 1)
     sections = dict(re.findall(r"^### ((?:pairing|modular)-[^\n]+)\n(.*?)(?=^### |\Z)", table, re.M | re.S))
     files = sorted(MODELS.glob("pairing-*.spthy")) + sorted(MODELS.glob("modular-*.spthy"))
     assert set(sections) == {p.stem for p in files}, "missing/extra theory sections"
     rule_total = collections.Counter()
     statuses = collections.Counter()
+    assumptions = collections.Counter()
     for path in files:
         expected = {}
         for lineno, line in enumerate(path.read_text().splitlines(), 1):
@@ -45,7 +46,12 @@ def main() -> None:
             statuses[status] += 1
             rule_total[kind] += 1
         assert actual == expected, (path.name, actual, expected)
-        assert "| Giả định / abstraction |" in sections[path.stem], path.name
+        assumption_section = sections[path.stem].split("| Giả định / abstraction |", 1)
+        assert len(assumption_section) == 2, path.name
+        rows = re.findall(r"^\| (.*?) \| (.*?) \| (KHỚP|LỆCH|CHƯA CÓ MÃ) \|$", assumption_section[1], re.M)
+        assert rows and all(a and b for a, b, _ in rows), path.name
+        assumptions.update(status for _, _, status in rows)
+    assert sum(assumptions.values()) == 52, "assumption table count"
     expected_controls = {(m.name, c.name): c.lemma for m in PAIRING for c in m.controls}
     expected_controls.update({("modular-" + n, c.name): c.lemma for n, m in MODULAR.items() for c in m.controls})
     actual_controls = {}
@@ -57,6 +63,7 @@ def main() -> None:
         control_statuses[status] += 1
     assert actual_controls == expected_controls, "control registry difference"
     print(f"{len(files)} theories; {dict(rule_total)}; {dict(statuses)}")
+    print(f"{sum(assumptions.values())} assumptions; {dict(assumptions)}")
     print(f"{len(actual_controls)} controls; {dict(control_statuses)}; inventory only")
 
 
