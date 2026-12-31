@@ -5,7 +5,84 @@ use super::otp_write::seed_login_account;
 use super::worker_store::{WORKER_URL_VAR, worker_config};
 use super::*;
 use duovault_domain::ids::EmailIdentityId;
-use duovault_postgres::{NotificationExpiryOutcome, WorkerPgStore};
+use duovault_postgres::{
+    NotificationExpiryOutcome, SecurityExpiryAlert, SecurityExpiryAlertSink,
+    SecurityExpirySinkError, WorkerPgStore,
+};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{Barrier, Notify};
+
+#[derive(Clone, Copy, Default)]
+enum Y4Mode {
+    #[default]
+    Normal,
+    BeforeAcceptance,
+    AfterAcceptance,
+    WrongKey,
+}
+#[derive(Default)]
+struct Y4ReceiverState {
+    accepted: BTreeSet<[u8; 32]>,
+    calls: Vec<[u8; 32]>,
+    mode: Y4Mode,
+}
+#[derive(Clone, Default)]
+struct Y4FakeSink {
+    receiver: Arc<Mutex<Y4ReceiverState>>,
+    paused: Option<(Arc<Notify>, Arc<Barrier>)>,
+}
+impl Y4FakeSink {
+    fn mode(&self, mode: Y4Mode) {
+        self.receiver.lock().unwrap().mode = mode;
+    }
+    fn accepted(&self) -> BTreeSet<[u8; 32]> {
+        self.receiver.lock().unwrap().accepted.clone()
+    }
+    fn calls(&self) -> Vec<[u8; 32]> {
+        self.receiver.lock().unwrap().calls.clone()
+    }
+}
+impl SecurityExpiryAlertSink for Y4FakeSink {
+    async fn publish(
+        &self,
+        alert: SecurityExpiryAlert,
+    ) -> Result<[u8; 32], SecurityExpirySinkError> {
+        assert!(alert.attempts_done() <= 8);
+        if let Some((entered, barrier)) = &self.paused {
+            entered.notify_one();
+            barrier.wait().await;
+        }
+        let key = alert.idempotency_key();
+        let mut receiver = self.receiver.lock().unwrap();
+        receiver.calls.push(key);
+        match receiver.mode {
+            Y4Mode::BeforeAcceptance => Err(SecurityExpirySinkError),
+            Y4Mode::WrongKey => {
+                let mut wrong = key;
+                wrong[0] ^= 1;
+                Ok(wrong)
+            }
+            Y4Mode::Normal | Y4Mode::AfterAcceptance => {
+                // Model an atomic durable receiver dedupe record. No message,
+                // account, email or external provider is involved.
+                receiver.accepted.insert(key);
+                if matches!(receiver.mode, Y4Mode::AfterAcceptance) {
+                    Err(SecurityExpirySinkError)
+                } else {
+                    Ok(key)
+                }
+            }
+        }
+    }
+}
+fn y4_expected_key(delivery: Uuid) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"duetvault/ops/security-email-expired/idempotency/v1\0");
+    hash.update(delivery.as_bytes());
+    hash.finalize().into()
+}
 
 pub(super) async fn worker_conn() -> PgConnection {
     PgConnection::connect(url(WORKER_URL_VAR).as_str())
@@ -409,6 +486,7 @@ async fn y3_alert(delivery: Uuid) -> Option<(String, i64, bool)> {
 #[tokio::test]
 #[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
 async fn y3_security_expiry_all_paths_atomic_once() {
+    let sink = Y4FakeSink::default();
     let app = store().await;
     let worker = WorkerPgStore::connect(&worker_config()).await.unwrap();
     let (account, identity) = seed_login_account(&app, 100).await;
@@ -495,17 +573,29 @@ async fn y3_security_expiry_all_paths_atomic_once() {
     assert!(sqlx::query("INSERT INTO app.notification_security_expiry_alerts(alert_kind,delivery_id,occurred_at,attempts_done) SELECT 'security_email_expired',delivery_id,occurred_at,attempt_count FROM app.notification_deliveries WHERE delivery_id=$1").bind(last).execute(&mut denied).await.is_err());
     assert!(sqlx::query("UPDATE app.notification_security_expiry_alerts SET attempts_done=8 WHERE delivery_id=$1").bind(pending_due).execute(&mut denied).await.is_err());
     let (one, two) = tokio::join!(
-        worker.consume_security_email_expiry_alert(),
-        worker.consume_security_email_expiry_alert()
+        worker.publish_security_email_expiry_alert(&sink),
+        worker.publish_security_email_expiry_alert(&sink)
     );
     assert!(one.unwrap());
     assert!(two.unwrap());
     for _ in 0..500 {
-        if !worker.consume_security_email_expiry_alert().await.unwrap() {
+        if !worker
+            .publish_security_email_expiry_alert(&sink)
+            .await
+            .unwrap()
+        {
             break;
         }
     }
-    assert!(!worker.consume_security_email_expiry_alert().await.unwrap());
+    assert!(
+        !worker
+            .publish_security_email_expiry_alert(&sink)
+            .await
+            .unwrap()
+    );
+    for delivery in [pending_due, observe_due, retry_due, abandoned, outcome_due] {
+        assert!(sink.accepted().contains(&y4_expected_key(delivery)));
+    }
     for (d, attempts) in [
         (pending_due, 0),
         (observe_due, 0),
@@ -651,15 +741,25 @@ async fn y3_security_expiry_raw_guard_and_deferred_witness() {
 #[tokio::test]
 #[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
 async fn y3_security_expiry_consume_race_one_receipt() {
+    let sink = Y4FakeSink::default();
     let app = store().await;
     let worker = WorkerPgStore::connect(&worker_config()).await.unwrap();
     // Same full-suite lane may contain earlier synthetic alerts; drain them first.
     for _ in 0..500 {
-        if !worker.consume_security_email_expiry_alert().await.unwrap() {
+        if !worker
+            .publish_security_email_expiry_alert(&sink)
+            .await
+            .unwrap()
+        {
             break;
         }
     }
-    assert!(!worker.consume_security_email_expiry_alert().await.unwrap());
+    assert!(
+        !worker
+            .publish_security_email_expiry_alert(&sink)
+            .await
+            .unwrap()
+    );
     let (a, i) = seed_login_account(&app, 100).await;
     let (d, _) = pending(a, i, 120, 60, 3).await;
     assert_eq!(
@@ -671,16 +771,28 @@ async fn y3_security_expiry_consume_race_one_receipt() {
     let mut c = worker_conn().await;
     let mut tx = c.begin().await.unwrap();
     sqlx::query("SELECT delivery_id FROM app.notification_security_expiry_alerts WHERE delivery_id=$1 FOR UPDATE").bind(d).fetch_one(&mut *tx).await.unwrap();
-    assert!(!worker.consume_security_email_expiry_alert().await.unwrap());
+    assert!(
+        !worker
+            .publish_security_email_expiry_alert(&sink)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         y3_alert(d).await,
         Some(("security_email_expired".into(), 0, false))
     );
     tx.rollback().await.unwrap();
-    let (x, y) = tokio::join!(
-        worker.consume_security_email_expiry_alert(),
-        worker.consume_security_email_expiry_alert()
-    );
+    let entered = Arc::new(Notify::new());
+    let racing = Y4FakeSink {
+        receiver: Arc::default(),
+        paused: Some((entered.clone(), Arc::new(Barrier::new(2)))),
+    };
+    let (x, y) = tokio::join!(worker.publish_security_email_expiry_alert(&racing), async {
+        entered.notified().await;
+        worker.publish_security_email_expiry_alert(&racing).await
+    });
+    assert_eq!(racing.calls(), vec![y4_expected_key(d); 2]);
+    assert_eq!(racing.accepted(), BTreeSet::from([y4_expected_key(d)]));
     assert_ne!(
         x.unwrap(),
         y.unwrap(),
@@ -690,12 +802,244 @@ async fn y3_security_expiry_consume_race_one_receipt() {
     let reopened = WorkerPgStore::connect(&worker_config()).await.unwrap();
     assert!(
         !reopened
-            .consume_security_email_expiry_alert()
+            .publish_security_email_expiry_alert(&sink)
             .await
             .unwrap()
     );
     assert_eq!(
         y3_alert(d).await,
+        Some(("security_email_expired".into(), 0, true))
+    );
+    reopened.close().await;
+}
+
+// Baseline red: composing the existing consume API with a failed publication
+// cannot preserve the pending alert. The intended adapter must publish first.
+async fn y4_dispatch_unavailable_sink(worker: &WorkerPgStore) -> Result<(), StoreError> {
+    let sink = Y4FakeSink::default();
+    sink.mode(Y4Mode::BeforeAcceptance);
+    worker
+        .publish_security_email_expiry_alert(&sink)
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn y4_security_expiry_failure_never_acknowledges() {
+    let drain = Y4FakeSink::default();
+    let app = store().await;
+    let worker = WorkerPgStore::connect(&worker_config()).await.unwrap();
+    // Only synthetic alerts already committed by this fixture lane.
+    for _ in 0..500 {
+        if !worker
+            .publish_security_email_expiry_alert(&drain)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+    }
+    assert!(
+        !worker
+            .publish_security_email_expiry_alert(&drain)
+            .await
+            .unwrap()
+    );
+    let sink = Y4FakeSink::default();
+    let (account, identity) = seed_login_account(&app, 100).await;
+    let (delivery, _) = pending(account, identity, 120, 60, 3).await;
+    assert_eq!(
+        y3_expire_by_claim(&mut worker_conn().await, delivery)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        y3_alert(delivery).await,
+        Some(("security_email_expired".into(), 0, false))
+    );
+    assert_eq!(
+        y4_dispatch_unavailable_sink(&worker).await,
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        y3_alert(delivery).await,
+        Some(("security_email_expired".into(), 0, false)),
+        "failed receiver must leave the committed alert pending"
+    );
+    sink.mode(Y4Mode::WrongKey);
+    assert_eq!(
+        worker.publish_security_email_expiry_alert(&sink).await,
+        Err(StoreError::Unavailable)
+    );
+    assert!(sink.accepted().is_empty());
+    assert_eq!(
+        y3_alert(delivery).await,
+        Some(("security_email_expired".into(), 0, false))
+    );
+    sink.mode(Y4Mode::Normal);
+    assert!(
+        worker
+            .publish_security_email_expiry_alert(&sink)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        y3_alert(delivery).await,
+        Some(("security_email_expired".into(), 0, true))
+    );
+    assert_eq!(sink.accepted(), BTreeSet::from([y4_expected_key(delivery)]));
+    worker.close().await;
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn y4_security_expiry_lost_receiver_reply_retries_same_key() {
+    let app = store().await;
+    let worker = WorkerPgStore::connect(&worker_config()).await.unwrap();
+    let drain = Y4FakeSink::default();
+    for _ in 0..500 {
+        if !worker
+            .publish_security_email_expiry_alert(&drain)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+    }
+    assert!(
+        !worker
+            .publish_security_email_expiry_alert(&drain)
+            .await
+            .unwrap()
+    );
+    let (account, identity) = seed_login_account(&app, 100).await;
+    let (delivery, _) = pending(account, identity, 120, 60, 3).await;
+    assert_eq!(
+        y3_expire_by_claim(&mut worker_conn().await, delivery)
+            .await
+            .unwrap(),
+        1
+    );
+    let sink = Y4FakeSink::default();
+    sink.mode(Y4Mode::AfterAcceptance);
+    assert_eq!(
+        worker.publish_security_email_expiry_alert(&sink).await,
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(sink.accepted(), BTreeSet::from([y4_expected_key(delivery)]));
+    assert_eq!(
+        y3_alert(delivery).await,
+        Some(("security_email_expired".into(), 0, false))
+    );
+    worker.close().await;
+    // New worker, same durable receiver. Retry same key, one visible alert.
+    let reopened = WorkerPgStore::connect(&worker_config()).await.unwrap();
+    sink.mode(Y4Mode::Normal);
+    assert!(
+        reopened
+            .publish_security_email_expiry_alert(&sink)
+            .await
+            .unwrap()
+    );
+    assert_eq!(sink.calls(), vec![y4_expected_key(delivery); 2]);
+    assert_eq!(sink.accepted(), BTreeSet::from([y4_expected_key(delivery)]));
+    assert_eq!(
+        y3_alert(delivery).await,
+        Some(("security_email_expired".into(), 0, true))
+    );
+    assert!(
+        !reopened
+            .publish_security_email_expiry_alert(&sink)
+            .await
+            .unwrap()
+    );
+    assert_eq!(sink.calls().len(), 2);
+    reopened.close().await;
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn y4_security_expiry_ack_lock_timeout_retries_same_key() {
+    let app = store().await;
+    let worker = WorkerPgStore::connect(&worker_config()).await.unwrap();
+    let drain = Y4FakeSink::default();
+    for _ in 0..500 {
+        if !worker
+            .publish_security_email_expiry_alert(&drain)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+    }
+    assert!(
+        !worker
+            .publish_security_email_expiry_alert(&drain)
+            .await
+            .unwrap()
+    );
+    let (account, identity) = seed_login_account(&app, 100).await;
+    let (delivery, _) = pending(account, identity, 120, 60, 3).await;
+    assert_eq!(
+        y3_expire_by_claim(&mut worker_conn().await, delivery)
+            .await
+            .unwrap(),
+        1
+    );
+    let entered = Arc::new(Notify::new());
+    let barrier = Arc::new(Barrier::new(2));
+    let sink = Y4FakeSink {
+        receiver: Arc::default(),
+        paused: Some((entered.clone(), barrier.clone())),
+    };
+    // The receiver starting while the row remains pending proves no ACK has
+    // happened yet. Acquire an independent lock before allowing acceptance;
+    // leave it held until the strictly bounded acknowledgement attempt fails.
+    let mut connection = worker_conn().await;
+    let (outcome, held) = tokio::join!(worker.publish_security_email_expiry_alert(&sink), async {
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            y3_alert(delivery).await,
+            Some(("security_email_expired".into(), 0, false))
+        );
+        let mut tx = connection.begin().await.unwrap();
+        sqlx::query("SELECT delivery_id FROM app.notification_security_expiry_alerts WHERE delivery_id=$1 FOR UPDATE NOWAIT")
+            .bind(delivery).fetch_one(&mut *tx).await.unwrap();
+        barrier.wait().await;
+        tx
+    });
+    // The server's 3s lock_timeout precedes the client's 8s bound. Preserve
+    // the sanitized SQLSTATE rather than treating the receiver ACK as success.
+    assert!(matches!(outcome, Err(StoreError::Rejected(state)) if state.as_str() == "55P03"));
+    assert_eq!(sink.accepted(), BTreeSet::from([y4_expected_key(delivery)]));
+    held.rollback().await.unwrap();
+    worker.close().await;
+    assert_eq!(
+        y3_alert(delivery).await,
+        Some(("security_email_expired".into(), 0, false))
+    );
+    let reopened = WorkerPgStore::connect(&worker_config()).await.unwrap();
+    let resumed = Y4FakeSink {
+        receiver: sink.receiver.clone(),
+        paused: None,
+    };
+    assert!(
+        reopened
+            .publish_security_email_expiry_alert(&resumed)
+            .await
+            .unwrap()
+    );
+    assert_eq!(resumed.calls(), vec![y4_expected_key(delivery); 2]);
+    assert_eq!(
+        resumed.accepted(),
+        BTreeSet::from([y4_expected_key(delivery)])
+    );
+    assert_eq!(
+        y3_alert(delivery).await,
         Some(("security_email_expired".into(), 0, true))
     );
     reopened.close().await;
