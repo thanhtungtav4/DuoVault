@@ -28,15 +28,19 @@ case "$target" in
 esac
 cd "$root"
 log="$(mktemp)"
-trap 'rm -f "$log"' EXIT
+clean="$(mktemp)"
+trap 'rm -f "$log" "$clean"' EXIT
 rustup target add "$target"
 cargo test --locked --target "$target" -p duovault-vault-crypto --lib --tests 2>&1 | tee "$log"
 cargo test --locked --target "$target" -p duovault-vault-store --lib --test std_disk 2>&1 | tee -a "$log"
+# Match against a file, not a pipe: grep -q leaves at the first hit, and under
+# pipefail the writer's broken pipe would then count as a missing test.
+tr -d '\r' < "$log" > "$clean"
 # A green exit without these lines means the vectors never ran on the device.
 for name in files_match sealed_boxes_match key_tree_opens_the_boxes password_slot_opens \
   devices_and_grant_match manifests_match pairing_and_transfer_match backup_opens \
   key_rings_match; do
-  tr -d '\r' < "$log" | grep -qx "test vectors::$name ... ok" || {
+  grep -qx "test vectors::$name ... ok" "$clean" || {
     echo "Vector test did not pass on $target: $name" >&2
     exit 1
   }
@@ -45,7 +49,7 @@ done
 for name in noise_matches_published_cacophony_vector noise_rejects_modified_vector \
   hpke_matches_independent_python_and_rejects_changes \
   stream_be32_matches_independent_python_and_rejects_changes; do
-  tr -d '\r' < "$log" | grep -qx "test protocol_vectors::$name ... ok" || {
+  grep -qx "test protocol_vectors::$name ... ok" "$clean" || {
     echo "Protocol vector test did not pass on $target: $name" >&2
     exit 1
   }
@@ -53,7 +57,7 @@ done
 # The host cannot stand in for this: std's file lock is missing on Android only.
 for name in a_real_folder_behaves_like_the_model a_leftover_writer_keeps_the_folder_locked \
   killing_the_process_never_loses_a_reported_import; do
-  tr -d '\r' < "$log" | grep -qx "test $name ... ok" || {
+  grep -qx "test $name ... ok" "$clean" || {
     echo "File system test did not pass on $target: $name" >&2
     exit 1
   }
