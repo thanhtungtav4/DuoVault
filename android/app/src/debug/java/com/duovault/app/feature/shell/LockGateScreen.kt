@@ -1,6 +1,8 @@
 package com.duovault.app.feature.shell
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -31,7 +33,7 @@ import com.duovault.app.ui.theme.DuoVaultTheme
 
 /** Cổng khóa: trạng thái mặc định mỗi lần mở app. Bản demo chưa có xác thực thật. */
 @Composable
-fun LockGateScreen(onUnlock: () -> Unit, onDevLogin: (() -> Unit)? = null, onDevVault: (() -> Unit)? = null) {
+fun LockGateScreen(onUnlock: () -> Unit, onTour: (() -> Unit)? = null, onDevLogin: (() -> Unit)? = null, onDevVault: (() -> Unit)? = null) {
     Column(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -39,6 +41,7 @@ fun LockGateScreen(onUnlock: () -> Unit, onDevLogin: (() -> Unit)? = null, onDev
             .fillMaxSize()
             .background(DuoVaultColors.Background)
             .safeDrawingPadding()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
     ) {
         // Huy hiệu chữ cái đầu, chỉ trang trí; tiêu đề chữ bên dưới mới là thông tin.
@@ -78,6 +81,9 @@ fun LockGateScreen(onUnlock: () -> Unit, onDevLogin: (() -> Unit)? = null, onDev
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(24.dp))
+        if (onTour != null) {
+            TextButton(onClick = onTour) { Text("Dữ liệu mẫu · Bắt đầu", color = DuoVaultColors.Accent) }
+        }
         PrimaryButton(titleRes = R.string.lock_unlock, onClick = onUnlock)
         if (onDevLogin != null) {
             TextButton(onClick = onDevLogin) { Text(stringResource(R.string.dev_otp_open), color = DuoVaultColors.Accent) }
