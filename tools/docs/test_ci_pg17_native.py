@@ -48,10 +48,11 @@ class PostgresNativeCI(unittest.TestCase):
         self.assertLess(self.native.index(unit), self.native.index(run))
         self.assertLess(self.native.index(run), self.native.index(receipt))
         self.assertNotIn("grep -Ec", self.native)
-        valid = "PG17 NATIVE CHECKED: 58 PostgreSQL + 12 app + 4 seed; exact listed names once, zero failed/ignored"
+        valid = "PG17 NATIVE CHECKED: 58 PostgreSQL + 12 app + 4 seed + 22 postgres-lib; exact listed names once, zero failed/ignored"
         bad = ["", "test result: ok. 55 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out;",
                valid.replace("58 PostgreSQL", "0 PostgreSQL"),
-               valid.replace("12 app", "0 app"),
+               valid.replace("12 app", "0 app"), valid.replace("22 postgres-lib", "0 postgres-lib"),
+               valid.replace(" + 22 postgres-lib", ""),
                valid.replace("zero failed", "one failed"), valid + "\n" + valid]
         with tempfile.TemporaryDirectory() as work:
             log = Path(work) / "native.log"
