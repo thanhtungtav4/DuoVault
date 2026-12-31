@@ -1,6 +1,6 @@
 # G2 — V2 model conformance, không phải refinement proof
 
-Base V0 `5b9654c`; oracle tay commit trước runner `47c87a3`, checkpoint `8acf15b`. W `6f892b2` nằm nhánh riêng, không được tự gộp; bảng receipt dưới đây đối chiếu đúng base V0, không claim W đã có ở V2. Tất cả synthetic local. Không sửa công thức Tamarin, không đổi Cargo/runtime/wire, không tick G2. "Mã thật" trong bảng là API Rust chạy thật **của prototype**; `core/vault-crypto/tests/boundary.rs:13` chứng minh crate chưa nối production mobile/backend. Receipt v2 còn là `#[cfg(test)]` bên trong prototype (`manifest.rs:571`). Không ghi KHỚP cho model-only receipt.
+Base V0 `5b9654c`; oracle tay commit trước runner `47c87a3`, checkpoint `8acf15b`. W `6f892b2` nằm nhánh riêng, không được tự gộp; bảng receipt dưới đây đối chiếu đúng base V0, không claim W đã có ở V2. Tất cả synthetic local. Không sửa công thức Tamarin, không đổi Cargo/runtime/wire, không tick G2. "Mã thật" trong bảng là API Rust chạy thật **của prototype**; `core/vault-crypto/tests/boundary.rs:13` chứng minh crate chưa nối production mobile/backend. Receipt v2 còn là `#[cfg(test)]` bên trong prototype (`manifest.rs:571`). Không ghi KHỚP cho model-only receipt. V7 bổ sung code prototype classifier và SpaceHistory riêng ở mục V7; không đụng wire/G2.
 
 ## 1. Phạm vi, cách chạy và giới hạn
 
@@ -17,15 +17,24 @@ cargo test --offline --locked -j 3 -p duovault-vault-crypto --lib conformance_co
 
 Đối chứng sao chép tại `pairing_conformance_controls.rs`, `grant_conformance_controls.rs`, `transfer_conformance_controls.rs`; chỉ cfg(test), giữ các phép crypto khác. 14 test thực, nhiều trục trong một test. Có trường hợp không có cổng thật hoặc không thể sửa nội bộ dependency, không dùng stub để tuyên bố proof.
 
+## V7 — prototype classifier + Space history marker (chưa chốt receipt wire)
+
+- Oracle riêng `bae936e`: 2.304 cặp provenance/context/equality; 93.312 lịch hữu hạn theo anchor premise. Classifier chạy thật nhận `VerifiedReceipt` và phát `ConflictEvidence` kín; `VerifiedAnchor` là checkpoint độc lập, không phải chữ ký server đơn thuần. Producer duy nhất test-only dùng V2 raw signature/history + checkpoint peer witness. 4 ca classifier/producer thực với token đó, 4 oracle; không có production factory, parser, network/FFI, signer hoặc key-list adapter. 4 compile-fail crypto và 3 compile-fail Store cho ranh giới kín/no-unfreeze.
+- `SpaceHistory` là module **mới**, đúng một deployment/genesis account/Space, không sửa `Store` két cá nhân. Cổng commit/observe/destroy/first freeze nằm trên cùng lease và durable exact CAS; kiểm lại marker có dữ liệu hợp lệ, không trả capability ghi để dùng sau. Tiêu nhận chỉ đúng next sequence + cả hai prior digest, observe exact replay cũng CAS; destroy thường đòi checkpoint độc lập đúng current point và lưu tombstone. Freeze giữ proof đầu, không tự chọn nhánh; missing state chỉ đọc và bootstrap có checkpoint độc lập; valid conflict trên missing marker vẫn lưu Frozen không bịa anchor, bootstrap không thể ghi đè. Không có đường mở băng.
+- Marker cục bộ **DVFH tạm thời**, 359 byte cố định, magic + prototype version + trạng thái/chain + tùy chọn checkpoint + proof hash/sequence/key identity + SHA-256 kiểm hỏng byte. Không thay DVMF/DVTR, không phải receipt wire hay chứng thực chống kẻ kiểm soát trusted store. Caller phải cấp đúng một slot AnchorStore độc lập/bền cho chain; mọi cập nhật là một CAS đúng snapshot. Sau CAS mất response chỉ exact reread mới báo settled; nếu không rõ thì handle yêu cầu reopen. Crash trước atomic CAS có thể giữ trạng thái cũ, không được báo freeze đã bền; sau durable CAS hoặc đã xác nhận phải giữ Frozen. Marker không có data file/khóa nội dung, chỉ đọc last accepted point cho đối chiếu; không tuyên bố nó là mốc neo chung của nhánh fork hay cấp quyền đọc plaintext.
+- 7 test Store chạy actual private mutator transitions (cùng thân với public sealed-token facade), 30 cross-product action/cut points + 6 freeze faults, 359 vị trí byte bị lật, race commit/observe/replay/destroy vs freeze theo cả thứ tự, actual StdDisk exclusive lease. Do producer `cfg(test)` chỉ trong crypto crate, test store không tạo token qua dependency; không dựng helper công khai và không claim end-to-end public token ingress. AnchorStore fault fixture mô phỏng hợp đồng CAS nguyên tử bền, chưa chứng minh Keychain/Keystore/native power loss. Không chạm server emergency/ordinary authorization; local tombstone không phải xóa object vật lý.
+- 37 mutation controls trên mã classifier/store thực đã thất bại bằng test assertion (16 classifier, 21 store; gồm race thiếu CAS được phát hiện bởi bounded wait). Khôi phục byte-exact trước rerun. Đây là đối chứng code hữu hạn, không chạy Tamarin prover và không chứng minh các lemma ngoài phạm vi.
+
 ## 2. Bảng từng luật, restriction và giả định
 
 Trước V6, kiểm inventory từ 23 theory gốc: 96 rules, 16 restrictions; 52 nhóm giả định được giải trình rõ (KHỚP 4, LỆCH 36, CHƯA CÓ MÃ 12). Trạng thái rule/restriction: KHỚP 44, LỆCH 31, CHƯA CÓ MÃ 37.
 
 Sau V6 có 57 KHỚP, 21 LỆCH, 34 CHƯA CÓ MÃ cho luật và restriction. Giả định có 4 KHỚP, 37 LỆCH, 11 CHƯA CÓ MÃ.
 
-Các dòng P/G cập nhật theo V6. Tham chiếu khác giữ theo V0.
+Các dòng P/G cập nhật theo V6. V7 cập nhật riêng hai theory fork; sau V7: 56 KHỚP, 33 LỆCH, 23 CHƯA CÓ MÃ; 4 KHỚP, 40 LỆCH, 8 CHƯA CÓ MÃ ở nhóm giả định. Tham chiếu khác giữ theo V0.
 
 - P = `core/vault-crypto/src/pairing.rs`; G = `core/vault-crypto/src/grant.rs`; T = `core/vault-crypto/src/transfer.rs`; K = `core/vault-crypto/src/keys.rs`; F = `core/vault-crypto/src/file.rs`; M = `core/vault-crypto/src/manifest.rs`; RV = `core/vault-crypto/src/manifest_receipt_v2.rs` (cfg(test)).
+- RF = `core/vault-crypto/src/receipt_fork.rs`; SH = `core/vault-store/src/space_history.rs`; oracle/test producer = `core/vault-crypto/src/receipt_fork_oracle.rs` (chỉ cfg(test)).
 - B = `backend/domain/src/device_registry.rs`; S = `core/vault-store/src/store.rs`; SRot = `core/vault-store/src/store/rotation.rs`. Tên test `v2_*` ở cfg(test) mới; tên test khác ở `core/vault-crypto/tests/{sharing,transfer}.rs`, `core/vault-store/tests/{store,rotation,restore}.rs` hoặc RV như ghi.
 
 Tên ngắn **test** (chỉ ở cột Test/đối chiếu, không phải ký hiệu tệp trong cột Hàm):
@@ -221,36 +230,36 @@ Tên ngắn **test** (chỉ ở cột Test/đối chiếu, không phải ký hi�
 
 | Luật/restriction (dòng theory) | Hàm/tệp:dòng thật | Test & giới hạn | Trạng thái |
 |---|---|---|---|
-| `restriction Equality` :9 | RV:850 classify_pair, 806 provenance | q_provenance_signature_scope_and_key_history + v7_oracle_receipt_v2_signature_scope_history (model only) | CHƯA CÓ MÃ |
-| `restriction Inequality` :11 | RV:850 content vs digest, model only | q_reconciliation_receipt_pair_approval_bound; no runtime receipt fork | CHƯA CÓ MÃ |
-| `rule Receipt_Verified` :14 | RV:755 raw_verify | q_provenance_signature_scope_and_key_history + v7_oracle_receipt_v2_signature_scope_history (model only) | CHƯA CÓ MÃ |
-| `rule Proposal_Verified` :18 | M:182 SignedHead::verify exists, no runtime receipt-vs-proposal reporting tag | v7_oracle_signed_proposal_is_not_receipt (model + real SignedHead signature; no runtime receipt producer) | CHƯA CÓ MÃ |
-| `rule Unverified_Input` :22 | RV:755 raw_verify rejects; no runtime status registry | q_provenance_signature_scope_and_key_history + v7_oracle_receipt_v2_signature_scope_history (model only) | CHƯA CÓ MÃ |
-| `rule Context` :26 | RV:806 provenance expected chain, no live context issuer | q_bootstrap_scope_and_signed_shape model only | CHƯA CÓ MÃ |
-| `rule Report_Conflict` :29 | RV:850 classify_pair; M:251 returns Forked but no durable receipt freeze | q_reconciliation_explicit_read_only_and_hold + v7_oracle_complete_gate_table (model only) | CHƯA CÓ MÃ |
-| `rule Same_Content` :44 | RV:850 IssuanceMismatch, model only | q_middle_issuance_mismatch_holds_even_previously_minted_base + v7_oracle_receipt_v2_signature_scope_history (model only) | CHƯA CÓ MÃ |
-| `rule Proposal_Report` :48 | M:182 signed proposal exists; no receipt proposal report | v7_oracle_complete_gate_table (model only); no runtime report classifier | CHƯA CÓ MÃ |
+| `restriction Equality` :9 | RF:202 classify, exact Context on both receipt tokens | v7_real_classifier_v2_verified_tokens; independent source still V2 fixture | LỆCH |
+| `restriction Inequality` :11 | RF:216–229 content vs issuance digest | v7_real_classifier_v2_verified_tokens + v7_oracle_complete_gate_table; digest binding depends on producer | LỆCH |
+| `rule Receipt_Verified` :14 | RF:88 sealed VerifiedReceipt, RF:99 model_verified only cfg(test); RV:820 raw_verify | v7_real_token_producer_rejects_wrong_expected_history, v7_oracle_receipt_v2_signature_scope_history; no production receipt producer | LỆCH |
+| `rule Proposal_Verified` :18 | M:182 SignedHead::verify + RF:183 Evidence::Proposal | v7_real_foreign_proposal_never_reports_for_expected_space, v7_oracle_signed_proposal_is_not_receipt; proposal authority/history not server receipt provenance | LỆCH |
+| `rule Unverified_Input` :22 | RF:183 Evidence::Unverified, RF:202 rejects it | v7_real_classifier_v2_verified_tokens, both sides; no complete production input pipeline | LỆCH |
+| `rule Context` :26 | RF:47 Context, RF:202 equality on chain/commit-sequence/key identity | v7_real_token_producer_rejects_wrong_expected_history, both sides; no independently authenticated production history provider | LỆCH |
+| `rule Report_Conflict` :29 | RF:162 ConflictEvidence / RF:202 classify; SH:412 report_conflict -> freeze -> exact CAS | v7_real_classifier_v2_verified_tokens + v7_space_active_and_frozen_gate_real_mutators; separately tested sealed gate and store transition, no cross-crate production receipt producer | LỆCH |
+| `rule Same_Content` :44 | RF:202 classify separates exact replay, issuance mismatch, and content conflict | v7_real_classifier_v2_verified_tokens; metadata-only never mints conflict, real receipt provenance pending | LỆCH |
+| `rule Proposal_Report` :48 | RF:202 ProposalReport, checks Space ID only for SignedHead, not commit ordinal | v7_real_foreign_proposal_never_reports_for_expected_space; no mapping from proposal ordinal to commit sequence or trusted history | LỆCH |
 
 | Giả định / abstraction | Đối chiếu boundary | Trạng thái |
 |---|---|---|
-| Ideal receipt/proposal provenance tag set by producer, not network; arbitrary verified equivocation possible | RV:850 classify_pair and M:251 Manifest anchor distinguish forks; no runtime typed server receipt monitor. | CHƯA CÓ MÃ |
-| Independently authorized historical scope/sequence/key for both, different content vs issuance metadata | RV:755/806/850 model; source scope+key context not live registry. | CHƯA CÓ MÃ |
+| Ideal receipt/proposal provenance tag set by producer, not network; arbitrary verified equivocation possible | RF sealed token and actual classifier, real SignedHead; only V2 model verifies server receipt before mint. No live receipt signer/verifier. | LỆCH |
+| Independently authorized historical scope/sequence/key for both, different content vs issuance metadata | RF checks exact key identity/context and digest split; expected history and authenticated key selection are fixture premises. | LỆCH |
 
 ### modular-fork-lifecycle
 
 | Luật/restriction (dòng theory) | Hàm/tệp:dòng thật | Test & giới hạn | Trạng thái |
 |---|---|---|---|
-| `rule Start` :9 | S:512 create, S:132 LockedVault::open | files_come_back_after_reopening_by_every_way_in; no global fork Active token | LỆCH |
-| `rule Independent_Anchor` :13 | S:915 ready / 944 prepare / 953 settle; S:1176 restore_preflight | without_an_anchor_the_vault_is_read_only; a_restore_rejects_a_changed_marker_before_publication; local Store only | KHỚP |
-| `rule Freeze` :16 | RV:850 classify_pair; 1864 reconciliation test-only; M:251 Forked | v7_oracle_lifecycle_schedules (ideal state/93,312 schedules with anchor premise); no actual receipt freeze transition | CHƯA CÓ MÃ |
-| `rule Commit` :19 | S:1004 commit checks signer and anchor; no server receipt Frozen state | without_an_anchor_the_vault_is_read_only; no post-fork receipt test | LỆCH |
-| `rule Observe` :23 | No receipt observation gate in runtime; RV:1821 advance test-only | v7_oracle_lifecycle_schedules (model only); no post-fork actual-code observe control | CHƯA CÓ MÃ |
-| `rule Destroy` :27 | S:695 remove requires ready and settled; S:915 ready | without_an_anchor_the_vault_is_read_only; no persisted receipt freeze guard | LỆCH |
+| `rule Start` :9 | SH:278 open / SH:317 bootstrap, missing marker read-only | v7_space_missing_and_destroyed_cannot_rebootstrap_over_freeze; no live verified-anchor producer | LỆCH |
+| `rule Independent_Anchor` :13 | RF:142 VerifiedAnchor; SH:317 bootstrap / SH:392 destroy exact current checkpoint | v7_real_anchor_token_needs_independent_checkpoint and v7_space_active_and_frozen_gate_real_mutators; V2 checkpoint producer cfg(test) only, external anchor backend assumed | LỆCH |
+| `rule Freeze` :16 | SH:412/415 report_conflict/freeze, SH:470 durable CAS | v7_space_freeze_atomic_cas_cutpoints, v7_space_every_transition_atomic_cutpoints; actual local transition, no live receipt producer or real secure-store qualification | LỆCH |
+| `rule Commit` :19 | SH:338 commit -> SH:359 advance -> SH:465 active and exact CAS | v7_space_active_and_frozen_gate_real_mutators, v7_space_lease_and_cas_races; local Space history only, no live receipt producer | LỆCH |
+| `rule Observe` :23 | SH:351 observe -> SH:359 advance -> exact CAS even for replay | v7_space_active_and_frozen_gate_real_mutators, v7_space_lease_and_cas_races; private transition exercised, no live receipt producer | LỆCH |
+| `rule Destroy` :27 | SH:392 destroy -> destroy_point -> active/exact checkpoint CAS tombstone | v7_space_active_and_frozen_gate_real_mutators and v7_space_missing_and_destroyed_cannot_rebootstrap_over_freeze; ordinary local history only, no live checkpoint producer or object deletion | LỆCH |
 
 | Giả định / abstraction | Đối chiếu boundary | Trạng thái |
 |---|---|---|
-| Freeze unconditionally at any instant, stronger than valid conflict report; no recovery/emergency/liveness/persistence claim | No runtime persisted fork freeze; RV local model hold and Store guard not linked. | CHƯA CÓ MÃ |
-| One observation token selects ordinary action, stutters erase without affecting authority or anchor | No actual observation token; independent anchor Store guard exists only for local vault. | LỆCH |
+| Freeze unconditionally at any instant, stronger than valid conflict report; no recovery/emergency/liveness/persistence claim | SH durable local freeze in one trusted CAS, actual fault/race tests under AnchorStore contract; no unfreeze, no production proof ingress or server lifecycle. | LỆCH |
+| One observation token selects ordinary action, stutters erase without affecting authority or anchor | SH mutators check Active and exact lineage/checkpoint inside one lease and exact CAS, rather than single symbolic token; producer and platform CAS adapter integration pending. | LỆCH |
 
 ### modular-grant-origin
 
@@ -462,23 +471,23 @@ Trước V6, 96 control đăng ký: 37 pairing + 59 modular; inventory bao phủ
 | `modular-receipt-origin/key_ignored` → `receipt_origin` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
 | `modular-receipt-origin/signature_ignored` → `receipt_origin` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
 | `modular-receipt-origin/commit_bypassed` → `receipt_origin` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-fork-gate/receipt_a_ignored` → `fork_receipt_a` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-fork-gate/receipt_b_ignored` → `fork_receipt_b` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-fork-gate/scope_a_ignored` → `fork_scope_a` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-fork-gate/scope_b_ignored` → `fork_scope_b` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-fork-gate/sequence_a_ignored` → `fork_sequence_a` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-fork-gate/sequence_b_ignored` → `fork_sequence_b` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-fork-gate/key_a_ignored` → `fork_key_a` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-fork-gate/key_b_ignored` → `fork_key_b` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-fork-gate/same_content_freezes` → `fork_different_content` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-fork-gate/report_not_frozen` → `fork_report_freezes` | RV q_* / r_* / u_*; V0 receipt tests (model-only) | Server receipt verifier/issuer/fork reporter are cfg(test) only; no runtime code to copy. Existing model mutant results do not satisfy actual-code conformance. | CHƯA DỰNG |
-| `modular-fork-lifecycle/active_retained_commit` → `fork_no_commit_after` | RV test-only, adjacent local Store tests | No runtime persisted receipt-fork freeze/commit/observe/destroy gate. Cannot remove absent guard. | CHƯA DỰNG |
-| `modular-fork-lifecycle/active_retained_observe` → `fork_no_observe_after` | RV test-only, adjacent local Store tests | No runtime persisted receipt-fork freeze/commit/observe/destroy gate. Cannot remove absent guard. | CHƯA DỰNG |
-| `modular-fork-lifecycle/active_retained_destroy` → `fork_no_destroy_after` | RV test-only, adjacent local Store tests | No runtime persisted receipt-fork freeze/commit/observe/destroy gate. Cannot remove absent guard. | CHƯA DỰNG |
-| `modular-fork-lifecycle/commit_bypasses_active` → `fork_no_commit_after` | RV test-only, adjacent local Store tests | No runtime persisted receipt-fork freeze/commit/observe/destroy gate. Cannot remove absent guard. | CHƯA DỰNG |
-| `modular-fork-lifecycle/observe_bypasses_active` → `fork_no_observe_after` | RV test-only, adjacent local Store tests | No runtime persisted receipt-fork freeze/commit/observe/destroy gate. Cannot remove absent guard. | CHƯA DỰNG |
-| `modular-fork-lifecycle/destroy_bypasses_active` → `fork_no_destroy_after` | RV test-only, adjacent local Store tests | No runtime persisted receipt-fork freeze/commit/observe/destroy gate. Cannot remove absent guard. | CHƯA DỰNG |
-| `modular-fork-lifecycle/anchor_ignored` → `fork_destroy_requires_anchor` | without_an_anchor_the_vault_is_read_only | Actual local Store denies removal without independent anchor; no exact test copy of server fork/destroy authority; not bypassing CAS/production. | MỘT PHẦN |
+| `modular-fork-gate/receipt_a_ignored` → `fork_receipt_a` | v7_real_classifier_v2_verified_tokens; sealed compile-fail | Both provenance sides independently opposed by actual classifier controls; test-only V2 token producer. | MỘT PHẦN |
+| `modular-fork-gate/receipt_b_ignored` → `fork_receipt_b` | v7_real_classifier_v2_verified_tokens; sealed compile-fail | Both provenance sides independently opposed by actual classifier controls; test-only V2 token producer. | MỘT PHẦN |
+| `modular-fork-gate/scope_a_ignored` → `fork_scope_a` | v7_real_classifier_v2_verified_tokens | Actual classifier context/content negative control red; production history/receipt producer absent. | MỘT PHẦN |
+| `modular-fork-gate/scope_b_ignored` → `fork_scope_b` | v7_real_classifier_v2_verified_tokens | Actual classifier context/content negative control red; production history/receipt producer absent. | MỘT PHẦN |
+| `modular-fork-gate/sequence_a_ignored` → `fork_sequence_a` | v7_real_classifier_v2_verified_tokens | Actual classifier context/content negative control red; production history/receipt producer absent. | MỘT PHẦN |
+| `modular-fork-gate/sequence_b_ignored` → `fork_sequence_b` | v7_real_classifier_v2_verified_tokens | Actual classifier context/content negative control red; production history/receipt producer absent. | MỘT PHẦN |
+| `modular-fork-gate/key_a_ignored` → `fork_key_a` | v7_real_classifier_v2_verified_tokens | Actual classifier context/content negative control red; production history/receipt producer absent. | MỘT PHẦN |
+| `modular-fork-gate/key_b_ignored` → `fork_key_b` | v7_real_classifier_v2_verified_tokens | Actual classifier context/content negative control red; production history/receipt producer absent. | MỘT PHẦN |
+| `modular-fork-gate/same_content_freezes` → `fork_different_content` | v7_real_classifier_v2_verified_tokens | Actual classifier context/content negative control red; production history/receipt producer absent. | MỘT PHẦN |
+| `modular-fork-gate/report_not_frozen` → `fork_report_freezes` | v7_space_freeze_atomic_cas_cutpoints, v7_space_active_and_frozen_gate_real_mutators | Actual local freeze persistence control red; no production producer or cross-crate live report pipeline. | MỘT PHẦN |
+| `modular-fork-lifecycle/active_retained_commit` → `fork_no_commit_after` | v7_space_active_and_frozen_gate_real_mutators, v7_space_lease_and_cas_races | Actual ordinary local-history gate controls red under atomic AnchorStore contract; test-only checkpoint/receipt producer, no server or object destruction integration. | MỘT PHẦN |
+| `modular-fork-lifecycle/active_retained_observe` → `fork_no_observe_after` | v7_space_active_and_frozen_gate_real_mutators, v7_space_lease_and_cas_races | Actual ordinary local-history gate controls red under atomic AnchorStore contract; test-only checkpoint/receipt producer, no server or object destruction integration. | MỘT PHẦN |
+| `modular-fork-lifecycle/active_retained_destroy` → `fork_no_destroy_after` | v7_space_active_and_frozen_gate_real_mutators, v7_space_lease_and_cas_races | Actual ordinary local-history gate controls red under atomic AnchorStore contract; test-only checkpoint/receipt producer, no server or object destruction integration. | MỘT PHẦN |
+| `modular-fork-lifecycle/commit_bypasses_active` → `fork_no_commit_after` | v7_space_active_and_frozen_gate_real_mutators, v7_space_lease_and_cas_races | Actual ordinary local-history gate controls red under atomic AnchorStore contract; test-only checkpoint/receipt producer, no server or object destruction integration. | MỘT PHẦN |
+| `modular-fork-lifecycle/observe_bypasses_active` → `fork_no_observe_after` | v7_space_active_and_frozen_gate_real_mutators, v7_space_lease_and_cas_races | Actual ordinary local-history gate controls red under atomic AnchorStore contract; test-only checkpoint/receipt producer, no server or object destruction integration. | MỘT PHẦN |
+| `modular-fork-lifecycle/destroy_bypasses_active` → `fork_no_destroy_after` | v7_space_active_and_frozen_gate_real_mutators, v7_space_lease_and_cas_races | Actual ordinary local-history gate controls red under atomic AnchorStore contract; test-only checkpoint/receipt producer, no server or object destruction integration. | MỘT PHẦN |
+| `modular-fork-lifecycle/anchor_ignored` → `fork_destroy_requires_anchor` | v7_space_active_and_frozen_gate_real_mutators, v7_space_lease_and_cas_races | Actual ordinary local-history gate controls red under atomic AnchorStore contract; test-only checkpoint/receipt producer, no server or object destruction integration. | MỘT PHẦN |
 | `modular-grant-origin/issuer_ignored` → `grant_origin` | v2_grant_origin_and_device_real_and_copies | Same raw signing key with different issuer ID / signature tamper; actual rejects and copy accepts. | ĐỐI CHỨNG |
 | `modular-grant-origin/signature_ignored` → `grant_origin` | v2_grant_origin_and_device_real_and_copies | Same raw signing key with different issuer ID / signature tamper; actual rejects and copy accepts. | ĐỐI CHỨNG |
 | `modular-grant-secrecy/former_key` → `epoch_key_secret` | v4_grant_checks_current_member_snapshot_before_signing, v2_grant_fresh_material_and_wrong_recipient_control | Exact active view enforced at issuance. No freshness, revocation history or distribution guarantee. | LỆCH |
@@ -491,6 +500,6 @@ Trước V6, 96 control đăng ký: 37 pairing + 59 modular; inventory bao phủ
 
 - **Consent**. V6 kiểm tra token riêng từng phía, ràng buộc màn hình và trạng thái dùng một lần. Việc người dùng thực sự nhìn đúng màn hình vẫn bên ngoài core.
 - **Membership**. G:250 buộc Active và đúng phiên bản khi cấp. G:303 vẫn kiểm tra ngưỡng dưới khi nhận. Chưa xác minh nguồn và độ mới của danh sách.
-- **Receipt/fork**: V0 là test-only prototype, không có signer/verifier/canonical persisted registry hoặc durable freeze trong runtime. Manifest local `Forked` không phải receipt fork classifier và Store local anchor không phải freeze toàn Space. Không thay bằng giả lập rồi đánh KHỚP.
+- **Receipt/fork**: V7 có classifier thật và local Space history freeze thật trong prototype, nhưng signer/canonical receipt verifier và independent authenticated history producer vẫn chỉ có V2 model. Store giữ marker bằng CAS theo contract, chưa có adapter Space/mạng/FFI hoặc native secure-store qualification. Không nâng KHỚP/G2. Manifest local `Forked` và Store két cá nhân vẫn không phải receipt fork.
 - **Secrecy**: partial X-Wing compromise không có export/trace interface; Noise raw transport derivation không có copy DH/AEAD omission, late responder ephemeral control chỉ đối chứng role đối xứng; không suy từ vài ciphertext thất bại thành computational secrecy hay PFS theorem.
-- V6 cập nhật cổng cục bộ trên ba253d1. Các phần còn lại giữ phạm vi V0, không nâng G2.
+- V6 cập nhật cổng cục bộ trên ba253d1; V7 chỉ hai theory fork. Các phần còn lại giữ phạm vi V0, không nâng G2.
