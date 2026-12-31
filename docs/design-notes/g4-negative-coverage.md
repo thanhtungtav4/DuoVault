@@ -69,3 +69,36 @@ kiểm 37 mã. Điều kiện chung là mã lạ không có transport. Không d�
 §17 mô tả ngân sách lưu tạm của slice 0024 bằng trần gói. §19 ghi
 trần gói cộng max(16 MiB, floor(10%)) và nêu cần migration mới. Không
 dùng một công thức làm bằng chứng cho cả hai phiên bản.
+
+## Y2 — kết quả sau mốc 7729ae0
+
+Hai test từng đỏ giữ nguyên toàn bộ thân hàm. Phạm vi dưới đây là domain
+với dữ liệu giả. G4 và kiểm chứng liên tầng vẫn mở.
+
+| Luật | Test | Kết quả và giới hạn |
+|---|---|---|
+| AC-12, §3, spec 431 | quota_ledger.rs — g4_member_contribution_counts_committed_and_reserved_together, g4_member_isolation_rounding_and_retry | Used + Reserved của cùng actor trong cùng space không vượt floor(limit/4). Gói free cho 1.342.177.280 byte. Vượt trả AppQuotaExceeded kèm số byte thiếu. Exact retry sau dựng lại không cộng đôi. |
+| Hoàn phần đóng góp | g4_member_credit_requires_confirmed_release | Hủy hoặc quá hạn chỉ hoàn sau UploadClosed. Mục đang giữ xóa vẫn tính qua 24 giờ cho tới ItemDeleted. Kiểm thời hạn và chứng cứ dọn thuộc nguồn xác nhận. |
+| Vai trò và chuyển chủ | g4_member_transfer_preserves_excess_and_changes_exemption | Giữ dữ liệu của chủ cũ vượt trần, chặn ghi thêm, miễn chủ mới. Dựng lại từ sổ đã chuyển. |
+| Số học và cạnh tranh | g4_member_large_limit, g4_member_contenders_share_one_byte | Tổng u128, giới hạn u64::MAX, hai luồng trên một sổ có khóa. Chưa chứng thực cạnh tranh trong PostgreSQL. |
+| §11, spec 462 | notification_delivery.rs — g4_security_email_expiry_alert, g4_expiry_from_wait_retry_and_abandoned_claim | Quan sát hoặc claim quá tuổi từ Pending, RetryScheduled và Claimed đã hết TTL. NotificationExpired đi trước đúng một AlertOperations. Retry sau dựng lại trả AlreadyApplied. |
+| Ranh giới và dữ liệu khôi phục | g4_expiry_respects_live_claim_and_retry_deadline, g4_expiry_rejects_infeasible_claim_history, g4_expiry_excludes_standard_email_and_security_push | Claim còn sống được giữ tới hết TTL. Backoff hoặc Retry-After vượt tuổi cũng phát cảnh báo. Chặn fingerprint bất khả thi và lớp cảnh báo trình như lỗi provider. Push bảo mật và email thường giữ hành vi cũ. |
+
+Cảnh báo hết tuổi chỉ dành cho email Security. Loại SecurityEmailExpired và
+delivery_id dùng cho hàng đợi nội bộ. Số lần thử thuộc metadata hiệu ứng,
+không đưa vào nội dung gửi. Không có địa chỉ email. Bảo đảm đúng một lần
+ở đây áp dụng cho hiệu ứng domain khi ghi, còn việc phát ra ngoài cần
+outbox bền vững cùng giao dịch.
+
+Đường fixture PostgreSQL tại nhánh Y còn cộng gộp nhiều space cùng chủ
+trong space_fixture_upload.rs. Worker expiry.sql chưa ghi cảnh báo.
+Không thay đổi SQL hay quyết định CTO trong Y2.
+
+Kiểm độ nhạy trên bản sao tạm với thư mục build riêng. Bản nền xanh.
+Mỗi lần chỉ đổi một điều kiện và cả 18 biến thể đều làm assertion đỏ.
+
+- Quota gồm 8 biến thể về space, actor, miễn chủ, trạng thái còn tính,
+  dấu so sánh tại trần, bỏ trần, bỏ tổng đã có và số byte thiếu.
+- Email gồm 10 biến thể về kênh, ưu tiên, phát cảnh báo, hai đường claim,
+  số lượt, thời điểm quan sát, thời điểm thao tác, hạn tuổi và tính khả thi
+  của lịch sử trước khi hết hạn.
