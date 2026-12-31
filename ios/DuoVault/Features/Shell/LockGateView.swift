@@ -10,57 +10,89 @@ struct LockGateView: View {
     #endif
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Theme.Spacing.medium) {
-                Spacer()
-                Image(systemName: "lock.fill")
-                    .font(.largeTitle)
-                    .foregroundStyle(Theme.accent)
-                    .accessibilityHidden(true)
-                Text("home.title")
-                    .font(.largeTitle.weight(.semibold))
-                    .foregroundStyle(Theme.text)
-                    .accessibilityAddTraits(.isHeader)
-                Text("lock.heading")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(Theme.text)
-                    .accessibilityAddTraits(.isHeader)
-                Text("lock.body")
-                    .font(.body)
-                    .foregroundStyle(Theme.textSecondary)
-                    .multilineTextAlignment(.center)
-                if let onTour {
-                    Button("Dữ liệu mẫu · Bắt đầu", action: onTour)
-                        .buttonStyle(.borderedProminent).tint(Theme.accent).foregroundStyle(Theme.onAccent)
-                        .controlSize(.large)
-                }
-                PrimaryButton(titleKey: "lock.unlock", action: onUnlock)
-                    .padding(.top, Theme.Spacing.medium)
-                #if DEBUG && targetEnvironment(simulator)
-                if let onDevVault {
-                    Button("devvault.open", action: onDevVault)
+        GeometryReader { bounds in
+            ScrollView {
+                VStack(spacing: Theme.Spacing.medium) {
+                    Text("home.title")
+                        .font(.headline.weight(.semibold))
                         .foregroundStyle(Theme.accent)
-                        .frame(minHeight: 44)
-                }
-                if let onDevLogin {
-                    Button("devotp.open", action: onDevLogin)
-                        .foregroundStyle(Theme.accent)
-                        .frame(minHeight: 44)
-                }
-                #endif
-                Text("lock.note")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.warning)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: Theme.Spacing.small)
+                    JourneyDial(symbol: "lock.fill")
+                        .accessibilityHidden(true)
+                    VStack(spacing: Theme.Spacing.small) {
+                        Text("lock.heading")
+                            .font(.largeTitle.bold())
+                            .foregroundStyle(Theme.text)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("lock.body")
+                            .font(.body)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
                     .multilineTextAlignment(.center)
-                Spacer()
+                    .frame(maxWidth: .infinity)
+                    Spacer(minLength: Theme.Spacing.medium)
+                    secondaryActions
+                    Text("lock.note")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.warning)
+                        .multilineTextAlignment(.center)
+                    PrimaryButton(titleKey: "lock.unlock", action: onUnlock)
+                }
+                .frame(maxWidth: .infinity, minHeight: max(0, bounds.size.height - 2 * Theme.Spacing.large))
+                .padding(Theme.Spacing.large)
             }
-            .padding(Theme.Spacing.large)
         }
+    }
+
+    private var secondaryActions: some View {
+        VStack(spacing: Theme.Spacing.small) {
+            if let onTour {
+                secondaryAction("Dữ liệu mẫu · Bắt đầu", symbol: "square.grid.2x2", action: onTour)
+            }
+            #if DEBUG && targetEnvironment(simulator)
+            if let onDevVault {
+                secondaryAction("devvault.open", symbol: "lock.shield", action: onDevVault)
+            }
+            if let onDevLogin {
+                secondaryAction("devotp.open", symbol: "envelope", action: onDevLogin)
+            }
+            #endif
+        }
+    }
+
+    private func secondaryAction(_ title: LocalizedStringKey, symbol: String,
+                                 action: @escaping @MainActor () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Theme.Spacing.medium) {
+                Image(systemName: symbol)
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, Theme.Spacing.medium)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(Theme.surface1, in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
     }
 }
 
 #Preview {
-    LockGateView(onUnlock: {})
+    LockGateView(onUnlock: {}, onTour: {})
         .background(Theme.background)
         .preferredColorScheme(.dark)
 }
