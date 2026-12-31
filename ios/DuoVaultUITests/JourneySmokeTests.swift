@@ -5,7 +5,7 @@ final class JourneySmokeTests: XCTestCase {
     func testPreviewStatesAtLargeTextSize() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
         let entry = app.buttons["Dữ liệu mẫu · Bắt đầu"]
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
