@@ -1029,7 +1029,7 @@ mod v4_consent_tests {
                 3 => wrong.destination = [8; 32],
                 4 => wrong.expires_at = 101,
                 _ => unreachable!(),
-            };
+            }
             assert!(
                 !ScreenBinding {
                     context: wrong,
