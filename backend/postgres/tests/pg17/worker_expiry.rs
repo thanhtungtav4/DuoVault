@@ -383,3 +383,320 @@ async fn sweep_rechecks_catalog_before_mutation_on_existing_pool() {
     );
     worker.close().await;
 }
+
+// Direct worker-role terminal claim: no acquired claim or dispatch authority.
+async fn y3_expire_by_claim(conn: &mut PgConnection, delivery: Uuid) -> Result<u64, sqlx::Error> {
+    sqlx::query("WITH instant AS MATERIALIZED (SELECT date_trunc('second',clock_timestamp()) AS at)
+        UPDATE app.notification_deliveries d SET generation=d.generation+1,state_kind='expired',
+        next_attempt_at=NULL,claim_id=NULL,claimed_at=NULL,claim_expires_at=NULL,
+        failure_kind=NULL,failure_retry_after_seconds=NULL,terminal_at=instant.at,
+        last_operation_id=$2,last_operation_kind='claim',last_operation_at=instant.at,
+        last_claim_id=$3,last_eligibility_class='recipient_still_eligible',last_observed_at=instant.at,
+        last_attempt=d.attempt_count,last_claim_expires_at=NULL,
+        last_reclaimed_attempt=CASE WHEN d.state_kind='claimed' THEN d.attempt_count END,
+        last_outcome_kind=NULL,last_failure_kind=NULL,last_failure_retry_after_seconds=NULL,
+        last_jitter_seconds=NULL,last_applied_backoff_seconds=NULL,last_next_attempt_at=NULL,
+        last_reason=NULL,last_attempts_done=NULL,resulting_generation=d.generation+1
+        FROM instant WHERE d.delivery_id=$1")
+        .bind(delivery).bind(Uuid::new_v4()).bind(Uuid::new_v4()).execute(conn).await.map(|r|r.rows_affected())
+}
+
+async fn y3_alert(delivery: Uuid) -> Option<(String, i64, bool)> {
+    sqlx::query_as("SELECT alert_kind,attempts_done,consumed_at IS NOT NULL FROM app.notification_security_expiry_alerts WHERE delivery_id=$1")
+      .bind(delivery).fetch_optional(&mut admin().await).await.unwrap()
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn y3_security_expiry_all_paths_atomic_once() {
+    let app = store().await;
+    let worker = WorkerPgStore::connect(&worker_config()).await.unwrap();
+    let (account, identity) = seed_login_account(&app, 100).await;
+    let (pending_due, _) = pending(account, identity, 120, 60, 3).await;
+    let (observe_due, _) = pending(account, identity, 120, 60, 3).await;
+    let (retry_due, at, _, _) = projected_pending(&app, 4, 2, 3).await;
+    let claim = claim_fixture(retry_due, at).await;
+    retry_fixture(retry_due, at, claim).await;
+    let (abandoned, at, _, _) = projected_pending(&app, 4, 2, 3).await;
+    claim_fixture(abandoned, at).await;
+    let (last, at, _, _) = projected_pending(&app, 4, 2, 1).await;
+    claim_fixture(last, at).await;
+    let (outcome_due, outcome_at, _, _) = projected_pending(&app, 60, 60, 3).await;
+    let outcome_claim = claim_fixture(outcome_due, outcome_at).await;
+    // A live claim's transient retry-after deadline exceeds its delivery age.
+    sqlx::query("WITH instant AS MATERIALIZED (SELECT date_trunc('second',clock_timestamp()) AS at)
+         UPDATE app.notification_deliveries SET generation=3,state_kind='expired',
+         claim_id=NULL,claimed_at=NULL,claim_expires_at=NULL,terminal_at=instant.at,
+         last_operation_id=$2,last_operation_kind='record_outcome',last_operation_at=instant.at,
+         last_claim_id=$3,last_eligibility_class=NULL,last_observed_at=NULL,last_claim_expires_at=NULL,
+         last_outcome_kind='failed',last_failure_kind='rate_limited',last_failure_retry_after_seconds=100,
+         last_jitter_seconds=0,last_applied_backoff_seconds=1,last_next_attempt_at=instant.at+interval '100 seconds',resulting_generation=3
+         FROM instant WHERE delivery_id=$1")
+      .bind(outcome_due).bind(Uuid::new_v4()).bind(outcome_claim).execute(&mut worker_conn().await).await.unwrap();
+    assert_eq!(
+        y3_alert(outcome_due).await,
+        Some(("security_email_expired".into(), 1, false))
+    );
+    // Atomic rollback: receipt visible exactly once inside the transition, absent outside after rollback.
+    let mut c = worker_conn().await;
+    let mut tx = c.begin().await.unwrap();
+    assert_eq!(y3_expire_by_claim(&mut tx, pending_due).await.unwrap(), 1);
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app.notification_security_expiry_alerts WHERE delivery_id=$1",
+    )
+    .bind(pending_due)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    tx.rollback().await.unwrap();
+    assert_eq!(facts(pending_due).await.0, "pending");
+    assert_eq!(y3_alert(pending_due).await, None);
+    assert_eq!(y3_expire_by_claim(&mut c, pending_due).await.unwrap(), 1);
+    assert!(y3_expire_by_claim(&mut c, pending_due).await.is_err());
+    // The final expired lease is still reserved to its existing dead-letter path.
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while current_second().await <= at + 4 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(y3_expire_by_claim(&mut c, retry_due).await.unwrap(), 1);
+    assert_eq!(y3_expire_by_claim(&mut c, abandoned).await.unwrap(), 1);
+    assert!(y3_expire_by_claim(&mut c, last).await.is_err());
+    assert_eq!(facts(last).await.0, "claimed");
+    assert_eq!(y3_alert(last).await, None);
+    // Observe path uses the real worker API, no dispatch.
+    for _ in 0..100 {
+        if facts(observe_due).await.0 == "expired" {
+            break;
+        }
+        assert!(matches!(
+            worker.observe_expired_notification().await.unwrap(),
+            NotificationExpiryOutcome::Expired { .. }
+        ));
+    }
+    for (d, attempts) in [
+        (pending_due, 0),
+        (observe_due, 0),
+        (retry_due, 1),
+        (abandoned, 1),
+        (outcome_due, 1),
+    ] {
+        assert_eq!(facts(d).await.0, "expired");
+        assert_eq!(
+            y3_alert(d).await,
+            Some(("security_email_expired".into(), attempts, false))
+        );
+    }
+    // Receipt is persistent, immutable except the one worker acknowledgement.
+    let mut denied = worker_conn().await;
+    assert!(sqlx::query("INSERT INTO app.notification_security_expiry_alerts(alert_kind,delivery_id,occurred_at,attempts_done) SELECT 'security_email_expired',delivery_id,occurred_at,attempt_count FROM app.notification_deliveries WHERE delivery_id=$1").bind(last).execute(&mut denied).await.is_err());
+    assert!(sqlx::query("UPDATE app.notification_security_expiry_alerts SET attempts_done=8 WHERE delivery_id=$1").bind(pending_due).execute(&mut denied).await.is_err());
+    let (one, two) = tokio::join!(
+        worker.consume_security_email_expiry_alert(),
+        worker.consume_security_email_expiry_alert()
+    );
+    assert!(one.unwrap());
+    assert!(two.unwrap());
+    for _ in 0..500 {
+        if !worker.consume_security_email_expiry_alert().await.unwrap() {
+            break;
+        }
+    }
+    assert!(!worker.consume_security_email_expiry_alert().await.unwrap());
+    for (d, attempts) in [
+        (pending_due, 0),
+        (observe_due, 0),
+        (retry_due, 1),
+        (abandoned, 1),
+        (outcome_due, 1),
+    ] {
+        assert_eq!(
+            y3_alert(d).await,
+            Some(("security_email_expired".into(), attempts, true))
+        );
+    }
+    assert!(sqlx::query("UPDATE app.notification_security_expiry_alerts SET consumed_at=NULL WHERE delivery_id=$1").bind(pending_due).execute(&mut denied).await.is_err());
+    worker.close().await;
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn y3_security_expiry_ignores_standard_email_and_security_push() {
+    let app = store().await;
+    let worker = WorkerPgStore::connect(&worker_config()).await.unwrap();
+    let (account, identity) = seed_login_account(&app, 100).await;
+    let at = current_second().await - 120;
+    let mut c = PgConnection::connect(url(APP_URL_VAR).as_str())
+        .await
+        .unwrap();
+    let primary: Uuid = sqlx::query_scalar(
+        "SELECT primary_device_id FROM app.account_device_registries WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .fetch_one(&mut c)
+    .await
+    .unwrap();
+    let standard = Uuid::new_v4();
+    let push = Uuid::new_v4();
+    sqlx::query("INSERT INTO app.notification_deliveries(delivery_id,source_kind,source_operation_id,variant_kind,subkind,recipient_kind,recipient_account_id,recipient_identity_id,context_kind,context_account_id,policy_max_attempts,policy_initial_backoff_seconds,policy_max_backoff_seconds,policy_jitter_percent,policy_claim_ttl_seconds,policy_max_delivery_age_seconds,policy_terminal_retention_seconds,occurred_at,created_at,state_kind,attempt_count,next_attempt_at,generation) VALUES($1,'vault_backup',$2,'owner','backup_completed','email_identity',$3,$4,'account',$3,3,1,100,0,60,60,86400,to_timestamp($5),to_timestamp($5),'pending',0,to_timestamp($5),1)").bind(standard).bind(Uuid::new_v4()).bind(account.as_uuid()).bind(identity.as_uuid()).bind(at).execute(&mut c).await.unwrap();
+    sqlx::query("INSERT INTO app.notification_deliveries(delivery_id,source_kind,source_operation_id,kind_otp_purpose,kind_otp_suppressed_burns,recipient_kind,recipient_account_id,recipient_device_id,context_kind,context_account_id,policy_max_attempts,policy_initial_backoff_seconds,policy_max_backoff_seconds,policy_jitter_percent,policy_claim_ttl_seconds,policy_max_delivery_age_seconds,policy_terminal_retention_seconds,occurred_at,created_at,state_kind,attempt_count,next_attempt_at,generation) VALUES($1,'otp_attempt',$2,'sign_in',0,'push_device',$3,$4,'account',$3,3,1,100,0,60,60,86400,to_timestamp($5),to_timestamp($5),'pending',0,to_timestamp($5),1)").bind(push).bind(Uuid::new_v4()).bind(account.as_uuid()).bind(primary).bind(at).execute(&mut c).await.unwrap();
+    for d in [standard, push] {
+        assert!(
+            y3_expire_by_claim(&mut worker_conn().await, d)
+                .await
+                .is_err()
+        );
+        assert_eq!(facts(d).await.0, "pending");
+    }
+    for _ in 0..100 {
+        if facts(standard).await.0 == "expired" && facts(push).await.0 == "expired" {
+            break;
+        }
+        assert!(matches!(
+            worker.observe_expired_notification().await.unwrap(),
+            NotificationExpiryOutcome::Expired { .. }
+        ));
+    }
+    for d in [standard, push] {
+        assert_eq!(facts(d).await.0, "expired");
+        assert_eq!(y3_alert(d).await, None);
+    }
+    worker.close().await;
+}
+
+fn y3_guard_code<T>(result: Result<T, sqlx::Error>) -> Option<String> {
+    result.err().and_then(|e| {
+        e.as_database_error()
+            .and_then(|d| d.code().map(|v| v.into_owned()))
+    })
+}
+
+/// Raw app/worker transaction controls also run against disposable function
+/// mutants without passing through the readiness fingerprint check.
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn y3_security_expiry_raw_guard_and_deferred_witness() {
+    let app = store().await;
+    let (a, i) = seed_login_account(&app, 100).await;
+    let (d, _) = pending(a, i, 120, 60, 3).await;
+    let (future, _) = pending(a, i, 0, 1000, 3).await;
+    let mut c = worker_conn().await;
+    assert_eq!(
+        y3_guard_code(y3_expire_by_claim(&mut c, future).await).as_deref(),
+        Some("55000"),
+        "expiry age fence"
+    );
+    assert_eq!(
+        y3_expire_by_claim(&mut c, d).await.ok(),
+        Some(1),
+        "aged security email claim terminal"
+    );
+    assert_eq!(
+        y3_alert(d).await,
+        Some(("security_email_expired".into(), 0, false)),
+        "exact outbox alert"
+    );
+    let replay=sqlx::query("INSERT INTO app.notification_security_expiry_alerts(alert_kind,delivery_id,occurred_at,attempts_done) SELECT 'security_email_expired',delivery_id,terminal_at,attempt_count FROM app.notification_deliveries WHERE delivery_id=$1").bind(d).execute(&mut c).await;
+    assert_eq!(
+        y3_guard_code(replay).as_deref(),
+        Some("55000"),
+        "raw insert rejected by nested provenance guard, not just unique"
+    );
+    let future_ack=sqlx::query("UPDATE app.notification_security_expiry_alerts SET consumed_at=clock_timestamp()+interval '60 seconds' WHERE delivery_id=$1").bind(d).execute(&mut c).await;
+    assert_eq!(
+        y3_guard_code(future_ack).as_deref(),
+        Some("55000"),
+        "future consume timestamp rejected"
+    );
+    assert_eq!(sqlx::query("UPDATE app.notification_security_expiry_alerts SET consumed_at=clock_timestamp() WHERE delivery_id=$1").bind(d).execute(&mut c).await.ok().map(|r|r.rows_affected()),Some(1),"first worker ack accepted");
+    let repeated=sqlx::query("UPDATE app.notification_security_expiry_alerts SET consumed_at=clock_timestamp() WHERE delivery_id=$1").bind(d).execute(&mut c).await;
+    assert_eq!(
+        y3_guard_code(repeated).as_deref(),
+        Some("55000"),
+        "second direct acknowledgement rejected"
+    );
+    // Independently verify deferred commit protection against a missing
+    // receipt. This DDL is rollback-only on the owned synthetic cluster.
+    let (missing, _) = pending(a, i, 120, 60, 3).await;
+    let mut root = admin().await;
+    let mut tx = root.begin().await.unwrap();
+    sqlx::query("ALTER TABLE app.notification_deliveries DISABLE TRIGGER trg_notification_security_expiry_alert").execute(&mut *tx).await.unwrap();
+    sqlx::query("SET LOCAL ROLE duetvault_worker")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        y3_expire_by_claim(&mut tx, missing).await.ok(),
+        Some(1),
+        "head transition without outbox reaches deferred boundary"
+    );
+    let result = sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+        .execute(&mut *tx)
+        .await;
+    assert_eq!(
+        y3_guard_code(result).as_deref(),
+        Some("55000"),
+        "deferred exact alert witness"
+    );
+    tx.rollback().await.unwrap();
+    assert_eq!(facts(missing).await.0, "pending");
+    assert_eq!(y3_alert(missing).await, None);
+    // Settle the test row rather than leave a due row for another test.
+    assert_eq!(y3_expire_by_claim(&mut c, missing).await.ok(), Some(1));
+}
+
+#[tokio::test]
+#[cfg_attr(not(pg17_tests), ignore = "needs PostgreSQL 17: tools/db/test_pg17.py")]
+async fn y3_security_expiry_consume_race_one_receipt() {
+    let app = store().await;
+    let worker = WorkerPgStore::connect(&worker_config()).await.unwrap();
+    // Same full-suite lane may contain earlier synthetic alerts; drain them first.
+    for _ in 0..500 {
+        if !worker.consume_security_email_expiry_alert().await.unwrap() {
+            break;
+        }
+    }
+    assert!(!worker.consume_security_email_expiry_alert().await.unwrap());
+    let (a, i) = seed_login_account(&app, 100).await;
+    let (d, _) = pending(a, i, 120, 60, 3).await;
+    assert_eq!(
+        y3_expire_by_claim(&mut worker_conn().await, d)
+            .await
+            .unwrap(),
+        1
+    );
+    let mut c = worker_conn().await;
+    let mut tx = c.begin().await.unwrap();
+    sqlx::query("SELECT delivery_id FROM app.notification_security_expiry_alerts WHERE delivery_id=$1 FOR UPDATE").bind(d).fetch_one(&mut *tx).await.unwrap();
+    assert!(!worker.consume_security_email_expiry_alert().await.unwrap());
+    assert_eq!(
+        y3_alert(d).await,
+        Some(("security_email_expired".into(), 0, false))
+    );
+    tx.rollback().await.unwrap();
+    let (x, y) = tokio::join!(
+        worker.consume_security_email_expiry_alert(),
+        worker.consume_security_email_expiry_alert()
+    );
+    assert_ne!(
+        x.unwrap(),
+        y.unwrap(),
+        "exactly one worker consumes one receipt"
+    );
+    worker.close().await;
+    let reopened = WorkerPgStore::connect(&worker_config()).await.unwrap();
+    assert!(
+        !reopened
+            .consume_security_email_expiry_alert()
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        y3_alert(d).await,
+        Some(("security_email_expired".into(), 0, true))
+    );
+    reopened.close().await;
+}
