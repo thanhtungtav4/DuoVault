@@ -302,6 +302,15 @@ mod tests {
         .unwrap();
         let impersonator =
             DevPeerFixtureOwner::new(vec![11; 16], vec![1; 16], 1, vec![2; 16], 2).unwrap();
+        let active_snapshot = |scope, version| {
+            MemberGrantSnapshot::from_owner_view(
+                scope,
+                version,
+                owner.identity.public(),
+                recipient.identity.public(),
+                GrantMemberStatus::Active,
+            )
+        };
         let grant = || {
             owner
                 .grant_for_peer(recipient.public_identity(), vec![12; 16])
@@ -324,13 +333,7 @@ mod tests {
                     &owner.container,
                     recipient.identity.public(),
                     0,
-                    &MemberGrantSnapshot::from_owner_view(
-                        owner.container.scope(),
-                        0,
-                        owner.identity.public(),
-                        recipient.identity.public(),
-                        GrantMemberStatus::Active
-                    )
+                    &active_snapshot(owner.container.scope(), 0)
                 )
                 .err(),
             Some(duovault_vault_crypto::Error::ContextMismatch)
@@ -343,13 +346,7 @@ mod tests {
                     &owner.container,
                     recipient.identity.public(),
                     version,
-                    &MemberGrantSnapshot::from_owner_view(
-                        owner.container.scope(),
-                        version,
-                        owner.identity.public(),
-                        recipient.identity.public(),
-                        GrantMemberStatus::Active,
-                    ),
+                    &active_snapshot(owner.container.scope(), version),
                 )
                 .unwrap();
             assert!(!recipient.authenticate_download(bad, owner.image().ciphertext()));
@@ -364,13 +361,7 @@ mod tests {
                 &wrong_epoch,
                 recipient.identity.public(),
                 2,
-                &MemberGrantSnapshot::from_owner_view(
-                    wrong_epoch.scope(),
-                    2,
-                    owner.identity.public(),
-                    recipient.identity.public(),
-                    GrantMemberStatus::Active,
-                ),
+                &active_snapshot(wrong_epoch.scope(), 2),
             )
             .unwrap();
         assert!(!recipient.authenticate_download(bad, owner.image().ciphertext()));
