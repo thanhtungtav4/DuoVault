@@ -1102,7 +1102,7 @@ async fn verified_copy_commit_and_source_cleanup(
             .await
             .is_err()
         );
-        assert!(!pg.observe_due_fake_space_expiry().await.unwrap());
+        assert!(!expired_after_observing_all_due(&pg, space).await);
         let _lease = pg.issue_fake_read_lease(member, space).await.unwrap();
         let written = reserve_and_fake_verify(&pg, member, space).await;
         let version: i64 =
@@ -1160,17 +1160,9 @@ async fn verified_copy_commit_and_source_cleanup(
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
             assert!(pg.issue_fake_read_lease(next, space).await.is_err());
-            assert!(pg.observe_due_fake_space_expiry().await.unwrap());
-            let expired: bool = sqlx::query_scalar(
-                "SELECT expired_awaiting_extension FROM app.space_lifecycles WHERE space_id=$1",
-            )
-            .bind(space.as_uuid())
-            .fetch_one(&mut conn)
-            .await
-            .unwrap();
-            assert!(expired);
+            assert!(expired_after_observing_all_due(&pg, space).await);
         } else {
-            assert!(!pg.observe_due_fake_space_expiry().await.unwrap());
+            assert!(!expired_after_observing_all_due(&pg, space).await);
         }
     }
     if revoke_overlimit {
@@ -1809,4 +1801,18 @@ async fn w_from_creation_transfer_keeps_original_deadline() {
         Some(duovault_domain::space_config::ExpiryStart::FromCreation),
     )
     .await;
+}
+
+/// The observer takes any due Space, lowest ID first. Spaces left by earlier
+/// tests in the same database may become due while a test waits, so observe
+/// every due Space and report only whether this one expired.
+async fn expired_after_observing_all_due(pg: &PgStore, space: SpaceId) -> bool {
+    while pg.observe_due_fake_space_expiry().await.unwrap() {}
+    sqlx::query_scalar(
+        "SELECT expired_awaiting_extension FROM app.space_lifecycles WHERE space_id=$1",
+    )
+    .bind(space.as_uuid())
+    .fetch_one(&mut admin().await)
+    .await
+    .unwrap()
 }
