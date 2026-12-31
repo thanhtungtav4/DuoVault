@@ -1000,6 +1000,7 @@ mod conformance_controls;
 #[path = "pairing_conformance_model.rs"]
 mod conformance_model;
 
+#[cfg(test)]
 mod v4_consent_tests {
     use super::*;
     use crate::ContainerKind;
