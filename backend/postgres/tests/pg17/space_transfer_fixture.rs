@@ -644,7 +644,7 @@ async fn verified_copy_commit_and_source_cleanup(
         req.destination_cloud,
         req.destination_storage,
         req.required,
-        req.required,
+        req.required + 37,
         at,
         UnixSeconds::new(at.get() + 60),
     );
@@ -668,6 +668,22 @@ async fn verified_copy_commit_and_source_cleanup(
         .unwrap();
     assert_eq!(started.object_count, upload.objects.len() as u64);
     assert_eq!(started.required_bytes, req.required);
+    // Native column values, not just presence/count: available is deliberately
+    // different from required to detect swapped binds.
+    let readiness: (Uuid,String,Option<Uuid>,Option<i64>,Option<i64>,i32) = sqlx::query_as(
+        "SELECT last_operation_id,last_operation_kind,last_operation_actor_account_id,last_param_readiness_available_bytes::bigint,last_param_readiness_required_bytes::bigint,num_nonnulls(last_param_transfer_id,last_param_commit_total_bytes,last_param_commit_used_after_bytes,last_param_commit_limit_bytes,last_param_commit_owned_spaces_before,last_param_commit_max_owned_spaces,last_param_within_owned_spaces,last_param_within_max_owned_spaces,last_param_within_used_bytes,last_param_within_limit_bytes) FROM app.space_lifecycles WHERE space_id=$1"
+    ).bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    assert_eq!(
+        readiness,
+        (
+            begin.operation.as_uuid(),
+            "begin_transfer_copy".into(),
+            Some(member.expected.account_id.as_uuid()),
+            Some(i64::try_from(req.required + 37).unwrap()),
+            Some(i64::try_from(req.required).unwrap()),
+            0
+        )
+    );
 
     let worker = Uuid::new_v4();
     let commit = FixtureTransferOperation {
@@ -799,6 +815,27 @@ async fn verified_copy_commit_and_source_cleanup(
         .commit_fake_space_transfer(member, commit, make_commit_proof())
         .await
         .unwrap();
+    // Actual commit fingerprint values, independently known from this
+    // synthetic fixture (only the source has committed 100 bytes).
+    let committed: (Uuid,String,Option<Uuid>,Option<Uuid>,Option<i64>,Option<i64>,Option<i64>,Option<i64>,Option<i64>,i32) = sqlx::query_as(
+        "SELECT last_operation_id,last_operation_kind,last_operation_actor_account_id,last_param_transfer_id,last_param_commit_total_bytes::bigint,last_param_commit_used_after_bytes::bigint,last_param_commit_limit_bytes::bigint,last_param_commit_owned_spaces_before,last_param_commit_max_owned_spaces,num_nonnulls(last_param_readiness_available_bytes,last_param_readiness_required_bytes,last_param_within_owned_spaces,last_param_within_max_owned_spaces,last_param_within_used_bytes,last_param_within_limit_bytes) FROM app.space_lifecycles WHERE space_id=$1"
+    ).bind(space.as_uuid()).fetch_one(&mut admin().await).await.unwrap();
+    let total = i64::try_from(req.required).unwrap();
+    assert_eq!(
+        committed,
+        (
+            commit.operation.as_uuid(),
+            "commit_transfer".into(),
+            Some(member.expected.account_id.as_uuid()),
+            Some(request.transfer.as_uuid()),
+            Some(total),
+            Some(total),
+            Some(i64::try_from(duovault_domain::cto_policy::FREE_STORAGE_BYTES).unwrap()),
+            Some(i64::from(existing_space)),
+            Some(i64::from(duovault_domain::cto_policy::FREE_OWNED_SPACES)),
+            0
+        )
+    );
     // Publication-first also wins against a stale departure: the former
     // member now owns the Space, and cannot leave as the old member.
     let late_leave = duovault_postgres::FixtureMemberDeparture {

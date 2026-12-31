@@ -253,9 +253,14 @@ impl IncomingTransfer {
         let label = state_label(key.device(), transfer)?;
         let plain = sealed::open(key.secret().expose(), &label, sealed)?;
         let mut input = Reader::new(&plain);
+        let package_key = Secret::from_slice(input.take(32)?)?;
+        let terms = Terms::from_bytes(input.take(Terms::ENCODED_LEN)?)?;
+        if terms.transfer() != transfer {
+            return Err(Error::ContextMismatch);
+        }
         Ok(Self {
-            key: Secret::from_slice(input.take(32)?)?,
-            terms: Terms::from_bytes(input.take(Terms::ENCODED_LEN)?)?,
+            key: package_key,
+            terms,
             source: DevicePublicKeys::from_bytes(input.rest())?,
         })
     }
@@ -400,3 +405,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "h5_transfer_exposure.rs"]
+mod h5_transfer_exposure;

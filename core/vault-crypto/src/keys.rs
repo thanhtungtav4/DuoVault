@@ -261,3 +261,7 @@ mod tests {
         assert_eq!(block(253, 0, 256), Some(Error::Malformed));
     }
 }
+
+#[cfg(test)]
+#[path = "h5_metadata_reader.rs"]
+mod h5_metadata_reader;

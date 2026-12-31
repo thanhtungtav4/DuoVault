@@ -169,3 +169,7 @@ fn label(scope: Scope, version: u64, header: &[u8]) -> Label<'_> {
         bound: header,
     }
 }
+
+#[cfg(test)]
+#[path = "h5_backup_exposure.rs"]
+mod h5_backup_exposure;
