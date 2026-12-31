@@ -6926,3 +6926,6 @@ fn w_latched_projection_and_departure_time_hashes() {
     assert_ne!(prior.policy_hash(), altered.policy_hash());
     assert!(!same_payload(&prior, &altered));
 }
+
+#[path = "receipt_fork_oracle.rs"]
+mod receipt_fork_oracle;
