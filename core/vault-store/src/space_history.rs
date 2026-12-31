@@ -1,0 +1,1006 @@
+//! Local Space history only. This does not alter the personal Vault Store or
+//! DVMF/DVTR formats. DVFH is a provisional local marker in the independently
+//! protected `AnchorStore`, never a network receipt encoding. All state changes
+//! are one durable exact CAS; no disk object or caller callback is mutated
+//! outside that transaction. A Disk lease prevents competing handles for the
+//! local directory; CAS also fences stale handles sharing an anchor backend.
+
+use crate::disk::{Disk, Held, Lease};
+use crate::{AnchorStore, Error};
+use duovault_vault_crypto::receipt_fork::{
+    Chain, ConflictEvidence, Context, VerifiedAnchor, VerifiedReceipt,
+};
+use duovault_vault_crypto::{ContainerId, PROTOTYPE_VERSION};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+const MAGIC: &[u8; 4] = b"DVFH";
+const PAYLOAD_LEN: usize = 4 + 2 + 1 + 48 + 8 + 3 * 32 + 8 + 5 * 32;
+const LEN: usize = PAYLOAD_LEN + 32;
+type Hash = [u8; 32];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HistoryError {
+    #[error("space_history.frozen")]
+    Frozen,
+    #[error("space_history.unanchored")]
+    Unanchored,
+    #[error("space_history.destroyed")]
+    Destroyed,
+    #[error("space_history.context_mismatch")]
+    Mismatch,
+    #[error("space_history.damaged")]
+    Damaged,
+    #[error("space_history.reopen_required")]
+    ReopenRequired,
+    #[error(transparent)]
+    Storage(#[from] Error),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryStatus {
+    Missing,
+    Active,
+    Frozen,
+    Destroyed,
+}
+
+/// Last locally accepted point; on Frozen it is retained for inspection, NOT
+/// a proof that this point lies before the fork or permission to read plaintext
+/// from a divergent branch. This module stores no object bytes or content keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryPoint {
+    context: Context,
+    content: Hash,
+    issuance: Hash,
+}
+impl HistoryPoint {
+    fn receipt(r: &VerifiedReceipt) -> Self {
+        Self {
+            context: r.context(),
+            content: r.content(),
+            issuance: r.issuance(),
+        }
+    }
+    #[must_use]
+    pub const fn context(self) -> Context {
+        self.context
+    }
+    #[must_use]
+    pub const fn content(self) -> Hash {
+        self.content
+    }
+    #[must_use]
+    pub const fn issuance(self) -> Hash {
+        self.issuance
+    }
+    fn valid(self) -> bool {
+        self.content != [0; 32] && self.issuance != [0; 32]
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Conflict {
+    context: Context,
+    contents: [Hash; 2],
+    issuances: [Hash; 2],
+}
+impl Conflict {
+    fn verified(proof: &ConflictEvidence) -> Self {
+        Self {
+            context: proof.context(),
+            contents: proof.contents(),
+            issuances: proof.issuances(),
+        }
+    }
+    fn valid(self) -> bool {
+        self.contents[0] != self.contents[1]
+            && self.issuances[0] != self.issuances[1]
+            && self
+                .contents
+                .iter()
+                .chain(&self.issuances)
+                .all(|v| *v != [0; 32])
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum State {
+    Active,
+    Frozen(Box<Conflict>),
+    Destroyed,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Record {
+    chain: Chain,
+    point: Option<HistoryPoint>,
+    state: State,
+}
+impl Record {
+    fn status(&self) -> HistoryStatus {
+        match self.state {
+            State::Active => HistoryStatus::Active,
+            State::Frozen(_) => HistoryStatus::Frozen,
+            State::Destroyed => HistoryStatus::Destroyed,
+        }
+    }
+    fn active(self) -> Result<Self, HistoryError> {
+        match self.state {
+            State::Active => Ok(self),
+            State::Frozen(_) => Err(HistoryError::Frozen),
+            State::Destroyed => Err(HistoryError::Destroyed),
+        }
+    }
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(LEN);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&PROTOTYPE_VERSION.to_be_bytes());
+        out.push(match self.state {
+            State::Active => 1,
+            State::Frozen(_) => 2,
+            State::Destroyed => 3,
+        });
+        let chain = self.chain;
+        out.extend_from_slice(&chain.deployment());
+        out.extend_from_slice(&chain.account());
+        out.extend_from_slice(chain.space().as_bytes());
+        if let Some(point) = self.point {
+            out.extend_from_slice(&point.context.sequence().to_be_bytes());
+            out.extend_from_slice(&point.context.key());
+            out.extend_from_slice(&point.content);
+            out.extend_from_slice(&point.issuance);
+        } else {
+            out.resize(4 + 2 + 1 + 48 + 8 + 3 * 32, 0);
+        }
+        if let State::Frozen(proof) = &self.state {
+            out.extend_from_slice(&proof.context.sequence().to_be_bytes());
+            out.extend_from_slice(&proof.context.key());
+            for hash in proof.contents.into_iter().chain(proof.issuances) {
+                out.extend_from_slice(&hash);
+            }
+        } else {
+            out.resize(PAYLOAD_LEN, 0);
+        }
+        out.extend_from_slice(&Sha256::digest(&out));
+        out
+    }
+    fn decode(input: &[u8], chain: Chain) -> Result<Self, HistoryError> {
+        if input.len() != LEN
+            || Sha256::digest(&input[..PAYLOAD_LEN]).as_slice() != &input[PAYLOAD_LEN..]
+        {
+            return Err(HistoryError::Damaged);
+        }
+        let mut rest = &input[..PAYLOAD_LEN];
+        if take::<4>(&mut rest)? != *MAGIC
+            || u16::from_be_bytes(take(&mut rest)?) != PROTOTYPE_VERSION
+        {
+            return Err(HistoryError::Damaged);
+        }
+        let [tag] = take(&mut rest)?;
+        let stored_chain = Chain::new(
+            take(&mut rest)?,
+            take(&mut rest)?,
+            ContainerId::new(take(&mut rest)?).map_err(|_| HistoryError::Damaged)?,
+        )
+        .map_err(|_| HistoryError::Damaged)?;
+        if stored_chain != chain {
+            return Err(HistoryError::Mismatch);
+        }
+        let sequence = u64::from_be_bytes(take(&mut rest)?);
+        let key = take(&mut rest)?;
+        let commitment = take(&mut rest)?;
+        let issuance = take(&mut rest)?;
+        let point = if sequence == 0
+            && key == [0; 32]
+            && commitment == [0; 32]
+            && issuance == [0; 32]
+            && tag == 2
+        {
+            None
+        } else {
+            let context = Context::new(chain, sequence, key).map_err(|_| HistoryError::Damaged)?;
+            let point = HistoryPoint {
+                context,
+                content: commitment,
+                issuance,
+            };
+            if !point.valid() {
+                return Err(HistoryError::Damaged);
+            }
+            Some(point)
+        };
+        let state = match tag {
+            1 | 3 if rest.iter().all(|b| *b == 0) => {
+                if tag == 1 {
+                    State::Active
+                } else {
+                    State::Destroyed
+                }
+            }
+            2 => {
+                let context = Context::new(
+                    chain,
+                    u64::from_be_bytes(take(&mut rest)?),
+                    take(&mut rest)?,
+                )
+                .map_err(|_| HistoryError::Damaged)?;
+                let proof = Conflict {
+                    context,
+                    contents: [take(&mut rest)?, take(&mut rest)?],
+                    issuances: [take(&mut rest)?, take(&mut rest)?],
+                };
+                if !rest.is_empty() || !proof.valid() {
+                    return Err(HistoryError::Damaged);
+                }
+                State::Frozen(Box::new(proof))
+            }
+            _ => return Err(HistoryError::Damaged),
+        };
+        Ok(Self {
+            chain,
+            point,
+            state,
+        })
+    }
+}
+fn take<const N: usize>(rest: &mut &[u8]) -> Result<[u8; N], HistoryError> {
+    let (bytes, tail) = rest.split_at_checked(N).ok_or(HistoryError::Damaged)?;
+    *rest = tail;
+    bytes.try_into().map_err(|_| HistoryError::Damaged)
+}
+
+/// Local history for exactly one chain. Use a dedicated trusted anchor slot
+/// (not the personal-vault DVTR slot), and a dedicated directory lease.
+/// The backend must provide the durable atomic CAS contract of `AnchorStore`.
+/// No public raw state writer, constructor for receipt proof, or unfreeze API.
+/// ```compile_fail
+/// use duovault_vault_store::space_history::SpaceHistory;
+/// fn cannot_unfreeze<A: duovault_vault_store::AnchorStore>(s: &mut SpaceHistory<A>) { s.unfreeze().unwrap(); }
+/// ```
+pub struct SpaceHistory<A> {
+    _held: Arc<Held>,
+    anchors: A,
+    chain: Chain,
+    uncertain: bool,
+}
+impl<A: AnchorStore> SpaceHistory<A> {
+    /// Open and validate existing state, without rewriting missing or corrupt
+    /// markers. Missing legacy state remains read-only until an independent
+    /// verified checkpoint is supplied.
+    /// # Errors
+    /// In-use directory, unreadable/corrupt/foreign marker.
+    pub fn open(disk: &impl Disk, anchors: A, chain: Chain) -> Result<Self, HistoryError> {
+        Self::open_lease(disk.lease(), anchors, chain)
+    }
+    fn open_lease(lease: Lease, anchors: A, chain: Chain) -> Result<Self, HistoryError> {
+        let store = Self {
+            _held: lease.take()?,
+            anchors,
+            chain,
+            uncertain: false,
+        };
+        store.load()?;
+        Ok(store)
+    }
+    fn load(&self) -> Result<Option<(Record, Vec<u8>)>, HistoryError> {
+        self.anchors
+            .load()?
+            .map(|bytes| Record::decode(&bytes, self.chain).map(|r| (r, bytes)))
+            .transpose()
+    }
+    /// # Errors
+    /// Unreadable or damaged marker; never interpret it as Active.
+    pub fn status(&self) -> Result<HistoryStatus, HistoryError> {
+        if self.uncertain {
+            return Err(HistoryError::ReopenRequired);
+        }
+        Ok(self
+            .load()?
+            .map_or(HistoryStatus::Missing, |(r, _)| r.status()))
+    }
+    /// Last accepted point retained for inspection, even after freeze/destroy.
+    /// # Errors
+    /// Unreadable or damaged marker.
+    pub fn point(&self) -> Result<Option<HistoryPoint>, HistoryError> {
+        Ok(self.load()?.and_then(|(r, _)| r.point))
+    }
+    /// Bootstrap only a missing marker with an independently verified anchor.
+    /// Never replaces Active, Frozen, or Destroyed.
+    /// # Errors
+    /// Existing marker, wrong chain, storage or unknown CAS outcome.
+    pub fn bootstrap(&mut self, anchor: &VerifiedAnchor) -> Result<(), HistoryError> {
+        self.bootstrap_point(HistoryPoint::receipt(anchor.receipt()))
+    }
+    fn bootstrap_point(&mut self, point: HistoryPoint) -> Result<(), HistoryError> {
+        self.ensure_certain()?;
+        self.check_point(point)?;
+        if self.load()?.is_some() {
+            return Err(HistoryError::Mismatch);
+        }
+        self.publish(
+            None,
+            &Record {
+                chain: self.chain,
+                point: Some(point),
+                state: State::Active,
+            },
+        )
+    }
+    /// Commit the exact next verified receipt. No write authority is returned.
+    /// # Errors
+    /// Frozen, missing, destroyed, wrong lineage, or storage failure.
+    pub fn commit(&mut self, receipt: &VerifiedReceipt) -> Result<(), HistoryError> {
+        self.advance(
+            HistoryPoint::receipt(receipt),
+            receipt.prior_content(),
+            receipt.prior_issuance(),
+            false,
+        )
+    }
+    /// Observe an exact replay or next verified receipt; no rollback, skip,
+    /// alternative issuance or anchor overwrite. Even an exact replay is denied
+    /// when frozen (read-only inspection is a different operation).
+    /// # Errors
+    /// As for commit.
+    pub fn observe(&mut self, receipt: &VerifiedReceipt) -> Result<(), HistoryError> {
+        self.advance(
+            HistoryPoint::receipt(receipt),
+            receipt.prior_content(),
+            receipt.prior_issuance(),
+            true,
+        )
+    }
+    fn advance(
+        &mut self,
+        point: HistoryPoint,
+        prior_content: Hash,
+        prior_issuance: Hash,
+        replay_ok: bool,
+    ) -> Result<(), HistoryError> {
+        let (old, bytes) = self.active()?;
+        self.check_point(point)?;
+        let current = old.point.ok_or(HistoryError::Damaged)?;
+        if replay_ok && current == point {
+            return self.publish(Some(&bytes), &old);
+        }
+        if current.context.sequence().checked_add(1) != Some(point.context.sequence())
+            || prior_content != current.content
+            || prior_issuance != current.issuance
+        {
+            return Err(HistoryError::Mismatch);
+        }
+        self.publish(
+            Some(&bytes),
+            &Record {
+                chain: self.chain,
+                point: Some(point),
+                state: State::Active,
+            },
+        )
+    }
+    /// Ordinary local history destruction. A current independently checked
+    /// checkpoint is required; the durable tombstone retains the anchor and
+    /// prevents new bootstrap. No physical object deletion is exposed here.
+    /// # Errors
+    /// Frozen/missing/destroyed, stale/wrong checkpoint, storage failure.
+    pub fn destroy(&mut self, anchor: &VerifiedAnchor) -> Result<(), HistoryError> {
+        self.destroy_point(HistoryPoint::receipt(anchor.receipt()))
+    }
+    fn destroy_point(&mut self, point: HistoryPoint) -> Result<(), HistoryError> {
+        let (old, bytes) = self.active()?;
+        if Some(point) != old.point {
+            return Err(HistoryError::Mismatch);
+        }
+        self.publish(
+            Some(&bytes),
+            &Record {
+                state: State::Destroyed,
+                ..old
+            },
+        )
+    }
+    /// Report genuine conflict for this chain. The first proof is retained;
+    /// repeated valid reports do not overwrite it, and no action opens freeze.
+    /// # Errors
+    /// Wrong chain, destroyed, or storage failure.
+    pub fn report_conflict(&mut self, evidence: &ConflictEvidence) -> Result<(), HistoryError> {
+        self.freeze(Conflict::verified(evidence))
+    }
+    fn freeze(&mut self, proof: Conflict) -> Result<(), HistoryError> {
+        self.ensure_certain()?;
+        if proof.context.chain() != self.chain || !proof.valid() {
+            return Err(HistoryError::Mismatch);
+        }
+        let loaded = match self.load() {
+            Ok(value) => value,
+            Err(error) => {
+                self.uncertain = true;
+                return Err(error);
+            }
+        };
+        let Some((old, bytes)) = loaded else {
+            // Valid conflict must also hold an unanchored legacy history; do
+            // not invent an anchor, or let a later bootstrap reset the hold.
+            return self.publish(
+                None,
+                &Record {
+                    chain: self.chain,
+                    point: None,
+                    state: State::Frozen(Box::new(proof)),
+                },
+            );
+        };
+        match old.state {
+            State::Frozen(_) => Ok(()),
+            State::Destroyed => Err(HistoryError::Destroyed),
+            State::Active => self.publish(
+                Some(&bytes),
+                &Record {
+                    state: State::Frozen(Box::new(proof)),
+                    ..old
+                },
+            ),
+        }
+    }
+    fn ensure_certain(&self) -> Result<(), HistoryError> {
+        if self.uncertain {
+            Err(HistoryError::ReopenRequired)
+        } else {
+            Ok(())
+        }
+    }
+    fn check_point(&self, point: HistoryPoint) -> Result<(), HistoryError> {
+        if point.context.chain() != self.chain || !point.valid() {
+            Err(HistoryError::Mismatch)
+        } else {
+            Ok(())
+        }
+    }
+    fn active(&self) -> Result<(Record, Vec<u8>), HistoryError> {
+        self.ensure_certain()?;
+        let (old, bytes) = self.load()?.ok_or(HistoryError::Unanchored)?;
+        Ok((old.active()?, bytes))
+    }
+    fn publish(
+        &mut self,
+        expected: Option<&[u8]>,
+        replacement: &Record,
+    ) -> Result<(), HistoryError> {
+        let bytes = replacement.encode();
+        // A failed or lost response is not authority to proceed. Only an exact
+        // authoritative reread of the desired record can settle an ambiguous CAS.
+        match self.anchors.compare_and_swap(expected, &bytes) {
+            Ok(true) => Ok(()),
+            Err(_)
+                if self
+                    .anchors
+                    .load()
+                    .is_ok_and(|actual| actual.as_deref() == Some(&bytes)) =>
+            {
+                Ok(())
+            }
+            _ => {
+                self.uncertain = true;
+                Err(HistoryError::ReopenRequired)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Pause {
+        flags: Mutex<(bool, bool)>,
+        wake: Condvar,
+    }
+    impl Pause {
+        fn block(&self) {
+            let mut flags = self.flags.lock().unwrap();
+            flags.0 = true;
+            self.wake.notify_all();
+            let (flags, _) = self
+                .wake
+                .wait_timeout_while(flags, Duration::from_secs(10), |f| !f.1)
+                .unwrap();
+            assert!(flags.1, "race release timeout");
+        }
+        fn entered(&self) {
+            let flags = self.flags.lock().unwrap();
+            let (flags, _) = self
+                .wake
+                .wait_timeout_while(flags, Duration::from_secs(10), |f| !f.0)
+                .unwrap();
+            assert!(flags.0, "CAS was never attempted");
+        }
+        fn release(&self) {
+            self.flags.lock().unwrap().1 = true;
+            self.wake.notify_all();
+        }
+    }
+
+    // This models the existing AnchorStore atomic-durable contract, not a
+    // Keychain/Keystore qualification. A crash is before or after its single
+    // atomic replacement. No test exposes a receipt or unfreeze constructor.
+    #[derive(Clone, Copy, Debug, Default)]
+    enum Fault {
+        #[default]
+        None,
+        Load,
+        Before,
+        After,
+        AfterUnreadable,
+        CrashBefore,
+        CrashAfter,
+    }
+    #[derive(Default)]
+    struct Saved {
+        bytes: Option<Vec<u8>>,
+        fault: Fault,
+        reads_fail: bool,
+        writes: usize,
+    }
+    #[derive(Clone, Default)]
+    struct Anchor {
+        saved: Arc<Mutex<Saved>>,
+        pause: Option<Arc<Pause>>,
+    }
+    impl AnchorStore for Anchor {
+        fn load(&self) -> Result<Option<Vec<u8>>, Error> {
+            let mut s = self.saved.lock().unwrap();
+            if s.reads_fail || matches!(s.fault, Fault::Load) {
+                s.fault = Fault::None;
+                return Err(Error::Io);
+            }
+            Ok(s.bytes.clone())
+        }
+        fn compare_and_swap(
+            &self,
+            expected: Option<&[u8]>,
+            replacement: &[u8],
+        ) -> Result<bool, Error> {
+            if let Some(pause) = &self.pause {
+                pause.block();
+            }
+            let mut s = self.saved.lock().unwrap();
+            let fault = std::mem::take(&mut s.fault);
+            match fault {
+                Fault::Before => return Err(Error::Io),
+                Fault::CrashBefore => {
+                    drop(s);
+                    panic!("before durable CAS");
+                }
+                _ => {}
+            }
+            if s.bytes.as_deref() != expected {
+                return Ok(false);
+            }
+            s.bytes = Some(replacement.to_vec());
+            s.writes += 1;
+            match fault {
+                Fault::After => Err(Error::Io),
+                Fault::AfterUnreadable => {
+                    s.reads_fail = true;
+                    Err(Error::Io)
+                }
+                Fault::CrashAfter => {
+                    drop(s);
+                    panic!("after durable CAS");
+                }
+                _ => Ok(true),
+            }
+        }
+    }
+    impl Anchor {
+        fn bytes(&self) -> Option<Vec<u8>> {
+            self.saved.lock().unwrap().bytes.clone()
+        }
+        fn fault(&self, fault: Fault) {
+            self.saved.lock().unwrap().fault = fault;
+        }
+        fn heal(&self) {
+            let mut s = self.saved.lock().unwrap();
+            s.reads_fail = false;
+            s.fault = Fault::None;
+        }
+        fn set(&self, bytes: Vec<u8>) {
+            self.saved.lock().unwrap().bytes = Some(bytes);
+        }
+    }
+    fn chain(n: u8) -> Chain {
+        Chain::new([11; 16], [12; 16], ContainerId::new([n; 16]).unwrap()).unwrap()
+    }
+    fn point(chain: Chain, sequence: u64, content: u8, issuance: u8) -> HistoryPoint {
+        HistoryPoint {
+            context: Context::new(chain, sequence, [19; 32]).unwrap(),
+            content: [content; 32],
+            issuance: [issuance; 32],
+        }
+    }
+    fn proof(chain: Chain) -> Conflict {
+        Conflict {
+            context: Context::new(chain, 1, [19; 32]).unwrap(),
+            contents: [[2; 32], [3; 32]],
+            issuances: [[4; 32], [5; 32]],
+        }
+    }
+    fn open(a: &Anchor, c: Chain) -> SpaceHistory<Anchor> {
+        SpaceHistory::open_lease(Lease::default(), a.clone(), c).unwrap()
+    }
+    fn bootstrap(a: &Anchor, c: Chain) -> SpaceHistory<Anchor> {
+        let mut s = open(a, c);
+        s.bootstrap_point(point(c, 1, 2, 4)).unwrap();
+        s
+    }
+    fn frozen(s: &mut SpaceHistory<Anchor>, c: Chain, current: Option<HistoryPoint>) {
+        assert_eq!(s.status(), Ok(HistoryStatus::Frozen));
+        assert_eq!(s.point(), Ok(current));
+        let p = current.unwrap_or(point(c, 1, 2, 4));
+        let next = point(c, p.context.sequence() + 1, 6, 7);
+        assert_eq!(
+            s.advance(next, p.content, p.issuance, false),
+            Err(HistoryError::Frozen)
+        );
+        assert_eq!(
+            s.advance(next, p.content, p.issuance, true),
+            Err(HistoryError::Frozen)
+        );
+        assert_eq!(
+            s.advance(p, p.content, p.issuance, true),
+            Err(HistoryError::Frozen)
+        );
+        assert_eq!(s.destroy_point(p), Err(HistoryError::Frozen));
+        assert_eq!(s.bootstrap_point(p), Err(HistoryError::Mismatch));
+    }
+    #[test]
+    fn v7_space_active_and_frozen_gate_real_mutators() {
+        let a = Anchor::default();
+        let c = chain(13);
+        let mut s = bootstrap(&a, c);
+        let first = point(c, 1, 2, 4);
+        let next = point(c, 2, 6, 7);
+        let third = point(c, 3, 8, 9);
+        assert_eq!(
+            s.advance(next, first.content, first.issuance, false),
+            Ok(())
+        );
+        assert_eq!(s.advance(next, first.content, first.issuance, true), Ok(()));
+        assert_eq!(s.advance(third, next.content, next.issuance, true), Ok(()));
+        assert_eq!(s.point(), Ok(Some(third)));
+        for invalid in [
+            first,
+            point(c, 3, 8, 10),
+            point(c, 5, 10, 11),
+            point(chain(99), 4, 10, 11),
+        ] {
+            assert_eq!(
+                s.advance(invalid, third.content, third.issuance, true),
+                Err(HistoryError::Mismatch)
+            );
+        }
+        let fourth = point(c, 4, 10, 11);
+        assert_eq!(
+            s.advance(fourth, first.content, third.issuance, false),
+            Err(HistoryError::Mismatch)
+        );
+        assert_eq!(
+            s.advance(fourth, third.content, first.issuance, false),
+            Err(HistoryError::Mismatch)
+        );
+        assert_eq!(s.destroy_point(first), Err(HistoryError::Mismatch));
+        assert_eq!(s.freeze(proof(chain(99))), Err(HistoryError::Mismatch));
+        let mut invalid = proof(c);
+        invalid.contents[1] = invalid.contents[0];
+        assert_eq!(s.freeze(invalid), Err(HistoryError::Mismatch));
+        assert_eq!(s.status(), Ok(HistoryStatus::Active));
+        s.freeze(proof(c)).unwrap();
+        let frozen_bytes = a.bytes();
+        frozen(&mut s, c, Some(third));
+        let mut another = proof(c);
+        another.contents[1] = [44; 32];
+        another.issuances[1] = [45; 32];
+        s.freeze(another).unwrap();
+        assert_eq!(a.bytes(), frozen_bytes, "first conflict retained");
+        drop(s);
+        let mut reopened = open(&a, c);
+        frozen(&mut reopened, c, Some(third));
+        assert_eq!(a.bytes(), frozen_bytes);
+    }
+    #[test]
+    fn v7_space_missing_and_destroyed_cannot_rebootstrap_over_freeze() {
+        let a = Anchor::default();
+        let c = chain(13);
+        let p = point(c, 1, 2, 4);
+        let mut s = open(&a, c);
+        assert_eq!(s.status(), Ok(HistoryStatus::Missing));
+        assert_eq!(s.point(), Ok(None));
+        assert_eq!(
+            s.advance(p, [0; 32], [0; 32], false),
+            Err(HistoryError::Unanchored)
+        );
+        assert_eq!(
+            s.advance(p, [0; 32], [0; 32], true),
+            Err(HistoryError::Unanchored)
+        );
+        assert_eq!(s.destroy_point(p), Err(HistoryError::Unanchored));
+        assert_eq!(a.bytes(), None);
+        s.freeze(proof(c)).unwrap();
+        frozen(&mut s, c, None);
+        drop(s);
+        frozen(&mut open(&a, c), c, None);
+        let other_anchor = Anchor::default();
+        let mut s = bootstrap(&other_anchor, c);
+        s.destroy_point(p).unwrap();
+        assert_eq!(s.status(), Ok(HistoryStatus::Destroyed));
+        assert_eq!(s.point(), Ok(Some(p)));
+        assert_eq!(
+            s.advance(point(c, 2, 6, 7), p.content, p.issuance, false),
+            Err(HistoryError::Destroyed)
+        );
+        assert_eq!(s.bootstrap_point(p), Err(HistoryError::Mismatch));
+        assert_eq!(s.freeze(proof(c)), Err(HistoryError::Destroyed));
+        drop(s);
+        assert_eq!(
+            open(&other_anchor, c).status(),
+            Ok(HistoryStatus::Destroyed)
+        );
+    }
+    #[test]
+    fn v7_space_corrupt_or_foreign_marker_fails_closed() {
+        let a = Anchor::default();
+        let c = chain(13);
+        let mut s = bootstrap(&a, c);
+        s.freeze(proof(c)).unwrap();
+        drop(s);
+        let good = a.bytes().unwrap();
+        assert_eq!(good.len(), LEN);
+        let other = Anchor::default();
+        drop(bootstrap(&other, c));
+        let mut unknown = other.bytes().unwrap();
+        unknown[6] = 9;
+        let checksum = Sha256::digest(&unknown[..PAYLOAD_LEN]);
+        unknown[PAYLOAD_LEN..].copy_from_slice(&checksum);
+        other.set(unknown);
+        assert_eq!(
+            SpaceHistory::open_lease(Lease::default(), other, c).err(),
+            Some(HistoryError::Damaged)
+        );
+
+        for offset in 0..LEN {
+            let mut bytes = good.clone();
+            bytes[offset] ^= 1;
+            a.set(bytes);
+            assert_eq!(
+                SpaceHistory::open_lease(Lease::default(), a.clone(), c).err(),
+                Some(HistoryError::Damaged),
+                "byte {offset}"
+            );
+        }
+        for length in [0, 1, LEN - 1, LEN + 1] {
+            let mut bytes = good.clone();
+            bytes.resize(length, 0);
+            a.set(bytes);
+            assert_eq!(
+                SpaceHistory::open_lease(Lease::default(), a.clone(), c).err(),
+                Some(HistoryError::Damaged)
+            );
+        }
+        // A valid checksum is not sufficient: reject noncanonical fields.
+        for (offset, new) in [(0, 0), (4, 0), (6, 9), (6, 1), (55, 0)] {
+            let mut bytes = good.clone();
+            bytes[offset] = new;
+            if offset == 55 {
+                bytes[55..63].fill(0);
+            }
+            let hash = Sha256::digest(&bytes[..PAYLOAD_LEN]);
+            bytes[PAYLOAD_LEN..].copy_from_slice(&hash);
+            a.set(bytes);
+            assert_eq!(
+                SpaceHistory::open_lease(Lease::default(), a.clone(), c).err(),
+                Some(HistoryError::Damaged),
+                "field {offset}"
+            );
+        }
+        a.set(good);
+        assert_eq!(
+            SpaceHistory::open_lease(Lease::default(), a.clone(), chain(99)).err(),
+            Some(HistoryError::Mismatch)
+        );
+        let mut reopened = open(&a, c);
+        a.set(vec![1]);
+        assert_eq!(
+            reopened.advance(point(c, 2, 6, 7), [2; 32], [4; 32], false),
+            Err(HistoryError::Damaged)
+        );
+        assert_eq!(
+            reopened.destroy_point(point(c, 1, 2, 4)),
+            Err(HistoryError::Damaged)
+        );
+        assert_eq!(a.bytes(), Some(vec![1]));
+    }
+    #[test]
+    fn v7_space_freeze_atomic_cas_cutpoints() {
+        let c = chain(13);
+        let p = point(c, 1, 2, 4);
+        for fault in [
+            Fault::Load,
+            Fault::Before,
+            Fault::After,
+            Fault::AfterUnreadable,
+            Fault::CrashBefore,
+            Fault::CrashAfter,
+        ] {
+            let a = Anchor::default();
+            let mut s = bootstrap(&a, c);
+            a.fault(fault);
+            let result = catch_unwind(AssertUnwindSafe(|| s.freeze(proof(c))));
+            match fault {
+                Fault::After => assert_eq!(result.unwrap(), Ok(())),
+                Fault::Load => {
+                    assert_eq!(result.unwrap(), Err(HistoryError::Storage(Error::Io)));
+                    assert_eq!(s.status(), Err(HistoryError::ReopenRequired));
+                }
+                Fault::Before | Fault::AfterUnreadable => {
+                    assert_eq!(result.unwrap(), Err(HistoryError::ReopenRequired));
+                    assert_eq!(s.status(), Err(HistoryError::ReopenRequired));
+                }
+                Fault::CrashBefore | Fault::CrashAfter => assert!(result.is_err()),
+                Fault::None => unreachable!(),
+            }
+            drop(s);
+            a.heal();
+            let mut reopened = open(&a, c);
+            if matches!(
+                fault,
+                Fault::After | Fault::AfterUnreadable | Fault::CrashAfter
+            ) {
+                frozen(&mut reopened, c, Some(p));
+            } else {
+                assert_eq!(reopened.status(), Ok(HistoryStatus::Active));
+                assert_eq!(reopened.point(), Ok(Some(p)));
+                reopened.freeze(proof(c)).unwrap();
+                frozen(&mut reopened, c, Some(p));
+            }
+        }
+    }
+    #[test]
+    fn v7_space_every_transition_atomic_cutpoints() {
+        let history_chain = chain(13);
+        let first = point(history_chain, 1, 2, 4);
+        let next = point(history_chain, 2, 6, 7);
+        for action in 0..5 {
+            for fault in [
+                Fault::Load,
+                Fault::Before,
+                Fault::After,
+                Fault::AfterUnreadable,
+                Fault::CrashBefore,
+                Fault::CrashAfter,
+            ] {
+                let anchor = Anchor::default();
+                let mut store = if action == 0 {
+                    open(&anchor, history_chain)
+                } else {
+                    bootstrap(&anchor, history_chain)
+                };
+                let old = anchor.bytes();
+                anchor.fault(fault);
+                let result = catch_unwind(AssertUnwindSafe(|| match action {
+                    0 => store.bootstrap_point(first),
+                    1 => store.advance(next, first.content, first.issuance, false),
+                    2 => store.advance(next, first.content, first.issuance, true),
+                    3 => store.destroy_point(first),
+                    _ => store.freeze(proof(history_chain)),
+                }));
+                let durable = matches!(
+                    fault,
+                    Fault::After | Fault::AfterUnreadable | Fault::CrashAfter
+                );
+                if matches!(fault, Fault::CrashBefore | Fault::CrashAfter) {
+                    assert!(result.is_err(), "action {action}, {fault:?}");
+                } else if matches!(fault, Fault::After) {
+                    assert_eq!(result.unwrap(), Ok(()));
+                } else {
+                    assert!(result.unwrap().is_err(), "action {action}, {fault:?}");
+                }
+                drop(store);
+                anchor.heal();
+                let reopened = open(&anchor, history_chain);
+                if durable {
+                    assert_ne!(anchor.bytes(), old);
+                    assert_eq!(
+                        reopened.status(),
+                        Ok(match action {
+                            3 => HistoryStatus::Destroyed,
+                            4 => HistoryStatus::Frozen,
+                            _ => HistoryStatus::Active,
+                        })
+                    );
+                    assert_eq!(
+                        reopened.point(),
+                        Ok(Some(if matches!(action, 1 | 2) { next } else { first }))
+                    );
+                } else {
+                    assert_eq!(anchor.bytes(), old);
+                    assert_eq!(
+                        reopened.status(),
+                        Ok(if action == 0 {
+                            HistoryStatus::Missing
+                        } else {
+                            HistoryStatus::Active
+                        })
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn v7_space_lease_and_cas_races() {
+        let c = chain(13);
+        let p = point(c, 1, 2, 4);
+        let a = Anchor::default();
+        let lease = Lease::default();
+        let held = SpaceHistory::open_lease(lease.clone(), a.clone(), c).unwrap();
+        assert_eq!(
+            SpaceHistory::open_lease(lease.clone(), a.clone(), c).err(),
+            Some(HistoryError::Storage(Error::InUse))
+        );
+        drop(held);
+        assert!(SpaceHistory::open_lease(lease, a, c).is_ok());
+        for action in 0..4 {
+            let a = Anchor::default();
+            let mut live = bootstrap(&a, c);
+            let pause = Arc::new(Pause::default());
+            let mut stale = open(
+                &Anchor {
+                    saved: a.saved.clone(),
+                    pause: Some(pause.clone()),
+                },
+                c,
+            );
+            let worker = std::thread::spawn(move || match action {
+                0 => stale.advance(point(c, 2, 6, 7), p.content, p.issuance, false),
+                1 => stale.advance(point(c, 2, 6, 7), p.content, p.issuance, true),
+                2 => stale.destroy_point(p),
+                _ => stale.advance(p, [0; 32], [0; 32], true),
+            });
+            pause.entered();
+            live.freeze(proof(c)).unwrap();
+            let expected = a.bytes();
+            pause.release();
+            assert_eq!(
+                worker.join().unwrap(),
+                Err(HistoryError::ReopenRequired),
+                "action {action}"
+            );
+            assert_eq!(a.bytes(), expected);
+            frozen(&mut live, c, Some(p));
+        }
+        // Opposite ordering: a commit linearizes first. Stale freeze CAS must
+        // not overwrite the new anchor. Retry from authoritative state freezes.
+        let a = Anchor::default();
+        let mut live = bootstrap(&a, c);
+        let pause = Arc::new(Pause::default());
+        let mut stale = open(
+            &Anchor {
+                saved: a.saved.clone(),
+                pause: Some(pause.clone()),
+            },
+            c,
+        );
+        let worker = std::thread::spawn(move || stale.freeze(proof(c)));
+        pause.entered();
+        let next = point(c, 2, 6, 7);
+        live.advance(next, p.content, p.issuance, false).unwrap();
+        pause.release();
+        assert_eq!(worker.join().unwrap(), Err(HistoryError::ReopenRequired));
+        assert_eq!(live.point(), Ok(Some(next)));
+        live.freeze(proof(c)).unwrap();
+        frozen(&mut live, c, Some(next));
+    }
+}
