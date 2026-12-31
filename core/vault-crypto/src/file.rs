@@ -761,3 +761,7 @@ mod tests {
         assert_eq!(open(&hidden).unwrap().verify_all(), Err(Error::Malformed));
     }
 }
+
+#[cfg(test)]
+#[path = "h5_file_reader.rs"]
+mod h5_file_reader;

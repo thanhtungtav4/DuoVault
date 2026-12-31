@@ -64,3 +64,6 @@ mod parser_cases;
 
 #[cfg(test)]
 mod h5_exposure;
+
+#[cfg(test)]
+mod h5_parser_properties;

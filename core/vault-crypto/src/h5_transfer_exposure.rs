@@ -54,3 +54,65 @@ fn h5_package_key_is_session_specific_but_recovers_vmk_material() {
     vault.prove_opens(&renewed.open_package(&package1).unwrap().vault.key);
     assert!(IncomingTransfer::open(&state, &wrong, session1.transfer).is_err());
 }
+
+#[test]
+fn h5_authenticated_incoming_state_inner_reader_properties() {
+    let fixture = Fixture::new(scope(ContainerKind::Vault, 19, 1), ContentSuite::Aes256Gcm);
+    let receiver = DeviceIdentity::generate(device(5)).unwrap();
+    let wrap = DeviceWrapKey::generate(device(5)).unwrap();
+    let session = Session {
+        transfer: TransferId::new([25; 16]).unwrap(),
+        handshake_hash: crate::random().unwrap(),
+    };
+    let key = Secret::generate().unwrap();
+    let (terms, _) = pack(&key, session, receiver.public(), &fixture.source()).unwrap();
+    let state = IncomingTransfer::new(
+        Secret::from_slice(key.expose()).unwrap(),
+        terms.clone(),
+        fixture.identity.public().clone(),
+    );
+    let label = state_label(wrap.device(), session.transfer).unwrap();
+    let raw = state.seal(&wrap).unwrap();
+    let seed = sealed::open(wrap.expose_for_hardware(), &label, &raw).unwrap();
+    let mut checked = 0;
+    crate::parser_cases::exercise(&seed, |candidate| {
+        checked += 1;
+        let raw = sealed::seal(wrap.expose_for_hardware(), &label, candidate).unwrap();
+        if let Ok(opened) = IncomingTransfer::open(&raw, &wrap, session.transfer) {
+            // Canonical parsed terms may be altered if the wrapping key is compromised.
+            let again = opened.seal(&wrap).unwrap();
+            let actual_label = state_label(wrap.device(), opened.terms().transfer()).unwrap();
+            let plain = sealed::open(wrap.expose_for_hardware(), &actual_label, &again).unwrap();
+            assert!(plain.as_slice() == candidate);
+        }
+    });
+    assert_eq!(checked, 263);
+}
+
+#[test]
+fn h5_characterize_incoming_state_wrapped_under_mismatched_transfer_label() {
+    // Narrow source finding using an already compromised synthetic wrap key;
+    // not an assertion of remote authorization or a production fix.
+    let fixture = Fixture::new(scope(ContainerKind::Vault, 19, 1), ContentSuite::Aes256Gcm);
+    let receiver = DeviceIdentity::generate(device(5)).unwrap();
+    let wrap = DeviceWrapKey::generate(device(5)).unwrap();
+    let session = Session {
+        transfer: TransferId::new([26; 16]).unwrap(),
+        handshake_hash: crate::random().unwrap(),
+    };
+    let key = Secret::generate().unwrap();
+    let (terms, _) = pack(&key, session, receiver.public(), &fixture.source()).unwrap();
+    let other = TransferId::new([27; 16]).unwrap();
+    let state = IncomingTransfer::new(key, terms, fixture.identity.public().clone());
+    let raw = state.seal(&wrap).unwrap();
+    let true_label = state_label(wrap.device(), session.transfer).unwrap();
+    let plain = sealed::open(wrap.expose_for_hardware(), &true_label, &raw).unwrap();
+    let other_label = state_label(wrap.device(), other).unwrap();
+    let rewrapped = sealed::seal(wrap.expose_for_hardware(), &other_label, &plain).unwrap();
+    let opened = IncomingTransfer::open(&rewrapped, &wrap, other).unwrap();
+    assert_eq!(opened.terms().transfer(), session.transfer);
+    assert_ne!(opened.terms().transfer(), other);
+    println!(
+        "H5 finding: with matching raw wrap key, authenticated state inner transfer ID is not compared to supplied label transfer ID"
+    );
+}

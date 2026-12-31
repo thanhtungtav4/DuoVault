@@ -121,3 +121,24 @@ fn h5_signing_seed_and_kem_seed_have_distinct_blast_radius() {
             .is_err()
     );
 }
+
+#[test]
+fn h5_authenticated_identity_inner_reader_properties() {
+    let identity = DeviceIdentity::generate(device(4)).unwrap();
+    let wrap = DeviceWrapKey::generate(device(4)).unwrap();
+    let label = identity_label(wrap.device()).unwrap();
+    let raw = identity.seal(&wrap).unwrap();
+    let seed = sealed::open(wrap.expose_for_hardware(), &label, &raw).unwrap();
+    let mut checked = 0;
+    crate::parser_cases::exercise(&seed, |candidate| {
+        checked += 1;
+        let raw = sealed::seal(wrap.expose_for_hardware(), &label, candidate).unwrap();
+        if let Ok(opened) = DeviceIdentity::open(&raw, &wrap) {
+            // Valid changes to the signing seed are structural acceptance, not proof of trusted origin.
+            let again = opened.seal(&wrap).unwrap();
+            let plain = sealed::open(wrap.expose_for_hardware(), &label, &again).unwrap();
+            assert!(plain.as_slice() == candidate);
+        }
+    });
+    assert_eq!(checked, 263);
+}
