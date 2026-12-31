@@ -1,5 +1,10 @@
 package com.duovault.app.feature.journey
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -63,6 +68,15 @@ internal fun JourneyScreen(lock: () -> Unit) {
                     style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold,
                     modifier = Modifier.semantics { heading() }.testTag("demo." + journey.route))
                 if (preview == 0 && page != null) {
+                    if (journey.route in listOf("photo", "video", "playing")) {
+                        val sky = if (journey.route == "photo") Palette.Warning else Palette.Accent
+                        Canvas(Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(20.dp))) {
+                            drawRect(Brush.linearGradient(listOf(Palette.Surface3, sky)))
+                            drawCircle(Palette.Text, 27.dp.toPx(), center + Offset(-52.dp.toPx(), -36.dp.toPx()))
+                            drawOval(Palette.Surface1.copy(alpha = 0.65f), Offset(60.dp.toPx(), 110.dp.toPx()), size)
+                            drawOval(Palette.Surface2, Offset(-60.dp.toPx(), 140.dp.toPx()), size)
+                        }
+                    }
                     Text(page.detail.replace("|", "\n\n"), color = Palette.TextSecondary,
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)

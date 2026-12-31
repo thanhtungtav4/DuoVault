@@ -24,6 +24,18 @@ struct JourneyView: View {
                         .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("demo." + journey.route)
                     if preview == 0, let page = journey.page {
+                        if ["photo", "video", "playing"].contains(journey.route) {
+                            let photo = journey.route == "photo"
+                            ZStack {
+                                LinearGradient(colors: [Theme.surface3, photo ? Theme.warning : Theme.accent],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                                Circle().fill(Theme.text).frame(width: 54).offset(x: -52, y: -36)
+                                Ellipse().fill(Theme.surface1.opacity(0.65)).offset(x: 60, y: 110)
+                                Ellipse().fill(Theme.surface2).offset(x: -60, y: 140)
+                            }
+                            .frame(height: 240).clipShape(RoundedRectangle(cornerRadius: 20))
+                            .accessibilityHidden(true)
+                        }
                         Text(page.detail.replacingOccurrences(of: "|", with: "\n\n"))
                             .foregroundStyle(Theme.textSecondary).lineSpacing(4)
                             .padding(20).frame(maxWidth: .infinity, alignment: .leading)
