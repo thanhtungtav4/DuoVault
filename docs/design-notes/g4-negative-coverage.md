@@ -90,9 +90,17 @@ không đưa vào nội dung gửi. Không có địa chỉ email. Bảo đảm 
 ở đây áp dụng cho hiệu ứng domain khi ghi, còn việc phát ra ngoài cần
 outbox bền vững cùng giao dịch.
 
-Đường fixture PostgreSQL tại nhánh Y còn cộng gộp nhiều space cùng chủ
-trong space_fixture_upload.rs. Worker expiry.sql chưa ghi cảnh báo.
-Không thay đổi SQL hay quyết định CTO trong Y2.
+PostgreSQL đã theo cùng quy tắc từ migration 0073 và 0074:
+
+- 0073 tính trần 25% theo tài khoản, space và người góp ngay lúc giữ chỗ.
+  Fixture chỉ có gói miễn phí nên SQL từ chối mọi hạn mức trên 5 GiB, chặt hơn
+  mô hình domain. Gói trả phí cần migration mới và nguồn hạn mức đã xác minh.
+  Trần là điều kiện lúc giữ chỗ, không sửa dữ liệu vượt trần có từ trước.
+- 0074 ghi đúng một biên nhận khi email bảo mật hết hạn. Biên nhận không phải
+  bằng chứng cảnh báo đã tới người trực: chưa có kênh gửi và chưa có vòng lặp
+  production nào gọi bước xác nhận. Kênh gửi sau này phải gửi trước với khóa
+  chống trùng rồi mới xác nhận, tức gửi ít nhất một lần và nơi nhận loại trùng.
+  0074 không bù cảnh báo cho dòng đã hết hạn từ trước.
 
 Kiểm độ nhạy trên bản sao tạm với thư mục build riêng. Bản nền xanh.
 Mỗi lần chỉ đổi một điều kiện và cả 18 biến thể đều làm assertion đỏ.
