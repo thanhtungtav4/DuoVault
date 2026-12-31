@@ -8,10 +8,15 @@ key	Khóa khôi phục	KHÓA MẪU  /  Không dùng cho két thật|MÂY  ·  S�
 bio	Mở bằng sinh trắc học	Có thể đổi trong cài đặt máy chính.	Xác thực và bật:backup::bio	Để sau:backup
 backup	Sao lưu két	Bản sao mẫu trên cloud cá nhân. Không tải lên dữ liệu.	Bật sao lưu:vault::backup	Bỏ qua:vault::!backup
 unlock	Mở két	Máy chính  ·  Mai|Dùng mật khẩu mẫu để tiếp tục.	Mở bằng mật khẩu:vault::backup
-vault	Két của Mai	Riêng tư  /  Máy chính	Cài đặt:settings
+vault	Két của Mai	Riêng tư  /  Máy chính	Nhập tệp:pick	Cài đặt:settings
 settings	Cài đặt	Mai  ·  Máy chính	Khóa khôi phục:reauth	Két:vault
 reauth	Mở két để kiểm tra	Xác thực lại trên máy chính. Giới hạn thử chưa chốt.	Dùng mật khẩu mẫu:check
 check	Kiểm tra khóa	8 nhóm mẫu|MÂY  ·  SÔNG  ·  ĐỒI  ·  NẮNG|GIÓ  ·  BIỂN  ·  RỪNG  ·  SAO	Đối chiếu:match	Thử sai một nhóm:mismatch
 match	Khớp lúc kiểm tra	Đối chiếu mẫu trên máy.	Cài đặt:settings
 mismatch	Khóa không khớp	Kiểm tra thứ tự các nhóm.	Nhập lại:check
 # start email otp wrong otp password weak password key bio backup vault settings reauth check mismatch check match settings vault
+pick	Chọn để nhập	Thư viện mẫu  /  2 tệp|Không truy cập ảnh trên máy.	Bình minh · Ảnh:importPhoto	Sóng biển · Video 00∶18:importVideo
+importPhoto	Đang nhập ảnh	Bình minh  /  66%|Minh họa bước mã hóa trong két.	Hoàn tất mô phỏng:original::photo
+importVideo	Đang nhập video	Sóng biển  /  66%|Minh họa bước mã hóa trong két.	Hoàn tất mô phỏng:original::video
+original	Xóa bản gốc?	Bản ngoài két có thể vẫn còn trong thùng rác của máy. Không có tệp thật bị xóa.	Giữ bản gốc:vault	Mô phỏng xóa:vault::removed
+# start unlock vault pick importPhoto original vault pick importVideo original vault
