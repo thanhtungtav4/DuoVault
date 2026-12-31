@@ -9,7 +9,7 @@ bio	Mở bằng sinh trắc học	Có thể đổi trong cài đặt máy chính
 backup	Sao lưu két	Bản sao mẫu trên cloud cá nhân. Không tải lên dữ liệu.	Bật sao lưu:vault::backup	Bỏ qua:vault::!backup
 unlock	Mở két	Máy chính  ·  Mai|Dùng mật khẩu mẫu để tiếp tục.	Mở bằng mật khẩu:vault::backup
 vault	Két của Mai	Riêng tư  /  Máy chính	Nhập tệp:pick	Bình minh · Xem ảnh:photo:photo	Sóng biển · Xem video:video:video	Space:spaces	Cài đặt:settings
-settings	Cài đặt	Mai  ·  Máy chính	Sao lưu:backups	Khóa và riêng tư:privacy	Thông báo:inbox	Gói và dung lượng:quota	Thiết bị:devices	Xóa tài khoản:close	Khóa khôi phục:reauth	Két:vault
+settings	Cài đặt	Mai  ·  Máy chính	Sao lưu:backups	Khóa và riêng tư:privacy	Thông báo:inbox	Gói và dung lượng:quota	Thiết bị:devices	Đổi email:changeEmail:!delay,!changed	Chờ đổi email:delay:delay	Email mới:changed:changed	Xóa tài khoản:close	Khóa khôi phục:reauth	Két:vault
 reauth	Mở két để kiểm tra	Xác thực lại trên máy chính. Giới hạn thử chưa chốt.	Dùng mật khẩu mẫu:check
 check	Kiểm tra khóa	8 nhóm mẫu|MÂY  ·  SÔNG  ·  ĐỒI  ·  NẮNG|GIÓ  ·  BIỂN  ·  RỪNG  ·  SAO	Đối chiếu:match	Thử sai một nhóm:mismatch
 match	Khớp lúc kiểm tra	Đối chiếu mẫu trên máy.	Cài đặt:settings
@@ -69,7 +69,7 @@ waiting	Chờ An chấp nhận	Chưa đổi chủ. Có thể hủy khi An chưa 
 destination	Cloud của An	An  /  Máy chính|Cần đủ dung lượng để nhận toàn bộ Space.	Xác thực và hoàn tất:newOwner::!transfer,!owns,!joined,received	Cloud chưa sẵn sàng:waiting
 newOwner	An là chủ Space	Mùa hè  /  Mai chuyển thành thành viên. Không còn quyền quản trị.	Danh sách Space:spaces
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member room manage transfer waiting manage transfer waiting destination newOwner spaces
-devices	Thiết bị	Mai  /  Một máy chính|Ghép hai máy cạnh nhau. OTP riêng lẻ không cấp quyền mở két.	Ghép máy mới:pair:!paired	Máy phụ:secondary:paired	Thu hồi máy phụ:revokeDevice:paired	Mất máy chính:recover	Chuyển két:move:paired,!moving	Hủy chuyển két:devices:moving:!moving	Cài đặt:settings
+devices	Thiết bị	Mai  /  Một máy chính|Ghép hai máy cạnh nhau. OTP riêng lẻ không cấp quyền mở két.	Ghép máy mới:pair:!paired,!delay	Máy phụ:secondary:paired	Thu hồi máy phụ:revokeDevice:paired	Mất máy chính:recover	Chuyển két:move:paired,!moving,!delay	Hủy chuyển két:devices:moving:!moving	Cài đặt:settings
 pair	Đối chiếu hai máy	Pixel 8  ·  Android 15  ·  v0.1|F2A4  ·  982C|Dùng một lần trong 15 phút. Kiểm tra cả nền tảng và mã.	Khớp · Xác thực máy chính:devices::paired	Không khớp · Hủy:devices
 revokeDevice	Thu hồi Pixel 8?	Máy sẽ mất quyền nhận phiên mới. Không thể thu hồi các bản đã lưu.	Xác thực và thu hồi:devices::!paired,!moving	Hủy:devices
 move	Chuyển két sang Pixel 8	Xác thực mới trên máy chính. Có 24 giờ để hủy trước khi đổi máy chính.	Bắt đầu chờ 24 giờ:devices::moving	Hủy:devices
@@ -108,3 +108,10 @@ succession	An còn 7 ngày	Chủ cũ đã đóng tài khoản. Cần nhận Spac
 inherited	An đã nhận Mùa hè	Chủ mới  /  Chỉ còn An trong Space.	Chạy lại từ đầu:start::reset
 lost	Hết hạn nhận Space	Space chuyển sang chờ xóa.	Chạy lại từ đầu:start::reset
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member room vault settings close closing closed succession inherited start
+changeEmail	Đổi email	Máy chính  /  mai@example.invalid|Đích mẫu  ·  moi@example.invalid	Còn email cũ:both	Mất email cũ:missing
+both	Xác thực máy chính	Xác thực lại và nhập OTP gửi đến cả hai địa chỉ. Thay đổi có hiệu lực ngay.	Xác nhận hai OTP mẫu:changed::changed	Hủy:settings
+missing	Không còn email cũ	Dùng mật khẩu két hoặc khóa khôi phục trên máy tin cậy, kèm OTP mới. Sinh trắc học riêng lẻ không đủ.	Dùng mật khẩu và OTP mới:delay::delay	Hủy:settings
+delay	Chờ 72 giờ	Chưa đổi email. Có thể hủy bằng xác thực lại trên máy tin cậy.	Mô phỏng đủ 72 giờ:changed::changed,!delay	Xác thực và hủy:settings::!delay	Cài đặt:settings
+changed	Email mới	moi@example.invalid  /  Đã áp dụng trong phiên mẫu.	Cài đặt:settings
+# start unlock vault settings changeEmail missing delay changed settings
+# start unlock vault settings changeEmail both changed settings
