@@ -6290,13 +6290,13 @@ fn v0_join_evidence_bound_time_and_hash() {
         .is_err()
     );
     b.expiry_term = Some(v0_term(ExpiryOrigin::Join, 0));
-    assert!(
+    assert_eq!(
         JoinEvidence {
             created_at: 100,
             ..good
         }
-        .deadline(&b, MEMBER_ACCOUNT)
-        .is_err()
+        .deadline(&b, MEMBER_ACCOUNT),
+        Err(Error::ContextMismatch)
     );
     let old = v0_configured(&f, Some(v0_term(ExpiryOrigin::Creation, 200)), false);
     assert!(good.deadline(&old, MEMBER_ACCOUNT).is_err());
@@ -6473,7 +6473,7 @@ fn v0_durable_policy_hash_each_field_and_inconsistent_snapshot() {
     let f = Fixture::new();
     let before = v0_configured(&f, Some(v0_term(ExpiryOrigin::Join, 500)), false);
     let h = before.hashes().unwrap();
-    for axis in 0..5 {
+    for axis in 0..6 {
         let mut a = before.clone();
         match axis {
             0 => a.expiry_term = Some(v0_term(ExpiryOrigin::Join, 501)),
@@ -6481,6 +6481,7 @@ fn v0_durable_policy_hash_each_field_and_inconsistent_snapshot() {
             2 => a.expiry_joined_at = Some(20),
             3 => a.expiry_extension_deadline = Some(600),
             4 => a.expiry_ever_departed = true,
+            5 => a.expiry_term = Some(v0_term(ExpiryOrigin::Creation, 500)),
             _ => unreachable!(),
         }
         assert_ne!(a.hashes().unwrap().0, h.0, "expiry policy hash axis {axis}");

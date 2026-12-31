@@ -874,6 +874,61 @@ quyền publish manifest ký đúng membership mới trước, rồi member mớ
 thể mint/commit với live authority mới. Không claim provision/HPKE hoặc
 production membership receipt đã triển khai.
 
+**V0 — sửa lỗ hổng mô hình FromJoin** (commit
+`efdef52472b3a1b67c4d6cecbe41a8f1a54fc418`, test-only). Bản U `567e804`
+chỉ cam kết `policy_deadline`, khiến FromJoin trước join có giá trị `None`
+không phân biệt được không hạn; khi MemberJoined hạn có thể vẫn `None`.
+Regression trên đúng bản U đỏ; V0 lưu và hash term `(origin, seconds)`,
+creation timestamp, lịch sử join/departure và extension tuyệt đối trong
+snapshot. Term prior/proposed của chứng cứ ConfigChange phải đúng với
+term đã cam kết; không suy `None` deadline thành không giới hạn. Mốc lịch
+sử và override không được đổi qua operation khác. Mọi receipt/snapshot
+phải có deadline khớp term và mốc bằng checked addition; extension chỉ
+được lớn hơn mốc tính từ term. Chứng cứ Join độc lập bind candidate,
+creation/join/now: creation <= join <= now, không đi lùi mốc đã biết,
+`t_join + seconds` checked và > now. FromCreation hoặc không hạn giữ
+nguyên deadline; thiếu dữ kiện/khác candidate, tràn, zero hoặc đã hết hạn
+đều từ chối. Đây là witness từ historical authority đã auth, không phải
+clock tự khai trong receipt. V0 không có adapter mới xác thực witness đó.
+
+Đối chiếu mã thật: `backend/domain/src/space_config.rs:710-732` chọn mốc
+creation hoặc joined_at, từ chối join trước creation; `:2830-2867` kiểm
+đổi cấu hình trước hạn và cấm đổi origin sau join. Trong transaction
+`backend/postgres/src/space_fixture_membership.rs:139,167-181`, DB session
+clock `now` dùng xác nhận, chặn deadline FromCreation đã qua, rồi ghi
+`current_joined_at` cùng generation/policy/membership. SQL
+`backend/db/migrations/0059_space_expiry_extension_fixture.sql:189-215`
+tính từ creation/current_joined_at nếu chưa có departure; extension bền
+là absolute override, không viết lại duration.
+`space_fixture_membership.rs:420` clear current_joined_at và lưu departure;
+`space_fixture_invite.rs:140-172` từ chối new invite khi expiry unknown;
+`space_fixture_lifecycle.rs:1204-1234` cũng từ chối content authority.
+Do đó model giữ term/mốc cuối, đánh dấu FromJoin unknown sau departure,
+không cấp hạn mới khi rejoin và không coi unknown là unlimited; cấu hình
+FromCreation/unlimited vẫn có thể rejoin đúng chứng cứ. Đây là conservative
+parity với fixture, không giải quyết policy sau nhiều lần vào/rời thật.
+
+- Extend chỉ cập nhật absolute override và effective deadline, giữ
+  nguyên origin/duration; ConfigChange không thay term khi đã có override
+  cho đến khi có thiết kế độc lập về tương tác extension/config.
+- Transfer thật `space_fixture_transfer_publish_rows.rs:151-153` chỉ đổi
+  owner, không đổi config. V0 sửa giả định U về deadline đích: independent
+  transfer evidence phải giữ deadline hiện có (chỉ None nếu vốn unlimited),
+  không dùng receipt để tự bỏ/đặt hạn; nếu FromJoin mất mốc do departure,
+  cổng ghi model fail-closed. Quota/storage witness U vẫn giữ nguyên.
+- Recover, expiry observation, removal, terminal cleanup và các op khác
+  không đổi term/deadline; expiry observation cần deadline đã biết.
+  Recover không clear expired; terminal cleanup chỉ clear cờ sau khi đã
+  Deleted. Không tự mở quyền ghi.
+- Đường mở lại checkpoint/advance chạy qua chuỗi config->join->readback,
+  không chỉ test function; hash/projection giữ đủ field. Ma trận 3 loại
+  term × 2 membership × 68 op, 408 trường hợp (219 admitted) cùng R 8580
+  altered-field cases và U 35360. Mutation thực tế: 39 điều kiện độc lập
+  đỏ assertion (40 lượt, join-zero sống lần đầu do chỉ kiểm is_err; bổ
+  sung assert đúng loại lỗi rồi đỏ khi chạy lại); source phục hồi byte-exact.
+  Không khóa format, không tick G2, không kết luận proof refinement hoặc
+  sửa backend.
+
 Legacy existing space không có manifest/anchor tin cậy dùng nhánh
 `LegacyUnanchored` từ chối bootstrap; **chỉ xem/xuất theo chính sách được
 phê duyệt**, không đẩy về fresh genesis hay tự tạo marker. Smith cần chốt
