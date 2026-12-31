@@ -5703,7 +5703,10 @@ mod tests {
     fn g4_member_isolation_rounding_and_retry() {
         let mut l = new_ledger(owner());
         for id in 1..=5 {
-            contribute(&mut l, id, 1, member(), 1, 23, 10).unwrap();
+            assert!(matches!(
+                contribute(&mut l, id, 1, member(), 1, 23, 10),
+                Ok(QuotaLedgerOutcome::Applied { .. })
+            ));
         }
         l = rehydrate_record(l.to_record()).unwrap();
         assert_eq!(
@@ -5714,9 +5717,18 @@ mod tests {
             contribute(&mut l, 6, 1, member(), 1, 23, 11),
             Err(over_by(1))
         );
-        contribute(&mut l, 7, 1, other_owner(), 5, 23, 11).unwrap();
-        contribute(&mut l, 8, 2, member(), 5, 23, 11).unwrap();
-        contribute(&mut l, 9, 1, owner(), 8, 23, 11).unwrap();
+        assert!(matches!(
+            contribute(&mut l, 7, 1, other_owner(), 5, 23, 11),
+            Ok(QuotaLedgerOutcome::Applied { .. })
+        ));
+        assert!(matches!(
+            contribute(&mut l, 8, 2, member(), 5, 23, 11),
+            Ok(QuotaLedgerOutcome::Applied { .. })
+        ));
+        assert!(matches!(
+            contribute(&mut l, 9, 1, owner(), 8, 23, 11),
+            Ok(QuotaLedgerOutcome::Applied { .. })
+        ));
         assert_totals(&l, 0, 23, 0);
     }
 
@@ -5724,13 +5736,19 @@ mod tests {
     fn g4_member_credit_requires_confirmed_release() {
         for close in [11, 3611] {
             let mut l = new_ledger(owner());
-            contribute(&mut l, 1, 1, member(), 10, 40, 10).unwrap();
+            assert!(matches!(
+                contribute(&mut l, 1, 1, member(), 10, 40, 10),
+                Ok(QuotaLedgerOutcome::Applied { .. })
+            ));
             assert_eq!(
                 contribute(&mut l, 2, 1, member(), 1, 40, close),
                 Err(over_by(1))
             );
             release_upload_closed(&mut l, 1, 10, close).unwrap();
-            contribute(&mut l, 2, 1, member(), 10, 40, close).unwrap();
+            assert!(matches!(
+                contribute(&mut l, 2, 1, member(), 10, 40, close),
+                Ok(QuotaLedgerOutcome::Applied { .. })
+            ));
             convert(&mut l, 2, 1, 10, close).unwrap();
             let deletion = close + 86_400;
             assert_eq!(
@@ -5738,7 +5756,10 @@ mod tests {
                 Err(over_by(1))
             );
             release_item_deleted(&mut l, 2, 1, member(), 10, deletion).unwrap();
-            contribute(&mut l, 3, 1, member(), 10, 40, deletion).unwrap();
+            assert!(matches!(
+                contribute(&mut l, 3, 1, member(), 10, 40, deletion),
+                Ok(QuotaLedgerOutcome::Applied { .. })
+            ));
             assert_totals(&l, 0, 10, 0);
         }
     }
@@ -5747,9 +5768,15 @@ mod tests {
     fn g4_member_transfer_preserves_excess_and_changes_exemption() {
         let mut from = new_ledger(owner());
         let mut to = new_ledger(other_owner());
-        contribute(&mut from, 1, 1, owner(), 12, 40, 10).unwrap();
+        assert!(matches!(
+            contribute(&mut from, 1, 1, owner(), 12, 40, 10),
+            Ok(QuotaLedgerOutcome::Applied { .. })
+        ));
         convert(&mut from, 1, 1, 12, 11).unwrap();
-        contribute(&mut from, 2, 1, other_owner(), 10, 40, 12).unwrap();
+        assert!(matches!(
+            contribute(&mut from, 2, 1, other_owner(), 10, 40, 12),
+            Ok(QuotaLedgerOutcome::Applied { .. })
+        ));
         convert(&mut from, 2, 1, 10, 13).unwrap();
         do_transfer(&mut from, &mut to, 1, 1, 900, 14).unwrap();
         to = rehydrate_record(to.to_record()).unwrap();
@@ -5757,7 +5784,10 @@ mod tests {
             contribute(&mut to, 3, 1, owner(), 1, 40, 15),
             Err(over_by(3))
         );
-        contribute(&mut to, 4, 1, other_owner(), 11, 40, 15).unwrap();
+        assert!(matches!(
+            contribute(&mut to, 4, 1, other_owner(), 11, 40, 15),
+            Ok(QuotaLedgerOutcome::Applied { .. })
+        ));
         assert_totals(&to, 22, 11, 0);
     }
 
@@ -5765,7 +5795,10 @@ mod tests {
     fn g4_member_large_limit() {
         let mut l = new_ledger(owner());
         let cap = u64::MAX / 4;
-        contribute(&mut l, 1, 1, member(), cap, u64::MAX, 10).unwrap();
+        assert!(matches!(
+            contribute(&mut l, 1, 1, member(), cap, u64::MAX, 10),
+            Ok(QuotaLedgerOutcome::Applied { .. })
+        ));
         assert_eq!(
             contribute(&mut l, 2, 1, member(), 1, u64::MAX, 11),
             Err(over_by(1))
