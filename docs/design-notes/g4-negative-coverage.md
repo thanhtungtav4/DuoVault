@@ -96,11 +96,16 @@ PostgreSQL đã theo cùng quy tắc từ migration 0073 và 0074:
   Fixture chỉ có gói miễn phí nên SQL từ chối mọi hạn mức trên 5 GiB, chặt hơn
   mô hình domain. Gói trả phí cần migration mới và nguồn hạn mức đã xác minh.
   Trần là điều kiện lúc giữ chỗ, không sửa dữ liệu vượt trần có từ trước.
-- 0074 ghi đúng một biên nhận khi email bảo mật hết hạn. Biên nhận không phải
-  bằng chứng cảnh báo đã tới người trực: chưa có kênh gửi và chưa có vòng lặp
-  production nào gọi bước xác nhận. Kênh gửi sau này phải gửi trước với khóa
-  chống trùng rồi mới xác nhận, tức gửi ít nhất một lần và nơi nhận loại trùng.
-  0074 không bù cảnh báo cho dòng đã hết hạn từ trước.
+- 0074 ghi đúng một biên nhận khi email bảo mật hết hạn. Worker có adapter
+  `publish_security_email_expiry_alert`: đọc biên nhận đã commit, nhả khóa DB,
+  gửi thông báo đã rút gọn bằng khóa SHA-256 theo miền phiên bản riêng và ID
+  biên nhận bất biến, rồi chỉ xác nhận đúng hàng sau khi sink trả lại đúng khóa.
+  Lỗi, phản hồi không khớp, timeout và restart không được coi là đã gửi; lần
+  thử lại giữ nguyên khóa. Cạnh tranh có thể gửi lặp nhưng DB chỉ ACK một lần.
+  Sink tin cậy phải xác thực phản hồi và loại trùng bền theo khóa trong namespace
+  của deployment; chưa có provider, người nhận hay vòng lặp production, nên
+  không khẳng định cảnh báo đã tới người trực. 0074 không bù cảnh báo cho dòng
+  đã hết hạn từ trước.
 
 Kiểm độ nhạy trên bản sao tạm với thư mục build riêng. Bản nền xanh.
 Mỗi lần chỉ đổi một điều kiện và cả 18 biến thể đều làm assertion đỏ.

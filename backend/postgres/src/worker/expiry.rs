@@ -60,36 +60,6 @@ impl WorkerPgStore {
         .unwrap_or(Err(StoreError::Unavailable))
     }
 
-    /// Consume one committed security-email expiry alert into the durable
-    /// operations receipt. The row is retained and cannot be reopened. No
-    /// provider send, address resolution, delivery ID or email is returned.
-    /// Concurrent workers skip a locked receipt; retry after commit is a
-    /// no-op. A lost commit response is not reported as success.
-    ///
-    /// This records exactly one receipt; it is NOT delivery to an operator,
-    /// and no production loop calls it. A future sink must not publish after
-    /// this call, since a crash in between would lose the alert. It must
-    /// publish first with a stable idempotency key and acknowledge after
-    /// (at least once, deduplicated by the receiver).
-    ///
-    /// # Errors
-    /// Generic refusal or unavailability; no notification identity.
-    pub async fn consume_security_email_expiry_alert(&self) -> Result<bool, StoreError> {
-        timeout(OPERATION_TIMEOUT, async {
-            let mut tx = self.pool.begin().await?;
-            check_guard(&mut tx)
-                .await
-                .map_err(|_| StoreError::Unavailable)?;
-            let consumed: Option<bool> = sqlx::query_scalar(include_str!("expiry_alert.sql"))
-                .fetch_optional(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            Ok(consumed.unwrap_or(false))
-        })
-        .await
-        .unwrap_or(Err(StoreError::Unavailable))
-    }
-
     /// Read a durable aggregate for future approved monitoring. This is
     /// not a sink, alert delivery, acknowledgement, or a dead-letter write.
     ///

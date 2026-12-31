@@ -1,5 +1,5 @@
-//! Separate local worker connection boundary. No worker route, queue mutation,
-//! raw SQL or provider dispatch is exposed by this slice.
+//! Separate local worker connection boundary. No worker route, raw SQL or
+//! concrete provider implementation is exposed by this slice.
 use std::{fmt, time::Duration};
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -15,6 +15,10 @@ use crate::schema::{self, NotReady};
 
 mod expiry;
 pub use expiry::NotificationExpiryOutcome;
+mod security_expiry_alert;
+pub use security_expiry_alert::{
+    SecurityExpiryAlert, SecurityExpiryAlertSink, SecurityExpirySinkError,
+};
 
 pub const WORKER_DATABASE_URL_VAR: &str = "WORKER_DATABASE_URL";
 const WORKER_APPLICATION_NAME: &str = "duetvault-worker";

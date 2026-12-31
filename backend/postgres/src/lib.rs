@@ -100,7 +100,8 @@ pub use role::{APP_ROLE, RoleRefusal, WORKER_ROLE};
 pub use schema::{EXPECTED_MIGRATION_VERSION, EXPECTED_SCHEMA_SHA256, NotReady};
 
 pub use worker::{
-    NotificationExpiryOutcome, WORKER_DATABASE_URL_VAR, WorkerConfigError, WorkerConnectError,
+    NotificationExpiryOutcome, SecurityExpiryAlert, SecurityExpiryAlertSink,
+    SecurityExpirySinkError, WORKER_DATABASE_URL_VAR, WorkerConfigError, WorkerConnectError,
     WorkerDatabaseConfig, WorkerPgStore,
 };
 
