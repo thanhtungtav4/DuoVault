@@ -34,6 +34,7 @@ pub mod keys;
 pub mod manifest;
 mod padding;
 pub mod pairing;
+pub mod receipt_fork;
 mod sealed;
 pub mod slots;
 pub mod transfer;

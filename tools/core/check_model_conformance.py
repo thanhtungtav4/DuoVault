@@ -62,9 +62,9 @@ def main() -> None:
         actual_controls[(model, name)] = lemma
         control_statuses[status] += 1
     assert actual_controls == expected_controls, "control registry difference"
-    assert statuses == {"KHỚP": 57, "LỆCH": 21, "CHƯA CÓ MÃ": 34}
-    assert assumptions == {"KHỚP": 4, "LỆCH": 37, "CHƯA CÓ MÃ": 11}
-    assert control_statuses == {"CHƯA DỰNG": 43, "MỘT PHẦN": 25, "ĐỐI CHỨNG": 24, "LỆCH": 4}
+    assert statuses == {"KHỚP": 56, "LỆCH": 33, "CHƯA CÓ MÃ": 23}
+    assert assumptions == {"KHỚP": 4, "LỆCH": 40, "CHƯA CÓ MÃ": 8}
+    assert control_statuses == {"CHƯA DỰNG": 27, "MỘT PHẦN": 41, "ĐỐI CHỨNG": 24, "LỆCH": 4}
     for prefix in ("User physically compares", "Public arbitrary local request, independent current snapshot"):
         assert any(line.startswith("| " + prefix) and line.endswith("| LỆCH |") for line in table.splitlines()), prefix
     for module, name in (
@@ -76,6 +76,26 @@ def main() -> None:
     ):
         source = (ROOT / "core/vault-crypto" / (module + ".rs")).read_text()
         assert name in table and f"fn {name}()" in source, name
+    # V7 deliberately does not turn the absent production verifier/checkpoint
+    # producer into a KHỚP result. Require substantive references, not just totals.
+    for model in ("modular-fork-gate", "modular-fork-lifecycle"):
+        for line in sections[model].splitlines():
+            if line.startswith("| `rule ") or line.startswith("| `restriction "):
+                assert line.endswith("| LỆCH |"), (model, line)
+    for module, name in (
+        ("core/vault-crypto/src/receipt_fork_oracle.rs", "v7_real_classifier_v2_verified_tokens"),
+        ("core/vault-crypto/src/receipt_fork_oracle.rs", "v7_real_token_producer_rejects_wrong_expected_history"),
+        ("core/vault-store/src/space_history.rs", "v7_space_active_and_frozen_gate_real_mutators"),
+        ("core/vault-store/src/space_history.rs", "v7_space_lease_and_cas_races"),
+        ("core/vault-store/src/space_history.rs", "v7_space_every_transition_atomic_cutpoints"),
+        ("core/vault-store/src/space_history.rs", "v7b_conflict_content_only_including_equal_issuance"),
+        ("core/vault-store/src/space_history.rs", "v7b_commit_observe_auto_freeze_same_context"),
+        ("core/vault-store/src/space_history.rs", "v7b_nonconflict_mismatches_do_not_freeze"),
+        ("core/vault-store/src/space_history.rs", "v7b_auto_freeze_atomic_cutpoints"),
+        ("core/vault-store/src/space_history.rs", "v7b_auto_freeze_races_both_orders"),
+        ("core/vault-store/src/space_history.rs", "v7b_auto_freeze_preserves_competing_terminal_marker"),
+    ):
+        assert name in table and f"fn {name}()" in (ROOT / module).read_text(), name
     print(f"{len(files)} theories; {dict(rule_total)}; {dict(statuses)}")
     print(f"{sum(assumptions.values())} assumptions; {dict(assumptions)}")
     print(f"{len(actual_controls)} controls; {dict(control_statuses)}; inventory only")

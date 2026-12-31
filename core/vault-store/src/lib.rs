@@ -33,6 +33,7 @@ mod files;
 mod import;
 mod restore;
 mod ring;
+pub mod space_history;
 mod store;
 mod trust;
 #[cfg(test)]
