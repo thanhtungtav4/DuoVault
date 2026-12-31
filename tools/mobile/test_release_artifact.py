@@ -55,6 +55,7 @@ class ReleaseArtifactTest(unittest.TestCase):
             for name, marker in (("classes.dex", "DevOtpEmulatorTransport"),
                                  ("classes.dex", "http://10.0.2.2:18080"),
                                  ("classes.dex", "DevOtpViewModel"),
+                                 ("assets/Journey.tsv", "fake"),
                                  ("classes.dex", "DevOtpScreen"),
                                  ("classes.dex", "DevPeerReadClient"),
                                  ("assets/devpeer.bin", "devpeer.fixture"),
@@ -201,7 +202,7 @@ class ReleaseArtifactTest(unittest.TestCase):
                 check_ios(path)
             # Keep the valid release marker while planting test-only OTP
             # transport strings, so each failure proves the forbidden marker.
-            for marker in ("DevOtpClient", "DevOtpLoopbackTransport", "http://127.0.0.1:18080",
+            for marker in ("Journey.tsv", "JourneyView", "DevOtpClient", "DevOtpLoopbackTransport", "http://127.0.0.1:18080",
                            "DevOtpViewModel", "DevOtpView", "devotp.open", "DevPeerReadClient", "devpeer.fixture"):
                 with self.subTest(marker=marker):
                     (path / "DuoVault").write_bytes(b"release.locked.title " + marker.encode())
