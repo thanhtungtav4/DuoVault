@@ -978,6 +978,208 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    // Synthetic already-verified point/proof projection: the model producer
+    // remains private to the crypto crate; no fabricated signature or token.
+    #[test]
+    fn v7b_conflict_content_only_including_equal_issuance() {
+        let scope = chain(13);
+        for (content, issuance) in [(2, 4), (0, 4), (2, 0), (0, 0)] {
+            for anchored in [false, true] {
+                let anchor = Anchor::default();
+                let mut store = open(&anchor, scope);
+                let current = point(scope, 1, content, issuance);
+                if anchored {
+                    store.bootstrap_point(current).unwrap();
+                }
+                let mut evidence = proof(scope);
+                evidence.contents[0] = current.content;
+                evidence.issuances = [current.issuance; 2];
+                assert_eq!(
+                    store.freeze(evidence),
+                    Ok(()),
+                    "equal issuance {issuance}, anchored {anchored}"
+                );
+                let retained = anchored.then_some(current);
+                frozen(&mut store, scope, retained);
+                let saved = anchor.bytes().unwrap();
+                assert_eq!(
+                    Record::decode(&saved, scope).unwrap().state,
+                    State::Frozen(Box::new(evidence))
+                );
+                drop(store);
+                frozen(&mut open(&anchor, scope), scope, retained);
+            }
+        }
+    }
+
+    #[test]
+    fn v7b_commit_observe_auto_freeze_same_context() {
+        let scope = chain(13);
+        let first = point(scope, 1, 2, 4);
+        for observe in [false, true] {
+            for (content, issuance) in [(3, 4), (3, 5), (0, 0)] {
+                let anchor = Anchor::default();
+                let mut store = bootstrap(&anchor, scope);
+                let conflict = point(scope, 1, content, issuance);
+                assert_eq!(
+                    store.advance(conflict, [0; 32], [0; 32], observe),
+                    Err(HistoryError::Frozen)
+                );
+                let expected = Conflict {
+                    context: first.context,
+                    contents: [first.content, conflict.content],
+                    issuances: [first.issuance, conflict.issuance],
+                };
+                assert_eq!(
+                    Record::decode(&anchor.bytes().unwrap(), scope)
+                        .unwrap()
+                        .state,
+                    State::Frozen(Box::new(expected))
+                );
+                frozen(&mut store, scope, Some(first));
+                drop(store);
+                frozen(&mut open(&anchor, scope), scope, Some(first));
+            }
+        }
+    }
+
+    #[test]
+    fn v7b_nonconflict_mismatches_do_not_freeze() {
+        let scope = chain(13);
+        let first = point(scope, 1, 2, 4);
+        for observe in [false, true] {
+            let anchor = Anchor::default();
+            let mut store = bootstrap(&anchor, scope);
+            let original = anchor.bytes();
+            let different_key = HistoryPoint {
+                context: Context::new(scope, 1, [20; 32]).unwrap(),
+                ..point(scope, 1, 3, 4)
+            };
+            for (candidate, prior_content, prior_issuance) in [
+                (point(scope, 1, 2, 5), [0; 32], [0; 32]),
+                (different_key, [0; 32], [0; 32]),
+                (point(scope, 2, 3, 5), [9; 32], first.issuance),
+                (point(scope, 2, 3, 5), first.content, [9; 32]),
+                (point(chain(99), 1, 3, 4), [0; 32], [0; 32]),
+            ] {
+                assert_eq!(
+                    store.advance(candidate, prior_content, prior_issuance, observe),
+                    Err(HistoryError::Mismatch)
+                );
+                assert_eq!(anchor.bytes(), original);
+                assert_eq!(store.status(), Ok(HistoryStatus::Active));
+            }
+        }
+    }
+
+    #[test]
+    fn v7b_auto_freeze_atomic_cutpoints() {
+        let scope = chain(13);
+        let first = point(scope, 1, 2, 4);
+        let conflict = point(scope, 1, 3, 4);
+        for observe in [false, true] {
+            for fault in [
+                Fault::Before,
+                Fault::After,
+                Fault::AfterUnreadable,
+                Fault::CrashBefore,
+                Fault::CrashAfter,
+            ] {
+                let anchor = Anchor::default();
+                let mut store = bootstrap(&anchor, scope);
+                anchor.fault(fault);
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    store.advance(conflict, [0; 32], [0; 32], observe)
+                }));
+                match fault {
+                    Fault::After => assert_eq!(result.unwrap(), Err(HistoryError::Frozen)),
+                    Fault::Before | Fault::AfterUnreadable => {
+                        assert_eq!(result.unwrap(), Err(HistoryError::ReopenRequired))
+                    }
+                    Fault::CrashBefore | Fault::CrashAfter => assert!(result.is_err()),
+                    _ => unreachable!(),
+                }
+                drop(store);
+                anchor.heal();
+                let mut reopened = open(&anchor, scope);
+                if matches!(
+                    fault,
+                    Fault::After | Fault::AfterUnreadable | Fault::CrashAfter
+                ) {
+                    frozen(&mut reopened, scope, Some(first));
+                } else {
+                    assert_eq!(reopened.status(), Ok(HistoryStatus::Active));
+                    assert_eq!(
+                        reopened.advance(conflict, [0; 32], [0; 32], observe),
+                        Err(HistoryError::Frozen)
+                    );
+                    frozen(&mut reopened, scope, Some(first));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn v7b_auto_freeze_races_both_orders() {
+        let scope = chain(13);
+        let first = point(scope, 1, 2, 4);
+        let conflict = point(scope, 1, 3, 4);
+        let next = point(scope, 2, 6, 7);
+        for observe in [false, true] {
+            // Freeze wins; in-flight ordinary publication cannot replace it.
+            let anchor = Anchor::default();
+            let mut live = bootstrap(&anchor, scope);
+            let pause = Arc::new(Pause::default());
+            let mut stale = open(
+                &Anchor {
+                    saved: anchor.saved.clone(),
+                    pause: Some(pause.clone()),
+                },
+                scope,
+            );
+            let worker = std::thread::spawn(move || {
+                stale.advance(next, first.content, first.issuance, false)
+            });
+            pause.entered();
+            assert_eq!(
+                live.advance(conflict, [0; 32], [0; 32], observe),
+                Err(HistoryError::Frozen)
+            );
+            pause.release();
+            assert_eq!(worker.join().unwrap(), Err(HistoryError::ReopenRequired));
+            frozen(&mut live, scope, Some(first));
+            // An ordinary advance wins before the first freeze CAS. The pair
+            // was already established on the old authenticated point; retain
+            // it and retry exact CAS on the new point, never overwrite it.
+            let anchor = Anchor::default();
+            let mut live = bootstrap(&anchor, scope);
+            let pause = Arc::new(Pause::default());
+            let mut stale = open(
+                &Anchor {
+                    saved: anchor.saved.clone(),
+                    pause: Some(pause.clone()),
+                },
+                scope,
+            );
+            let worker =
+                std::thread::spawn(move || stale.advance(conflict, [0; 32], [0; 32], observe));
+            pause.entered();
+            live.advance(next, first.content, first.issuance, false)
+                .unwrap();
+            pause.release();
+            assert_eq!(worker.join().unwrap(), Err(HistoryError::Frozen));
+            frozen(&mut live, scope, Some(next));
+            let State::Frozen(evidence) = Record::decode(&anchor.bytes().unwrap(), scope)
+                .unwrap()
+                .state
+            else {
+                panic!("missing persisted evidence");
+            };
+            assert_eq!(evidence.context, first.context);
+            assert_eq!(evidence.contents, [first.content, conflict.content]);
+        }
+    }
+
     #[test]
     fn v7_space_lease_and_cas_races() {
         let c = chain(13);
