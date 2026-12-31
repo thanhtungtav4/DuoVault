@@ -99,7 +99,14 @@ fn v2_grant_gates_real_and_copies() {
     let owner = same_material(1);
     let recipient = identity(2);
     let old = ContainerKey::generate(space(5, 1)).unwrap();
-    let raw = owner.grant(&old, recipient.public(), 7).unwrap();
+    let view = MemberGrantSnapshot::from_owner_view(
+        space(5, 1),
+        7,
+        owner.public(),
+        recipient.public(),
+        GrantMemberStatus::Active,
+    );
+    let raw = owner.grant(&old, recipient.public(), 7, &view).unwrap();
     // Scope and epoch are a single production Scope check; test both axes.
     for expected in [space(6, 1), space(5, 2)] {
         assert_eq!(
@@ -146,7 +153,14 @@ fn v2_grant_origin_and_device_real_and_copies() {
     let owner = same_material(1);
     let recipient = identity(2);
     let old = ContainerKey::generate(space(5, 1)).unwrap();
-    let raw = owner.grant(&old, recipient.public(), 7).unwrap();
+    let view = MemberGrantSnapshot::from_owner_view(
+        space(5, 1),
+        7,
+        owner.public(),
+        recipient.public(),
+        GrantMemberStatus::Active,
+    );
+    let raw = owner.grant(&old, recipient.public(), 7, &view).unwrap();
     let issuer_alias = same_material(9);
     assert_eq!(
         recipient
@@ -194,7 +208,14 @@ fn v2_grant_origin_and_device_real_and_copies() {
     // alone authenticates key, not the independent exact recipient identity.
     let member = same_material(3);
     let alias = same_material(4);
-    let for_member = owner.grant(&old, member.public(), 7).unwrap();
+    let view = MemberGrantSnapshot::from_owner_view(
+        space(5, 1),
+        7,
+        owner.public(),
+        member.public(),
+        GrantMemberStatus::Active,
+    );
+    let for_member = owner.grant(&old, member.public(), 7, &view).unwrap();
     assert_eq!(
         alias
             .accept_grant(&for_member, space(5, 1), 7, owner.public())
@@ -243,7 +264,14 @@ fn v2_grant_fresh_material_and_wrong_recipient_control() {
     writer.write(plain).unwrap();
     let (_, bytes) = writer.finish().unwrap();
     let wrapped = fresh.wrap_file_key(&new_dek, &file).unwrap();
-    let correct = owner.grant(&fresh, member.public(), 2).unwrap();
+    let view = MemberGrantSnapshot::from_owner_view(
+        space(5, 2),
+        2,
+        owner.public(),
+        member.public(),
+        GrantMemberStatus::Active,
+    );
+    let correct = owner.grant(&fresh, member.public(), 2, &view).unwrap();
     assert!(
         former
             .accept_grant(&correct, fresh.scope(), 2, owner.public())
@@ -262,16 +290,30 @@ fn v2_grant_fresh_material_and_wrong_recipient_control() {
     let old_relabel = ContainerKey::from_slice(fresh.scope(), past.expose()).unwrap();
     assert!(old_relabel.unwrap_file_key(&wrapped, &file).is_err());
     assert!(EncryptedFile::open(bytes.as_slice(), &old_dek, &file).is_err());
-    // Broken caller chooses former instead of member: real primitive will issue
-    // if told to. This is an authorization boundary gap, NOT a runtime claim.
-    let wrong = owner.grant(&fresh, former.public(), 2).unwrap();
-    let got = former
-        .accept_grant(&wrong, fresh.scope(), 2, owner.public())
-        .unwrap();
-    let got_dek = got.key.unwrap_file_key(&wrapped, &file).unwrap();
-    assert_eq!(got.key.expose(), fresh.expose());
-    assert_eq!(got_dek.expose(), new_dek.expose());
-    assert!(EncryptedFile::open(bytes.as_slice(), &got_dek, &file).is_ok());
+    // The independent active view authorizes only the intended member.
+    assert_eq!(
+        owner.grant(&fresh, former.public(), 2, &view).err(),
+        Some(Error::ContextMismatch)
+    );
+    for status in [GrantMemberStatus::Revoked, GrantMemberStatus::Unknown] {
+        let former_view = MemberGrantSnapshot::from_owner_view(
+            space(5, 2),
+            2,
+            owner.public(),
+            former.public(),
+            status,
+        );
+        assert_eq!(
+            owner.grant(&fresh, former.public(), 2, &former_view).err(),
+            Some(Error::ContextMismatch)
+        );
+    }
+    for version in [1, 3] {
+        assert_eq!(
+            owner.grant(&fresh, member.public(), version, &view).err(),
+            Some(Error::ContextMismatch)
+        );
+    }
     // Broken rotation reuses publicized old key material: actual wrapping opens.
     let repeated = old_relabel.wrap_file_key(&new_dek, &file).unwrap();
     assert_eq!(
