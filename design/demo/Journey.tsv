@@ -9,7 +9,7 @@ bio	Mở bằng sinh trắc học	Có thể đổi trong cài đặt máy chính
 backup	Sao lưu két	Bản sao mẫu trên cloud cá nhân. Không tải lên dữ liệu.	Bật sao lưu:vault::backup	Bỏ qua:vault::!backup
 unlock	Mở két	Máy chính  ·  Mai|Dùng mật khẩu mẫu để tiếp tục.	Mở bằng mật khẩu:vault::backup
 vault	Két của Mai	Riêng tư  /  Máy chính	Nhập tệp:pick	Bình minh · Xem ảnh:photo:photo	Sóng biển · Xem video:video:video	Space:spaces	Cài đặt:settings
-settings	Cài đặt	Mai  ·  Máy chính	Thiết bị:devices	Khóa khôi phục:reauth	Két:vault
+settings	Cài đặt	Mai  ·  Máy chính	Gói và dung lượng:quota	Thiết bị:devices	Khóa khôi phục:reauth	Két:vault
 reauth	Mở két để kiểm tra	Xác thực lại trên máy chính. Giới hạn thử chưa chốt.	Dùng mật khẩu mẫu:check
 check	Kiểm tra khóa	8 nhóm mẫu|MÂY  ·  SÔNG  ·  ĐỒI  ·  NẮNG|GIÓ  ·  BIỂN  ·  RỪNG  ·  SAO	Đối chiếu:match	Thử sai một nhóm:mismatch
 match	Khớp lúc kiểm tra	Đối chiếu mẫu trên máy.	Cài đặt:settings
@@ -81,3 +81,6 @@ secondary	Pixel 8 · Máy phụ	Thiết bị tin cậy  /  Không có két hoặ
 secondarySpace	Space · Chỉ xem	Máy phụ chỉ xem nội dung có quyền. Không thêm tệp hoặc thay đổi cấu hình.	Máy phụ:secondary
 secondaryDevice	Thiết bị tin cậy	Pixel 8  /  Máy phụ	Máy phụ:secondary
 # start unlock vault settings devices pair devices secondary secondarySpace secondary devices move devices recover restore restored devices revokeDevice devices
+quota	Gói và dung lượng	Miễn phí  /  5 GiB cho tổng Space sở hữu|1 Space sở hữu  ·  3 Space tham gia|Thành viên đóng góp tối đa 1,25 GiB. Tính theo byte sau đệm, gồm cả dữ liệu giữ 24 giờ.	Gói trả phí:paid	Cài đặt:settings
+paid	Cloud ứng dụng	Chưa công bố giá|Dung lượng trả phí chưa chốt. Không có giao dịch trong bản mẫu.	Gói miễn phí:quota
+# start unlock vault settings quota paid quota settings
