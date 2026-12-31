@@ -178,6 +178,7 @@ struct JourneyView: View {
                             Text(title).font(.caption).multilineTextAlignment(.center)
                         }.frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
                     }.buttonStyle(.plain).foregroundStyle(index == 3 ? Theme.danger : Theme.text)
+                        .accessibilityLabel(title)
                 }
             }.background(Theme.background.opacity(0.78), in: RoundedRectangle(cornerRadius: 20))
         case "progress":
