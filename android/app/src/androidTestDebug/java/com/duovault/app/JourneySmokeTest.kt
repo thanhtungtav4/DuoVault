@@ -21,6 +21,22 @@ class JourneySmokeTest {
     val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun previewStatesAndBackgroundLock() {
+        compose.onNodeWithText("Dữ liệu mẫu · Bắt đầu").performScrollTo().performClick()
+        listOf("Chưa có nội dung", "Đang tải…", "Không thể tải dữ liệu").forEach {
+            compose.onNodeWithText("Dữ liệu mẫu").performClick()
+            compose.onNodeWithText(it).assertExists()
+            compose.onNodeWithTag("go.email").assertDoesNotExist()
+        }
+        compose.onNodeWithText("Thử lại").performClick()
+        compose.onNodeWithTag("go.email").assertExists()
+        compose.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        compose.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        compose.onNodeWithText("Dữ liệu mẫu · Bắt đầu").assertExists()
+        compose.onNodeWithTag("demo.start").assertDoesNotExist()
+    }
+
+    @Test
     fun nativeScenarios() {
         val test = InstrumentationRegistry.getInstrumentation()
         val paths = test.context.assets.open("JourneySmoke.txt").bufferedReader().use { it.readLines() }

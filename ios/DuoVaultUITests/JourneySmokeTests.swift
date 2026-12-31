@@ -2,6 +2,27 @@ import XCTest
 
 final class JourneySmokeTests: XCTestCase {
     @MainActor
+    func testPreviewStatesAtLargeTextSize() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        app.launch()
+        let entry = app.buttons["Dữ liệu mẫu · Bắt đầu"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        if !entry.isHittable { app.swipeUp() }
+        entry.tap()
+        for message in ["Chưa có nội dung", "Đang tải…", "Không thể tải dữ liệu"] {
+            app.buttons["Dữ liệu mẫu"].tap()
+            XCTAssertTrue(app.staticTexts[message].exists)
+            XCTAssertFalse(app.buttons["go.email"].exists)
+        }
+        app.buttons["Thử lại"].tap()
+        XCTAssertTrue(app.buttons["go.email"].exists)
+        app.buttons["Khóa"].tap()
+        XCTAssertTrue(entry.exists)
+    }
+
+    @MainActor
     func testNativeScenarios() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -29,3 +29,40 @@ Chỉ xét đường dữ liệu mẫu trong RAM. Két thử, OTP và peer dev l
 |Lỗi|41|Chip|Chip|Thử lại|
 |Thu hồi|42|Chưa|Chưa|Đóng nội dung|
 |Xóa|43,34|Chưa|Chưa|Xác nhận, giữ 24 giờ và khôi phục|
+
+## Dùng bản Debug
+
+Chọn **Dữ liệu mẫu · Bắt đầu** tại màn khóa. Bấm **Tạo két** để đi từ đầu
+hoặc **Mở két có sẵn** để vào thẳng két trống. Các nút OTP dev, két thử và
+khung demo cũ vẫn độc lập. Nút **Khóa** kết thúc phiên. Không dùng thông tin thật.
+
+- Nhập ảnh hoặc video trước khi chọn Space → Tạo Space → Thêm từ két.
+  Chọn chế độ khi tạo. Với thời hạn 24 giờ, An có thể mô phỏng hết hạn.
+  Với Cùng online, An gửi yêu cầu và Mai duyệt từng phiên.
+- Mời An, chuyển vai trên chính thiết bị đang cầm và đối chiếu mã.
+  Chọn sai để xem nhánh từ chối. Muốn thử chuyển chủ, quay về vai Mai
+  rồi chọn Quản lý. Nhánh 7 ngày chỉ có sau khi Mai đóng tài khoản khi còn An.
+- Vào Cài đặt từ két để thử ghép máy, sao lưu, kiểm tra khóa, thông báo,
+  hạn mức, đổi email và đóng tài khoản. Cuộn khi dùng cỡ chữ lớn.
+- Bấm **Dữ liệu mẫu** trên đầu bất kỳ màn nào trong hành trình để chuyển qua
+  trống, đang tải, lỗi, nội dung. **Thử lại** khôi phục cùng bước.
+- Không có phiên đồng bộ giữa hai máy. Đồng hồ, ảnh minh họa, phát video,
+  mã, xác thực, thao tác cloud và sự kiện chụp đều là mô phỏng.
+  Thay đổi trạng thái xóa lịch sử điều hướng để không mở lại xác nhận cũ.
+
+## Bảo trì
+
+Hai app đọc cùng tài nguyên tiếng Việt `design/demo/Journey.tsv` trong Debug.
+Mỗi dòng gồm mã màn, tiêu đề, mô tả và các lựa chọn, ngăn bởi tab.
+Dấu `|` tách đoạn. Đoạn `?điều_kiện=nội_dung` chỉ hiện khi thỏa điều kiện.
+Mỗi lựa chọn có dạng `nhãn:đích:điều_kiện:thay_đổi`. Hai trường cuối tùy chọn.
+Các cờ cách nhau bằng dấu phẩy, tiền tố `!` yêu cầu cờ vắng mặt hoặc gỡ cờ,
+`reset` xóa toàn bộ cờ. Dòng `# start …` là đường đi cho unit test.
+
+`design/demo-tests/JourneySmoke.txt` chỉ đóng gói trong target UI test.
+Mỗi dòng bắt đầu từ màn chào, với từng bước chọn nút khả dụng đầu tiên
+dẫn tới mã màn tương ứng. XCUITest giữ attachment theo tên màn.
+Android chỉ kết xuất cây giao diện mẫu khi chạy instrumentation với
+`-e demoShots yes`, giữ FLAG_SECURE. Tránh chạy connectedAndroidTest khi có
+nhiều máy. Chỉ định serial trực tiếp với adb và UUID khi dùng xcodebuild.
+Kiểm tra hai artifact Release bằng `tools/mobile/check_release_artifact.py`.
