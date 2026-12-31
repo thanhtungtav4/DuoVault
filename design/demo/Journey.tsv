@@ -9,7 +9,7 @@ bio	Mở bằng sinh trắc học	Có thể đổi trong cài đặt máy chính
 backup	Sao lưu két	Bản sao mẫu trên cloud cá nhân. Không tải lên dữ liệu.	Bật sao lưu:vault::backup	Bỏ qua:vault::!backup
 unlock	Mở két	Máy chính  ·  Mai|Dùng mật khẩu mẫu để tiếp tục.	Mở bằng mật khẩu:vault::backup
 vault	Két của Mai	Riêng tư  /  Máy chính	Nhập tệp:pick	Bình minh · Xem ảnh:photo:photo	Sóng biển · Xem video:video:video	Space:spaces	Cài đặt:settings
-settings	Cài đặt	Mai  ·  Máy chính	Khóa và riêng tư:privacy	Thông báo:inbox	Gói và dung lượng:quota	Thiết bị:devices	Khóa khôi phục:reauth	Két:vault
+settings	Cài đặt	Mai  ·  Máy chính	Sao lưu:backups	Khóa và riêng tư:privacy	Thông báo:inbox	Gói và dung lượng:quota	Thiết bị:devices	Khóa khôi phục:reauth	Két:vault
 reauth	Mở két để kiểm tra	Xác thực lại trên máy chính. Giới hạn thử chưa chốt.	Dùng mật khẩu mẫu:check
 check	Kiểm tra khóa	8 nhóm mẫu|MÂY  ·  SÔNG  ·  ĐỒI  ·  NẮNG|GIÓ  ·  BIỂN  ·  RỪNG  ·  SAO	Đối chiếu:match	Thử sai một nhóm:mismatch
 match	Khớp lúc kiểm tra	Đối chiếu mẫu trên máy.	Cài đặt:settings
@@ -97,3 +97,7 @@ revoked	Quyền xem đã dừng	Không cấp vé mới. Vé cũ tối đa 90 gi�
 # start unlock vault settings privacy privacy settings
 leave	Rời Mùa hè?	An sẽ mất quyền xem. Muốn trở lại cần lời mời mới và đối chiếu lại.	Xác nhận rời:room::!joined,!session,!transfer	Ở lại:member
 # start unlock vault spaces cloud mode policy review room invite link receive compare approve confirm member leave room invite
+backups	Sao lưu két	Máy chính  /  Kiểm tra thử không ghi đè két.|Bản cloud và máy chính thuộc hai miền lỗi khác nhau.	Bật sao lưu:backups:!backup:backup	Kiểm tra bản ghim:verifyBackup:backup	Đổi đích:changeBackup:backup	Xác thực và tắt:backups:backup:!backup	Cài đặt:settings
+verifyBackup	Bản ghim · 28 tháng 12	Xác minh gần nhất hôm nay  /  Mốc 18|Kiểm tra thử bản mẫu, không ghi đè.	Sao lưu:backups
+changeBackup	Đổi đích sang ổ ngoài	Cần xác thực trên máy chính và thông báo thiết bị tin cậy.	Xác thực đổi đích:backups::external	Hủy:backups
+# start unlock vault settings backups verifyBackup backups changeBackup backups settings
