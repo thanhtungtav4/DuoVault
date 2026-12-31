@@ -94,6 +94,7 @@ struct JourneyModeChoices: View {
             Text("24 giờ").font(.caption.bold()).padding(8).foregroundStyle(Theme.accent)
                 .background(Theme.accent.opacity(0.12), in: Capsule())
         }
+        Spacer(minLength: 12)
         Button("Tiếp tục") { choose(choices[selected]) }
             .font(.body.bold()).frame(maxWidth: .infinity, minHeight: 48)
             .foregroundStyle(Theme.onAccent).background(Theme.accent, in: RoundedRectangle(cornerRadius: 18))

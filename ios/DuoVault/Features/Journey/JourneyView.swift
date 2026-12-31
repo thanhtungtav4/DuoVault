@@ -25,6 +25,9 @@ struct JourneyView: View {
     @State private var sample: Int?
     @State private var filter = 0
     @State private var unavailable: String?
+    @State private var sheetSource: Journey?
+    private let sheetBackdrops: Set<String> = ["original", "renew", "session"]
+    private let centeredStyles: Set<String> = ["warning", "danger", "status", "clock", "code", "progress"]
     private let steps = ["email": "1/6", "otp": "2/6", "password": "3/6", "key": "4/6", "bio": "5/6",
                          "backup": "6/6", "cloud": "1/3", "mode": "2/3", "policy": "3/3"]
     private let displayTitles = ["start": "Két riêng cho bạn.\nSpace cho hai người.", "unlock": "Két đang khóa",
@@ -44,6 +47,16 @@ struct JourneyView: View {
     private var style: String { Self.layouts[route] ?? "" }
     private var hasSpace: Bool { route == "spaces" && !journey.choices.contains { $0.target == "cloud" } }
     private var root: Bool { tabs.contains(route) }
+    private var viewerVideo: Bool { route.hasSuffix("Video") || ["video", "playing"].contains(route) }
+    private var centerShort: Bool {
+        centeredStyles.contains(style) || (!root && ["list", "messages", "space", "options"].contains(style)
+            && journey.choices.count == 1 && journey.paragraphs.count <= 2)
+    }
+
+    private func select(_ item: Journey.Choice) {
+        sheetSource = sheetBackdrops.contains(item.target) ? journey : nil
+        journey.select(item)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -60,7 +73,7 @@ struct JourneyView: View {
                 Spacer()
                 if let step = steps[route] { Text(step).font(.caption).foregroundStyle(Theme.textSecondary) }
                 if route == "spaces", preview == 0, let item = journey.choices.first(where: { $0.target == "cloud" }) {
-                    Button { journey.select(item) } label: { toolbarIcon("plus", tint: Theme.accent) }
+                    Button { select(item) } label: { toolbarIcon("plus", tint: Theme.accent) }
                         .accessibilityLabel("Tạo Space").accessibilityIdentifier("go.cloud")
                 }
                 Button(action: lock) { toolbarIcon("lock", tint: Theme.accent) }.accessibilityLabel("Khóa")
@@ -73,13 +86,15 @@ struct JourneyView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
                             if preview == 0 {
-                                if ["start", "unlock"].contains(route) { Spacer(minLength: 16) }
+                                if ["start", "unlock"].contains(route) || centerShort { Spacer(minLength: 16) }
                                 if style == "sheet" {
                                     if route.hasPrefix("add") {
                                         JourneyLandscape(video: route == "addVideo").frame(height: 208)
                                             .clipShape(RoundedRectangle(cornerRadius: 22))
                                     }
-                                    Spacer()
+                                    if sheetBackdrops.contains(route), let source = sheetSource {
+                                        sheetBackdrop(source)
+                                    } else { Spacer() }
                                     Capsule().fill(Theme.surface3).frame(width: 48, height: 4).frame(maxWidth: .infinity)
                                 }
                                 if style == "dial" { JourneyDial(symbol: route == "bio" ? "faceid" : "lock.fill") }
@@ -92,12 +107,14 @@ struct JourneyView: View {
                                     .multilineTextAlignment(route == "unlock" ? .center : .leading)
                             }
                             if preview == 0, journey.page != nil {
-                                illustration(height: bounds.size.height)
+                                illustration
                                 paragraphs
                                 if ["vault", "room"].contains(route) { showcase } else if style != "viewer" { gallery }
-                                if !["profile", "list", "options", "sheet", "messages"].contains(style) && !hasSpace { Spacer() }
+                                if route != "mode" && (centerShort || !["profile", "list", "options", "sheet", "messages", "viewer"].contains(style)) && !hasSpace {
+                                    Spacer()
+                                }
                                 if route == "mode" {
-                                    JourneyModeChoices(choices: journey.choices) { journey.select($0) }
+                                    JourneyModeChoices(choices: journey.choices, choose: select)
                                 } else { controls }
                             } else {
                                 if preview == 2 { ProgressView(value: 0.5) }
@@ -112,17 +129,20 @@ struct JourneyView: View {
                         .frame(maxWidth: .infinity, minHeight: max(0, bounds.size.height - 16), alignment: .topLeading)
                         .padding(.horizontal, 20).padding(.vertical, 8)
                     }
+                    .background {
+                        if style == "viewer", preview == 0 { JourneyLandscape(video: viewerVideo) }
+                    }
                     .id(route + String(preview))
                 }
                 if preview == 0 && (root || route == "room") && !typeSize.isAccessibilitySize {
                     VStack(alignment: .trailing, spacing: 4) {
                         if route == "vault", let item = journey.choices.first(where: { $0.target == "pick" }) {
-                            Button { journey.select(item) } label: { Label("Nhập", systemImage: "plus") }
+                            Button { select(item) } label: { Label("Nhập", systemImage: "plus") }
                                 .buttonStyle(JourneyButton(primary: true, compact: true))
                                 .accessibilityIdentifier("go.pick")
                         }
                         if route == "room", let item = journey.choices.first(where: { $0.target == "add" }) {
-                            Button { journey.select(item) } label: { Label(item.label, systemImage: "plus") }
+                            Button { select(item) } label: { Label(item.label, systemImage: "plus") }
                                 .buttonStyle(JourneyButton(primary: true)).accessibilityIdentifier("go.add")
                         }
                         if root { dock }
@@ -138,19 +158,16 @@ struct JourneyView: View {
         } message: { Text("Chưa có trong bản mẫu") }
     }
 
-    @ViewBuilder private func illustration(height: CGFloat) -> some View {
+    @ViewBuilder private var illustration: some View {
         switch style {
         case "viewer":
-            let video = route.hasSuffix("Video") || ["video", "playing"].contains(route)
-            JourneyLandscape(video: video).frame(height: max(240, height - 212))
-                .overlay(alignment: .topLeading) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(journey.page?.title ?? "").font(.headline)
-                            .accessibilityAddTraits(.isHeader).accessibilityIdentifier("demo." + route)
-                        Text(journey.paragraphs.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.textSecondary)
-                    }.padding(16).background(Theme.background.opacity(0.78), in: RoundedRectangle(cornerRadius: 16))
-                }.padding(.horizontal, -20)
-            if video { ProgressView(value: route == "playing" ? 0.5 : 0).tint(Theme.accent) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(journey.page?.title ?? "").font(.headline)
+                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("demo." + route)
+                Text(journey.paragraphs.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.textSecondary)
+            }.padding(16).background(Theme.background.opacity(0.78), in: RoundedRectangle(cornerRadius: 16))
+            Spacer(minLength: 216)
+            if viewerVideo { ProgressView(value: route == "playing" ? 0.5 : 0).tint(Theme.accent) }
             let owner = ["photo", "video", "playing", "spacePhoto", "spaceVideo"].contains(route)
             let tools = Array(["Vào Space", "Xuất", "Thông tin", "Xóa"].enumerated()).filter { owner || $0.offset == 2 }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: owner ? (typeSize.isAccessibilitySize ? 2 : 4) : 1)) {
@@ -162,7 +179,7 @@ struct JourneyView: View {
                         }.frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
                     }.buttonStyle(.plain).foregroundStyle(index == 3 ? Theme.danger : Theme.text)
                 }
-            }
+            }.background(Theme.background.opacity(0.78), in: RoundedRectangle(cornerRadius: 20))
         case "progress":
             if route == "restore" { JourneyDial(symbol: "arrow.clockwise") }
             else { JourneyDial(mark: "66%", progress: 0.66) }
@@ -209,7 +226,7 @@ struct JourneyView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 16))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(title).font(.headline)
-                        chip(["Còn 5 ngày", "Cùng online", "Hết hạn"][index], tint: index == 2 ? Theme.warning : Theme.accent)
+                        chip(["24 giờ từ lúc tham gia", "Cùng online", "Hết hạn"][index], tint: index == 2 ? Theme.warning : Theme.accent)
                     }
                     Spacer(minLength: 8)
                     Image(systemName: "person.2").foregroundStyle(Theme.textSecondary).accessibilityHidden(true)
@@ -306,7 +323,8 @@ struct JourneyView: View {
             } else if ["warning", "status", "danger", "clock", "sheet", "options"].contains(style) {
                 let tint = style == "danger" ? Theme.danger : style == "warning" ? Theme.warning : Theme.accent
                 HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: style == "clock" ? "clock" : "checkmark.shield")
+                    Image(systemName: style == "clock" ? "clock" :
+                        ["warning", "danger"].contains(style) ? "exclamationmark.triangle" : "checkmark.shield")
                         .foregroundStyle(tint).frame(width: 20).accessibilityHidden(true)
                     Text(line).foregroundStyle(Theme.textSecondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
@@ -324,7 +342,7 @@ struct JourneyView: View {
             HStack(alignment: .top, spacing: 6) {
                 ForEach(files, id: \.target) { item in
                     let video = item.target.hasSuffix("Video") || item.target == "video"
-                    Button { journey.select(item) } label: {
+                    Button { select(item) } label: {
                         VStack(alignment: .leading, spacing: 0) {
                             JourneyLandscape(video: video).frame(height: 154).overlay(alignment: .bottomTrailing) {
                                 if video { Text("▶ 00∶18").font(.caption).padding(5).background(Theme.background) }
@@ -350,11 +368,11 @@ struct JourneyView: View {
             settingsGroup("Két", actions.filter { ["backups", "quota", "reauth"].contains($0.target) })
             settingsGroup("Bảo mật", actions.filter { ["privacy", "devices"].contains($0.target) })
             settingsGroup("Tài khoản", actions.filter { ["inbox", "changeEmail", "delay", "changed", "close"].contains($0.target) })
-        } else {
+        } else if !actions.isEmpty {
             VStack(spacing: 4) {
                 ForEach(Array(actions.enumerated()), id: \.offset) { index, item in
                     if hasSpace {
-                        Button { journey.select(item) } label: {
+                        Button { select(item) } label: {
                             HStack {
                                 JourneyLandscape(video: false).frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 16))
                                 VStack(alignment: .leading) {
@@ -369,7 +387,7 @@ struct JourneyView: View {
                             }.padding(14).background(Theme.surface1, in: RoundedRectangle(cornerRadius: 22))
                         }.buttonStyle(.plain).accessibilityIdentifier("go." + item.target)
                     } else {
-                        Button { journey.select(item) } label: {
+                        Button { select(item) } label: {
                             if item.destructive || item.target == "pick" {
                                 Label(item.target == "pick" ? "Nhập" : item.label, systemImage: item.destructive ? "trash" : "plus")
                             } else if route == "invite" && item.target == "link" {
@@ -389,11 +407,27 @@ struct JourneyView: View {
             Divider().overlay(Theme.surface3)
             Text("Mô phỏng").font(.caption.bold()).foregroundStyle(Theme.warning)
             ForEach(demo, id: \.label) { item in
-                Button(item.label) { journey.select(item) }
+                Button(item.label) { select(item) }
                     .buttonStyle(JourneyButton(danger: item.destructive, tint: Theme.warning))
                     .accessibilityIdentifier("go." + item.target)
             }
         }
+    }
+
+    private func sheetBackdrop(_ source: Journey) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(source.page?.title ?? "").font(.title.bold())
+            ForEach(Array(source.paragraphs.prefix(2).enumerated()), id: \.offset) { _, line in
+                Text(line).foregroundStyle(Theme.textSecondary)
+            }
+            JourneyLandscape(video: source.route.hasSuffix("Video")).frame(height: 112)
+                .clipShape(RoundedRectangle(cornerRadius: 20))
+            if source.route.hasPrefix("import") { ProgressView(value: 0.66).tint(Theme.accent) }
+        }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Theme.surface1).blur(radius: 5)
+            .overlay(Theme.background.opacity(0.5))
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .accessibilityHidden(true).allowsHitTesting(false)
     }
 
     private func toolbarIcon(_ name: String, tint: Color = Theme.text) -> some View {
@@ -412,7 +446,7 @@ struct JourneyView: View {
             Text("12 mục minh họa" + (files.isEmpty ? "" : "  ·  \(files.count) tệp trong hành trình"))
                 .foregroundStyle(Theme.textSecondary)
             if route == "vault" {
-                chip(journey.flags.contains("backup") ? "Đã bật sao lưu" : "Chưa bật sao lưu")
+                chip(journey.flags.contains("backup") ? "Đã bật sao lưu" : "Chưa sao lưu")
                 HStack(spacing: 4) {
                     ForEach(Array(["Tất cả", "Ảnh", "Video"].enumerated()), id: \.offset) { i, name in
                         Button { filter = i } label: {
@@ -451,7 +485,7 @@ struct JourneyView: View {
             Text(heading).font(.caption.bold()).foregroundStyle(Theme.textSecondary).accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {
                 ForEach(Array(actions.enumerated()), id: \.offset) { index, item in
-                    Button { journey.select(item) } label: {
+                    Button { select(item) } label: {
                         HStack(spacing: 8) {
                             Image(systemName: settingsIcon(item.target)).frame(width: 24).accessibilityHidden(true)
                             Text(item.label)
