@@ -162,6 +162,139 @@ struct DeviceFact<'a> {
     primary: bool,
 }
 
+// Independently authenticated historical transition facts, not proposed flags
+// and not the receipt's untrusted issuance clock. Test-only authority model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExpiryOrigin {
+    Creation,
+    Join,
+}
+#[derive(Clone, Copy)]
+struct ExpiryTerm {
+    origin: ExpiryOrigin,
+    seconds: u64,
+}
+#[derive(Clone, Copy)]
+struct ConfigEvidence {
+    now: u64,
+    created_at: u64,
+    joined_at: Option<u64>,
+    prior: Option<ExpiryTerm>,
+    proposed: Option<ExpiryTerm>,
+}
+impl ConfigEvidence {
+    fn deadline(self, term: Option<ExpiryTerm>) -> Option<Option<u64>> {
+        let Some(term) = term else {
+            return Some(None);
+        };
+        if term.seconds == 0 {
+            return None;
+        }
+        let base = match term.origin {
+            ExpiryOrigin::Creation => Some(self.created_at),
+            ExpiryOrigin::Join => self.joined_at,
+        };
+        match base {
+            Some(b) => b.checked_add(term.seconds).map(Some),
+            None => Some(None),
+        }
+    }
+    fn permits(self, before: &SnapshotV2<'_>, after: &SnapshotV2<'_>) -> bool {
+        self.created_at <= self.now
+            && self.joined_at.is_some() == before.member.is_some()
+            && self
+                .joined_at
+                .is_none_or(|t| self.created_at <= t && t <= self.now)
+            && self.deadline(self.prior) == Some(before.policy_deadline)
+            && self.deadline(self.proposed) == Some(after.policy_deadline)
+            && !before.expired
+            && before.policy_deadline.is_none_or(|d| d > self.now)
+            && after.policy_deadline.is_none_or(|d| d > self.now)
+            && (self.joined_at.is_none()
+                || self.proposed.is_none_or(|next| {
+                    self.prior.map_or(next.origin == ExpiryOrigin::Join, |old| {
+                        old.origin == next.origin
+                    })
+                }))
+    }
+}
+#[derive(Clone, Copy)]
+struct TransferEvidence {
+    recipient: [u8; 16],
+    destination: [u8; 16],
+    verified_copy: bool,
+    authorized_storage: bool,
+    now: u64,
+    // None is explicit unlimited, not missing evidence (outer Option).
+    deadline: Option<u64>,
+    used_after: u64,
+    limit: u64,
+    owned_before: u32,
+    max_owned: u32,
+}
+impl TransferEvidence {
+    fn over_limit(self) -> bool {
+        self.used_after > self.limit || self.owned_before >= self.max_owned
+    }
+    fn permits(self, recipient: [u8; 16]) -> bool {
+        self.recipient == recipient
+            && self.destination != [0; 16]
+            && self.verified_copy
+            && self.authorized_storage
+            && self.deadline.is_none_or(|d| d > self.now)
+    }
+}
+#[derive(Clone, Copy)]
+enum TransitionEvidence {
+    Configuration(ConfigEvidence),
+    Transfer(TransferEvidence),
+}
+impl TransitionEvidence {
+    fn bind(self, w: &mut Writer) {
+        match self {
+            Self::Configuration(e) => {
+                w.u8(1)
+                    .u64(e.now)
+                    .u64(e.created_at)
+                    .u8(u8::from(e.joined_at.is_some()));
+                if let Some(t) = e.joined_at {
+                    w.u64(t);
+                }
+                for term in [e.prior, e.proposed] {
+                    match term {
+                        None => {
+                            w.u8(0);
+                        }
+                        Some(t) => {
+                            w.u8(match t.origin {
+                                ExpiryOrigin::Creation => 1,
+                                ExpiryOrigin::Join => 2,
+                            })
+                            .u64(t.seconds);
+                        }
+                    }
+                }
+            }
+            Self::Transfer(e) => {
+                w.u8(2)
+                    .bytes(&e.recipient)
+                    .bytes(&e.destination)
+                    .u8(u8::from(e.verified_copy))
+                    .u8(u8::from(e.authorized_storage))
+                    .u64(e.now)
+                    .u8(u8::from(e.deadline.is_some()));
+                if let Some(d) = e.deadline {
+                    w.u64(d);
+                }
+                w.u64(e.used_after)
+                    .u64(e.limit)
+                    .u32(e.owned_before)
+                    .u32(e.max_owned);
+            }
+        }
+    }
+}
+
 // Independent authoritative flags, not interchangeable states.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone)]
@@ -186,6 +319,7 @@ struct SnapshotV2<'a> {
     item_root: Hash,
     devices: Vec<DeviceFact<'a>>,
     intent: Intent,
+    evidence: Option<TransitionEvidence>,
 }
 
 impl SnapshotV2<'_> {
@@ -275,6 +409,11 @@ impl SnapshotV2<'_> {
         for (account, device) in &self.device_fences {
             s.bytes(account).bytes(device);
         }
+        if let Some(evidence) = self.evidence {
+            evidence.bind(&mut s);
+        } else {
+            s.u8(0);
+        }
         Ok((policy, member, hash(STATE, &s.finish())))
     }
 
@@ -333,6 +472,13 @@ fn actor_matches(intent: Intent, before: &SnapshotV2<'_>, rule: Rule) -> bool {
             };
             permitted
                 && d.primary
+                && !before.account_cuts.contains(&account)
+                // Only the already-established closure recipient copy/commit survives an owner cut.
+                && (!before.account_cuts.contains(&before.owner)
+                    || (account != before.owner
+                        && matches!((intent.operation, before.phase),
+                            (Operation::BeginTransferCopy, CLOSURE)
+                            | (Operation::CommitTransfer, CLOSURE_COPY))))
                 && !before
                     .device_fences
                     .contains(&(account, *device.as_bytes()))
@@ -601,6 +747,7 @@ fn same_payload(a: &SnapshotV2<'_>, b: &SnapshotV2<'_>) -> bool {
         item_root,
         devices: _,
         intent: _,
+        evidence: _, // per-transition witness is not durable payload
     } = a;
     *owner == b.owner
         && *member == b.member
@@ -711,6 +858,9 @@ fn payload_transition(before: &SnapshotV2<'_>, after: &SnapshotV2<'_>, op: Opera
         return false;
     }
     let mut expected = before.clone();
+    if after.evidence.is_some() && !matches!(op, ConfigChange | CommitTransfer) {
+        return false;
+    }
     expected.phase = after.phase;
     let mut effect = true;
     match op {
@@ -781,10 +931,17 @@ fn payload_transition(before: &SnapshotV2<'_>, after: &SnapshotV2<'_>, op: Opera
             expected.owner = new_owner;
             expected.member = None;
             expected.devices.retain(|d| d.account == new_owner);
-            expected.storage = after.storage;
+            let Some(TransitionEvidence::Transfer(e)) = after.evidence else {
+                return false;
+            };
+            if !e.permits(new_owner) {
+                return false;
+            }
+            expected.storage = e.destination;
+            expected.policy_deadline = e.deadline;
             expected.cloud_lock = false;
             expected.expired = false;
-            expected.over_limit = after.over_limit;
+            expected.over_limit = e.over_limit();
             // Authority tombstones stay even if their account/device leaves.
             if before.storage == after.storage
                 || before.security_lock
@@ -805,12 +962,11 @@ fn payload_transition(before: &SnapshotV2<'_>, after: &SnapshotV2<'_>, op: Opera
             {
                 return false;
             }
-            if before.phase == after.phase {
-                if before.expired || after.expired == before.expired {
-                    return false;
-                }
-                expected.expired = true;
+            if before.phase == after.phase && before.expired {
+                return false;
             }
+            // Recovery changes phase, not the independently expired deadline.
+            expected.expired = true;
         }
         ExtendSpace => {
             if !before.expired
@@ -857,6 +1013,9 @@ fn payload_transition(before: &SnapshotV2<'_>, after: &SnapshotV2<'_>, op: Opera
                 return false;
             };
             if before.member.is_some()
+                || !before.member_add_allowed
+                || before.cloud_phase != 0
+                || before.account_cuts.contains(&before.owner)
                 || before.security_lock
                 || before.cloud_lock
                 || before.expired
@@ -888,6 +1047,12 @@ fn payload_transition(before: &SnapshotV2<'_>, after: &SnapshotV2<'_>, op: Opera
             effect = before.item_root != after.item_root;
         }
         ConfigChange => {
+            let Some(TransitionEvidence::Configuration(e)) = after.evidence else {
+                return false;
+            };
+            if !e.permits(before, after) {
+                return false;
+            }
             expected.config_root = after.config_root;
             expected.policy_deadline = after.policy_deadline;
             expected.member_add_allowed = after.member_add_allowed;
@@ -1055,6 +1220,7 @@ enum Bootstrap<'a> {
     Fresh,
     // Independently confirmed pre-receipt Space head; no reset of ordinal.
     Legacy(Box<LegacyProof<'a>>),
+    LegacyUnanchored,
 }
 struct LegacyProof<'a> {
     snapshot: SnapshotV2<'a>,
@@ -1098,6 +1264,7 @@ fn check_bootstrap(
             }
             Ok(None)
         }
+        Bootstrap::LegacyUnanchored => Err(Error::ContextMismatch),
         Bootstrap::Legacy(proof) => {
             let LegacyProof {
                 snapshot,
@@ -1128,7 +1295,10 @@ fn check_bootstrap(
 // Model of atomic one-time registration by the actual Space row. No receipt
 // minted for an arbitrary candidate; no second genesis even with a new ID.
 #[derive(Default)]
-struct BootstrapRegistry(Vec<(ChainIdentity, Hash)>);
+struct BootstrapRegistry(
+    Vec<(ChainIdentity, Hash)>,
+    std::sync::Mutex<BTreeSet<[u8; 16]>>,
+);
 impl BootstrapRegistry {
     fn register(
         &mut self,
@@ -1161,6 +1331,10 @@ impl BootstrapRegistry {
     fn contains(&self, r: &ReceiptV2) -> bool {
         self.0.contains(&(r.chain, r.digest()))
     }
+    // Shared authority ledger, not per-client trust marker.
+    fn consume_resolution(&self, request: [u8; 16]) -> bool {
+        self.1.lock().is_ok_and(|mut used| used.insert(request))
+    }
 }
 
 // A checkpoint is independently signed; this is not a receipt-signing-key
@@ -1186,6 +1360,7 @@ mod closed {
         proof: Vec<ReceiptV2>,
         anchor: Option<Anchor>,
         manifest_owner: Option<[u8; 16]>,
+        manifest_membership: Option<u64>,
     }
     impl Checked {
         fn latest(&self) -> &ReceiptV2 {
@@ -1336,6 +1511,7 @@ mod closed {
             }
             let mut anchor = check_bootstrap(self.bootstrap, snap, first.receipt)?;
             let mut manifest_owner = None;
+            let mut manifest_membership = None;
             operations.insert(first.receipt.intent.id);
             for pair in steps.windows(2) {
                 let prior = pair[0].receipt;
@@ -1365,7 +1541,10 @@ mod closed {
                     let signer = after
                         .device(account, device)
                         .ok_or(Error::UnauthorizedSigner)?;
-                    if !after.can_write(account, device) {
+                    if !after.can_write(account, device)
+                        || (account != after.owner
+                            && manifest_membership != Some(after.fence.membership))
+                    {
                         return Err(Error::UnauthorizedSigner.into());
                     }
                     let raw = step.manifest.ok_or(Error::MissingLinks)?;
@@ -1393,6 +1572,7 @@ mod closed {
                     }
                     anchor = Some(new_anchor);
                     manifest_owner = Some(r.owner);
+                    manifest_membership = Some(r.fence.membership);
                 } else if step.manifest.is_some() {
                     return Err(Error::ContextMismatch.into());
                 }
@@ -1401,6 +1581,7 @@ mod closed {
                 proof,
                 anchor,
                 manifest_owner,
+                manifest_membership,
             })
         }
 
@@ -1516,6 +1697,10 @@ mod closed {
                 .last_key_value()
                 .ok_or(Error::ContextMismatch)?;
             if auth.account != snap.owner
+                || snap.account_cuts.contains(&auth.account)
+                || snap
+                    .device_fences
+                    .contains(&(auth.account, *auth.device.as_bytes()))
                 || !snap
                     .device(auth.account, auth.device)
                     .is_some_and(|d| d.primary)
@@ -1538,6 +1723,9 @@ mod closed {
                 || checked.latest().digest() != selected.digest()
             {
                 return Err(Error::ContextMismatch.into());
+            }
+            if !self.registry.consume_resolution(auth.request) {
+                return Err(Error::UnauthorizedSigner.into());
             }
             local.status = LocalStatus::ReconciledReadOnly;
             Ok(ReconciledReadOnly(checked))
@@ -1564,6 +1752,8 @@ mod closed {
             if pos.manifest_version != latest.fence.manifest_version
                 || anchor.scope().epoch() != latest.fence.epoch
                 || ctx.0.manifest_owner != Some(latest.owner)
+                || (live.row.account != latest.owner
+                    && ctx.0.manifest_membership != Some(latest.fence.membership))
                 || !snap.can_write(live.row.account, live.row.actor)
             {
                 return Err(Error::ContextMismatch.into());
@@ -1777,6 +1967,7 @@ fn fresh_snapshot(f: &Fixture) -> SnapshotV2<'_> {
         item_root: [20; 32],
         devices: vec![owner_fact(f)],
         intent: intent(Operation::Create, 1, owner_actor(f)),
+        evidence: None,
     }
 }
 fn bumped(f: Fence, d: [u8; 6]) -> Fence {
@@ -1857,6 +2048,7 @@ impl<'a> Journey<'a> {
         let mut s = self.snap().clone();
         s.fence = bumped(s.fence, op.rule().delta);
         s.intent = intent(op, seq, actor);
+        s.evidence = None;
         edit(&mut s);
         let r = signed_receipt(
             self.f,
@@ -1882,6 +2074,7 @@ impl<'a> Journey<'a> {
         let mut s = self.snap().clone();
         s.fence = bumped(s.fence, M);
         s.intent = intent(Operation::ManifestReconcile, seq, actor);
+        s.evidence = None;
         let old = self
             .bytes
             .iter()
@@ -2129,6 +2322,7 @@ fn q_owner_transfer_invalidates_and_blocks_old_base() {
     j.push_state(Operation::CommitTransfer, member_actor(&f), |s| {
         s.phase = OPEN;
         s.storage = [98; 16];
+        s.evidence = Some(u_transfer_evidence([98; 16]));
         s.owner = MEMBER_ACCOUNT;
         s.member = None;
         s.devices = vec![member_fact(&f)];
@@ -3335,6 +3529,7 @@ fn q_reconciliation_requires_current_owner_after_transfer() {
     j.push_state(Operation::CommitTransfer, member_actor(&f), |s| {
         s.phase = OPEN;
         s.storage = [98; 16];
+        s.evidence = Some(u_transfer_evidence([98; 16]));
         s.owner = MEMBER_ACCOUNT;
         s.member = None;
         s.devices = vec![member_fact(&f)];
@@ -3612,6 +3807,33 @@ fn q_registry_primary_cut_denies_even_if_fixture_write_bit_true() {
 // Individually constructed legal transitions. This is a separate test oracle,
 // not a call to payload_transition, phase_edge, or the production domain.
 #[allow(clippy::too_many_lines)]
+fn u_transfer_evidence(destination: [u8; 16]) -> TransitionEvidence {
+    TransitionEvidence::Transfer(TransferEvidence {
+        recipient: MEMBER_ACCOUNT,
+        destination,
+        verified_copy: true,
+        authorized_storage: true,
+        now: 100,
+        deadline: Some(10_000),
+        used_after: 100,
+        limit: 1000,
+        owned_before: 0,
+        max_owned: 1,
+    })
+}
+fn u_config_evidence() -> TransitionEvidence {
+    let term = ExpiryTerm {
+        origin: ExpiryOrigin::Creation,
+        seconds: 10_000,
+    };
+    TransitionEvidence::Configuration(ConfigEvidence {
+        now: 100,
+        created_at: 0,
+        joined_at: Some(10),
+        prior: Some(term),
+        proposed: Some(term),
+    })
+}
 fn r_example(f: &Fixture, op: Operation) -> Option<(SnapshotV2<'_>, SnapshotV2<'_>)> {
     use Operation::*;
     let j = Journey::base(f);
@@ -3657,6 +3879,7 @@ fn r_example(f: &Fixture, op: Operation) -> Option<(SnapshotV2<'_>, SnapshotV2<'
             a.member = None;
             a.devices = vec![member_fact(f)];
             a.storage = [49; 16];
+            a.evidence = Some(u_transfer_evidence([49; 16]));
         }
         BeginAccountClosureTransfer => {
             a.phase = 3;
@@ -3688,7 +3911,10 @@ fn r_example(f: &Fixture, op: Operation) -> Option<(SnapshotV2<'_>, SnapshotV2<'
             a.devices.truncate(1);
         }
         ChangeDeleteMode => a.delete_mode = 1,
-        ConfigChange => a.config_root = [66; 32],
+        ConfigChange => {
+            a.config_root = [66; 32];
+            a.evidence = Some(u_config_evidence());
+        }
         CloudBeginManual | CloudBeginAutomatic => a.cloud_phase = 1,
         CloudVerify => a.cloud_phase = 2,
         CloudAbortOwner | CloudAbortSystem => a.cloud_phase = 4,
@@ -3917,10 +4143,10 @@ fn r_operation_actor_field_cross_product() {
                 // Only alternate values of declared variable projections are
                 // accepted; all unrelated changes and invalid directions deny.
                 let allowed = match field {
-                    2 => matches!(op, ExtendSpace | ConfigChange),
-                    8 => op == CommitTransfer,
+                    2 => op == ExtendSpace,
+                    8 => false,
                     12 | 13 => op == ConfigChange,
-                    15 => matches!(op, CommitTransfer | CloudCommit),
+                    15 => op == CloudCommit,
                     16 => matches!(
                         op,
                         UploadCommit
@@ -4224,7 +4450,10 @@ fn r_legal_phase_alternatives_and_no_cross_cause_reset() {
     let mut a = b.clone();
     a.phase = 6;
     assert!(r_check(&f, &b, &a, RequestDelete, owner_actor(&f)));
+    assert!(!r_check(&f, &b, &a, ObserveSpaceExpiry, Actor::System));
+    a.expired = true;
     assert!(r_check(&f, &b, &a, ObserveSpaceExpiry, Actor::System));
+    a.expired = false;
     a.phase = 5;
     assert!(!r_check(&f, &b, &a, RequestDelete, owner_actor(&f)));
     assert!(!r_check(&f, &b, &a, ObserveSpaceExpiry, Actor::System));
@@ -4244,7 +4473,7 @@ fn r_legal_phase_alternatives_and_no_cross_cause_reset() {
     b.phase = 6;
     a = b.clone();
     a.closure_delete = true;
-    assert!(r_check(
+    assert!(!r_check(
         &f,
         &b,
         &a,
@@ -4565,6 +4794,12 @@ fn r_join_is_not_replacement_and_terminal_leftovers_hold() {
     a.over_limit = false;
     assert!(r_check(&f, &b, &a, CommitTransfer, member_actor(&f)));
     a.over_limit = true;
+    assert!(!r_check(&f, &b, &a, CommitTransfer, member_actor(&f)));
+    let Some(TransitionEvidence::Transfer(mut e)) = a.evidence else {
+        unreachable!()
+    };
+    e.used_after = e.limit + 1;
+    a.evidence = Some(TransitionEvidence::Transfer(e));
     assert!(r_check(&f, &b, &a, CommitTransfer, member_actor(&f)));
 }
 
@@ -4711,4 +4946,175 @@ fn r_nonterminal_cleanup_and_unknown_cut_targets_refused() {
     assert!(!r_check(&f, &b, &a, CloudConfirmCleanup, Actor::System));
     b.cloud_phase = 2;
     assert!(!r_check(&f, &b, &a, CloudConfirmCleanup, Actor::System));
+}
+
+#[test]
+fn u_actor_cut_denies_all_device_operations() {
+    let f = Fixture::new();
+    let j = Journey::base(&f);
+    for &op in OPERATIONS {
+        for actor in [owner_actor(&f), member_actor(&f)] {
+            let Actor::Device { account, device } = actor else {
+                unreachable!()
+            };
+            let mut before = j.snap().clone();
+            before.account_cuts.insert(account);
+            assert!(
+                !actor_matches(intent(op, 9, actor), &before, op.rule()),
+                "account cut {op:?} {actor:?}"
+            );
+            before.account_cuts.clear();
+            before.device_fences.insert((account, *device.as_bytes()));
+            assert!(
+                !actor_matches(intent(op, 9, actor), &before, op.rule()),
+                "device cut {op:?} {actor:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn u_config_cannot_extend_observed_expiry() {
+    let f = Fixture::new();
+    let (mut before, mut after) = r_example(&f, Operation::ConfigChange).unwrap();
+    before.expired = true;
+    after.expired = true;
+    after.policy_deadline = Some(20_000);
+    assert!(!r_check(
+        &f,
+        &before,
+        &after,
+        Operation::ConfigChange,
+        owner_actor(&f)
+    ));
+}
+
+#[test]
+fn u_transfer_flags_and_destination_not_self_certifying() {
+    let f = Fixture::new();
+    let (before, mut after) = r_example(&f, Operation::CommitTransfer).unwrap();
+    after.over_limit = true;
+    assert!(!r_check(
+        &f,
+        &before,
+        &after,
+        Operation::CommitTransfer,
+        member_actor(&f)
+    ));
+    after.over_limit = false;
+    after.storage = [91; 16];
+    assert!(!r_check(
+        &f,
+        &before,
+        &after,
+        Operation::CommitTransfer,
+        member_actor(&f)
+    ));
+}
+
+#[test]
+fn u_phase_expiry_cannot_lose_expired_fact() {
+    let f = Fixture::new();
+    let (before, mut after) = r_example(&f, Operation::ObserveSpaceExpiry).unwrap();
+    after.phase = RECOVERY;
+    after.expired = false;
+    assert!(!r_check(
+        &f,
+        &before,
+        &after,
+        Operation::ObserveSpaceExpiry,
+        Actor::System
+    ));
+}
+
+#[test]
+fn u_join_gates_and_old_manifest_base() {
+    let f = Fixture::new();
+    for flag in 0..2 {
+        let (mut before, mut after) = r_example(&f, Operation::MemberJoined).unwrap();
+        if flag == 0 {
+            before.member_add_allowed = false;
+            after.member_add_allowed = false;
+        } else {
+            before.cloud_phase = 1;
+            after.cloud_phase = 1;
+        }
+        assert!(!r_check(
+            &f,
+            &before,
+            &after,
+            Operation::MemberJoined,
+            Actor::System
+        ));
+    }
+}
+
+#[test]
+fn u_member_cannot_mint_from_manifest_preceding_join() {
+    let f = Fixture::new();
+    let keys = f.keys();
+    let boot = Bootstrap::Fresh;
+    let mut j = Journey::new(&f);
+    j.manifest(&f.owner, owner_actor(&f));
+    j.join();
+    let registry = j.registry(&keys, &boot);
+    let v = j.verifier(&keys, &boot, &registry);
+    let mut local = closed::LocalTrust::default();
+    let old = v
+        .checkpoint(&mut local, &j.steps(), &peer_sign(&f.peer, j.last()))
+        .unwrap();
+    let mut row = Some(row_for(old.latest(), f.member.public(), MEMBER_ACCOUNT, 2));
+    let tx = closed::Transaction::fixture_begin(&mut row);
+    assert!(
+        v.write_base(&local, &old, tx.mint(f.member.public()).unwrap())
+            .is_err()
+    );
+}
+
+#[test]
+fn u_reconciliation_approval_is_one_time_across_local_markers() {
+    let f = Fixture::new();
+    let keys = f.keys();
+    let boot = Bootstrap::Fresh;
+    let j = Journey::base(&f);
+    let registry = j.registry(&keys, &boot);
+    let v = j.verifier(&keys, &boot, &registry);
+    let mut selected = j.last().clone();
+    selected.observed_at += 1;
+    resign_v2(&f, &mut selected);
+    let mut steps = j.steps();
+    steps.last_mut().unwrap().receipt = &selected;
+    for attempt in 0..2 {
+        let mut local = closed::LocalTrust::default();
+        let old = v
+            .checkpoint(&mut local, &j.steps(), &peer_sign(&f.peer, j.last()))
+            .unwrap();
+        let hold = v.begin_reconciliation(&mut local, &old, &selected).unwrap();
+        let auth =
+            closed::ResolutionAuthority::from_fixture_checked_reauth(closed::Reauth::fixture(
+                f.chain.chain_account,
+                f.owner.public().device(),
+                [92; 16],
+                old.latest(),
+                &selected,
+            ));
+        let approval = closed::fixture_approve(&f.peer, old.latest(), &selected, &auth);
+        assert_eq!(
+            v.reconcile(&mut local, hold, &steps, auth, &approval)
+                .is_ok(),
+            attempt == 0
+        );
+    }
+}
+
+#[test]
+fn u_unanchored_existing_space_cannot_bootstrap_as_fresh() {
+    let f = Fixture::new();
+    let j = Journey::base(&f);
+    let mut after = j.snap().clone();
+    after.fence = bumped(after.fence, Operation::UpgradeLegacy.rule().delta);
+    after.intent = intent(Operation::UpgradeLegacy, 1, Actor::System);
+    let r = signed_receipt(&f, 1, &after, LegacyBootstrap, None, None);
+    assert!(check_bootstrap(&Bootstrap::LegacyUnanchored, &after, &r).is_err());
+    assert!(check_bootstrap(&Bootstrap::Fresh, &after, &r).is_err());
 }
