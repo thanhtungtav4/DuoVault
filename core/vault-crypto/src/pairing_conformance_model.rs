@@ -95,6 +95,10 @@ impl Reference {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the complete action table together for review"
+    )]
     pub(super) fn step(&mut self, action: Action) -> Outcome {
         use Outcome::*;
         match action {

@@ -128,6 +128,10 @@ impl<'a> Real<'a> {
         }
         Progress
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the complete action table together for review"
+    )]
     fn step(&mut self, action: Action) -> Outcome {
         use Outcome::*;
         match action {
