@@ -11552,6 +11552,49 @@ mod tests {
     }
 
     #[test]
+    fn g4_concurrent_primary_transfers_use_one_snapshot() {
+        let f = fx();
+        let mut registry = with_secondary(&f);
+        enroll_ok(&f, &mut registry, f.third, at(15));
+        let original = snapshot(&f, &registry);
+        let generation = registry.generation();
+        let registry = std::sync::Mutex::new(registry);
+        let start = std::sync::Barrier::new(2);
+        let run = |target| {
+            let op = DeviceOperationId::new();
+            let completion = direct_promote(&f, op, target, VaultSnapshotId::new(), at(20));
+            start.wait();
+            let outcome = registry.lock().unwrap().promote_primary_internal(
+                op,
+                target,
+                &original,
+                completion,
+                presenter_session_binding(),
+                policy(),
+                at(20),
+            );
+            (target, outcome)
+        };
+        let mut results = std::thread::scope(|scope| {
+            let workers = [f.secondary, f.third].map(|id| scope.spawn(move || run(id)));
+            workers.map(|worker| worker.join().unwrap())
+        });
+        results.sort_by_key(|r| r.1.is_err());
+        let [(winner, first), (loser, second)] = results;
+        assert!(matches!(first, Ok(DeviceRegistryOutcome::Promoted { .. })));
+        assert_eq!(second, Err(DeviceRegistryError::SnapshotMismatch));
+        let registry = registry.into_inner().unwrap();
+        assert_eq!(registry.active_primary_device_id(), Some(winner));
+        assert_eq!(registry.generation(), generation + 1);
+        for other in [f.primary, loser] {
+            assert_eq!(
+                registry.trust_state(Some(other)),
+                DeviceTrustState::TrustedSecondary
+            );
+        }
+    }
+
+    #[test]
     fn g4_primary_contenders_and_recipient_snapshots() {
         let f = fx();
         for (winner, loser) in [(f.secondary, f.third), (f.third, f.secondary)] {

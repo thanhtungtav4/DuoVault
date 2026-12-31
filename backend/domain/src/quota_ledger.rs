@@ -5529,6 +5529,44 @@ mod tests {
     }
 
     #[test]
+    fn g4_two_threads_share_last_reservation() {
+        let ledger = std::sync::Mutex::new(new_ledger(owner()));
+        let start = std::sync::Barrier::new(2);
+        let run = |id| {
+            let request = binding(id, 1, owner(), owner(), 1, 10, false);
+            start.wait();
+            let mut guard = ledger.lock().unwrap();
+            let result = reserve_full(&mut guard, request, ByteCount::new(1), None, op(id), 10);
+            (id, result)
+        };
+        let mut results = std::thread::scope(|scope| {
+            let workers = [1, 2].map(|id| scope.spawn(move || run(id)));
+            workers.map(|worker| worker.join().unwrap())
+        });
+        results.sort_by_key(|r| r.1.is_err());
+        let [(winner, first), (loser, second)] = results;
+        assert_applied(
+            first.unwrap(),
+            QuotaLedgerEffect::QuotaReserved {
+                item_id: item(winner),
+                bytes: ByteCount::new(1),
+                provider_reserved: false,
+            },
+        );
+        assert_eq!(
+            second.err(),
+            Some(QuotaLedgerError::AppQuotaExceeded {
+                shortfall: ByteCount::new(1)
+            })
+        );
+        let ledger = ledger.into_inner().unwrap();
+        assert_eq!(ledger.generation(), 2);
+        assert_totals(&ledger, 0, 1, 0);
+        assert!(ledger.expected_upload_binding(item(winner)).is_some());
+        assert!(ledger.expected_upload_binding(item(loser)).is_none());
+    }
+
+    #[test]
     fn g4_last_byte_contenders_in_both_commit_orders() {
         for (winner, loser) in [(1, 2), (2, 1)] {
             let mut ledger = new_ledger(owner());
